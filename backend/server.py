@@ -56,6 +56,7 @@ import workflow_rules as wf
 import tally_import as ti
 import quote_pdf as qpdf
 import hashlib
+import hmac
 import secrets
 import flows as flowlib
 import analytics as an
@@ -2412,7 +2413,10 @@ async def _handle_lead_followup_reminder(db, task: dict) -> str:
     follow-up-history convention already used for rep-entered notes — rather
     than stretching notifications.py's customer-facing contract for an
     internal reminder that was never meant to reach the customer."""
-    lead = await db.leads.find_one({"id": task.get("subject_id", "")}, {"_id": 0})
+    # One worker serves every company: stay inside the company the task was raised for
+    # (and match nothing if it somehow has none).
+    tenant = task.get("tenant_id") or "__no_tenant__"
+    lead = await db.leads.find_one({"id": task.get("subject_id", ""), "tenant_id": tenant}, {"_id": 0})
     if not lead:
         return "lead not found"
     if lead.get("stage") in ("Won", "Lost"):
@@ -2421,7 +2425,7 @@ async def _handle_lead_followup_reminder(db, task: dict) -> str:
         return "already followed up"
     entry = {"at": now_iso(), "by": "System", "by_id": "",
              "text": "No follow-up logged since creation — reminder raised.", "kind": "reminder"}
-    await db.leads.update_one({"id": lead["id"]}, {"$push": {"log": entry}})
+    await db.leads.update_one({"id": lead["id"], "tenant_id": tenant}, {"$push": {"log": entry}})
     return "reminder logged"
 
 
@@ -11385,22 +11389,42 @@ async def list_my_dm_conversations(user: dict = Depends(get_current_user)):
 # through; WHATSAPP_TENANT_ID names the one tenant this deployment serves.
 WHATSAPP_VERIFY_TOKEN = os.environ.get("WHATSAPP_VERIFY_TOKEN", "")
 WHATSAPP_WEBHOOK_TENANT_ID = os.environ.get("WHATSAPP_TENANT_ID", "")
+# Meta signs every delivery with the app secret (X-Hub-Signature-256). The URL is
+# public, so without it anyone could write "customer messages" into a journey.
+WHATSAPP_APP_SECRET = os.environ.get("WHATSAPP_APP_SECRET", "")
+MAX_WEBHOOK_BYTES = 1_000_000
 
 
 @api.get("/webhooks/whatsapp")
 async def whatsapp_webhook_verify(request: Request):
     """Meta's one-time webhook verification handshake."""
     params = request.query_params
-    if WHATSAPP_VERIFY_TOKEN and params.get("hub.verify_token") == WHATSAPP_VERIFY_TOKEN:
+    if WHATSAPP_VERIFY_TOKEN and hmac.compare_digest(
+            str(params.get("hub.verify_token") or ""), WHATSAPP_VERIFY_TOKEN):
         return Response(content=params.get("hub.challenge", ""), media_type="text/plain")
     raise HTTPException(status_code=403, detail="Verification failed")
 
 
 @api.post("/webhooks/whatsapp")
 async def whatsapp_webhook_receive(request: Request):
-    """Stores inbound WhatsApp messages, surfaced in GET /api/journey/{phone}."""
-    body = await request.json()
-    for entry in body.get("entry", []):
+    """Stores inbound WhatsApp messages, surfaced in GET /api/journey/{phone}.
+
+    Fails closed: with no app secret (or no tenant to file the messages under) the
+    webhook is off, and a delivery whose signature does not match its body is
+    refused before anything is stored."""
+    if not WHATSAPP_APP_SECRET or not WHATSAPP_WEBHOOK_TENANT_ID:
+        raise HTTPException(status_code=503, detail="WhatsApp inbound webhook is not configured")
+    raw = await request.body()
+    if len(raw) > MAX_WEBHOOK_BYTES:
+        raise HTTPException(status_code=413, detail="Payload too large")
+    expected = "sha256=" + hmac.new(WHATSAPP_APP_SECRET.encode(), raw, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(str(request.headers.get("x-hub-signature-256") or ""), expected):
+        raise HTTPException(status_code=401, detail="Invalid signature")
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Body is not valid JSON")
+    for entry in (body.get("entry") or []) if isinstance(body, dict) else []:
         for change in entry.get("changes", []):
             for msg in change.get("value", {}).get("messages", []):
                 doc = {

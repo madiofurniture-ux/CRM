@@ -135,3 +135,27 @@ def test_reconcile_leaves_live_leases_alone():
         doc = await db.agent_tasks.find_one({"id": task_id})
         assert doc["leased_until"] == "2999-01-01T00:00:00"  # untouched
     asyncio.run(run())
+
+
+def test_lead_followup_reminder_only_touches_leads_of_the_tasks_own_company():
+    # The queue is one worker for every company, so the handler has to stay inside the
+    # company the task was raised for: a task naming another company's lead id must
+    # not read or write that lead.
+    import server
+
+    async def run():
+        db = _db()
+        await db.leads.insert_many([
+            {"id": "L-A", "tenant_id": "t1", "name": "Mine", "stage": "New", "log": []},
+            {"id": "L-B", "tenant_id": "t2", "name": "Theirs", "stage": "New", "log": []},
+        ])
+        mine = {"tenant_id": "t1", "subject_id": "L-A"}
+        assert await server._handle_lead_followup_reminder(db, mine) == "reminder logged"
+        assert len((await db.leads.find_one({"id": "L-A"}))["log"]) == 1
+        # the same task pointed at the other company's lead id
+        crossed = {"tenant_id": "t1", "subject_id": "L-B"}
+        assert await server._handle_lead_followup_reminder(db, crossed) == "lead not found"
+        assert (await db.leads.find_one({"id": "L-B"}))["log"] == []
+        # a task with no company at all matches nothing
+        assert await server._handle_lead_followup_reminder(db, {"subject_id": "L-A"}) == "lead not found"
+    asyncio.run(run())
