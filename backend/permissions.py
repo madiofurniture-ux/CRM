@@ -52,10 +52,12 @@ def permission_for(role: Optional[dict], module: str) -> dict:
 
 def can(user: dict, roles: list[dict], module: str, action: str) -> bool:
     """Would `user` be allowed `action` on `module`?"""
-    if user.get("role") == "admin":
-        return True
+    # A deactivated account can do nothing, an admin's included: this used to come
+    # second, so the admin bypass let a deactivated administrator through.
     if user.get("active") is False:
         return False
+    if user.get("role") == "admin":
+        return True
     role_id = user.get("role_id")
     if not role_id:
         return action in LEGACY_IMPLICIT_ACTIONS

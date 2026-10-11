@@ -280,6 +280,9 @@ async def login(payload: LoginRequest, request: Request):
         raise HTTPException(status_code=401, detail="Invalid username or PIN")
     _login_fails.pop(key, None)           # a good PIN clears both counters
     _login_fails_by_user.pop(username, None)
+    # Said only after the PIN is right, so a wrong guess learns nothing about the account.
+    if user.get("active") is False:
+        raise HTTPException(status_code=403, detail="This account has been deactivated. Ask an administrator.")
     token = create_token(user["id"], user["username"], user["role"])
     public = {k: v for k, v in user.items() if k not in ("_id", "pin_hash")}
     return {"token": token, "user": public}
@@ -299,7 +302,7 @@ async def login_roles():
     """
     out = []
     async for u in db.users.find(
-            {"tenant_id": DEFAULT_TENANT},
+            {"tenant_id": DEFAULT_TENANT, "active": {"$ne": False}},
             {"_id": 0, "username": 1, "name": 1, "icon": 1, "color": 1, "role": 1}):
         out.append({
             "username": u.get("username", ""),

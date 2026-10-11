@@ -77,6 +77,12 @@ async def get_current_user(request: Request) -> dict:
     user = await db.users.find_one({"id": payload["sub"]}, {"_id": 0, "pin_hash": 0})
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
+    # Deactivating someone (Role Manager) must end their access at once, including a
+    # token they already hold. Accounts from before the flag existed have no `active`
+    # key and stay usable; only an explicit False locks one out. 401, not 403, so
+    # the app signs them out cleanly instead of showing "not permitted" on every screen.
+    if user.get("active") is False:
+        raise HTTPException(status_code=401, detail="This account has been deactivated. Ask an administrator.")
     return user
 
 
