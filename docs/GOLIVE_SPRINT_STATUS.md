@@ -21,7 +21,7 @@ Status words: **PASS** = evidence in this file; **PASS in code** = tested here, 
 
 | # | Gate | Status | Evidence | Owner action |
 |---|---|---|---|---|
-| 1 | Backend regression suite | **PASS** | 1,580 passed locally as CI runs it; CI runs the whole suite on every push (run `38126386283` on `2e80f23` green; the current head is checked in Checkpoint 8) | none |
+| 1 | Backend regression suite | **PASS** | 1,580 passed locally as CI runs it; CI runs the whole suite on every push (run `38126386283` on `2e80f23` green; run `38128995598` on `b4822f2` green) | none |
 | 2 | CI: HTTP e2e + tenant isolation + staging smoke (steps 1 to 18) | **PASS** | e2e 125/0/0, isolation 36 isolated / 0 leaking, smoke 91/0 against an in-memory server | none |
 | 3 | Tenant-safety guard (no unscoped query) | **PASS** | guard step exit 0; static audit of every query is a test | none |
 | 4 | Frontend production build | **PASS** | `CI=true npm run build` exit 0; `frontend` CI job green | confirm which host serves production |
@@ -380,7 +380,7 @@ Covers the five seeded shared logins (the real accounts cannot be read from here
 | CI HTTP step locally (extracted from the workflow) | e2e 125 / 0 / 0; isolation 36 / 0 / 0 / 0; smoke 91 / 0 |
 | Smoke script with the Role-less bridge left on | fails steps 1 and 3 (it detects a misconfigured server) |
 | Smoke script against a production address / a server reporting production | refused (exit 2) |
-| GitHub Actions on the pushed head | recorded in the final report below |
+| GitHub Actions on the code commit `b4822f2` | run `38128995598`: jobs `test` (including the smoke script) and `frontend` both success. A later docs-only note commit is checked by its own run. |
 
 ### 6. Remaining owner actions, in order
 1. **Confidentiality (gate 15):** make the repository private, protect `main`, deal with the public fork, rotate the SharePoint secret. Steps: `docs/SECURITY_FINDINGS.md`. Tell me when done and I will re-check.
