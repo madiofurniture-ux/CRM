@@ -60,6 +60,24 @@ the cluster's **Backup** tab; if it says nothing is taken, this tool is the only
 
 ## Restore drill (do this once before go-live)
 
+**One command** (`backend/tools/restore_drill.py`, 10 tests): it backs up a source database (read-only),
+verifies the file, restores it into a throwaway database, compares every collection record by record and
+every index, prints sizes and timings, and empties the throwaway database. It refuses a drill database whose
+name does not contain `drill` or `staging`, one that is not empty, or one that is the source.
+
+```bash
+cd backend
+export MONGO_URL=...                  # credentials you approve for this; for staging use the staging cluster's
+python tools/restore_drill.py --source-db madio_crm_staging --drill-db madio_crm_staging_restore_drill \
+       --out /secure/place/drill.tar.gz
+```
+Expected last line: `DRILL PASS`. Run it first against **staging**, then (read-only on the source) against
+production into a `..._drill` database. **Status: not yet run against any real MongoDB.** The sandbox has no
+MongoDB and no route to Atlas, so it is proven on an in-memory database only; the run on a real cluster needs
+credentials you approve.
+
+The manual version, if you prefer to see each step:
+
 1. Take a backup and `verify` it. Note the counts it prints.
 2. `restore ... --into-db madio_crm_drill` (a new name, so production is untouched).
 3. In Atlas (or `mongosh`) compare a few collection counts (`leads`, `quotes`, `sales`,
