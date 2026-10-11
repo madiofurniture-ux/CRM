@@ -49,7 +49,8 @@ ROLES = {
     "stock-only": [grant("inventory", "view", "create", "edit", "delete")],
 }
 ROLE_USERS = list(ROLES)
-ALWAYS = {"boss", "legacy"}          # an administrator, and an account with no Role
+STRICT_ROLES = True
+ALWAYS = {"boss"}                  # an administrator; an account with no Role is now refused (F14)
 
 
 def _user(uid, username, role="user", **extra):
@@ -266,7 +267,7 @@ def test_search_only_returns_what_the_role_may_open(world):
     assert _types(client, "accounts") == set()
     assert _types(client, "stock-only") == set()
     assert {"lead", "customer", "quotation", "project"} <= _types(client, "boss")
-    assert {"lead", "customer", "quotation", "project"} <= _types(client, "legacy")
+    assert _types(client, "legacy") == set()               # no Role, no search results (F14)
 
 
 def _journey(client, who, phone="9876543210"):
@@ -295,7 +296,9 @@ def test_the_journey_hides_the_sections_a_role_cannot_open(world):
 
     assert _journey(client, "stock-only").status_code == 403    # nothing about a customer is theirs to see
 
-    for who in ("sales", "boss", "legacy"):
+    assert _journey(client, "legacy").status_code == 403       # an account with no Role sees no customer
+
+    for who in ("sales", "boss"):
         full = _journey(client, who).json()
         assert {"Lead", "Quotation", "Sale", "Payment"} <= _event_kinds(full), (who, _event_kinds(full))
         assert full["project"] and full["project"]["id"] == "p1"
@@ -317,9 +320,10 @@ def _money_alerts(client, who):
 
 def test_the_dashboard_only_totals_what_the_role_may_open(world):
     client, _ = world
-    seen = {who: _stats(client, who) for who in ROLE_USERS + sorted(ALWAYS)}
+    seen = {who: _stats(client, who) for who in ROLE_USERS + sorted(ALWAYS) + ["legacy"]}
     # two orders of 9,00,000: one is Own Rep's, one is Someone Else's
-    assert seen["boss"]["total_sales"] == seen["legacy"]["total_sales"] == seen["sales"]["total_sales"] == 1800000
+    assert seen["boss"]["total_sales"] == seen["sales"]["total_sales"] == 1800000
+    assert seen["legacy"]["total_sales"] == seen["legacy"]["outstanding"] == seen["legacy"]["total_paid"] == 0   # no Role: no totals
     assert seen["rep-own"]["total_sales"] == 900000                    # own scope: just their own order
     assert seen["rep-own"]["outstanding"] == 650000
     for who in ("leads-only", "accounts", "stock-only"):
@@ -330,29 +334,29 @@ def test_the_dashboard_only_totals_what_the_role_may_open(world):
 
 def test_the_alert_list_only_shows_money_the_role_may_open(world):
     client, _ = world
-    assert len(_money_alerts(client, "boss")) == len(_money_alerts(client, "legacy")) == 2
+    assert len(_money_alerts(client, "boss")) == 2
+    assert _money_alerts(client, "legacy") == []                 # no Role: no money alerts
     assert len(_money_alerts(client, "sales")) == 2
     assert len(_money_alerts(client, "rep-own")) == 1
     for who in ("leads-only", "accounts", "stock-only"):
         assert _money_alerts(client, who) == [], who
 
 
-# --- compatibility: nobody who had access loses it ----------------------------------
+# --- an account with no Role (F14) ----------------------------------------------------
 
-def test_an_account_without_a_role_is_unchanged_by_its_page_list(world):
-    # `pages` is a screen list the UI enforces; the API keeps serving a legacy account
-    # as it always did. (Enforcing it server-side is a go-live decision, see
-    # docs/GOLIVE_SPRINT_STATUS.md.)
+def test_an_account_without_a_role_is_refused_every_gated_route(world):
+    # `pages` is a screen list; it used to be the only thing between such an account and the API.
     client, _ = world
-    for _label, method, path, body, _allowed in ROUTES:
+    for label, method, path, body, _allowed in ROUTES:
         r = _call(client, "legacy", method, path, body)
-        assert r.status_code == 200, (method, path, r.status_code)
+        assert r.status_code == 403, (label, method, path, r.status_code)
 
 
-def test_default_roles_still_cover_the_screens_they_are_named_for():
-    # Accounts and Salesperson as shipped in DEFAULT_ROLES keep the screens their names promise.
-    roles = {r["name"]: {p["module"]: p for p in r["permissions"]} for r in server.DEFAULT_ROLES}
-    assert {"invoice-gen", "cashbook"} <= set(roles["Accounts"])
-    assert {"quotes", "sales", "leads", "analytics"} <= set(roles["Salesperson"])
-    assert "projects" in roles["Sales Manager"] and "projects" in roles["Management"]
-    assert "projects" in roles["Administrator"]
+def test_the_transitional_switch_restores_the_old_behaviour_and_nothing_more(world, monkeypatch):
+    # ALLOW_ROLELESS_ACCOUNTS=1 is for the days between deploy and assigning Roles.
+    import permissions
+    monkeypatch.setattr(permissions, "ROLELESS_ACCESS", True)
+    client, _ = world
+    for label, method, path, body, _allowed in ROUTES:
+        r = _call(client, "legacy", method, path, body)
+        assert r.status_code == 200, (label, method, path, r.status_code)

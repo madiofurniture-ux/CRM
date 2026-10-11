@@ -96,7 +96,7 @@ def test_the_role_manager_offers_every_module_the_server_checks():
 
 
 def test_the_role_manager_offers_nothing_the_server_ignores():
-    inert = ROLE_MANAGER - _server_enforced_modules()
+    inert = ROLE_MANAGER - _server_enforced_modules() - HR_MODULES      # api_hr.py checks payroll / leave through _can_hr
     assert not inert, f"Role Manager rows that change nothing on the server: {sorted(inert)}"
 
 
@@ -113,3 +113,8 @@ def test_default_roles_only_grant_modules_a_company_can_switch_on():
     granted = {p["module"] for r in server.DEFAULT_ROLES for p in r["permissions"]}
     assert granted <= ALL_MODULES, sorted(granted - ALL_MODULES)
     assert "projects" in granted and "analytics" in granted
+
+
+def test_the_server_and_the_role_manager_list_the_same_grantable_modules():
+    # server.ROLE_MODULES is what the Role migration may grant; the Role Manager is what a person may tick.
+    assert set(server.ROLE_MODULES) == ROLE_MANAGER, sorted(set(server.ROLE_MODULES) ^ ROLE_MANAGER)

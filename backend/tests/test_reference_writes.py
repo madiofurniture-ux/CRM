@@ -44,7 +44,8 @@ ROLES = {
     "commissions": [grant("commissions", "view", "create", "edit", "delete")],
     "rep-own": [grant("quotes", "view", "create", "edit", "delete", scope="own")],
 }
-ALWAYS = ("boss", "legacy")
+STRICT_ROLES = True
+ALWAYS = ("boss", "legacy")        # an administrator, and an account with no Role (refused everything: F14)
 
 
 def _user(uid, username, role="user", **extra):
@@ -126,13 +127,10 @@ def _snapshot(db):
     return asyncio.run(grab())
 
 
-ADMIN_ONLY = ("role:", "team:")        # an account with no Role is not an administrator, and is refused these
-
-
 def _cases():
     for label, method, path, body, allowed in WRITES:
         for who in list(ROLES) + list(ALWAYS):
-            may = who in allowed or who == "boss" or (who == "legacy" and not label.startswith(ADMIN_ONLY))
+            may = who in allowed or who == "boss"
             yield pytest.param(label, method, path, body, who, may, id=f"{method} {path} as {who}")
 
 

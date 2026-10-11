@@ -25,7 +25,7 @@ from typing import List, Optional
 
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, UploadFile, File, Form, Header
 from fastapi.responses import JSONResponse, StreamingResponse, Response, FileResponse
-from pydantic import ValidationError as PydanticValidationError
+from pydantic import BaseModel, ValidationError as PydanticValidationError
 from pymongo.errors import DuplicateKeyError
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
@@ -202,7 +202,8 @@ async def ready():
             "environment": APP_ENV, "version": APP_VERSION,
             # Where uploads go and whether they will survive a restart. No secrets, so it is safe to
             # show on this open route; an uptime monitor can alert on persistent=false.
-            "storage": {"backend": storage._backend(), "persistent": storage.persistent()}}
+            "storage": {"backend": storage._backend(), "persistent": storage.persistent()},
+            "roleless_access": perm.ROLELESS_ACCESS}
     if not mongo_ok:
         raise HTTPException(status_code=503, detail=body)
     return body
@@ -289,6 +290,7 @@ async def login(payload: LoginRequest, request: Request):
         raise HTTPException(status_code=403, detail="This account has been deactivated. Ask an administrator.")
     token = create_token(user["id"], user["username"], user["role"])
     public = {k: v for k, v in user.items() if k not in ("_id", "pin_hash")}
+    public["needs_role"] = await _needs_role(public)
     return {"token": token, "user": public}
 
 
@@ -320,7 +322,7 @@ async def login_roles():
 
 @api.get("/auth/me")
 async def me(user: dict = Depends(get_current_user)):
-    return user
+    return {**user, "needs_role": await _needs_role(user)}
 
 
 @api.get("/auth/users")
@@ -351,6 +353,10 @@ async def create_user(payload: UserCreate, user: dict = Depends(require_admin)):
     if payload.reports_to and not await db.users.find_one(
             {"id": payload.reports_to, "tenant_id": tenancy.tenant_of(user) or "__no_tenant__"}):
         raise HTTPException(status_code=400, detail="That manager isn't a user in your company.")
+    if payload.role_id:
+        await _check_role_assignment(payload.role_id, tenancy.tenant_of(user) or "__no_tenant__")
+    elif payload.role != "admin" and not perm.ROLELESS_ACCESS:
+        raise HTTPException(status_code=400, detail="Choose a Role for this person: without one they can sign in but open nothing.")
     doc = {
         "id": new_id(),
         "username": payload.username.lower().strip(),
@@ -407,6 +413,13 @@ async def update_user(user_id: str, payload: UserUpdate, user: dict = Depends(re
         update["pin_changed_at"] = int(time.time())          # ends their existing sessions (auth.get_current_user)
     if update.get("reports_to"):
         await _check_reports_to(user_id, update["reports_to"], tid)
+    will_be_admin = update.get("role", existing.get("role")) == "admin"
+    will_have_role = update["role_id"] if "role_id" in update else existing.get("role_id")
+    if update.get("role_id"):
+        await _check_role_assignment(update["role_id"], tid)
+    elif not will_be_admin and not will_have_role and not perm.ROLELESS_ACCESS and (
+            "role_id" in update or "role" in update):
+        raise HTTPException(status_code=400, detail="Choose a Role for this person: without one they can sign in but open nothing.")
     demoting = "role" in update and update["role"] != "admin" and existing.get("role") == "admin"
     deactivating = update.get("active") is False and existing.get("role") == "admin"
     if demoting or deactivating:
@@ -426,6 +439,56 @@ async def update_user(user_id: str, payload: UserUpdate, user: dict = Depends(re
             await _audit("user_activated", user, existing.get("name", ""))
     out = await db.users.find_one({"id": user_id, "tenant_id": tid}, {"_id": 0, "pin_hash": 0})
     return out
+
+
+@api.get("/admin/role-migration")
+async def role_migration_preview(user: dict = Depends(require_admin)):
+    """Who has no valid Role, and the Role that would give each person what their screens showed.
+    Read-only."""
+    import role_migration as rm
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    users = await db.users.find({"tenant_id": tid}, {"_id": 0, "pin_hash": 0}).to_list(500)
+    roles = await db.roles.find({"tenant_id": tid}, {"_id": 0}).to_list(500)
+    return {"roleless_access": perm.ROLELESS_ACCESS, **rm.propose(users, roles, ROLE_MODULES)}
+
+
+class RoleMigrationApply(BaseModel):
+    apply: bool = False
+    include_review: bool = False        # also move accounts the preview marked "needs review"
+    user_ids: Optional[List[str]] = None
+
+
+@api.post("/admin/role-migration")
+async def role_migration_apply(payload: RoleMigrationApply, user: dict = Depends(require_admin)):
+    """Create the proposed Roles and assign them. Nothing happens unless {"apply": true}. Accounts the
+    preview marks "needs review" (they had unrestricted pages, or pages with no matching module) are
+    skipped unless include_review is set, so a person is never given more than anyone chose. Each
+    change is in the audit trail with the previous role_id, which is also kept on the account."""
+    import role_migration as rm
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    plan = await role_migration_preview(user)
+    if not payload.apply:
+        return {**plan, "applied": False}
+    done, skipped, made = [], [], {}
+    for a in plan["accounts"]:
+        if payload.user_ids is not None and a["user_id"] not in payload.user_ids:
+            continue
+        if a["review"] and not payload.include_review:
+            skipped.append({"user_id": a["user_id"], "username": a["username"], "reason": a["review_reason"]})
+            continue
+        role_id = a["role_id"] or made.get(a["proposed_role"])
+        if not role_id:
+            role = {"id": new_id(), "name": a["proposed_role"], "permissions": rm.role_permissions(a["modules"]),
+                    "active": True, "migrated": True, "created_at": now_iso()}
+            tenancy.stamp(role, "roles", user)
+            await db.roles.insert_one(dict(role))
+            role_id = made[a["proposed_role"]] = role["id"]
+            await _audit("role_changed", user, f"{a['proposed_role']} created by role migration")
+        await db.users.update_one({"id": a["user_id"], "tenant_id": tid},
+                                  {"$set": {"role_id": role_id, "migrated_from_role_id": a["previous_role_id"]}})
+        await _audit("user_role_assigned", user, f"{a['name']} -> role {a['proposed_role']} (role migration, was {a['previous_role_id'] or 'none'})")
+        done.append({"user_id": a["user_id"], "username": a["username"], "role": a["proposed_role"]})
+    return {"applied": True, "assigned": done, "skipped": skipped, "roles_created": sorted(made)}
 
 
 @api.get("/staff")
@@ -661,6 +724,35 @@ async def _scope_owners(user: dict, roles: list, module: str) -> Optional[list]:
     if scope == "team":
         return await _team_member_names(user)
     return [user.get("name", "")]
+
+
+# F14: an account with no valid Role is refused every module action. ALLOW_ROLELESS_ACCOUNTS=1 is the
+# explicit, temporary switch that keeps the old pages-era access while an administrator assigns Roles
+# (GET /api/admin/role-migration shows exactly who needs one); it is logged at start-up and shown in /api/ready.
+perm.ROLELESS_ACCESS = os.environ.get("ALLOW_ROLELESS_ACCOUNTS", "").strip().lower() in ("1", "true", "yes", "on")
+
+# The modules the Role Manager can grant (frontend RolesPermissions.jsx MODULES; a test keeps them equal).
+ROLE_MODULES = [
+    "leads", "customers", "quotes", "sales", "inventory",
+    "visitors", "architects", "tasks", "invoice-gen", "meetplan", "petty", "calls", "analytics",
+    "commissions", "cashbook", "record-contacts", "documents", "discussions", "projects",
+    "payroll", "leave",
+]
+
+
+async def _needs_role(user: dict) -> bool:
+    """True when this person can sign in but has no valid Role, so every module is closed to them
+    (the screens show a "ask your administrator" notice instead of pages that would answer 403)."""
+    if perm.ROLELESS_ACCESS or user.get("role") == "admin":
+        return False
+    return not perm.has_valid_role(user, await _roles_if_needed(user))
+
+
+async def _check_role_assignment(role_id: str, tid: str) -> None:
+    """A Role assigned to someone must be one of the company's own, and switched on."""
+    role = await db.roles.find_one({"id": role_id, "tenant_id": tid}, {"_id": 0, "id": 1, "active": 1})
+    if not role or role.get("active") is False:
+        raise HTTPException(status_code=400, detail="That Role doesn't exist in your company or is switched off.")
 
 
 # Which Role Manager modules a family of routes belongs to. A route that lists
@@ -9192,7 +9284,7 @@ DC_COLLECTIONS = {
 }
 
 @api.get("/data-centre/collections")
-async def dc_collections(user: dict = Depends(get_current_user)):
+async def dc_collections(user: dict = Depends(require_admin)):     # record counts of the whole company; export and import already were
     out = []
     for name, (coll, id_field, fields) in DC_COLLECTIONS.items():
         out.append({"name": name, "id_field": id_field, "fields": fields,
@@ -12621,6 +12713,9 @@ async def startup():
     problem = storage.persistence_problem()
     if problem:
         logger.error("File uploads are switched off: %s", problem)
+    if perm.ROLELESS_ACCESS:
+        logger.warning("ALLOW_ROLELESS_ACCOUNTS is on: accounts with no Role keep unrestricted module access. "
+                       "Assign Roles (Admin > Role migration) and remove this setting.")
     try:
         await db.users.create_index("username", unique=True)
         await seed_all(db)

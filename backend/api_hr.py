@@ -121,7 +121,8 @@ async def _can_hr(db, user: dict, module: str, action: str) -> bool:
         # for a colleague" within reach of any staff login. Here the account needs the page an
         # administrator deliberately gave it, and a page never implied approving (statutory
         # settings, status changes, leave decisions).
-        return action in perm.LEGACY_IMPLICIT_ACTIONS and module in ((user or {}).get("pages") or [])
+        # With no Role the page grant only counts while the transitional switch is on (F14).
+        return perm.ROLELESS_ACCESS and action in perm.LEGACY_IMPLICIT_ACTIONS and module in ((user or {}).get("pages") or [])
     roles = await _roles_for(db, user)
     return perm.can(user, roles, module, action)
 

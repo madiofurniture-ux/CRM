@@ -92,8 +92,27 @@ def main():
         sys.exit(1)
     admin_tok = d["token"]
 
+    # F14: a non-admin needs a Role. The seeded role logins start without one, so until an administrator
+    # runs the one-click migration they can sign in and open nothing; after it they have what their screens showed.
+    section("Accounts need a Role (F14)")
+    s, d = call("POST", "/api/auth/login", USER)
+    pre_tok = d.get("token") if (s == 200 and isinstance(d, dict)) else None
+    if pre_tok:
+        check("the sign-in tells a Role-less account it has no Role", d["user"].get("needs_role") is True, str(d["user"].get("needs_role")))
+        s, _ = call("GET", "/api/inventory", token=pre_tok)
+        check("a Role-less account is refused module data", s == 403, f"got {s}")
+        s, _ = call("GET", "/api/admin/role-migration", token=pre_tok)
+        check("a non-admin cannot see the migration", s == 403, f"got {s}")
+        s, plan = call("GET", "/api/admin/role-migration", token=admin_tok)
+        check("the administrator's preview lists the Role-less account",
+              s == 200 and any(a.get("username") == USER["username"] for a in plan.get("accounts", [])), str(plan)[:120])
+        s, done = call("POST", "/api/admin/role-migration", {"apply": True, "include_review": True}, token=admin_tok)
+        check("applying the migration assigns Roles", s == 200 and done.get("applied") is True and done.get("assigned"), str(done)[:120])
+
     s, d = call("POST", "/api/auth/login", USER)
     user_tok = d.get("token") if (s == 200 and isinstance(d, dict)) else None
+    if user_tok:
+        check("after the migration the account has a Role", d["user"].get("needs_role") is False and bool(d["user"].get("role_id")))
     if not user_tok:
         _skip += 1
         print("  SKIP  non-admin login (seeded user missing)")
@@ -490,9 +509,14 @@ def main():
     section("Adding a user through Role Manager")
     # REGRESSION: a user created without a tenant_id logs in fine but sees an
     # entirely empty app, because record scoping is deliberately fail-closed.
+    # F14: a new non-admin must be given a real Role, so the form refuses without one.
+    s0, _ = call("POST", "/api/auth/users", {"username": "zze2eprobe0", "name": "No Role", "pin": "4321", "role": "user"}, token=admin_tok)
+    check("adding a person without a Role is refused", s0 == 400, f"got {s0}")
+    s, all_roles = call("GET", "/api/roles", token=admin_tok)
+    inv_role = next((r["id"] for r in (all_roles or []) if any(p.get("module") == "inventory" and p.get("view") for p in r.get("permissions", []))), "")
     s, nu = call("POST", "/api/auth/users",
                  {"username": "zze2eprobe", "name": "ZZ E2E Probe", "pin": "4321",
-                  "role": "user", "icon": "ZZ", "color": "#888888",
+                  "role": "user", "icon": "ZZ", "color": "#888888", "role_id": inv_role,
                   "pages": ["dashboard", "inventory"]}, token=admin_tok)
     if s == 200 and nu and nu.get("id"):
         try:
