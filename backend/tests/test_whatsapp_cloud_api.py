@@ -27,11 +27,71 @@ def _mongomock_db(monkeypatch):
     yield
 
 
-def test_send_whatsapp_stub_when_unconfigured(monkeypatch):
+def test_send_whatsapp_says_so_when_it_is_not_connected(monkeypatch):
+    # Nothing leaves the CRM without credentials, so the log must not say "Sent".
     monkeypatch.delenv("WHATSAPP_TOKEN", raising=False)
     monkeypatch.delenv("WHATSAPP_PHONE_ID", raising=False)
     status, error = notif._send_whatsapp("919999999999", "hi")
-    assert (status, error) == ("Sent", "")
+    assert status == "Not sent"
+    assert "isn't connected" in error and "WHATSAPP_TOKEN" in error
+
+
+def test_sms_and_email_are_not_connected_and_say_so():
+    for send in (notif._send_sms, notif._send_email):
+        status, error = send("919999999999", "hi")
+        assert status == "Not sent" and "isn't connected" in error
+
+
+def test_the_log_records_what_really_happened(monkeypatch):
+    monkeypatch.delenv("WHATSAPP_TOKEN", raising=False)
+    monkeypatch.delenv("WHATSAPP_PHONE_ID", raising=False)
+
+    async def run():
+        await notif.notify(server.db, ADMIN, "quote_created", to="9876543210", customer_name="Asha",
+                           ref_type="quote", ref_id="Q-1")
+        await notif.notify(server.db, ADMIN, "quote_created", to="9876543210", customer_name="Asha",
+                           ref_type="quote", ref_id="Q-1", channel="sms")
+        await notif.notify(server.db, ADMIN, "quote_created", to="9876543210", customer_name="Asha",
+                           ref_type="quote", ref_id="Q-1", channel="carrier-pigeon")
+        rows = await server.db.notification_logs.find({}, {"_id": 0}).to_list(10)
+        by_channel = {r["channel"]: r for r in rows}
+        assert by_channel["whatsapp"]["status"] == "Not sent" and by_channel["whatsapp"]["error"]
+        assert by_channel["sms"]["status"] == "Not sent" and by_channel["sms"]["error"]
+        # an unknown channel is not quietly sent by WhatsApp under the wrong name
+        assert by_channel["carrier-pigeon"]["status"] == "Failed" and "channel" in by_channel["carrier-pigeon"]["error"]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("stored,sent_to", [
+    ("9876543210", "919876543210"),            # how the CRM stores an Indian mobile: bare 10 digits
+    ("+91 98765 43210", "919876543210"),
+    ("919876543210", "919876543210"),
+    ("+44 7911 123456", "447911123456"),       # another country's number is passed through untouched
+])
+def test_the_number_is_sent_with_its_country_code(monkeypatch, stored, sent_to):
+    monkeypatch.setenv("WHATSAPP_TOKEN", "fake-token")
+    monkeypatch.setenv("WHATSAPP_PHONE_ID", "12345")
+    seen = {}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        seen["json"] = json
+        return SimpleNamespace(status_code=200, text="{}")
+
+    monkeypatch.setattr(notif.requests, "post", fake_post)
+    assert notif._send_whatsapp(stored, "hi") == ("Sent", "")
+    assert seen["json"]["to"] == sent_to
+
+
+def test_a_request_that_raises_is_reported_failed(monkeypatch):
+    monkeypatch.setenv("WHATSAPP_TOKEN", "fake-token")
+    monkeypatch.setenv("WHATSAPP_PHONE_ID", "12345")
+
+    def boom(*a, **k):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(notif.requests, "post", boom)
+    status, error = notif._send_whatsapp("9876543210", "hi")
+    assert status == "Failed" and "timed out" in error
 
 
 def test_send_whatsapp_calls_graph_api_when_configured(monkeypatch):

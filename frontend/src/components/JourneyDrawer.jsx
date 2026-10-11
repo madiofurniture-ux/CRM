@@ -14,6 +14,14 @@ import WhatsAppButton from "@/components/WhatsAppButton";
  * Usage:  const [jny, setJny] = useState(null);
  *         <JourneyDrawer phone={jny?.phone} name={jny?.name} onClose={() => setJny(null)} />
  */
+// What the log says happened: "Sent" = WhatsApp accepted it; "Opened in WhatsApp" (and the older
+// "Sent (manual)") = staff opened the chat, delivery unknown; "Not sent" / "Failed" = it did not go.
+function notifTone(status) {
+  if (status === "Sent") return "bg-[var(--brand-soft)] text-[var(--brand)]";
+  if (status === "Opened in WhatsApp" || status === "Sent (manual)") return "bg-[var(--surface-3,#eee)] text-[var(--ink-2)]";
+  return "bg-[var(--danger-soft,#fee)] text-[var(--danger)]";
+}
+
 export default function JourneyDrawer({ phone, name, onClose }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -151,14 +159,15 @@ export default function JourneyDrawer({ phone, name, onClose }) {
 
             {tab === "notifications" && (
               <div className="space-y-2" data-testid="journey-notification-log">
-                {notifs.length === 0 && <div className="text-sm text-[var(--ink-3)] py-4">No notifications sent yet.</div>}
+                {notifs.length === 0 && <div className="text-sm text-[var(--ink-3)] py-4">No messages logged yet.</div>}
                 {notifs.map((n) => (
                   <div key={n.id} className="p-3 rounded-lg border border-[var(--border-light)] bg-[var(--surface-2)]">
                     <div className="flex items-center justify-between mb-1">
                       <span className="text-[10px] uppercase tracking-wide font-semibold text-[var(--ink-3)]">{n.channel} · {n.event.replace(/_/g, " ")}</span>
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${n.status === "Sent" ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--danger-soft,#fee)] text-[var(--danger)]"}`}>{n.status}</span>
+                      <span title={n.error || ""} className={`text-[10px] px-1.5 py-0.5 rounded-full ${notifTone(n.status)}`}>{n.status}</span>
                     </div>
                     <div className="text-xs text-[var(--ink-2)]">{n.message}</div>
+                    {n.error && <div className="text-[11px] text-[var(--danger)] mt-1">{n.error}</div>}
                     <div className="text-[10px] text-[var(--ink-3)] mt-1">{fmtDate(n.created_at)}</div>
                   </div>
                 ))}

@@ -3,7 +3,19 @@
 Uploaded files (quotation attachments, drawings, site and installation
 photos, payment proofs, warranty documents) can be stored in MADIO's own
 SharePoint instead of the server's disk. On Render's free plan that disk is
-wiped on every deploy and restart, so files saved there don't survive.
+wiped on every deploy and restart, so files saved there don't survive. **So on
+Render the CRM refuses an upload (503, "File storage isn't set up…") until
+`STORAGE_BACKEND=sharepoint` is working**, rather than accept a file and lose it.
+`GET /api/ready` shows `"storage": {"backend": …, "persistent": …}` (no secrets),
+and the server logs "File uploads are switched off" at start-up when this applies.
+A host with a real disk mounted at `backend/uploads` can set
+`STORAGE_LOCAL_IS_PERSISTENT=1`; `REQUIRE_PERSISTENT_STORAGE=1` asks for the same
+refusal on any host. Elsewhere (a laptop, CI) the local disk works as before.
+
+Files are shown in the browser only if they are a PDF or a JPEG, PNG, WebP or
+GIF whose first bytes match; every other type is handed over as a download, and
+a file follows its record (you need the Documents grant and the module of the
+record it hangs off).
 
 Where files go: site `https://madiofurniture.sharepoint.com/sites/MadioFurniture`,
 library **Documents** ("Shared Documents"), folder

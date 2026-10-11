@@ -40,8 +40,37 @@ def safe_filename(original: str, unique_prefix: str) -> str:
     return f"{unique_prefix}_{cleaned}"
 
 
+def _truthy(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def persistence_problem() -> str:
+    """Why a file saved to the server's own disk now would not survive, or "" if it will.
+
+    Render's free plan wipes the disk on every deploy and restart (Render sets RENDER=true
+    on its runtime), so there the local backend loses every upload while still showing it.
+    STORAGE_LOCAL_IS_PERSISTENT=1 says a real disk is mounted at the upload folder;
+    REQUIRE_PERSISTENT_STORAGE=1 asks for the same refusal on any host. Only the local
+    backend can have this problem: SharePoint and S3 keep their own files."""
+    if _backend() != "local" or _truthy("STORAGE_LOCAL_IS_PERSISTENT"):
+        return ""
+    if os.environ.get("RENDER") or _truthy("REQUIRE_PERSISTENT_STORAGE"):
+        return ("File storage isn't set up, and anything saved now would be lost the next time the server restarts. "
+                "Ask an administrator to connect SharePoint (Admin → Storage status; docs/SHAREPOINT.md).")
+    return ""
+
+
+def persistent() -> bool:
+    """Will a file saved now still be there tomorrow? Cheap (no network): safe for a health check."""
+    backend = _backend()
+    return backend in ("s3", "sharepoint") or (backend == "local" and _truthy("STORAGE_LOCAL_IS_PERSISTENT"))
+
+
 def save(tenant_id: str, entity_type: str, filename: str, data: bytes) -> str:
     """Persist `data` and return the file_url to store on the Document."""
+    problem = persistence_problem()
+    if problem:
+        raise StorageNotPersistent(problem)
     if _backend() == "sharepoint":
         return sharepoint_save(tenant_id, entity_type, filename, data)
     if _backend() == "s3":
@@ -91,6 +120,11 @@ _lock = threading.Lock()
 
 class SharePointError(RuntimeError):
     pass
+
+
+class StorageNotPersistent(SharePointError):
+    """Raised instead of writing a file to a disk that is about to be wiped. A subclass of
+    SharePointError so every route that already answers a storage failure catches it."""
 
 
 def _http():
@@ -266,11 +300,16 @@ def status() -> dict:
     """What the admin status check shows: which backend, and for SharePoint
     whether sign-in, the site and the library all resolve."""
     backend = _backend()
-    out = {"backend": backend, "persistent": backend in ("s3", "sharepoint")}
+    problem = persistence_problem()
+    out = {"backend": backend, "persistent": persistent()}
     if backend != "sharepoint":
         if backend == "local":
-            out["warning"] = ("Files are saved on the server's own disk. On Render's free plan that disk is "
-                              "wiped on every deploy and restart, so uploads are lost.")
+            out["uploads_blocked"] = bool(problem)
+            if problem:
+                out["problem"] = problem
+            elif not out["persistent"]:
+                out["warning"] = ("Files are saved on the server's own disk. On Render's free plan that disk is "
+                                  "wiped on every deploy and restart, so uploads are lost.")
         return out
     cfg = sharepoint_config()
     out.update(site_url=cfg["site_url"], library=cfg["library"], folder=cfg["folder"],

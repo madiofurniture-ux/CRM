@@ -199,7 +199,10 @@ async def ready():
         mongo_ok = False
         logger.warning(f"/ready: Mongo ping failed: {e}")
     body = {"status": "ok" if mongo_ok else "degraded", "mongo": "ok" if mongo_ok else "unreachable",
-            "environment": APP_ENV, "version": APP_VERSION}
+            "environment": APP_ENV, "version": APP_VERSION,
+            # Where uploads go and whether they will survive a restart. No secrets, so it is safe to
+            # show on this open route; an uptime monitor can alert on persistent=false.
+            "storage": {"backend": storage._backend(), "persistent": storage.persistent()}}
     if not mongo_ok:
         raise HTTPException(status_code=503, detail=body)
     return body
@@ -9237,7 +9240,7 @@ async def whatsapp_templates(user: dict = Depends(get_current_user)):
 @api.post("/notifications/whatsapp-click")
 async def log_whatsapp_click(payload: dict, user: dict = Depends(get_current_user)):
     """Fired by the frontend after opening a wa.me link — records the click
-    into notification_logs (status "Sent (manual)") so it appears in the
+    into notification_logs (status "Opened in WhatsApp") so it appears in the
     same audit trail as an automated send."""
     await notif.log_manual_click(
         db, user, payload.get("context", ""), to=payload.get("to", ""),
@@ -9861,6 +9864,14 @@ async def _document_record_access(entity_type: str, entity_id: str, user: dict) 
     return True
 
 
+def _storage_save_error(e: Exception, what: str = "the file") -> HTTPException:
+    """The answer for a failed save: 503 with the reason when storage is not persistent (nothing
+    could be saved anywhere safe), otherwise 502 for a SharePoint/network failure."""
+    if isinstance(e, storage.StorageNotPersistent):
+        return HTTPException(status_code=503, detail=str(e))
+    return HTTPException(status_code=502, detail=f"Couldn't save {what} to SharePoint. Try again, or ask an admin to check Storage status.")
+
+
 @api.post("/documents")
 async def upload_document(entity_type: str = Form(...), entity_id: str = Form(...),
                            caption: str = Form(""), file: UploadFile = File(...),
@@ -9883,7 +9894,7 @@ async def upload_document(entity_type: str = Form(...), entity_id: str = Form(..
         file_url = await asyncio.to_thread(storage.save, tenant_id, entity_type, filename, raw)
     except storage.SharePointError as e:
         logger.warning(f"Document upload failed: {e}")
-        raise HTTPException(status_code=502, detail="Couldn't save the file to SharePoint. Try again, or ask an admin to check Storage status.")
+        raise _storage_save_error(e)
     doc = {
         "id": new_id(), "entity_type": entity_type, "entity_id": entity_id,
         "file_name": file.filename or filename, "file_url": file_url,
@@ -10094,7 +10105,7 @@ async def create_catalogue(title: str = Form(""), division: str = Form(""), kind
                                                storage.safe_filename(file.filename, new_id()), data)
         except storage.SharePointError as e:
             logger.warning(f"Catalogue upload failed: {e}")
-            raise HTTPException(status_code=502, detail="Couldn't save the file to SharePoint. Try again.")
+            raise _storage_save_error(e)
         source = {"source": "upload", "file_url": file_url, "file_name": file.filename,
                   "content_type": ctype, "size_bytes": len(data), "sharepoint_web_url": ""}
     elif sharepoint_ref:
@@ -11272,7 +11283,7 @@ async def _make_madio_catalogue(opts: dict, previous: dict, user: dict) -> dict:
                 kit_size = len(kit)
     except storage.SharePointError as e:
         logger.warning(f"Catalogue save failed: {e}")
-        raise HTTPException(status_code=502, detail="Couldn't save the catalogue to SharePoint. Try again.")
+        raise _storage_save_error(e, "the catalogue")
     source = {"source": "upload", "file_url": file_url, "file_name": file_name, "content_type": "application/pdf",
               "size_bytes": len(pdf), "sharepoint_web_url": ""}
     extra = {"origin": "generated", "item_ids": [v["id"] for v in items], "show_prices": show_prices, "layout": layout,
@@ -12496,6 +12507,9 @@ async def _agent_task_dispatch_loop():
 async def startup():
     global _dispatch_task
     _dispatch_task = asyncio.create_task(_agent_task_dispatch_loop())
+    problem = storage.persistence_problem()
+    if problem:
+        logger.error("File uploads are switched off: %s", problem)
     try:
         await db.users.create_index("username", unique=True)
         await seed_all(db)

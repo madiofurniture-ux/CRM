@@ -20,7 +20,10 @@ services:
       - key: CORS_ORIGINS       # e.g. https://crm.madiofurniture.com
         sync: false
       # File storage in SharePoint (docs/SHAREPOINT.md). Until these are set,
-      # uploads go to the server disk, which Render wipes on every deploy.
+      # uploads are REFUSED (503): the server disk is wiped on every deploy and
+      # restart, so a file saved there would be lost while still showing in the CRM.
+      # (A service with a real disk mounted at backend/uploads can set
+      # STORAGE_LOCAL_IS_PERSISTENT=1 instead.)
       - key: STORAGE_BACKEND    # set to sharepoint in the dashboard once the values below are set (unset = local)
         sync: false
       - key: SHAREPOINT_TENANT_ID
