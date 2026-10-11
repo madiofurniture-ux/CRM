@@ -10,7 +10,7 @@ const AuthContext = createContext(null);
 const GATED_MODULES = [
   "leads", "customers", "quotes", "sales", "inventory",
   "visitors", "architects", "tasks", "invoice-gen", "meetplan", "petty", "calls", "analytics",
-  "commissions", "cashbook", "record-contacts", "projects",
+  "commissions", "cashbook", "record-contacts", "projects", "discussions",
   // api_hr.py's own permissions.py-backed modules (_can_hr/_require_hr) —
   // added so a role_id account's Payroll/Leave route+action access mirrors
   // its actual configured grant instead of falling through to the legacy
