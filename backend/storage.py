@@ -4,10 +4,11 @@ local (default, no account needed tonight): plain disk write under
 backend/uploads/, served back out through the app's own /uploads static
 mount (see server.py).
 
-s3: uploads via boto3 (already a backend dependency) reading AWS_* env vars.
-Only needs to compile/import cleanly and be unit-testable tonight — not
-exercised against a real bucket until AWS_S3_BUCKET is set by a human with
-an actual bucket.
+s3: NOT SUPPORTED YET. An earlier sketch wrote to a bucket and stored a public-style URL,
+but the download route could not read it back and boto3 is not in requirements-prod.txt,
+so a file saved there was unreachable. save() refuses it with a reason (see
+persistence_problem) until it is built properly: opaque s3: references, read and delete
+through the CRM's authenticated route, boto3 in the production requirements, and tests.
 
 sharepoint: the company's own Microsoft 365, through Microsoft Graph with an
 app registration (client credentials). Files land in
@@ -31,8 +32,11 @@ BACKEND_DIR = Path(__file__).parent
 UPLOAD_ROOT = BACKEND_DIR / "uploads"
 
 
+KNOWN_BACKENDS = ("local", "sharepoint", "s3")
+
+
 def _backend() -> str:
-    return os.environ.get("STORAGE_BACKEND", "local")
+    return (os.environ.get("STORAGE_BACKEND", "") or "local").strip().lower()
 
 
 def safe_filename(original: str, unique_prefix: str) -> str:
@@ -52,6 +56,12 @@ def persistence_problem() -> str:
     STORAGE_LOCAL_IS_PERSISTENT=1 says a real disk is mounted at the upload folder;
     REQUIRE_PERSISTENT_STORAGE=1 asks for the same refusal on any host. Only the local
     backend can have this problem: SharePoint and S3 keep their own files."""
+    if _backend() not in KNOWN_BACKENDS:
+        return (f"STORAGE_BACKEND={_backend()!r} isn't a storage this CRM knows (use sharepoint, or local for "
+                "development). Nothing is saved until it is corrected.")
+    if _backend() == "s3":
+        return ("STORAGE_BACKEND=s3 isn't supported yet: a file saved there couldn't be opened again. "
+                "Ask an administrator to use SharePoint instead (Admin → Storage status; docs/SHAREPOINT.md).")
     if _backend() != "local" or _truthy("STORAGE_LOCAL_IS_PERSISTENT"):
         return ""
     if os.environ.get("RENDER") or _truthy("REQUIRE_PERSISTENT_STORAGE"):
@@ -63,7 +73,7 @@ def persistence_problem() -> str:
 def persistent() -> bool:
     """Will a file saved now still be there tomorrow? Cheap (no network): safe for a health check."""
     backend = _backend()
-    return backend in ("s3", "sharepoint") or (backend == "local" and _truthy("STORAGE_LOCAL_IS_PERSISTENT"))
+    return backend == "sharepoint" or (backend == "local" and _truthy("STORAGE_LOCAL_IS_PERSISTENT"))
 
 
 def save(tenant_id: str, entity_type: str, filename: str, data: bytes) -> str:
@@ -73,16 +83,6 @@ def save(tenant_id: str, entity_type: str, filename: str, data: bytes) -> str:
         raise StorageNotPersistent(problem)
     if _backend() == "sharepoint":
         return sharepoint_save(tenant_id, entity_type, filename, data)
-    if _backend() == "s3":
-        bucket = os.environ.get("AWS_S3_BUCKET", "")
-        if not bucket:
-            raise RuntimeError("STORAGE_BACKEND=s3 requires AWS_S3_BUCKET")
-        import boto3  # imported lazily so local-only setups never need boto3 configured
-
-        key = f"{tenant_id}/{entity_type}/{filename}"
-        boto3.client("s3").put_object(Bucket=bucket, Key=key, Body=data)
-        return f"https://{bucket}.s3.amazonaws.com/{key}"
-
     dest_dir = UPLOAD_ROOT / tenant_id / entity_type
     dest_dir.mkdir(parents=True, exist_ok=True)
     (dest_dir / filename).write_bytes(data)
@@ -303,11 +303,11 @@ def status() -> dict:
     problem = persistence_problem()
     out = {"backend": backend, "persistent": persistent()}
     if backend != "sharepoint":
-        if backend == "local":
+        if backend in ("local", "s3"):
             out["uploads_blocked"] = bool(problem)
             if problem:
                 out["problem"] = problem
-            elif not out["persistent"]:
+            elif backend == "local" and not out["persistent"]:
                 out["warning"] = ("Files are saved on the server's own disk. On Render's free plan that disk is "
                                   "wiped on every deploy and restart, so uploads are lost.")
         return out

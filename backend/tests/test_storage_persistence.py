@@ -125,3 +125,41 @@ def test_the_health_check_reports_where_files_go_without_failing(world, monkeypa
     assert body["storage"] == {"backend": "local", "persistent": False}
     monkeypatch.setenv("STORAGE_LOCAL_IS_PERSISTENT", "1")
     assert client.get("/api/ready").json()["storage"] == {"backend": "local", "persistent": True}
+
+
+# --- S3 -------------------------------------------------------------------------------
+# STORAGE_BACKEND=s3 wrote the file to a bucket and stored a public-style URL, but nothing
+# could read it back (the download route only serves local and SharePoint files), and boto3
+# is not in requirements-prod.txt, so on the real server it crashed on import. Until it is
+# built properly it is refused with a reason rather than accepted and lost.
+
+def test_s3_is_refused_with_a_reason_until_it_is_supported(monkeypatch, tmp_path):
+    monkeypatch.setattr(storage, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setenv("STORAGE_BACKEND", "s3")
+    monkeypatch.setenv("AWS_S3_BUCKET", "some-bucket")
+    with pytest.raises(storage.StorageNotPersistent) as e:
+        storage.save("madio", "lead", "a.png", b"data")
+    assert "s3" in str(e.value).lower() and "sharepoint" in str(e.value).lower()
+    assert storage.persistent() is False
+    st = storage.status()
+    assert st["backend"] == "s3" and st["persistent"] is False and st["uploads_blocked"] is True and st["problem"]
+
+
+def test_the_upload_route_refuses_s3_too(world, monkeypatch):
+    client, db, root = world
+    monkeypatch.setenv("STORAGE_BACKEND", "s3")
+    r = client.post("/api/documents", headers=_boss(), data={"entity_type": "lead", "entity_id": "l1"},
+                    files={"file": ("a.png", b"\x89PNG\r\n\x1a\n", "image/png")})
+    assert r.status_code == 503 and "SharePoint" in r.json()["detail"]
+    assert asyncio.run(db.documents.count_documents({})) == 0
+
+
+def test_a_mistyped_backend_is_refused_not_quietly_treated_as_the_local_disk(monkeypatch, tmp_path):
+    monkeypatch.setattr(storage, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setenv("STORAGE_BACKEND", "sharepoit")
+    with pytest.raises(storage.StorageNotPersistent) as e:
+        storage.save("madio", "lead", "a.png", b"data")
+    assert "sharepoit" in str(e.value)
+    assert _files(tmp_path / "uploads") == []
+    monkeypatch.setenv("STORAGE_BACKEND", " SharePoint ")            # case and spaces are forgiven
+    assert storage._backend() == "sharepoint"
