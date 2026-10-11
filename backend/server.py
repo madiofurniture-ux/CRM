@@ -658,6 +658,64 @@ async def _scope_owners(user: dict, roles: list, module: str) -> Optional[list]:
     return [user.get("name", "")]
 
 
+# Which Role Manager modules a family of routes belongs to. A route that lists
+# several is open to a role holding ANY of them: a customer receipt is the sales
+# team's business and accounts' alike.
+RECEIPT_MODULES = ("sales", "invoice-gen", "cashbook")        # customer receipts, outstanding
+FINANCE_MODULES = ("invoice-gen", "cashbook")                 # split / direct-settlement payments
+REPORT_MODULES = ("analytics", "sales", "invoice-gen", "cashbook")   # company-wide reports
+
+
+async def _roles_if_needed(user: dict) -> list:
+    """The tenant's roles, fetched only for an account that has a Role to look up:
+    an administrator and an account without one (permissions.py) never need them."""
+    if user.get("role") == "admin" or not user.get("role_id"):
+        return []
+    return await _roles_for(user)
+
+
+async def _require_any_permission(modules: tuple, action: str, user: dict, *,
+                                  company_wide: bool = False) -> list:
+    """`_require_permission` for a route that more than one module legitimately
+    uses: allowed when the user's Role grants `action` on ANY of `modules`. Returns
+    the roles, like `_require_permission`.
+
+    `company_wide` is for a route that totals up everyone's records (reports,
+    receivables): a Role limited to its own or its team's records must not get the
+    whole company's figures, so the grant that lets it in has to cover "all"."""
+    roles = await _roles_if_needed(user)
+    for module in modules:
+        if perm.can(user, roles, module, action) and (
+                not company_wide or perm.scope_for(user, roles, module) == "all"):
+            return roles
+    raise HTTPException(
+        status_code=403,
+        detail=f"Not permitted: {action} {' / '.join(modules)}" + (" (all records)" if company_wide else ""))
+
+
+async def _in_scope(query: dict, user: dict, roles: list, module: str, owner_field: str) -> dict:
+    """The record-scope half of a grant, for a route that fetches one record by its
+    id: a record outside your scope (own / team) reads exactly as one that does not
+    exist, as it does on the make_crud routes."""
+    owners = await _scope_owners(user, roles, module)
+    return query if owners is None else {**query, owner_field: {"$in": owners}}
+
+
+async def _require_receipt_access(action: str, user: dict, sale_id: str = "") -> list:
+    """Recording or deleting a customer receipt: sales or accounts may, per their
+    Role. A Role limited to its own / team's orders (and holding no all-records
+    grant on the money modules) may only touch receipts against those orders."""
+    roles = await _require_any_permission(RECEIPT_MODULES, action, user)
+    if sale_id and user.get("role_id") and user.get("role") != "admin":
+        wide = any(perm.can(user, roles, m, action) and perm.scope_for(user, roles, m) == "all"
+                   for m in RECEIPT_MODULES)
+        owners = None if wide else await _scope_owners(user, roles, "sales")
+        if owners is not None and not await db.sales.find_one(
+                tenancy.scope({"id": sale_id, "by_user": {"$in": owners}}, "sales", user), {"_id": 1}):
+            raise HTTPException(status_code=404, detail="Sales order not found")
+    return roles
+
+
 # ---------- Personal-record visibility (tasks, meets) ----------
 # Tasks and meetings are personal records: your own to-do list and your own
 # calendar, not shared reference data like leads or inventory. The generic
@@ -728,7 +786,8 @@ async def _link(collection: str, doc: dict, user: dict, existing: dict | None = 
 def make_crud(router: APIRouter, base: str, collection: str, create_model, out_model,
               after_write=None, module: str = None, owner_field: str = None, on_create=None,
               normalize=None, redact=None, mask=None, personal: bool = False,
-              list_filters: tuple = (), entity: str = None, after_delete=None):
+              list_filters: tuple = (), entity: str = None, after_delete=None,
+              admin_writes: bool = False, write_module: str = None):
     """`after_write`, when given, runs after a successful create/update with the
     saved document and the acting user — for side effects that must stay in
     lockstep with this collection's own writes (e.g. leads syncing a
@@ -788,7 +847,18 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
 
     `entity` — when given, logs a create/update/delete row to record_activity()
     under this entity name, for the Audit Trail screen. Opt-in per collection.
+
+    `admin_writes` / `write_module` — for reference data that everyone reads (the
+    list stays open) but not everyone may change: create/update/delete need an
+    administrator, or the named module's create/edit/delete grant. Ignored when
+    `module` is given, which already gates all four routes.
     """
+    async def _check_writer(user: dict, action: str) -> None:
+        if admin_writes and user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Admin access required")
+        if write_module and not module:
+            await _require_permission(write_module, action, user)
+
     @router.get(f"/{base}")
     async def _list(request: Request = None, mask_other: bool = True,
                     user: dict = Depends(get_current_user)):
@@ -814,6 +884,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
 
     @router.post(f"/{base}")
     async def _create(payload: create_model, user: dict = Depends(get_current_user)):
+        await _check_writer(user, "create")
         if module:
             await _require_permission(module, "create", user)
         doc = payload.model_dump()
@@ -853,6 +924,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
     @router.put(f"/{base}/{{item_id}}")
     async def _update(item_id: str, payload: dict, mask_other: bool = True,
                       user: dict = Depends(get_current_user)):
+        await _check_writer(user, "edit")
         payload.pop("_id", None)
         payload.pop("id", None)
         payload.pop("tenant_id", None)   # a caller may never move a record between tenants
@@ -908,6 +980,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
 
     @router.delete(f"/{base}/{{item_id}}")
     async def _delete(item_id: str, user: dict = Depends(get_current_user)):
+        await _check_writer(user, "delete")
         # Scoped so one tenant can never delete another's record by id.
         owned = tenancy.scope({"id": item_id}, collection, user)
         existing = None
@@ -2240,8 +2313,9 @@ async def normalize_inventory(doc: dict, existing: dict | None, user: dict) -> N
     doc["vendor_code"] = v.get("code", "")
 
 
-make_crud(api, "vendors", "vendors", VendorCreate, Vendor, normalize=normalize_vendor, redact=redact_vendor)
-make_crud(api, "floors", "floors", FloorCreate, Floor, normalize=normalize_floor)
+make_crud(api, "vendors", "vendors", VendorCreate, Vendor, normalize=normalize_vendor, redact=redact_vendor,
+          write_module="inventory")
+make_crud(api, "floors", "floors", FloorCreate, Floor, normalize=normalize_floor, write_module="inventory")
 # visitors/leads/architects/quotes/sales/inventory/tasks/invoices/meets are
 # registered once, further down, with BOTH this file's normalize=/redact=
 # hooks and the permission-matrix module=/owner_field= kwargs merged in —
@@ -2575,9 +2649,13 @@ async def quote_followups(user: dict = Depends(get_current_user)):
     registration order, so if this came after the {quote_id} route, a request
     for /quotes/followups would match quote_id="followups" and 404 instead of
     ever reaching this handler."""
+    roles = await _require_permission("quotes", "view", user)
     q = tenancy.scope({}, "quotes", user)
     if user.get("role") != "admin":
-        q["by_user"] = user.get("name", "")
+        if user.get("role_id"):                 # a Role: its own / team / all scope decides
+            q = await _in_scope(q, user, roles, "quotes", "by_user")
+        else:                                   # no Role: own quotes only, as it always was
+            q["by_user"] = user.get("name", "")
     quotes = await db.quotes.find(q, {"_id": 0}).to_list(5000)
     sales = await db.sales.find(tenancy.scope({}, "sales", user), {"_id": 0}).to_list(5000)
     projects = await db.projects.find(tenancy.scope({}, "projects", user), {"_id": 0}).to_list(5000)
@@ -2605,11 +2683,7 @@ async def quote_followups(user: dict = Depends(get_current_user)):
 
 @api.get("/quotes/{quote_id}")
 async def get_quote(quote_id: str, user: dict = Depends(get_current_user)):
-    owned = tenancy.scope({"id": quote_id}, "quotes", user)
-    quote = await db.quotes.find_one(owned, {"_id": 0})
-    if not quote:
-        raise HTTPException(status_code=404, detail="Quote not found")
-    return quote
+    return await _quote_or_404(quote_id, user)
 
 
 def _render_quote_pdf(quote: dict, tenant: dict) -> bytes:
@@ -2810,10 +2884,7 @@ async def _branded_quote_pdf(quote: dict, lines: list, user: dict) -> bytes:
 
 @api.get("/quotes/{quote_id}/pdf")
 async def quote_pdf(quote_id: str, user: dict = Depends(get_current_user)):
-    owned = tenancy.scope({"id": quote_id}, "quotes", user)
-    quote = await db.quotes.find_one(owned, {"_id": 0})
-    if not quote:
-        raise HTTPException(status_code=404, detail="Quote not found")
+    quote = await _quote_or_404(quote_id, user)
     tenant = await db.tenants.find_one({"id": tenancy.tenant_of(user)}, {"_id": 0}) or {}
     version = int(quote.get("version") or 1)
     lines = [lc.calc_line(dict(l)) for l in await _quote_lines(quote_id, user)
@@ -5253,6 +5324,7 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
 # ---------- Outstanding report ----------
 @api.get("/outstanding")
 async def outstanding_report(user: dict = Depends(get_current_user)):
+    await _require_any_permission(RECEIPT_MODULES, "view", user, company_wide=True)
     sales = await db.sales.find(tenancy.scope({}, "sales", user), {"_id": 0}).to_list(5000)
     invoices = await db.invoices.find(tenancy.scope({}, "invoices", user), {"_id": 0}).to_list(5000)
     quotes = await db.quotes.find(tenancy.scope({}, "quotes", user), {"_id": 0}).to_list(5000)
@@ -6087,6 +6159,7 @@ async def dashboard_stats(user: dict = Depends(get_current_user)):
 
 @api.get("/reports/data-health")
 async def data_health_report(user: dict = Depends(get_current_user)):
+    await _require_any_permission(REPORT_MODULES, "view", user, company_wide=True)
     inventory, invoices, sales, leads = await asyncio.gather(
         db.inventory.find(tenancy.scope({}, "inventory", user), {"_id": 0}).to_list(5000),
         db.invoices.find(tenancy.scope({}, "invoices", user), {"_id": 0}).to_list(5000),
@@ -6103,6 +6176,7 @@ async def data_health_report(user: dict = Depends(get_current_user)):
 
 @api.get("/overview/command-centre")
 async def command_centre_overview_route(user: dict = Depends(get_current_user)):
+    await _require_any_permission(REPORT_MODULES, "view", user, company_wide=True)
     quotes, sales, projects, tasks = await asyncio.gather(
         db.quotes.find(tenancy.scope({}, "quotes", user),
                        {"_id": 0, "id": 1, "quote_no": 1, "customer": 1, "value": 1, "stage": 1,
@@ -6309,6 +6383,7 @@ async def analytics_pipeline(user: dict = Depends(get_current_user)):
     of the whole pipeline (bounded 0-100%) — not a ratio to the "New" stage,
     which is usually near-empty at any snapshot since leads move through it
     quickly, and would make later stages read as impossible ">100%"."""
+    await _require_any_permission(REPORT_MODULES, "view", user, company_wide=True)
     quotes = await db.quotes.find(tenancy.scope({}, "quotes", user), {"_id": 0}).to_list(5000)
     funnel = _calc_stage_split(quotes)
     total = sum(s["count"] for s in funnel) or 1
@@ -6323,6 +6398,7 @@ async def analytics_pipeline(user: dict = Depends(get_current_user)):
 async def analytics_revenue(user: dict = Depends(get_current_user)):
     """Revenue collected (paid) vs pending (balance_due) across sales and
     invoices — the two places money is actually owed to the business."""
+    await _require_any_permission(REPORT_MODULES, "view", user, company_wide=True)
     sales, invoices = await asyncio.gather(
         db.sales.find(tenancy.scope({}, "sales", user), {"_id": 0}).to_list(5000),
         db.invoices.find(tenancy.scope({}, "invoices", user), {"_id": 0}).to_list(5000),
@@ -6558,6 +6634,7 @@ async def _check_project_integrity(doc: dict, existing: dict | None, user: dict)
 
 @api.put("/projects/{project_id}/stage", response_model=dict)
 async def update_project_stage(project_id: str, data: ProjectStageUpdate, user=Depends(get_current_user)):
+    await _require_permission("projects", "edit", user)
     valid_stages = ["Survey", "Quoted", "Execution", "Review", "Closure", "Completed"]
     if data.stage not in valid_stages:
         raise HTTPException(400, f"Invalid stage. Must be one of: {valid_stages}")
@@ -7429,6 +7506,7 @@ async def search_stakeholders(query: str = "", role: str = "", user: dict = Depe
 # can't be undone by a later log that omits the field. -------
 @api.get("/projects/{project_id}/daily-logs")
 async def list_project_daily_logs(project_id: str, user: dict = Depends(get_current_user)):
+    await _require_permission("projects", "view", user)
     q = tenancy.scope({"project_id": project_id}, "project_daily_logs", user)
     return await db.project_daily_logs.find(q, {"_id": 0}).sort("log_date", 1).to_list(2000)
 
@@ -7436,9 +7514,10 @@ async def list_project_daily_logs(project_id: str, user: dict = Depends(get_curr
 @api.post("/projects/{project_id}/daily-logs")
 async def create_project_daily_log(project_id: str, payload: ProjectDailyLogCreate,
                                     user: dict = Depends(get_current_user)):
+    await _require_permission("projects", "edit", user)
     owned_project = tenancy.scope({"id": project_id}, "projects", user)
     project = await db.projects.find_one(owned_project, {"_id": 0, "completion_percentage": 1})
-    if not project:
+    if project is None:        # {} is a real project that has no completion_percentage yet
         raise HTTPException(404, "Project not found")
 
     if payload.current_milestone == "Production":
@@ -7479,6 +7558,8 @@ async def create_project_daily_log(project_id: str, payload: ProjectDailyLogCrea
 # than re-summing raw cashbook_entries. -------
 @api.get("/reports/division-pulse")
 async def division_pulse_report(user: dict = Depends(get_current_user)):
+    # The Projects screen shows this strip, so a Role that can open Projects needs it too.
+    await _require_any_permission(REPORT_MODULES + ("projects",), "view", user, company_wide=True)
     projects = await db.projects.find(
         tenancy.scope({}, "projects", user), {"_id": 0}).to_list(5000)
     cashbooks = await db.cashbooks.find(
@@ -7647,7 +7728,13 @@ async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> 
         doc.pop("cost_rate", None)          # can't set what you can't see
     merged = {**(existing or {}), **doc}
     quote = await db.quotes.find_one(tenancy.scope({"id": merged.get("quote_id")}, "quotes", user),
-                                     {"_id": 0, "tax_pct": 1, "division": 1}) or {}
+                                     {"_id": 0, "tax_pct": 1, "division": 1, "by_user": 1}) or {}
+    if quote and user.get("role_id") and user.get("role") != "admin":
+        # A line belongs to its quote: a Role limited to its own / team's quotes
+        # cannot add to or re-price someone else's.
+        owners = await _scope_owners(user, await _roles_for(user), "quotes")
+        if owners is not None and quote.get("by_user") not in owners:
+            raise HTTPException(status_code=404, detail="Quote not found")
     settings = await _quote_settings(user)
     preset = await _quote_preset_for(quote, user, settings)
     if merged.get("price_auto") and merged.get("sku"):
@@ -7677,9 +7764,10 @@ async def _quote_line_after_delete(existing: dict, user: dict) -> None:
 
 
 make_crud(api, "quote-lines", "quote_lines", QuoteLineCreate, QuoteLine, normalize=normalize_quote_line,
-          redact=_redact_quote_line, after_write=_quote_line_after_write, after_delete=_quote_line_after_delete)
-make_crud(api, "dw-openings", "dw_openings", DWOpeningCreate, DWOpening)
-make_crud(api, "commission-rules", "commission_rules", CommissionRuleCreate, CommissionRule)
+          redact=_redact_quote_line, after_write=_quote_line_after_write, after_delete=_quote_line_after_delete,
+          module="quotes")
+make_crud(api, "dw-openings", "dw_openings", DWOpeningCreate, DWOpening, module="quotes")
+make_crud(api, "commission-rules", "commission_rules", CommissionRuleCreate, CommissionRule, module="commissions")
 async def normalize_customer(doc: dict, existing: dict | None, user: dict) -> None:
     if existing is None:
         await rel.assign_code(db, doc, user)
@@ -7709,7 +7797,7 @@ make_crud(api, "customers", "customers", CustomerCreate, Customer, module="custo
 # not something one salesperson "owns") — "own"/"team" scope on the
 # Customers module currently behaves like "all". Documented limitation, not
 # silently swept under; a real fix needs an owner concept on Customer first.
-make_crud(api, "teams", "teams", TeamCreate, Team)
+make_crud(api, "teams", "teams", TeamCreate, Team, admin_writes=True)
 
 
 async def _audit(action: str, user: dict, detail: str = ""):
@@ -7777,26 +7865,26 @@ DEFAULT_ROLES = [
          "approve": True, "export": True, "scope": "all"}
         for m in ("leads", "customers", "quotes", "sales", "inventory", "visitors",
                   "architects", "tasks", "invoice-gen", "meetplan", "petty", "calls",
-                  "commissions", "cashbook", "record-contacts", "analytics")
+                  "commissions", "cashbook", "record-contacts", "analytics", "projects")
     ]},
     {"name": "Management", "permissions": [
         {"module": m, "view": True, "create": False, "edit": True, "delete": False,
          "approve": True, "export": True, "scope": "all"}
         for m in ("leads", "customers", "quotes", "sales", "inventory", "visitors",
                   "architects", "tasks", "invoice-gen", "meetplan", "petty", "calls",
-                  "commissions", "cashbook", "record-contacts", "analytics")
+                  "commissions", "cashbook", "record-contacts", "analytics", "projects")
     ]},
     {"name": "Sales Manager", "permissions": [
         {"module": m, "view": True, "create": True, "edit": True, "delete": False,
          "approve": True, "export": False, "scope": "team"}
         for m in ("leads", "customers", "quotes", "sales", "visitors", "architects",
-                  "tasks", "meetplan", "calls", "record-contacts", "analytics")
+                  "tasks", "meetplan", "calls", "record-contacts", "analytics", "projects")
     ]},
     {"name": "Salesperson", "permissions": [
         {"module": m, "view": True, "create": True, "edit": True, "delete": False,
          "approve": False, "export": False, "scope": "own"}
         for m in ("leads", "customers", "quotes", "sales", "visitors", "architects",
-                  "tasks", "meetplan", "calls", "record-contacts", "analytics")
+                  "tasks", "meetplan", "calls", "record-contacts", "analytics", "projects")
     ]},
     {"name": "Inventory", "permissions": [
         {"module": "inventory", "view": True, "create": True, "edit": True,
@@ -7807,6 +7895,10 @@ DEFAULT_ROLES = [
         {"module": m, "view": True, "create": True, "edit": True, "delete": False,
          "approve": True, "export": True, "scope": "all"}
         for m in ("petty", "invoice-gen", "commissions", "cashbook")
+    ] + [
+        # Accounts follows a project's payments and costing; it does not run the project.
+        {"module": "projects", "view": True, "create": False, "edit": False, "delete": False,
+         "approve": False, "export": False, "scope": "all"},
     ]},
     {"name": "Marketing", "permissions": []},
 ]
@@ -7832,7 +7924,8 @@ async def list_roles(user: dict = Depends(get_current_user)):
     return seeded
 
 
-make_crud(api, "roles", "roles", RoleCreate, Role, after_write=lambda doc, user: _audit("role_changed", user, doc.get("name", "")))
+make_crud(api, "roles", "roles", RoleCreate, Role, admin_writes=True,
+          after_write=lambda doc, user: _audit("role_changed", user, doc.get("name", "")))
 
 
 @api.get("/customers/search")
@@ -7882,10 +7975,14 @@ async def customer_resolver(q: str = "", user: dict = Depends(get_current_user))
 # lines_subtotal, needs_approval, quote_total); only the HTTP surface the
 # QuoteWorkspace page calls was missing, so the page 404'd on load.
 # ─────────────────────────────────────────────────────────────────────────
-async def _quote_or_404(quote_id: str, user: dict) -> dict:
-    """Tenant-scoped fetch: another tenant's id must read as 'not found'."""
-    q = await db.quotes.find_one(
-        tenancy.scope({"id": quote_id}, "quotes", user), {"_id": 0})
+async def _quote_or_404(quote_id: str, user: dict, action: str = "view") -> dict:
+    """Tenant-scoped fetch: another tenant's id must read as 'not found'. It is also
+    the Role gate for the quote routes that fetch one quote by id (the quotes
+    module, `action` on it, within the caller's own/team/all scope): a quote
+    outside that scope reads as 'not found' too."""
+    roles = await _require_permission("quotes", action, user)
+    query = await _in_scope(tenancy.scope({"id": quote_id}, "quotes", user), user, roles, "quotes", "by_user")
+    q = await db.quotes.find_one(query, {"_id": 0})
     if not q:
         raise HTTPException(status_code=404, detail="Quote not found")
     return q
@@ -8043,7 +8140,7 @@ async def quote_save_total(quote_id: str, payload: dict,
                            user: dict = Depends(get_current_user)):
     """Persist the discount (₹, or % with discount_pct), transport and GST
     rate, and the totals they imply, onto the quote."""
-    q = await _quote_or_404(quote_id, user)
+    q = await _quote_or_404(quote_id, user, "edit")
     version = int(q.get("version") or 1)
     lines = [lc.calc_line(dict(l)) for l in await _quote_lines(quote_id, user)
              if int(l.get("version") or 1) == version]
@@ -8468,7 +8565,7 @@ async def quote_revise(quote_id: str, user: dict = Depends(get_current_user)):
     enforced — while `status` is set to Sent, which is what quote_status reads
     first and what the screen promises ("reopens the quote as Sent").
     """
-    q = await _quote_or_404(quote_id, user)
+    q = await _quote_or_404(quote_id, user, "edit")
     cur = int(q.get("version") or 1)
     new_version = cur + 1
     carried = []
@@ -8503,12 +8600,14 @@ async def quote_revise(quote_id: str, user: dict = Depends(get_current_user)):
 
 @api.get("/dw-surveys")
 async def list_dw_surveys(user: dict = Depends(get_current_user)):
+    await _require_permission("quotes", "view", user)         # a D&W survey is the first step of a quote
     q = await fy_query("dw_surveys", user=user)
     return await db.dw_surveys.find(q, {"_id": 0}).sort("created_at", -1).to_list(2000)
 
 
 @api.post("/dw-surveys")
 async def create_dw_survey(payload: DWSurveyCreate, user: dict = Depends(get_current_user)):
+    await _require_permission("quotes", "create", user)
     doc = payload.model_dump()
     doc["id"] = new_id()
     doc["created_at"] = now_iso()
@@ -8527,6 +8626,7 @@ async def create_dw_survey(payload: DWSurveyCreate, user: dict = Depends(get_cur
 
 @api.put("/dw-surveys/{item_id}")
 async def update_dw_survey(item_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    await _require_permission("quotes", "edit", user)
     payload.pop("_id", None); payload.pop("id", None); payload.pop("tenant_id", None)
     stamp_fy(payload, "dw_surveys")
     owned = tenancy.scope({"id": item_id}, "dw_surveys", user)
@@ -8538,6 +8638,7 @@ async def update_dw_survey(item_id: str, payload: dict, user: dict = Depends(get
 
 @api.delete("/dw-surveys/{item_id}")
 async def delete_dw_survey(item_id: str, user: dict = Depends(get_current_user)):
+    await _require_permission("quotes", "delete", user)
     res = await db.dw_surveys.delete_one(tenancy.scope({"id": item_id}, "dw_surveys", user))
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Not found")
@@ -8556,6 +8657,7 @@ async def list_leads(user: dict = Depends(get_current_user)):
     return [_lead_out(r, user) for r in rows]
 @api.get("/payments")
 async def list_payments(user: dict = Depends(get_current_user)):
+    await _require_any_permission(RECEIPT_MODULES, "view", user, company_wide=True)
     q = await fy_query("payments", user=user)
     return await db.payments.find(q, {"_id": 0}).sort("created_at", -1).to_list(5000)
 
@@ -8622,6 +8724,7 @@ async def _settle_sale_balance(sale: dict, user: dict) -> dict:
 
 @api.post("/payments")
 async def create_payment(payload: PaymentCreate, user: dict = Depends(get_current_user)):
+    await _require_receipt_access("create", user, payload.against_sale_id or "")
     doc = payload.model_dump()
     doc["id"] = new_id()
     doc["created_at"] = now_iso()
@@ -8662,10 +8765,12 @@ async def delete_payment(item_id: str, user: dict = Depends(get_current_user)):
     otherwise a corrected/duplicate payment entry leaves the order (and any
     customer flag it triggered) permanently overstated as PAID.
     """
+    await _require_receipt_access("delete", user)
     owned = tenancy.scope({"id": item_id}, "payments", user)
     payment = await db.payments.find_one(owned, {"_id": 0})
     if not payment:
         raise HTTPException(status_code=404, detail="Not found")
+    await _require_receipt_access("delete", user, payment.get("against_sale_id") or "")
     res = await db.payments.delete_one(owned)
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Not found")
@@ -8699,6 +8804,7 @@ async def delete_payment(item_id: str, user: dict = Depends(get_current_user)):
 # see models.py's SplitPayment docstring for why. -------
 @api.post("/finance/payments")
 async def create_split_payment(payload: SplitPaymentCreate, user: dict = Depends(get_current_user)):
+    await _require_any_permission(FINANCE_MODULES, "create", user)
     doc = payload.model_dump()
     doc["id"] = new_id()
     doc["created_at"] = now_iso()
@@ -8758,6 +8864,7 @@ async def list_split_payments(mask_other: bool = True, user: dict = Depends(get_
     figure (see mask_settlement): leaving the true grand total in place
     would let any masked viewer recover the hidden Other amount by
     subtracting the still-visible bank-transfer leg from it."""
+    await _require_any_permission(FINANCE_MODULES, "view", user, company_wide=True)
     rows = await db.finance_payments.find(
         tenancy.scope({}, "finance_payments", user), {"_id": 0}).sort("created_at", -1).to_list(5000)
     rows = [normalize_settlement(r) for r in rows]
@@ -8798,6 +8905,7 @@ async def create_order_payment(payload: PaymentCreate, user: dict = Depends(get_
     callers keep their exact behaviour; this one always targets a sales
     order and always returns its PENDING/PARTIAL/PAID status.
     """
+    await _require_receipt_access("create", user, payload.against_sale_id or "")
     if not payload.against_sale_id:
         raise HTTPException(status_code=400, detail="against_sale_id is required")
     doc = payload.model_dump()
@@ -8994,41 +9102,58 @@ async def global_search(q: str = "", user: dict = Depends(get_current_user)):
     """One search box across the entities people actually look someone/something
     up by: customer (name/phone/alt_phone), lead (name/phone/reference),
     quotation, project, inventory (SKU/vendor code), Virtual Catalogue
-    products (MV- code / name), and team members."""
+    products (MV- code / name), and team members. Each kind is searched only if
+    the caller's Role may open that module (leads and quotations also within
+    their own / team / all scope), so the box never shows what a screen would
+    refuse."""
     q = q.strip()
     if len(q) < 2:
         return []
     import re as _re
     rx = {"$regex": _re.escape(q), "$options": "i"}
     results = []
+    roles = await _roles_if_needed(user)
+
+    def may(*modules: str) -> bool:
+        return any(perm.can(user, roles, m, "view") for m in modules)
 
     async def add(cursor, kind: str, title_field: str, subtitle_fn, limit=8):
         async for r in cursor.limit(limit):
             results.append({"type": kind, "id": r.get("id"), "title": r.get(title_field, ""),
                              "subtitle": subtitle_fn(r)})
 
-    await add(db.customers.find(tenancy.scope({"$or": [{"name": rx}, {"phone": rx}, {"alt_phone": rx}, {"email": rx},
-                                                       {"code": rx}, {"company": rx}]}, "customers", user), {"_id": 0}),
-              "customer", "name", lambda r: " · ".join(x for x in (r.get("code", ""), r.get("phone", ""), r.get("company", "")) if x))
-    await add(db.leads.find(tenancy.scope({"$or": [{"name": rx}, {"phone": rx}, {"reference": rx}, {"email": rx},
-                                                    {"whatsapp": rx}, {"id": q}]}, "leads", user), {"_id": 0}),
-              "lead", "name", lambda r: " · ".join(x for x in (r.get("phone", ""), r.get("stage", ""), r.get("division", "")) if x))
-    await add(db.quotes.find(tenancy.scope({"$or": [{"quote_no": rx}, {"customer": rx}]}, "quotes", user), {"_id": 0}),
-              "quotation", "quote_no", lambda r: f"{r.get('customer', '')} · ₹{r.get('grand_total') or r.get('value') or 0:,.0f}")
-    await add(db.projects.find(tenancy.scope({"$or": [{"project_no": rx}, {"customer": rx}, {"project_name": rx},
-                                                       {"phone": rx}]}, "projects", user), {"_id": 0}),
-              "project", "project_no", lambda r: " · ".join(x for x in (r.get("customer", ""), r.get("division", "")) if x))
-    await add(db.architects.find(tenancy.scope({"$or": [{"name": rx}, {"firm": rx}, {"phone": rx}, {"email": rx}]},
-                                               "architects", user), {"_id": 0}),
-              "architect", "name", lambda r: " · ".join(x for x in (r.get("firm", ""), r.get("phone", "")) if x))
-    await add(db.service_tickets.find(tenancy.scope({"$or": [{"ticket_no": rx}, {"customer": rx}, {"phone": rx},
-                                                              {"project_no": rx}]}, "service_tickets", user), {"_id": 0}),
-              "service_ticket", "ticket_no", lambda r: f"{r.get('customer', '')} · {r.get('status', '')}")
-    await add(db.inventory.find(tenancy.scope({"$or": [{"sku": rx}, {"vendor_code": rx}, {"name": rx}]}, "inventory", user), {"_id": 0}),
-              "inventory", "name", lambda r: f"SKU {r.get('sku', '')} · Vendor {r.get('vendor_code') or '—'}")
-    await add(db.virtual_items.find(tenancy.scope({"$or": [{"sku": rx}, {"name": rx}], "status": {"$ne": "Archived"}},
-                                                  "virtual_items", user), {"_id": 0, "images": 0, "thumb": 0}),
-              "virtual_item", "name", lambda r: f"{r.get('sku', '')} · made to order")
+    if may("customers"):
+        await add(db.customers.find(tenancy.scope({"$or": [{"name": rx}, {"phone": rx}, {"alt_phone": rx}, {"email": rx},
+                                                           {"code": rx}, {"company": rx}]}, "customers", user), {"_id": 0}),
+                  "customer", "name", lambda r: " · ".join(x for x in (r.get("code", ""), r.get("phone", ""), r.get("company", "")) if x))
+    if may("leads"):
+        lead_q = tenancy.scope({"$or": [{"name": rx}, {"phone": rx}, {"reference": rx}, {"email": rx},
+                                        {"whatsapp": rx}, {"id": q}]}, "leads", user)
+        await add(db.leads.find(await _in_scope(lead_q, user, roles, "leads", "assigned_to"), {"_id": 0}),
+                  "lead", "name", lambda r: " · ".join(x for x in (r.get("phone", ""), r.get("stage", ""), r.get("division", "")) if x))
+    if may("quotes"):
+        quote_q = tenancy.scope({"$or": [{"quote_no": rx}, {"customer": rx}]}, "quotes", user)
+        await add(db.quotes.find(await _in_scope(quote_q, user, roles, "quotes", "by_user"), {"_id": 0}),
+                  "quotation", "quote_no", lambda r: f"{r.get('customer', '')} · ₹{r.get('grand_total') or r.get('value') or 0:,.0f}")
+    if may("projects"):
+        await add(db.projects.find(tenancy.scope({"$or": [{"project_no": rx}, {"customer": rx}, {"project_name": rx},
+                                                           {"phone": rx}]}, "projects", user), {"_id": 0}),
+                  "project", "project_no", lambda r: " · ".join(x for x in (r.get("customer", ""), r.get("division", "")) if x))
+    if may("architects"):
+        await add(db.architects.find(tenancy.scope({"$or": [{"name": rx}, {"firm": rx}, {"phone": rx}, {"email": rx}]},
+                                                   "architects", user), {"_id": 0}),
+                  "architect", "name", lambda r: " · ".join(x for x in (r.get("firm", ""), r.get("phone", "")) if x))
+    if may("projects"):
+        await add(db.service_tickets.find(tenancy.scope({"$or": [{"ticket_no": rx}, {"customer": rx}, {"phone": rx},
+                                                                  {"project_no": rx}]}, "service_tickets", user), {"_id": 0}),
+                  "service_ticket", "ticket_no", lambda r: f"{r.get('customer', '')} · {r.get('status', '')}")
+    if may("inventory"):
+        await add(db.inventory.find(tenancy.scope({"$or": [{"sku": rx}, {"vendor_code": rx}, {"name": rx}]}, "inventory", user), {"_id": 0}),
+                  "inventory", "name", lambda r: f"SKU {r.get('sku', '')} · Vendor {r.get('vendor_code') or '—'}")
+    if may("quotes", "visitors", "leads"):          # the showroom catalogue's own audience
+        await add(db.virtual_items.find(tenancy.scope({"$or": [{"sku": rx}, {"name": rx}], "status": {"$ne": "Archived"}},
+                                                      "virtual_items", user), {"_id": 0, "images": 0, "thumb": 0}),
+                  "virtual_item", "name", lambda r: f"{r.get('sku', '')} · made to order")
     await add(db.users.find({"tenant_id": tenancy.tenant_of(user) or "__no_tenant__", "name": rx}, {"_id": 0}),
               "employee", "name", lambda r: r.get("role", ""))
     return results
@@ -9036,6 +9161,7 @@ async def global_search(q: str = "", user: dict = Depends(get_current_user)):
 
 @api.get("/reports")
 async def reports(period: str = "thisweek", user: dict = Depends(get_current_user)):
+    await _require_any_permission(REPORT_MODULES, "view", user, company_wide=True)
     leads = await db.leads.find(tenancy.scope({}, "leads", user), {"_id": 0}).to_list(5000)
     quotes = await db.quotes.find(tenancy.scope({}, "quotes", user), {"_id": 0}).to_list(5000)
     sales = await db.sales.find(tenancy.scope({}, "sales", user), {"_id": 0}).to_list(5000)
@@ -9336,26 +9462,50 @@ async def csv_import_commit(entity: str, file: UploadFile = File(...), mapping: 
 
 @api.get("/journey/{phone}")
 async def journey(phone: str, user: dict = Depends(get_current_user)):
-    visitors = await db.visitors.find(tenancy.scope({}, "visitors", user), {"_id": 0}).to_list(5000)
-    leads = await db.leads.find(tenancy.scope({}, "leads", user), {"_id": 0}).to_list(5000)
-    quotes = await db.quotes.find(tenancy.scope({}, "quotes", user), {"_id": 0}).to_list(5000)
-    sales = await db.sales.find(tenancy.scope({}, "sales", user), {"_id": 0}).to_list(5000)
-    payments = await db.payments.find(tenancy.scope({}, "payments", user), {"_id": 0}).to_list(5000)
-    projects = await db.projects.find(tenancy.scope({}, "projects", user), {"_id": 0}).to_list(5000)
-    customers = await db.customers.find(tenancy.scope({}, "customers", user), {"_id": 0}).to_list(5000)
-    dw_surveys = await db.dw_surveys.find(tenancy.scope({}, "dw_surveys", user), {"_id": 0}).to_list(5000)
+    """One customer's whole story by phone. It stitches records from many modules
+    together, so each section is built only from what the caller's Role may open
+    (and, for leads / quotes / sales, only within their own / team / all scope); a
+    Role that may open none of them gets a 403, not an empty page."""
+    roles = await _roles_if_needed(user)
+
+    def may(*modules: str) -> bool:
+        return any(perm.can(user, roles, m, "view") for m in modules)
+
+    open_ = {"visitors": may("visitors"), "leads": may("leads"), "quotes": may("quotes"), "sales": may("sales"),
+             "payments": may(*RECEIPT_MODULES), "projects": may("projects"), "customers": may("customers"),
+             "dw_surveys": may("quotes"), "tasks": may("tasks"), "activities": may("leads", "customers", "visitors"),
+             "whatsapp": may("leads", "customers", "sales"), "incentives": may("commissions")}
+    if not any(open_.values()):
+        raise HTTPException(status_code=403, detail="Not permitted: view customer journey")
+
+    async def rows(coll: str, ok: bool, module: str = "", owner_field: str = "") -> list:
+        if not ok:
+            return []
+        query = tenancy.scope({}, coll, user)
+        if module:
+            query = await _in_scope(query, user, roles, module, owner_field)
+        return await db[coll].find(query, {"_id": 0}).to_list(5000)
+
+    visitors = await rows("visitors", open_["visitors"])
+    leads = await rows("leads", open_["leads"], "leads", "assigned_to")
+    quotes = await rows("quotes", open_["quotes"], "quotes", "by_user")
+    sales = await rows("sales", open_["sales"], "sales", "by_user")
+    payments = await rows("payments", open_["payments"])
+    projects = await rows("projects", open_["projects"])
+    customers = await rows("customers", open_["customers"])
+    dw_surveys = await rows("dw_surveys", open_["dw_surveys"])
     out = lc.build_journey(
         phone, visitors=visitors, leads=leads, quotes=quotes, sales=sales, payments=payments,
-        activities=await db.activities.find(tenancy.scope({}, "activities", user), {"_id": 0}).to_list(5000),
+        activities=await rows("activities", open_["activities"]),
     )
     out["pipeline"] = lc.build_pipeline(
         phone, leads=leads, quotes=quotes, sales=sales, payments=payments,
-        tasks=await db.tasks.find(tenancy.scope({}, "tasks", user), {"_id": 0}).to_list(5000),
+        tasks=await rows("tasks", open_["tasks"]),
         projects=projects, customers=customers,
     )
-    out["whatsapp_messages"] = await db.whatsapp_messages.find(
+    out["whatsapp_messages"] = (await db.whatsapp_messages.find(
         tenancy.scope({"phone": phone}, "whatsapp_messages", user), {"_id": 0}
-    ).sort("created_at", 1).to_list(500)
+    ).sort("created_at", 1).to_list(500)) if open_["whatsapp"] else []
     # Record Chain screen needs the raw linked records, not just journey's
     # flattened timeline strings — one of each, phone-matched (a customer
     # only ever has one visitor/project/survey record in this data model).
@@ -9371,7 +9521,7 @@ async def journey(phone: str, user: dict = Depends(get_current_user)):
     # it is deliberately left out here; the frontend marks that step
     # "not tracked per customer" rather than fabricating a link.
     quote_ids = {q["id"] for q in quotes if lc.phone_key(q.get("phone")) == key}
-    if project or quote_ids:
+    if open_["incentives"] and (project or quote_ids):
         payouts_q: dict = {"$or": [{"project_id": (project or {}).get("id", "__none__")},
                                     {"quote_id": {"$in": list(quote_ids) or ["__none__"]}}]}
         out["incentives"] = await db.commission_payouts.find(
@@ -9387,6 +9537,8 @@ async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user
     (a lead with this phone can already exist independently of this visitor —
     walked in AND enquired some other way, or messy pre-existing data;
     converting should link to it rather than duplicate it)."""
+    await _require_permission("visitors", "edit", user)          # the visitor is marked Qualified
+    await _require_permission("leads", "create", user)
     visitor = await db.visitors.find_one(tenancy.scope({"id": visitor_id}, "visitors", user), {"_id": 0})
     if not visitor:
         raise HTTPException(status_code=404, detail="Visitor not found")
@@ -9439,7 +9591,10 @@ async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user
 
 @api.post("/convert/lead-to-quote/{lead_id}")
 async def lead_to_quote(lead_id: str, user: dict = Depends(get_current_user)):
-    lead = await db.leads.find_one(tenancy.scope({"id": lead_id}, "leads", user), {"_id": 0})
+    roles = await _require_permission("leads", "edit", user)     # the lead moves to Quoted
+    await _require_permission("quotes", "create", user)
+    lead = await db.leads.find_one(
+        await _in_scope(tenancy.scope({"id": lead_id}, "leads", user), user, roles, "leads", "assigned_to"), {"_id": 0})
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
     existing = await db.quotes.find(
@@ -9485,7 +9640,10 @@ async def start_project(lead_id: str, user: dict = Depends(get_current_user)):
     later adopts this same project by lead_id instead of creating a second
     one once the deal reaches a sale.
     """
-    lead = await db.leads.find_one(tenancy.scope({"id": lead_id}, "leads", user), {"_id": 0})
+    roles = await _require_permission("leads", "edit", user)     # the lead gets its project_id
+    await _require_permission("projects", "create", user)
+    lead = await db.leads.find_one(
+        await _in_scope(tenancy.scope({"id": lead_id}, "leads", user), user, roles, "leads", "assigned_to"), {"_id": 0})
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
     existing = await db.projects.find_one(
@@ -9536,6 +9694,7 @@ async def quote_to_sale(quote_id: str, user: dict = Depends(require_admin)):
 
 @api.post("/convert/survey-to-quote/{survey_id}")
 async def survey_to_quote(survey_id: str, user: dict = Depends(get_current_user)):
+    await _require_permission("quotes", "create", user)
     survey = await db.dw_surveys.find_one(
         tenancy.scope({"id": survey_id}, "dw_surveys", user), {"_id": 0})
     if not survey:
