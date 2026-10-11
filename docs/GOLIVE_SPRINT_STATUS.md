@@ -316,7 +316,7 @@ Cost and margin, incentive, petty-cash budget and the pulse's site spend are sho
 | CI HTTP step (e2e + isolation) | e2e **125 passed / 0 failed / 0 skipped** (now includes the migration flow); isolation **36 / 0 / 0 / 0** |
 | Frontend `CI=true npm run build` | exit 0, "Compiled successfully" |
 | Tenant guard step | exit 0 |
-| GitHub Actions on the exact release commit | see the section below, filled in after the push |
+| GitHub Actions on the exact release commit | run `38126290668` on `e783f01`: jobs `test` and `frontend` both success. (This note is a later docs-only commit, checked by its own run.) |
 
 ### 5. What did not happen, and why
 * Repository made private / `main` protected: proxy refusal; manual steps given.
