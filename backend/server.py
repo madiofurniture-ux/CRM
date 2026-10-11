@@ -2942,8 +2942,43 @@ async def _sale_after_write(doc: dict, user: dict):
         await _release_sale_reservation(doc["id"], user, why=f"{doc.get('sale_no', 'Order')} cancelled")
 
 
+async def normalize_sale(doc: dict, existing: dict | None, user: dict) -> None:
+    """`paid`, `balance` and `status` follow from the payments recorded against an order, so
+    "paid in full" cannot exist with no payment behind it. Staff cannot type them (an unchanged
+    value resent by an edit form is fine); an administrator may correct `paid` (a sale loaded
+    from a spreadsheet, say), and the balance and status are then derived from it, never typed.
+    Nothing is recomputed unless the value or `paid` changes, so an unrelated edit leaves the
+    stored figures alone."""
+    prev = existing or {}
+    is_admin = (user or {}).get("role") == "admin"
+    if existing is None:
+        value = lc.money(doc.get("value"))
+        tries = (lc.money(doc.get("paid")) != 0 or str(doc.get("status") or "PENDING") != "PENDING"
+                 or lc.money(doc.get("balance")) not in (0.0, value))
+        new_paid = lc.money(doc.get("paid")) if is_admin else 0.0
+        recompute = True
+    else:
+        tries = any(f in doc and (str(doc[f]) != str(prev.get(f)) if f == "status"
+                                  else lc.money(doc[f]) != lc.money(prev.get(f)))
+                    for f in ("paid", "balance", "status"))
+        value = lc.money(doc.get("value", prev.get("value")))
+        paid_edit = is_admin and "paid" in doc and lc.money(doc["paid"]) != lc.money(prev.get("paid"))
+        new_paid = lc.money(doc["paid"]) if paid_edit else lc.money(prev.get("paid"))
+        recompute = paid_edit or ("value" in doc and lc.money(doc["value"]) != lc.money(prev.get("value")))
+    if tries and not is_admin:
+        raise HTTPException(status_code=400, detail=(
+            "Paid, balance and status follow from the payments recorded against the order. "
+            "Record a payment (Outstanding → Record payment) instead of typing them."))
+    for f in ("paid", "balance", "status"):
+        doc.pop(f, None)
+    if recompute:
+        doc["paid"] = new_paid
+        doc["balance"], doc["status"] = lc.sale_payment_state(value, new_paid)
+
+
 make_crud(api, "sales", "sales", SaleCreate, Sale, module="sales", owner_field="by_user",
-          on_create=_notify_order_confirmed, entity="sale", after_write=_sale_after_write)
+          on_create=_notify_order_confirmed, entity="sale", after_write=_sale_after_write,
+          normalize=normalize_sale)
 make_crud(api, "inventory", "inventory", InventoryCreate, InventoryItem, module="inventory",
           normalize=normalize_inventory, redact=redact_inventory, entity="inventory")
 
@@ -4260,8 +4295,8 @@ async def _money_request_or_404(request_id: str, user: dict, *, is_finance: bool
 def _with_actions(req: dict, user: dict, is_finance: bool) -> dict:
     step = ex.pending_step(req)
     return {**req, "waiting_on": step,
-            "can_decide": ex.can_decide(step, user, is_finance=is_finance),
-            "can_transfer": req.get("status") == "Pending transfer" and is_finance,
+            "can_decide": ex.can_decide(step, user, is_finance=is_finance, req=req),
+            "can_transfer": req.get("status") == "Pending transfer" and is_finance and not ex.raised_by_self(req, user),
             "can_cancel": req.get("status") == "Pending review" and req.get("raised_by_id") == user.get("id")}
 
 
@@ -4298,7 +4333,7 @@ async def money_requests_summary(user: dict = Depends(get_current_user)):
     is_fin = await _is_finance(user)
     rows = await db.money_requests.find(
         tenancy.scope(ex.visible_query(user, is_finance=is_fin), "money_requests", user),
-        {"_id": 0, "status": 1, "amount": 1, "approvals": 1}).to_list(20000)
+        {"_id": 0, "status": 1, "amount": 1, "approvals": 1, "raised_by_id": 1}).to_list(20000)
     return {**ex.summarize(rows, user, is_finance=is_fin), "is_finance": is_fin}
 
 
@@ -4378,7 +4413,9 @@ async def _decide_money_request(request_id: str, payload: dict, user: dict, appr
     step = ex.pending_step(req)
     if not step:
         raise HTTPException(status_code=400, detail="This request isn't waiting for approval.")
-    if not ex.can_decide(step, user, is_finance=is_fin):
+    if ex.raised_by_self(req, user):
+        raise HTTPException(status_code=403, detail="You can't approve or reject a request you raised yourself. Someone else has to decide it.")
+    if not ex.can_decide(step, user, is_finance=is_fin, req=req):
         who = step.get("approver_name") if step["level"] == "manager" else "the finance team"
         raise HTTPException(status_code=403, detail=f"This request is waiting on {who}.")
     note = str((payload or {}).get("note") or "").strip()
@@ -4427,6 +4464,8 @@ async def transfer_money_request(request_id: str, payload: MoneyRequestTransfer,
     if not is_fin:
         raise HTTPException(status_code=403, detail="Only the finance team can record a transfer.")
     req, owned = await _money_request_or_404(request_id, user, is_finance=is_fin)
+    if ex.raised_by_self(req, user):
+        raise HTTPException(status_code=403, detail="You can't pay out a request you raised yourself. Ask another member of the finance team.")
     if req.get("status") != "Pending transfer":
         raise HTTPException(status_code=400, detail="Only a fully approved request can be transferred.")
     utr = str(payload.utr or "").strip()
@@ -8578,6 +8617,10 @@ async def quote_approve(quote_id: str, payload: dict,
     """
     quote = await _quote_or_404(quote_id, user)
     ok = bool(payload.get("approved", True))
+    if not ok:
+        sale = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user), {"_id": 0, "sale_no": 1})
+        if sale:
+            raise HTTPException(status_code=409, detail=f"This quote is already converted to sales order {sale.get('sale_no', '')}, so it can't be rejected.")
     upd = {"approval": "approved" if ok else "rejected",
            "approved_by": (user.get("username") or "") if ok else "",
            "approved_at": now_iso() if ok else ""}
@@ -8763,9 +8806,23 @@ async def _settle_sale_balance(sale: dict, user: dict) -> dict:
     return out or sale
 
 
+async def _check_payment_links(doc: dict, user: dict) -> None:
+    """A payment must be for something, and against records that exist in this company: otherwise
+    it is saved as an orphan that no order or invoice will ever show."""
+    if lc.money(doc.get("amount")) <= 0:
+        raise HTTPException(status_code=400, detail="A payment must be for more than zero.")
+    if doc.get("against_sale_id") and not await db.sales.find_one(
+            tenancy.scope({"id": doc["against_sale_id"]}, "sales", user), {"_id": 1}):
+        raise HTTPException(status_code=404, detail="Sales order not found")
+    if doc.get("against_invoice_id") and not await db.invoices.find_one(
+            tenancy.scope({"id": doc["against_invoice_id"]}, "invoices", user), {"_id": 1}):
+        raise HTTPException(status_code=404, detail="Invoice not found")
+
+
 @api.post("/payments")
 async def create_payment(payload: PaymentCreate, user: dict = Depends(get_current_user)):
     await _require_receipt_access("create", user, payload.against_sale_id or "")
+    await _check_payment_links(payload.model_dump(), user)
     doc = payload.model_dump()
     doc["id"] = new_id()
     doc["created_at"] = now_iso()
@@ -8852,6 +8909,10 @@ async def create_split_payment(payload: SplitPaymentCreate, user: dict = Depends
     doc["status"] = "RECORDED"
 
     bt = doc.get("bank_transfer_component")
+    other_in = doc.get("other_component")
+    if (bt and (lc.money(bt.get("taxable_amount")) < 0 or not 0 <= lc.money(bt.get("gst_rate")) <= 100)) \
+            or (other_in and lc.money(other_in.get("other_amount")) < 0):
+        raise HTTPException(status_code=400, detail="Amounts can't be negative, and GST must be between 0 and 100%.")
     bt_total = 0.0
     if bt:
         taxable = round(lc.money(bt.get("taxable_amount")), 2)
@@ -8868,6 +8929,8 @@ async def create_split_payment(payload: SplitPaymentCreate, user: dict = Depends
         doc["other_component"] = other
 
     doc["total_collected"] = round(bt_total + other_amount, 2)
+    if doc["total_collected"] <= 0:
+        raise HTTPException(status_code=400, detail="A payment must be for more than zero.")
     tenancy.stamp(doc, "finance_payments", user)
     await db.finance_payments.insert_one(dict(doc))
     doc.pop("_id", None)
@@ -8949,6 +9012,7 @@ async def create_order_payment(payload: PaymentCreate, user: dict = Depends(get_
     await _require_receipt_access("create", user, payload.against_sale_id or "")
     if not payload.against_sale_id:
         raise HTTPException(status_code=400, detail="against_sale_id is required")
+    await _check_payment_links(payload.model_dump(), user)        # a missing order is a 404 before anything is saved
     doc = payload.model_dump()
     doc["id"] = new_id()
     doc["created_at"] = now_iso()
@@ -9008,9 +9072,14 @@ async def create_stock_movement(payload: StockMovementCreate, user: dict = Depen
     if doc["type"] == "Transfer" and (not doc.get("to_warehouse") or doc["to_warehouse"] == doc.get("warehouse")):
         raise HTTPException(status_code=400, detail="A transfer needs a different destination location")
     product = await db.inventory.find_one(
-        tenancy.scope({"sku": doc.get("product_id")}, "inventory", user), {"_id": 0, "id": 1})
+        tenancy.scope({"sku": doc.get("product_id")}, "inventory", user), {"_id": 0, "id": 1, "qty": 1})
     if not product:
         raise HTTPException(status_code=400, detail="Product (SKU) not found in inventory")
+    on_hand = lc.money(product.get("qty"))
+    if lc.signed_qty(doc) < 0 and on_hand + lc.signed_qty(doc) < 0:
+        raise HTTPException(status_code=400, detail=(
+            f"Only {on_hand:g} on hand, so {abs(lc.signed_qty(doc)):g} can't be taken out. "
+            "Receive the stock first, or correct the quantity."))
     doc["id"] = new_id()
     doc["created_at"] = now_iso()
     if not doc.get("date"):
@@ -9041,8 +9110,17 @@ async def delete_stock_movement(item_id: str, user: dict = Depends(get_current_u
     existing = await db.stock_movements.find_one(owned, {"_id": 0})
     if not existing:
         raise HTTPException(status_code=404, detail="Not found")
+    reversal = -lc.signed_qty(existing)
+    if reversal < 0:
+        item = await db.inventory.find_one(tenancy.scope({"sku": existing.get("product_id")}, "inventory", user),
+                                           {"_id": 0, "qty": 1})
+        on_hand = lc.money((item or {}).get("qty"))
+        if item is not None and on_hand + reversal < 0:
+            raise HTTPException(status_code=400, detail=(
+                f"Only {on_hand:g} on hand, so this movement can't be removed: that stock has since been used. "
+                "Remove the later movements first."))
     await db.stock_movements.delete_one(owned)
-    await _bump_item_qty(existing.get("product_id"), -lc.signed_qty(existing), user)
+    await _bump_item_qty(existing.get("product_id"), reversal, user)
     await record_activity("stock_movement", item_id, "delete", user, before=existing)
     return {"ok": True}
 
@@ -9730,6 +9808,12 @@ async def quote_to_sale(quote_id: str, user: dict = Depends(require_admin)):
     quote = await db.quotes.find_one(tenancy.scope({"id": quote_id}, "quotes", user), {"_id": 0})
     if not quote:
         raise HTTPException(status_code=404, detail="Quote not found")
+    # A discount past the threshold is closed by Approve (which converts it). Converting around the
+    # approval would leave an order standing on a quote that still says "pending" or "rejected".
+    if str(quote.get("approval") or "") == "pending":
+        raise HTTPException(status_code=400, detail="This quote's discount is awaiting approval. Approve it (admin) to convert it.")
+    if str(quote.get("approval") or "") == "rejected":
+        raise HTTPException(status_code=400, detail="This quote's discount was rejected, so it can't be converted.")
     sale, _project = await _generate_sales_order_and_project(quote, user)
     await db.quotes.update_one(tenancy.scope({"id": quote_id}, "quotes", user),
                                {"$set": {"stage": "Adv Received", "status": "Won"}})

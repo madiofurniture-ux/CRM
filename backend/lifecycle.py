@@ -246,6 +246,18 @@ def next_quote_no(quotes: Iterable[dict]) -> str:
     return f"{prefix}{_max_suffix(quotes, 'quote_no', prefix) + 1:03d}"
 
 
+def sale_payment_state(value: Any, paid: Any) -> tuple[float, str]:
+    """(balance, status) of an order from its value and what has been received against it.
+    Nothing received is PENDING (even for a zero-value order); everything covered is PAID;
+    anything in between is PARTIAL. An overpayment closes the balance at 0 and leaves `paid`
+    showing the cash actually received."""
+    value, paid = money(value), money(paid)
+    balance = max(0.0, value - paid)
+    if paid <= 0:
+        return balance, "PENDING"
+    return balance, "PAID" if balance == 0 else "PARTIAL"
+
+
 def next_sale_no(sales: Iterable[dict]) -> str:
     """MF NNN — one running series, never restarted."""
     top = 0

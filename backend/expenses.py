@@ -116,12 +116,20 @@ def pending_step(req: dict) -> Optional[dict]:
     return next((s for s in req.get("approvals") or [] if s.get("status") == "pending"), None)
 
 
-def can_decide(step: Optional[dict], user: dict, *, is_finance: bool) -> bool:
+def raised_by_self(req: Optional[dict], user: dict) -> bool:
+    """Is this the user's own request? Nobody but an administrator approves, or pays out,
+    money they asked for themselves."""
+    return bool(req) and req.get("raised_by_id") == user.get("id") and user.get("role") != "admin"
+
+
+def can_decide(step: Optional[dict], user: dict, *, is_finance: bool, req: Optional[dict] = None) -> bool:
     """May `user` approve/reject the step waiting on a request right now?"""
     if not step:
         return False
     if user.get("role") == "admin":
         return True
+    if raised_by_self(req, user):
+        return False
     if step["level"] == "manager":
         return step.get("approver_id") == user.get("id")
     return is_finance
@@ -172,8 +180,8 @@ def summarize(requests: Iterable[dict], user: dict, *, is_finance: bool) -> dict
         if s in counts:
             counts[s] += 1
             amounts[s] += lc.money(r.get("amount"))
-        if can_decide(pending_step(r), user, is_finance=is_finance) or \
-                (s == "Pending transfer" and (is_finance or user.get("role") == "admin")):
+        if can_decide(pending_step(r), user, is_finance=is_finance, req=r) or \
+                (s == "Pending transfer" and (is_finance or user.get("role") == "admin") and not raised_by_self(r, user)):
             assigned += 1
     return {"counts": counts, "amounts": {k: round(v, 2) for k, v in amounts.items()},
             "assigned_to_me": assigned, "total": sum(counts.values())}
