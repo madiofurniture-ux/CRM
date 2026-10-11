@@ -43,10 +43,20 @@ jobs:
       - name: HTTP / tenant-isolation tests
         working-directory: backend
         run: |
+          # seed.py never hardcodes a PIN: roles without a SEED_PINS entry get random ones
+          # and the scripts' login fails with 401 (the job was red on every run for that
+          # reason). Make throwaway PINs for this run; the server below is an in-memory
+          # database that dies with the job.
+          export E2E_ADMIN_PIN=$(python -c "import secrets; print(secrets.randbelow(9000) + 1000)")
+          export E2E_USER_PIN=$(python -c "import secrets; print(secrets.randbelow(9000) + 1000)")
+          export SEED_PINS="Admin:${E2E_ADMIN_PIN},MF:${E2E_USER_PIN}"
           python tests/run_local_server.py --port 8899 &
           for i in $(seq 1 30); do
             curl -sf http://127.0.0.1:8899/ >/dev/null 2>&1 && break
             sleep 1
           done
-          python tests/test_api_e2e.py --base http://127.0.0.1:8899
-          python tests/test_tenant_isolation_api.py --base http://127.0.0.1:8899
+          # Run both and fail if either fails: one broken script must not hide the other.
+          status=0
+          python tests/test_api_e2e.py --base http://127.0.0.1:8899 || status=1
+          python tests/test_tenant_isolation_api.py --base http://127.0.0.1:8899 || status=1
+          exit $status

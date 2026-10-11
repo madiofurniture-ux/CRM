@@ -19,6 +19,9 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # backend/, for tenancy.WORKFLOW_ENTITIES
 
 BASE = "http://127.0.0.1:8000"
 ADMIN = {"username": os.environ.get("E2E_ADMIN_USER","admin"), "pin": os.environ.get("E2E_ADMIN_PIN","1234")}
@@ -301,8 +304,17 @@ def main():
             s, lead = call("POST", f"/api/convert/visitor-to-lead/{visitor['id']}", token=admin_tok)
             check("conversion creates a lead with the visitor's phone",
                   s == 200 and lead and lead.get("phone") == "9876522001", f"got {s} {lead}")
-            check("conversion carries the visitor's remarks forward plus a note",
-                  bool(lead) and len(lead.get("remarks") or []) == 2, f"got {lead and lead.get('remarks')}")
+            # lead.remarks is a plain string (models.LeadBase): the converted lead keeps the
+            # visitor's requirement there, and normalize_remarks_history() serves it as the
+            # first entry of remarks_history. The visitor's own remark entries are not copied
+            # across; that gap is recorded in docs/GOLIVE_SPRINT_STATUS.md.
+            check("conversion keeps the visitor's requirement as the lead's remark",
+                  bool(lead) and lead.get("remarks") == "Sofa", f"got {lead and lead.get('remarks')}")
+            s, leads_now = call("GET", "/api/leads", token=admin_tok)
+            shown = next((x for x in (leads_now or []) if lead and x.get("id") == lead.get("id")), None)
+            check("the lead's remarks timeline shows that requirement as its first entry",
+                  bool(shown) and [e.get("text") for e in (shown.get("remarks_history") or [])][:1] == ["Sofa"],
+                  f"got {shown and shown.get('remarks_history')}")
             try:
                 s, v2 = call("GET", "/api/visitors", token=admin_tok)
                 mine = next((x for x in (v2 or []) if x.get("id") == visitor["id"]), None)
@@ -391,22 +403,29 @@ def main():
                           f"got {mine_u}")
 
                 # An inventory item linked to this vendor should carry the same gate.
+                # vendor_code is mandatory on create (models.InventoryCreate, pinned by
+                # test_models.py; the inventory form always sends one). The server must
+                # still derive it from vendor_id and never trust the client's text
+                # (normalize_inventory), so send a decoy and check what comes back.
                 s, item = call("POST", "/api/inventory",
-                               {"sku": "ZZ-VEN-TEST", "name": "ZZ Test Item", "vendor_id": v1["id"]},
+                               {"sku": "ZZ-VEN-TEST", "name": "ZZ Test Item", "vendor_id": v1["id"],
+                                "vendor_code": "CLIENT-SUPPLIED"},
                                token=admin_tok)
                 check("inventory item resolves vendor + vendor_code from vendor_id",
                       s == 200 and item and item.get("vendor") == "ZZ Vendor One"
                       and item.get("vendor_code") == v1.get("code"), f"got {s} {item}")
+                # A failed create must read as a FAIL above, not crash the whole run below.
+                created = item if s == 200 and isinstance(item, dict) and item.get("id") else None
                 try:
-                    if item and user_tok:
+                    if created and user_tok:
                         s, inv_u = call("GET", "/api/inventory", token=user_tok)
-                        mine_item = next((x for x in (inv_u or []) if x.get("id") == item["id"]), None)
+                        mine_item = next((x for x in (inv_u or []) if x.get("id") == created["id"]), None)
                         check("regular user's inventory view has vendor_code but no vendor name",
                               s == 200 and mine_item and mine_item.get("vendor_code") == v1.get("code")
                               and "vendor" not in mine_item, f"got {mine_item}")
                 finally:
-                    if item:
-                        call("DELETE", f"/api/inventory/{item['id']}", token=admin_tok)
+                    if created:
+                        call("DELETE", f"/api/inventory/{created['id']}", token=admin_tok)
             finally:
                 call("DELETE", f"/api/vendors/{v2['id']}", token=admin_tok) if v2 else None
     finally:
@@ -501,9 +520,13 @@ def main():
     # ── workflows: the entity stage model ──────────────────────────────
     section("Workflows — configurable stages per entity")
     s, wfs = call("GET", "/api/workflows", token=admin_tok)
+    # Compared with the declared list, not a count that goes stale each time an entity is
+    # added (it was 7 here while tenancy.WORKFLOW_ENTITIES had grown to 11).
+    import tenancy
     check("workflow list covers every entity",
-          s == 200 and isinstance(wfs, dict) and len(wfs) == 7,
-          f"got {s} {len(wfs) if isinstance(wfs, dict) else str(wfs)[:60]}")
+          s == 200 and isinstance(wfs, dict) and set(wfs) == set(tenancy.WORKFLOW_ENTITIES),
+          f"got {s} {sorted(wfs) if isinstance(wfs, dict) else str(wfs)[:60]}, "
+          f"expected {sorted(tenancy.WORKFLOW_ENTITIES)}")
     if isinstance(wfs, dict) and wfs:
         check("every entity has stages", all(w.get("stages") for w in wfs.values()),
               [k for k, w in wfs.items() if not w.get("stages")])

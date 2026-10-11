@@ -28,12 +28,15 @@ security patch. It is reported as SKIPPED, not silently dropped.
 import argparse
 import datetime
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
 import uuid
 
-ADMIN = {"username": "admin", "pin": "1234"}
+# Same overrides as test_api_e2e.py: the CI job seeds throwaway PINs (seed.py never
+# hardcodes one) and passes them in; run by hand, SEED_PINS=Admin:1234 matches the default.
+ADMIN = {"username": os.environ.get("E2E_ADMIN_USER", "admin"), "pin": os.environ.get("E2E_ADMIN_PIN", "1234")}
 TODAY = datetime.date.today().isoformat()
 
 # endpoint -> key holding the list, or None when the body is itself a list
@@ -95,9 +98,18 @@ WRITE_ENDPOINTS = {
         "payload": lambda tag: {"date": TODAY, "amount": 100},
         "delete": lambda i: f"/api/payments/{i}",
     },
+    # Inventory before stock_movements: a movement must name a product that exists in the
+    # caller's own tenant (create_stock_movement rejects an unknown SKU with 400), and the
+    # tenant's inventory has to hold a record for its read isolation to be provable.
+    # vendor_code is mandatory on create (models.InventoryCreate).
+    "inventory": {
+        "create": "/api/inventory",
+        "payload": lambda tag: {"sku": f"ISO-{tag}", "name": f"Iso Item {tag}", "vendor_code": "ISO", "qty": 5},
+        "put": lambda i: f"/api/inventory/{i}", "delete": lambda i: f"/api/inventory/{i}",
+    },
     "stock_movements": {
         "create": "/api/stock-movements",
-        "payload": lambda tag: {"product_id": f"SKU-{tag}", "qty": 1},
+        "payload": lambda tag: {"product_id": f"ISO-{tag}", "qty": 1},
         "delete": lambda i: f"/api/stock-movements/{i}",
     },
     "crm_leads": {
