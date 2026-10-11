@@ -18,19 +18,19 @@ single next action. A gate is only marked **PASS** with evidence in this file.
 
 | # | Gate | Status | Evidence | Next |
 |---|---|---|---|---|
-| 1 | Backend regression suite | **PASS locally, not in CI** | 1,413 passed (Python 3.11, `requirements.txt` + `mongomock_motor` only; 926 before Phase 3.1). CI's "Unit tests" step runs 2 of the test files (66 tests). | 3.4: run the whole suite in CI |
+| 1 | Backend regression suite | **PASS locally; CI now runs all of it (GitHub run pending for the latest head)** | 1,540 passed (Python 3.11, `requirements.txt` + `mongomock_motor` only; 926 at the start of Phase 3). The workflow now runs the whole suite on every push and pull request (it ran 2 files, only when `backend/**` changed). | Confirm the green run on the pushed head |
 | 2 | CI: HTTP e2e + tenant isolation | **PASS** | GitHub Actions run `38106562133` on `b17aac1` (branch `claude/release-hardening-2026-10`): every step success, log ends `isolated 36 leaking 0 unproven 0 write-leaks 0`. Run `38104338114` on `3e6e4d8` was the first green run of this workflow ever (201 earlier runs, none green). | Merge needs approval (not requested) |
 | 3 | Tenant-safety guard (no unscoped `find({})`) | **PASS** | CI step run locally: exit 0. | n/a |
-| 4 | Frontend production build | **PASS locally** | `CI=true craco build` at `8adf68d` compiled with no warnings. Cloudflare Pages check run on `8adf68d`: "Deployed successfully". | 3.4: confirm which host serves production |
+| 4 | Frontend production build | **PASS locally; now a CI job** | `CI=true npm run build` exit 0 after the last frontend edit; the workflow has a `frontend` job (Node 20, `npm ci`, `CI=true npm run build`). Cloudflare Pages check run on `8adf68d`: "Deployed successfully". | Confirm the green `frontend` job; owner confirms which host serves production |
 | 5 | Auth, role/module permissions, inactive users | **PASS for what is listed in Checkpoint 3; one decision open (F14)** | Deactivated accounts locked out; the role matrix enforced on money and workflow routes; roles/teams admin-only to change; PIN change ends sessions; 487 new tests, each gate mutation-checked. Accounts with **no Role** are still governed only by the screens their `pages` list shows (F14). | Owner decision F14 |
 | 6 | Tenant isolation coverage | **PASS** | HTTP job: 36 isolated, 0 leaking, 0 unproven, 0 write-leaks (was 20 / 0 / 10 / 0). Static audit of 716 queries on tenant collections: 1 real defect found and fixed; the 30 call sites it cannot prove scoped were read by hand and recorded with their reason (29 list entries); a new unscoped query now fails the build (`test_tenant_scope_audit.py`). | n/a |
 | 7 | Persistent document storage and file access | **PASS in code; production setting UNVERIFIED** | On a host that wipes its disk (Render sets `RENDER=true`) the CRM now refuses an upload (503) instead of losing it; S3 (unfinished) and a mistyped backend are refused too; a file follows its record and only PDFs/images open in the browser (Checkpoint 4). Whether `STORAGE_BACKEND=sharepoint` and the `SHAREPOINT_*` values are set on Render is not readable from here (the Render API returns no environment). | **Owner: open Admin → Storage status after deploy** |
 | 8 | Truthful email / WhatsApp / SMS statuses | **PASS in code** | SMS and e-mail log "Not sent" (no provider); WhatsApp logs "Not sent" with no credentials, "Sent" only when the Cloud API accepted it, "Failed" with the provider's error; click-to-chat logs "Opened in WhatsApp". 17 tests. | Real delivery receipts are not tracked (documented) |
-| 9 | Quotation approvals, order conversion, payments, stock, project costing | NOT STARTED | Existing unit tests only. | Phase 3.3 |
-| 10 | HR / payroll permissions | NOT STARTED | | Phase 3.3 |
-| 11 | Deploy config, feature-flag consistency | NOT STARTED | | Phase 3.4 |
-| 12 | Backup / restore readiness | NOT STARTED | | Phase 3.4 |
-| 13 | Staging smoke test | **BLOCKED** | No staging environment is known, and production is unreachable from the sandbox. | Needs a staging URL from the owner |
+| 9 | Quotation approvals, order conversion, payments, stock, project costing | **PASS for what is listed in Checkpoint 5; decisions open (F22, F23)** | Sale money follows payments; bad/orphan payments refused; pending/rejected quotes cannot convert; one order per quote even under a double click; stock cannot go below zero by hand; project summary shows only what the Role may open. 71 new tests, each fix mutation-checked. Not done: who may see project margin, and Role scope on projects (F22). | Owner decisions F22, F23 |
+| 10 | HR / payroll permissions | **PASS** | Payroll, other people's attendance and leave need HR (admin, accountant, a Role granting it, or the Payroll page); everyone keeps their own. 25 HTTP tests. | n/a |
+| 11 | Deploy config, feature-flag consistency | **PARTIAL** | Module lists (server, Role Manager, routes, screens) are now checked against each other in CI (6 tests; found and fixed `discussions`). `render.yaml` reviewed. Not enforced by the server: a company's switched-off modules and the frontend `featureFlags` only hide screens (F26). Production environment values are unreadable from here. | Owner: verify env values (list in Checkpoint 6) |
+| 12 | Backup / restore readiness | **TOOL + RUNBOOK DONE; NO REAL RESTORE DRILL** | `tools/db_backup.py` (9 tests) and `docs/BACKUP_RESTORE.md`. No backup existed. The Atlas tier (M0 has none) and a drill against the real database are owner steps. | Owner: run the drill |
+| 13 | Staging smoke test | **BLOCKED** | A staging service exists (`madio-crm-api-staging`, `https://madio-crm-api-staging.onrender.com`, free plan, auto-deploys `main`), but the sandbox cannot reach it (proxy 403), and it would run `main`, not this branch. | Owner approves deploying this branch to staging and runs the smoke list, or approves merge |
 | 14 | Live catalogue data (TREZURE import / re-price) | **NOT DONE, not authorised** | Needs the live version confirmed, existing data inspected, and the operation reviewed and approved. | Owner approval |
 
 ## Checkpoint 1: current state (read-only), 2026-10-11
@@ -120,7 +120,7 @@ python tests/test_tenant_isolation_api.py --base http://127.0.0.1:8899
 | # | Finding | Impact | Status |
 |---|---|---|---|
 | F1 | Converting a visitor to a lead does not copy the visitor's own remark entries (e.g. "Wants a quote") into the lead's `remarks_history`; only the requirement is carried. The old e2e check described the copy, but it was never built. | Low: nothing is lost (the visitor keeps them, and the lead links back by `visitor_id`), but the lead's timeline starts without them. Not money, security or stock. | **Product decision needed.** Not changed in this sprint. |
-| F2 | CI runs 2 of 74 test files; the other 924 tests (incl. all permission, quote, payment and stock tests) never run in CI. | A regression there would ship green. | Phase 3.4 |
+| F2 | CI ran 2 of 74 test files; the other 924 tests (incl. all permission, quote, payment and stock tests) never ran in CI. | A regression there would ship green. | **Fixed** (Checkpoint 6). |
 | F3 | 10 endpoints were "unproven" for tenant isolation (architects, tasks, invoices, meets, petty-cash, outstanding, reports, alerts, dashboard stats, payroll): the test tenant had no record there. | Isolation held by design but was not demonstrated. | **Resolved** in Phase 3.1: all proven (see Checkpoint 3). |
 | F4 | `DIFFERENTIAL_GAP_ASSESSMENT.md` (09-18), `MODULE_READINESS_MATRIX.md` (09-19), `V1_1_RELEASE_NOTES.md` (09-18, "589 passing") predate about three weeks of work (and parts contradict `BRANCH_REVIEW_2026-10.md`). `GO_LIVE_V1_CHECKLIST.md` still has unchecked deploy boxes. | Misleading as a current gap list. | Treat as history; re-derive gates here. |
 | F5 | A git stash from earlier work ("go-live sealed-file auto-load", touching `go_live_import.py`, `requirements-prod.txt`, `server.py`, `test_go_live_import.py`) exists. | None. | Untouched; owner to decide. |
@@ -136,11 +136,20 @@ python tests/test_tenant_isolation_api.py --base http://127.0.0.1:8899
 | F14 | **Decision needed.** An account with **no Role** (every account that existed before Roles) is governed only by its `pages` list, and the `pages` list is enforced by the screens, not by the API. A page-restricted login (reception, say) can call any route a full-access user can. Giving the account a Role makes the matrix govern it everywhere. | Medium: insider-only (needs a token and a tool), but it is the remaining gap between what the screens promise and what the API allows. | **Open.** Recommendation: before go-live give every non-admin person a Role in Role Manager. Enforcing `pages` in the API for Role-less accounts risks locking people out of pickers that read across pages, so it was not done blind. |
 | F15 | Logins are 4-digit PINs. The lockout (6 tries per 15 minutes per username) is held in the process's memory, so it resets on every restart or sleep of the free Render instance, and `GET /api/auth/roles` lists every username (and which is "Full access") for the login tiles. | Medium: an admin PIN is guessable over days. | **Open.** Recommendation: PINs of 6+ digits for admin and accounts; a shared lockout store when the service is no longer single-instance. |
 | F16 | The customer notification log recorded "Sent" for SMS and e-mail (never sent) and for WhatsApp when no provider was configured; and every automated WhatsApp send carried a 10-digit number the Cloud API rejects. | Medium: a false record that a customer was told. | **Fixed** (Checkpoint 4). |
-| F17 | `POST /api/v1/payments` writes the payment before it checks the order exists, so a 404 leaves an orphan payment in the ledger. | Medium: money records out of step with orders. | Phase 3.3 |
-| F18 | Quote lines are permission-checked (and add/edit are scoped to the quote's owner) but their list and delete are not owner-scoped for a Role limited to its own records. | Low. | Phase 3.3 |
+| F17 | `POST /api/v1/payments` writes the payment before it checks the order exists, so a 404 leaves an orphan payment in the ledger. | Medium: money records out of step with orders. | **Fixed** (Checkpoint 5). |
+| F18 | Quote lines are permission-checked (and add/edit are scoped to the quote's owner) but their list and delete are not owner-scoped for a Role limited to its own records. | Low. | **Open**, with F22. |
 | F19 | An uploaded .html or .svg was served with the type the uploader declared, and the app opens files through a blob URL on its own origin: script in an uploaded page ran beside the sign-in token (stored XSS). | **High.** | **Fixed** (Checkpoint 4). |
 | F20 | One `documents` grant opened every file in the company, whatever record it belonged to (a payment proof, another rep's lead). | Medium. | **Fixed** (Checkpoint 4). |
 | F21 | On Render's free plan an upload was accepted, shown, and lost at the next restart; `STORAGE_BACKEND=s3` could never be read back and needs boto3, which production does not install. | High: silent loss of customer files. | **Fixed** (refused with a reason). |
+
+| F22 | **Decision needed.** Projects ignore a Role's scope. The default Salesperson Role is `projects: own` and Sales Manager `team`, but no project route applies it, so they list every project, and through the project page see its costing (estimated and actual cost, gross profit, margin) and payment status. Costing is also readable by any `projects: view` Role by design (Accounts is meant to follow it). Projects have no reliable owner field (`sales_rep_id` is set only when a deal is won, `project_manager` only by hand), so enforcing "own" blind would hide projects from the people running them. | Medium: insider-only; margin visible to people who are not meant to see it. | **Open.** Recommendation: decide the owner (sales rep, project manager, assigned engineer, or any of them), stamp the creator on new projects, then enforce; until then give Projects to Roles that may see every project's margin only. |
+| F23 | `projects.paid` can be typed on a project with no sales order; it is the payment figure the project page falls back to. With a sales order, payments are used. | Low. | Open, documented. |
+| F24 | The public repository holds confidential business data: `backend/data/inventory.json` (643 items, 580 landing costs, 32 vendors), `sales.json` (80 orders, 43 customer names, purchase costs, vendors), `vendors.json` (25 supplier contacts) and the legacy `MADIO_CRM_v16.html` (customer names, localities). `main` is not protected and auto-deploys. | **High** (commercial confidentiality, personal data). | **Open, owner decision**: make the repository private; branch protection on `main`; history purge if wanted (not done); check whether the frontend host serves `/MADIO_CRM_v16.html` or `/backend/data/*.json` (not reachable from here). |
+| F25 | There is no vendor-payments-against-PO feature (value, paid, balance per PO), which the spec lists under the Vendor module. | Medium: a spec gap, not a regression. | Open. |
+| F26 | A company's switched-off modules (`tenant.enabled_modules`) and the frontend `featureFlags` hide screens only; the server does not refuse the routes. | Low while the Role matrix guards them. | Open, documented. |
+| F27 | Order numbers are "highest + 1" over existing orders. Concurrent conversions are now serialised, but orders typed through `POST /sales`, invoices and quotes still number the same way. | Low. | Open. |
+| F28 | Free-plan Render restarts (three instances in about 17 hours of logs); the login lockout lives in memory and resets with each (F15). | Medium. | Open. |
+| F29 | No backup existed. | **High.** | **Tool and runbook added**; the drill is the owner's (Checkpoint 6). |
 
 ## Checkpoint 3: authentication, role/module permissions, tenant isolation (Phase 3.1), 2026-10-11
 
@@ -203,7 +212,7 @@ Commits `783db63`, `72b3d0a`, `d92f95f` on `claude/release-hardening-2026-10`.
 
 | What | Result |
 |---|---|
-| Backend suite, CI-parity venv | **1,454 passed** (1,413 at Checkpoint 3; 41 new: documents 22, storage 12, messages 7) |
+| Backend suite, CI-parity venv | **1,454 passed** (1,413 at Checkpoint 3; 41 new: documents 21, storage 13, messages 7) |
 | CI HTTP step as GitHub runs it | e2e **118 / 0**; isolation **36 / 0 / 0 / 0** |
 | Frontend `CI=true npm run build` | exit 0 ("Compiled successfully") |
 | Mutation checks | serving the declared type again: 9 failures; opening a file without the record check: 1 failure |
@@ -226,3 +235,57 @@ Two existing tests changed because they pinned the false behaviour (WhatsApp unc
 ### Next action
 
 Phase 3.3: quote approvals, order conversion, payment integrity (F17), stock movements, project costing, money-request and HR/payroll permissions.
+
+## Checkpoint 5: quotes, orders, payments, stock, costing, HR (Phase 3.3), 2026-10-11
+
+Commits `2f49a8a`, `ad9ce68`, `8e9fd8c`. Every hole was reproduced by a test against the unchanged code first.
+
+### What changed
+
+| Area | Change |
+|---|---|
+| HR | Payroll, other people's attendance and leave no longer open to every login. A Role-less account reaches payroll only with the Payroll page (view/create/edit); approving stays with admin, accountant or a Role that grants it. Attendance and leave are your own unless you are HR. |
+| Sales | `paid`, `balance`, `status` follow the payments recorded; staff cannot type them (an unchanged resend is fine); a new order starts unpaid; a changed value re-derives the balance. An administrator may correct `paid` (audit-trailed). |
+| Payments | 0 or negative refused; an unknown order/invoice refused before anything is written (`POST /v1/payments` used to save, then 404). Split payments checked. Overpayment still allowed. (F17) |
+| Quotes | A pending or rejected discount cannot be converted (Approve converts); a converted quote answers 409 to a rejection; **converting twice at once, or two quotes at once, no longer makes duplicate orders or order numbers** (forced-interleave tests). |
+| Stock | Issues, transfers and negative adjustments cannot go below zero; deleting a receipt already issued is refused. |
+| Money requests | Nobody but an administrator approves, rejects or pays out their own request. |
+| Project page | The summary returns receipts only with a money grant and quotations only with the Quotes grant. Costing: gates, other-company isolation, negative refusal and arithmetic are now tested. Who may see margin and project scope are decisions (F22). |
+
+### Tests that actually ran
+
+| What | Result |
+|---|---|
+| New: HR 25, payment integrity 24, money requests 3, project access 19 | 71 added; 6 of the project tests failed before the change |
+| Backend suite, CI-parity venv, run as the workflow's step | **1,540 passed** |
+| Mutation checks | HR old rule: 3 fail; each money rule removed: 4, 3, 3, 1 fail; order lock removed: 2 fail; receipts / quotes ungated: 3 each |
+
+### Unverified or blocked
+
+- Not run against production data. The order lock covers one server process (the current deployment); a second instance would need a unique index on `sales(tenant_id, quote_id)`, which was not created because it is a schema change on live data.
+- Existing orders whose stored `paid` disagrees with their payments are not corrected (data operation, not authorised).
+
+## Checkpoint 6: regression gates, deploy config, backups, staging (Phase 3.4), 2026-10-11
+
+### What changed
+
+| Area | Change |
+|---|---|
+| CI | `.github/workflows/backend-tests.yml` runs on every push and pull request (it ran only for `backend/**`), runs the whole suite instead of 2 files, and has a `frontend` job doing the production build with `CI=true` (warnings fail). |
+| Registries | `test_module_registry.py` fails when the server's module list, routed screens, Role Manager rows and the screens' gated list disagree. It found `discussions` (page shown, then 403) and fixed it. |
+| Backup | `backend/tools/db_backup.py` + 9 tests + `docs/BACKUP_RESTORE.md` (F29). |
+| Render | Read-only: `madio-crm-api` and `madio-crm-api-staging` exist, both free plan, one instance, auto-deploy `main`. Logs since 09-20 show no missing-`JWT_SECRET` warning, no 500s, and no document uploads in 30 days. |
+
+### Owner actions before go-live
+
+1. **Repository visibility and `main` protection (F24)**: decide before anything else; the data in it is already public.
+2. Render environment: confirm `JWT_SECRET`, `CORS_ORIGINS`, `STORAGE_BACKEND=sharepoint` with the four `SHAREPOINT_*`, `WHATSAPP_*` (only if wanted). **Rotate the SharePoint client secret that was pasted in chat earlier.**
+3. In Role Manager tick Projects, Documents, Discussions for the Roles that need them; give every non-admin a Role (F14); decide F22.
+4. Atlas: check the Backup tab; run the restore drill in `docs/BACKUP_RESTORE.md`.
+5. Staging smoke test (gate 13).
+
+### Next action
+
+Owner review of this branch. Merge, deploy and any production data operation (including the TREZURE import and any re-pricing) remain unauthorised.
+
+**The CRM is not declared production-ready.** Gates 13 and 14 have no evidence, gate 12 has no real drill, and F22 and F24 are open decisions.
