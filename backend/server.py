@@ -6920,7 +6920,12 @@ async def project_summary(project_id: str, user: dict = Depends(get_current_user
     """One call with everything about a project — the detail screen and any
     future integration (Madi AI, WhatsApp bot) read this instead of
     stitching six collections together client-side."""
-    await _require_permission("projects", "view", user)
+    roles = await _require_permission("projects", "view", user)
+    # The Projects grant opens the project, not other modules' records: receipts (amount, mode,
+    # bank reference) need a money grant and quotations need Quotes, as on their own screens.
+    # The payment status above them (received, pending, overdue) stays with Projects.
+    may_see_receipts = any(perm.can(user, roles, m, "view") for m in RECEIPT_MODULES)
+    may_see_quotes = perm.can(user, roles, "quotes", "view")
     project = await _project_or_404(project_id, user)
     received = await _project_received(project, user)
     tickets = await db.service_tickets.find(
@@ -6936,12 +6941,12 @@ async def project_summary(project_id: str, user: dict = Depends(get_current_user
     if project.get("lead_id"):
         quote_q["$or"].append({"lead_id": project["lead_id"]})
     quotes = []
-    if quote_q["$or"]:
+    if quote_q["$or"] and may_see_quotes:
         quotes = await db.quotes.find(tenancy.scope(quote_q, "quotes", user),
                                       {"_id": 0, "id": 1, "quote_no": 1, "version": 1, "stage": 1,
                                        "status": 1, "grand_total": 1, "value": 1, "date": 1}).to_list(50)
     payments = []
-    if project.get("sale_id"):
+    if project.get("sale_id") and may_see_receipts:
         payments = await db.payments.find(
             tenancy.scope({"against_sale_id": project["sale_id"]}, "payments", user), {"_id": 0}
         ).sort("date", -1).to_list(200)
@@ -8448,7 +8453,29 @@ async def _mark_won(collection: str, record_id: str, user: dict):
         await _sync_lead_followup_task({**record, field: won["label"]}, user)
 
 
+_ORDER_LOCKS: dict = {}     # company -> [lock, requests holding or waiting for it]
+
+
 async def _generate_sales_order_and_project(quote: dict, user: dict) -> tuple[dict, dict]:
+    """Converting a quote takes turns within a company. "Is there already an order for this
+    quote?" and "make one" are separate database round trips, so two requests arriving
+    together (a double click, a retried call from a phone, Approve and Convert at once) both
+    passed the first and both made an order, with the same order number. This process serves
+    every request of the deployment's single instance, so a lock here closes that gap. A
+    second instance would need a unique index on sales(tenant_id, quote_id) as well."""
+    key = tenancy.tenant_of(user) or "__no_tenant__"
+    entry = _ORDER_LOCKS.setdefault(key, [asyncio.Lock(), 0])
+    entry[1] += 1
+    try:
+        async with entry[0]:
+            return await _create_sales_order_and_project(quote, user)
+    finally:
+        entry[1] -= 1
+        if entry[1] == 0:
+            _ORDER_LOCKS.pop(key, None)
+
+
+async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict, dict]:
     """
     Auto-conversion on quote approval: snapshot the quote into a sales order
     (the `sales` collection — see models.SaleBase) and spin up an execution
