@@ -24,8 +24,8 @@ single next action. A gate is only marked **PASS** with evidence in this file.
 | 4 | Frontend production build | **PASS locally** | `CI=true craco build` at `8adf68d` compiled with no warnings. Cloudflare Pages check run on `8adf68d`: "Deployed successfully". | 3.4: confirm which host serves production |
 | 5 | Auth, role/module permissions, inactive users | **PASS for what is listed in Checkpoint 3; one decision open (F14)** | Deactivated accounts locked out; the role matrix enforced on money and workflow routes; roles/teams admin-only to change; PIN change ends sessions; 487 new tests, each gate mutation-checked. Accounts with **no Role** are still governed only by the screens their `pages` list shows (F14). | Owner decision F14 |
 | 6 | Tenant isolation coverage | **PASS** | HTTP job: 36 isolated, 0 leaking, 0 unproven, 0 write-leaks (was 20 / 0 / 10 / 0). Static audit of 716 queries on tenant collections: 1 real defect found and fixed; the 30 call sites it cannot prove scoped were read by hand and recorded with their reason (29 list entries); a new unscoped query now fails the build (`test_tenant_scope_audit.py`). | n/a |
-| 7 | Persistent document storage | **UNVERIFIED** | Render plan is `free` (ephemeral disk). The `STORAGE_BACKEND` value on Render is not readable from here. | Phase 3.2 |
-| 8 | Truthful email / WhatsApp / SMS statuses | NOT STARTED | | Phase 3.2 |
+| 7 | Persistent document storage and file access | **PASS in code; production setting UNVERIFIED** | On a host that wipes its disk (Render sets `RENDER=true`) the CRM now refuses an upload (503) instead of losing it; S3 (unfinished) and a mistyped backend are refused too; a file follows its record and only PDFs/images open in the browser (Checkpoint 4). Whether `STORAGE_BACKEND=sharepoint` and the `SHAREPOINT_*` values are set on Render is not readable from here (the Render API returns no environment). | **Owner: open Admin → Storage status after deploy** |
+| 8 | Truthful email / WhatsApp / SMS statuses | **PASS in code** | SMS and e-mail log "Not sent" (no provider); WhatsApp logs "Not sent" with no credentials, "Sent" only when the Cloud API accepted it, "Failed" with the provider's error; click-to-chat logs "Opened in WhatsApp". 17 tests. | Real delivery receipts are not tracked (documented) |
 | 9 | Quotation approvals, order conversion, payments, stock, project costing | NOT STARTED | Existing unit tests only. | Phase 3.3 |
 | 10 | HR / payroll permissions | NOT STARTED | | Phase 3.3 |
 | 11 | Deploy config, feature-flag consistency | NOT STARTED | | Phase 3.4 |
@@ -135,9 +135,12 @@ python tests/test_tenant_isolation_api.py --base http://127.0.0.1:8899
 | F13 | `POST /projects/{id}/daily-logs` answered 404 for a project with no `completion_percentage`, which is what `start-project` creates. | Site supervisors could not log on such projects. | **Fixed**. |
 | F14 | **Decision needed.** An account with **no Role** (every account that existed before Roles) is governed only by its `pages` list, and the `pages` list is enforced by the screens, not by the API. A page-restricted login (reception, say) can call any route a full-access user can. Giving the account a Role makes the matrix govern it everywhere. | Medium: insider-only (needs a token and a tool), but it is the remaining gap between what the screens promise and what the API allows. | **Open.** Recommendation: before go-live give every non-admin person a Role in Role Manager. Enforcing `pages` in the API for Role-less accounts risks locking people out of pickers that read across pages, so it was not done blind. |
 | F15 | Logins are 4-digit PINs. The lockout (6 tries per 15 minutes per username) is held in the process's memory, so it resets on every restart or sleep of the free Render instance, and `GET /api/auth/roles` lists every username (and which is "Full access") for the login tiles. | Medium: an admin PIN is guessable over days. | **Open.** Recommendation: PINs of 6+ digits for admin and accounts; a shared lockout store when the service is no longer single-instance. |
-| F16 | The customer notification log records "Sent" for SMS and e-mail (never sent) and for WhatsApp when no provider is configured. | Medium: a false record that a customer was told. | Phase 3.2 |
+| F16 | The customer notification log recorded "Sent" for SMS and e-mail (never sent) and for WhatsApp when no provider was configured; and every automated WhatsApp send carried a 10-digit number the Cloud API rejects. | Medium: a false record that a customer was told. | **Fixed** (Checkpoint 4). |
 | F17 | `POST /api/v1/payments` writes the payment before it checks the order exists, so a 404 leaves an orphan payment in the ledger. | Medium: money records out of step with orders. | Phase 3.3 |
-| F18 | Quote lines and documents are permission-checked but not owner-scoped on list/delete for a Role limited to its own records. | Low. | Phase 3.2 / 3.3 |
+| F18 | Quote lines are permission-checked (and add/edit are scoped to the quote's owner) but their list and delete are not owner-scoped for a Role limited to its own records. | Low. | Phase 3.3 |
+| F19 | An uploaded .html or .svg was served with the type the uploader declared, and the app opens files through a blob URL on its own origin: script in an uploaded page ran beside the sign-in token (stored XSS). | **High.** | **Fixed** (Checkpoint 4). |
+| F20 | One `documents` grant opened every file in the company, whatever record it belonged to (a payment proof, another rep's lead). | Medium. | **Fixed** (Checkpoint 4). |
+| F21 | On Render's free plan an upload was accepted, shown, and lost at the next restart; `STORAGE_BACKEND=s3` could never be read back and needs boto3, which production does not install. | High: silent loss of customer files. | **Fixed** (refused with a reason). |
 
 ## Checkpoint 3: authentication, role/module permissions, tenant isolation (Phase 3.1), 2026-10-11
 
@@ -181,4 +184,45 @@ Each gate was mutation-checked by deliberately removing it in a scratch copy and
 
 ### Next action
 
-Phase 3.2: document storage (persistence, who may open a file, what a browser may render) and truthful email / WhatsApp / SMS statuses (F16).
+Superseded by Checkpoint 4 below.
+
+## Checkpoint 4: documents, storage and message statuses (Phase 3.2), 2026-10-11
+
+Commits `783db63`, `72b3d0a`, `d92f95f` on `claude/release-hardening-2026-10`.
+
+### What changed
+
+| Area | Change |
+|---|---|
+| Who may open a file | Upload, list, open and delete now need the `documents` grant **and** the module of the record the file hangs off (leads, quotes, sales, projects, customers, architects; the money modules for payments). For leads, quotes and sales the record must be inside the Role's own / team / all scope; outside it, it reads as absent. Administrators and accounts without a Role are not narrowed. |
+| What a browser is told | Only PDF, JPEG, PNG, WebP and GIF are served inline; everything else is `application/octet-stream` + attachment + `nosniff`, whatever the uploader declared. An upload whose declared image/PDF type does not match its first bytes is stored as an opaque download. The bytes are never altered. (F19) |
+| Where files go | `storage.save` refuses to write to a disk that is about to be wiped: on Render (`RENDER=true`) the local backend answers 503 "File storage isn't set up…" on document uploads, catalogue uploads and generated catalogues. `STORAGE_LOCAL_IS_PERSISTENT=1` says a real disk is mounted; `REQUIRE_PERSISTENT_STORAGE=1` asks for the same refusal anywhere. S3 (unfinished: files could not be read back and boto3 is not installed in production) and a mistyped `STORAGE_BACKEND` are refused with a reason. The server logs "File uploads are switched off" at start-up and `GET /api/ready` shows `storage {backend, persistent}`. (F21) |
+| What the message log says | `Sent` = WhatsApp accepted it; `Failed` = refused or raised (with the provider's error); `Not sent` = no provider connected (always the case for SMS and e-mail); `Opened in WhatsApp` = a click-to-chat press. An unknown channel is `Failed`, not sent via WhatsApp under another name. The recipient is sent as `91XXXXXXXXXX` (the CRM stores bare 10 digits, which the API rejects). The Notification Log tab shows the reason beside a failure. (F16) |
+
+### Tests that actually ran
+
+| What | Result |
+|---|---|
+| Backend suite, CI-parity venv | **1,454 passed** (1,413 at Checkpoint 3; 41 new: documents 22, storage 12, messages 7) |
+| CI HTTP step as GitHub runs it | e2e **118 / 0**; isolation **36 / 0 / 0 / 0** |
+| Frontend `CI=true npm run build` | exit 0 ("Compiled successfully") |
+| Mutation checks | serving the declared type again: 9 failures; opening a file without the record check: 1 failure |
+| Secret scan of tracked files and all branches' history | no private keys, database URLs with passwords, cloud keys or tokens; only variable names and test dummies. The SharePoint client secret is not in the repository. |
+
+Two existing tests changed because they pinned the false behaviour (WhatsApp unconfigured returned "Sent"; a click returned "Sent (manual)"); the contract they now assert is stricter. A third (`STORAGE_BACKEND=local` warning) is unchanged.
+
+### What this changes on deploy (owner action)
+
+1. **Uploads on Render are refused until SharePoint is connected.** If production currently has no `STORAGE_BACKEND=sharepoint` with the four `SHAREPOINT_*` values, every attachment upload will answer "File storage isn't set up" after this deploys. That is deliberate (those files were being lost) but it will be noticed. After deploy, open **Admin → Storage status** (`GET /api/admin/storage/status`) and confirm `"ok": true`. Files uploaded earlier to the server disk are already gone after any restart; their rows still exist.
+2. WhatsApp: until `WHATSAPP_TOKEN` and `WHATSAPP_PHONE_ID` are set on Render, every automated customer message is logged `Not sent` (previously it said `Sent`). Nothing was being delivered before either.
+3. The old "Sent (manual)" rows stay as they are; the screen shows them as neutral.
+
+### Unverified or blocked
+
+- The production values of `STORAGE_BACKEND`, `SHAREPOINT_*`, `WHATSAPP_*` and `JWT_SECRET` (the Render API available here returns no environment; Phase 3.4 will look at the service logs for the start-up warnings).
+- A real SharePoint round trip was not run (no credentials, by design); the Graph calls are covered by the existing mocked tests only.
+- Delivery and read receipts for WhatsApp are not tracked, so `Sent` never means "delivered".
+
+### Next action
+
+Phase 3.3: quote approvals, order conversion, payment integrity (F17), stock movements, project costing, money-request and HR/payroll permissions.
