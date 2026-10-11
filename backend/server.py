@@ -664,6 +664,8 @@ async def _scope_owners(user: dict, roles: list, module: str) -> Optional[list]:
 RECEIPT_MODULES = ("sales", "invoice-gen", "cashbook")        # customer receipts, outstanding
 FINANCE_MODULES = ("invoice-gen", "cashbook")                 # split / direct-settlement payments
 REPORT_MODULES = ("analytics", "sales", "invoice-gen", "cashbook")   # company-wide reports
+PROJECT_PICKER_MODULES = ("projects", "sales", "cashbook", "inventory", "invoice-gen")   # who picks a project
+CUSTOMER_LOOKUP_MODULES = ("customers", "leads", "visitors", "quotes")   # who enters or looks up a customer
 
 
 async def _roles_if_needed(user: dict) -> list:
@@ -699,6 +701,20 @@ async def _in_scope(query: dict, user: dict, roles: list, module: str, owner_fie
     exist, as it does on the make_crud routes."""
     owners = await _scope_owners(user, roles, module)
     return query if owners is None else {**query, owner_field: {"$in": owners}}
+
+
+async def _visible_rows(user: dict, roles: list, coll: str, module: str, owner_field: str = "",
+                        projection: Optional[dict] = None, limit: int = 5000) -> list:
+    """The tenant's rows of `coll` that the caller's Role lets them see, for the
+    screens that total or list across modules (dashboard, alerts): none at all when
+    the module is closed to them, and only their own / team's when their scope says
+    so. Administrators and accounts without a Role see everything, as before."""
+    if not perm.can(user, roles, module, "view"):
+        return []
+    query = tenancy.scope({}, coll, user)
+    if owner_field:
+        query = await _in_scope(query, user, roles, module, owner_field)
+    return await db[coll].find(query, projection or {"_id": 0}).to_list(limit)
 
 
 async def _require_receipt_access(action: str, user: dict, sale_id: str = "") -> list:
@@ -6128,13 +6144,16 @@ async def dashboard_stats(user: dict = Depends(get_current_user)):
     # Projected to just the fields this function and its helpers actually read
     # (below) — the full documents carry line_items/remarks/log/photos that
     # add nothing to these sums but bulk up the initial dashboard payload.
+    # Each figure is built from what the caller's Role may open (and, for quotes, sales
+    # and leads, only within their own / team / all scope).
+    roles = await _roles_if_needed(user)
     quotes, sales, inventory, leads, visitors = await asyncio.gather(
-        db.quotes.find(tenancy.scope({}, "quotes", user), {"_id": 0, "stage": 1, "value": 1}).to_list(5000),
-        db.sales.find(tenancy.scope({}, "sales", user),
-                      {"_id": 0, "value": 1, "paid": 1, "balance": 1, "division": 1, "date": 1}).to_list(5000),
-        db.inventory.find(tenancy.scope({}, "inventory", user), {"_id": 0, "mrp": 1, "cost": 1, "qty": 1}).to_list(5000),
-        db.leads.find(tenancy.scope({}, "leads", user), {"_id": 0, "stage": 1, "follow_up_date": 1}).to_list(5000),
-        db.visitors.find(tenancy.scope({}, "visitors", user), {"_id": 0, "date": 1}).to_list(5000),
+        _visible_rows(user, roles, "quotes", "quotes", "by_user", {"_id": 0, "stage": 1, "value": 1}),
+        _visible_rows(user, roles, "sales", "sales", "by_user",
+                      {"_id": 0, "value": 1, "paid": 1, "balance": 1, "division": 1, "date": 1}),
+        _visible_rows(user, roles, "inventory", "inventory", "", {"_id": 0, "mrp": 1, "cost": 1, "qty": 1}),
+        _visible_rows(user, roles, "leads", "leads", "assigned_to", {"_id": 0, "stage": 1, "follow_up_date": 1}),
+        _visible_rows(user, roles, "visitors", "visitors", "", {"_id": 0, "date": 1}),
     )
 
     today = now_iso()[:10]
@@ -6195,6 +6214,7 @@ async def command_centre_overview_route(user: dict = Depends(get_current_user)):
 
 @api.get("/analytics/inventory")
 async def inventory_analytics(user: dict = Depends(get_current_user)):
+    await _require_permission("inventory", "view", user)
     items = await db.inventory.find(tenancy.scope({}, "inventory", user), {"_id": 0}).to_list(5000)
     see_names = _can_see_vendor_names(user)
     by_category = {}
@@ -6526,6 +6546,8 @@ async def approve_existing_commission_payout(payout_id: str, user: dict = Depend
 # ------- Projects Execution Endpoints -------
 @api.get("/projects", response_model=List[dict])
 async def get_projects(user=Depends(get_current_user)):
+    # Cashbook, purchase orders, service and the quote screens all pick a project.
+    await _require_any_permission(PROJECT_PICKER_MODULES, "view", user)
     # {"_id": 0} is essential: without it Mongo's ObjectId reaches the JSON
     # encoder and the whole page 500s with "Unable to serialize ObjectId".
     q = await fy_query("projects", user=user)
@@ -7431,6 +7453,7 @@ async def customer_duplicates(phone: str = "", email: str = "", name: str = "", 
     """Possible existing customers for what's being typed — a warning with
     "use existing", never a block. Same number is a strong match; same email
     or the same name a weaker one."""
+    await _require_any_permission(CUSTOMER_LOOKUP_MODULES, "view", user)
     out: dict = {}
     p = rel.norm_phone(phone)
     clauses = []
@@ -7466,6 +7489,13 @@ async def customer_duplicates(phone: str = "", email: str = "", name: str = "", 
 # existing record instead of retyping their details. -------
 @api.get("/stakeholders/search")
 async def search_stakeholders(query: str = "", role: str = "", user: dict = Depends(get_current_user)):
+    # Each kind of person is searched only if the caller's Role may open that module.
+    roles = await _roles_if_needed(user)
+    may_architects = perm.can(user, roles, "architects", "view")
+    may_customers = perm.can(user, roles, "customers", "view")
+    may_contacts = perm.can(user, roles, "record-contacts", "view") or perm.can(user, roles, "projects", "view")
+    if not (may_architects or may_customers or may_contacts):
+        raise HTTPException(status_code=403, detail="Not permitted: view architects / customers / record-contacts")
     query = (query or "").strip()
     if not query:
         return []
@@ -7473,25 +7503,27 @@ async def search_stakeholders(query: str = "", role: str = "", user: dict = Depe
     results: List[dict] = []
 
     if role != "internal_site_supervisor":
-        archs = await db.architects.find(
-            tenancy.scope({"$or": [{"name": rx}, {"phone": rx}]}, "architects", user),
-            {"_id": 0, "id": 1, "name": 1, "phone": 1, "firm": 1},
-        ).to_list(10)
-        results += [{**a, "source": "architects"} for a in archs]
+        if may_architects:
+            archs = await db.architects.find(
+                tenancy.scope({"$or": [{"name": rx}, {"phone": rx}]}, "architects", user),
+                {"_id": 0, "id": 1, "name": 1, "phone": 1, "firm": 1},
+            ).to_list(10)
+            results += [{**a, "source": "architects"} for a in archs]
 
-        custs = await db.customers.find(
-            tenancy.scope({"$or": [{"name": rx}, {"phone": rx}]}, "customers", user),
-            {"_id": 0, "id": 1, "name": 1, "phone": 1, "email": 1},
-        ).to_list(10)
-        results += [{**c, "source": "customers"} for c in custs]
+        if may_customers:
+            custs = await db.customers.find(
+                tenancy.scope({"$or": [{"name": rx}, {"phone": rx}]}, "customers", user),
+                {"_id": 0, "id": 1, "name": 1, "phone": 1, "email": 1},
+            ).to_list(10)
+            results += [{**c, "source": "customers"} for c in custs]
 
     rc_query: dict = {"$or": [{"contact_name": rx}, {"contact_phone": rx}]}
     if role:
         rc_query["role"] = rx
-    contacts = await db.record_contacts.find(
+    contacts = (await db.record_contacts.find(
         tenancy.scope(rc_query, "record_contacts", user),
         {"_id": 0, "id": 1, "contact_name": 1, "contact_phone": 1, "role": 1},
-    ).to_list(10)
+    ).to_list(10)) if may_contacts else []
     results += [
         {"id": c.get("id"), "name": c.get("contact_name"), "phone": c.get("contact_phone"),
          "role": c.get("role"), "source": "record_contacts"}
@@ -7940,6 +7972,7 @@ async def customer_resolver(q: str = "", user: dict = Depends(get_current_user))
     "K Ravi") — not true fuzzy/edit-distance matching, and deliberately never
     auto-merges: the caller always confirms before linking.
     """
+    await _require_any_permission(CUSTOMER_LOOKUP_MODULES, "view", user)
     q = q.strip()
     if len(q) < 1:
         return []
@@ -9008,6 +9041,7 @@ async def delete_stock_movement(item_id: str, user: dict = Depends(get_current_u
 
 @api.get("/stock-movements/summary")
 async def stock_summary(user: dict = Depends(get_current_user)):
+    await _require_permission("inventory", "view", user)
     moves = await db.stock_movements.find(
         tenancy.scope({}, "stock_movements", user), {"_id": 0}).to_list(5000)
     inventory = await db.inventory.find(
@@ -9174,10 +9208,11 @@ async def reports(period: str = "thisweek", user: dict = Depends(get_current_use
 # ---------- Alerts (follow-ups + money + dead stock) ----------
 @api.get("/alerts")
 async def alerts(user: dict = Depends(get_current_user)):
-    leads = await db.leads.find(tenancy.scope({}, "leads", user), {"_id": 0}).to_list(5000)
-    sales = await db.sales.find(tenancy.scope({}, "sales", user), {"_id": 0}).to_list(5000)
-    quotes = await db.quotes.find(tenancy.scope({}, "quotes", user), {"_id": 0}).to_list(5000)
-    inventory = await db.inventory.find(tenancy.scope({}, "inventory", user), {"_id": 0}).to_list(5000)
+    roles = await _roles_if_needed(user)
+    leads = await _visible_rows(user, roles, "leads", "leads", "assigned_to")
+    sales = await _visible_rows(user, roles, "sales", "sales", "by_user")
+    quotes = await _visible_rows(user, roles, "quotes", "quotes", "by_user")
+    inventory = await _visible_rows(user, roles, "inventory", "inventory")
     items = lc.build_alerts(leads, sales, quotes, inventory)
     counts: dict = {}
     for a in items:
@@ -9211,6 +9246,7 @@ async def log_whatsapp_click(payload: dict, user: dict = Depends(get_current_use
 async def list_notifications(phone: str = "", user: dict = Depends(get_current_user)):
     """The Notification Log tab on the Customer 360 drawer — every WhatsApp/
     SMS/Email fired for this phone number, most recent first."""
+    await _require_any_permission(("leads", "customers", "sales", "quotes"), "view", user)
     q: dict = {}
     if phone:
         q["to"] = phone
@@ -9226,6 +9262,7 @@ async def list_agent_conversations(phone: str = "", user: dict = Depends(get_cur
     conversations for) then looks up conversations for those leads —
     same two-step shape as _notify_order_confirmed resolving a sale's phone
     through its source quote."""
+    await _require_permission("leads", "view", user)
     if not phone:
         return []
     leads = await db.leads.find(tenancy.scope({"phone": phone}, "leads", user), {"_id": 0, "id": 1}).to_list(200)

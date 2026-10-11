@@ -149,6 +149,14 @@ ROUTES = [
     ("D&W surveys: create", "POST", "/api/dw-surveys", {"customer": "Z"}, QUOTES),
     ("D&W surveys: edit", "PUT", "/api/dw-surveys/ds1", {"customer": "Z2"}, QUOTES),
     ("D&W surveys: delete", "DELETE", "/api/dw-surveys/ds1", None, set()),
+    ("projects: list", "GET", "/api/projects", None, {"sales", "rep-own", "accounts", "accounts-can-delete", "stock-only"}),
+    ("customer lookup", "GET", "/api/customers/search?q=Acme", None, {"sales", "rep-own", "leads-only"}),
+    ("customer duplicates", "GET", "/api/customers/duplicates?name=Acme%20Buyer", None, {"sales", "rep-own", "leads-only"}),
+    ("stakeholder search", "GET", "/api/stakeholders/search?query=Acme", None, {"sales"}),
+    ("stock ledger summary", "GET", "/api/stock-movements/summary", None, {"stock-only"}),
+    ("inventory analytics", "GET", "/api/analytics/inventory", None, {"stock-only"}),
+    ("notification log", "GET", "/api/notifications", None, {"sales", "rep-own", "leads-only"}),
+    ("agent conversations", "GET", "/api/agent-conversations?phone=9876543210", None, {"sales", "rep-own", "leads-only"}),
 ]
 ROUTE_IDS = [f"{m} {p}" for _l, m, p, _b, _a in ROUTES]
 
@@ -191,7 +199,7 @@ def test_route_follows_the_role_matrix(world, label, method, path, body, who, ma
 
 
 def test_every_gated_route_is_covered_for_every_role():
-    assert len(ROUTES) >= 30
+    assert len(ROUTES) >= 38
     assert {"leads-only", "sales", "accounts", "rep-own"} <= set(ROLE_USERS)
 
 
@@ -291,6 +299,42 @@ def test_the_journey_hides_the_sections_a_role_cannot_open(world):
         full = _journey(client, who).json()
         assert {"Lead", "Quotation", "Sale", "Payment"} <= _event_kinds(full), (who, _event_kinds(full))
         assert full["project"] and full["project"]["id"] == "p1"
+
+
+# --- the dashboard and the alert list only count what the role may open ---------------
+
+def _stats(client, who):
+    r = client.get("/api/dashboard/stats", headers=_headers(who))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _money_alerts(client, who):
+    r = client.get("/api/alerts", headers=_headers(who))
+    assert r.status_code == 200, r.text
+    return [a for a in r.json()["alerts"] if a["group"] == "money" and a.get("coll") == "sales"]
+
+
+def test_the_dashboard_only_totals_what_the_role_may_open(world):
+    client, _ = world
+    seen = {who: _stats(client, who) for who in ROLE_USERS + sorted(ALWAYS)}
+    # two orders of 9,00,000: one is Own Rep's, one is Someone Else's
+    assert seen["boss"]["total_sales"] == seen["legacy"]["total_sales"] == seen["sales"]["total_sales"] == 1800000
+    assert seen["rep-own"]["total_sales"] == 900000                    # own scope: just their own order
+    assert seen["rep-own"]["outstanding"] == 650000
+    for who in ("leads-only", "accounts", "stock-only"):
+        assert seen[who]["total_sales"] == seen[who]["outstanding"] == seen[who]["total_paid"] == 0, who
+    assert seen["leads-only"]["active_leads"] == 2 and seen["leads-only"]["pipeline_value"] == 0
+    assert seen["stock-only"]["active_leads"] == 0
+
+
+def test_the_alert_list_only_shows_money_the_role_may_open(world):
+    client, _ = world
+    assert len(_money_alerts(client, "boss")) == len(_money_alerts(client, "legacy")) == 2
+    assert len(_money_alerts(client, "sales")) == 2
+    assert len(_money_alerts(client, "rep-own")) == 1
+    for who in ("leads-only", "accounts", "stock-only"):
+        assert _money_alerts(client, who) == [], who
 
 
 # --- compatibility: nobody who had access loses it ----------------------------------
