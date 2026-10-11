@@ -6686,18 +6686,31 @@ async def approve_existing_commission_payout(payout_id: str, user: dict = Depend
 @api.get("/projects", response_model=List[dict])
 async def get_projects(user=Depends(get_current_user)):
     # Cashbook, purchase orders, service and the quote screens all pick a project.
-    await _require_any_permission(PROJECT_PICKER_MODULES, "view", user)
+    roles = await _require_any_permission(PROJECT_PICKER_MODULES, "view", user)
     # {"_id": 0} is essential: without it Mongo's ObjectId reaches the JSON
     # encoder and the whole page 500s with "Unable to serialize ObjectId".
-    q = await fy_query("projects", user=user)
+    q = await _projects_scoped(await fy_query("projects", user=user), user, roles)
     rows = await db.projects.find(q, {"_id": 0}).sort("created_at", -1).to_list(1000)
-    return [redact_project_partner(r, user) for r in rows]
+    may_fin = await _may_see_project_financials(user, roles)
+    return [_shape_project(r, user, may_fin) for r in rows]
 
 
 @api.post("/projects", response_model=dict)
 async def create_project(data: ProjectCreate, user=Depends(get_current_user)):
-    await _require_permission("projects", "create", user)
+    roles = await _require_permission("projects", "create", user)
+    may_fin = await _may_see_project_financials(user, roles)
     doc = data.model_dump()
+    # Money fields are set by the system (costing through its own validated route, the incentive when the
+    # deal is won), not typed into a new project; only a person who may see them can supply them.
+    if may_fin and doc.get("costing") is not None:
+        c = doc["costing"] if isinstance(doc["costing"], dict) else {}
+        try:
+            doc["costing"] = {"estimated": ops.clean_cost_map(c.get("estimated")), "actual": ops.clean_cost_map(c.get("actual"))}
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    if not may_fin:
+        doc["costing"], doc["incentive_total"], doc["budgeted_petty_cash"] = None, 0, 0
+    doc["created_by"] = user.get("name", "")           # one of the people a project belongs to (F22)
     doc["id"] = new_id()
     doc["created_at"] = doc["updated_at"] = now_iso()
     await _link("projects", doc, user)
@@ -6717,17 +6730,17 @@ async def create_project(data: ProjectCreate, user=Depends(get_current_user)):
     doc.pop("_id", None)
     await record_activity("project", doc["id"], "create", user, after=doc)
     await run_stage_automation("projects", None, doc, user, created=True)
-    return redact_project_partner(doc, user)
+    return _shape_project(doc, user, may_fin)
 
 
 @api.put("/projects/{project_id}", response_model=dict)
 async def update_project(project_id: str, data: ProjectUpdate, user=Depends(get_current_user)):
-    await _require_permission("projects", "edit", user)
+    roles = await _require_permission("projects", "edit", user)
     patch = {k: v for k, v in data.model_dump().items() if v is not None}
     if not patch:
         raise HTTPException(400, "No fields to update")
     stamp_fy(patch, "projects")
-    owned = tenancy.scope({"id": project_id}, "projects", user)
+    owned = await _projects_scoped(tenancy.scope({"id": project_id}, "projects", user), user, roles)
     existing = await db.projects.find_one(owned, {"_id": 0})
     if not existing:
         raise HTTPException(404, "Project not found")
@@ -6751,7 +6764,7 @@ async def update_project(project_id: str, data: ProjectUpdate, user=Depends(get_
         await record_activity("project", project_id, "update", user,
                               before={k: existing.get(k) for k in changed if k != "milestones"},
                               after={k: patch[k] for k in changed if k != "milestones"})
-    return redact_project_partner(item, user)
+    return _shape_project(item, user, await _may_see_project_financials(user, roles))
 
 
 async def _check_project_integrity(doc: dict, existing: dict | None, user: dict) -> None:
@@ -6795,11 +6808,11 @@ async def _check_project_integrity(doc: dict, existing: dict | None, user: dict)
 
 @api.put("/projects/{project_id}/stage", response_model=dict)
 async def update_project_stage(project_id: str, data: ProjectStageUpdate, user=Depends(get_current_user)):
-    await _require_permission("projects", "edit", user)
+    roles = await _require_permission("projects", "edit", user)
     valid_stages = ["Survey", "Quoted", "Execution", "Review", "Closure", "Completed"]
     if data.stage not in valid_stages:
         raise HTTPException(400, f"Invalid stage. Must be one of: {valid_stages}")
-    owned = tenancy.scope({"id": project_id}, "projects", user)
+    owned = await _projects_scoped(tenancy.scope({"id": project_id}, "projects", user), user, roles)
     before = await db.projects.find_one(owned, {"_id": 0})
     if not before:
         raise HTTPException(404, "Project not found")
@@ -6820,7 +6833,7 @@ async def update_project_stage(project_id: str, data: ProjectStageUpdate, user=D
         await notif.notify(db, user, "installation_scheduled", to=item.get("phone", ""),
                             customer_name=item.get("customer", ""), ref_type="project",
                             ref_id=item.get("project_no", ""), date=item.get("target_date", "TBD"))
-    return item
+    return _shape_project(item, user, await _may_see_project_financials(user, roles))
 
 
 @api.delete("/projects/{project_id}")
@@ -6856,8 +6869,53 @@ from models import (  # noqa: E402
 )
 
 
+# F22. Project money and project ownership.
+#
+# Financial fields (cost breakdown and margin, the sales incentive, the petty-cash budget) are shown only to
+# people who may see landing prices (administrator, accountant, "Can see landing price") or whose Role opens
+# the Cashbook, the same gate the Deal P&L uses. Everyone with the Projects grant still sees the project and
+# its payment status (received, pending, overdue).
+#
+# Ownership. A project's people are its engineer, its project manager, the sales rep who won it and (from now
+# on) whoever created it. A Role limited to "own" / "team" sees the projects it takes part in, plus projects
+# nobody has been assigned to yet (most are created unassigned, so hiding those would hide the work from the
+# people about to be given it). A project assigned to others is not theirs. Administrators and Roles with
+# scope "all" see everything. Names are display names, as everywhere else in this system.
+PROJECT_FINANCIAL_FIELDS = ("costing", "incentive_total", "budgeted_petty_cash")
+PROJECT_PARTICIPANT_FIELDS = ("assigned_engineer", "project_manager", "sales_rep_id", "created_by")
+
+
+async def _may_see_project_financials(user: dict, roles: Optional[list] = None) -> bool:
+    if _can_see_cost_prices(user):
+        return True
+    roles = roles if roles is not None else await _roles_if_needed(user)
+    return perm.can(user, roles, "cashbook", "view")
+
+
+def _shape_project(item: dict, user: dict, may_fin: bool) -> dict:
+    """One project as the caller may see it: the supplier name rule, and no financial fields without the grant."""
+    item = redact_project_partner(item, user)
+    if may_fin or not item:
+        return item
+    return {k: v for k, v in item.items() if k not in PROJECT_FINANCIAL_FIELDS}
+
+
+async def _projects_scoped(query: dict, user: dict, roles: Optional[list] = None) -> dict:
+    """`query` limited to the projects this caller's Role lets them open (see the note above)."""
+    roles = roles if roles is not None else await _roles_if_needed(user)
+    if not perm.can(user, roles, "projects", "view"):
+        return query                                  # reaching projects through a picker grant: unchanged
+    owners = await _scope_owners(user, roles, "projects")
+    if owners is None:
+        return query
+    mine = [{f: {"$in": owners}} for f in PROJECT_PARTICIPANT_FIELDS]
+    unassigned = {"$and": [{f: {"$in": [None, ""]}} for f in PROJECT_PARTICIPANT_FIELDS]}
+    return {"$and": [query, {"$or": mine + [unassigned]}]}
+
+
 async def _project_or_404(project_id: str, user: dict) -> dict:
-    project = await db.projects.find_one(tenancy.scope({"id": project_id}, "projects", user), {"_id": 0})
+    query = await _projects_scoped(tenancy.scope({"id": project_id}, "projects", user), user)
+    project = await db.projects.find_one(query, {"_id": 0})
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     return project
@@ -6965,10 +7023,14 @@ async def toggle_project_milestone(project_id: str, payload: MilestoneToggle,
     return _project_workflow_view({**project, **patch})
 
 
-def _costing_view(project: dict, received: float) -> dict:
+def _costing_view(project: dict, received: float, may_fin: bool = True) -> dict:
     costing = project.get("costing") or {}
     order_value = lc.money(project.get("value")) or lc.money(project.get("estimated_value"))
-    out = ops.costing_summary(order_value, costing.get("estimated"), costing.get("actual"))
+    if may_fin:
+        out = ops.costing_summary(order_value, costing.get("estimated"), costing.get("actual"))
+    else:
+        # Payment status stays; cost, profit and margin do not (F22). `restricted` tells the screen to leave out the profitability block.
+        out = {"revenue": round(order_value, 2), "restricted": True}
     out.update(ops.payment_status(order_value, received, project.get("next_payment_due", "")))
     out["project_id"] = project.get("id")
     return out
@@ -6976,15 +7038,17 @@ def _costing_view(project: dict, received: float) -> dict:
 
 @api.get("/projects/{project_id}/costing")
 async def get_project_costing(project_id: str, user: dict = Depends(get_current_user)):
-    await _require_permission("projects", "view", user)
+    roles = await _require_permission("projects", "view", user)
     project = await _project_or_404(project_id, user)
-    return _costing_view(project, await _project_received(project, user))
+    return _costing_view(project, await _project_received(project, user), await _may_see_project_financials(user, roles))
 
 
 @api.put("/projects/{project_id}/costing")
 async def update_project_costing(project_id: str, payload: ProjectCostingUpdate,
                                  user: dict = Depends(get_current_user)):
-    await _require_permission("projects", "edit", user)
+    roles = await _require_permission("projects", "edit", user)
+    if not await _may_see_project_financials(user, roles):
+        raise HTTPException(status_code=403, detail="Not permitted: project costing is for finance and cost-authorised staff")
     project = await _project_or_404(project_id, user)
     costing = dict(project.get("costing") or {})
     try:
@@ -7018,6 +7082,7 @@ async def project_summary(project_id: str, user: dict = Depends(get_current_user
     # The payment status above them (received, pending, overdue) stays with Projects.
     may_see_receipts = any(perm.can(user, roles, m, "view") for m in RECEIPT_MODULES)
     may_see_quotes = perm.can(user, roles, "quotes", "view")
+    may_fin = await _may_see_project_financials(user, roles)
     project = await _project_or_404(project_id, user)
     received = await _project_received(project, user)
     tickets = await db.service_tickets.find(
@@ -7046,9 +7111,9 @@ async def project_summary(project_id: str, user: dict = Depends(get_current_user
         tenancy.scope({"entity": "project", "entity_id": project_id}, "activities", user),
         {"_id": 0, "before": 0, "after": 0}).sort("at", -1).to_list(100)
     return {
-        "project": project,
+        "project": _shape_project(project, user, may_fin),
         "workflow": _project_workflow_view(project),
-        "costing": _costing_view(project, received),
+        "costing": _costing_view(project, received, may_fin),
         "warranty_active": ops.warranty_active(project),
         "service_tickets": tickets,
         "site_surveys": site_surveys, "dw_surveys": dw,
@@ -7533,7 +7598,7 @@ async def customer_context(customer_id: str, user: dict = Depends(get_current_us
 async def project_context(project_id: str, user: dict = Depends(get_current_user)):
     """The project page: its customer (live), and every quotation, order,
     meeting, task, payment, vendor order and ticket that belongs to it."""
-    await _require_permission("projects", "view", user)
+    roles = await _require_permission("projects", "view", user)
     project = await _project_or_404(project_id, user)
     customer = None
     if project.get("customer_id"):
@@ -7564,7 +7629,7 @@ async def project_context(project_id: str, user: dict = Depends(get_current_user
                                user)
     totals = _money_totals(records.get("sales", []), records.get("payments", []), [project])
     totals.update({k: len(v) for k, v in records.items()})
-    return {"project": redact_project_partner(project, user), "customer": customer, "records": records, "totals": totals,
+    return {"project": _shape_project(project, user, await _may_see_project_financials(user, roles)), "customer": customer, "records": records, "totals": totals,
             "workflow": _project_workflow_view(project),
             "timeline": _with_record_events(timeline, {**records, "projects": [project]})}
 
@@ -7735,7 +7800,8 @@ async def create_project_daily_log(project_id: str, payload: ProjectDailyLogCrea
 @api.get("/reports/division-pulse")
 async def division_pulse_report(user: dict = Depends(get_current_user)):
     # The Projects screen shows this strip, so a Role that can open Projects needs it too.
-    await _require_any_permission(REPORT_MODULES + ("projects",), "view", user, company_wide=True)
+    roles = await _require_any_permission(REPORT_MODULES + ("projects",), "view", user, company_wide=True)
+    may_fin = await _may_see_project_financials(user, roles)
     projects = await db.projects.find(
         tenancy.scope({}, "projects", user), {"_id": 0}).to_list(5000)
     cashbooks = await db.cashbooks.find(
@@ -7775,6 +7841,8 @@ async def division_pulse_report(user: dict = Depends(get_current_user)):
         count = len([p for p in projects if (p.get("division") or "Unspecified") == div])
         avg = round(row.pop("completion_sum") / count, 1) if count else 0
         row["average_completion_percentage"] = avg
+        if not may_fin:
+            row["total_site_spend"] = None                    # what was spent on sites is cost (F22)
         result.append(row)
     return result
 
@@ -9754,7 +9822,7 @@ async def journey(phone: str, user: dict = Depends(get_current_user)):
     key = lc.phone_key(phone)
     out["visitor"] = next((v for v in visitors if lc.phone_key(v.get("phone")) == key), None)
     project = next((p for p in projects if lc.phone_key(p.get("phone")) == key), None)
-    out["project"] = project
+    out["project"] = _shape_project(project, user, await _may_see_project_financials(user)) if project else None
     out["dw_survey"] = next((s for s in dw_surveys if lc.phone_key(s.get("phone")) == key), None)
     out["customer"] = next((c for c in customers if lc.phone_key(c.get("phone")) == key), None)
     # Incentives are the one downstream record with a real project_id/quote_id
