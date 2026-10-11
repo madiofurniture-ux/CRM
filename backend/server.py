@@ -203,7 +203,9 @@ async def ready():
             # Where uploads go and whether they will survive a restart. No secrets, so it is safe to
             # show on this open route; an uptime monitor can alert on persistent=false.
             "storage": {"backend": storage._backend(), "persistent": storage.persistent()},
-            "roleless_access": perm.ROLELESS_ACCESS}
+            "roleless_access": perm.ROLELESS_ACCESS,
+            # Render sets RENDER_GIT_COMMIT for every deploy: shows which commit is actually running.
+            "commit": (os.environ.get("RENDER_GIT_COMMIT") or os.environ.get("GIT_COMMIT") or "")[:12]}
     if not mongo_ok:
         raise HTTPException(status_code=503, detail=body)
     return body
@@ -442,19 +444,20 @@ async def update_user(user_id: str, payload: UserUpdate, user: dict = Depends(re
 
 
 @api.get("/admin/role-migration")
-async def role_migration_preview(user: dict = Depends(require_admin)):
+async def role_migration_preview(without_delete: bool = False, user: dict = Depends(require_admin)):
     """Who has no valid Role, and the Role that would give each person what their screens showed.
     Read-only."""
     import role_migration as rm
     tid = tenancy.tenant_of(user) or "__no_tenant__"
     users = await db.users.find({"tenant_id": tid}, {"_id": 0, "pin_hash": 0}).to_list(500)
     roles = await db.roles.find({"tenant_id": tid}, {"_id": 0}).to_list(500)
-    return {"roleless_access": perm.ROLELESS_ACCESS, **rm.propose(users, roles, ROLE_MODULES)}
+    return {"roleless_access": perm.ROLELESS_ACCESS, **rm.propose(users, roles, ROLE_MODULES, without_delete)}
 
 
 class RoleMigrationApply(BaseModel):
     apply: bool = False
     include_review: bool = False        # also move accounts the preview marked "needs review"
+    without_delete: bool = False        # grant view/create/edit only; tick Delete in Role Manager where a job needs it
     user_ids: Optional[List[str]] = None
 
 
@@ -466,7 +469,7 @@ async def role_migration_apply(payload: RoleMigrationApply, user: dict = Depends
     change is in the audit trail with the previous role_id, which is also kept on the account."""
     import role_migration as rm
     tid = tenancy.tenant_of(user) or "__no_tenant__"
-    plan = await role_migration_preview(user)
+    plan = await role_migration_preview(payload.without_delete, user)
     if not payload.apply:
         return {**plan, "applied": False}
     done, skipped, made = [], [], {}
@@ -478,7 +481,7 @@ async def role_migration_apply(payload: RoleMigrationApply, user: dict = Depends
             continue
         role_id = a["role_id"] or made.get(a["proposed_role"])
         if not role_id:
-            role = {"id": new_id(), "name": a["proposed_role"], "permissions": rm.role_permissions(a["modules"]),
+            role = {"id": new_id(), "name": a["proposed_role"], "permissions": rm.role_permissions(a["modules"], payload.without_delete),
                     "active": True, "migrated": True, "created_at": now_iso()}
             tenancy.stamp(role, "roles", user)
             await db.roles.insert_one(dict(role))
@@ -6882,7 +6885,8 @@ from models import (  # noqa: E402
 # people about to be given it). A project assigned to others is not theirs. Administrators and Roles with
 # scope "all" see everything. Names are display names, as everywhere else in this system.
 PROJECT_FINANCIAL_FIELDS = ("costing", "incentive_total", "budgeted_petty_cash")
-PROJECT_PARTICIPANT_FIELDS = ("assigned_engineer", "project_manager", "sales_rep_id", "created_by")
+PROJECT_ASSIGNMENT_FIELDS = ("assigned_engineer", "project_manager", "sales_rep_id")      # who is given the work
+PROJECT_PARTICIPANT_FIELDS = PROJECT_ASSIGNMENT_FIELDS + ("created_by",)                 # ...plus whoever made the record
 
 
 async def _may_see_project_financials(user: dict, roles: Optional[list] = None) -> bool:
@@ -6909,7 +6913,9 @@ async def _projects_scoped(query: dict, user: dict, roles: Optional[list] = None
     if owners is None:
         return query
     mine = [{f: {"$in": owners}} for f in PROJECT_PARTICIPANT_FIELDS]
-    unassigned = {"$and": [{f: {"$in": [None, ""]}} for f in PROJECT_PARTICIPANT_FIELDS]}
+    # "Unassigned" means nobody has been given the work: the creator does not count, or every project made through
+    # the app (which records its creator) would be hidden from the people about to be assigned to it.
+    unassigned = {"$and": [{f: {"$in": [None, ""]}} for f in PROJECT_ASSIGNMENT_FIELDS]}
     return {"$and": [query, {"$or": mine + [unassigned]}]}
 
 
@@ -6919,6 +6925,16 @@ async def _project_or_404(project_id: str, user: dict) -> dict:
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     return project
+
+
+async def _visible_project_ids(user: dict) -> Optional[list]:
+    """None when the caller sees every project; otherwise the ids of the ones in scope. For records that
+    hang off a project (service tickets, site surveys, daily logs) and follow the project's visibility."""
+    base = tenancy.scope({}, "projects", user)
+    scoped = await _projects_scoped(base, user)
+    if scoped is base:
+        return None
+    return [r["id"] async for r in db.projects.find(scoped, {"_id": 0, "id": 1})]
 
 
 async def _project_received(project: dict, user: dict) -> float:
@@ -7141,12 +7157,19 @@ async def list_service_tickets(status: str = "", project_id: str = "", customer_
         q["customer_id"] = customer_id
     if phone:
         q["phone"] = phone
+    visible = await _visible_project_ids(user)
+    if visible is not None:
+        q = {"$and": [q, {"project_id": {"$in": visible}}]}
     return await db.service_tickets.find(tenancy.scope(q, "service_tickets", user), {"_id": 0}) \
         .sort("created_at", -1).to_list(3000)
 
 
 async def _ticket_or_404(ticket_id: str, user: dict) -> dict:
     t = await db.service_tickets.find_one(tenancy.scope({"id": ticket_id}, "service_tickets", user), {"_id": 0})
+    if t:
+        visible = await _visible_project_ids(user)
+        if visible is not None and t.get("project_id") not in visible:
+            t = None                                         # its project is outside the caller's scope
     if not t:
         raise HTTPException(status_code=404, detail="Service ticket not found")
     return t
@@ -7263,12 +7286,19 @@ async def list_site_surveys(project_id: str = "", division: str = "",
         q["project_id"] = project_id
     if division:
         q["division"] = ops.normalize_division(division)
+    visible = await _visible_project_ids(user)
+    if visible is not None:
+        q = {"$and": [q, {"project_id": {"$in": visible}}]}
     return await db.site_surveys.find(tenancy.scope(q, "site_surveys", user), {"_id": 0}) \
         .sort("created_at", -1).to_list(2000)
 
 
 async def _site_survey_or_404(survey_id: str, user: dict) -> dict:
     s = await db.site_surveys.find_one(tenancy.scope({"id": survey_id}, "site_surveys", user), {"_id": 0})
+    if s:
+        visible = await _visible_project_ids(user)
+        if visible is not None and s.get("project_id") not in visible:
+            s = None
     if not s:
         raise HTTPException(status_code=404, detail="Survey not found")
     return s
@@ -7748,6 +7778,7 @@ async def search_stakeholders(query: str = "", role: str = "", user: dict = Depe
 @api.get("/projects/{project_id}/daily-logs")
 async def list_project_daily_logs(project_id: str, user: dict = Depends(get_current_user)):
     await _require_permission("projects", "view", user)
+    await _project_or_404(project_id, user)                 # a project outside the caller's scope reads as absent
     q = tenancy.scope({"project_id": project_id}, "project_daily_logs", user)
     return await db.project_daily_logs.find(q, {"_id": 0}).sort("log_date", 1).to_list(2000)
 
@@ -7756,7 +7787,7 @@ async def list_project_daily_logs(project_id: str, user: dict = Depends(get_curr
 async def create_project_daily_log(project_id: str, payload: ProjectDailyLogCreate,
                                     user: dict = Depends(get_current_user)):
     await _require_permission("projects", "edit", user)
-    owned_project = tenancy.scope({"id": project_id}, "projects", user)
+    owned_project = await _projects_scoped(tenancy.scope({"id": project_id}, "projects", user), user)
     project = await db.projects.find_one(owned_project, {"_id": 0, "completion_percentage": 1})
     if project is None:        # {} is a real project that has no completion_percentage yet
         raise HTTPException(404, "Project not found")

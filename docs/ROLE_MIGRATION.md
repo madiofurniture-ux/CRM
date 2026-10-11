@@ -22,6 +22,13 @@ Pick one:
    Role id is kept on the account (`migrated_from_role_id`).
 4. Open Role Manager and tighten the migrated Roles (own/team scope, remove delete, rename).
 
+**Choosing what the migration grants.** Add `?without_delete=true` to the preview and `"without_delete": true` to the apply to grant
+view/create/edit only (recommended: tick Delete back in Role Manager where a job needs it). Each proposal lists `flags` where the
+Role would reach beyond the account's screens (a mapped page opening a whole module, delete on money or stock modules,
+all records, receipts). `python backend/tools/role_migration_report.py preview.json` turns the saved preview into a readable report;
+`docs/ROLE_MIGRATION_PREVIEW.md` is that report for the seeded logins. Payroll and leave are never granted by an unrestricted
+page list or with delete, and analytics is view-only.
+
 **B. Bridge.** Set `ALLOW_ROLELESS_ACCOUNTS=1` on Render before the deploy. Accounts with no Role keep
 the old access. The server logs a warning at start-up and `/api/ready` shows `"roleless_access": true`.
 Run option A while it is on, then **remove the setting**. A Role that is missing or switched off is

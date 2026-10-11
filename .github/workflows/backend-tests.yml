@@ -63,6 +63,15 @@ jobs:
           status=0
           python tests/test_api_e2e.py --base http://127.0.0.1:8899 || status=1
           python tests/test_tenant_isolation_api.py --base http://127.0.0.1:8899 || status=1
+          # The staging smoke test (docs/STAGING_SMOKE_PLAN.md), steps 1-18, against a second fresh in-memory
+          # server (the e2e script above has already moved the seeded logins onto Roles). This is the same
+          # script that is run against staging, so each commit proves it still works.
+          python tests/run_local_server.py --port 8900 &
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8900/ >/dev/null 2>&1 && break
+            sleep 1
+          done
+          python tests/staging_smoke.py --base http://127.0.0.1:8900 --local-test || status=1
           exit $status
 
   # The same build Netlify / Cloudflare Pages run, with warnings treated as errors (CI=true), so a

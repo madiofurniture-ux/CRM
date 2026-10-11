@@ -14,25 +14,30 @@ single next action. A gate is only marked **PASS** with evidence in this file.
   the egress proxy refuses the connection), so nothing below was run against
   live data.
 
-## Release gates
+## Release gates (as of Checkpoint 8)
 
-| # | Gate | Status | Evidence | Next |
+Status words: **PASS** = evidence in this file; **PASS in code** = tested here, not yet seen on a deployed server;
+**OPEN** = needs the owner; **NOT VERIFIED** = no evidence yet. A gate is never PASS on intention.
+
+| # | Gate | Status | Evidence | Owner action |
 |---|---|---|---|---|
-| 1 | Backend regression suite | **PASS locally; CI now runs all of it (GitHub run pending for the latest head)** | 1,569 passed (Python 3.11, `requirements.txt` + `mongomock_motor` only; 926 at the start of Phase 3). The workflow now runs the whole suite on every push and pull request (it ran 2 files, only when `backend/**` changed). | Confirm the green run on the pushed head |
-| 2 | CI: HTTP e2e + tenant isolation | **PASS** | GitHub Actions run `38106562133` on `b17aac1` (branch `claude/release-hardening-2026-10`): every step success, log ends `isolated 36 leaking 0 unproven 0 write-leaks 0`. Run `38104338114` on `3e6e4d8` was the first green run of this workflow ever (201 earlier runs, none green). | Merge needs approval (not requested) |
-| 3 | Tenant-safety guard (no unscoped `find({})`) | **PASS** | CI step run locally: exit 0. | n/a |
-| 4 | Frontend production build | **PASS locally; now a CI job** | `CI=true npm run build` exit 0 after the last frontend edit; the workflow has a `frontend` job (Node 20, `npm ci`, `CI=true npm run build`). Cloudflare Pages check run on `8adf68d`: "Deployed successfully". | Confirm the green `frontend` job; owner confirms which host serves production |
-| 5 | Auth, role/module permissions, inactive users | **PASS in code (Checkpoints 3 and 7); needs the migration run on deploy** | Deactivated accounts locked out; the role matrix enforced on money and workflow routes; roles/teams admin-only; PIN change ends sessions; **an account with no valid Role now opens nothing (F14 fixed)**, with a previewed one-click migration and an explicit bridge switch. | Owner: run `docs/ROLE_MIGRATION.md` at deploy |
-| 6 | Tenant isolation coverage | **PASS** | HTTP job: 36 isolated, 0 leaking, 0 unproven, 0 write-leaks (was 20 / 0 / 10 / 0). Static audit of 716 queries on tenant collections: 1 real defect found and fixed; the 30 call sites it cannot prove scoped were read by hand and recorded with their reason (29 list entries); a new unscoped query now fails the build (`test_tenant_scope_audit.py`). | n/a |
-| 7 | Persistent document storage and file access | **PASS in code; production setting UNVERIFIED** | On a host that wipes its disk (Render sets `RENDER=true`) the CRM now refuses an upload (503) instead of losing it; S3 (unfinished) and a mistyped backend are refused too; a file follows its record and only PDFs/images open in the browser (Checkpoint 4). Whether `STORAGE_BACKEND=sharepoint` and the `SHAREPOINT_*` values are set on Render is not readable from here (the Render API returns no environment). | **Owner: open Admin → Storage status after deploy** |
-| 8 | Truthful email / WhatsApp / SMS statuses | **PASS in code** | SMS and e-mail log "Not sent" (no provider); WhatsApp logs "Not sent" with no credentials, "Sent" only when the Cloud API accepted it, "Failed" with the provider's error; click-to-chat logs "Opened in WhatsApp". 17 tests. | Real delivery receipts are not tracked (documented) |
-| 9 | Quotation approvals, order conversion, payments, stock, project costing | **PASS in code (Checkpoints 5 and 7)** | Sale money follows payments; bad/orphan payments refused; pending/rejected quotes cannot convert; one order per quote even under a double click; stock cannot go below zero by hand; project summary shows only what the Role may open. 71 new tests, each fix mutation-checked. Project cost/margin/incentive/budget now only for authorised people, and Role scope is enforced on projects (F22 fixed, with the stated ownership rule). | Owner confirms the ownership rule (Checkpoint 7) |
-| 10 | HR / payroll permissions | **PASS** | Payroll, other people's attendance and leave need HR (admin, accountant, a Role granting it, or the Payroll page); everyone keeps their own. 25 HTTP tests. | n/a |
-| 11 | Deploy config, feature-flag consistency | **PARTIAL** | Module lists (server, Role Manager, routes, screens) are now checked against each other in CI (6 tests; found and fixed `discussions`). `render.yaml` reviewed. Not enforced by the server: a company's switched-off modules and the frontend `featureFlags` only hide screens (F26). Production environment values are unreadable from here. | Owner: verify env values (list in Checkpoint 6) |
-| 12 | Backup / restore readiness | **TOOLS + RUNBOOK DONE; NO DRILL ON A REAL DATABASE** | `tools/db_backup.py` (9 tests), `tools/restore_drill.py` (10 tests: backup, verify, restore into a throwaway database, record-by-record compare, timings), `docs/BACKUP_RESTORE.md`. The sandbox has no MongoDB (no Docker daemon, binary download blocked) and no approved credentials, so it ran on an in-memory database only. | Owner: provide an isolated database and approved credentials, or run the one command |
-| 13 | Staging smoke test | **PLAN WRITTEN; NOT RUN (blocked on approval and reachability)** | `docs/STAGING_SMOKE_PLAN.md`: 20 numbered checks with expected results, deploy and rollback steps. The staging service exists but tracks `main` and the sandbox cannot reach it. | Owner approves deploying this branch to staging |
-| 14 | Live catalogue data (TREZURE import / re-price) | **NOT DONE, not authorised** | Needs the live version confirmed, existing data inspected, and the operation reviewed and approved. | Owner approval |
-| 15 | Repository confidentiality | **FAIL: OPEN** | Repository is public with landing costs, customer names and supplier contacts; `main` unprotected; a public fork exists; the SharePoint secret needs rotating (`docs/SECURITY_FINDINGS.md`). The session's proxy refuses settings writes, so these are manual steps. | **Owner: make private, protect `main`, identify the fork, rotate the secret** |
+| 1 | Backend regression suite | **PASS** | 1,580 passed locally as CI runs it; CI runs the whole suite on every push (run `38126386283` on `2e80f23` green; the current head is checked in Checkpoint 8) | none |
+| 2 | CI: HTTP e2e + tenant isolation + staging smoke (steps 1 to 18) | **PASS** | e2e 125/0/0, isolation 36 isolated / 0 leaking, smoke 91/0 against an in-memory server | none |
+| 3 | Tenant-safety guard (no unscoped query) | **PASS** | guard step exit 0; static audit of every query is a test | none |
+| 4 | Frontend production build | **PASS** | `CI=true npm run build` exit 0; `frontend` CI job green | confirm which host serves production |
+| 5 | Auth, Roles, inactive users, sessions | **PASS in code** | F14 fixed: no valid Role, no module access; migration previewed (`docs/ROLE_MIGRATION_PREVIEW.md`) but **not applied** | approve and run the migration at deploy (or set the bridge first) |
+| 6 | Tenant isolation coverage | **PASS** | 36 / 0 / 0 / 0; project-keyed records follow project visibility | none |
+| 7 | Document storage and file access | **PASS in code; production setting NOT VERIFIED** | uploads refused where storage would be lost; types served safely | connect SharePoint (own test folder on staging) and check Admin > Storage status |
+| 8 | Truthful message statuses | **PASS in code** | *Not sent* unless the provider accepted it | none until WhatsApp is connected |
+| 9 | Quotes, orders, payments, stock, project costing | **PASS in code** | one order per quote under a double press; payments follow money; stock floor; F22 fixed (Checkpoint 8) | confirm the project ownership rule |
+| 10 | HR / payroll permissions | **PASS in code** | 25 HTTP tests; payroll and leave are Role Manager rows | none |
+| 11 | Deploy config, feature flags | **PARTIAL** | module lists tested against each other; `/api/ready` shows the running commit and the Role-less bridge; module switches still hide screens only (F26) | verify Render environment values (list in `docs/STAGING_SMOKE_PLAN.md` A3) |
+| 12 | Backup tool and recovery | **TOOLS DONE; RECOVERY NOT VERIFIED** | `db_backup.py` and `restore_drill.py` pass 19 tests on in-memory databases only. **No real isolated restore has succeeded.** Procedure: `docs/STAGING_SMOKE_PLAN.md` Part C | approve credentials and an isolated database, run the drill |
+| 13 | Staging smoke test | **NOT VERIFIED** (plan and automated script ready) | script passes locally and in CI; not run on staging (unreachable, needs approval) | approve a staging deploy of the exact commit |
+| 14 | Live catalogue data (TREZURE import / re-price) | **NOT DONE, not authorised** | the staging steps use a synthetic vendor only | separate approval after inspecting live data |
+| 15 | Repository confidentiality | **OPEN: not resolved** | re-checked this session: repository still **public**, `main` unprotected, the fork `charithpentapati-debug/madio_CRM` still **public**; SharePoint secret not yet confirmed rotated. The session's proxy refuses settings writes | make private, protect `main`, deal with the fork, rotate the secret (`docs/SECURITY_FINDINGS.md`) |
+
+**Not production-ready**: gates 12, 13, 14 and 15 have no passing evidence.
 
 ## Checkpoint 1: current state (read-only), 2026-10-11
 
@@ -335,3 +340,56 @@ Cost and margin, incentive, petty-cash budget and the pulse's site spend are sho
 Do the four manual confidentiality steps in `docs/SECURITY_FINDINGS.md` (about 15 minutes), then tell me whether to (a) deploy this branch to staging and run `docs/STAGING_SMOKE_PLAN.md`, and (b) provide an isolated database and approved credentials for the restore drill.
 
 **The CRM is not production-ready**: gates 12 (no drill on a real database), 13 (staging not run), 14 and 15 (confidentiality) lack evidence or are failing.
+
+## Checkpoint 8: staging readiness, migration preview, F22 verification (round 3), 2026-10-11
+
+### 1. State reconfirmed at the start
+Branch `claude/release-hardening-2026-10`, HEAD `2e80f23`, identical to `origin`, working tree clean, CI run `38126386283` success
+(`test` and `frontend`). Repository still public, `main` still unprotected, the fork still public: **confidentiality is not resolved**.
+
+### 2. What changed
+| Change | Why |
+|---|---|
+| `tests/staging_smoke.py` (91 checks, steps 1 to 18 of the 20) and its CI step | The staging plan is now a script that has been run, not a list. It refuses production addresses. Running it found a real bug (below). |
+| Project-keyed records follow project visibility: daily logs (read and write), service tickets and site surveys (lists and by id) | A scoped person could still read or add site logs and tickets on projects they cannot open. |
+| "Unassigned" now means no engineer, manager or sales rep; the creator no longer counts | Projects made in the app record their creator, which silently made every new project "owned" by its creator and hid it from the people about to be given it. Found by the smoke script; unit tests that seeded projects directly had missed it. |
+| Role migration reports where a Role reaches beyond the screens (flags), can leave Delete out (`without_delete`), never grants payroll or leave through an unrestricted page list, never delete on payroll or leave, analytics is view-only | The preview showed these as broader than duties. |
+| `tools/role_migration_report.py` and `docs/ROLE_MIGRATION_PREVIEW.md` | Preview-only report; nothing applied. |
+| `/api/ready` shows `commit` | To confirm the deployed commit equals the approved one. |
+| `docs/STAGING_SMOKE_PLAN.md` rewritten: exact-commit deploy checklist, isolation confirmation (data, credentials, storage, messaging), the 20 steps, the real-database drill procedure | Items 2, 5 and 6 of the request. |
+
+### 3. F22 verification (46 tests in `test_project_access.py`, all passing; 17 mutation checks, each making at least one fail)
+| Requirement | Tests |
+|---|---|
+| Own scope | own-scope lists only the projects the person is engineer, manager, sales rep or creator of, plus unassigned; reassignment gives and removes access |
+| Team scope | a team-scope Role sees the team's projects and not an outsider's |
+| Unassigned projects | visible to every scoped person; a project created in the app stays visible until assigned; the creator keeps it |
+| Cross-scope | another person's project is 404 on summary, context, costing, workflow, daily logs; cannot be updated, staged, ticked, logged or ticketed; the other company's projects never appear |
+| Unauthorised cost/margin | list, summary, context, journey, costing, division pulse and create hide or refuse cost, margin, incentive, petty-cash budget and site spend for Projects-only Roles; authorised (administrator, accountant, "Can see landing price", Cashbook Role) see them; costing cannot be edited without authority |
+
+### 4. Role migration preview (nothing applied)
+Covers the five seeded shared logins (the real accounts cannot be read from here; the report tool renders the real preview when you save it).
+* **No account gets more than it could already do through the API** (before F14 any Role-less account could do everything).
+* **Against their screens**, the flagged reaches are: Delete on every module (including `reception` deleting leads and visitors and `accounting` deleting sales and invoices), mapped pages that open a whole module (Reports opens all analytics, Outstanding opens all sales), all records rather than own, and sales including customer receipts. **Recommended: apply with `without_delete: true`**, then tick Delete back in Role Manager where a job needs it.
+* Unrestricted-page accounts (none among the seeded five) are flagged for review, skipped by default, never given payroll or leave.
+
+### 5. Tests that actually ran
+| What | Result |
+|---|---|
+| Backend suite as CI runs it | **1,580 passed** |
+| CI HTTP step locally (extracted from the workflow) | e2e 125 / 0 / 0; isolation 36 / 0 / 0 / 0; smoke 91 / 0 |
+| Smoke script with the Role-less bridge left on | fails steps 1 and 3 (it detects a misconfigured server) |
+| Smoke script against a production address / a server reporting production | refused (exit 2) |
+| GitHub Actions on the pushed head | recorded in the final report below |
+
+### 6. Remaining owner actions, in order
+1. **Confidentiality (gate 15):** make the repository private, protect `main`, deal with the public fork, rotate the SharePoint secret. Steps: `docs/SECURITY_FINDINGS.md`. Tell me when done and I will re-check.
+2. **Approve** (a) deploying the exact commit to staging only, with the isolation confirmations in `docs/STAGING_SMOKE_PLAN.md` A3; (b) credentials and an isolated database for the restore drill. Do not send secrets in chat: put them in the shell or Render environment.
+3. Run `staging_smoke.py` and steps 19 and 20 on staging; send me the output.
+4. Decide the **Role migration** at deploy: apply with `without_delete` (recommended), or set `ALLOW_ROLELESS_ACCOUNTS=1` first. Save the real preview and render it with `tools/role_migration_report.py` before approving.
+5. Confirm the **project ownership rule** (engineer, manager, sales rep or creator, plus unassigned).
+6. Connect SharePoint on production (uploads are refused until then) and verify Admin > Storage status.
+7. Later and separate: F15 PINs, F25 vendor payments against POs, TREZURE import approval.
+
+### 7. Not done, deliberately
+No deployment, no migration applied anywhere, no merge, no production access, no history rewrite, no restore against any real database.

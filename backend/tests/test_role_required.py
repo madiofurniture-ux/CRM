@@ -277,4 +277,63 @@ def test_pages_map_to_the_modules_that_guard_them():
     grantable = server.ROLE_MODULES
     assert rm.modules_for_pages(["pipeline", "quote-followups", "dashboard", "roles"], grantable) == (["leads", "quotes"], [])
     assert rm.modules_for_pages(["mystery"], grantable) == ([], ["mystery"])
-    assert rm.modules_for_pages(None, grantable)[0] == sorted(grantable)
+    # unrestricted pages never carried payroll or leave (the old HR check needed the Payroll page itself)
+    assert rm.modules_for_pages(None, grantable)[0] == sorted(m for m in grantable if m not in ("payroll", "leave"))
+
+
+# --- how far the proposed Role reaches ------------------------------------------------------------
+
+def test_payroll_and_leave_are_never_given_with_delete_or_by_an_unrestricted_page_list():
+    perms = {p["module"]: p for p in rm.role_permissions(["payroll", "leave", "leads"])}
+    assert not perms["payroll"]["delete"] and not perms["leave"]["delete"] and perms["leads"]["delete"]
+    assert perms["payroll"]["view"] and perms["payroll"]["edit"] and not perms["payroll"]["approve"]
+    reports = rm.role_permissions(["analytics"])[0]                  # a report module has nothing to create, edit or delete
+    assert reports["view"] and not (reports["create"] or reports["edit"] or reports["delete"])
+
+
+def test_without_delete_grants_view_create_edit_only_and_names_the_role_so():
+    perms = rm.role_permissions(["leads", "sales"], without_delete=True)
+    assert all(p["view"] and p["create"] and p["edit"] and not p["delete"] and not p["approve"] and not p["export"] for p in perms)
+    assert rm.role_name(["leads"], True) != rm.role_name(["leads"], False)
+
+
+def test_the_report_flags_where_a_role_reaches_beyond_the_screens():
+    grantable = server.ROLE_MODULES
+    detail = rm.module_sources(["outstanding", "reports", "leads", "project-pnl"], grantable)
+    assert detail["sales"] == {"pages": ["outstanding"], "direct": False}            # a report page opens the whole sales module
+    assert detail["leads"]["direct"] is True
+    flags = " | ".join(rm.risk_flags(["outstanding", "reports", "leads", "project-pnl"], detail, False))
+    assert "sales: reached only through the page(s) outstanding" in flags
+    assert "can delete records in: cashbook, leads, sales" in flags
+    assert "cashbook:" in flags and "project cost, margin" in flags and "analytics:" in flags
+    assert "leads: reached only" not in flags
+    narrow = " | ".join(rm.risk_flags(["leads"], rm.module_sources(["leads"], grantable), True))
+    assert "delete" not in narrow and "reached only" not in narrow
+
+
+def test_unrestricted_accounts_are_flagged_and_get_no_payroll(world):
+    client, _ = world
+    plan = _preview(client)
+    full = next(a for a in plan["accounts"] if a["username"] == "full")
+    assert "payroll" not in full["modules"] and "leave" not in full["modules"]
+    assert any("unrestricted" in f for f in full["flags"]) and full["review"] is True
+
+
+def test_the_preview_and_apply_can_leave_delete_out(world):
+    client, db = world
+    plan = _do(client, "boss", "GET", "/api/admin/role-migration?without_delete=true").json()
+    none = next(a for a in plan["accounts"] if a["username"] == "none")
+    assert none["proposed_role"].endswith("(no delete)") and all("delete" not in v for v in none["actions"].values())
+    r = _do(client, "boss", "POST", "/api/admin/role-migration", {"apply": True, "without_delete": True, "user_ids": ["none"]})
+    assert r.status_code == 200 and r.json()["applied"] is True
+    role = asyncio.run(db.roles.find_one({"id": asyncio.run(db.users.find_one({"id": "none"}))["role_id"]}))
+    assert role["name"].endswith("(no delete)") and not any(p["delete"] for p in role["permissions"])
+
+
+def test_ready_shows_which_commit_is_running(world, monkeypatch):
+    client, _ = world
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "0123456789abcdef0123")
+    assert client.get("/api/ready").json()["commit"] == "0123456789ab"
+    monkeypatch.delenv("RENDER_GIT_COMMIT")
+    monkeypatch.delenv("GIT_COMMIT", raising=False)
+    assert client.get("/api/ready").json()["commit"] == ""

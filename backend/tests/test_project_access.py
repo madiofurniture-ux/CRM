@@ -330,6 +330,19 @@ def test_changing_a_project_outside_my_scope_is_refused_and_changes_nothing(worl
     assert _do(client, "rep1", "PUT", "/api/projects/p4/stage", {"stage": "Quoted"}).status_code == 200
 
 
+def test_a_project_made_in_the_app_is_unassigned_until_someone_is_given_it(world):
+    # the app records who created a project; that must not make it "theirs alone" and hide it from the people
+    # about to be assigned to it
+    client, db = world
+    asyncio.run(db.roles.update_one({"id": "r-own"}, {"$set": {"permissions": [grant("projects", "view", "create", "edit", scope="own")]}}))
+    made = _do(client, "rep3", "POST", "/api/projects", {"project_no": "P-NEW", "customer": "Fresh Co", "division": "Furniture"}).json()
+    assert asyncio.run(db.projects.find_one({"id": made["id"]}))["created_by"] == "Rep Three"
+    assert made["id"] in _ids(client, "rep3") and made["id"] in _ids(client, "rep1") and made["id"] in _ids(client, "rep2")
+    assert _do(client, "boss", "PUT", f"/api/projects/{made['id']}", {"assigned_engineer": "Rep Two"}).status_code == 200
+    assert made["id"] in _ids(client, "rep2") and made["id"] in _ids(client, "rep3")          # the creator keeps it
+    assert made["id"] not in _ids(client, "rep1")                                                # assigned elsewhere: no longer open to others
+
+
 def test_a_person_assigned_to_a_project_gains_it_and_loses_it_when_reassigned(world):
     client, db = world
     assert "p3" not in _ids(client, "rep1")
@@ -337,6 +350,43 @@ def test_a_person_assigned_to_a_project_gains_it_and_loses_it_when_reassigned(wo
     assert "p3" in _ids(client, "rep1")
     assert _do(client, "boss", "PUT", "/api/projects/p3", {"assigned_engineer": "Rep Two", "sales_rep_id": "Rep Two"}).status_code == 200
     assert "p3" not in _ids(client, "rep1")
+
+
+LOG = {"log_date": "2026-10-03", "supervisor_name": "Rep One", "work_completed_today": "fitted doors"}
+
+
+def test_records_that_hang_off_a_project_follow_the_projects_visibility(world):
+    client, db = world
+    asyncio.run(db.service_tickets.insert_many([
+        {"id": "t1", "tenant_id": TENANT, "project_id": "p1", "ticket_no": "T-1", "complaint": "loose hinge", "status": "OPEN", "created_at": NOW},
+        {"id": "t3", "tenant_id": TENANT, "project_id": "p3", "ticket_no": "T-3", "complaint": "scratch", "status": "OPEN", "created_at": NOW}]))
+    asyncio.run(db.site_surveys.insert_many([
+        {"id": "s1x", "tenant_id": TENANT, "project_id": "p1", "survey_no": "S-1", "division": "Furniture", "created_at": NOW},
+        {"id": "s3x", "tenant_id": TENANT, "project_id": "p3", "survey_no": "S-3", "division": "D&W", "created_at": NOW}]))
+    asyncio.run(db.project_daily_logs.insert_many([
+        {"id": "d1", "tenant_id": TENANT, "project_id": "p1", "log_date": "2026-10-02", "created_at": NOW},
+        {"id": "d3", "tenant_id": TENANT, "project_id": "p3", "log_date": "2026-10-02", "created_at": NOW}]))
+    # lists
+    assert {t["id"] for t in _do(client, "rep1", "GET", "/api/service-tickets").json()} == {"t1"}
+    assert {t["id"] for t in _do(client, "rep1", "GET", "/api/site-surveys").json()} == {"s1x"}
+    assert {t["id"] for t in _do(client, "boss", "GET", "/api/service-tickets").json()} == {"t1", "t3"}
+    assert {t["id"] for t in _do(client, "rep1", "GET", "/api/service-tickets?project_id=p3").json()} == set()
+    # by id
+    assert _do(client, "rep1", "GET", "/api/service-tickets/t1").status_code == 200
+    assert _do(client, "rep1", "GET", "/api/service-tickets/t3").status_code == 404
+    assert _do(client, "rep1", "PUT", "/api/service-tickets/t3", {"priority": "HIGH"}).status_code == 404
+    assert _do(client, "rep1", "GET", "/api/site-surveys/s3x").status_code == 404
+    assert _do(client, "rep1", "PUT", "/api/site-surveys/s3x", {"notes": "x"}).status_code == 404
+    # daily logs: read and write
+    assert [d["id"] for d in _do(client, "rep1", "GET", "/api/projects/p1/daily-logs").json()] == ["d1"]
+    assert _do(client, "rep1", "GET", "/api/projects/p3/daily-logs").status_code == 404
+    r = _do(client, "rep1", "POST", "/api/projects/p3/daily-logs", {**LOG, "project_id": "p3", "work_completed_today": "hijack"})
+    assert r.status_code == 404 and asyncio.run(db.project_daily_logs.count_documents({"project_id": "p3"})) == 1
+    assert _do(client, "rep1", "POST", "/api/projects/p1/daily-logs", {**LOG, "project_id": "p1"}).status_code == 200
+    # new tickets / surveys only on projects in scope
+    asyncio.run(db.roles.update_one({"id": "r-own"}, {"$set": {"permissions": [grant("projects", "view", "create", "edit", scope="own")]}}))
+    assert _do(client, "rep1", "POST", "/api/service-tickets", {"project_id": "p3", "complaint": "x"}).status_code == 404
+    assert _do(client, "rep1", "POST", "/api/service-tickets", {"project_id": "p1", "complaint": "x"}).status_code == 200
 
 
 def test_scope_never_crosses_companies(world):
