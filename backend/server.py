@@ -9811,6 +9811,55 @@ DOCUMENT_CATEGORIES = ["Quotation", "Invoice", "Drawing", "Measurement", "Site P
                        "Customer Reference", "PO", "Payment Proof", "Warranty",
                        "Installation Photo", "Other"]
 
+# A file follows the record it hangs off: besides the documents grant, a Role needs the
+# module that opens that kind of record, and (for the kinds that have an owner) the
+# record has to be inside its own / team / all scope.
+DOCUMENT_ENTITY_MODULES = {
+    "lead": ("leads",), "quote": ("quotes",), "project": ("projects",), "architect": ("architects",),
+    "sale": ("sales",), "customer": ("customers",), "service_ticket": ("projects",),
+    "site_survey": ("projects",), "dw_survey": ("quotes",), "payment": RECEIPT_MODULES,
+}
+DOCUMENT_ENTITY_OWNER = {"lead": ("leads", "assigned_to"), "quote": ("quotes", "by_user"), "sale": ("sales", "by_user")}
+
+# Only these are shown in the browser; anything else is handed over as a download. The
+# type a file was uploaded with is the uploader's word, and a page the app opens on its
+# own origin (an .html or .svg through a blob URL) would run beside the sign-in token.
+INLINE_SAFE_TYPES = {"application/pdf", "image/jpeg", "image/png", "image/webp", "image/gif"}
+_FILE_SIGNATURES = {
+    "application/pdf": (b"%PDF-",), "image/png": (b"\x89PNG\r\n\x1a\n",), "image/jpeg": (b"\xff\xd8\xff",),
+    "image/gif": (b"GIF87a", b"GIF89a"),
+}
+
+
+def _upload_content_type(declared: str, data: bytes) -> str:
+    """The type to store for an upload: what the client declared if it is one of the safe
+    inline types and the bytes really begin that way, otherwise an opaque download."""
+    ct = str(declared or "").split(";")[0].strip().lower()
+    if ct == "image/webp":
+        ok = data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    else:
+        ok = ct in _FILE_SIGNATURES and any(data.startswith(sig) for sig in _FILE_SIGNATURES[ct])
+    return ct if ok else "application/octet-stream"
+
+
+async def _document_record_access(entity_type: str, entity_id: str, user: dict) -> bool:
+    """Gate on the record a file hangs off. Raises 403 if the Role cannot open that kind
+    of record; returns False when the record is outside the Role's own / team scope (the
+    caller answers 404 or an empty list, as for any record outside your scope).
+    Administrators and accounts without a Role are not narrowed."""
+    modules = DOCUMENT_ENTITY_MODULES.get(entity_type)
+    if not modules:
+        return True
+    roles = await _require_any_permission(modules, "view", user)
+    owner = DOCUMENT_ENTITY_OWNER.get(entity_type)
+    if owner and user.get("role_id") and user.get("role") != "admin":
+        owners = await _scope_owners(user, roles, owner[0])
+        if owners is not None:
+            collection = DOCUMENT_ENTITY_COLLECTION[entity_type]
+            return await db[collection].find_one(
+                tenancy.scope({"id": entity_id, owner[1]: {"$in": owners}}, collection, user), {"_id": 1}) is not None
+    return True
+
 
 @api.post("/documents")
 async def upload_document(entity_type: str = Form(...), entity_id: str = Form(...),
@@ -9824,6 +9873,8 @@ async def upload_document(entity_type: str = Form(...), entity_id: str = Form(..
     owned = tenancy.scope({"id": entity_id}, collection, user)
     if not await db[collection].find_one(owned, {"_id": 1}):
         raise HTTPException(status_code=404, detail="Not found")
+    if not await _document_record_access(entity_type, entity_id, user):
+        raise HTTPException(status_code=404, detail="Not found")
     raw = await _read_capped(file, MAX_DOCUMENT_BYTES)
     tenant_id = tenancy.tenant_of(user) or "__no_tenant__"
     filename = storage.safe_filename(file.filename or "file", new_id())
@@ -9836,7 +9887,7 @@ async def upload_document(entity_type: str = Form(...), entity_id: str = Form(..
     doc = {
         "id": new_id(), "entity_type": entity_type, "entity_id": entity_id,
         "file_name": file.filename or filename, "file_url": file_url,
-        "content_type": file.content_type or "application/octet-stream",
+        "content_type": _upload_content_type(file.content_type, raw),
         "size_bytes": len(raw), "uploaded_by": user.get("name", ""),
         "uploaded_at": now_iso(), "caption": caption,
         "category": category if category in DOCUMENT_CATEGORIES else "Other",
@@ -9850,6 +9901,8 @@ async def upload_document(entity_type: str = Form(...), entity_id: str = Form(..
 @api.get("/documents")
 async def list_documents(entity_type: str, entity_id: str, user: dict = Depends(get_current_user)):
     await _require_permission("documents", "view", user)
+    if not await _document_record_access(entity_type, entity_id, user):
+        return []                       # a record outside your scope has nothing you can see
     q = tenancy.scope({"entity_type": entity_type, "entity_id": entity_id}, "documents", user)
     return await db.documents.find(q, {"_id": 0}).sort("uploaded_at", -1).to_list(500)
 
@@ -9861,7 +9914,7 @@ async def download_document(doc_id: str, user: dict = Depends(get_current_user))
     its URL.)"""
     await _require_permission("documents", "view", user)
     d = await db.documents.find_one(tenancy.scope({"id": doc_id}, "documents", user), {"_id": 0})
-    if not d:
+    if not d or not await _document_record_access(d.get("entity_type", ""), d.get("entity_id", ""), user):
         raise HTTPException(status_code=404, detail="Not found")
     return await _stored_file_response(str(d.get("file_url") or ""), d.get("file_name") or "",
                                        d.get("content_type") or "application/octet-stream")
@@ -9870,6 +9923,9 @@ async def download_document(doc_id: str, user: dict = Depends(get_current_user))
 async def _stored_file_response(url: str, file_name: str, content_type: str, *, download: bool = False):
     """Stream a file saved by storage.py (SharePoint or the server's disk),
     privately. Shared by documents and catalogues."""
+    content_type = str(content_type or "").split(";")[0].strip().lower()
+    if content_type not in INLINE_SAFE_TYPES:
+        content_type, download = "application/octet-stream", True
     safe_name = re.sub(r'[^A-Za-z0-9._ -]+', "_", file_name or "file")
     private = {"Content-Disposition": f'{"attachment" if download else "inline"}; filename="{safe_name}"',
                "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
@@ -9896,7 +9952,7 @@ async def delete_document(doc_id: str, user: dict = Depends(get_current_user)):
     await _require_permission("documents", "delete", user)
     owned = tenancy.scope({"id": doc_id}, "documents", user)
     existing = await db.documents.find_one(owned)
-    if not existing:
+    if not existing or not await _document_record_access(existing.get("entity_type", ""), existing.get("entity_id", ""), user):
         raise HTTPException(status_code=404, detail="Not found")
     await db.documents.delete_one(owned)
     await asyncio.to_thread(storage.delete, existing["file_url"])
