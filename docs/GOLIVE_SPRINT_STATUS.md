@@ -18,12 +18,12 @@ single next action. A gate is only marked **PASS** with evidence in this file.
 
 | # | Gate | Status | Evidence | Next |
 |---|---|---|---|---|
-| 1 | Backend regression suite | **PASS locally, not in CI** | 926 passed (Python 3.11, `requirements.txt` + `mongomock_motor` only). CI's "Unit tests" step runs 2 of 74 test files (66 tests). | 3.4: run the whole suite in CI |
-| 2 | CI: HTTP e2e + tenant isolation | **PASS** | GitHub Actions run `38104338114` on `3e6e4d8` (branch `claude/release-hardening-2026-10`): all steps success. First green run of this workflow (201 earlier runs, none green). Also passes locally (Checkpoint 2). | Merge needs approval (not requested) |
+| 1 | Backend regression suite | **PASS locally, not in CI** | 1,413 passed (Python 3.11, `requirements.txt` + `mongomock_motor` only; 926 before Phase 3.1). CI's "Unit tests" step runs 2 of the test files (66 tests). | 3.4: run the whole suite in CI |
+| 2 | CI: HTTP e2e + tenant isolation | **PASS** | GitHub Actions run `38106562133` on `b17aac1` (branch `claude/release-hardening-2026-10`): every step success, log ends `isolated 36 leaking 0 unproven 0 write-leaks 0`. Run `38104338114` on `3e6e4d8` was the first green run of this workflow ever (201 earlier runs, none green). | Merge needs approval (not requested) |
 | 3 | Tenant-safety guard (no unscoped `find({})`) | **PASS** | CI step run locally: exit 0. | n/a |
 | 4 | Frontend production build | **PASS locally** | `CI=true craco build` at `8adf68d` compiled with no warnings. Cloudflare Pages check run on `8adf68d`: "Deployed successfully". | 3.4: confirm which host serves production |
-| 5 | Auth, role/module permissions, inactive users | NOT STARTED | | Phase 3.1 |
-| 6 | Tenant isolation coverage | **PARTIAL** | 20 endpoints proven isolated, 0 leaking, 0 write-leaks; 10 are "unproven" because the test tenant holds no record there (see F3). | Phase 3.1 |
+| 5 | Auth, role/module permissions, inactive users | **PASS for what is listed in Checkpoint 3; one decision open (F14)** | Deactivated accounts locked out; the role matrix enforced on money and workflow routes; roles/teams admin-only to change; PIN change ends sessions; 487 new tests, each gate mutation-checked. Accounts with **no Role** are still governed only by the screens their `pages` list shows (F14). | Owner decision F14 |
+| 6 | Tenant isolation coverage | **PASS** | HTTP job: 36 isolated, 0 leaking, 0 unproven, 0 write-leaks (was 20 / 0 / 10 / 0). Static audit of 716 queries on tenant collections: 1 real defect found and fixed; the 30 call sites it cannot prove scoped were read by hand and recorded with their reason (29 list entries); a new unscoped query now fails the build (`test_tenant_scope_audit.py`). | n/a |
 | 7 | Persistent document storage | **UNVERIFIED** | Render plan is `free` (ephemeral disk). The `STORAGE_BACKEND` value on Render is not readable from here. | Phase 3.2 |
 | 8 | Truthful email / WhatsApp / SMS statuses | NOT STARTED | | Phase 3.2 |
 | 9 | Quotation approvals, order conversion, payments, stock, project costing | NOT STARTED | Existing unit tests only. | Phase 3.3 |
@@ -121,11 +121,64 @@ python tests/test_tenant_isolation_api.py --base http://127.0.0.1:8899
 |---|---|---|---|
 | F1 | Converting a visitor to a lead does not copy the visitor's own remark entries (e.g. "Wants a quote") into the lead's `remarks_history`; only the requirement is carried. The old e2e check described the copy, but it was never built. | Low: nothing is lost (the visitor keeps them, and the lead links back by `visitor_id`), but the lead's timeline starts without them. Not money, security or stock. | **Product decision needed.** Not changed in this sprint. |
 | F2 | CI runs 2 of 74 test files; the other 924 tests (incl. all permission, quote, payment and stock tests) never run in CI. | A regression there would ship green. | Phase 3.4 |
-| F3 | 10 endpoints are "unproven" for tenant isolation (architects, tasks, invoices, meets, petty-cash, outstanding, reports, alerts, dashboard stats, payroll): the test tenant has no record there. | Isolation holds by design (`tenancy.scope`) but is not demonstrated for them. | Phase 3.1 |
+| F3 | 10 endpoints were "unproven" for tenant isolation (architects, tasks, invoices, meets, petty-cash, outstanding, reports, alerts, dashboard stats, payroll): the test tenant had no record there. | Isolation held by design but was not demonstrated. | **Resolved** in Phase 3.1: all proven (see Checkpoint 3). |
 | F4 | `DIFFERENTIAL_GAP_ASSESSMENT.md` (09-18), `MODULE_READINESS_MATRIX.md` (09-19), `V1_1_RELEASE_NOTES.md` (09-18, "589 passing") predate about three weeks of work (and parts contradict `BRANCH_REVIEW_2026-10.md`). `GO_LIVE_V1_CHECKLIST.md` still has unchecked deploy boxes. | Misleading as a current gap list. | Treat as history; re-derive gates here. |
 | F5 | A git stash from earlier work ("go-live sealed-file auto-load", touching `go_live_import.py`, `requirements-prod.txt`, `server.py`, `test_go_live_import.py`) exists. | None. | Untouched; owner to decide. |
 | F6 | Render service is on the `free` plan: ephemeral disk, one instance. A `keep backend alive` workflow pings it. | Uploaded files are lost on restart or redeploy unless `STORAGE_BACKEND` is `s3` / `sharepoint`. | Gate 7 |
 
-## Next action
+| F7 | `roles` was writable by any signed-in user: a Role granting only `leads: view` could `PUT` its own Role to grant everything and was then let into every module the matrix guards. | **Critical**: the whole permission system could be rewritten by anyone. | **Fixed** (admin-only to change roles and teams). |
+| F8 | Money and workflow routes ignored the matrix: any signed-in role could record or delete payments, re-price or revise quotes, move a project's stage, convert leads, read receivables, reports, the dashboard totals, the alert list and global search. | High: a limited Role could change money. | **Fixed** (Checkpoint 3). |
+| F9 | `POST /api/webhooks/whatsapp` was public with no signature check: anyone could write "customer messages" into a journey. | Medium: forged messages in customer timelines, unbounded writes. | **Fixed**: off until `WHATSAPP_APP_SECRET` + `WHATSAPP_TENANT_ID` are set; verifies Meta's HMAC. |
+| F10 | The reminder worker read and wrote a lead by id alone, across companies. | Low today (internal task ids), but a cross-tenant write path. | **Fixed**. |
+| F11 | Changing a PIN did not end sessions already issued (7-day tokens). | Medium: a leaked or lost-phone session outlived the reset. | **Fixed**. |
+| F12 | A deactivated account kept working: sign-in, held tokens, and a deactivated administrator's admin routes. | High. | **Fixed** (`e43bf30`). |
+| F13 | `POST /projects/{id}/daily-logs` answered 404 for a project with no `completion_percentage`, which is what `start-project` creates. | Site supervisors could not log on such projects. | **Fixed**. |
+| F14 | **Decision needed.** An account with **no Role** (every account that existed before Roles) is governed only by its `pages` list, and the `pages` list is enforced by the screens, not by the API. A page-restricted login (reception, say) can call any route a full-access user can. Giving the account a Role makes the matrix govern it everywhere. | Medium: insider-only (needs a token and a tool), but it is the remaining gap between what the screens promise and what the API allows. | **Open.** Recommendation: before go-live give every non-admin person a Role in Role Manager. Enforcing `pages` in the API for Role-less accounts risks locking people out of pickers that read across pages, so it was not done blind. |
+| F15 | Logins are 4-digit PINs. The lockout (6 tries per 15 minutes per username) is held in the process's memory, so it resets on every restart or sleep of the free Render instance, and `GET /api/auth/roles` lists every username (and which is "Full access") for the login tiles. | Medium: an admin PIN is guessable over days. | **Open.** Recommendation: PINs of 6+ digits for admin and accounts; a shared lockout store when the service is no longer single-instance. |
+| F16 | The customer notification log records "Sent" for SMS and e-mail (never sent) and for WhatsApp when no provider is configured. | Medium: a false record that a customer was told. | Phase 3.2 |
+| F17 | `POST /api/v1/payments` writes the payment before it checks the order exists, so a 404 leaves an orphan payment in the ledger. | Medium: money records out of step with orders. | Phase 3.3 |
+| F18 | Quote lines and documents are permission-checked but not owner-scoped on list/delete for a Role limited to its own records. | Low. | Phase 3.2 / 3.3 |
 
-Phase 3.1: authentication, role/module permissions, tenant isolation and inactive-user access, verifying each item with synthetic data before changing anything.
+## Checkpoint 3: authentication, role/module permissions, tenant isolation (Phase 3.1), 2026-10-11
+
+Branch `claude/release-hardening-2026-10`; five commits after `9c19035`, nothing on `main`.
+
+### What changed
+
+| Commit | Change |
+|---|---|
+| `e43bf30` | **Deactivated accounts**: cannot sign in (403), a token they hold stops working on the next request (401), a deactivated administrator loses the admin routes (the permission engine used to wave admins through before checking `active`), and they are hidden from the login tiles. |
+| `3039f32` | **The role matrix reaches the money and workflow routes.** Payments (list, record, order payment, delete), finance payments, outstanding: `sales`, `invoice-gen` or `cashbook`, company-wide totals need an all-records grant, a rep limited to own orders records only against those. Quotes by id / PDF / workspace / follow-ups need `quotes: view` within scope; save-total and revise need `quotes: edit`. Lead→quote, start project, survey→quote, visitor→lead need the modules each touches. Project stage and daily logs need `projects` (already enforced by the delivery routes but not grantable in Role Manager; now it is, and `DEFAULT_ROLES` carry it). Reports, command centre, pipeline and revenue analytics, data health, division pulse need `analytics` or the money modules, company-wide. **`roles` and `teams` are administrator-only to change** (F7). Vendors and floors need `inventory`, commission rules `commissions`, quote lines and D&W openings `quotes` (a line cannot be added to or re-priced on a quote outside the caller's scope). Global search and the customer journey return only what the Role may open. |
+| `cf481f2` | The dashboard totals, the alert list, the project list, customer lookups, stakeholder search, stock summary, inventory analytics, notification log and agent conversations are built from what the Role may open, within its own / team / all scope. |
+| `f95b422` | **WhatsApp webhook** verifies Meta's signature and is off without its secret (F9); **reminder worker** stays inside its tenant (F10); **static tenant-scope audit** of every query on a tenant collection, as a test; the isolation job now seeds architects, tasks, invoices, meets, petty cash, a payroll period and a sale and quote, and checks the totals endpoints for leaks. |
+| `b17aac1` | **A new PIN ends that person's sessions** (F11). |
+
+Administrators and accounts without a Role behave as before, except that only an administrator may change roles and teams.
+
+### Tests that actually ran
+
+| What | Result |
+|---|---|
+| Backend suite, CI-parity venv (Python 3.11.15, `requirements.txt` + `mongomock_motor`) | **1,413 passed** (926 before; 487 new: role gates 315, reference-data writes 152, inactive users 8, PIN change 4, webhook 4, scope audit 3, reminder worker 1) |
+| CI HTTP step as GitHub runs it (extracted from the workflow, `bash -e -o pipefail`) | e2e **118 passed / 0 failed**; isolation **36 isolated, 0 leaking, 0 unproven, 0 write-leaks** |
+| GitHub Actions, run `38106562133` on `b17aac1` | every step success |
+| Frontend `CI=true npm run build` (after the Role Manager and sign-in context edits) | exit 0 |
+| All-GET sweep as a Role that grants only `leads: view` | routes answering 200: 59 → 44; what is left is reference data every screen reads (picklists, tenant config, staff directory, own attendance, workflows) plus money-request and HR routes (Phase 3.3) |
+
+Each gate was mutation-checked by deliberately removing it in a scratch copy and confirming the new tests fail: roles writable by anyone again (19 failures), payment POST ungated (3), quote read ignoring scope (1), an unscoped query added (audit fails), two totals endpoints unscoped (isolation job prints `LEAK` and exits 1).
+
+### What this changes on deploy (owner action)
+
+1. **Role Manager**: MADIO's existing Roles were seeded before `projects` existed, so a Role that should manage projects needs **Projects** ticked (new tenants get it from `DEFAULT_ROLES`). Accounts with no Role are not affected.
+2. Anyone whose PIN is changed from now on is signed out; nobody is signed out by the deploy itself.
+3. The inbound WhatsApp webhook stays **off** until `WHATSAPP_APP_SECRET`, `WHATSAPP_TENANT_ID` and `WHATSAPP_VERIFY_TOKEN` are set on Render (it was never configured in `render.yaml`).
+4. A Role's data scope defaults to "own" in Role Manager. Company-wide reports and totals need a grant with scope **All**.
+
+### Unverified or blocked
+
+- Nothing was run against production (unreachable from here), so which accounts have a Role, which `STORAGE_BACKEND` and `JWT_SECRET` are set on Render, and whether the webhook is subscribed in Meta are unconfirmed.
+- Pages other than the ones listed still use the screens' `pages` grant only (F14).
+
+### Next action
+
+Phase 3.2: document storage (persistence, who may open a file, what a browser may render) and truthful email / WhatsApp / SMS statuses (F16).
