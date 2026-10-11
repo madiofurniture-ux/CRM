@@ -401,6 +401,7 @@ async def update_user(user_id: str, payload: UserUpdate, user: dict = Depends(re
     update = {k: v for k, v in payload.model_dump(exclude_none=True).items() if k != "pin"}
     if payload.pin:
         update["pin_hash"] = hash_pin(payload.pin)
+        update["pin_changed_at"] = int(time.time())          # ends their existing sessions (auth.get_current_user)
     if update.get("reports_to"):
         await _check_reports_to(user_id, update["reports_to"], tid)
     demoting = "role" in update and update["role"] != "admin" and existing.get("role") == "admin"
