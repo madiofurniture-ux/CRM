@@ -57,6 +57,10 @@ def _hours_between(check_in: Optional[str], check_out: Optional[str]) -> float:
 @router.post("/attendance")
 async def log_attendance(payload: AttendanceLogCreate, request: Request,
                           user: dict = Depends(get_current_user)):
+    db = _db(request)
+    # Attendance feeds payroll: a person logs their own, only HR logs anyone else's.
+    if payload.employee_id != (user or {}).get("id") and not await _can_hr(db, user, "payroll", "create"):
+        raise HTTPException(status_code=403, detail="Can only log attendance for yourself")
     total_hours = _hours_between(payload.check_in, payload.check_out)
     doc = payload.model_dump()
     doc["id"] = new_id()
@@ -65,7 +69,6 @@ async def log_attendance(payload: AttendanceLogCreate, request: Request,
     doc["created_at"] = now_iso()
     doc["updated_at"] = doc["created_at"]
     tenancy.stamp(doc, ATTENDANCE_LOGS, user)
-    db = _db(request)
     await db[ATTENDANCE_LOGS].insert_one(doc)
     doc.pop("_id", None)
     return doc
@@ -89,6 +92,8 @@ async def list_attendance(
             rng["$lte"] = date_to
         q["date"] = rng
     db = _db(request)
+    if not await _can_hr(db, user, "payroll", "view"):
+        q["employee_id"] = (user or {}).get("id")      # self-service: your own days only
     query = tenancy.scope(q, ATTENDANCE_LOGS, user)
     rows = await db[ATTENDANCE_LOGS].find(query, {"_id": 0}).sort("date", -1).to_list(2000)
     return rows
@@ -110,6 +115,13 @@ async def _can_hr(db, user: dict, module: str, action: str) -> bool:
     literal role."""
     if (user or {}).get("role") in ("admin", "accountant"):
         return True
+    if not (user or {}).get("role_id"):
+        # No Role = the pages era. perm.can() answers yes to view/create/edit/delete for every
+        # such account, which put salaries, everyone's leave and attendance, and "run payroll
+        # for a colleague" within reach of any staff login. Here the account needs the page an
+        # administrator deliberately gave it, and a page never implied approving (statutory
+        # settings, status changes, leave decisions).
+        return action in perm.LEGACY_IMPLICIT_ACTIONS and module in ((user or {}).get("pages") or [])
     roles = await _roles_for(db, user)
     return perm.can(user, roles, module, action)
 
