@@ -35,7 +35,7 @@ Status words: **PASS** = evidence in this file; **PASS in code** = tested here, 
 | 12 | Backup tool and recovery | **TOOLS DONE; RECOVERY NOT VERIFIED** | `db_backup.py` and `restore_drill.py` pass 19 tests on in-memory databases only. **No real isolated restore has succeeded.** Procedure: `docs/STAGING_SMOKE_PLAN.md` Part C | approve credentials and an isolated database, run the drill |
 | 13 | Staging smoke test and isolation | **NOT VERIFIED** (plan, script and isolation check ready; waiting for approval) | script passes locally and in CI; not run on staging (unreachable, needs approval) | approve a staging deploy of the exact commit |
 | 14 | Live catalogue data (TREZURE import / re-price) | **NOT DONE, not authorised** | the staging steps use a synthetic vendor only | separate approval after inspecting live data |
-| 15 | Repository confidentiality | **OPEN: not resolved** | re-verified from GitHub and Render (Checkpoint 9): repository still **public**; `main` has no rule in effect; the fork is still **public** and unassessed; **no evidence** the SharePoint secret was rotated. The session's proxy refuses settings writes | make private, protect `main`, deal with the fork, rotate the secret (`docs/SECURITY_FINDINGS.md`) |
+| 15 | Repository confidentiality | **PARTLY RESOLVED, still OPEN** | verified 2026-10-11: repository **private**. Still open: `main` protection cannot be enforced on the free plan (GitHub 403); the detached public fork is unverified; no evidence the SharePoint secret was rotated (Checkpoint 10) | upgrade to GitHub Pro or set Render to deploy after CI passes; delete the fork; rotate the secret and show non-secret proof |
 
 **Not production-ready**: gates 12, 13, 14 and 15 have no passing evidence.
 
@@ -427,3 +427,24 @@ Blockers: gate 15 (repository public, `main` unprotected, fork, secret), no prod
 **Next action (yours):** finish the GitHub settings, rotate the secret, and tell me; then reply with the approvals requested in the report below.
 
 **Not production-ready**: confidentiality, staging, migration and recovery gates are all unverified or failing.
+
+## Checkpoint 10: re-verification after "repository private, main protected" (round 5), 2026-10-11
+
+| Claim | Result | Evidence |
+|---|---|---|
+| Repository is private | **VERIFIED** | GitHub API: `private: true`, `visibility: private`. My push and fetch access still work |
+| `main` is protected | **NOT VERIFIED; cannot be enforced on this plan** | `GET /branches/main/protection`, `/rules/branches/main` and `/rulesets` all answer 403 "Upgrade to GitHub Pro or make this repository public to enable this feature". Whatever was configured is not an enforceable control now. The earlier `nEW` ruleset had an empty target list in any case |
+| Deploy links survived going private | **NOT VERIFIED** | Render still lists the repository on both services; no deploy has run since, so access is untested. Owner: check Render and Cloudflare (SECURITY_FINDINGS, "Protecting `main`") |
+| Public fork | **NOT VERIFIED** | The parent now reports 0 forks, which is what GitHub shows after detaching, not proof of deletion; outside this session's scope to read |
+| SharePoint secret rotated | **NOT VERIFIED** | Render events: nothing at all on either service since 2026-10-10 07:00, so no environment-change deploy |
+| Branch head | `d4b7d3e`, identical to origin, tree clean, CI run `38137002755` success (`test` and `frontend`) | GitHub |
+
+Gate 15 is therefore **partly resolved**: the largest exposure (a public repository) is closed, which is real progress, but data copied while it
+was public stays copied, the fork must be dealt with, `main` has no enforceable protection, and rotation is unproven.
+
+**Still blocked, unchanged:** live Role report, staging isolation proof, staging deploy and smoke, real restore drill (all need your approval and
+credentials; commands in `docs/ROLE_MIGRATION.md`, `docs/STAGING_SMOKE_PLAN.md`).
+
+**Next action (yours):** (1) choose how `main` is guarded: GitHub Pro, or Render "After CI Checks Pass"; (2) delete the fork and show me the signed-out
+page is gone; (3) rotate the SharePoint secret and show the Azure secrets list without values; (4) send the approvals listed under Checkpoint 9.
+**Not production-ready.**

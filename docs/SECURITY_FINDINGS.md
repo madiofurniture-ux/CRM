@@ -122,12 +122,23 @@ not past copies.
 
 | # | Finding | Severity | Status |
 |---|---|---|---|
-| SF-1 | Repository is public and holds landing costs, customer names and supplier contacts | High | **Open: your manual step** (section 1) |
-| SF-2 | `main` is unprotected and auto-deploys | High | **Open: your manual step** |
-| SF-3 | A public fork of the repository exists (created 2026-10-08) | High | **Open: identify the owner** |
-| SF-4 | SharePoint client secret exposed in chat | High | **Open: rotate** (section 4) |
+| SF-1 | Repository is public and holds landing costs, customer names and supplier contacts | High | **Resolved: verified private** on 2026-10-11 (GitHub API `private: true`). Data copied while it was public stays copied (SF-3) |
+| SF-2 | `main` is unprotected and auto-deploys | High | **Open: cannot be enforced on the current plan.** GitHub answers "Upgrade to GitHub Pro or make this repository public" for branch protection and rulesets on a private repository. The earlier `nEW` ruleset can no longer be read or enforced. Options below |
+| SF-3 | A public fork of the repository exists (created 2026-10-08) | High | **Open: not verified.** The parent now lists 0 forks, but GitHub *detaches* public forks when a repository goes private: the copy normally still exists, public, under its owner's account. I cannot read it (outside this session's scope). Identify the owner and have them delete it, then check `github.com/charithpentapati-debug/madio_CRM` while signed out |
+| SF-4 | SharePoint client secret exposed in chat | High | **Open: no evidence of rotation.** Render shows no environment-change deploy on either service since 2026-10-09 (checked again after the repository went private: no events at all since 2026-10-10 07:00). Provide non-secret proof (section 4) |
 | SF-5 | No credential found in Git or in the workflow files | | Verified for the patterns above |
 | SF-6 | Release-run Actions logs not retrievable here | Info | Not scanned |
 | SF-7 | `migrate_from_sheets.py` embeds a capability URL | Low | Open: confirm key enforcement or retire |
 | SF-8 | `.gradle/` and `.reports/` are tracked | Low | Open: untrack with your approval |
 | SF-9 | Customer personal data was publicly readable | Legal | Take advice on whether notification duties apply to you (India's DPDP Act and your contracts); I cannot advise on this |
+
+### Protecting `main` when GitHub will not (SF-2)
+GitHub withholds branch protection and rulesets from private repositories on the free plan. Pick one:
+1. **GitHub Pro** (about US$4 a month for the account that owns the repository): then *Settings > Branches* (or *Rules > Rulesets*)
+   for `main`: require status checks `test` and `frontend`, block force pushes and deletion, and (recommended) require a pull request.
+2. **No upgrade:** Render > `madio-crm-api` > *Settings > Build & Deploy* > **Auto-Deploy: After CI Checks Pass** (instead of *On Commit*), and the
+   same for the staging service. A red push to `main` is then never deployed. It does not stop a push, so keep to the rule "work on a branch, merge
+   after green CI" and keep the number of people with write access small (*Settings > Collaborators*).
+3. After either: re-run the check in `docs/GOLIVE_SPRINT_STATUS.md` Checkpoint 10 (it prints the protection response).
+Also confirm the private repository is still connected: Render (*Settings > Build & Deploy* shows the repository and no "cannot access" notice)
+and Cloudflare Pages (*Settings > Builds*). If either lost access, re-authorise the GitHub App for this repository.
