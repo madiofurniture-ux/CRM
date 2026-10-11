@@ -4,6 +4,10 @@
     #   GET /api/admin/role-migration            (or ?without_delete=true)
     python tools/role_migration_report.py preview.json > report.md
 
+    # or in one step, straight from a running server (signs in, then makes ONE read-only GET; applies nothing)
+    export CRM_ADMIN_USER=...  CRM_ADMIN_PIN=...        # an administrator you approve for this; never put them in a file or in chat
+    python tools/role_migration_report.py --fetch https://<api> --without-delete > report.md
+
     # the accounts the code itself seeds (mf, map, mdw, accounting, reception), as a stand-in
     python tools/role_migration_report.py --seeded [--without-delete] > report.md
 
@@ -57,6 +61,26 @@ def render(plan: dict, title: str = "Role migration preview") -> str:
     return "\n".join(out)
 
 
+def fetch_plan(base: str, without_delete: bool) -> dict:
+    """Sign in as the administrator named in the environment and read the migration preview. Read-only: the only
+    requests are POST /api/auth/login and GET /api/admin/role-migration."""
+    import os
+    import urllib.request
+    user, pin = os.environ.get("CRM_ADMIN_USER", ""), os.environ.get("CRM_ADMIN_PIN", "")
+    if not user or not pin:
+        raise SystemExit("Set CRM_ADMIN_USER and CRM_ADMIN_PIN in the environment (not on the command line).")
+    base = base.rstrip("/")
+
+    def call(method, path, body=None, token=None):
+        req = urllib.request.Request(base + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Content-Type": "application/json", **({"Authorization": "Bearer " + token} if token else {})})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read().decode())
+
+    token = call("POST", "/api/auth/login", {"username": user, "pin": pin})["token"]
+    return call("GET", "/api/admin/role-migration" + ("?without_delete=true" if without_delete else ""), token=token)
+
+
 def seeded_plan(without_delete: bool) -> dict:
     import role_migration as rm
     import seed
@@ -71,8 +95,11 @@ def main(argv=None) -> int:
     ap.add_argument("preview", nargs="?", help="JSON saved from GET /api/admin/role-migration")
     ap.add_argument("--seeded", action="store_true", help="use the accounts the code seeds instead of a saved preview")
     ap.add_argument("--without-delete", action="store_true")
+    ap.add_argument("--fetch", metavar="BASE_URL", help="read the preview from a running server (needs CRM_ADMIN_USER / CRM_ADMIN_PIN)")
     args = ap.parse_args(argv)
-    if args.seeded:
+    if args.fetch:
+        print(render(fetch_plan(args.fetch, args.without_delete), "Role migration preview: live accounts"))
+    elif args.seeded:
         print(render(seeded_plan(args.without_delete), "Role migration preview: the seeded shared logins"))
     elif args.preview:
         print(render(json.loads(Path(args.preview).read_text(encoding="utf-8"))))

@@ -43,6 +43,21 @@ with `APP_ENV=staging` unless `DB_NAME` contains `staging`.
 | **Other** | | | |
 | A3.11 | Tally, Google Sheets | No Tally connector key and no `SHEETS_API_KEY` on staging. | Render environment page |
 
+**One command proves most of this without exposing a secret** (`backend/tools/isolation_check.py`, 4 tests). Run it inside each
+environment (Render shell, or locally with that environment's variables exported). It prints only non-secret values, true/false for
+whether each integration variable is set, and a 10-character fingerprint of the values that must differ:
+
+```bash
+# on production (it only reads environment variables):
+python tools/isolation_check.py --out production.json --production
+# on staging:
+python tools/isolation_check.py --out staging.json --compare production.json
+```
+Expected: every staging check PASS, "nothing shared", last line `ISOLATION PASS`. It fails if staging shares the database host and user,
+the signing key, the SharePoint app or secret, the WhatsApp token, the database name or the SharePoint folder with production, if
+the database name lacks "staging", if any WhatsApp variable is set, or if the Role-less bridge is on. Keep both JSON files out of the
+repository. It covers rows A3.1, A3.2 (host and user), A3.4, A3.6, A3.7, A3.8 and A3.11; A3.2's "not authorized" proof, A3.3 and A3.5 stay manual.
+
 Stop if any row cannot be confirmed. Tell me which one and I will not proceed.
 
 ## Part B. The 20 steps

@@ -33,9 +33,9 @@ Status words: **PASS** = evidence in this file; **PASS in code** = tested here, 
 | 10 | HR / payroll permissions | **PASS in code** | 25 HTTP tests; payroll and leave are Role Manager rows | none |
 | 11 | Deploy config, feature flags | **PARTIAL** | module lists tested against each other; `/api/ready` shows the running commit and the Role-less bridge; module switches still hide screens only (F26) | verify Render environment values (list in `docs/STAGING_SMOKE_PLAN.md` A3) |
 | 12 | Backup tool and recovery | **TOOLS DONE; RECOVERY NOT VERIFIED** | `db_backup.py` and `restore_drill.py` pass 19 tests on in-memory databases only. **No real isolated restore has succeeded.** Procedure: `docs/STAGING_SMOKE_PLAN.md` Part C | approve credentials and an isolated database, run the drill |
-| 13 | Staging smoke test | **NOT VERIFIED** (plan and automated script ready) | script passes locally and in CI; not run on staging (unreachable, needs approval) | approve a staging deploy of the exact commit |
+| 13 | Staging smoke test and isolation | **NOT VERIFIED** (plan, script and isolation check ready; waiting for approval) | script passes locally and in CI; not run on staging (unreachable, needs approval) | approve a staging deploy of the exact commit |
 | 14 | Live catalogue data (TREZURE import / re-price) | **NOT DONE, not authorised** | the staging steps use a synthetic vendor only | separate approval after inspecting live data |
-| 15 | Repository confidentiality | **OPEN: not resolved** | re-checked this session: repository still **public**, `main` unprotected, the fork `charithpentapati-debug/madio_CRM` still **public**; SharePoint secret not yet confirmed rotated. The session's proxy refuses settings writes | make private, protect `main`, deal with the fork, rotate the secret (`docs/SECURITY_FINDINGS.md`) |
+| 15 | Repository confidentiality | **OPEN: not resolved** | re-verified from GitHub and Render (Checkpoint 9): repository still **public**; `main` has no rule in effect; the fork is still **public** and unassessed; **no evidence** the SharePoint secret was rotated. The session's proxy refuses settings writes | make private, protect `main`, deal with the fork, rotate the secret (`docs/SECURITY_FINDINGS.md`) |
 
 **Not production-ready**: gates 12, 13, 14 and 15 have no passing evidence.
 
@@ -393,3 +393,37 @@ Covers the five seeded shared logins (the real accounts cannot be read from here
 
 ### 7. Not done, deliberately
 No deployment, no migration applied anywhere, no merge, no production access, no history rewrite, no restore against any real database.
+
+## Checkpoint 9: verifying the owner actions (round 4), 2026-10-11
+
+### 1. Owner actions: verified, not assumed
+| Claim to verify | Result | Evidence |
+|---|---|---|
+| Repository is private | **NO.** `private: false`, visibility public | GitHub API, this session |
+| `main` is protected | **NO.** Branch protection: "not protected". A repository ruleset named `nEW` exists and is *active* (rules: block deletion, block force-push) but its target list is **empty**, so it applies to no branch (`/rules/branches/main` returns no rules). It looks started but not finished | GitHub API |
+| SharePoint client secret rotated | **NOT VERIFIED, and no sign of it.** I cannot see Azure or the Render environment values. Render's event history for production and staging since 2026-10-09 shows **no deploy triggered by an environment change** (`envUpdated: false` on every deploy); changing `SHAREPOINT_CLIENT_SECRET` in Render restarts the service with that flag true. The newest deploys are of `8adf68d`, so none of the hardening is running anywhere yet | Render events, both services |
+| Public fork assessed | **NO.** `charithpentapati-debug/madio_CRM` is still public (created 2026-10-08, last pushed 2026-10-08). It is outside this session's repository scope, so I did not read it; who owns it and what it holds is for you to establish | GitHub API (metadata only) |
+
+Nothing sensitive was read or printed in these checks.
+
+### 2. Release branch and CI
+Branch `claude/release-hardening-2026-10`, HEAD `bd02b0a` before this round, identical to origin, tree clean, CI run `38129113255` success. This round's changes are committed on top and checked by their own run (below).
+
+### 3. Live Role migration report: blocked on access
+I hold no production credentials and the sandbox cannot reach production, so I could not read the real accounts. I made the live read a one-command, read-only operation instead:
+`python tools/role_migration_report.py --fetch https://<api> --without-delete` (needs `CRM_ADMIN_USER` / `CRM_ADMIN_PIN` in your shell; one login and one GET; applies nothing; 2 new tests). **Recommendation stands: `without_delete`.** Nothing was applied.
+
+### 4. Staging isolation: blocked on access, method ready
+Render's API does not expose environment values, and the staging service is unreachable from here, so I could not verify database, credentials, storage or messaging isolation. `tools/isolation_check.py` (4 tests) does it without exposing a secret: run inside each environment, it prints set/not-set flags and 10-character fingerprints and fails if staging shares a database host/user, signing key, SharePoint app/secret, WhatsApp token, database name or folder with production, if the database is not named staging, if any WhatsApp variable is set, or if the bridge is on. Procedure: `docs/STAGING_SMOKE_PLAN.md` A3.
+
+### 5. Staging deployment: prepared, awaiting approval
+Checklist for the exact head is in `docs/STAGING_SMOKE_PLAN.md` Part A. **Not deployed.** The smoke test and the real restore drill have not run and cannot until you approve and set up credentials.
+
+### 6. Tests that ran this round
+Backend suite **1,586 passed** (as CI runs it). New: isolation check 4, report tool +2. No other code changed.
+
+### 7. Blockers and the single next action
+Blockers: gate 15 (repository public, `main` unprotected, fork, secret), no production access for the live report, no approved staging deploy, no restore credentials.
+**Next action (yours):** finish the GitHub settings, rotate the secret, and tell me; then reply with the approvals requested in the report below.
+
+**Not production-ready**: confidentiality, staging, migration and recovery gates are all unverified or failing.

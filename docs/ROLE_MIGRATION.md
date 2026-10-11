@@ -48,3 +48,13 @@ without a Role until migrated. On a brand-new install run the migration once aft
 
 ## Undo
 Assign a different Role in Role Manager, or set `ALLOW_ROLELESS_ACCOUNTS=1` while you fix things.
+
+## Generating the report from the live accounts (read-only)
+Only an administrator you approve can do this; I do not hold production credentials. On your machine:
+```bash
+cd backend
+export CRM_ADMIN_USER=...  CRM_ADMIN_PIN=...        # in your shell only; never in a file, the repository or chat
+python tools/role_migration_report.py --fetch https://<production-api> --without-delete > role-migration-live.md
+```
+It signs in, makes one `GET /api/admin/role-migration` request and prints the report. It applies nothing and changes no data. The report
+lists usernames and display names, so keep it out of the repository. Send it to me (or read it yourself) before approving the apply.
