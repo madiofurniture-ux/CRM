@@ -265,13 +265,13 @@ export default function Quotes() {
             className="px-3.5 py-2 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] text-sm outline-none focus:border-[var(--color-primary)] w-72"
             data-testid="quotes-search"
           />
-          <select value={fDiv} onChange={(e) => setFDiv(e.target.value)} className="px-3.5 py-2 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] text-sm outline-none">
+          <select aria-label="Filter by division" value={fDiv} onChange={(e) => setFDiv(e.target.value)} className="px-3.5 py-2 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] text-sm outline-none">
             <option value="All">All Divisions</option>
             {divisions.map((d) => (
               <option key={d.id} value={d.slug}>{d.slug}</option>
             ))}
           </select>
-          <select value={fStage} onChange={(e) => setFStage(e.target.value)} className="px-3.5 py-2 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] text-sm outline-none">
+          <select aria-label="Filter by stage" value={fStage} onChange={(e) => setFStage(e.target.value)} className="px-3.5 py-2 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] text-sm outline-none">
             <option value="All">All Stages</option>
             {STAGES.map((s) => (
               <option key={s}>{s}</option>
@@ -412,6 +412,7 @@ export default function Quotes() {
                 <div>
                   <label className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">Division</label>
                   <select
+                    aria-label="Division"
                     value={form.division}
                     onChange={(e) => setForm({ ...form, division: e.target.value })}
                     className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--color-border)] outline-none focus:border-[var(--color-primary)] bg-[var(--color-surface)] font-semibold text-[var(--color-primary)]"
@@ -437,6 +438,7 @@ export default function Quotes() {
                 <div>
                   <label className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">Quote Stage</label>
                   <select
+                    aria-label="Stage"
                     value={form.stage}
                     onChange={(e) => setForm({ ...form, stage: e.target.value })}
                     className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--color-border)] outline-none focus:border-[var(--color-primary)] bg-[var(--color-surface)]"
@@ -472,6 +474,7 @@ export default function Quotes() {
                       <div className="col-span-4">
                         <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5">Stock Item / SKU</label>
                         <select
+                          aria-label="Product"
                           value={item.sku}
                           onChange={(e) => updateLineItem(idx, "sku", e.target.value)}
                           className="w-full px-2 py-1.5 rounded-md border border-[var(--color-border)] outline-none text-xs bg-[var(--color-surface)]"

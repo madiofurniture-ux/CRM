@@ -9,7 +9,7 @@ import { TenantConfigProvider } from "@/context/TenantConfigContext";
 import PrivacyPinModal from "@/components/PrivacyPinModal";
 import ProtectedRoute from "@/components/ProtectedRoute";
 import Layout from "@/components/Layout";
-import { UI_THEME } from "@/lib/featureFlags";
+import { UI_THEME, UI_SHELL } from "@/lib/featureFlags";
 
 // Login is the only screen every visitor needs before auth, so it stays in
 // the main bundle. Everything past it loads on demand — the app was
@@ -101,6 +101,7 @@ function App() {
   // rule in index.css's [data-ui-theme="light"] block keys off.
   useEffect(() => {
     document.documentElement.setAttribute("data-ui-theme", UI_THEME);
+    document.documentElement.setAttribute("data-ui-shell", UI_SHELL);
   }, []);
 
   return (

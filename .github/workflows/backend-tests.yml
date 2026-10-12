@@ -91,6 +91,15 @@ jobs:
         working-directory: frontend
         run: npm ci --no-audit --no-fund
 
+      # `npm test` alone starts CRA's watch mode, which runs only tests related to files changed since the last
+      # commit and reports "No tests found" on a clean checkout. --watchAll=false runs every suite, and Jest
+      # exits non-zero if it finds none, so this step cannot pass by discovering nothing.
+      - name: Frontend unit tests
+        working-directory: frontend
+        env:
+          CI: "true"
+        run: npm test -- --watchAll=false
+
       - name: Production build
         working-directory: frontend
         env:

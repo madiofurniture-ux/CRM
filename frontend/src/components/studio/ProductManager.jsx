@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { toast } from "sonner";
-import { ArrowDown, ArrowUp, FileUp, Star, Trash2, Upload, X } from "lucide-react";
+import { ArrowDown, ArrowUp, FileUp, Star, Trash2, Upload } from "lucide-react";
+import Dialog from "@/components/ui/Dialog";
 import api from "@/lib/api";
 import { downloadFile } from "@/lib/pdf";
 import ProductImage from "./ProductImage";
@@ -16,28 +17,18 @@ export default function ProductManager({ product, config, onChange, onClose }) {
   const [tab, setTab] = useState("details");
   const tabs = [["details", "Details"], ["pictures", "Pictures"], ["documents", "Datasheets"]];
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center p-0 sm:p-4" role="dialog" aria-modal="true" aria-label={`Manage ${product.name}`}>
-      <button type="button" aria-label="Close" className="absolute inset-0 bg-black/50" onClick={onClose} />
-      <div className="relative w-full sm:max-w-2xl h-full sm:h-auto sm:max-h-[90vh] overflow-y-auto bg-[var(--color-surface)] sm:rounded-lg shadow-2xl">
-        <div className="sticky top-0 z-10 bg-[var(--color-surface)] border-b border-[var(--color-border)] px-4 pt-3">
-          <div className="flex items-center justify-between">
-            <div><div className="text-[11px] font-mono text-[var(--color-text-muted)]">{product.sku}</div><h2 className="font-semibold">{product.name}</h2></div>
-            <button type="button" onClick={onClose} aria-label="Close" className="p-2 -mr-2"><X size={18} /></button>
-          </div>
-          <div role="tablist" className="flex gap-1 mt-2">
-            {tabs.map(([id, label]) => (
-              <button key={id} role="tab" aria-selected={tab === id} type="button" onClick={() => setTab(id)}
-                      className={`px-3 min-h-[40px] text-sm border-b-2 ${tab === id ? "border-[var(--color-primary)] font-semibold" : "border-transparent text-[var(--color-text-muted)]"}`}>{label}</button>
-            ))}
-          </div>
-        </div>
-        <div className="p-4">
-          {tab === "details" && <Details product={product} config={config} onChange={onChange} />}
-          {tab === "pictures" && <Pictures product={product} config={config} onChange={onChange} />}
-          {tab === "documents" && <Documents product={product} config={config} onChange={onChange} />}
-        </div>
+    <Dialog title={`Manage ${product.name}`} onClose={onClose} size="lg">
+      <div className="-mt-1 mb-3 text-[11px] font-mono text-[var(--color-text-muted)]">{product.sku}</div>
+      <div role="tablist" className="flex gap-1 mb-4 border-b border-[var(--color-border)]">
+        {tabs.map(([id, label]) => (
+          <button key={id} role="tab" aria-selected={tab === id} type="button" onClick={() => setTab(id)}
+                  className={`px-3 min-h-[40px] text-sm border-b-2 -mb-px ${tab === id ? "border-[var(--color-primary)] font-semibold text-[var(--color-text)]" : "border-transparent text-[var(--color-text-muted)]"}`}>{label}</button>
+        ))}
       </div>
-    </div>
+      {tab === "details" && <Details product={product} config={config} onChange={onChange} />}
+      {tab === "pictures" && <Pictures product={product} config={config} onChange={onChange} />}
+      {tab === "documents" && <Documents product={product} config={config} onChange={onChange} />}
+    </Dialog>
   );
 }
 

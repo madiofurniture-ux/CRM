@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
-import { X, BookmarkPlus, FileText, Settings2 } from "lucide-react";
+import { BookmarkPlus, FileText, Settings2 } from "lucide-react";
+import Dialog from "@/components/ui/Dialog";
 import api from "@/lib/api";
 import ErrorState from "@/components/ErrorState";
 import ProductImage from "./ProductImage";
@@ -27,21 +28,10 @@ export default function ProductDrawer({ sku, config, boardName, onClose, onSave,
   }, [sku]);
   useEffect(load, [load]);
 
-  useEffect(() => {
-    const onKey = (e) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   const images = p?.images || [];
   return (
-    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label="Product details">
-      <button type="button" aria-label="Close details" className="absolute inset-0 bg-black/40" onClick={onClose} />
-      <div className="relative w-full max-w-xl h-full overflow-y-auto bg-[var(--color-surface)] shadow-2xl">
-        <div className="sticky top-0 z-10 flex items-center justify-between px-4 py-3 border-b border-[var(--color-border)] bg-[var(--color-surface)]">
-          <div className="text-xs font-mono text-[var(--color-text-muted)]">{sku}</div>
-          <button type="button" onClick={onClose} aria-label="Close" className="p-2 -mr-2 rounded hover:bg-black/5"><X size={18} /></button>
-        </div>
+    <Dialog drawer size="lg" title={p?.name || sku} onClose={onClose}>
+      <div className="-m-5">
         {err && <ErrorState title="Couldn't load this product" hint={err} onRetry={load} />}
         {!err && !p && (
           <div className="p-4 animate-pulse space-y-3" aria-busy="true">
@@ -137,6 +127,6 @@ export default function ProductDrawer({ sku, config, boardName, onClose, onSave,
         )}
       </div>
       {managing && p && <ProductManager product={p} config={config} onChange={setP} onClose={() => setManaging(false)} />}
-    </div>
+    </Dialog>
   );
 }

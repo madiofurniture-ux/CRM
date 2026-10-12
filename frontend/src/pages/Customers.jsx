@@ -179,11 +179,11 @@ export default function Customers() {
             onChange={(e) => setSearch(e.target.value)}
             className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm outline-none focus:border-[var(--color-primary)] w-72"
           />
-          <select value={fStage} onChange={(e) => setFStage(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm">
+          <select aria-label="Filter by stage" value={fStage} onChange={(e) => setFStage(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm">
             {stages.map((s) => <option key={s}>{s}</option>)}
           </select>
           {customFieldDefs.filter((d) => d.show_filter).map((d) => (
-            <select key={d.key} value={customFilters[d.key] || ""} title={d.label}
+            <select key={d.key} aria-label={d.label} value={customFilters[d.key] || ""} title={d.label}
                     onChange={(e) => setCustomFilters((p) => ({ ...p, [d.key]: e.target.value }))}
                     className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm">
               <option value="">{d.label}: All</option>
@@ -246,7 +246,7 @@ export default function Customers() {
                     </td>
                     <td className="hidden md:table-cell px-4 py-3 font-mono text-[var(--color-text-muted)]">{c.phone}</td>
                     <td className="px-4 py-3">
-                      <select value={c.stage || ""} onChange={(e) => updateStage(c, e.target.value)} disabled={!canEdit} className="px-2 py-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-xs disabled:opacity-60 disabled:cursor-not-allowed" data-testid={`customer-stage-${c.id}`}>
+                      <select aria-label={`Stage of ${c.name || "customer"}`} value={c.stage || ""} onChange={(e) => updateStage(c, e.target.value)} disabled={!canEdit} className="px-2 py-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-xs disabled:opacity-60 disabled:cursor-not-allowed" data-testid={`customer-stage-${c.id}`}>
                         {c.stage && !stages.includes(c.stage) && <option value={c.stage}>{c.stage}</option>}
                         {stages.filter((s) => s !== "All").map((s) => <option key={s}>{s}</option>)}
                       </select>
@@ -319,7 +319,7 @@ export default function Customers() {
               <CFld l="Alternate Phone" v={form.alt_phone} oc={(v) => setForm({ ...form, alt_phone: v })} />
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Gender</label>
-                <select value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
+                <select aria-label="Gender" value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
                   <option value="">— Not specified —</option>
                   <option value="Male">Male</option>
                   <option value="Female">Female</option>
@@ -330,7 +330,7 @@ export default function Customers() {
                 onChange={(pct) => setForm({ ...form, confidence_level: pct })} />
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Team</label>
-                <select value={form.team_id} onChange={(e) => setForm({ ...form, team_id: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
+                <select aria-label="Team" value={form.team_id} onChange={(e) => setForm({ ...form, team_id: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
                   <option value="">— None —</option>
                   {teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </select>

@@ -129,7 +129,7 @@ export default function ArchitectStudio() {
       <Topbar title="Architect Studio" subtitle="Browse the catalogue and build moodboards for your projects" />
       <div className="p-4 sm:p-6 space-y-5 pb-24" data-testid="architect-studio-page">
 
-      <section className="rounded-lg overflow-hidden border border-[var(--color-border)] bg-gradient-to-br from-[#2b2118] via-[#3a2c1f] to-[#5a4330] text-white p-5 md:p-7">
+      <section className="rounded-lg overflow-hidden border border-[var(--color-border)] bg-gradient-to-br from-[var(--color-navy)] via-[#1f2f63] to-[var(--color-primary)] text-white p-5 md:p-7">
         <div className="text-[11px] tracking-[0.25em] uppercase opacity-70">MADIO</div>
         <h2 className="text-xl md:text-3xl font-semibold mt-1">Design with real products</h2>
         <p className="text-sm opacity-80 mt-1 max-w-xl">
@@ -146,7 +146,7 @@ export default function ArchitectStudio() {
           <div className="flex gap-2">
             {config?.can_save && (
               <button type="button" onClick={() => setPicking({ product: null, variant: {} })}
-                      className="min-h-[46px] px-4 rounded-md bg-white text-[#2b2118] text-sm font-semibold">Create moodboard</button>
+                      className="min-h-[46px] px-4 rounded-md bg-white text-[var(--color-navy)] text-sm font-semibold">Create moodboard</button>
             )}
             <Link to="/architect-studio/boards" className="min-h-[46px] px-4 inline-flex items-center rounded-md border border-white/40 text-sm font-semibold">
               My moodboards
