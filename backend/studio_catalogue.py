@@ -160,6 +160,30 @@ def shown_attributes(division: str, attrs) -> dict:
     return out
 
 
+# A variant a person chose on a board (finish, colour, material) is the choice; the product's own attribute of the same
+# meaning is then left out so the two never print side by side and disagree.
+OVERRIDDEN_BY = {"finish": {"finish", "finish_type"}, "colour": {"colour", "colour_name", "colour_code"}, "material": {"material"}}
+QUOTE_LINE_KEYS = {"Furniture": ("material", "finish", "colour"),
+                   "MAP": ("finish_type", "texture", "colour_name", "colour_code", "application")}
+
+
+def display_pairs(division: str, attrs, variant: Optional[dict] = None, keys: Optional[tuple] = None) -> list:
+    """[(label, text)] for the attributes worth printing: valid for the division, not empty, not a numeric size (the printed
+    `dimensions` text is the one size shown), and not overridden by a variant the person chose. `keys` limits and orders them."""
+    skip = set()
+    for name, covers in OVERRIDDEN_BY.items():
+        if (variant or {}).get(name):
+            skip |= covers
+    shown = shown_attributes(division, attrs)
+    out = []
+    for key, label, kind, _ in fields_for(division):
+        if key not in shown or key in skip or kind == "mm" or (keys is not None and key not in keys):
+            continue
+        v = shown[key]
+        out.append((label.split(" (")[0], ("Yes" if v else "No") if kind == "bool" else ", ".join(v) if isinstance(v, list) else str(v)))
+    return out
+
+
 def schema_view(lists: dict) -> dict:
     """What the screens need: per division, each attribute's label, kind and the allowed values (empty = free text)."""
     out = {}

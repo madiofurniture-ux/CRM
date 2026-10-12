@@ -13542,6 +13542,12 @@ async def moodboard_pdf(board_id: str, prices: bool = False, user: dict = Depend
     price_ok = await _studio_price_ok(user, roles)
     include_prices = bool(prices) and price_ok
     prods = await _studio_products([i["sku"] for i in items], user, images=True)
+    ids = {p["id"]: sku for sku, p in prods.items() if p.get("virtual") and p.get("id")}
+    architect_docs: dict = {}                      # only documents marked for architects ever reach this PDF, whoever exports it
+    if ids:
+        async for d in db.documents.find(tenancy.scope({"entity_type": "virtual_item", "entity_id": {"$in": list(ids)}, "audience": "architect"},
+                                                       "documents", user), {"_id": 0, "entity_id": 1, "title": 1, "revision": 1}).sort("uploaded_at", 1):
+            architect_docs.setdefault(ids[d["entity_id"]], []).append(d["title"] + (f" (rev {d['revision']})" if d.get("revision") else ""))
     rows = []
     for it in items:
         p = prods.get(it["sku"])
@@ -13551,6 +13557,9 @@ async def moodboard_pdf(board_id: str, prices: bool = False, user: dict = Depend
                      "category": (p or it).get("category", ""), "dimensions": (p or {}).get("dimensions", ""),
                      "variant": it.get("variant") or {}, "note": it.get("note", ""), "image": images[0] if images else "",
                      "missing": p is None, "needs_estimate": studio.needs_estimate((p or it).get("division", "")),
+                     "details": [f"{k}: {v}" for k, v in sc.display_pairs((p or it).get("division", ""), (p or {}).get("attributes"), it.get("variant"))],
+                     "caption": ((sc.manifest(images[:1], (p or {}).get("image_meta")) or [{}])[0].get("caption", "")),
+                     "documents": architect_docs.get(it["sku"], []),
                      **({"price": float(p["mrp"])} if include_prices and p and p.get("mrp") else {})})
     divisions = {r["division"] for r in rows if r["division"]}
     brand_div = next(iter(divisions)) if len(divisions) == 1 else ""
@@ -13713,6 +13722,9 @@ async def request_quotation(board_id: str, payload: Optional[dict] = None, user:
             log = [{"at": now, "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "note",
                     "text": f"Drafted from Architect Studio moodboard “{board.get('name', '')}” ({len(div_items)} product(s)). "
                             + " ".join(plan["reasons"])}]
+            if plan["reference"]:
+                log.append({"at": now, "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "note",
+                            "text": "Catalogue details for the estimator (reference only, not confirmed): " + " | ".join(plan["reference"])[:1500]})
             if plan["notes"]:
                 log.append({"at": now, "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "note",
                             "text": "Notes from the moodboard: " + "; ".join(plan["notes"])[:1500]})

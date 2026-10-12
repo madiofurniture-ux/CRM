@@ -217,6 +217,23 @@ Filters (division chosen first; chips from real values; width / height ranges on
 ### 11.6 Not done / owner actions
 * **No attribute values are populated.** They must come from verified catalogue data; run `catalogue_inventory.py`, review, then fill them through the manager screen (or tell me the source file to import from).
 * Confirm production storage (`/api/admin/storage/status`), and finish the SharePoint secret rotation (SF-4), before anyone uploads a datasheet.
-* The moodboard PDF and the Request Quotation lines do not carry the new attributes (kept out of slice scope).
+* (Done in slice 5, section 12: the moodboard PDF and the Request Quotation lines now carry the attributes.)
 * Stock (`inventory`) items have no attributes, alt text or datasheets. Product pictures are not in object storage; if the catalogue grows beyond a few thousand pictures, move them to SharePoint behind the same ids.
 * No external architect access; no automated accessibility audit (checked by roles and labels in the browser run only).
+
+## 12. Slice 5: attributes on the moodboard PDF and on quote lines
+
+**Moodboard PDF** (architect-facing; the same for whoever exports it): each selection can now print
+* its **details**: the product's attributes that are valid for its division and not empty (Furniture: room, material, finish, colour, style; D&W: series, configuration, profile finish, colour, glass; MAP: finish type, texture, colour name, colour code, application, sample available). Numeric `*_mm` sizes never print (the catalogue's printed `dimensions` is the one size shown). A finish, colour or material the board's author **chose** replaces the product's own attribute of the same meaning, so they never print side by side;
+* the **caption** of its primary picture;
+* the titles (and revision) of documents marked **architect**. Internal documents never reach the PDF, even for an administrator.
+Details and documents are placed last and shrink to the space left, so they can never push a note off the card. D&W cards keep the "Indicative: confirmed by MADIO's estimator" line. No cost, vendor, margin or internal note is in the data handed to the renderer.
+
+**Quote lines** (`quote_plan`; the engine still prices and the quote is still created exactly as in section 10):
+* **Furniture:** material, finish and colour are added to the line description after the size and the chosen options. Room, style and numeric sizes are not (context, and a second size).
+* **MAP:** finish type, texture, colour name, colour code and application are added to the description.
+* **Doors & Windows:** **nothing** is added to the printed line or to `specs` (the estimator's strictly checked list). The product's catalogue details go to the quote's **internal timeline** as "Catalogue details for the estimator (reference only, not confirmed)", beside the existing estimator flag. Width and height stay empty and the line stays unpriced.
+* A board's chosen variant outranks the product attribute of the same meaning, as in the PDF. A product with no attributes makes exactly the line it made before (asserted by test).
+* A quote is a snapshot: later attribute changes never alter an existing quote, and a board with a live quote still returns it untouched (asserted for an approved quote).
+
+**Not changed:** pricing, discount, tax, approval and numbering; the quote's picture (`image_url`) is still not set from a catalogue item's pictures; stock items have no attributes.

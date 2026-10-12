@@ -26,6 +26,7 @@ from typing import Optional
 from xml.sax.saxutils import escape
 
 import quotation_templates
+import studio_catalogue as sc
 
 MAX_ITEMS = 120
 NAME_MAX, NOTE_MAX, FIELD_MAX = 120, 600, 60
@@ -127,7 +128,7 @@ def quote_plan(items: list, products: dict, division: str) -> dict:
     size or specification at all. Nothing is invented: what is missing goes in `reasons` for the sales or
     estimating team. Landing cost, vendor and margin are not read."""
     estimator = division == "D&W"
-    lines, reasons, notes, unpriced = [], [QUOTE_QTY_NOTE], [], []
+    lines, reasons, notes, unpriced, refs = [], [QUOTE_QTY_NOTE], [], [], []
     for it in items:
         p = products.get(it["sku"]) or {}
         name = it.get("name") or p.get("name") or it["sku"]
@@ -136,7 +137,17 @@ def quote_plan(items: list, products: dict, division: str) -> dict:
             parts.append(f"Size: {p['dimensions']}")
         if variant_text(it.get("variant") or {}):
             parts.append(variant_text(it["variant"]))
-        line = {"description": text(" — ".join(parts), 400), "sku": it["sku"], "qty": 1, "version": 1,
+        # Catalogue attributes reach the printed line only for Furniture and MAP, and only the ones that describe the
+        # product. Doors & Windows details stay off the line (and off `specs`, which the estimator owns): they go to the
+        # internal timeline as an unconfirmed reference.
+        details = sc.display_pairs(division, p.get("attributes"), it.get("variant"), sc.QUOTE_LINE_KEYS.get(division))
+        if details and not estimator:
+            parts.append("; ".join(f"{k}: {v}" for k, v in details))
+        if estimator:
+            ref = sc.display_pairs(division, p.get("attributes"), it.get("variant"))
+            if ref:
+                refs.append(f"{it['sku']}: " + "; ".join(f"{k}: {v}" for k, v in ref))
+        line = {"description": text(" — ".join(parts), 600), "sku": it["sku"], "qty": 1, "version": 1,
                 "unit": p.get("unit") or "", "image_url": p.get("image_url") or ""}
         if p.get("model_no"):
             line["model_no"] = p["model_no"]
@@ -154,7 +165,7 @@ def quote_plan(items: list, products: dict, division: str) -> dict:
         reasons.append(QUOTE_DW_NOTE)
     if unpriced:
         reasons.append("No catalogue price for " + ", ".join(unpriced) + ": price these lines.")
-    return {"lines": lines, "reasons": reasons, "notes": notes, "needs_estimator": estimator,
+    return {"lines": lines, "reasons": reasons, "notes": notes, "reference": refs, "needs_estimator": estimator,
             "needs_pricing": bool(unpriced) or estimator}
 
 
@@ -326,6 +337,11 @@ def render_pdf(*, board: dict, items: list, preset: dict, tenant_id: str, office
                                     "Product no longer in the catalogue" if it.get("missing") else "Picture not available")
             ty = y + ch - img_h - 6 * mm
             inner = cw - 8 * mm
+            if it.get("caption"):
+                c.setFont(font, 6.5)
+                c.setFillColor(grey)
+                c.drawString(x + 4 * mm, y + ch - img_h - 6.2 * mm, str(it["caption"])[:110])
+                ty -= 2.5 * mm
             ty -= put(para(f"<b>{e(it.get('name'))}</b>", 10, 12.5, bold, navy), x + 4 * mm, ty, inner)
             ty -= put(para(e(" · ".join(v for v in (it.get("sku"), it.get("division"), it.get("category")) if v)), 7.5, 10, font, grey),
                       x + 4 * mm, ty - 0.5 * mm, inner) + 1 * mm
@@ -343,7 +359,17 @@ def render_pdf(*, board: dict, items: list, preset: dict, tenant_id: str, office
             if lines:
                 ty -= put(para("<br/>".join(lines), 8, 10.5), x + 4 * mm, ty - 0.5 * mm, inner, ty - y - 4 * mm) + 1 * mm
             if it.get("note"):
-                put(para(f"<i>{e(it['note'])}</i>", 8, 10.5, font, ink), x + 4 * mm, ty - 0.5 * mm, inner, ty - y - 4 * mm)
+                ty -= put(para(f"<i>{e(it['note'])}</i>", 8, 10.5, font, ink), x + 4 * mm, ty - 0.5 * mm, inner, ty - y - 4 * mm) + 1 * mm
+            # product details and documents go last and shrink to what is left, so they can never push a note off the card
+            for label, entries, size in (("", it.get("details") or [], 7.5), ("Documents: ", it.get("documents") or [], 7)):
+                for n in range(len(entries), 0, -1):
+                    body = ("; " if label == "" else ", ").join(str(x) for x in entries[:n])
+                    more = "…" if n < len(entries) else ""
+                    h = put(para(f"{e(label + body)}{more}", size, size + 2.3, font, grey), x + 4 * mm, ty - 0.5 * mm, inner,
+                            ty - y - 7 * mm)
+                    if h:
+                        ty -= h + 1 * mm
+                        break
             if it.get("needs_estimate"):
                 c.setFont(font, 6.5)
                 c.setFillColor(grey)
