@@ -12954,6 +12954,11 @@ async def _board_view(board: dict, user: dict, roles: list, *, full: bool = True
     out["items"] = shown
     out["show_prices"] = price_ok
     out["editable"] = board.get("status") != "Final"
+    out["quote_nos"] = [l.get("quote_no", "") for l in (board.get("quote_links") or {}).values() if l.get("quote_no")]
+    for k in ("quote_links", "quote_claims", "quote_history"):
+        out.pop(k, None)
+    if full:
+        out["quote_requests"] = await _board_quote_requests(board, items, prods, user, roles)
     return out
 
 
@@ -13242,6 +13247,215 @@ async def moodboard_pdf(board_id: str, prices: bool = False, user: dict = Depend
     return Response(content=pdf, media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="{name}-r{board.get("revision", 1)}.pdf"',
                              "Cache-Control": "no-store"})
+
+
+# ── Request Quotation: a moodboard becomes a DRAFT quote through the existing engine ───────────────
+# One draft per (board, division): a quote has one division, a board may span several. The link lives on the
+# board (`quote_links.<division>`) and on the quote (`moodboard_id`), and is claimed atomically BEFORE the quote is
+# made, so a double click, a retry after a timeout or two requests at once make one quote, not two. The quote and
+# its lines are created exactly as /convert/lead-to-quote does (numbering, GST, terms, validity, relations), lines
+# are priced by the engine (`price_auto`), and nothing already issued is ever touched: a board that already has
+# a live quote returns that quote unchanged.
+
+_QUOTE_CLAIM_TTL_S = 120
+_QUOTE_NO_LOCKS: dict = {}        # company -> lock: "next number" and "insert" must not interleave
+
+
+def _quote_closed(q: dict) -> bool:
+    return lc.quote_status(q) == "Lost" or str(q.get("stage") or "") in ("Lost", "Cancelled")
+
+
+async def _board_quote_requests(board: dict, items: list, prods: dict, user: dict, roles: list) -> list:
+    """Per division on the board: how many products, whether a draft exists (and its live state)."""
+    groups = studio.division_groups(items, {k: v.get("division") for k, v in prods.items()})
+    links = board.get("quote_links") or {}
+    ids = [l.get("quote_id") for l in links.values() if l.get("quote_id")]
+    live, mine = {}, set()
+    if ids:
+        fields = {"_id": 0, "id": 1, "quote_no": 1, "stage": 1, "status": 1, "approval": 1, "division": 1, "by_user": 1}
+        async for q in db.quotes.find(tenancy.scope({"id": {"$in": ids}}, "quotes", user), fields):
+            live[q["id"]] = q
+        async for q in db.quotes.find(await _in_scope(tenancy.scope({"id": {"$in": ids}}, "quotes", user), user, roles,
+                                                      "quotes", "by_user"), {"_id": 0, "id": 1}):
+            mine.add(q["id"])
+    out = []
+    for div, rows in groups.items():
+        link = links.get(div) or {}
+        q = live.get(link.get("quote_id"))
+        entry = {"division": div, "count": len(rows), "needs_estimator": studio.needs_estimate(div), "quote": None}
+        if q and not _quote_closed(q):
+            entry["quote"] = {"id": q["id"], "quote_no": q.get("quote_no", ""), "status": lc.quote_status(q),
+                              "stage": q.get("stage", ""), "approval": q.get("approval", ""),
+                              "openable": q["id"] in mine, "requested_at": link.get("requested_at", ""),
+                              "requested_by": link.get("requested_by", ""),
+                              "board_changed": int(link.get("board_revision") or 0) != int(board.get("revision") or 1)}
+        out.append(entry)
+    return out
+
+
+async def _claim_quote_slot(query: dict, div: str, token: str) -> bool:
+    """Take the right to make this division's quote. True if we hold it."""
+    claim = {"token": token, "at": now_iso()}
+    res = await db.moodboards.update_one(
+        {**query, f"quote_links.{div}": {"$exists": False}, f"quote_claims.{div}": {"$exists": False}},
+        {"$set": {f"quote_claims.{div}": claim}})
+    if res.matched_count:
+        return True
+    from datetime import datetime, timedelta, timezone
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=_QUOTE_CLAIM_TTL_S)).isoformat()
+    res = await db.moodboards.update_one(                     # the holder died: take over, never before the time limit
+        {**query, f"quote_links.{div}": {"$exists": False}, f"quote_claims.{div}.at": {"$lt": cutoff}},
+        {"$set": {f"quote_claims.{div}": claim}})
+    return bool(res.matched_count)
+
+
+async def _active_quote(board: dict, div: str, query: dict, user: dict) -> Optional[dict]:
+    """The board's live quote for this division, or None. A link to a deleted or lost quote is retired
+    (kept in `quote_history`) so a new draft may be requested; a live quote of ANY state is returned as is."""
+    link = (board.get("quote_links") or {}).get(div)
+    if not link or not link.get("quote_id"):
+        return None
+    q = await db.quotes.find_one(tenancy.scope({"id": link["quote_id"]}, "quotes", user), {"_id": 0})
+    if q and not _quote_closed(q):
+        return q
+    await db.moodboards.update_one({**query, f"quote_links.{div}.quote_id": link["quote_id"]},
+                                   {"$unset": {f"quote_links.{div}": ""}, "$push": {"quote_history": {**link, "retired_at": now_iso(),
+                                    "reason": "quote deleted" if not q else "quote lost or cancelled"}}})
+    return None
+
+
+@api.post("/moodboards/{board_id}/request-quotation")
+async def request_quotation(board_id: str, payload: Optional[dict] = None, user: dict = Depends(get_current_user)):
+    """Make (or return) the draft quote for this board and division. Safe to repeat: the same board and division
+    always lead to the same quote."""
+    roles, query, board = await _board_or_404(board_id, user, "view")
+    await _require_permission("quotes", "create", user)
+    await _require_product_view(user)
+    payload = payload or {}
+    items = board.get("items") or []
+    if not items:
+        raise HTTPException(status_code=400, detail="Add at least one product before requesting a quotation")
+    if not board.get("customer_id"):
+        raise HTTPException(status_code=400, detail="Link a customer to this moodboard first: a quotation needs to know who it is for")
+    try:        # re-check the links as THIS caller: the customer must exist, the project must be one they may open
+        links = await _board_links({"customer_id": board["customer_id"], "project_id": board.get("project_id", "")}, user, roles)
+    except HTTPException as e:
+        raise HTTPException(status_code=e.status_code, detail=f"Can't request a quotation: {e.detail}")
+    prods = await _studio_products([i["sku"] for i in items], user, images=True)
+    gone = [i for i in items if i["sku"] not in prods or prods[i["sku"]].get("status") == "Archived"]
+    if gone:
+        raise HTTPException(status_code=400, detail={
+            "message": "Some products are no longer in the catalogue. Remove them from the board, then try again: "
+                       + ", ".join(f"{i['sku']} {i.get('name', '')}".strip() for i in gone[:8]),
+            "unavailable": [i["sku"] for i in gone]})
+    groups = studio.division_groups(items, {k: v.get("division") for k, v in prods.items()})
+    asked = str(payload.get("division") or "").strip()
+    if asked:
+        div = quotation_templates.DIVISION_ALIASES.get(asked.lower(), asked if asked in quotation_templates.GENERIC else "")
+        if not div or div not in groups:
+            raise HTTPException(status_code=400, detail=f"This board has no {asked} products")
+    elif len(groups) == 1:
+        div = next(iter(groups))
+    else:
+        raise HTTPException(status_code=400, detail={
+            "message": "This board has products from several divisions. A quotation covers one division: choose which to request.",
+            "divisions": sorted(groups)})
+
+    token = new_id()
+    held = False
+    for _ in range(40):                                           # up to ~4 s waiting for a request already in flight
+        board = await db.moodboards.find_one(query, {"_id": 0})
+        if not board:
+            raise HTTPException(status_code=404, detail="Moodboard not found")
+        live = await _active_quote(board, div, query, user)
+        if live:
+            return await _quote_request_reply(board, div, live, False, user, roles)
+        if await _claim_quote_slot(query, div, token):
+            held = True
+            break
+        await asyncio.sleep(0.1)
+    if not held:
+        raise HTTPException(status_code=409, detail={"message": "A quotation for this board is already being made. Wait a moment and open the board again."})
+
+    made_quote, made_lines = None, False
+    try:
+        board = await db.moodboards.find_one(query, {"_id": 0})
+        div_items = [i for i in (board.get("items") or []) if quotation_templates.division_key(
+            (prods.get(i["sku"]) or {}).get("division") or i.get("division")) == div]
+        if not div_items:
+            raise HTTPException(status_code=409, detail={"message": "The board changed while the quotation was being made. Reload it and try again."})
+        orphan = await db.quotes.find_one(tenancy.scope({"moodboard_id": board_id, "moodboard_division": div}, "quotes", user), {"_id": 0})
+        if orphan and not _quote_closed(orphan):                  # a previous attempt made it but died before linking
+            quote, plan = orphan, studio.quote_plan(div_items, prods, div)
+        else:
+            plan = studio.quote_plan(div_items, prods, div)
+            cust = await db.customers.find_one(tenancy.scope({"id": links["customer_id"]}, "customers", user), {"_id": 0, "phone": 1}) or {}
+            now = now_iso()
+            log = [{"at": now, "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "note",
+                    "text": f"Drafted from Architect Studio moodboard “{board.get('name', '')}” ({len(div_items)} product(s)). "
+                            + " ".join(plan["reasons"])}]
+            if plan["notes"]:
+                log.append({"at": now, "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "note",
+                            "text": "Notes from the moodboard: " + "; ".join(plan["notes"])[:1500]})
+            quote = {"id": new_id(), "created_at": now, "date": lc.today_iso(), "customer": links["customer_name"],
+                     "phone": cust.get("phone", ""), "reference": f"Architect Studio: {board.get('name', '')}"[:120],
+                     "division": div, "by_user": user.get("name", ""), "stage": "Quoted", "status": "Draft", "value": 0,
+                     "version": 1, "customer_id": links["customer_id"], "project_id": links.get("project_id", ""),
+                     "moodboard_id": board_id, "moodboard_name": board.get("name", ""), "moodboard_division": div,
+                     "moodboard_revision": int(board.get("revision") or 1),
+                     "studio_review": {"needs_estimator": plan["needs_estimator"], "needs_pricing": plan["needs_pricing"],
+                                       "reasons": plan["reasons"]},
+                     "log": log}
+            lock = _QUOTE_NO_LOCKS.setdefault(tenancy.tenant_of(user) or "__no_tenant__", asyncio.Lock())
+            async with lock:
+                await normalize_quote_template(quote, None, user)
+                await _link("quotes", quote, user)
+                stamp_fy(quote, "quotes")
+                tenancy.stamp(quote, "quotes", user)
+                await db.quotes.insert_one(dict(quote))
+            made_quote = quote["id"]
+            quote.pop("_id", None)
+            for ln in plan["lines"]:
+                line = {"id": new_id(), "created_at": now_iso(), "quote_id": quote["id"], "rate": 0, **ln}
+                await normalize_quote_line(line, None, user)
+                tenancy.stamp(line, "quote_lines", user)
+                await db.quote_lines.insert_one(dict(line))
+                made_lines = True
+            await _refresh_quote_totals(quote["id"], user)
+            quote = await db.quotes.find_one(tenancy.scope({"id": quote["id"]}, "quotes", user), {"_id": 0}) or quote
+        link = {"quote_id": quote["id"], "quote_no": quote.get("quote_no", ""), "division": div, "requested_at": now_iso(),
+                "requested_by": user.get("name", ""), "requested_by_id": user.get("id", ""),
+                "board_revision": int(board.get("revision") or 1), "products": len(div_items)}
+        res = await db.moodboards.update_one({**query, f"quote_claims.{div}.token": token},
+                                             {"$set": {f"quote_links.{div}": link}, "$unset": {f"quote_claims.{div}": ""}})
+        if not res.matched_count:                                 # our claim was taken over: the other attempt wins
+            raise HTTPException(status_code=409, detail={"message": "A quotation for this board was made at the same moment. Open the board again."})
+    except BaseException:
+        if made_quote:                                            # never leave a half-made draft behind
+            await db.quote_lines.delete_many(tenancy.scope({"quote_id": made_quote}, "quote_lines", user))
+            await db.quotes.delete_one(tenancy.scope({"id": made_quote}, "quotes", user))
+        await db.moodboards.update_one({**query, f"quote_claims.{div}.token": token}, {"$unset": {f"quote_claims.{div}": ""}})
+        raise
+    await record_activity("quote", quote["id"], "create", user, note=f"Draft from moodboard {board.get('name', '')} ({div})")
+    await record_activity("moodboard", board_id, "request_quotation", user, note=f"Draft quotation {quote.get('quote_no', '')} ({div})")
+    if made_quote:
+        try:
+            await run_stage_automation("quotes", None, quote, user, created=True)
+        except Exception:
+            logger.exception("stage automation failed for a studio draft quote")
+    board = await db.moodboards.find_one(query, {"_id": 0}) or board
+    return await _quote_request_reply(board, div, quote, True, user, roles, plan)
+
+
+async def _quote_request_reply(board: dict, div: str, quote: dict, created: bool, user: dict, roles: list,
+                               plan: Optional[dict] = None) -> dict:
+    review = (quote.get("studio_review") or {})
+    return {"created": created, "division": div,
+            "quote": {"id": quote["id"], "quote_no": quote.get("quote_no", ""), "status": lc.quote_status(quote),
+                      "stage": quote.get("stage", ""), "approval": quote.get("approval", ""),
+                      "needs_estimator": bool(review.get("needs_estimator")), "needs_pricing": bool(review.get("needs_pricing")),
+                      "reasons": list(review.get("reasons") or (plan or {}).get("reasons") or [])},
+            "board": await _board_view(board, user, roles)}
 
 
 app.include_router(api)

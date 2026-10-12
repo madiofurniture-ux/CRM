@@ -97,6 +97,67 @@ def thumb_etag(*parts) -> str:
     return hashlib.sha1("|".join(str(p) for p in parts).encode()).hexdigest()[:10]
 
 
+# ── Request Quotation: a board becomes a DRAFT quote ──────────────────────────────
+
+QUOTE_QTY_NOTE = "Quantities are not recorded on a moodboard: every line starts at 1 until sales confirms."
+QUOTE_DW_NOTE = ("Doors & Windows selection: sizes, series, glass, hardware and finish are confirmed by the estimator; "
+                 "this is not a manufacturing-ready quotation.")
+
+
+def division_groups(items: list, divisions: dict) -> dict:
+    """quote division key -> that division's items. `divisions` maps sku -> the product's live division
+    (a withdrawn product falls back to the division the board snapshotted)."""
+    out: dict = {}
+    for it in items:
+        key = quotation_templates.division_key(divisions.get(it["sku"]) or it.get("division"))
+        out.setdefault(key, []).append(it)
+    return out
+
+
+def variant_text(variant: dict) -> str:
+    return " · ".join(f"{k.capitalize()}: {variant[k]}" for k in VARIANT_FIELDS if (variant or {}).get(k))
+
+
+def quote_plan(items: list, products: dict, division: str) -> dict:
+    """What a draft quote for one division carries, from the board's items and the live catalogue rows.
+
+    Only fields the quote engine already has are filled: the line's description, code, unit, picture and
+    list price. A catalogue item with a selling price is flagged `price_auto` so the ENGINE prices it (price
+    breaks and GST rules included); this module never computes a rate. Doors & Windows lines get no price,
+    size or specification at all. Nothing is invented: what is missing goes in `reasons` for the sales or
+    estimating team. Landing cost, vendor and margin are not read."""
+    estimator = division == "D&W"
+    lines, reasons, notes, unpriced = [], [QUOTE_QTY_NOTE], [], []
+    for it in items:
+        p = products.get(it["sku"]) or {}
+        name = it.get("name") or p.get("name") or it["sku"]
+        parts = [name]
+        if p.get("dimensions"):
+            parts.append(f"Size: {p['dimensions']}")
+        if variant_text(it.get("variant") or {}):
+            parts.append(variant_text(it["variant"]))
+        line = {"description": text(" — ".join(parts), 400), "sku": it["sku"], "qty": 1, "version": 1,
+                "unit": p.get("unit") or "", "image_url": p.get("image_url") or ""}
+        if p.get("model_no"):
+            line["model_no"] = p["model_no"]
+        mrp = float(p.get("mrp") or 0)
+        if estimator:
+            pass                                  # the estimator measures and prices it
+        elif mrp > 0:
+            line.update(mrp=mrp, price_auto=True)
+        else:
+            unpriced.append(it["sku"])
+        if it.get("note"):
+            notes.append(f"{it['sku']}: {it['note']}")
+        lines.append(line)
+    if estimator:
+        reasons.append(QUOTE_DW_NOTE)
+    if unpriced:
+        reasons.append("No catalogue price for " + ", ".join(unpriced) + ": price these lines.")
+    return {"lines": lines, "reasons": reasons, "notes": notes, "needs_estimator": estimator,
+            "needs_pricing": bool(unpriced) or estimator}
+
+
 # ── product shaping ───────────────────────────────────────────────────────────
 
 def card(p: dict, *, price_ok: bool, thumb: str = "") -> dict:

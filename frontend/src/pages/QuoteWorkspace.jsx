@@ -249,6 +249,17 @@ export default function QuoteWorkspace() {
           </span>
         </div>
         {pipeline && <StageProgressBar stages={pipeline} />}
+        {q.moodboard_id && (
+          <div className="rounded border border-[var(--border)] bg-[var(--surface-2,#f7f7f7)] px-3 py-2 text-sm" data-testid="quote-from-moodboard">
+            Drafted from Architect Studio moodboard{" "}
+            <Link to={`/architect-studio/boards/${q.moodboard_id}`} className="text-[var(--brand)] hover:underline">{q.moodboard_name || "moodboard"}</Link>.
+            {q.derived_status === "Draft" && (q.studio_review?.reasons || []).length > 0 && (
+              <ul className="mt-1 list-disc pl-5 text-xs text-[var(--ink-3)]">
+                {q.studio_review.reasons.map((x, i) => <li key={i}>{x}</li>)}
+              </ul>
+            )}
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2 text-sm" data-testid="quote-validity">
           <span className="text-[var(--ink-2)]">Offer valid until</span>

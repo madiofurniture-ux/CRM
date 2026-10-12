@@ -10,6 +10,7 @@ import ErrorState from "@/components/ErrorState";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import ProductImage from "@/components/studio/ProductImage";
 import ProductDrawer from "@/components/studio/ProductDrawer";
+import QuotationPanel from "@/components/studio/QuotationPanel";
 import {
   ACTIVE_BOARD_KEY, errText, isConflict, money, requestId, variantText, writeLocal,
 } from "@/components/studio/studioUtils";
@@ -74,6 +75,9 @@ function BoardList() {
                     {b.item_count} {b.item_count === 1 ? "product" : "products"} · {b.status}
                     {b.customer_name ? ` · ${b.customer_name}` : ""}
                   </div>
+                  {(b.quote_nos || []).length > 0 && (
+                    <div className="text-xs mt-1 text-[var(--color-text-muted)]">Quotation {b.quote_nos.join(", ")}</div>
+                  )}
                 </div>
               </Link>
             </li>
@@ -196,6 +200,8 @@ function Builder({ id }) {
                                  onChange={({ customer, project }) => put({ customer_id: customer?.id || "", project_id: project?.id || "" }, "Link saved")} />
         </div>
       </section>
+
+      <QuotationPanel board={board} canCreate={Boolean(config?.can_save)} onBoard={adopt} onReload={load} />
 
       {board.items.length === 0 ? (
         <EmptyState icon={Images} title="This moodboard is empty" hint="Open the Studio and save products to it." />

@@ -111,7 +111,7 @@ internal notes are not in the data handed to the renderer.
 |---|---|---|
 | 1 | Audit; `moodboards` data and API; studio catalogue API; PDF; permissions; 38 backend tests | **done on this branch** |
 | 2 | Frontend: Architect Studio page (landing, catalogue grid with filters and paging, product drawer with gallery, moodboard builder, PDF button), navigation, build verified, browser preview | **done on this branch** (see section 9) |
-| 3 | Request Quotation: moodboard to a draft quote through the existing quote engine; D&W flagged for the estimator; never overwrite an approved quote | after 2 |
+| 3 | Request Quotation: moodboard to a draft quote through the existing quote engine; D&W flagged for the estimator; never overwrite an approved quote | **done on this branch** (see section 10) |
 | 4 | Product attributes (filters), image management (alt text, order, primary, durable upload via `storage.py`), datasheet links | after 3, needs the real catalogue data |
 | 5 | Staging verification | needs the access and safety gates of the release plan |
 
@@ -133,3 +133,31 @@ Routes (all behind `ProtectedRoute page={["quotes","visitors","leads"]}`, the sa
 * **Not built yet:** Request Quotation (slice 3), structured attribute filters and image management (slice 4), drag-and-drop (up/down buttons instead), external architect access.
 
 **Checked:** `CI=true npm run build` compiles with no warnings; `craco test` 7 passed (nav tabs + `studioUtils`); backend suite 1,624 passed; a browser run (Chromium, synthetic catalogue of 4 items, local in-memory server) at 1366 px and 390 px: cards render, search narrows to the matching product, drawer opens, save creates one board despite a double click, board opens, no horizontal overflow on either width, PDF downloads (2 pages, no vendor / cost text). That run caught a real bug (search results were served from `lib/api`'s URL-keyed GET cache because `params` was not part of the key); the query now goes in the URL. Accessibility checked by role/label selectors only; no automated audit tool was run.
+
+## 10. Slice 3: Request Quotation
+
+**Route:** `POST /api/moodboards/{id}/request-quotation` with an optional `{"division": "Furniture|MAP|D&W"}`. Everything else in the body is ignored.
+`GET /moodboards/{id}` now carries `quote_requests` (per division on the board: product count, estimator flag, and the live draft `{id, quote_no, status, stage, approval, openable, board_changed}`), and the list carries `quote_nos`.
+
+**Workflow.** Needs Quotes *create*, product view, a board in the caller's scope, at least one product, and a linked customer. Then:
+1. The links are re-checked **as this caller** (customer exists in the company; linked project is one they may open, F22). A refusal is explained and nothing is made.
+2. Every product must still be in the catalogue; otherwise 400 naming the codes. The board is left exactly as it was.
+3. A quote has one division, a board may span several: with one division it is used; with several the caller must choose (400 lists them). One draft per (board, division).
+4. The draft is made like `/convert/lead-to-quote`: `normalize_quote_template` (number, GST, terms, validity), `_link` (customer/project relations), FY stamp, tenant stamp; `stage = Quoted`, `status = Draft`, `by_user` = the caller. Lines go through `normalize_quote_line` and `_refresh_quote_totals`, so the **engine prices them** (`price_auto` + the product's selling price → price breaks and GST rules). The Studio never computes a rate.
+5. Lines carry: description (name, catalogue size, chosen finish / colour / material / size), `sku`, qty 1, unit, picture, model no. Board notes go to the quote's internal timeline, not its customer-facing remarks.
+6. The quote stores `moodboard_id`, `moodboard_name`, `moodboard_division`, `moodboard_revision`, `studio_review {needs_estimator, needs_pricing, reasons}`; the board stores `quote_links.<division>`. Audit rows: `quote/create` and `moodboard/request_quotation` in `activities`. The customer is not notified (a draft).
+
+**Nothing invented.** Doors & Windows lines get **no** price, width, height, series, glass, finish or specification, and the quote is flagged for the estimator ("not a manufacturing-ready quotation"). A Furniture / MAP product with no catalogue price is created unpriced and listed in `reasons`. Quantities are not recorded on a board, so every line is 1 and the quote says so. No landing cost, vendor, markup or margin is ever read.
+
+**Idempotency and finalised quotes.**
+* The right to make a division's quote is **claimed atomically on the board** (`quote_claims.<division>`, conditional update) before anything is created; a simultaneous request waits (up to ~4 s) and then gets the same quote, or a 409 "already being made". A claim older than 120 s may be taken over; a quote already made by a dead attempt is found by `moodboard_id` + division and adopted, never duplicated. A failure part-way deletes the half-made quote and its lines and releases the claim.
+* A board with a **live quote returns that quote unchanged, whatever its state** (draft, edited, approved, pending approval, Won, in any stage): nothing on it is read-modified-written. Later board edits do not change the quote; the board shows "board changed after this quote was drafted" (`board_changed`), and sales edit the quote itself.
+* Only a deleted quote, or one that is Lost / Cancelled, is retired (kept in `quote_history`) and a new draft may then be requested.
+* Quote numbers are assigned under a per-company lock, so two boards asking together get different numbers.
+* Board revision is not bumped by a hand-off, so someone arranging the board is not given a conflict by it.
+
+**Permissions.** Request needs Quotes create + a board in scope; an unrelated board, another company or a Role-less login gets 403 / 404. Opening the quote from the board needs the caller to be in that quote's own/team/all scope (`openable`).
+
+**Migration / rollback.** None to run: new fields appear on new `moodboards` and `quotes` documents only. Roll back by deploying the previous commit; existing drafts stay as ordinary quotes.
+
+**Limits.** One quantity per line (no quantity field on boards yet); mixed-division boards need one request per division; the quote is a snapshot, not kept in sync; no external architect access.

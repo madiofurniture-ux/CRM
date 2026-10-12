@@ -45,6 +45,9 @@ REVIEWED = {
     ("server.py", "_mutate_board", "moodboards", "find_one"): "query from _board_access: tenancy.scope + Role scope",
     ("server.py", "_mutate_board", "moodboards", "update_one"): "query from _board_access, plus the revision guard",
     ("server.py", "delete_moodboard", "moodboards", "delete_one"): "query from _board_access: tenancy.scope + Role scope",
+    ("server.py", "_claim_quote_slot", "moodboards", "update_one"): "query from _board_access (tenancy.scope + Role scope) plus the claim guard",
+    ("server.py", "_active_quote", "moodboards", "update_one"): "query from _board_access (tenancy.scope + Role scope) plus the link guard",
+    ("server.py", "request_quotation", "moodboards", "update_one"): "query from _board_access (tenancy.scope + Role scope) plus the claim token",
     # System jobs that walk every company on purpose.
     ("server.py", "backfill_fy", "<dynamic>", "find"): "start-up backfill across companies",
     ("server.py", "backfill_fy", "<dynamic>", "update_one"): "by _id of the row just read",
