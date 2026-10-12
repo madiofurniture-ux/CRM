@@ -110,7 +110,7 @@ internal notes are not in the data handed to the renderer.
 | Slice | Content | State |
 |---|---|---|
 | 1 | Audit; `moodboards` data and API; studio catalogue API; PDF; permissions; 38 backend tests | **done on this branch** |
-| 2 | Frontend: Architect Studio page (landing, catalogue grid with filters and paging, product drawer with gallery, moodboard builder, PDF button), navigation, build verified, browser preview | next |
+| 2 | Frontend: Architect Studio page (landing, catalogue grid with filters and paging, product drawer with gallery, moodboard builder, PDF button), navigation, build verified, browser preview | **done on this branch** (see section 9) |
 | 3 | Request Quotation: moodboard to a draft quote through the existing quote engine; D&W flagged for the estimator; never overwrite an approved quote | after 2 |
 | 4 | Product attributes (filters), image management (alt text, order, primary, durable upload via `storage.py`), datasheet links | after 3, needs the real catalogue data |
 | 5 | Staging verification | needs the access and safety gates of the release plan |
@@ -120,3 +120,16 @@ internal notes are not in the data handed to the renderer.
 * The catalogue is the Virtual Catalogue; stock-only items can be added to a board by code but are not browsable yet.
 * Structured filters beyond division, category and text need the attributes of slice 4.
 * Request Quotation, image management and shareable links are not built.
+
+## 9. Slice 2: the screens (what was built and how it was checked)
+
+Routes (all behind `ProtectedRoute page={["quotes","visitors","leads"]}`, the same entry grant as the Virtual Catalogue; every action is checked again by the API):
+`/architect-studio` (landing + catalogue), `/architect-studio/boards` (my moodboards), `/architect-studio/boards/:id` (builder). Nav item "Architect Studio" in the Sales app, beside the Virtual Catalogue.
+
+* **Landing/catalogue** (`pages/ArchitectStudio.jsx`): branded header, search (debounced into the URL), division chips and a category filter with real counts, "Collections" tiles only for categories that really hold products (none are shown when the catalogue has no categories), recently viewed (per-browser, guarded `localStorage`), incremental "Show more", skeleton / empty / error + retry states, out-of-order answers ignored. Filters live in the URL, so back/forward keep the context.
+* **Product card / drawer** (`components/studio/*`): lazy pictures in a fixed-ratio box with a calm "Picture not available" placeholder (a failed image never breaks the page), gallery with thumbnails, only fields the catalogue holds, price only when the API sends one, D&W "indicative; confirmed by the estimator", options (finish / colour / material / size) recorded when saving, Escape closes.
+* **Save flow**: one active board per browser (remembered); otherwise a picker lists open boards or creates one with a single `client_request_id` (a double click makes one board; verified in the browser).
+* **Builder** (`pages/Moodboards.jsx`): name, notes, customer/project via `CustomerProjectPicker`, per-item options and note, move up / down (keyboard-friendly reordering), remove, duplicate, mark final / reopen, delete, branded PDF with an "include indicative prices" box only when the API says prices are allowed. Writes are one at a time and carry `expected_revision`; a 409 reloads the board instead of overwriting it.
+* **Not built yet:** Request Quotation (slice 3), structured attribute filters and image management (slice 4), drag-and-drop (up/down buttons instead), external architect access.
+
+**Checked:** `CI=true npm run build` compiles with no warnings; `craco test` 7 passed (nav tabs + `studioUtils`); backend suite 1,624 passed; a browser run (Chromium, synthetic catalogue of 4 items, local in-memory server) at 1366 px and 390 px: cards render, search narrows to the matching product, drawer opens, save creates one board despite a double click, board opens, no horizontal overflow on either width, PDF downloads (2 pages, no vendor / cost text). That run caught a real bug (search results were served from `lib/api`'s URL-keyed GET cache because `params` was not part of the key); the query now goes in the URL. Accessibility checked by role/label selectors only; no automated audit tool was run.
