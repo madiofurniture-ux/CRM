@@ -40,6 +40,7 @@ import api_budget
 import operations as ops
 import catalogues as catx
 import catalogue_pdf
+import studio
 import mockups
 import vendor_catalogue as vcat
 import safe_fetch
@@ -12731,6 +12732,516 @@ async def _install_starter_flows(user: dict) -> dict:
         await db.flows.insert_one(dict(doc))
         added.append(doc["name"])
     return {"added": added, "skipped": skipped}
+
+
+# ══════════════════════════════════════════════════════════════════════════════════
+# ARCHITECT STUDIO — a visual way into the catalogue, and moodboards.
+# Pure rules and the PDF are in studio.py; see docs/ARCHITECT_STUDIO.md.
+#
+# * The Studio shows the Virtual Catalogue (MADIO's own products, pictures and codes). Nothing is
+#   copied: a moodboard line REFERS to a product by code, so there is one source of truth.
+# * Moodboards ride the Quotes grant and its Own / Team / All scope (created_by is the owner), so
+#   whoever may see a quotation of a person's may see their boards, and no one else.
+# * Linking a project needs Projects access to THAT project (F22 scope); a board whose project the
+#   reader cannot open shows no project details.
+# * Landing cost, vendor and markup never appear here. The selling price shows only when the
+#   company has switched prices on for the Studio and the caller may see quotations.
+# * Edits are guarded by `revision`: a stale save is refused with 409 and the current board.
+# ══════════════════════════════════════════════════════════════════════════════════
+_THUMBS: dict = {}          # (sku, picture length) -> small data URL for stock items, so a list never re-encodes
+
+
+async def _studio_settings(user: dict) -> dict:
+    doc = await db.settings.find_one(tenancy.scope({"key": "architect_studio"}, "settings", user), {"_id": 0}) or {}
+    return {"show_prices": bool(doc.get("show_prices"))}
+
+
+async def _studio_price_ok(user: dict, roles: list) -> bool:
+    return (await _studio_settings(user))["show_prices"] and perm.can(user, roles, "quotes", "view")
+
+
+@api.get("/studio/config")
+async def studio_config(user: dict = Depends(get_current_user)):
+    await _require_product_view(user)
+    roles = await _roles_if_needed(user)
+    return {"show_prices": await _studio_price_ok(user, roles), "prices_enabled": (await _studio_settings(user))["show_prices"],
+            "can_save": perm.can(user, roles, "quotes", "create"), "can_edit": perm.can(user, roles, "quotes", "edit"),
+            "max_items": studio.MAX_ITEMS, "variant_fields": list(studio.VARIANT_FIELDS),
+            "estimate_note": studio.ESTIMATE_NOTE}
+
+
+@api.put("/studio/config")
+async def studio_config_update(payload: dict, user: dict = Depends(require_admin)):
+    show = bool((payload or {}).get("show_prices"))
+    await db.settings.update_one(tenancy.scope({"key": "architect_studio"}, "settings", user),
+                                 {"$set": {"key": "architect_studio", "show_prices": show, "updated_at": now_iso()},
+                                  "$setOnInsert": {"id": new_id(), "tenant_id": tenancy.tenant_of(user)}}, upsert=True)
+    await _audit("studio_prices", user, "shown" if show else "hidden")
+    return {"prices_enabled": show}
+
+
+def _studio_thumb(p: dict) -> str:
+    """A small picture for a card: the catalogue item's own thumbnail, else one made from a stock item's picture."""
+    if p.get("thumb"):
+        return p["thumb"]
+    src = p.get("image_url") or ""
+    if not src.startswith("data:image/"):
+        return ""
+    key = (p.get("sku"), len(src))
+    if key not in _THUMBS:
+        if len(_THUMBS) > 600:
+            _THUMBS.clear()
+        _THUMBS[key] = vcat.thumb(src)
+    return _THUMBS[key]
+
+
+async def _studio_products(skus: list, user: dict, *, images: bool = False) -> dict:
+    """sku -> product (catalogue items first, then stock). Landing cost and vendor are never selected."""
+    skus = [s for s in dict.fromkeys(str(x) for x in skus if x)]
+    if not skus:
+        return {}
+    keep = {"_id": 0, "sku": 1, "name": 1, "subtitle": 1, "division": 1, "category": 1, "dimensions": 1, "features": 1,
+            "description": 1, "mrp": 1, "unit": 1, "lead_time": 1, "moq": 1, "status": 1, "thumb": 1}
+    if images:
+        keep["images"] = 1
+    out: dict = {}
+    async for v in db.virtual_items.find(tenancy.scope({"sku": {"$in": skus}}, "virtual_items", user), keep):
+        v["virtual"] = True
+        out[v["sku"]] = v
+    rest = [s for s in skus if s not in out]
+    if rest:
+        async for i in db.inventory.find(tenancy.scope({"sku": {"$in": rest}}, "inventory", user),
+                                         {"_id": 0, "sku": 1, "name": 1, "category": 1, "division": 1, "mrp": 1, "unit": 1,
+                                          "model_no": 1, "image_url": 1}):
+            i["virtual"] = False
+            out[i["sku"]] = i
+    return out
+
+
+@api.get("/studio/products")
+async def studio_products(q: str = "", division: str = "", category: str = "", page: int = 1, page_size: int = studio.PAGE_SIZE_DEFAULT,
+                          user: dict = Depends(get_current_user)):
+    """The Studio's catalogue: one page of product cards (small pictures only) plus the filters' counts."""
+    await _require_product_view(user)
+    roles = await _roles_if_needed(user)
+    price_ok = await _studio_price_ok(user, roles)
+    page, page_size = max(1, page), max(1, min(page_size, studio.PAGE_SIZE_MAX))
+    base = {"status": {"$ne": "Archived"}}
+    query = dict(base)
+    if division and division != "All":
+        query["division"] = division
+    if category:
+        query["category"] = category
+    term = re.escape(str(q or "").strip())[:60]
+    if term:
+        query["$or"] = [{f: {"$regex": term, "$options": "i"}} for f in ("name", "sku", "category", "subtitle", "dimensions", "features")]
+    scoped = tenancy.scope(query, "virtual_items", user)
+    total = await db.virtual_items.count_documents(scoped)
+    rows = await db.virtual_items.find(scoped, {"_id": 0, "images": 0, "cost": 0, "vendor": 0, "vendor_id": 0, "vendor_code": 0,
+                                                "vendor_item_code": 0, "markup": 0, "margin": 0, "match_key": 0}) \
+        .sort([("division", 1), ("category", 1), ("sku", 1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    for r in rows:
+        r["virtual"] = True
+    facet_rows = await db.virtual_items.find(tenancy.scope(base, "virtual_items", user), {"_id": 0, "division": 1, "category": 1}).to_list(10000)
+    divisions: dict = {}
+    categories: dict = {}
+    for r in facet_rows:
+        divisions[r.get("division") or "Other"] = divisions.get(r.get("division") or "Other", 0) + 1
+        if not division or division == "All" or r.get("division") == division:
+            if r.get("category"):
+                categories[r["category"]] = categories.get(r["category"], 0) + 1
+    return {"items": [studio.card(r, price_ok=price_ok, thumb=_studio_thumb(r)) for r in rows],
+            "total": total, "page": page, "page_size": page_size, "pages": max(1, -(-total // page_size)),
+            "facets": {"divisions": dict(sorted(divisions.items())), "categories": dict(sorted(categories.items()))},
+            "show_prices": price_ok}
+
+
+@api.get("/studio/products/{sku}")
+async def studio_product(sku: str, user: dict = Depends(get_current_user)):
+    await _require_product_view(user)
+    roles = await _roles_if_needed(user)
+    price_ok = await _studio_price_ok(user, roles)
+    p = (await _studio_products([sku], user, images=True)).get(sku)
+    if not p:
+        raise HTTPException(status_code=404, detail="That product is not in the catalogue")
+    images = [x for x in (p.get("images") or []) if str(x).startswith("data:image/")]
+    if not images and str(p.get("image_url") or "").startswith("data:image/"):
+        images = [p["image_url"]]
+    return studio.detail(p, images, price_ok=price_ok)
+
+
+# ── moodboards ───────────────────────────────────────────────────────────────────
+
+async def _board_access(board_id: str, user: dict, action: str) -> tuple[list, dict]:
+    """(roles, scoped query) for one board; 403 without the Quotes grant, 404 outside the caller's scope."""
+    roles = await _require_permission("quotes", action, user)
+    query = await _in_scope(tenancy.scope({"id": board_id}, "moodboards", user), user, roles, "quotes", "created_by")
+    return roles, query
+
+
+async def _board_or_404(board_id: str, user: dict, action: str = "view") -> tuple[list, dict, dict]:
+    roles, query = await _board_access(board_id, user, action)
+    board = await db.moodboards.find_one(query, {"_id": 0})
+    if not board:
+        raise HTTPException(status_code=404, detail="Moodboard not found")
+    return roles, query, board
+
+
+async def _project_openable(project_id: str, user: dict, roles: list) -> Optional[dict]:
+    """The project, if this caller may open it (Projects grant and F22 scope); else None."""
+    if not project_id or not perm.can(user, roles, "projects", "view"):
+        return None
+    return await db.projects.find_one(await _projects_scoped(tenancy.scope({"id": project_id}, "projects", user), user, roles),
+                                      {"_id": 0, "id": 1, "project_no": 1, "project_name": 1, "customer": 1, "customer_id": 1})
+
+
+async def _board_links(raw: dict, user: dict, roles: list, existing: Optional[dict] = None) -> dict:
+    """Validate customer_id / project_id and return the fields (with name snapshots) to store."""
+    out: dict = {}
+    existing = existing or {}
+    customer_id = raw.get("customer_id") if "customer_id" in raw else None
+    project_id = raw.get("project_id") if "project_id" in raw else None
+    project = None
+    if project_id:
+        if not perm.can(user, roles, "projects", "view"):
+            raise HTTPException(status_code=403, detail="Not permitted: view projects")
+        project = await _project_openable(project_id, user, roles)
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        out.update(project_id=project["id"], project_no=project.get("project_no", ""), project_name=project.get("project_name", ""))
+        if not customer_id and project.get("customer_id") and "customer_id" not in raw:
+            customer_id = project["customer_id"]
+    elif project_id == "" or project_id is None and "project_id" in raw:
+        out.update(project_id="", project_no="", project_name="")
+    if customer_id:
+        if not any(perm.can(user, roles, m, "view") for m in CUSTOMER_LOOKUP_MODULES):
+            raise HTTPException(status_code=403, detail="Not permitted: view customers")
+        cust = await db.customers.find_one(tenancy.scope({"id": customer_id}, "customers", user), {"_id": 0, "id": 1, "name": 1})
+        if not cust:
+            raise HTTPException(status_code=404, detail="Customer not found")
+        if project and project.get("customer_id") and project["customer_id"] != cust["id"]:
+            raise HTTPException(status_code=400, detail="That project belongs to a different customer")
+        out.update(customer_id=cust["id"], customer_name=cust.get("name", ""))
+    elif customer_id == "" and "customer_id" in raw:
+        out.update(customer_id="", customer_name="")
+    return out
+
+
+def _clean(fn, *a, **k):
+    try:
+        return fn(*a, **k)
+    except studio.StudioError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+async def _board_view(board: dict, user: dict, roles: list, *, full: bool = True) -> dict:
+    """A board as the caller may see it: items joined to their live product cards; project details only if openable."""
+    price_ok = await _studio_price_ok(user, roles)
+    items = board.get("items") or []
+    prods = await _studio_products([i["sku"] for i in items][: (None if full else 3)], user)
+    out = {k: v for k, v in board.items() if k not in ("items", "client_request_id", "created_by_id")}
+    if board.get("project_id") and not await _project_openable(board["project_id"], user, roles):
+        out.update(project_no="", project_name="", project_restricted=True)
+    out["item_count"] = len(items)
+    shown = []
+    for it in items if full else items[:3]:
+        p = prods.get(it["sku"])
+        card = studio.card(p, price_ok=price_ok, thumb=_studio_thumb(p)) if p else {
+            "sku": it["sku"], "name": it.get("name", ""), "division": it.get("division", ""), "category": it.get("category", ""),
+            "thumb": "", "virtual": it.get("virtual", False), "needs_estimate": studio.needs_estimate(it.get("division", ""))}
+        shown.append({"id": it["id"], "sku": it["sku"], "variant": it.get("variant") or {}, "note": it.get("note", ""),
+                      "added_at": it.get("added_at", ""), "available": bool(p), "product": card})
+    out["items"] = shown
+    out["show_prices"] = price_ok
+    out["editable"] = board.get("status") != "Final"
+    return out
+
+
+async def _mutate_board(query: dict, mutator, expected_revision: Optional[int], user: dict) -> tuple[dict, dict]:
+    """Apply `mutator(board) -> (changes, result)` to a board with optimistic concurrency.
+    changes = {} means nothing to write. With `expected_revision` a stale caller gets 409 at once;
+    without it the change is retried on the fresh board (a few times) so two people adding different
+    products never lose either."""
+    for _ in range(5):
+        board = await db.moodboards.find_one(query, {"_id": 0})
+        if not board:
+            raise HTTPException(status_code=404, detail="Moodboard not found")
+        if expected_revision is not None and int(board.get("revision") or 1) != int(expected_revision):
+            raise HTTPException(status_code=409, detail={"message": "This moodboard was changed by someone else. Reload it and try again.",
+                                                         "revision": board.get("revision")})
+        changes, result = mutator(board)
+        if not changes:
+            return board, result
+        rev = int(board.get("revision") or 1)
+        res = await db.moodboards.update_one({**query, "revision": rev},
+                                             {"$set": {**changes, "updated_at": now_iso(), "updated_by": user.get("name", "")},
+                                              "$inc": {"revision": 1}})
+        if res.matched_count:
+            board.update(changes)
+            board["revision"] = rev + 1
+            return board, result
+        if expected_revision is not None:
+            raise HTTPException(status_code=409, detail={"message": "This moodboard was changed by someone else. Reload it and try again."})
+    raise HTTPException(status_code=409, detail={"message": "This moodboard is being changed by several people at once. Try again."})
+
+
+def _expected(payload: dict, required: bool = False) -> Optional[int]:
+    v = (payload or {}).get("expected_revision")
+    if v is None or v == "":
+        if required:
+            raise HTTPException(status_code=400, detail="Send expected_revision (the revision you are editing)")
+        return None
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="expected_revision must be a number")
+
+
+@api.get("/moodboards")
+async def list_moodboards(customer_id: str = "", project_id: str = "", user: dict = Depends(get_current_user)):
+    roles = await _require_permission("quotes", "view", user)
+    query = tenancy.scope({}, "moodboards", user)
+    if customer_id:
+        query["customer_id"] = customer_id
+    if project_id:
+        query["project_id"] = project_id
+    query = await _in_scope(query, user, roles, "quotes", "created_by")
+    rows = await db.moodboards.find(query, {"_id": 0}).sort("updated_at", -1).to_list(200)
+    return [await _board_view(r, user, roles, full=False) for r in rows]
+
+
+@api.post("/moodboards")
+async def create_moodboard(payload: dict, user: dict = Depends(get_current_user)):
+    """A new Draft board. `client_request_id` makes it safe to send twice (a double click, a retry after a
+    dropped connection): the same id returns the board already made."""
+    roles = await _require_permission("quotes", "create", user)
+    payload = payload or {}
+    fields = _clean(studio.clean_board_fields, payload, partial=False)
+    fields.pop("status", None)
+    links = await _board_links(payload, user, roles)
+    crid = studio.text(payload.get("client_request_id"), 64)
+    now = now_iso()
+    doc = {"id": new_id(), "created_at": now, "updated_at": now, "revision": 1, "status": "Draft", "items": [],
+           "customer_id": "", "customer_name": "", "project_id": "", "project_no": "", "project_name": "", "notes": "",
+           **fields, **links, "created_by": user.get("name", ""), "created_by_id": user.get("id", ""),
+           "updated_by": user.get("name", "")}
+    tenancy.stamp(doc, "moodboards", user)
+    created = True
+    if crid:
+        key = tenancy.scope({"created_by_id": user.get("id", ""), "client_request_id": crid}, "moodboards", user)
+        on_insert = {k: v for k, v in doc.items() if k not in key}
+        on_insert["client_request_id"] = crid
+        stored = await db.moodboards.find_one_and_update(key, {"$setOnInsert": on_insert}, upsert=True,
+                                                         return_document=ReturnDocument.AFTER, projection={"_id": 0})
+        created = stored.get("id") == doc["id"]
+        doc = stored
+    else:
+        await db.moodboards.insert_one(dict(doc))
+    if created:
+        await record_activity("moodboard", doc["id"], "create", user, note=f"Moodboard {doc['name']}")
+    out = await _board_view(doc, user, roles)
+    out["created"] = created
+    return out
+
+
+@api.get("/moodboards/{board_id}")
+async def get_moodboard(board_id: str, user: dict = Depends(get_current_user)):
+    roles, _, board = await _board_or_404(board_id, user, "view")
+    return await _board_view(board, user, roles)
+
+
+@api.put("/moodboards/{board_id}")
+async def update_moodboard(board_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Rename, note, re-link or finalise a board. Needs expected_revision. A Final board only reopens."""
+    roles, query = await _board_access(board_id, user, "edit")
+    payload = payload or {}
+    expected = _expected(payload, required=True)
+    fields = _clean(studio.clean_board_fields, payload, partial=True)
+    links = await _board_links(payload, user, roles) if ("customer_id" in payload or "project_id" in payload) else {}
+
+    def mutator(board):
+        changes = {**fields, **links}
+        if board.get("status") == "Final" and set(changes) - {"status"}:
+            raise HTTPException(status_code=409, detail={"message": "This moodboard is final. Reopen it to change it."})
+        if changes.get("status") == "Final":
+            if not board.get("items"):
+                raise HTTPException(status_code=400, detail="Add at least one product before finalising")
+            changes["final_at"] = now_iso()
+        return {k: v for k, v in changes.items() if board.get(k) != v}, None
+
+    board, _ = await _mutate_board(query, mutator, expected, user)
+    if "status" in fields:
+        await record_activity("moodboard", board_id, "update", user, note=f"Moodboard marked {board.get('status')}")
+    return await _board_view(board, user, roles)
+
+
+@api.delete("/moodboards/{board_id}")
+async def delete_moodboard(board_id: str, user: dict = Depends(get_current_user)):
+    roles, query = await _board_access(board_id, user, "delete")
+    res = await db.moodboards.delete_one(query)
+    if not res.deleted_count:
+        raise HTTPException(status_code=404, detail="Moodboard not found")
+    await record_activity("moodboard", board_id, "delete", user, note="Moodboard deleted")
+    return {"status": "deleted"}
+
+
+@api.post("/moodboards/{board_id}/items")
+async def add_moodboard_item(board_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Add a product by code. The same product with the same options is already on the board: nothing changes."""
+    roles, query = await _board_access(board_id, user, "edit")
+    await _require_product_view(user)
+    payload = payload or {}
+    sku = studio.text(payload.get("sku"), 40)
+    if not sku:
+        raise HTTPException(status_code=400, detail="Pick a product to add")
+    prod = (await _studio_products([sku], user)).get(sku)
+    if not prod or prod.get("status") == "Archived":
+        raise HTTPException(status_code=404, detail="That product is not in the catalogue")
+    variant = _clean(studio.clean_variant, payload.get("variant"))
+    note = studio.text(payload.get("note"), studio.NOTE_MAX)
+    item = studio.new_item(new_id(), prod, variant, note, user, now_iso())
+
+    def mutator(board):
+        if board.get("status") == "Final":
+            raise HTTPException(status_code=409, detail={"message": "This moodboard is final. Reopen it to add products."})
+        items = list(board.get("items") or [])
+        same = next((i for i in items if i.get("dedupe") == item["dedupe"]), None)
+        if same:
+            return {}, {"added": False, "item_id": same["id"]}
+        if len(items) >= studio.MAX_ITEMS:
+            raise HTTPException(status_code=400, detail=f"A moodboard holds up to {studio.MAX_ITEMS} products")
+        return {"items": items + [item]}, {"added": True, "item_id": item["id"]}
+
+    board, result = await _mutate_board(query, mutator, _expected(payload), user)
+    out = await _board_view(board, user, roles)
+    out.update(result)
+    return out
+
+
+@api.put("/moodboards/{board_id}/items/{item_id}")
+async def update_moodboard_item(board_id: str, item_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Change one selection's note or options (finish, colour, material, size)."""
+    roles, query = await _board_access(board_id, user, "edit")
+    payload = payload or {}
+    variant = _clean(studio.clean_variant, payload["variant"]) if "variant" in payload else None
+    note = studio.text(payload.get("note"), studio.NOTE_MAX) if "note" in payload else None
+
+    def mutator(board):
+        if board.get("status") == "Final":
+            raise HTTPException(status_code=409, detail={"message": "This moodboard is final. Reopen it to change it."})
+        items = [dict(i) for i in board.get("items") or []]
+        it = next((i for i in items if i["id"] == item_id), None)
+        if not it:
+            raise HTTPException(status_code=404, detail="That selection is no longer on the board")
+        if variant is not None:
+            it["variant"], it["dedupe"] = variant, studio.dedupe_key(it["sku"], variant)
+            if any(o["id"] != item_id and o.get("dedupe") == it["dedupe"] for o in items):
+                raise HTTPException(status_code=409, detail={"message": "That product with those options is already on the board."})
+        if note is not None:
+            it["note"] = note
+        return {"items": items}, None
+
+    board, _ = await _mutate_board(query, mutator, _expected(payload), user)
+    return await _board_view(board, user, roles)
+
+
+@api.delete("/moodboards/{board_id}/items/{item_id}")
+async def remove_moodboard_item(board_id: str, item_id: str, expected_revision: Optional[int] = None,
+                                user: dict = Depends(get_current_user)):
+    roles, query = await _board_access(board_id, user, "edit")
+
+    def mutator(board):
+        if board.get("status") == "Final":
+            raise HTTPException(status_code=409, detail={"message": "This moodboard is final. Reopen it to change it."})
+        items = [i for i in board.get("items") or [] if i["id"] != item_id]
+        if len(items) == len(board.get("items") or []):
+            return {}, {"removed": False}             # already gone (a retry): not an error
+        return {"items": items}, {"removed": True}
+
+    board, result = await _mutate_board(query, mutator, expected_revision, user)
+    out = await _board_view(board, user, roles)
+    out.update(result)
+    return out
+
+
+@api.put("/moodboards/{board_id}/order")
+async def reorder_moodboard(board_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Put the selections in a new order: {"order": [item ids], "expected_revision": n}."""
+    roles, query = await _board_access(board_id, user, "edit")
+    payload = payload or {}
+    expected = _expected(payload, required=True)
+    order = [str(x) for x in payload.get("order") or []]
+
+    def mutator(board):
+        if board.get("status") == "Final":
+            raise HTTPException(status_code=409, detail={"message": "This moodboard is final. Reopen it to change it."})
+        items = board.get("items") or []
+        if sorted(order) != sorted(i["id"] for i in items):
+            raise HTTPException(status_code=409, detail={"message": "The board changed while you were arranging it. Reload it."})
+        by_id = {i["id"]: i for i in items}
+        new = [by_id[i] for i in order]
+        return ({"items": new} if new != items else {}), None
+
+    board, _ = await _mutate_board(query, mutator, expected, user)
+    return await _board_view(board, user, roles)
+
+
+@api.post("/moodboards/{board_id}/duplicate")
+async def duplicate_moodboard(board_id: str, payload: Optional[dict] = None, user: dict = Depends(get_current_user)):
+    roles, _, src = await _board_or_404(board_id, user, "view")
+    await _require_permission("quotes", "create", user)
+    payload = payload or {}
+    name = studio.text(payload.get("name"), studio.NAME_MAX) or studio.text(f"{src.get('name', '')} (copy)", studio.NAME_MAX)
+    now = now_iso()
+    items = [{**i, "id": new_id(), "added_at": now, "added_by": user.get("name", ""), "added_by_id": user.get("id", "")}
+             for i in src.get("items") or []]
+    doc = {"id": new_id(), "created_at": now, "updated_at": now, "revision": 1, "status": "Draft", "name": name,
+           "notes": src.get("notes", ""), "items": items,
+           "customer_id": src.get("customer_id", ""), "customer_name": src.get("customer_name", ""),
+           "project_id": src.get("project_id", ""), "project_no": src.get("project_no", ""), "project_name": src.get("project_name", ""),
+           "created_by": user.get("name", ""), "created_by_id": user.get("id", ""), "updated_by": user.get("name", "")}
+    # A copy never points at a project the copier cannot open.
+    if doc["project_id"] and not await _project_openable(doc["project_id"], user, roles):
+        doc.update(project_id="", project_no="", project_name="")
+    tenancy.stamp(doc, "moodboards", user)
+    await db.moodboards.insert_one(dict(doc))
+    await record_activity("moodboard", doc["id"], "create", user, note=f"Copy of moodboard {src.get('name', '')}")
+    return await _board_view(doc, user, roles)
+
+
+@api.get("/moodboards/{board_id}/pdf")
+async def moodboard_pdf(board_id: str, prices: bool = False, user: dict = Depends(get_current_user)):
+    """The branded architect presentation. Prices print only when asked AND the company shows prices AND the caller
+    may see them; landing cost, vendor details and margins are not in the data handed to the renderer at all."""
+    roles, _, board = await _board_or_404(board_id, user, "view")
+    items = board.get("items") or []
+    price_ok = await _studio_price_ok(user, roles)
+    include_prices = bool(prices) and price_ok
+    prods = await _studio_products([i["sku"] for i in items], user, images=True)
+    rows = []
+    for it in items:
+        p = prods.get(it["sku"])
+        images = [x for x in (p or {}).get("images") or [] if str(x).startswith("data:image/")] or (
+            [p["image_url"]] if p and str(p.get("image_url") or "").startswith("data:image/") else [])
+        rows.append({"sku": it["sku"], "name": (p or it).get("name", ""), "division": (p or it).get("division", ""),
+                     "category": (p or it).get("category", ""), "dimensions": (p or {}).get("dimensions", ""),
+                     "variant": it.get("variant") or {}, "note": it.get("note", ""), "image": images[0] if images else "",
+                     "missing": p is None, "needs_estimate": studio.needs_estimate((p or it).get("division", "")),
+                     **({"price": float(p["mrp"])} if include_prices and p and p.get("mrp") else {})})
+    divisions = {r["division"] for r in rows if r["division"]}
+    brand_div = next(iter(divisions)) if len(divisions) == 1 else ""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    preset = quotation_templates.division_preset(tid, brand_div or "Furniture", await _quote_settings(user))
+    project = await _project_openable(board.get("project_id", ""), user, roles)
+    project_line = f"{project.get('project_no', '')} {project.get('project_name', '')}".strip() if project else ""
+    pdf = await asyncio.to_thread(
+        studio.render_pdf, board=board, items=rows, preset=preset, tenant_id=tid, office=await _get_settings(user),
+        include_prices=include_prices, customer_line=board.get("customer_name", ""), project_line=project_line)
+    await record_activity("moodboard", board_id, "export", user, note="PDF presentation" + (" with prices" if include_prices else ""))
+    name = re.sub(r"[^A-Za-z0-9_-]+", "-", board.get("name", "moodboard")).strip("-")[:60] or "moodboard"
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{name}-r{board.get("revision", 1)}.pdf"',
+                             "Cache-Control": "no-store"})
 
 
 app.include_router(api)

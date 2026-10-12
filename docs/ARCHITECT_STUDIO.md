@@ -1,0 +1,122 @@
+# Architect Studio: audit, design and delivery plan
+
+Branch `claude/architect-studio-2026-10`, cut from the release-hardening head so the Role enforcement (F14), project scope (F22),
+backup tooling and the order-conversion lock are all present underneath it. Nothing here is deployed, merged or migrated in production.
+
+## 1. Audit: what already exists (and is reused)
+
+| Need | Already in the repository | Used how |
+|---|---|---|
+| Stack | FastAPI + MongoDB (Motor) backend; React (CRA + craco) + Tailwind frontend; Render + Cloudflare Pages | unchanged |
+| A catalogue with real pictures, codes and specs | **Virtual Catalogue** (`virtual_items`, MADIO codes `MV-0001`, `/virtual-catalogue` page, `backend/vendor_catalogue.py`). Fields: name, subtitle, division, category, dimensions, features (spec lines), description, `mrp`, unit, lead time, MOQ, `images[]` (JPEG data URLs, 1000 px) and `thumb` (280 px). Vendor name, code, landing cost, markup and margin are **private** (`VIRTUAL_PRIVATE`, `_redact_virtual`) | the Studio's product source. Read through a new whitelist (`studio.card`) so private fields cannot be copied across |
+| Stock items | `inventory` (SKU, category, division, mrp, `image_url` shrunk JPEG data URL) | resolvable on a board by SKU; not yet browsable (see limits) |
+| A showroom flow | `/virtual-catalogue`: zoom, WhatsApp text, quote builder, **shortlist** on leads and walk-ins (`/shortlist/...`), MAP shade-card layout | kept as is; the Studio is the architect-facing, project-centred layer |
+| A branded PDF engine | `catalogue_pdf.py` + `quote_pdf.py` (ReportLab; fonts, `division_preset`, logo in `assets/brand/<tenant>/`, office address and phone) | `studio.render_pdf` reuses the fonts, brand preset, logo path and picture-fitting helpers |
+| Quotation engine | `/quotes`, `/quote-lines` (lines carry `sku`, `price_auto`), `quotation_templates`, per-division presets, approvals, conversion lock | Request Quotation (slice 3) creates a normal quote through these |
+| Customers and projects | `customers`, `projects` with `customer_id`, F22 participant scope (`_projects_scoped`), `CustomerProjectPicker` | moodboards link to them; project access is checked per project |
+| Permissions | Role matrix, `_require_permission`, `_in_scope`, `_scope_owners`, `_may_see_project_financials`, `_can_see_cost_prices` | moodboards ride the **Quotes** grant and its own/team/all scope |
+| Durable storage | `storage.py` (SharePoint via Graph; local refused on Render) | needed for new image uploads (slice 4) |
+| Tests | pytest suites (1,600+), HTTP-level fixtures, mutation-check practice; CRA build as CI; no component-test tooling beyond `craco test` | backend tests added; UI verified by build and a browser screenshot run |
+
+External (architect) accounts **do not exist**: every login is a staff account with a Role. The Studio therefore serves staff only, and
+architects are served through staff-made PDFs. A secure external-access design (expiring, revocable, narrow-scope token) is a later
+decision and is not built.
+
+## 2. Genuine gaps (and what is done about each)
+
+| Gap | Status |
+|---|---|
+| No moodboard / selection-board record | **Built (slice 1).** `moodboards` |
+| No project-centred selection view; shortlist is per lead/visitor and has no notes, variants, order or PDF | **Built (slice 1 API, slice 2 UI)** |
+| No architect presentation PDF with project, notes, variants and page numbers | **Built (slice 1)** |
+| Filter attributes (room, furniture type, material, colour, style, series, glass, hardware, finish type, texture, colour code, application area, sample availability) are not structured fields. Only division, category and free-text specification lines exist | **Open.** Needs an additive `attributes` object on `virtual_items` (and a staff editor), populated from real catalogue data. Not invented. Slice 4 |
+| Room / collection taxonomy for the landing page (Living Room, Bedroom, Dining, Office) | Only **category** exists. The landing page offers a collection tile only for categories that really have products; no tile is invented |
+| "New arrivals" | Items carry `created_at`; a tile appears only when items were created in the last 60 days |
+| Image management: several images per product exist (`images[]`), but no alt text, explicit primary choice, ordering UI, replacement log, or durable (non-Mongo) storage | **Open, slice 4.** Existing pictures are intentional data URLs in Mongo ("this app has no blob store"); new management goes through `storage.py` with metadata only in the product |
+| Availability / lead time "only when backed by data" | `lead_time` and `moq` exist on virtual items and are shown when present; stock availability is not shown in slice 1 |
+| Related products and accessories | No relationship data exists, so none are shown |
+| Datasheet downloads | The Catalogues module holds documents, but products have no document links | Open, slice 4 |
+
+## 3. Data model (additive, backward compatible)
+
+One new collection, `moodboards` (tenant data; registered in `TENANT_COLLECTIONS`):
+
+```
+{ id, tenant_id, name, notes, status: "Draft" | "Final", revision (int, +1 on every change),
+  customer_id, customer_name, project_id, project_no, project_name,          # snapshots; real links, no new customer/project records
+  items: [ { id, sku, dedupe, virtual, name, division, category,              # a REFERENCE to a product by code + a small snapshot
+             variant: { finish, colour, material, size }, note, added_at, added_by, added_by_id } ],
+  created_by, created_by_id, created_at, updated_at, updated_by, final_at, client_request_id }
+```
+* **No product is ever copied**: an item refers to `sku`; the card and picture are read live, so a catalogue change shows on every board.
+  A product withdrawn later still reads from the snapshot ("Product no longer in the catalogue").
+* **Items are embedded**, not a separate collection: one document per board makes every edit a single atomic write guarded by `revision`,
+  and a board is capped at 120 items (well under Mongo's 16 MB).
+* **Uniqueness:** inside a board, `dedupe` (sku + finish + colour + material + size) is unique, enforced in the write; across boards,
+  `(tenant_id, created_by_id, client_request_id)` makes a double-submitted create return the board already made (single atomic upsert).
+* **Deletion:** deleting a board deletes only the board (products, customers and projects are untouched). Deleting a customer or project
+  does not cascade; the board keeps its name snapshots.
+* Indexes recommended (created by the owner during the staging run, nothing automatic): `moodboards (tenant_id, created_by, updated_at)`,
+  unique partial `(tenant_id, created_by_id, client_request_id)` where `client_request_id` is a string.
+
+**Migration and rollback.** There is no migration of existing data: the collection is created on first write. No existing document changes.
+Rollback = deploy the previous commit; the unused `moodboards` collection can stay or be dropped (`db.moodboards.drop()`), nothing else refers to it.
+The settings document `{key: "architect_studio", show_prices}` is also additive.
+
+## 4. Permissions
+
+| Action | Requires | Scope |
+|---|---|---|
+| Browse the catalogue, product detail | any of Quotes, Invoices, Stock, Leads, Visitors view (`_require_product_view`, same as the Virtual Catalogue) | the company's catalogue |
+| See the selling price | the company has switched prices on (administrator, `PUT /studio/config`) **and** Quotes view | never cost, vendor, markup or margin, which are not selected at all |
+| List / open / export a board | Quotes view | own / team / all, by `created_by` |
+| Create, duplicate | Quotes create | |
+| Edit, add/remove/reorder, finalise | Quotes edit, board in scope | a Final board only reopens |
+| Delete | Quotes delete, board in scope | |
+| Link a customer | any of Customers, Quotes, Leads, Visitors view | the customer must exist in the company |
+| Link a project | **Projects view and that project inside the caller's F22 scope** | a reader without access to the project sees no project details on the board |
+| Export prices in the PDF | asked for **and** prices on **and** Quotes view | |
+Role-less and deactivated accounts are denied by the engine (F14). Hiding a button is never the control: every route checks.
+
+## 5. API (all under `/api`)
+
+| Route | Purpose |
+|---|---|
+| `GET /studio/config`, `PUT /studio/config` (admin) | effective price visibility, limits; switch prices on or off |
+| `GET /studio/products?q&division&category&page&page_size` | one page of cards (small pictures only), totals, facet counts |
+| `GET /studio/products/{sku}` | full detail with the gallery |
+| `GET /moodboards?customer_id&project_id`, `POST /moodboards` | list in scope; create (idempotent with `client_request_id`) |
+| `GET/PUT/DELETE /moodboards/{id}` | open; rename, notes, link, finalise or reopen (needs `expected_revision`); delete |
+| `POST /moodboards/{id}/items`, `PUT/DELETE .../items/{item_id}` | add by code (no-op if already there); change note or options; remove (retry-safe) |
+| `PUT /moodboards/{id}/order` | reorder (needs `expected_revision`; 409 if the set of items changed) |
+| `POST /moodboards/{id}/duplicate` | a copy as Draft |
+| `GET /moodboards/{id}/pdf?prices=true|false` | the branded presentation |
+
+**Concurrency.** Every write loads the board, applies the change and writes with `revision = what was read`. A stale caller who named
+`expected_revision` gets `409` with the current revision. A caller who did not (adding a product) is retried on the fresh board up to 5 times,
+so two people adding different products both keep theirs (tested with a forced interleave).
+
+## 6. PDF design
+
+A4. Cover: logo drawn at its own proportions, board name, "Architect selection", project and customer, selection count, revision and date, notes
+box, office address, phone and e-mail from the verified configuration. Then four selections a page (two columns): the picture fitted in its box
+(never stretched), name, code, division and category, size, chosen finish / colour / material, note; a small "indicative, confirmed by the estimator"
+line on every Doors & Windows selection. Footer on every page: company, contact, board name, revision and "page n of N". An unreadable picture prints
+"Picture not available"; the file still builds. Prices print only under the conditions in section 4. Landing cost, vendor details, margins and
+internal notes are not in the data handed to the renderer.
+
+## 7. Delivery plan (small, reviewable slices)
+
+| Slice | Content | State |
+|---|---|---|
+| 1 | Audit; `moodboards` data and API; studio catalogue API; PDF; permissions; 38 backend tests | **done on this branch** |
+| 2 | Frontend: Architect Studio page (landing, catalogue grid with filters and paging, product drawer with gallery, moodboard builder, PDF button), navigation, build verified, browser preview | next |
+| 3 | Request Quotation: moodboard to a draft quote through the existing quote engine; D&W flagged for the estimator; never overwrite an approved quote | after 2 |
+| 4 | Product attributes (filters), image management (alt text, order, primary, durable upload via `storage.py`), datasheet links | after 3, needs the real catalogue data |
+| 5 | Staging verification | needs the access and safety gates of the release plan |
+
+## 8. Known limitations (slice 1)
+* Staff only; no external architect accounts.
+* The catalogue is the Virtual Catalogue; stock-only items can be added to a board by code but are not browsable yet.
+* Structured filters beyond division, category and text need the attributes of slice 4.
+* Request Quotation, image management and shareable links are not built.

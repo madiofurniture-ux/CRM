@@ -40,6 +40,11 @@ REVIEWED = {
     ("agent_bridge.py", "ask_question", "agent_conversations", "update_one"): "id of a scoped lookup; no route calls it",
     ("agent_bridge.py", "answer_question", "agent_conversations", "update_one"): "id of a scoped lookup; no route calls it",
     ("agent_bridge.py", "close_conversation", "agent_conversations", "update_one"): "id of a scoped lookup; no route calls it",
+    # Architect Studio: `query` is what _board_access returns, i.e. tenancy.scope(...) narrowed by the caller's Role scope.
+    ("server.py", "_board_or_404", "moodboards", "find_one"): "query from _board_access: tenancy.scope + Role scope",
+    ("server.py", "_mutate_board", "moodboards", "find_one"): "query from _board_access: tenancy.scope + Role scope",
+    ("server.py", "_mutate_board", "moodboards", "update_one"): "query from _board_access, plus the revision guard",
+    ("server.py", "delete_moodboard", "moodboards", "delete_one"): "query from _board_access: tenancy.scope + Role scope",
     # System jobs that walk every company on purpose.
     ("server.py", "backfill_fy", "<dynamic>", "find"): "start-up backfill across companies",
     ("server.py", "backfill_fy", "<dynamic>", "update_one"): "by _id of the row just read",
