@@ -18,6 +18,7 @@ if hasattr(_time, "tzset"):
 import json
 import copy
 import base64
+import io
 import logging
 import time
 import asyncio
@@ -41,6 +42,7 @@ import operations as ops
 import catalogues as catx
 import catalogue_pdf
 import studio
+import studio_catalogue as sc
 import mockups
 import vendor_catalogue as vcat
 import safe_fetch
@@ -5562,6 +5564,15 @@ PICKLISTS = {
     "dw_makes": ("D&W makes", []),
     "dw_brands": ("D&W brands", []),
     "map_finishes": ("MAP finishes", []),
+    # Architect Studio attributes (studio_catalogue.py): empty = any value accepted, until the company fills them.
+    "studio_rooms": ("Studio: rooms", []),
+    "studio_materials": ("Studio: furniture materials", []),
+    "studio_finishes": ("Studio: furniture finishes", []),
+    "studio_colours": ("Studio: furniture colours", []),
+    "studio_styles": ("Studio: furniture styles", []),
+    "map_textures": ("MAP textures", []),
+    "map_colours": ("MAP colour names", []),
+    "map_applications": ("MAP applications", []),
 }
 # A company's own starting values (until it saves its own list), e.g. MADIO's
 # Doors & Windows quotation lists from its Windows Quotation Template.
@@ -10153,6 +10164,8 @@ async def _document_record_access(entity_type: str, entity_id: str, user: dict) 
     of record; returns False when the record is outside the Role's own / team scope (the
     caller answers 404 or an empty list, as for any record outside your scope).
     Administrators and accounts without a Role are not narrowed."""
+    if entity_type == "virtual_item":
+        return False                    # product datasheets: only the Studio routes (they check audience and product access)
     modules = DOCUMENT_ENTITY_MODULES.get(entity_type)
     if not modules:
         return True
@@ -11410,12 +11423,13 @@ async def update_virtual_item(item_id: str, payload: dict, user: dict = Depends(
         fields = vcat.clean_item(payload, partial=True)
         if "images" in payload:
             imgs = payload.get("images") or []
-            if not isinstance(imgs, list) or len(imgs) > vcat.IMAGES_PER_CANDIDATE:
-                raise vcat.VirtualItemError(f"Keep at most {vcat.IMAGES_PER_CANDIDATE} pictures.")
+            if not isinstance(imgs, list) or len(imgs) > sc.MAX_PRODUCT_IMAGES:
+                raise vcat.VirtualItemError(f"Keep at most {sc.MAX_PRODUCT_IMAGES} pictures.")
             had = existing.get("images") or []
             fields["images"] = [s if s in had else vcat.clean_picture(s, vcat.MAIN_PX if k == 0 else vcat.EXTRA_PX)
                                 for k, s in enumerate(imgs)]
             fields["thumb"] = vcat.thumb(fields["images"][0]) if fields["images"] else ""
+            fields["image_rev"] = int(existing.get("image_rev") or 0) + 1
     except vcat.VirtualItemError as e:
         raise _vbad(e)
     await _check_picklists("virtual_items", fields, existing, user)
@@ -12767,7 +12781,15 @@ async def studio_config(user: dict = Depends(get_current_user)):
     return {"show_prices": await _studio_price_ok(user, roles), "prices_enabled": (await _studio_settings(user))["show_prices"],
             "can_save": perm.can(user, roles, "quotes", "create"), "can_edit": perm.can(user, roles, "quotes", "edit"),
             "max_items": studio.MAX_ITEMS, "variant_fields": list(studio.VARIANT_FIELDS),
-            "estimate_note": studio.ESTIMATE_NOTE}
+            "estimate_note": studio.ESTIMATE_NOTE,
+            "can_manage": _can_see_cost_prices(user),
+            "can_manage_documents": _can_see_cost_prices(user) and perm.can(user, roles, "documents", "create"),
+            "attribute_schema": sc.schema_view(await _picklists(user)),
+            "datasheet_types": list(sc.DOC_TYPES), "audiences": list(sc.AUDIENCES),
+            "limits": {"images": sc.MAX_PRODUCT_IMAGES, "image_mb": vcat.MAX_PICTURE_BYTES // 1048576,
+                       "document_mb": MAX_DOCUMENT_BYTES // 1048576, "documents": sc.MAX_DOCS_PER_PRODUCT,
+                       "alt": sc.ALT_MAX, "caption": sc.CAPTION_MAX},
+            "storage": {"datasheets_ready": not storage.persistence_problem(), "problem": storage.persistence_problem()}}
 
 
 @api.put("/studio/config")
@@ -12800,10 +12822,10 @@ async def _studio_products(skus: list, user: dict, *, images: bool = False) -> d
     skus = [s for s in dict.fromkeys(str(x) for x in skus if x)]
     if not skus:
         return {}
-    keep = {"_id": 0, "sku": 1, "name": 1, "subtitle": 1, "division": 1, "category": 1, "dimensions": 1, "features": 1,
-            "description": 1, "mrp": 1, "unit": 1, "lead_time": 1, "moq": 1, "status": 1, "thumb": 1}
+    keep = {"_id": 0, "id": 1, "sku": 1, "name": 1, "subtitle": 1, "division": 1, "category": 1, "dimensions": 1, "features": 1,
+            "description": 1, "mrp": 1, "unit": 1, "lead_time": 1, "moq": 1, "status": 1, "thumb": 1, "attributes": 1}
     if images:
-        keep["images"] = 1
+        keep.update(images=1, image_meta=1, image_rev=1)
     out: dict = {}
     async for v in db.virtual_items.find(tenancy.scope({"sku": {"$in": skus}}, "virtual_items", user), keep):
         v["virtual"] = True
@@ -12819,8 +12841,8 @@ async def _studio_products(skus: list, user: dict, *, images: bool = False) -> d
 
 
 @api.get("/studio/products")
-async def studio_products(q: str = "", division: str = "", category: str = "", page: int = 1, page_size: int = studio.PAGE_SIZE_DEFAULT,
-                          user: dict = Depends(get_current_user)):
+async def studio_products(request: Request, q: str = "", division: str = "", category: str = "", page: int = 1,
+                          page_size: int = studio.PAGE_SIZE_DEFAULT, user: dict = Depends(get_current_user)):
     """The Studio's catalogue: one page of product cards (small pictures only) plus the filters' counts."""
     await _require_product_view(user)
     roles = await _roles_if_needed(user)
@@ -12835,6 +12857,18 @@ async def studio_products(q: str = "", division: str = "", category: str = "", p
     term = re.escape(str(q or "").strip())[:60]
     if term:
         query["$or"] = [{f: {"$regex": term, "$options": "i"}} for f in ("name", "sku", "category", "subtitle", "dimensions", "features")]
+    # Attribute filters belong to one division's own list of attributes: a division must be chosen, and a filter that
+    # division does not have is refused rather than silently ignored.
+    chosen = bool(division and division != "All")
+    attr_params = {k: request.query_params.getlist(k) for k in request.query_params.keys()
+                   if k not in ("q", "division", "category", "page", "page_size")}
+    if attr_params:
+        if not chosen:
+            raise HTTPException(status_code=400, detail="Choose a division before filtering by its attributes")
+        try:
+            query.update(sc.attribute_query(division, attr_params))
+        except sc.CatalogueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
     scoped = tenancy.scope(query, "virtual_items", user)
     total = await db.virtual_items.count_documents(scoped)
     rows = await db.virtual_items.find(scoped, {"_id": 0, "images": 0, "cost": 0, "vendor": 0, "vendor_id": 0, "vendor_code": 0,
@@ -12842,7 +12876,8 @@ async def studio_products(q: str = "", division: str = "", category: str = "", p
         .sort([("division", 1), ("category", 1), ("sku", 1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     for r in rows:
         r["virtual"] = True
-    facet_rows = await db.virtual_items.find(tenancy.scope(base, "virtual_items", user), {"_id": 0, "division": 1, "category": 1}).to_list(10000)
+    facet_rows = await db.virtual_items.find(tenancy.scope(base, "virtual_items", user),
+                                             {"_id": 0, "division": 1, "category": 1, "attributes": 1}).to_list(10000)
     divisions: dict = {}
     categories: dict = {}
     for r in facet_rows:
@@ -12852,13 +12887,13 @@ async def studio_products(q: str = "", division: str = "", category: str = "", p
                 categories[r["category"]] = categories.get(r["category"], 0) + 1
     return {"items": [studio.card(r, price_ok=price_ok, thumb=_studio_thumb(r)) for r in rows],
             "total": total, "page": page, "page_size": page_size, "pages": max(1, -(-total // page_size)),
-            "facets": {"divisions": dict(sorted(divisions.items())), "categories": dict(sorted(categories.items()))},
+            "facets": {"divisions": dict(sorted(divisions.items())), "categories": dict(sorted(categories.items())),
+                       **(sc.facets(division, [r for r in facet_rows if r.get("division") == division]) if chosen
+                          else {"attributes": {}, "ranges": {}})},
             "show_prices": price_ok}
 
 
-@api.get("/studio/products/{sku}")
-async def studio_product(sku: str, user: dict = Depends(get_current_user)):
-    await _require_product_view(user)
+async def _studio_detail(sku: str, user: dict) -> dict:
     roles = await _roles_if_needed(user)
     price_ok = await _studio_price_ok(user, roles)
     p = (await _studio_products([sku], user, images=True)).get(sku)
@@ -12867,7 +12902,291 @@ async def studio_product(sku: str, user: dict = Depends(get_current_user)):
     images = [x for x in (p.get("images") or []) if str(x).startswith("data:image/")]
     if not images and str(p.get("image_url") or "").startswith("data:image/"):
         images = [p["image_url"]]
-    return studio.detail(p, images, price_ok=price_ok)
+    out = studio.detail(p, images, price_ok=price_ok)
+    out["attributes"] = sc.shown_attributes(p.get("division", ""), p.get("attributes"))
+    out["image_info"] = sc.manifest(images, p.get("image_meta"), p.get("name", ""))
+    out["image_rev"] = int(p.get("image_rev") or 0)
+    out["datasheets"] = []
+    if p.get("virtual") and p.get("id"):
+        manage = _can_see_cost_prices(user)
+        rows = await db.documents.find(tenancy.scope({"entity_type": "virtual_item", "entity_id": p["id"]}, "documents", user),
+                                       {"_id": 0}).sort("uploaded_at", -1).to_list(sc.MAX_DOCS_PER_PRODUCT + 5)
+        out["datasheets"] = [sc.doc_view(d, sku, manage) for d in rows if manage or d.get("audience") == "architect"]
+    return out
+
+
+@api.get("/studio/products/{sku}")
+async def studio_product(sku: str, user: dict = Depends(get_current_user)):
+    await _require_product_view(user)
+    return await _studio_detail(sku, user)
+
+
+# ── catalogue management: attributes, pictures, datasheets (studio_catalogue.py; docs/ARCHITECT_STUDIO.md §11) ─────
+# Who: the people who may already edit the virtual catalogue (landing-price holders); datasheets also need the
+# Documents grant. Every route checks; hiding a button is never the control.
+
+def _cbad(e: Exception) -> HTTPException:
+    return HTTPException(status_code=400, detail=str(e))
+
+
+async def _virtual_by_sku(sku: str, user: dict, projection: dict | None = None) -> dict:
+    v = await db.virtual_items.find_one(tenancy.scope({"sku": sku}, "virtual_items", user), projection or {"_id": 0})
+    if not v:
+        raise HTTPException(status_code=404, detail="That product is not in the catalogue")
+    return v
+
+
+@api.put("/studio/products/{sku}/attributes")
+async def studio_set_attributes(sku: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Set or clear attributes (a partial update: "" / null / [] clears one). Validated against the product's division and
+    the company's controlled lists. Never touches price, size text, specification lines or any quotation."""
+    _require_cost_holder(user, "edit product attributes")
+    item = await _virtual_by_sku(sku, user, {"_id": 0, "id": 1, "division": 1, "attributes": 1})
+    raw = (payload or {}).get("attributes")
+    try:
+        free = [k for k in (raw or {}) if isinstance(raw, dict)]
+        used = {k: await db.virtual_items.distinct(f"attributes.{k}", tenancy.scope({"division": item.get("division")}, "virtual_items", user))
+                for k in free}
+        setv, clear = sc.clean_attributes(item.get("division", ""), raw, await _picklists(user), used)
+    except sc.CatalogueError as e:
+        raise _cbad(e)
+    update: dict = {"updated_at": now_iso(), "updated_by": user.get("name", "")}
+    ops: dict = {"$set": {**{f"attributes.{k}": v for k, v in setv.items()}, **update}}
+    if clear:
+        ops["$unset"] = {f"attributes.{k}": "" for k in clear}
+    await db.virtual_items.update_one(tenancy.scope({"id": item["id"]}, "virtual_items", user), ops)
+    await record_activity("virtual_item", item["id"], "attributes", user, before=item.get("attributes") or {},
+                          after={**(item.get("attributes") or {}), **setv}, note=f"Attributes of {sku}")
+    return await _studio_detail(sku, user)
+
+
+async def _image_mutate(sku: str, user: dict, mutator, expected_rev: Optional[int] = None):
+    """Change a product's pictures under a revision guard: a stale caller gets 409, a simultaneous change is retried."""
+    for _ in range(5):
+        item = await _virtual_by_sku(sku, user, {"_id": 0, "id": 1, "images": 1, "image_meta": 1, "image_rev": 1})
+        rev = int(item.get("image_rev") or 0)
+        if expected_rev is not None and int(expected_rev) != rev:
+            raise HTTPException(status_code=409, detail={"message": "These pictures were changed by someone else. Reload and try again.", "image_rev": rev})
+        imgs = [x for x in item.get("images") or [] if str(x).startswith("data:image/")]
+        try:
+            new_imgs, new_meta, result = mutator(imgs, item.get("image_meta") or {})
+        except sc.CatalogueError as e:
+            raise HTTPException(status_code=409 if "changed while" in str(e) else 400, detail=str(e))
+        if result is not None and result.get("noop"):
+            return result
+        guard = {"image_rev": rev} if rev else {"image_rev": {"$in": [None, 0]}}
+        res = await db.virtual_items.update_one(
+            tenancy.scope({"id": item["id"], **guard}, "virtual_items", user),
+            {"$set": {"images": new_imgs, "image_meta": new_meta, "thumb": vcat.thumb(new_imgs[0]) if new_imgs else "",
+                      "updated_at": now_iso(), "updated_by": user.get("name", "")}, "$inc": {"image_rev": 1}})
+        if res.matched_count:
+            await record_activity("virtual_item", item["id"], "pictures", user, note=f"Pictures of {sku}: {len(new_imgs)}")
+            return result or {}
+        if expected_rev is not None:
+            raise HTTPException(status_code=409, detail={"message": "These pictures were changed by someone else. Reload and try again."})
+    raise HTTPException(status_code=409, detail={"message": "The pictures are being changed by several people at once. Try again."})
+
+
+def _picture_data_url(raw: bytes, kind: str) -> str:
+    """Decode and re-encode an upload as a JPEG: a file that is not really a picture fails here, metadata (camera, author,
+    location) does not survive, and absurd pixel counts are refused before they are loaded."""
+    from PIL import Image
+    img = Image.open(io.BytesIO(raw))
+    if img.size[0] * img.size[1] > 50_000_000:
+        raise vcat.VirtualItemError("That picture has too many pixels (50 million at most).")
+    return vcat.clean_picture(f"data:{kind};base64," + base64.b64encode(raw).decode(), vcat.MAIN_PX)
+
+
+@api.post("/studio/products/{sku}/images")
+async def studio_add_image(sku: str, file: UploadFile = File(...), alt: str = Form(""), caption: str = Form(""),
+                           user: dict = Depends(get_current_user)):
+    _require_cost_holder(user, "manage product pictures")
+    await _virtual_by_sku(sku, user, {"_id": 1})
+    try:
+        ext = sc.check_upload_name(file.filename, sc.IMAGE_EXTENSIONS)
+    except sc.CatalogueError as e:
+        raise _cbad(e)
+    raw = await _read_capped(file, vcat.MAX_PICTURE_BYTES)
+    kind = sc.sniff_image(raw)
+    declared = str(file.content_type or "").split(";")[0].strip().lower()
+    if not kind:
+        raise HTTPException(status_code=400, detail="That file isn't a JPEG, PNG or WEBP picture.")
+    if declared not in sc.IMAGE_TYPES or declared != kind or ext.replace(".jpeg", ".jpg") != sc.IMAGE_TYPES[kind]:
+        raise HTTPException(status_code=400, detail="The file's type, name and contents don't agree. Upload a real JPEG, PNG or WEBP.")
+    try:
+        data_url = await asyncio.to_thread(_picture_data_url, raw, kind)
+    except vcat.VirtualItemError as e:
+        raise _vbad(e)
+    except Exception:
+        raise HTTPException(status_code=400, detail="That picture couldn't be read.")
+    iid = sc.image_id(data_url)
+    meta = sc.clean_image_meta({"alt": alt, "caption": caption})
+
+    def add(imgs, cur):
+        if iid in {sc.image_id(x) for x in imgs}:
+            raise HTTPException(status_code=409, detail="That picture is already on this product.")
+        if len(imgs) >= sc.MAX_PRODUCT_IMAGES:
+            raise HTTPException(status_code=400, detail=f"A product holds up to {sc.MAX_PRODUCT_IMAGES} pictures. Remove one first.")
+        new_meta = {k: v for k, v in cur.items() if k in {sc.image_id(x) for x in imgs}}
+        if meta.get("alt") or meta.get("caption"):
+            new_meta[iid] = meta
+        return imgs + [data_url], new_meta, {"image_id": iid}
+
+    res = await _image_mutate(sku, user, add)
+    return {**(await _studio_detail(sku, user)), "added_image_id": res.get("image_id", iid)}
+
+
+@api.put("/studio/products/{sku}/images")
+async def studio_update_images(sku: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Reorder (`order`: every picture id), choose the primary (`primary`: an id) and edit alt text / captions
+    (`meta`: {id: {alt, caption}}). `expected_rev` (the image_rev you loaded) turns a stale save into a 409."""
+    _require_cost_holder(user, "manage product pictures")
+    payload = payload or {}
+    exp = payload.get("expected_rev")
+    try:
+        exp = int(exp) if exp is not None else None
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="expected_rev must be a number")
+    if payload.get("order") is not None and not isinstance(payload.get("order"), list):
+        raise HTTPException(status_code=400, detail="order must be a list of picture ids")
+    if payload.get("meta") is not None and not isinstance(payload.get("meta"), dict):
+        raise HTTPException(status_code=400, detail="meta must be a set of picture id and text")
+
+    def change(imgs, cur):
+        new_imgs, new_meta = sc.apply_image_changes(imgs, cur, order=payload.get("order"), primary=str(payload.get("primary") or ""),
+                                                    edits=payload.get("meta"))
+        if new_imgs == imgs and new_meta == {k: v for k, v in cur.items() if k in {sc.image_id(x) for x in imgs}}:
+            return imgs, cur, {"noop": True}
+        return new_imgs, new_meta, {}
+
+    await _image_mutate(sku, user, change, exp)
+    return await _studio_detail(sku, user)
+
+
+@api.delete("/studio/products/{sku}/images/{image_id}")
+async def studio_delete_image(sku: str, image_id: str, user: dict = Depends(get_current_user)):
+    """Remove one picture (by id). Retry-safe: a picture already gone is not an error. Its caption goes with it; the
+    product's list thumbnail follows the new primary. Quotations already made keep the picture they were made with."""
+    _require_cost_holder(user, "manage product pictures")
+
+    def drop(imgs, cur):
+        keep = [x for x in imgs if sc.image_id(x) != image_id]
+        if len(keep) == len(imgs):
+            return imgs, cur, {"noop": True, "removed": False}
+        return keep, {k: v for k, v in cur.items() if k != image_id}, {"removed": True}
+
+    res = await _image_mutate(sku, user, drop)
+    return {**(await _studio_detail(sku, user)), "removed": bool(res.get("removed", False))}
+
+
+# datasheets: a `documents` row (entity_type "virtual_item") stored by storage.py, never a public link
+
+async def _datasheet_or_404(sku: str, doc_id: str, user: dict) -> tuple[dict, dict]:
+    item = await _virtual_by_sku(sku, user, {"_id": 0, "id": 1, "sku": 1, "division": 1})
+    d = await db.documents.find_one(tenancy.scope({"id": doc_id, "entity_type": "virtual_item", "entity_id": item["id"]}, "documents", user), {"_id": 0})
+    if not d:
+        raise HTTPException(status_code=404, detail="Not found")
+    return item, d
+
+
+async def _read_datasheet(file: UploadFile) -> tuple[bytes, str, str]:
+    try:
+        ext = sc.check_upload_name(file.filename, sc.DOC_EXTENSIONS)
+    except sc.CatalogueError as e:
+        raise _cbad(e)
+    raw = await _read_capped(file, MAX_DOCUMENT_BYTES)
+    kind = sc.sniff_document(raw)
+    ok = {"application/pdf": (".pdf",), "image/png": (".png",), "image/jpeg": (".jpg", ".jpeg"), "image/webp": (".webp",)}
+    if not kind or ext not in ok[kind]:
+        raise HTTPException(status_code=400, detail="The file's name and contents don't agree. Upload a real PDF, PNG, JPEG or WEBP.")
+    return raw, kind, ext
+
+
+async def _store_datasheet(user: dict, raw: bytes, original: str) -> str:
+    tenant_id = tenancy.tenant_of(user) or "__no_tenant__"
+    try:
+        return await asyncio.to_thread(storage.save, tenant_id, "product_documents", storage.safe_filename(original or "file", new_id()), raw)
+    except storage.SharePointError as e:
+        logger.warning(f"Datasheet upload failed: {e}")
+        raise _storage_save_error(e, "the document")
+
+
+@api.post("/studio/products/{sku}/datasheets")
+async def studio_add_datasheet(sku: str, file: UploadFile = File(...), title: str = Form(""), doc_type: str = Form("Datasheet"),
+                               revision: str = Form(""), audience: str = Form("internal"), user: dict = Depends(get_current_user)):
+    _require_cost_holder(user, "attach product documents")
+    await _require_permission("documents", "create", user)
+    item = await _virtual_by_sku(sku, user, {"_id": 0, "id": 1, "sku": 1, "division": 1})
+    try:
+        meta = sc.clean_doc_meta({"title": title or (file.filename or "").rsplit(".", 1)[0], "doc_type": doc_type, "revision": revision,
+                                  "audience": audience}, partial=False)
+    except sc.CatalogueError as e:
+        raise _cbad(e)
+    if await db.documents.count_documents(tenancy.scope({"entity_type": "virtual_item", "entity_id": item["id"]}, "documents", user)) >= sc.MAX_DOCS_PER_PRODUCT:
+        raise HTTPException(status_code=400, detail=f"A product holds up to {sc.MAX_DOCS_PER_PRODUCT} documents.")
+    raw, kind, _ = await _read_datasheet(file)
+    file_url = await _store_datasheet(user, raw, file.filename or "file")
+    doc = {"id": new_id(), "entity_type": "virtual_item", "entity_id": item["id"], "sku": sku, "division": item.get("division", ""),
+           "file_name": re.sub(r"[^A-Za-z0-9._ -]+", "_", file.filename or "file")[:120], "file_url": file_url, "content_type": kind,
+           "size_bytes": len(raw), "uploaded_by": user.get("name", ""), "uploaded_at": now_iso(), "category": "Datasheet",
+           "file_version": 1, **meta}
+    tenancy.stamp(doc, "documents", user)
+    await db.documents.insert_one(dict(doc))
+    await record_activity("virtual_item", item["id"], "datasheet_add", user, note=f"{meta['doc_type']} “{meta['title']}” for {sku}")
+    return await _studio_detail(sku, user)
+
+
+@api.put("/studio/products/{sku}/datasheets/{doc_id}")
+async def studio_update_datasheet(sku: str, doc_id: str, file: Optional[UploadFile] = File(None), title: Optional[str] = Form(None),
+                                  doc_type: Optional[str] = Form(None), revision: Optional[str] = Form(None),
+                                  audience: Optional[str] = Form(None), user: dict = Depends(get_current_user)):
+    """Edit the details and/or replace the file. A replacement is stored first, the row switched over, and only then the old
+    file removed, so a failure leaves the old document in place."""
+    _require_cost_holder(user, "change product documents")
+    await _require_permission("documents", "edit", user)
+    item, d = await _datasheet_or_404(sku, doc_id, user)
+    try:
+        meta = sc.clean_doc_meta({k: v for k, v in (("title", title), ("doc_type", doc_type), ("revision", revision), ("audience", audience))
+                                  if v is not None}, partial=True)
+    except sc.CatalogueError as e:
+        raise _cbad(e)
+    changes = dict(meta)
+    old_url = ""
+    if file is not None and file.filename:
+        raw, kind, _ = await _read_datasheet(file)
+        changes.update(file_url=await _store_datasheet(user, raw, file.filename), content_type=kind, size_bytes=len(raw),
+                       file_name=re.sub(r"[^A-Za-z0-9._ -]+", "_", file.filename)[:120], replaced_at=now_iso(),
+                       replaced_by=user.get("name", ""), file_version=int(d.get("file_version") or 1) + 1)
+        old_url = d.get("file_url", "")
+    if changes:
+        await db.documents.update_one(tenancy.scope({"id": doc_id}, "documents", user), {"$set": changes})
+        if old_url:
+            await asyncio.to_thread(storage.delete, old_url)
+        await record_activity("virtual_item", item["id"], "datasheet_edit", user, note=f"“{changes.get('title', d.get('title', ''))}” for {sku}"
+                              + (" (file replaced)" if old_url else ""))
+    return await _studio_detail(sku, user)
+
+
+@api.delete("/studio/products/{sku}/datasheets/{doc_id}")
+async def studio_delete_datasheet(sku: str, doc_id: str, user: dict = Depends(get_current_user)):
+    _require_cost_holder(user, "remove product documents")
+    await _require_permission("documents", "delete", user)
+    item, d = await _datasheet_or_404(sku, doc_id, user)
+    await db.documents.delete_one(tenancy.scope({"id": doc_id}, "documents", user))
+    await asyncio.to_thread(storage.delete, d.get("file_url", ""))
+    await record_activity("virtual_item", item["id"], "datasheet_delete", user, note=f"“{d.get('title', '')}” from {sku}")
+    return await _studio_detail(sku, user)
+
+
+@api.get("/studio/products/{sku}/datasheets/{doc_id}/file")
+async def studio_datasheet_file(sku: str, doc_id: str, download: bool = False, user: dict = Depends(get_current_user)):
+    """The only way to read a datasheet: signed in, tenant-scoped, the product visible to the caller (the same grant as the
+    catalogue itself), and the document either marked for architects or the caller a catalogue manager. Internal documents are a 404 to everyone else."""
+    await _require_product_view(user)
+    item, d = await _datasheet_or_404(sku, doc_id, user)
+    if d.get("audience") != "architect" and not _can_see_cost_prices(user):
+        raise HTTPException(status_code=404, detail="Not found")
+    return await _stored_file_response(str(d.get("file_url") or ""), d.get("file_name") or "", d.get("content_type") or "", download=download)
 
 
 # ── moodboards ───────────────────────────────────────────────────────────────────

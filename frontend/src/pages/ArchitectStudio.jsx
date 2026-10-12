@@ -8,9 +8,10 @@ import EmptyState from "@/components/EmptyState";
 import ErrorState from "@/components/ErrorState";
 import ProductCard from "@/components/studio/ProductCard";
 import ProductDrawer from "@/components/studio/ProductDrawer";
+import AttributeFilters from "@/components/studio/AttributeFilters";
 import BoardPicker from "@/components/studio/BoardPicker";
 import {
-  ACTIVE_BOARD_KEY, RECENT_KEY, errText, pushRecent, readLocal, writeLocal,
+  ACTIVE_BOARD_KEY, RECENT_KEY, attributeParams, errText, productQuery, pushRecent, readLocal, writeLocal,
 } from "@/components/studio/studioUtils";
 
 const PAGE = 24;
@@ -45,7 +46,21 @@ export default function ArchitectStudio() {
   const setParam = useCallback((key, value) => {
     const next = new URLSearchParams(sp);
     if (value) next.set(key, value); else next.delete(key);
-    if (key === "division") next.delete("category");
+    if (key === "division") { next.delete("category"); attributeParams(next).forEach((k) => next.delete(k)); }   // another division's details do not apply
+    setSp(next, { replace: true });
+  }, [sp, setSp]);
+
+  // A detail filter can hold several values ("any of"): toggling one adds or removes just that value.
+  const toggleParam = useCallback((key, value) => {
+    const next = new URLSearchParams(sp);
+    const have = next.getAll(key);
+    next.delete(key);
+    (have.includes(value) ? have.filter((v) => v !== value) : [...have, value]).forEach((v) => next.append(key, v));
+    setSp(next, { replace: true });
+  }, [sp, setSp]);
+  const clearDetails = useCallback(() => {
+    const next = new URLSearchParams(sp);
+    attributeParams(next).forEach((k) => next.delete(k));
     setSp(next, { replace: true });
   }, [sp, setSp]);
 
@@ -60,13 +75,9 @@ export default function ArchitectStudio() {
   const fetchPage = useCallback((pg) => {
     const my = ++seq.current; // ignore answers that arrive out of order
     // The query goes in the URL itself: lib/api's GET cache is keyed by URL and ignores `params`.
-    const params = new URLSearchParams({ page: String(pg), page_size: String(PAGE) });
-    if (q) params.set("q", q);
-    if (division) params.set("division", division);
-    if (category) params.set("category", category);
-    return api.get(`/studio/products?${params.toString()}`)
+    return api.get(productQuery(sp, pg, PAGE))
       .then(({ data: d }) => (my === seq.current ? d : null));
-  }, [q, division, category]);
+  }, [sp]);
 
   const load = useCallback(() => {
     setState("loading"); setErr(""); setPage(1);
@@ -111,7 +122,7 @@ export default function ArchitectStudio() {
     [data.facets],
   );
   const divisions = Object.entries(data.facets?.divisions || {});
-  const filtered = Boolean(q || division || category);
+  const filtered = Boolean(q || division || category || attributeParams(sp).length);
 
   return (
     <>
@@ -202,6 +213,11 @@ export default function ArchitectStudio() {
         )}
         {state === "ok" && <span className="ml-auto text-xs text-[var(--color-text-muted)]" aria-live="polite">{data.total} {data.total === 1 ? "product" : "products"}</span>}
       </section>
+
+      {division && state !== "error" && (
+        <AttributeFilters division={division} schema={config?.attribute_schema} facets={data.facets} params={sp}
+                          onToggle={toggleParam} onSet={setParam} onClear={clearDetails} />
+      )}
 
       {state === "loading" && (
         <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3" aria-busy="true">

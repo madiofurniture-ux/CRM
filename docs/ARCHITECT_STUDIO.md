@@ -112,7 +112,7 @@ internal notes are not in the data handed to the renderer.
 | 1 | Audit; `moodboards` data and API; studio catalogue API; PDF; permissions; 38 backend tests | **done on this branch** |
 | 2 | Frontend: Architect Studio page (landing, catalogue grid with filters and paging, product drawer with gallery, moodboard builder, PDF button), navigation, build verified, browser preview | **done on this branch** (see section 9) |
 | 3 | Request Quotation: moodboard to a draft quote through the existing quote engine; D&W flagged for the estimator; never overwrite an approved quote | **done on this branch** (see section 10) |
-| 4 | Product attributes (filters), image management (alt text, order, primary, durable upload via `storage.py`), datasheet links | after 3, needs the real catalogue data |
+| 4 | Product attributes (filters), image management (alt text, order, primary), datasheets | **done on this branch** (see section 11). Attribute VALUES are not populated: they need verified catalogue data |
 | 5 | Staging verification | needs the access and safety gates of the release plan |
 
 ## 8. Known limitations (slice 1)
@@ -161,3 +161,62 @@ Routes (all behind `ProtectedRoute page={["quotes","visitors","leads"]}`, the sa
 **Migration / rollback.** None to run: new fields appear on new `moodboards` and `quotes` documents only. Roll back by deploying the previous commit; existing drafts stay as ordinary quotes.
 
 **Limits.** One quantity per line (no quantity field on boards yet); mixed-division boards need one request per division; the quote is a snapshot, not kept in sync; no external architect access.
+
+## 11. Slice 4: structured catalogue, pictures and datasheets
+
+### 11.1 Audit (what was found, from the code and the deployment, not assumed)
+
+| Question | Finding |
+|---|---|
+| Where products live | `virtual_items` (MADIO's catalogue, MV- codes) is what the Studio browses; `inventory` (stock) is separate and not browsable here. Fields on a catalogue item: name, subtitle, division, category (free text, optionally checked against the `catalogue_categories` list), dimensions (text with units), features (free "Label: value" lines), description, mrp, unit, lead time, MOQ, sale terms, status, `images[]`, `thumb`; private: cost, vendor, markup, margin. No structured attributes existed. |
+| Pictures | `images[]` are re-encoded JPEG **data: URLs inside the product document in MongoDB** (1000 px; thumbnail 280 px in `thumb`), first = primary. They are durable (Atlas) and independent of the app's disk; there is no alt text, no caption, no id, and the existing editor allowed 3 pictures. Quotation lines copy one picture (`image_url`) when a quote is made. |
+| Documents | The `documents` collection and `storage.py` (`STORAGE_BACKEND` = `local` | `sharepoint`; `s3` is deliberately refused). Files are served only by authenticated, tenant-scoped routes; `local` is refused on Render (`RENDER=true`) because that disk is wiped on every deploy. `catalogues` (price lists, brochures, shade cards) have a `kind` but no link to a product. No product had a datasheet. |
+| Controlled vocabularies that already exist | Master Data → Lists (`PICKLISTS`): `dw_series`, `dw_spec_glass`, `dw_color_types`, `dw_color_names` (MADIO has starting values), `map_finishes`; empty list = anything accepted. These are reused, not copied. |
+| Deployed storage (production service `madio-crm-api`) | Render reports: free plan, one instance, **no disk attached**, auto-deploy of `main`. The Render API does not return environment values, and this sandbox cannot reach Render, so **whether `STORAGE_BACKEND=sharepoint` and its credentials are set on production is NOT verified**. Product pictures do not depend on it (they live in MongoDB). Datasheets do: until `GET /api/admin/storage/status` (admin) or `/api/ready` shows `backend: sharepoint` and `persistent: true`, uploads are refused with a reason (HTTP 503). The SharePoint secret exposure (SF-4) is still open. |
+| Catalogue inventory | **Production counts could not be read** (no database access, by design). `backend/tools/catalogue_inventory.py` (read-only, counts only, no prices / vendors / picture bytes) produces them: products per division and category, completeness of every field, picture count / size / undecodable or remote references, documents already attached, inconsistent spellings, repeated names, dimension formats, and how many specification lines look like attributes ("Material: Oak"). Run it on staging, then on production with a read-only user. What I could measure: the repository's own stock seed has 643 items, none with a division, 355 with no picture and 288 referring to 274 distinct files under `frontend/public/img`, **all 274 present** (no broken references); the repository holds no virtual-catalogue items. |
+| Safe to migrate without touching quotations | Nothing is migrated automatically. New fields are additive and ignored by the quote engine, which reads name, sku, mrp, price breaks, GST, model no and one picture. Candidate attribute values found in specification lines are only counted, to be confirmed by a person. |
+
+### 11.2 Data model (additive; every existing product still loads)
+
+On `virtual_items` (all optional):
+* `attributes: {}`: per division (`studio_catalogue.SCHEMA`):
+  * **Furniture:** `room`, `material` (several), `finish`, `colour`, `style`, `width_mm`, `depth_mm`, `height_mm`.
+  * **D&W:** `series`, `configuration` (Sliding, Fixed, Openable, Ventilator), `profile_finish`, `colour`, `glass_spec`, `width_mm`, `height_mm`.
+  * **MAP:** `finish_type`, `texture`, `colour_name`, `colour_code`, `application` (several), `sample_available` (true / false / unknown).
+  * Controlled values come from the company's picklists (new, empty: `studio_rooms`, `studio_materials`, `studio_finishes`, `studio_colours`, `studio_styles`, `map_textures`, `map_colours`, `map_applications`; existing: `dw_series`, `dw_color_types`, `dw_color_names`, `dw_spec_glass`, `map_finishes`). A value outside a non-empty list is refused; free text keeps one spelling (the list's, else the one already in use). A key that does not belong to the product's division is refused, never ignored.
+  * `dimensions` stays the one printed size with its units. `*_mm` are the product's own size in millimetres, entered by staff for range filtering, never parsed from text, and are not a project opening size. Attributes are for choosing and are not an engineering configuration; the screens say sizes, series and finishes are confirmed before any quotation.
+* `image_meta: {<picture id>: {alt, caption}}` and `image_rev` (a counter). A picture id is a hash of its content, so a caption can only belong to the picture it was written for and nothing needs migrating. First picture = primary.
+* `documents` rows with `entity_type: "virtual_item"`: `title, doc_type, revision, audience (internal | architect), sku, division, file_version, replaced_at/by` beside the existing file fields. New documents are `internal` until a person marks them for architects.
+
+Migration: none to run. Rollback: deploy the previous commit; the extra fields are ignored. To remove them: `db.virtual_items.update_many({}, {"$unset": {"attributes": "", "image_meta": "", "image_rev": ""}})` and delete the `documents` rows with `entity_type: "virtual_item"` (and their files). Nothing was applied to any real database.
+
+### 11.3 API (all under `/api`)
+
+| Route | Who | Purpose |
+|---|---|---|
+| `GET /studio/products?division=&category=&q=&<attribute>=&width_min=...` | any catalogue viewer | attribute filters (repeat a key for "any of"; `sample_available=true`). A division must be chosen; a filter the division does not have is a 400. `facets.attributes` / `facets.ranges` list only values products really have |
+| `GET /studio/products/{sku}` | any catalogue viewer | adds `attributes`, `image_info` (id, primary, alt, caption), `image_rev`, `datasheets` (managers see all; everyone else only `architect`) |
+| `GET /studio/config` | any catalogue viewer | adds `can_manage`, `can_manage_documents`, `attribute_schema`, `datasheet_types`, `limits`, `storage {datasheets_ready, problem}` |
+| `PUT /studio/products/{sku}/attributes` | landing-price holders | partial set / clear, validated |
+| `POST /studio/products/{sku}/images` | landing-price holders | multipart: file, alt, caption |
+| `PUT /studio/products/{sku}/images` | landing-price holders | `order`, `primary`, `meta`, `expected_rev` |
+| `DELETE /studio/products/{sku}/images/{id}` | landing-price holders | retry-safe |
+| `POST/PUT/DELETE /studio/products/{sku}/datasheets[/{doc_id}]` | landing-price holders + Documents grant | add, edit / replace file, delete |
+| `GET /studio/products/{sku}/datasheets/{doc_id}/file` | catalogue viewers (`architect` documents) / managers (all) | the only way to read a datasheet; `?download=true` forces a download |
+
+The generic `/documents` routes treat `virtual_item` as out of reach (list empty, download / delete 404, upload refused), so they cannot be used around the audience rule.
+
+### 11.4 Pictures and documents: rules enforced on the server
+* Pictures: extension (JPG, PNG, WEBP), declared type, and the file's real signature must agree; at most 8 MB and 50 million pixels (a decompression bomb is refused); decoded and re-encoded as a JPEG of at most 1000 px, which drops camera / author / location metadata (the original file is **not** kept: this is a deliberate, documented loss); a duplicate picture is refused; at most 8 per product; changes are guarded by `image_rev` (409 when stale) and retried when simultaneous; deleting a picture removes its caption and moves the list thumbnail to the new primary. Quotations already made keep the picture they were made with.
+* Datasheets: PDF, PNG, JPEG or WEBP only, name and contents must agree, no path characters, 20 MB, 20 per product. The file goes to `storage.save` (SharePoint under `<tenant>/product_documents/`); only an opaque `sharepoint:` reference is stored, never a link. A replacement is stored before the row switches and the old file is removed afterwards. Where storage would not survive a restart the upload is refused with the reason and nothing is recorded.
+* Nothing here edits a quotation, a price or a stock record; the tests assert an approved quote is byte-for-byte unchanged after attributes, pictures, datasheets and a price change.
+
+### 11.5 Screens
+Filters (division chosen first; chips from real values; width / height ranges only where products have sizes; Reset), product details (attributes with units, alt text and captions, documents), and **Manage details, pictures and documents** for landing-price holders (details form from the company's lists, picture upload with preview and progress, make primary, up / down reorder, alt text, caption, delete; datasheet add / edit / replace / delete with the storage reason shown when documents cannot be saved).
+
+### 11.6 Not done / owner actions
+* **No attribute values are populated.** They must come from verified catalogue data; run `catalogue_inventory.py`, review, then fill them through the manager screen (or tell me the source file to import from).
+* Confirm production storage (`/api/admin/storage/status`), and finish the SharePoint secret rotation (SF-4), before anyone uploads a datasheet.
+* The moodboard PDF and the Request Quotation lines do not carry the new attributes (kept out of slice scope).
+* Stock (`inventory`) items have no attributes, alt text or datasheets. Product pictures are not in object storage; if the catalogue grows beyond a few thousand pictures, move them to SharePoint behind the same ids.
+* No external architect access; no automated accessibility audit (checked by roles and labels in the browser run only).

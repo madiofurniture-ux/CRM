@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
-import { X, BookmarkPlus } from "lucide-react";
+import { Fragment, useCallback, useEffect, useState } from "react";
+import { X, BookmarkPlus, FileText, Settings2 } from "lucide-react";
 import api from "@/lib/api";
 import ErrorState from "@/components/ErrorState";
 import ProductImage from "./ProductImage";
-import { errText, money } from "./studioUtils";
+import { downloadFile } from "@/lib/pdf";
+import ProductManager from "./ProductManager";
+import { attributeRows, errText, fileSize, money } from "./studioUtils";
 
 const LABEL = { finish: "Finish", colour: "Colour", material: "Material", size: "Size" };
 
@@ -14,6 +16,8 @@ export default function ProductDrawer({ sku, config, boardName, onClose, onSave,
   const [err, setErr] = useState("");
   const [idx, setIdx] = useState(0);
   const [variant, setVariant] = useState({});
+  const [managing, setManaging] = useState(false);
+  const [docErr, setDocErr] = useState("");
 
   const load = useCallback(() => {
     setP(null); setErr(""); setIdx(0); setVariant({});
@@ -46,11 +50,12 @@ export default function ProductDrawer({ sku, config, boardName, onClose, onSave,
         )}
         {p && (
           <div className="p-4 space-y-4">
-            <ProductImage src={images[idx]} alt={p.name} ratio="4 / 3" contain className="rounded-md border border-[var(--color-border)]" />
+            <ProductImage src={images[idx]} alt={p.image_info?.[idx]?.alt || p.name} ratio="4 / 3" contain className="rounded-md border border-[var(--color-border)]" />
+            {p.image_info?.[idx]?.caption && <p className="text-xs text-[var(--color-text-muted)] -mt-2">{p.image_info[idx].caption}</p>}
             {images.length > 1 && (
               <div className="flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Pictures">
                 {images.map((src, i) => (
-                  <button key={i} type="button" role="tab" aria-selected={i === idx} aria-label={`Picture ${i + 1} of ${images.length}`}
+                  <button key={i} type="button" role="tab" aria-selected={i === idx} aria-label={p.image_info?.[i]?.has_alt ? p.image_info[i].alt : `Picture ${i + 1} of ${images.length}`}
                           onClick={() => setIdx(i)}
                           className={`shrink-0 w-16 rounded border-2 ${i === idx ? "border-[var(--color-primary)]" : "border-transparent"}`}>
                     <ProductImage src={src} alt="" ratio="1 / 1" />
@@ -77,6 +82,39 @@ export default function ProductDrawer({ sku, config, boardName, onClose, onSave,
                 {(p.features || []).map((f, i) => (<div key={i} className="col-span-2 text-[var(--color-text)]">• {f}</div>))}
               </dl>
             )}
+            {(() => {
+              const rows = attributeRows(config?.attribute_schema, p.division, p.attributes);
+              return rows.length > 0 && (
+                <div>
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-muted)] mb-1">Details</h3>
+                  <dl className="text-sm grid grid-cols-[auto,1fr] gap-x-4 gap-y-1" data-testid="product-attributes">
+                    {rows.map((r) => (<Fragment key={r.key}><dt className="text-[var(--color-text-muted)]">{r.label}</dt><dd>{r.text}</dd></Fragment>))}
+                  </dl>
+                  <p className="text-[11px] text-[var(--color-text-muted)] mt-1">For choosing a product. Sizes, series and finishes are confirmed before any quotation.</p>
+                </div>
+              );
+            })()}
+            {(p.datasheets || []).length > 0 && (
+              <div data-testid="product-datasheets">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-muted)] mb-1">Documents</h3>
+                <ul className="space-y-1">
+                  {p.datasheets.map((d) => (
+                    <li key={d.id}>
+                      <button type="button" className="inline-flex items-center gap-2 text-sm text-left underline min-h-[40px]"
+                              onClick={() => downloadFile(d.url, d.file_name || d.title).catch((e) => setDocErr(errText(e, "Couldn't open the document.")))}>
+                        <FileText size={14} /> {d.title} <span className="no-underline text-xs text-[var(--color-text-muted)]">{d.doc_type}{d.revision ? ` · rev ${d.revision}` : ""} · {fileSize(d.size_bytes)}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                {docErr && <div role="alert" className="text-xs text-[var(--color-danger)]">{docErr}</div>}
+              </div>
+            )}
+            {config?.can_manage && (
+              <button type="button" onClick={() => setManaging(true)} className="inline-flex items-center gap-2 min-h-[40px] px-3 rounded border border-[var(--color-border)] text-sm">
+                <Settings2 size={14} /> Manage details, pictures and documents
+              </button>
+            )}
             {config?.can_edit && (
               <fieldset className="border-t border-[var(--color-border)] pt-3">
                 <legend className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-muted)] px-0">Options to record</legend>
@@ -98,6 +136,7 @@ export default function ProductDrawer({ sku, config, boardName, onClose, onSave,
           </div>
         )}
       </div>
+      {managing && p && <ProductManager product={p} config={config} onChange={setP} onClose={() => setManaging(false)} />}
     </div>
   );
 }

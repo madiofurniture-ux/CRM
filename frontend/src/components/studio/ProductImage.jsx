@@ -3,7 +3,7 @@ import { ImageOff } from "lucide-react";
 
 /** A picture that never breaks the page: lazy, fixed aspect box, and a calm
  * placeholder when there is none or it fails to load. */
-export default function ProductImage({ src, alt, className = "", ratio = "4 / 3", contain = false }) {
+export default function ProductImage({ src, alt, className = "", ratio = "4 / 3", contain = false, eager = false }) {
   const [bad, setBad] = useState(false);
   const ok = src && !bad;
   return (
@@ -12,7 +12,7 @@ export default function ProductImage({ src, alt, className = "", ratio = "4 / 3"
         <img
           src={src}
           alt={alt || ""}
-          loading="lazy"
+          loading={eager ? "eager" : "lazy"}
           decoding="async"
           onError={() => setBad(true)}
           className={`absolute inset-0 w-full h-full ${contain ? "object-contain" : "object-cover"}`}
