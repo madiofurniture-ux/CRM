@@ -124,7 +124,7 @@ function App() {
           <Route
             path="/"
             element={
-              <ProtectedRoute page="dashboard">
+              <ProtectedRoute page="dashboard" landing>
                 <Layout><CommandCentre /></Layout>
               </ProtectedRoute>
             }
@@ -132,7 +132,7 @@ function App() {
           <Route
             path="/overview"
             element={
-              <ProtectedRoute page="dashboard">
+              <ProtectedRoute page="dashboard" landing>
                 <Layout><CommandCentre /></Layout>
               </ProtectedRoute>
             }

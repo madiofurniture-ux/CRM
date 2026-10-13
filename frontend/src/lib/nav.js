@@ -87,3 +87,17 @@ export const NAV = [
 // Flat list for the Role Manager permission grid.
 export const ALL_PAGES = NAV.filter((n) => (!n.adminOnly || n.id === "roles") && !n.perm)
   .map((n) => ({ id: n.id, label: n.label }));
+
+// Dashboard isn't granted to every Role (it mixes company-wide numbers a
+// scoped rep shouldn't see). So landing there after login is wrong for them —
+// this picks the first page in NAV order they can actually open, for
+// ProtectedRoute to send them to instead of a blank "No access" screen.
+// Returns null when nothing is accessible at all (e.g. no Role yet).
+export function firstAccessiblePath(canAccess, isAdmin) {
+  for (const item of NAV) {
+    if (item.id === "dashboard") continue;
+    if (item.adminOnly && !isAdmin) continue;
+    if (canAccess(item.perm || item.id)) return item.to;
+  }
+  return null;
+}

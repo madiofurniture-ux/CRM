@@ -1,0 +1,68 @@
+// Dashboard isn't granted to every Role (it carries company-wide numbers a
+// scoped rep shouldn't see), so the two routes that land there after login
+// ("/" and "/overview", both page="dashboard" landing) must send a blocked
+// person to the first page they can actually open instead of showing a bare
+// "No access" screen the moment they sign in. Every other protected route
+// is unchanged: blocked there still means "No access".
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import ProtectedRoute from "./ProtectedRoute";
+
+let mockUser = { role: "user", role_id: "r1" };
+let mockAccess = () => false;
+let navigateTo = null;
+jest.mock("react-router-dom", () => ({
+  Navigate: ({ to }) => { navigateTo = to; return <div data-testid="navigate" data-to={to} />; },
+  useLocation: () => ({ pathname: "/" }),
+}));
+jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ user: mockUser, loading: false, canAccess: (p) => mockAccess(p) }) }));
+
+global.IS_REACT_ACT_ENVIRONMENT = true;
+let host, root;
+const mount = async (props) => {
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<ProtectedRoute {...props}><div data-testid="page">content</div></ProtectedRoute>); });
+};
+afterEach(() => {
+  if (root) { act(() => root.unmount()); host.remove(); root = undefined; }
+  mockUser = { role: "user", role_id: "r1" };
+  mockAccess = () => false;
+  navigateTo = null;
+});
+
+test("a landing route sends a Dashboard-less person to the first page they can open", async () => {
+  mockAccess = (p) => (Array.isArray(p) ? p : [p]).includes("quotes"); // no dashboard, no leads, but quotes yes
+  await mount({ page: "dashboard", landing: true });
+  expect(navigateTo).toBe("/quotes");
+});
+
+test("a non-landing route still shows No access, never a redirect", async () => {
+  mockAccess = (p) => (Array.isArray(p) ? p : [p]).includes("quotes");
+  await mount({ page: "payroll" });
+  expect(navigateTo).toBeNull();
+  expect(host.textContent).toContain("No access");
+});
+
+test("a Role-less account keeps the No Role message, not a redirect loop", async () => {
+  mockUser = { role: "user", needs_role: true };
+  mockAccess = () => false;
+  await mount({ page: "dashboard", landing: true });
+  expect(navigateTo).toBeNull();
+  expect(host.textContent).toContain("No Role assigned");
+});
+
+test("someone with nothing but Dashboard-adjacent grants still sees No access rather than a loop to nowhere", async () => {
+  mockAccess = () => false; // nothing granted at all
+  await mount({ page: "dashboard", landing: true });
+  expect(navigateTo).toBeNull();
+  expect(host.textContent).toContain("No access");
+});
+
+test("a person who can see Dashboard renders it, landing or not", async () => {
+  mockAccess = () => true;
+  await mount({ page: "dashboard", landing: true });
+  expect(navigateTo).toBeNull();
+  expect(host.querySelector('[data-testid="page"]')).not.toBeNull();
+});
