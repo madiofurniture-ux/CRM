@@ -66,6 +66,7 @@ import analytics as an
 import expenses as ex
 import finance_lineage as fl
 from models import TallyConnectionUpdate
+import forms
 from auth import hash_pin, verify_pin, create_token, get_current_user, require_admin
 from models import (
     VENDOR_TYPES,
@@ -2208,6 +2209,11 @@ async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
             doc[k] = str(doc[k]).strip()[:500]
 
 
+async def normalize_lead_configured(doc: dict, existing: dict | None, user: dict) -> None:
+    await apply_form_rules("lead", doc, existing, user)      # judge the raw values the person sent
+    await normalize_lead(doc, existing, user)
+
+
 async def normalize_architect(doc: dict, existing: dict | None, user: dict) -> None:
     if "phone" in doc:
         raw = doc.get("phone")
@@ -2561,7 +2567,191 @@ make_crud(api, "visitors", "visitors", VisitorCreate, Visitor, module="visitors"
           entity="visitor")
 make_crud(api, "leads", "leads", LeadCreate, Lead, after_write=_sync_lead_followup_task,
           module="leads", owner_field="assigned_to", on_create=_schedule_lead_followup_reminder,
-          normalize=normalize_lead, redact=_lead_out, entity="lead")
+          normalize=normalize_lead_configured, redact=_lead_out, entity="lead")
+
+
+# ── Configurable forms ────────────────────────────────────────────────────
+# Admin-built Quick Add / Detailed Edit layouts (forms.py). A form is DATA, a
+# `form_configs` row per tenant + module + division: one draft, one published,
+# older ones superseded. Publishing adds restrictions to the module's existing
+# save path (normalize hook) — required, read-only, per-Role edit, conditional
+# show/require, option lists — and can never loosen a model rule or touch a
+# protected field. A tenant with nothing published behaves exactly as before.
+def _forms_module(module: str) -> dict:
+    spec = forms.MODULES.get(module)
+    if not spec:
+        raise HTTPException(status_code=404, detail="Unknown form module")
+    return spec
+
+
+def _forms_division(division: str) -> str:
+    division = (division or "").strip()
+    if division and division not in ops.DIVISIONS:
+        raise HTTPException(status_code=400, detail=f"Division must be one of {', '.join(ops.DIVISIONS)} (or blank for all)")
+    return division
+
+
+async def _forms_custom_defs(module: str, user: dict) -> list:
+    entity = forms.MODULES[module]["entity"]
+    if entity not in tenancy.CUSTOM_FIELD_ENTITIES:
+        return []
+    q = tenancy.scope({"entity": entity, "active": True}, "custom_field_defs", user)
+    return await db.custom_field_defs.find(q, {"_id": 0}).sort("order", 1).to_list(200)
+
+
+async def _forms_row(module: str, division: str, status: str, user: dict) -> dict | None:
+    q = tenancy.scope({"module": module, "division": division, "status": status}, "form_configs", user)
+    return await db.form_configs.find_one(q, {"_id": 0}, sort=[("version", -1)])
+
+
+async def _published_form(module: str, division: str, user: dict) -> dict | None:
+    """The published form for this division, else the all-divisions one, else None."""
+    if division:
+        row = await _forms_row(module, division, "published", user)
+        if row:
+            return row
+    return await _forms_row(module, "", "published", user)
+
+
+async def apply_form_rules(module: str, doc: dict, existing: dict | None, user: dict) -> None:
+    """Hold a write to the published form. No form published = no effect."""
+    division = (doc.get("division") if "division" in doc else (existing or {}).get("division")) or ""
+    row = await _published_form(module, division if division in ops.DIVISIONS else "", user)
+    if not row:
+        return
+    cdefs = await _forms_custom_defs(module, user)
+    model = forms._model(module)
+    defaults = {k: f.default for k, f in model.model_fields.items() if not f.is_required()}
+    forbidden, invalid = forms.enforce(
+        row["config"], doc=doc, existing=existing, model_defaults=defaults,
+        role_id=user.get("role_id") or "", admin=user.get("role") == "admin", custom_defs=cdefs)
+    if forbidden:
+        raise HTTPException(status_code=403, detail=" ".join(forbidden))
+    if "custom_fields" in doc:
+        merged, problems = forms.merge_custom_fields(existing, doc["custom_fields"], cdefs)
+        invalid = invalid + problems
+        doc["custom_fields"] = merged
+    if invalid:
+        raise HTTPException(status_code=422, detail=" ".join(invalid))
+
+
+@api.get("/forms/modules")
+async def forms_modules(user: dict = Depends(get_current_user)):
+    return [{"module": k, "label": v["label"]} for k, v in forms.MODULES.items()]
+
+
+@api.get("/forms/{module}/config")
+async def forms_config(module: str, mode: str = "quick", division: str = "", user: dict = Depends(get_current_user)):
+    """The form this person sees: published fields with `editable` worked out for their Role, or the built-in layout."""
+    spec = _forms_module(module)
+    await _require_permission(spec["permission"], "view", user)
+    if mode not in ("quick", "detail"):
+        raise HTTPException(status_code=400, detail="mode must be quick or detail")
+    division = division if division in ops.DIVISIONS else ""
+    row = await _published_form(module, division, user)
+    cdefs = await _forms_custom_defs(module, user)
+    cfg = row["config"] if row else forms.default_config(module)
+    return {"module": module, "mode": mode, "configured": bool(row), "version": row["version"] if row else 0,
+            "division": row["division"] if row else "", "sections": cfg["sections"],
+            "fields": forms.view_for(cfg, mode, user.get("role_id") or "", user.get("role") == "admin", cdefs)}
+
+
+@api.get("/forms/{module}/admin")
+async def forms_admin(module: str, division: str = "", user: dict = Depends(require_admin)):
+    _forms_module(module)
+    division = _forms_division(division)
+    q = tenancy.scope({"module": module, "division": division}, "form_configs", user)
+    rows = await db.form_configs.find(q, {"_id": 0}).sort("version", -1).to_list(100)
+    cdefs = await _forms_custom_defs(module, user)
+    return {"module": module, "division": division, "catalog": forms.catalog(module),
+            "custom_fields": cdefs, "protected": sorted(forms.PROTECTED),
+            "default": forms.default_config(module),
+            "draft": next((r for r in rows if r["status"] == "draft"), None),
+            "published": next((r for r in rows if r["status"] == "published"), None),
+            "history": [{k: r[k] for k in ("id", "version", "status", "created_by", "created_at", "published_at", "note") if k in r}
+                        for r in rows if r["status"] != "draft"]}
+
+
+class FormDraftBody(BaseModel):
+    division: str = ""
+    config: dict
+    note: str = ""
+
+
+async def _forms_validate(module: str, raw: dict, user: dict) -> dict:
+    roles = await _roles_for(user)
+    try:
+        return forms.validate_config(module, raw, await _forms_custom_defs(module, user), {r["id"] for r in roles})
+    except forms.FormConfigError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@api.put("/forms/{module}/draft")
+async def forms_save_draft(module: str, body: FormDraftBody, user: dict = Depends(require_admin)):
+    _forms_module(module)
+    division = _forms_division(body.division)
+    cfg = await _forms_validate(module, body.config, user)
+    existing = await _forms_row(module, division, "draft", user)
+    now = now_iso()
+    if existing:
+        await db.form_configs.update_one(tenancy.scope({"id": existing["id"]}, "form_configs", user),
+                                         {"$set": {"config": cfg, "note": body.note[:300], "updated_at": now}})
+        row_id = existing["id"]
+    else:
+        last = await db.form_configs.find_one(tenancy.scope({"module": module, "division": division}, "form_configs", user),
+                                              {"_id": 0, "version": 1}, sort=[("version", -1)])
+        row = {"id": new_id(), "module": module, "division": division, "status": "draft", "config": cfg,
+               "version": (last or {}).get("version", 0) + 1, "note": body.note[:300],
+               "created_by": user.get("name", ""), "created_by_id": user.get("id", ""), "created_at": now, "updated_at": now}
+        tenancy.stamp(row, "form_configs", user)
+        await db.form_configs.insert_one(dict(row))
+        row_id = row["id"]
+    await _audit("form.draft_saved", user, f"{module}/{division or 'all'} draft")
+    return await db.form_configs.find_one(tenancy.scope({"id": row_id}, "form_configs", user), {"_id": 0})
+
+
+@api.delete("/forms/{module}/draft")
+async def forms_discard_draft(module: str, division: str = "", user: dict = Depends(require_admin)):
+    _forms_module(module)
+    division = _forms_division(division)
+    res = await db.form_configs.delete_one(tenancy.scope({"module": module, "division": division, "status": "draft"}, "form_configs", user))
+    if res.deleted_count:
+        await _audit("form.draft_discarded", user, f"{module}/{division or 'all'}")
+    return {"discarded": bool(res.deleted_count)}
+
+
+@api.post("/forms/{module}/publish")
+async def forms_publish(module: str, division: str = "", user: dict = Depends(require_admin)):
+    _forms_module(module)
+    division = _forms_division(division)
+    draft = await _forms_row(module, division, "draft", user)
+    if not draft:
+        raise HTTPException(status_code=404, detail="There is no draft to publish")
+    cfg = await _forms_validate(module, draft["config"], user)      # re-checked: roles or custom fields may have changed since saving
+    now = now_iso()
+    await db.form_configs.update_many(
+        tenancy.scope({"module": module, "division": division, "status": "published"}, "form_configs", user),
+        {"$set": {"status": "superseded"}})
+    await db.form_configs.update_one(tenancy.scope({"id": draft["id"]}, "form_configs", user),
+                                     {"$set": {"status": "published", "config": cfg, "published_at": now,
+                                               "published_by": user.get("name", "")}})
+    await _audit("form.published", user, f"{module}/{division or 'all'} v{draft['version']}")
+    return await db.form_configs.find_one(tenancy.scope({"id": draft["id"]}, "form_configs", user), {"_id": 0})
+
+
+@api.post("/forms/{module}/restore")
+async def forms_restore(module: str, version: int, division: str = "", user: dict = Depends(require_admin)):
+    """Copy an earlier version into the draft (nothing goes live until it is published again)."""
+    _forms_module(module)
+    division = _forms_division(division)
+    old = await db.form_configs.find_one(
+        tenancy.scope({"module": module, "division": division, "version": version, "status": {"$ne": "draft"}}, "form_configs", user),
+        {"_id": 0})
+    if not old:
+        raise HTTPException(status_code=404, detail="That version was not found")
+    saved = await forms_save_draft(module, FormDraftBody(division=division, config=old["config"], note=f"Restored from v{version}"), user)
+    await _audit("form.restored", user, f"{module}/{division or 'all'} from v{version}")
+    return saved
 
 
 # ── Call log ──────────────────────────────────────────────────────────────
