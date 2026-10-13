@@ -10177,6 +10177,22 @@ async def _document_record_access(entity_type: str, entity_id: str, user: dict) 
             collection = DOCUMENT_ENTITY_COLLECTION[entity_type]
             return await db[collection].find_one(
                 tenancy.scope({"id": entity_id, owner[1]: {"$in": owners}}, collection, user), {"_id": 1}) is not None
+    # Projects (and the records that hang off one: service tickets, site surveys)
+    # aren't owned by a single field — they follow _visible_project_ids, the same
+    # scope every other project-linked route in this file already uses. Without
+    # this, a Role scoped to its own/team projects could reach another project's
+    # drawings, payment proofs and site photos through /api/documents, since
+    # DOCUMENT_ENTITY_OWNER has no entry for these three and the function would
+    # otherwise fall through to the unrestricted `return True` below.
+    if entity_type in ("project", "service_ticket", "site_survey"):
+        visible = await _visible_project_ids(user)
+        if visible is not None:
+            if entity_type == "project":
+                return entity_id in visible
+            collection = DOCUMENT_ENTITY_COLLECTION[entity_type]
+            record = await db[collection].find_one(
+                tenancy.scope({"id": entity_id}, collection, user), {"_id": 0, "project_id": 1})
+            return bool(record) and record.get("project_id") in visible
     return True
 
 

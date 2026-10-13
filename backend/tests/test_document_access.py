@@ -1,6 +1,6 @@
 """Who may attach, list, open and delete a file, and what a browser is told it is.
 
-Two gaps, both closed here:
+Three gaps, all closed here:
 
 1. One `documents` grant used to open every file in the company, whatever record it
    hung off: a Role that could not open payments could still open a payment proof,
@@ -12,6 +12,13 @@ Two gaps, both closed here:
    app's own origin. An uploaded .html or .svg therefore ran script next to the sign-in
    token. Only PDFs and images are shown in the browser now; everything else downloads
    as an opaque attachment, and the uploader's declared type is never echoed back.
+3. `project`, `service_ticket` and `site_survey` files were the one gap #1 missed:
+   DOCUMENT_ENTITY_OWNER has no entry for them (a project has no single owner field,
+   it follows _visible_project_ids like every other project-linked route), so
+   _document_record_access fell through to its unrestricted `return True` for these
+   three kinds — a Role scoped to its own/team projects could reach another
+   project's drawings, payment proofs and site photos. Closed by routing these three
+   through _visible_project_ids the same as everywhere else.
 
 HTTP-level, real app, in-memory database, files in a temp directory, synthetic data."""
 import asyncio
@@ -48,13 +55,16 @@ ROLES = {
     "accounts": [grant("documents", *FULL_DOCS), grant("invoice-gen", "view", "create", "edit")],
     # Can open records but has no documents grant at all.
     "no-docs": [grant("leads", "view", "edit")],
+    # A project team member limited to their own/team's projects (F?: document access
+    # for project/service_ticket/site_survey files used to ignore this scope entirely).
+    "proj-own": [grant("documents", *FULL_DOCS), grant("projects", "view", "edit", scope="own")],
 }
 ALWAYS = ("boss", "legacy")
 
 
 def _user(uid, username, role="user", tenant=TENANT, **extra):
-    return {"id": uid, "tenant_id": tenant, "username": username,
-            "name": "Own Rep" if username == "rep-own" else username.title(), "role": role,
+    name = {"rep-own": "Own Rep", "proj-own": "Proj Rep"}.get(username, username.title())
+    return {"id": uid, "tenant_id": tenant, "username": username, "name": name, "role": role,
             "pin_hash": "x", "icon": "XX", "color": "#333333", "pages": None, "created_at": NOW, **extra}
 
 
@@ -72,6 +82,15 @@ async def _seed(db):
                                 "customer": "Acme", "by_user": "Someone Else", "created_at": NOW})
     await db.payments.insert_one({"id": "pm1", "tenant_id": TENANT, "payment_id": "PAY-1", "date": "2026-10-01",
                                   "amount": 100.0, "created_at": NOW})
+    await db.projects.insert_many([
+        {"id": "pr-mine", "tenant_id": TENANT, "name": "Mine", "division": "Furniture",
+         "sales_rep_id": "Proj Rep", "created_at": NOW},
+        {"id": "pr-theirs", "tenant_id": TENANT, "name": "Theirs", "division": "Furniture",
+         "sales_rep_id": "Someone Else", "created_at": NOW}])
+    await db.service_tickets.insert_one({"id": "st-theirs", "tenant_id": TENANT, "ticket_no": "ST-1",
+                                        "project_id": "pr-theirs", "created_at": NOW})
+    await db.site_surveys.insert_one({"id": "sv-theirs", "tenant_id": TENANT, "project_id": "pr-theirs",
+                                      "created_at": NOW})
 
 
 @pytest.fixture()
@@ -229,3 +248,27 @@ def test_a_declared_image_that_is_not_one_is_stored_as_a_download(world):
     # a real PNG keeps its type
     good = _upload(client, "leads", name="photo.png", ctype="image/png; charset=binary", data=b"\x89PNG\r\n\x1a\n....")
     assert good.json()["content_type"] == "image/png"
+
+
+# --- project-linked files follow the project's own/team/all scope -----------------------
+
+@pytest.mark.parametrize("entity_type,other_entity_id", [
+    ("project", "pr-theirs"), ("service_ticket", "st-theirs"), ("site_survey", "sv-theirs")])
+def test_project_linked_documents_respect_project_scope(world, entity_type, other_entity_id):
+    client, db = world
+    _put_file(db, f"d-{entity_type}", entity_type, other_entity_id, "f.pdf", "application/pdf", b"%PDF-1.4")
+    q = {"entity_type": entity_type, "entity_id": other_entity_id}
+    # scoped to their own/team projects: someone else's project (and its tickets/surveys) is invisible
+    assert client.get("/api/documents", params=q, headers=_h("proj-own")).json() == []
+    assert client.get(f"/api/documents/d-{entity_type}/file", headers=_h("proj-own")).status_code == 404
+    assert _upload(client, "proj-own", entity_type, other_entity_id).status_code == 404
+    assert client.delete(f"/api/documents/d-{entity_type}", headers=_h("proj-own")).status_code == 404
+    # an all-scope role (or admin) still sees it
+    assert client.get(f"/api/documents/d-{entity_type}/file", headers=_h("boss")).status_code == 200
+
+
+def test_own_project_documents_still_work_for_a_scoped_role(world):
+    client, db = world
+    _put_file(db, "d-mine", "project", "pr-mine", "f.pdf", "application/pdf", b"%PDF-1.4")
+    assert client.get("/api/documents/d-mine/file", headers=_h("proj-own")).status_code == 200
+    assert _upload(client, "proj-own", "project", "pr-mine").status_code == 200
