@@ -1,12 +1,14 @@
 import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
-import { firstAccessiblePath } from "@/lib/nav";
+import { firstAccessiblePath, landingPagePath } from "@/lib/nav";
 
 // `landing` marks the routes a signed-in user is sent to by default ("/" and
-// "/overview", both page="dashboard") — Dashboard isn't on every Role, so
-// blocked there means "send them to the first page they can actually open",
-// not "show No access" the moment they log in. Everywhere else, being
-// blocked is the real answer and stays a "No access" screen.
+// "/overview", both page="dashboard"). Dashboard isn't on every Role, and an
+// admin can also pick a specific launch page per person in Role Manager
+// (users.landing_page) — so a landing route first honors that explicit
+// choice if it's still open to them, then falls back to the first page in
+// nav order they can open if Dashboard itself is blocked. Everywhere else,
+// being blocked is the real answer and stays a "No access" screen.
 export default function ProtectedRoute({ children, page, landing }) {
   const { user, loading, canAccess } = useAuth();
   const location = useLocation();
@@ -18,6 +20,10 @@ export default function ProtectedRoute({ children, page, landing }) {
     );
   }
   if (!user) return <Navigate to="/login" replace />;
+  if (landing && !user.needs_role) {
+    const chosen = landingPagePath(user.landing_page, canAccess);
+    if (chosen && chosen !== location.pathname) return <Navigate to={chosen} replace />;
+  }
   if (page && !canAccess(page)) {
     if (landing && !user.needs_role) {
       const fallback = firstAccessiblePath(canAccess, user.role === "admin");

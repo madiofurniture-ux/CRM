@@ -101,3 +101,14 @@ export function firstAccessiblePath(canAccess, isAdmin) {
   }
   return null;
 }
+
+// A specific launch page an admin chose for someone in Role Manager
+// (users.landing_page, a NAV id). Returns the route only if that page still
+// exists and the person can still open it — a Role change since it was set
+// doesn't leave them stuck, it's just not honored, same as a removed grant.
+export function landingPagePath(pageId, canAccess) {
+  if (!pageId) return null;
+  const item = NAV.find((n) => n.id === pageId);
+  if (!item || !canAccess(item.perm || item.id)) return null;
+  return item.to;
+}

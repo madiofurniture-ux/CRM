@@ -17,7 +17,7 @@ export default function RoleManager() {
   const pages = tenant?.enabled_modules
     ? ALL_PAGES.filter((p) => tenant.enabled_modules.includes(p.id))
     : ALL_PAGES;
-  const empty = { username: "", name: "", pin: "", role: "user", icon: "U", color: "#C85A32", pages: pages.map((p) => p.id), team_id: "", role_id: "", reports_to: "", active: true, shared_login: false, can_view_cost: false };
+  const empty = { username: "", name: "", pin: "", role: "user", icon: "U", color: "#C85A32", pages: pages.map((p) => p.id), team_id: "", role_id: "", reports_to: "", active: true, shared_login: false, can_view_cost: false, landing_page: "" };
   const [form, setForm] = useState(empty);
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -40,6 +40,7 @@ export default function RoleManager() {
       username: u.username, name: u.name, pin: "", role: u.role, icon: u.icon, color: u.color,
       pages: u.pages ?? pages.map((p) => p.id), team_id: u.team_id || "", role_id: u.role_id || "",
       reports_to: u.reports_to || "", active: u.active !== false, shared_login: !!u.shared_login, can_view_cost: !!u.can_view_cost,
+      landing_page: u.landing_page || "",
     });
     setShow(true);
   };
@@ -57,7 +58,7 @@ export default function RoleManager() {
           name: form.name, role: form.role, icon: form.icon, color: form.color,
           pages: form.role === "admin" ? null : form.pages,
           team_id: form.team_id, role_id: form.role_id, reports_to: form.reports_to, active: form.active,
-          shared_login: form.shared_login, can_view_cost: form.can_view_cost,
+          shared_login: form.shared_login, can_view_cost: form.can_view_cost, landing_page: form.landing_page,
         };
         if (form.pin) payload.pin = form.pin;
         await api.put(`/auth/users/${editing.id}`, payload);
@@ -198,6 +199,14 @@ export default function RoleManager() {
                   </select>
                 </div>
               )}
+              <div>
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1" htmlFor="rm-landing-page">Launch page</label>
+                <select id="rm-landing-page" data-testid="user-landing-page" value={form.landing_page} onChange={(e) => setForm({ ...form, landing_page: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm">
+                  <option value="">— Default (first page their Role opens) —</option>
+                  {pages.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+                </select>
+                <p className="text-[11px] text-[var(--ink-3)] mt-1">Where they land after signing in. If their Role no longer opens this page, they fall back to the default.</p>
+              </div>
               {editing && (
                 <label className="flex items-center gap-2 text-sm col-span-2">
                   <input type="checkbox" checked={form.active} onChange={(e) => setForm({ ...form, active: e.target.checked })} className="accent-[var(--brand)]" />

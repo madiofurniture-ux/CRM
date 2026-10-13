@@ -388,6 +388,7 @@ async def create_user(payload: UserCreate, user: dict = Depends(require_admin)):
         "phone": payload.phone or "", "email": payload.email or "",
         "active": payload.active, "shared_login": payload.shared_login,
         "can_view_cost": payload.can_view_cost,
+        "landing_page": payload.landing_page or "",
         "created_at": now_iso(),
     }
     # New colleagues join the tenant of the admin creating them. Without this the

@@ -59,6 +59,13 @@ class UserBase(BaseModel):
     # Reporting manager (a users.id in the same tenant) — first approver of
     # this person's money requests. "" = none; finance approves directly.
     reports_to: Optional[str] = ""
+    # Where this person lands after login, as a lib/nav.js page id (e.g.
+    # "leads", "quotes"). "" = work it out from their Role: the first page
+    # in nav order they can open (Dashboard itself if they can see it).
+    # Not validated against the Role's own grants here — a Role can change
+    # after this is set, and the frontend falls back the same way if the
+    # chosen page is no longer open to them.
+    landing_page: Optional[str] = ""
 
 
 class UserCreate(UserBase):
@@ -86,6 +93,7 @@ class UserUpdate(BaseModel):
     overtime_rate_multiplier: Optional[float] = None
     assigned_site_ids: Optional[List[str]] = None
     reports_to: Optional[str] = None
+    landing_page: Optional[str] = None
 
 
 class UserPublic(UserBase):

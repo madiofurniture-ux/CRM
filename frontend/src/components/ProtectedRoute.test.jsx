@@ -66,3 +66,17 @@ test("a person who can see Dashboard renders it, landing or not", async () => {
   expect(navigateTo).toBeNull();
   expect(host.querySelector('[data-testid="page"]')).not.toBeNull();
 });
+
+test("an explicit launch page (Role Manager) wins even when Dashboard is also open", async () => {
+  mockUser = { role: "user", role_id: "r1", landing_page: "leads" };
+  mockAccess = () => true; // can see Dashboard too, but the chosen page still takes it
+  await mount({ page: "dashboard", landing: true });
+  expect(navigateTo).toBe("/leads");
+});
+
+test("an explicit launch page no longer open to them is dropped, not a dead end", async () => {
+  mockUser = { role: "user", role_id: "r1", landing_page: "payroll" }; // their Role lost Payroll
+  mockAccess = (p) => (Array.isArray(p) ? p : [p]).includes("quotes"); // dashboard still blocked too
+  await mount({ page: "dashboard", landing: true });
+  expect(navigateTo).toBe("/quotes"); // falls back to firstAccessiblePath, same as having no launch page set
+});
