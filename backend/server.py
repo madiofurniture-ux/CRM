@@ -906,7 +906,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
               after_write=None, module: str = None, owner_field: str = None, on_create=None,
               normalize=None, redact=None, mask=None, personal: bool = False,
               list_filters: tuple = (), entity: str = None, after_delete=None,
-              admin_writes: bool = False, write_module: str = None):
+              admin_writes: bool = False, write_module: str = None, delete_guard=None):
     """`after_write`, when given, runs after a successful create/update with the
     saved document and the acting user — for side effects that must stay in
     lockstep with this collection's own writes (e.g. leads syncing a
@@ -971,6 +971,16 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
     list stays open) but not everyone may change: create/update/delete need an
     administrator, or the named module's create/edit/delete grant. Ignored when
     `module` is given, which already gates all four routes.
+
+    `delete_guard(existing, user)` — optional async hook run right before a
+    delete actually removes the row, for a collection whose scope isn't on
+    the record itself but on a parent it belongs to (e.g. a quote line is
+    scoped by its quote's owner, not its own fields, so `owner_field` can't
+    express it). Raise HTTPException(404) to refuse exactly as `owner_field`
+    does for records outside the caller's own/team scope. Runs even when
+    `module`/`owner_field` already passed, so it layers on top rather than
+    replacing them; it always sees `existing` (fetched regardless of the
+    other flags that would otherwise decide that).
     """
     async def _check_writer(user: dict, action: str) -> None:
         if admin_writes and user.get("role") != "admin":
@@ -1103,7 +1113,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
         # Scoped so one tenant can never delete another's record by id.
         owned = tenancy.scope({"id": item_id}, collection, user)
         existing = None
-        if module or personal or entity or after_delete:
+        if module or personal or entity or after_delete or delete_guard:
             existing = await db[collection].find_one(owned, {"_id": 0})
             if not existing:
                 raise HTTPException(status_code=404, detail="Not found")
@@ -1114,6 +1124,8 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             owners = await _scope_owners(user, roles, module)
             if owners is not None and owner_field and existing.get(owner_field) not in owners:
                 raise HTTPException(status_code=404, detail="Not found")
+        if delete_guard:
+            await delete_guard(existing, user)
         res = await db[collection].delete_one(owned)
         if res.deleted_count == 0:
             raise HTTPException(status_code=404, detail="Not found")
@@ -8050,9 +8062,25 @@ async def _quote_line_after_delete(existing: dict, user: dict) -> None:
     await _refresh_quote_totals((existing or {}).get("quote_id", ""), user)
 
 
+async def _quote_line_delete_guard(existing: dict, user: dict) -> None:
+    """A line belongs to its quote, same rule as normalize_quote_line's create/update
+    check: a Role limited to its own/team's quotes cannot delete a line off someone
+    else's. quote_lines carries no owner field of its own (make_crud's generic
+    owner_field can't reach it), so this resolves the parent quote directly."""
+    if not existing or not user.get("role_id") or user.get("role") == "admin":
+        return
+    quote = await db.quotes.find_one(
+        tenancy.scope({"id": existing.get("quote_id")}, "quotes", user), {"_id": 0, "by_user": 1})
+    if not quote:
+        return
+    owners = await _scope_owners(user, await _roles_for(user), "quotes")
+    if owners is not None and quote.get("by_user") not in owners:
+        raise HTTPException(status_code=404, detail="Not found")
+
+
 make_crud(api, "quote-lines", "quote_lines", QuoteLineCreate, QuoteLine, normalize=normalize_quote_line,
           redact=_redact_quote_line, after_write=_quote_line_after_write, after_delete=_quote_line_after_delete,
-          module="quotes")
+          module="quotes", delete_guard=_quote_line_delete_guard)
 make_crud(api, "dw-openings", "dw_openings", DWOpeningCreate, DWOpening, module="quotes")
 make_crud(api, "commission-rules", "commission_rules", CommissionRuleCreate, CommissionRule, module="commissions")
 async def normalize_customer(doc: dict, existing: dict | None, user: dict) -> None:
