@@ -8301,6 +8301,11 @@ async def normalize_customer(doc: dict, existing: dict | None, user: dict) -> No
         doc.pop("phone")                      # same number, however it was typed
 
 
+async def normalize_customer_configured(doc: dict, existing: dict | None, user: dict) -> None:
+    await apply_form_rules("customer", doc, existing, user)      # judge the raw values the person sent
+    await normalize_customer(doc, existing, user)
+
+
 async def _customer_written(doc: dict, user: dict) -> None:
     # Live copies (leads, projects, meetings, calls…) follow the customer;
     # issued quotations, orders and invoices keep what they said.
@@ -8308,7 +8313,7 @@ async def _customer_written(doc: dict, user: dict) -> None:
 
 
 make_crud(api, "customers", "customers", CustomerCreate, Customer, module="customers",
-          normalize=normalize_customer, after_write=_customer_written, entity="customer")
+          normalize=normalize_customer_configured, after_write=_customer_written, entity="customer")
 # No owner-name field exists on Customer (it's a post-sale lifecycle record,
 # not something one salesperson "owns") — "own"/"team" scope on the
 # Customers module currently behaves like "all". Documented limitation, not

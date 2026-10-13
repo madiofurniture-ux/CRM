@@ -1,14 +1,14 @@
 # Configurable forms (Quick Add / Detailed Edit)
 
-Status: **slice 1 — Leads only.** The engine (`backend/forms.py`) and routes are generic by module; only `lead` is registered
-in `forms.MODULES`. Other modules are *inventoried* below but not wired. Extend one module at a time after review.
+Status: **Leads and Customers.** The engine (`backend/forms.py`) and routes are generic by module; `lead` and `customer` are registered
+in `forms.MODULES`, each with a `normalize_*_configured` wrapper that calls `apply_form_rules` first. Other modules are *inventoried* below but not wired. Extend one module at a time after review.
 
 ## 1. Audit — what exists today
 
 | Area | Source of truth | Validation | Configurable now? |
 |---|---|---|---|
 | Leads | `models.LeadBase/LeadCreate`; `server.normalize_lead`; `make_crud("leads")` | model + normalize (phone format/uniqueness, email, division, priority, follow-up date) | **Yes (this slice)** |
-| Customers | `models.CustomerCreate`; `make_crud("customers")` | model + normalize | Planned (same hook) |
+| Customers | `models.CustomerCreate`; `normalize_customer_configured` | model + normalize (phone format and uniqueness, server-assigned `code`) | **Yes** — protected: code, balance, lifetime_value, first_sale_id, customer_since, lead_id, stage, lat/lng, team_id |
 | Projects | `models.ProjectCreate`; `make_crud("projects")`; costing via `PUT /projects/{id}/costing` | model + role/financial gates (`_may_see_project_financials`) | Planned; money fields stay protected |
 | Furniture | inventory (`InventoryCreate`) and virtual catalogue items (`virtual_items`) attributes | model + picklists | Not wired; catalogue attributes already admin-managed |
 | Doors & Windows | `DWSurveyCreate`, `DWOpeningCreate` (room, type, w, h, qty, frame, glass, mesh, lintel, hardware finish, handle position, notes) | model + picklists (`PICKLIST_FIELDS`) | Not wired; areas/pricing derive server-side |
@@ -95,3 +95,9 @@ Quick Add: name, phone, division, source, requirement (reference and enquiry dat
 Detailed Edit: Contact (email, WhatsApp, location), Requirement (Budget, priority), Follow-up (date, next action, confidence),
 Notes (remarks). Every key exists in `LeadCreate`; nothing was invented. Not seeded into any tenant: an admin reviews and
 publishes it in the builder.
+
+## 6. Initial MADIO Customers layout (proposal — not published automatically)
+
+Quick Add: name, phone, division, email. Detailed Edit: Contact (company, alternate contact and phone), Address and site (address,
+Google Maps link, GSTIN), Other (source, gender, confidence, remarks). Every key exists in `CustomerCreate`. The customer number,
+balances and lifetime value are server-owned and cannot be placed on a form.

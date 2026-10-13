@@ -17,7 +17,8 @@ import useCustomFields from "@/hooks/useCustomFields";
 import api from "@/lib/api";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
-import { Compass, X, Pencil, Phone, MessageCircle, Contact, Download, Upload, FolderOpen } from "lucide-react";
+import { Compass, X, Pencil, Phone, MessageCircle, Contact, Download, Upload, FolderOpen, ListChecks } from "lucide-react";
+import FormDialog from "@/components/forms/FormDialog";
 
 const waLink = (phone, text = "") => {
   const ph = String(phone || "").replace(/\D/g, "").slice(-10);
@@ -57,6 +58,8 @@ export default function Customers() {
   const closeOverview = () => { searchParams.delete("open"); setSearchParams(searchParams, { replace: true }); };
   const [editing, setEditing] = useState(null);   // existing customer being edited, or null
   const [show, setShow] = useState(false);
+  const [quickAdd, setQuickAdd] = useState(false);       // configurable Quick Add (forms engine)
+  const [detailCustomer, setDetailCustomer] = useState(null);   // configurable Detailed Edit
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
   const [teams, setTeams] = useState([]);
@@ -166,6 +169,7 @@ export default function Customers() {
         addLabel="New Customer"
         actions={
           <>
+            {canCreate && <button onClick={() => setQuickAdd(true)} className="px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-sm font-semibold hover:bg-[var(--color-surface-muted)]" data-testid="customers-quick-add">Quick add</button>}
             <button onClick={exportCsv} title="Export CSV" className="p-2 rounded-lg hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid="customers-export"><Download size={16} /></button>
             <button onClick={() => setShowImport(true)} title="Import CSV" className="p-2 rounded-lg hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid="customers-import-open"><Upload size={16} /></button>
           </>
@@ -274,6 +278,10 @@ export default function Customers() {
                           <Pencil size={14} />
                         </button>
                       )}
+                      {canEdit && (
+                        <button onClick={() => setDetailCustomer(c)} title="Detailed edit (configurable form)" aria-label={`Detailed edit for ${c.name || "customer"}`}
+                                className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`customer-detail-${c.id}`}><ListChecks size={14} /></button>
+                      )}
                       <button
                         onClick={() => openOverview(c.id)}
                         title="Projects, payments & service"
@@ -361,6 +369,14 @@ export default function Customers() {
 
       {showImport && (
         <CsvImportModal entity="customers" onClose={() => setShowImport(false)} onImported={load} />
+      )}
+      {quickAdd && (
+        <FormDialog module="customer" endpoint="customers" title="Quick add customer" onClose={() => setQuickAdd(false)} onSaved={() => load()}
+                    fullFormLabel="Open full form"
+                    onOpenFullForm={(v) => { setQuickAdd(false); setEditing(null); setForm({ ...emptyForm, ...Object.fromEntries(Object.entries(v).filter(([k, x]) => !k.startsWith("custom:") && x !== "")) }); setShow(true); }} />
+      )}
+      {detailCustomer && (
+        <FormDialog module="customer" endpoint="customers" record={detailCustomer} title={`Details — ${detailCustomer.name || "customer"}`} onClose={() => setDetailCustomer(null)} onSaved={() => load()} />
       )}
     </>
   );

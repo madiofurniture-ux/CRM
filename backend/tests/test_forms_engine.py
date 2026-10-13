@@ -41,7 +41,7 @@ async def _seed(db):
         _user("jun", "junior", role_id="r-junior"),
         _user("out", "outsider", "admin", tenant=OTHER, pages=None),
     ])
-    full = [grant("leads", "view", "create", "edit")]
+    full = [grant("leads", "view", "create", "edit"), grant("customers", "view", "create", "edit")]
     await db.roles.insert_many([
         {"id": "r-sales", "tenant_id": TENANT, "name": "Sales", "permissions": full},
         {"id": "r-junior", "tenant_id": TENANT, "name": "Junior", "permissions": full},
@@ -330,3 +330,81 @@ def test_a_division_form_overrides_the_all_divisions_form(world):
     publish(client, mine, division="MAP")
     assert _do(client, "rep", "POST", "/api/leads", lead(division="Furniture")).status_code == 200
     assert _do(client, "rep", "POST", "/api/leads", lead(phone="9000000030", division="MAP")).status_code == 422
+
+
+# ── Customers use the same engine and hook ────────────────────────────────────────────────────────
+
+def customer(**extra):
+    return {"name": "Test Customer", "phone": "9000100001", "division": "Furniture", **extra}
+
+
+def cpublish(client, c, division=""):
+    assert _do(client, "boss", "PUT", "/api/forms/customer/draft", {"division": division, "config": c}).status_code == 200
+    r = _do(client, "boss", "POST", f"/api/forms/customer/publish?division={division}")
+    assert r.status_code == 200, r.text
+
+
+def test_customer_protected_fields_are_not_offered_or_accepted():
+    keys = {c["key"] for c in forms.catalog("customer")}
+    assert not keys & {"code", "balance", "lifetime_value", "first_sale_id", "customer_since", "lead_id", "stage", "lat", "lng", "tenant_id"}
+    assert {"name", "phone", "address", "gstin", "alt_phone", "maps_url"} <= keys
+    c = forms.default_config("customer")
+    c["fields"].append({**c["fields"][0], "key": "balance"})
+    with pytest.raises(forms.FormConfigError):
+        forms.validate_config("customer", c, [], set())
+
+
+def test_customer_quick_and_detail_views(world):
+    client, _ = world
+    q = {f["key"] for f in _do(client, "rep", "GET", "/api/forms/customer/config?mode=quick").json()["fields"]}
+    d = {f["key"] for f in _do(client, "rep", "GET", "/api/forms/customer/config?mode=detail").json()["fields"]}
+    assert q == {"name", "phone", "division", "email"} and q < d and "gstin" in d
+
+
+def test_customer_form_rules_apply_on_create_and_partial_edit(world):
+    client, _ = world
+    c = forms.default_config("customer")
+    f = next(x for x in c["fields"] if x["key"] == "gstin")
+    f["required"], f["quick"] = True, True
+    cpublish(client, c)
+    assert _do(client, "rep", "POST", "/api/customers", customer()).status_code == 422
+    r = _do(client, "rep", "POST", "/api/customers", customer(gstin="36ABCDE1234F1Z5", address="Kondapur"))
+    assert r.status_code == 200, r.text
+    cid = r.json()["id"]
+    code = r.json()["code"]
+    assert _do(client, "rep", "PUT", f"/api/customers/{cid}", {"remarks": "VIP"}).status_code == 200
+    got = {x["id"]: x for x in _do(client, "rep", "GET", "/api/customers").json()}[cid]
+    assert got["address"] == "Kondapur" and got["gstin"] == "36ABCDE1234F1Z5" and got["code"] == code
+
+
+def test_customer_role_limit_and_readonly(world):
+    client, _ = world
+    cid = _do(client, "rep", "POST", "/api/customers", customer(address="Old")).json()["id"]
+    c = forms.default_config("customer")
+    next(x for x in c["fields"] if x["key"] == "address")["edit_roles"] = ["r-sales"]
+    next(x for x in c["fields"] if x["key"] == "company")["readonly"] = True
+    cpublish(client, c)
+    assert _do(client, "junior", "PUT", f"/api/customers/{cid}", {"address": "New"}).status_code == 403
+    assert _do(client, "rep", "PUT", f"/api/customers/{cid}", {"address": "New"}).status_code == 200
+    assert _do(client, "boss", "PUT", f"/api/customers/{cid}", {"company": "Acme"}).status_code == 403
+
+
+def test_a_customer_form_cannot_change_money_or_numbering_through_the_api(world):
+    client, _ = world
+    cpublish(client, forms.default_config("customer"))
+    cid = _do(client, "rep", "POST", "/api/customers", customer()).json()["id"]
+    before = {x["id"]: x for x in _do(client, "rep", "GET", "/api/customers").json()}[cid]
+    _do(client, "rep", "PUT", f"/api/customers/{cid}", {"code": "C-9999", "remarks": "x"})
+    after = {x["id"]: x for x in _do(client, "rep", "GET", "/api/customers").json()}[cid]
+    assert after["code"] == before["code"]
+
+
+def test_customer_and_lead_forms_are_independent_and_company_scoped(world):
+    client, db = world
+    c = forms.default_config("customer")
+    next(x for x in c["fields"] if x["key"] == "address")["required"] = True
+    next(x for x in c["fields"] if x["key"] == "address")["quick"] = True
+    cpublish(client, c)
+    assert _do(client, "rep", "POST", "/api/leads", lead()).status_code == 200            # the lead form is unaffected
+    assert _do(client, "outsider", "GET", "/api/forms/customer/admin").json()["published"] is None
+    assert asyncio.run(db.form_configs.count_documents({"tenant_id": OTHER})) == 0

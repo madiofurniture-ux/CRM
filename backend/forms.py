@@ -34,6 +34,7 @@ PROTECTED = set(wf._HIDDEN_FIELDS) | set(wf._UNSETTABLE_FIELDS) | {
     "customer_id", "project_id", "visitor_id", "architect_id", "architect_name", "team_id", "assigned_to_id", "attended_by",
     "log", "remarks_history", "shortlist", "custom_fields", "stage_history", "stage_entered_at", "created_by_id", "closed_at",
     "discount", "discount_pct", "tax_pct", "transport", "round_off", "priced_by_lines", "financial_summary", "sections",
+    "code", "customer_since", "first_sale_id", "lifetime_value", "balance", "lead_id", "lat", "lng",
     "layout_config", "template_id", "line_items", "valid_until", "approval_note", "next_follow_up",
 }
 
@@ -41,9 +42,11 @@ PROTECTED = set(wf._HIDDEN_FIELDS) | set(wf._UNSETTABLE_FIELDS) | {
 MODULES = {
     "lead": {"label": "Leads", "model": "LeadCreate", "permission": "leads", "entity": "lead", "division_field": "division",
              "name_field": "name"},
+    "customer": {"label": "Customers", "model": "CustomerCreate", "permission": "customers", "entity": "customer",
+                 "division_field": "division", "name_field": "name"},
 }
 
-TEXTAREA = {"requirement", "remarks", "description", "notes", "note", "next_action", "location"}
+TEXTAREA = {"address", "requirement", "remarks", "description", "notes", "note", "next_action", "location"}
 PHONE = {"phone", "whatsapp", "alt_phone"}
 EMAIL = {"email"}
 
@@ -278,6 +281,15 @@ DEFAULTS = {
             ("value", "requirement", False, {"label": "Budget"}), ("priority", "requirement", False),
             ("follow_up_date", "followup", False), ("next_action", "followup", False), ("confidence_level", "followup", False),
             ("remarks", "notes", False),
+        ],
+    },
+    "customer": {
+        "sections": [("contact", "Contact"), ("address", "Address and site"), ("other", "Other")],
+        "fields": [
+            ("name", "contact", True), ("phone", "contact", True), ("division", "contact", True), ("email", "contact", True),
+            ("company", "contact", False), ("alt_contact_name", "contact", False), ("alt_phone", "contact", False),
+            ("address", "address", False), ("maps_url", "address", False, {"label": "Google Maps link"}), ("gstin", "address", False, {"label": "GSTIN"}),
+            ("source", "other", False), ("gender", "other", False), ("confidence_level", "other", False), ("remarks", "other", False),
         ],
     },
 }
