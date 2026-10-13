@@ -25,6 +25,9 @@ import uuid
 
 PRODUCTION_HOSTS = ("madio-crm-api.onrender.com", "crm.madio.in", "crm-9p8.pages.dev", "madio.in")
 ADMIN = {"username": os.environ.get("E2E_ADMIN_USER", "admin"), "pin": os.environ.get("E2E_ADMIN_PIN", "")}
+# storage/roleless_access/commit on /api/ready need this (optional; set READY_TOKEN the same
+# on the staging service and here, or those three checks below are skipped rather than failed).
+READY_TOKEN = os.environ.get("READY_TOKEN", "")
 USER = {"username": os.environ.get("E2E_USER_USER", "mf"), "pin": os.environ.get("E2E_USER_PIN", "")}
 RUN = uuid.uuid4().hex[:6]
 BASE = ""
@@ -101,7 +104,7 @@ def main():
     if any(h in host for h in PRODUCTION_HOSTS):
         print(f"REFUSED: {host} looks like production. This script writes records; use staging.")
         return 2
-    s, ready, _ = call("GET", "/api/ready")
+    s, ready, _ = call("GET", "/api/ready", headers={"X-Ready-Token": READY_TOKEN} if READY_TOKEN else None)
     if s != 200 or not isinstance(ready, dict):
         print(f"cannot reach {BASE}/api/ready ({s})")
         return 2
@@ -119,8 +122,11 @@ def main():
     s, h, _ = call("GET", "/api/health")
     check("GET /api/health answers", s == 200, f"{s}")
     check("/api/ready: database ok", ready.get("mongo") == "ok", str(ready)[:120])
-    check("the Role-less bridge is off (ALLOW_ROLELESS_ACCOUNTS unset)", ready.get("roleless_access") is False, str(ready.get("roleless_access")))
-    check("storage is reported", isinstance(ready.get("storage"), dict), str(ready.get("storage")))
+    if READY_TOKEN:
+        check("the Role-less bridge is off (ALLOW_ROLELESS_ACCOUNTS unset)", ready.get("roleless_access") is False, str(ready.get("roleless_access")))
+        check("storage is reported", isinstance(ready.get("storage"), dict), str(ready.get("storage")))
+    else:
+        print("  (set READY_TOKEN to also check roleless_access and storage)")
 
     # 2 ---------------------------------------------------------------------------------------------------------
     step(2, "Administrator signs in")

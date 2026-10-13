@@ -19,6 +19,12 @@ services:
         generateValue: true
       - key: CORS_ORIGINS       # e.g. https://crm.madiofurniture.com
         sync: false
+      # Optional. Unset, GET /api/ready answers with no sign-in and no secret: status, a live
+      # Mongo ping, environment, version — nothing else. Set this to see storage backend,
+      # whether the roleless-account bridge is on, and the running commit too, by sending it
+      # back as the X-Ready-Token header (an uptime monitor or you, checking a deploy landed).
+      - key: READY_TOKEN
+        sync: false
       # File storage in SharePoint (docs/SHAREPOINT.md). Until these are set,
       # uploads are REFUSED (503): the server disk is wiped on every deploy and
       # restart, so a file saved there would be lost while still showing in the CRM.

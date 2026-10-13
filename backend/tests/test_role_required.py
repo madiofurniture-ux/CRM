@@ -150,12 +150,30 @@ def test_sign_in_says_so_too(world, monkeypatch):
 
 def test_the_transitional_switch_is_visible_and_restores_old_access(world, monkeypatch):
     client, _ = world
-    assert client.get("/api/ready").json()["roleless_access"] is False
+    # roleless_access is a fingerprinting aid on an unauthenticated route, so it's behind
+    # READY_TOKEN (see test_ready_detail_fields_need_a_token below for the gate itself).
+    monkeypatch.setattr(server, "READY_TOKEN", "t-secret")
+    h = {"X-Ready-Token": "t-secret"}
+    assert client.get("/api/ready", headers=h).json()["roleless_access"] is False
     monkeypatch.setattr(permissions, "ROLELESS_ACCESS", True)
-    assert client.get("/api/ready").json()["roleless_access"] is True
+    assert client.get("/api/ready", headers=h).json()["roleless_access"] is True
     assert _do(client, "none", "GET", "/api/leads").status_code == 200
     assert _do(client, "none", "GET", "/api/auth/me").json()["needs_role"] is False
     assert _do(client, "gone", "GET", "/api/leads").status_code == 403         # a missing Role is never unrestricted
+
+
+def test_ready_detail_fields_need_a_token(world, monkeypatch):
+    """storage, roleless_access and commit used to be readable by anyone, no sign-in needed —
+    a fingerprinting aid for free. They're folded into the body only with the right token."""
+    client, _ = world
+    plain = client.get("/api/ready").json()
+    assert set(plain) == {"status", "mongo", "environment", "version"}
+    assert client.get("/api/ready", headers={"X-Ready-Token": "whatever"}).json() == plain   # unset token: never on
+    monkeypatch.setattr(server, "READY_TOKEN", "t-secret")
+    assert client.get("/api/ready").json() == plain                                           # no header: still off
+    assert client.get("/api/ready", headers={"X-Ready-Token": "wrong"}).json() == plain        # wrong token: still off
+    full = client.get("/api/ready", headers={"X-Ready-Token": "t-secret"}).json()
+    assert {"storage", "roleless_access", "commit"} <= set(full)
 
 
 # --- assigning roles ---------------------------------------------------------------------------
@@ -332,8 +350,10 @@ def test_the_preview_and_apply_can_leave_delete_out(world):
 
 def test_ready_shows_which_commit_is_running(world, monkeypatch):
     client, _ = world
+    monkeypatch.setattr(server, "READY_TOKEN", "t-secret")
+    h = {"X-Ready-Token": "t-secret"}
     monkeypatch.setenv("RENDER_GIT_COMMIT", "0123456789abcdef0123")
-    assert client.get("/api/ready").json()["commit"] == "0123456789ab"
+    assert client.get("/api/ready", headers=h).json()["commit"] == "0123456789ab"
     monkeypatch.delenv("RENDER_GIT_COMMIT")
     monkeypatch.delenv("GIT_COMMIT", raising=False)
-    assert client.get("/api/ready").json()["commit"] == ""
+    assert client.get("/api/ready", headers=h).json()["commit"] == ""

@@ -190,11 +190,20 @@ async def health():
     return {"status": "ok", "environment": APP_ENV, "version": APP_VERSION}
 
 
+READY_TOKEN = os.environ.get("READY_TOKEN", "")   # unset = the detail fields below stay off for everyone
+
+
 @api.get("/ready")
-async def ready():
+async def ready(request: Request):
     """Liveness (/health) only proves the process started; a deploy that
     can't reach Mongo still returns 200 there. This actually pings the DB,
-    so an orchestrator can tell "up" from "can serve traffic" apart."""
+    so an orchestrator can tell "up" from "can serve traffic" apart.
+
+    No secret value lives here, but storage backend, roleless-account state and the
+    running commit are still a fingerprinting aid for anyone probing this URL with no
+    sign-in at all — so they're behind READY_TOKEN (optional; set it in the dashboard
+    and send it as X-Ready-Token to get them). Unset, this route answers exactly what
+    /health already does, just with a live Mongo check behind it."""
     try:
         await db.command("ping")
         mongo_ok = True
@@ -202,13 +211,14 @@ async def ready():
         mongo_ok = False
         logger.warning(f"/ready: Mongo ping failed: {e}")
     body = {"status": "ok" if mongo_ok else "degraded", "mongo": "ok" if mongo_ok else "unreachable",
-            "environment": APP_ENV, "version": APP_VERSION,
-            # Where uploads go and whether they will survive a restart. No secrets, so it is safe to
-            # show on this open route; an uptime monitor can alert on persistent=false.
-            "storage": {"backend": storage._backend(), "persistent": storage.persistent()},
-            "roleless_access": perm.ROLELESS_ACCESS,
+            "environment": APP_ENV, "version": APP_VERSION}
+    if READY_TOKEN and hmac.compare_digest(str(request.headers.get("x-ready-token") or ""), READY_TOKEN):
+        body.update(
+            # Where uploads go and whether they will survive a restart.
+            storage={"backend": storage._backend(), "persistent": storage.persistent()},
+            roleless_access=perm.ROLELESS_ACCESS,
             # Render sets RENDER_GIT_COMMIT for every deploy: shows which commit is actually running.
-            "commit": (os.environ.get("RENDER_GIT_COMMIT") or os.environ.get("GIT_COMMIT") or "")[:12]}
+            commit=(os.environ.get("RENDER_GIT_COMMIT") or os.environ.get("GIT_COMMIT") or "")[:12])
     if not mongo_ok:
         raise HTTPException(status_code=503, detail=body)
     return body

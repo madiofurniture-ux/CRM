@@ -119,12 +119,17 @@ def test_the_catalogue_upload_is_refused_the_same_way(world, monkeypatch):
 def test_the_health_check_reports_where_files_go_without_failing(world, monkeypatch):
     client, _, _ = world
     monkeypatch.setenv("RENDER", "true")
-    r = client.get("/api/ready")
+    # The storage/roleless_access/commit fields are a fingerprinting aid on an otherwise
+    # unauthenticated route, so they only show up with the right token (test_role_required
+    # covers the gate itself; this test just needs to see the fields it's checking).
+    monkeypatch.setattr(server, "READY_TOKEN", "t-secret")
+    h = {"X-Ready-Token": "t-secret"}
+    r = client.get("/api/ready", headers=h)
     body = r.json()
     assert r.status_code == 200 and body["status"] == "ok"
     assert body["storage"] == {"backend": "local", "persistent": False}
     monkeypatch.setenv("STORAGE_LOCAL_IS_PERSISTENT", "1")
-    assert client.get("/api/ready").json()["storage"] == {"backend": "local", "persistent": True}
+    assert client.get("/api/ready", headers=h).json()["storage"] == {"backend": "local", "persistent": True}
 
 
 # --- S3 -------------------------------------------------------------------------------
