@@ -30,7 +30,8 @@ def test_templates_endpoint_returns_all_click_to_chat_contexts():
     asyncio.run(run())
 
 
-def test_click_logs_manual_send_with_distinct_status():
+def test_click_logs_that_the_chat_was_opened_not_that_a_message_was_sent():
+    # The CRM only knows staff opened WhatsApp with the text filled in; whether they pressed send is unknowable.
     async def run():
         result = await server.log_whatsapp_click(
             {"context": "quote-shared", "to": "9999999999", "customer_name": "Asha",
@@ -39,7 +40,7 @@ def test_click_logs_manual_send_with_distinct_status():
         )
         assert result == {"ok": True}
         logged = await server.db.notification_logs.find_one({"to": "9999999999"})
-        assert logged["status"] == "Sent (manual)"
+        assert logged["status"] == "Opened in WhatsApp"
         assert logged["ref_id"] == "Q-100"
         assert "Asha" in logged["message"]
     asyncio.run(run())

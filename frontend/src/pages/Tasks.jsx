@@ -109,6 +109,8 @@ export default function Tasks() {
               <div key={t.id} className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-4 flex items-start gap-3 hover:shadow-sm transition" data-testid={`task-${t.id}`}>
                 <button
                   onClick={() => toggle(t)}
+                  aria-label={t.done ? `Mark "${t.title}" not done` : `Mark "${t.title}" done`}
+                  aria-pressed={Boolean(t.done)}
                   className={`w-5 h-5 rounded-md border-2 flex items-center justify-center shrink-0 mt-0.5 transition ${t.done ? "bg-[var(--moss)] border-[var(--moss)]" : "border-[var(--border)] hover:border-[var(--brand)]"}`}
                   data-testid={`task-toggle-${t.id}`}
                 >
@@ -127,7 +129,7 @@ export default function Tasks() {
                   </div>
                 </div>
                 <StageBadge stage={t.priority} />
-                <button onClick={() => remove(t.id)} className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={13} /></button>
+                <button onClick={() => remove(t.id)} aria-label={`Delete task ${t.title}`} className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={13} /></button>
               </div>
             );
           })}
@@ -140,7 +142,7 @@ export default function Tasks() {
           <div className="bg-white rounded-xl border w-full max-w-xl max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between px-5 py-4 border-b">
               <h3 className="font-heading font-semibold text-lg">New Task</h3>
-              <button onClick={() => setShow(false)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)]"><X size={16} /></button>
+              <button onClick={() => setShow(false)} aria-label="Close" className="p-1.5 rounded-md hover:bg-[var(--surface-hover)]"><X size={16} /></button>
             </div>
             <div className="p-5 grid grid-cols-2 gap-4">
               <div className="col-span-2">
@@ -153,7 +155,7 @@ export default function Tasks() {
               </div>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Priority</label>
-                <select value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm">{PRIORITIES.map((p) => <option key={p}>{p}</option>)}</select>
+                <select aria-label="Priority" value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm">{PRIORITIES.map((p) => <option key={p}>{p}</option>)}</select>
               </div>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Category</label>

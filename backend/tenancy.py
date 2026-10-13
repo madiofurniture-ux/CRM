@@ -83,6 +83,8 @@ TENANT_COLLECTIONS = {
     "settings", "workflows", "attendance", "vendors", "floors",
     # Flows (flows.py): definitions and their run log.
     "flows", "flow_runs",
+    # Architect Studio moodboards (server.py "ARCHITECT STUDIO"); items refer to products by code.
+    "moodboards",
     "commission_rules", "commission_payouts",
     "teams", "roles", "audit_log", "notification_logs",
     # Call log (cold calls etc.) — server.py "Call log" section.

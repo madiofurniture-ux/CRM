@@ -9,7 +9,7 @@ import { TenantConfigProvider } from "@/context/TenantConfigContext";
 import PrivacyPinModal from "@/components/PrivacyPinModal";
 import ProtectedRoute from "@/components/ProtectedRoute";
 import Layout from "@/components/Layout";
-import { UI_THEME } from "@/lib/featureFlags";
+import { UI_THEME, UI_SHELL } from "@/lib/featureFlags";
 
 // Login is the only screen every visitor needs before auth, so it stays in
 // the main bundle. Everything past it loads on demand — the app was
@@ -82,6 +82,8 @@ const Service = lazy(() => import("@/pages/Service"));
 const Catalogues = lazy(() => import("@/pages/Catalogues"));
 const VendorBrochures = lazy(() => import("@/pages/VendorBrochures"));
 const VirtualCatalogue = lazy(() => import("@/pages/VirtualCatalogue"));
+const ArchitectStudio = lazy(() => import("@/pages/ArchitectStudio"));
+const Moodboards = lazy(() => import("@/pages/Moodboards"));
 const PublicCatalogue = lazy(() => import("@/pages/PublicCatalogue"));
 const FollowUps = lazy(() => import("@/pages/FollowUps"));
 
@@ -99,6 +101,7 @@ function App() {
   // rule in index.css's [data-ui-theme="light"] block keys off.
   useEffect(() => {
     document.documentElement.setAttribute("data-ui-theme", UI_THEME);
+    document.documentElement.setAttribute("data-ui-shell", UI_SHELL);
   }, []);
 
   return (
@@ -152,6 +155,9 @@ function App() {
           <Route path="/projects" element={<ProtectedRoute page="projects"><Layout><Projects /></Layout></ProtectedRoute>} />
           <Route path="/projects/:id" element={<ProtectedRoute page="projects"><Layout><ProjectPage /></Layout></ProtectedRoute>} />
           <Route path="/catalogues" element={<ProtectedRoute page="quotes"><Layout><Catalogues /></Layout></ProtectedRoute>} />
+          <Route path="/architect-studio" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><ArchitectStudio /></Layout></ProtectedRoute>} />
+          <Route path="/architect-studio/boards" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><Moodboards /></Layout></ProtectedRoute>} />
+          <Route path="/architect-studio/boards/:id" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><Moodboards /></Layout></ProtectedRoute>} />
           <Route path="/virtual-catalogue" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><VirtualCatalogue /></Layout></ProtectedRoute>} />
           <Route path="/vendor-brochures" element={<ProtectedRoute page="quotes"><Layout><VendorBrochures /></Layout></ProtectedRoute>} />
           <Route path="/service" element={<ProtectedRoute page="projects"><Layout><Service /></Layout></ProtectedRoute>} />

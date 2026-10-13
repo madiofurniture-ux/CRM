@@ -28,12 +28,15 @@ security patch. It is reported as SKIPPED, not silently dropped.
 import argparse
 import datetime
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
 import uuid
 
-ADMIN = {"username": "admin", "pin": "1234"}
+# Same overrides as test_api_e2e.py: the CI job seeds throwaway PINs (seed.py never
+# hardcodes one) and passes them in; run by hand, SEED_PINS=Admin:1234 matches the default.
+ADMIN = {"username": os.environ.get("E2E_ADMIN_USER", "admin"), "pin": os.environ.get("E2E_ADMIN_PIN", "1234")}
 TODAY = datetime.date.today().isoformat()
 
 # endpoint -> key holding the list, or None when the body is itself a list
@@ -43,8 +46,7 @@ ENDPOINTS = [
     ("/api/tasks", None), ("/api/invoices", None), ("/api/meets", None),
     ("/api/petty-cash", None), ("/api/projects", None), ("/api/payments", None),
     ("/api/stock-movements", None), ("/api/dw-surveys", None),
-    ("/api/outstanding", "*"), ("/api/reports", "*"), ("/api/alerts", "*"),
-    ("/api/analytics/inventory", "*"), ("/api/dashboard/stats", "*"),
+    ("/api/outstanding", "*"), ("/api/alerts", "*"), ("/api/analytics/inventory", "*"),
     # Canonical CRM v1 + HR (backend/api_canonical.py, backend/api_hr.py) —
     # same tenant_id chokepoint, added when those routers were built.
     ("/api/v1/leads?brand_id=navaki", None),
@@ -52,6 +54,17 @@ ENDPOINTS = [
     ("/api/v1/payroll", None),
     ("/api/v1/accounts?brand_id=navaki", None),
     ("/api/v1/contacts?brand_id=navaki", None),
+]
+
+# Endpoints that return totals, not records, so "does B see A's rows" cannot judge them:
+# (path, dotted field). Tenant A is seeded with a sale and a quote that make each of these
+# non-zero; tenant B owns nothing, so every one of them must read exactly 0 for B.
+NUMERIC = [
+    ("/api/dashboard/stats", "total_sales"), ("/api/dashboard/stats", "outstanding"),
+    ("/api/dashboard/stats", "pipeline_value"),
+    ("/api/outstanding", "sales_outstanding"),
+    ("/api/analytics/revenue", "total"), ("/api/analytics/pipeline", "total"),
+    ("/api/reports", "divisions.TOTAL.qval"), ("/api/reports", "divisions.TOTAL.due"),
 ]
 
 # One record seeded into tenant A per collection named in the P0 patch spec
@@ -67,13 +80,40 @@ WRITE_ENDPOINTS = {
     },
     "quotes": {
         "create": "/api/quotes",
-        "payload": lambda tag: {"quote_no": f"Q-ISO-{tag}", "date": TODAY, "customer": f"Iso {tag}"},
+        "payload": lambda tag: {"quote_no": f"Q-ISO-{tag}", "date": TODAY, "customer": f"Iso {tag}",
+                                 "value": 750000, "stage": "Quoted", "division": "Furniture"},
         "put": lambda i: f"/api/quotes/{i}", "delete": lambda i: f"/api/quotes/{i}",
     },
     "sales": {
         "create": "/api/sales",
-        "payload": lambda tag: {"sale_no": f"S-ISO-{tag}", "date": TODAY, "customer": f"Iso {tag}"},
+        "payload": lambda tag: {"sale_no": f"S-ISO-{tag}", "date": TODAY, "customer": f"Iso {tag}",
+                                 "value": 500000, "balance": 500000, "division": "Furniture"},
         "put": lambda i: f"/api/sales/{i}", "delete": lambda i: f"/api/sales/{i}",
+    },
+    "architects": {
+        "create": "/api/architects",
+        "payload": lambda tag: {"name": f"Iso Architect {tag}"},
+        "put": lambda i: f"/api/architects/{i}", "delete": lambda i: f"/api/architects/{i}",
+    },
+    "tasks": {
+        "create": "/api/tasks",
+        "payload": lambda tag: {"title": f"Iso Task {tag}"},
+        "put": lambda i: f"/api/tasks/{i}", "delete": lambda i: f"/api/tasks/{i}",
+    },
+    "invoices": {
+        "create": "/api/invoices",
+        "payload": lambda tag: {"date": TODAY, "customer": f"Iso {tag}"},
+        "put": lambda i: f"/api/invoices/{i}", "delete": lambda i: f"/api/invoices/{i}",
+    },
+    "meets": {
+        "create": "/api/meets",
+        "payload": lambda tag: {"title": f"Iso Meet {tag}", "date": TODAY},
+        "put": lambda i: f"/api/meets/{i}", "delete": lambda i: f"/api/meets/{i}",
+    },
+    "petty_cash": {
+        "create": "/api/petty-cash",
+        "payload": lambda tag: {"date": TODAY},
+        "put": lambda i: f"/api/petty-cash/{i}", "delete": lambda i: f"/api/petty-cash/{i}",
     },
     "visitors": {
         "create": "/api/visitors",
@@ -95,9 +135,18 @@ WRITE_ENDPOINTS = {
         "payload": lambda tag: {"date": TODAY, "amount": 100},
         "delete": lambda i: f"/api/payments/{i}",
     },
+    # Inventory before stock_movements: a movement must name a product that exists in the
+    # caller's own tenant (create_stock_movement rejects an unknown SKU with 400), and the
+    # tenant's inventory has to hold a record for its read isolation to be provable.
+    # vendor_code is mandatory on create (models.InventoryCreate).
+    "inventory": {
+        "create": "/api/inventory",
+        "payload": lambda tag: {"sku": f"ISO-{tag}", "name": f"Iso Item {tag}", "vendor_code": "ISO", "qty": 5},
+        "put": lambda i: f"/api/inventory/{i}", "delete": lambda i: f"/api/inventory/{i}",
+    },
     "stock_movements": {
         "create": "/api/stock-movements",
-        "payload": lambda tag: {"product_id": f"SKU-{tag}", "qty": 1},
+        "payload": lambda tag: {"product_id": f"ISO-{tag}", "qty": 1},
         "delete": lambda i: f"/api/stock-movements/{i}",
     },
     "crm_leads": {
@@ -160,7 +209,7 @@ def _records(v):
     """
     if not isinstance(v, list):
         return 0
-    return sum(1 for x in v if isinstance(x, dict) and ("id" in x or "_id" in x))
+    return sum(1 for x in v if isinstance(x, dict) and ("id" in x or "_id" in x or "record_id" in x))
 
 
 def count(payload, key):
@@ -232,6 +281,15 @@ def main():
             continue
         created[coll] = resp["id"]
 
+    # Tenant A also runs payroll for its own admin now, so there is a persisted payroll
+    # period for /api/v1/payroll to leak (the cross-tenant lookup is attacked further down).
+    s, my_users = call(base, "GET", "/api/auth/users", None, token_a)
+    a_employee_id = my_users[0]["id"] if s == 200 and my_users else None
+    payroll_self_status = None
+    if a_employee_id:
+        payroll_self_status, _ = call(base, "POST", "/api/v1/payroll/calculate",
+                                      {"employee_id": a_employee_id, "period_start": TODAY, "period_end": TODAY}, token_a)
+
     print("SKIPPED  activities                 no write endpoint exists in the live app\n")
 
     if seed_failures:
@@ -271,6 +329,27 @@ def main():
             ok.append((path, f"{a} vs {b}"))
         else:
             leaks.append((path, f"tenant B sees {a}, tenant A has {b}"))
+
+    # ── totals: tenant A's sale and quote make these non-zero; tenant B must read 0 ──
+    def dig(body, dotted):
+        for part in dotted.split("."):
+            body = body.get(part) if isinstance(body, dict) else None
+        return body if isinstance(body, (int, float)) else None
+
+    for path, field in NUMERIC:
+        s1, mine = call(base, "GET", path, None, token_b)
+        s2, theirs = call(base, "GET", path, None, token_a)
+        label = f"{path} [{field}]"
+        if s1 >= 400 or s2 >= 400:
+            unproven.append((label, f"HTTP {s1}/{s2}"))
+            continue
+        a, b = dig(mine, field), dig(theirs, field)
+        if a is None or b is None or b == 0:
+            unproven.append((label, "tenant A's figure is 0 or missing, nothing to leak"))
+        elif a == 0:
+            ok.append((label, f"{a} vs {b}"))
+        else:
+            leaks.append((label, f"tenant B sees {a}, tenant A has {b}"))
 
     for p, why in ok:
         print(f"  PASS   {p:<32} isolated ({why})")
@@ -323,15 +402,11 @@ def main():
     # calculate payroll — i.e. read salary figures — for tenant A's staff by
     # guessing/knowing their user id. This is a regression test for exactly
     # that bug (found and fixed in api_hr.py's payroll_calculate).
-    s, my_users = call(base, "GET", "/api/auth/users", None, token_a)
-    a_employee_id = my_users[0]["id"] if s == 200 and my_users else None
     if not a_employee_id:
         write_fail.append(("payroll_cross_tenant", "could not fetch tenant A's own user id", s))
     else:
-        s_self, _ = call(base, "POST", "/api/v1/payroll/calculate",
-                          {"employee_id": a_employee_id, "period_start": TODAY, "period_end": TODAY}, token_a)
-        if s_self != 200:
-            write_fail.append(("payroll_cross_tenant", "tenant A calculating its OWN payroll failed", s_self))
+        if payroll_self_status != 200:
+            write_fail.append(("payroll_cross_tenant", "tenant A calculating its OWN payroll failed", payroll_self_status))
         s_cross, body_cross = call(base, "POST", "/api/v1/payroll/calculate",
                                     {"employee_id": a_employee_id, "period_start": TODAY, "period_end": TODAY}, token_b)
         if s_cross != 404:

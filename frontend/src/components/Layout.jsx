@@ -3,7 +3,8 @@ import Header from "@/components/Header";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import LightAppShell from "@/components/light/LightAppShell";
 import LightningShell from "@/components/lightning/LightningShell";
-import { IS_LIGHT_THEME, IS_LIGHTNING } from "@/lib/featureFlags";
+import ModernShell from "@/components/modern/ModernShell";
+import { IS_LIGHT_THEME, IS_LIGHTNING, IS_MODERN } from "@/lib/featureFlags";
 
 const IS_STAGING = process.env.REACT_APP_ENV === "staging";
 
@@ -19,6 +20,15 @@ export default function Layout({ children }) {
       STAGING / TEST — not production data
     </div>
   );
+
+  if (IS_MODERN) {
+    return (
+      <>
+        {stagingBanner}
+        <ModernShell>{page}</ModernShell>
+      </>
+    );
+  }
 
   if (IS_LIGHTNING) {
     return (

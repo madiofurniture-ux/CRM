@@ -8,12 +8,12 @@ import { Link } from "react-router-dom";
 export default function MetricCard({ label, value, sub, to, loading = false }) {
   const body = (
     <div
-      className={`bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-lg)] p-4 ${
+      className={`bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-lg)] p-4 shadow-[var(--shadow-card)] ${
         to ? "hover:border-[var(--color-primary)] transition-colors" : ""
       }`}
       data-testid={`metric-${label}`}
     >
-      <div className="text-[10px] font-mono uppercase tracking-widest text-[var(--color-text-muted)] mb-2">
+      <div className="text-xs font-semibold text-[var(--color-text-muted)] mb-2">
         {label}
       </div>
       {loading ? (
@@ -23,7 +23,7 @@ export default function MetricCard({ label, value, sub, to, loading = false }) {
         </>
       ) : (
         <>
-          <div className="text-xl font-bold text-[var(--color-text)] font-mono tabular-nums">
+          <div className="text-2xl font-bold text-[var(--color-navy)] tabular-nums tracking-tight">
             {value == null ? "Not configured" : value}
           </div>
           {sub && <div className="text-xs text-[var(--color-text-muted)] mt-1">{sub}</div>}

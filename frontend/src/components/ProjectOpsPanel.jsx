@@ -230,6 +230,11 @@ function MoneyTab({ project, data, reload }) {
       )}
       <Link to="/payments" className="inline-flex text-xs font-medium text-[var(--brand)] hover:underline">Record a payment →</Link>
 
+      {c.restricted ? (
+        <p className="pt-2 border-t border-[var(--border-light)] text-xs text-[var(--ink-3)]" data-testid="costing-restricted">
+          Cost and margin are shown to finance and cost-authorised staff only.
+        </p>
+      ) : (
       <div className="pt-2 border-t border-[var(--border-light)]">
         <div className="flex items-center justify-between mb-2">
           <div className="text-[11px] uppercase tracking-wider text-[var(--ink-3)] font-semibold">
@@ -287,6 +292,7 @@ function MoneyTab({ project, data, reload }) {
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

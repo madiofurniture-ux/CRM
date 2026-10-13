@@ -91,6 +91,8 @@ class UserUpdate(BaseModel):
 class UserPublic(UserBase):
     id: str
     created_at: str
+    # Computed at sign-in: true when this person has no valid Role, so every module is closed to them.
+    needs_role: bool = False
 
 
 class LoginRequest(BaseModel):

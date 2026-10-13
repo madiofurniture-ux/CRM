@@ -1,0 +1,123 @@
+# Staging deployment checklist and 20-step smoke test
+
+Nothing here has been run on staging: the sandbox cannot reach Render or Cloudflare, and deploying needs your
+approval. The automated half (steps 1 to 18) **has** been run against a throwaway local server (91 checks, 0 failed)
+and now runs on every commit in CI, so the script itself is known to work. **Production is never touched.**
+
+**Commit under test:** the head of `claude/release-hardening-2026-10`. Print it with `git rev-parse origin/claude/release-hardening-2026-10`;
+after deploying, `GET /api/ready` shows `"commit"` (the first 12 characters Render reports) and it must equal that.
+
+## Part A. Staging deployment checklist
+
+### A1. What exists
+Render service `madio-crm-api-staging` (`srv-daa8o5qjnfac73fs23bg`, free plan, one instance,
+`https://madio-crm-api-staging.onrender.com`, health check `/api/health`), auto-deploying `main`. `server.py` refuses to start
+with `APP_ENV=staging` unless `DB_NAME` contains `staging`.
+
+### A2. Approval and deploy (owner)
+| # | Do | Evidence |
+|---|---|---|
+| A2.1 | Approve, in writing, deploying this commit to **staging only** | your message |
+| A2.2 | Render → `madio-crm-api-staging` → *Settings* → *Build & Deploy*: set **Auto-Deploy: No** (so a later push cannot change what is under test) and *Branch* = `claude/release-hardening-2026-10` | screenshot |
+| A2.3 | *Manual Deploy* → *Deploy a specific commit* → the sha above | deploy log shows the sha |
+| A2.4 | `GET https://madio-crm-api-staging.onrender.com/api/ready` | `commit` equals the sha; `environment` = `staging`; `mongo` = `ok`; `roleless_access` = `false` |
+| A2.5 | Frontend: a Cloudflare Pages **preview** build of the same commit with `REACT_APP_API_URL` = the staging API. The production Pages project and `crm.madio.in` are not changed | preview URL |
+
+### A3. Isolation: confirm each before running anything that writes
+| # | What must be separate | How to confirm | Evidence |
+|---|---|---|---|
+| **Data** | | | |
+| A3.1 | Database | `DB_NAME` contains `staging` (the server enforces it). `/api/ready` reports `environment: staging`. | ready response |
+| A3.2 | Database credentials | The staging `MONGO_URL` user can reach **only** the staging database: Atlas → *Database Access* → that user's role is `readWrite` on `madio_crm_staging` and nothing else. Prefer a different cluster. Prove it: with the staging credentials in `mongosh`, `use madio_crm; db.leads.countDocuments()` must answer *not authorized*. | Atlas screenshot + the refusal |
+| A3.3 | No production data | `GET /api/dashboard/stats` before the run shows zeros, or you restored a backup yourself (then say so and treat it as confidential). Never copy production into staging by any other route. | stats response |
+| **Credentials** | | | |
+| A3.4 | `JWT_SECRET` | Different from production (the blueprint uses `generateValue`; do not paste production's). A token from one environment is useless on the other. | Render environment page (value hidden) |
+| A3.5 | PINs | `SEED_PINS` are throwaway values used nowhere else; the smoke script uses them via `E2E_ADMIN_PIN` / `E2E_USER_PIN`. | n/a |
+| A3.6 | CORS | `CORS_ORIGINS` is the staging frontend's URL only. | Render environment page |
+| **Storage** | | | |
+| A3.7 | Files | Either `STORAGE_BACKEND` is **unset** (uploads are refused with "File storage isn't set up", the safe default) or it is `sharepoint` with **a separate test folder** (`SHAREPOINT_FOLDER` = e.g. `CRM Staging Test`, ideally its own app registration and secret). `GET /api/admin/storage/status` must show a folder different from `CRM Images and content`. After the run, list the production folder in SharePoint: nothing new from today. | status response + folder listing |
+| **Messaging** | | | |
+| A3.8 | WhatsApp | `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_TENANT_ID`, `WHATSAPP_VERIFY_TOKEN` all **unset**. Then no message can leave, the inbound webhook is off (it answers refused), and the notification log reads *Not sent*. If you want to test real sending: use Meta's test number and only your own phone numbers. | Render environment page; step 16 |
+| A3.9 | SMS / e-mail | The CRM has no SMS or e-mail provider: both can only ever log *Not sent*. | step 16 |
+| A3.10 | Customer numbers | The smoke script uses invalid numbers (`90000000xx`) and "ZZ Smoke" names, so nothing it creates can reach a real customer. | n/a |
+| **Other** | | | |
+| A3.11 | Tally, Google Sheets | No Tally connector key and no `SHEETS_API_KEY` on staging. | Render environment page |
+
+**One command proves most of this without exposing a secret** (`backend/tools/isolation_check.py`, 4 tests). Run it inside each
+environment (Render shell, or locally with that environment's variables exported). It prints only non-secret values, true/false for
+whether each integration variable is set, and a 10-character fingerprint of the values that must differ:
+
+```bash
+# on production (it only reads environment variables):
+python tools/isolation_check.py --out production.json --production
+# on staging:
+python tools/isolation_check.py --out staging.json --compare production.json
+```
+Expected: every staging check PASS, "nothing shared", last line `ISOLATION PASS`. It fails if staging shares the database host and user,
+the signing key, the SharePoint app or secret, the WhatsApp token, the database name or the SharePoint folder with production, if
+the database name lacks "staging", if any WhatsApp variable is set, or if the Role-less bridge is on. Keep both JSON files out of the
+repository. It covers rows A3.1, A3.2 (host and user), A3.4, A3.6, A3.7, A3.8 and A3.11; A3.2's "not authorized" proof, A3.3 and A3.5 stay manual.
+
+Stop if any row cannot be confirmed. Tell me which one and I will not proceed.
+
+## Part B. The 20 steps
+
+Run the automated steps (1 to 18) with one command; do 19 and 20 by hand.
+
+```bash
+cd backend
+export E2E_ADMIN_PIN=<staging admin PIN>  E2E_USER_PIN=<staging MF PIN>
+python tests/staging_smoke.py --base https://madio-crm-api-staging.onrender.com
+```
+It writes only "ZZ Smoke" records. It **refuses** a production address, and any server that reports `environment: production`
+unless it is on this machine with `--local-test`. Expected last line: `SMOKE PASS (steps 1-18)`. Paste the whole output as evidence.
+
+| # | Area | What is checked | Expected | By |
+|---|---|---|---|---|
+| 1 | Health | `/api/health`, `/api/ready`: database ok, storage reported, the Role-less bridge off | all true | script |
+| 2 | Login | Administrator signs in; wrong PIN refused | token; 401/403 | script |
+| 3 | Role access | The seeded `mf` login with no Role signs in but is closed (`needs_role`, 403 on leads, no migration access) | closed | script |
+| 4 | Role migration | Preview lists the account with flags and permissions and changes nothing; POST without `apply:true` applies nothing | no Role created | script |
+| 5 | Role migration | Applied to **one** account with Delete left out: it opens its screens, cannot delete, has no payroll | as stated | script |
+| 6 | Role access | A narrow Role (leads only) is refused quotes, payments, reports, payroll and catalogue import; cannot create an administrator or rewrite its own Role | 403 each | script |
+| 7 | Catalogue import and pricing | A synthetic vendor and a pasted list become a review; suggested price = vendor price x markup; commit makes MV- items; the picker finds them as virtual; re-import updates in place (no duplicates); a person without cost authority cannot import and sees no cost | as stated | script |
+| 8 | Quote creation | A 40% discount needs approval and cannot be typed approved; a catalogue item added as a line is priced from the catalogue (before GST) and the quote subtotal follows it | as stated | script |
+| 9 | Conversion | Converting around a pending approval is refused; Approve converts; pressing Convert again returns the **same** order; exactly one order; a converted quote cannot be rejected | 400, 200, same id, 1, 409 | script |
+| 10 | Payment recording | Zero, negative and orphan payments refused; a real payment sets paid, balance and status; staff cannot type "paid in full" | as stated | script |
+| 11 | Inventory | A stock item; issuing more than on hand is refused; a valid issue lowers the quantity | 400 then qty 3 | script |
+| 12 | Project workflow: scope | Two own-scope people, an unassigned project and each other's projects: they see theirs and unassigned ones; the other's project is 404 on every route and cannot be changed | as stated | script |
+| 13 | Project money | An administrator sees profit and margin; a Projects-only Role sees payment status but no cost, margin, incentive or petty-cash budget, and cannot edit costing; a negative cost is refused | as stated | script |
+| 14 | Project workflow | The division checklist loads, a stage ticks, a daily site log is accepted, an impossible stage is refused, a service ticket is raised | 200/400 | script |
+| 15 | Documents | An HTML upload is stored and **downloads** (never renders) and a Role without the Documents grant cannot open it; or, with storage unset, the upload is refused with a clear reason | as stated | script |
+| 16 | Customer communication | Moving a project to Execution logs an installation message; every status is honest (*Sent* only if WhatsApp accepted it, otherwise *Not sent* or *Failed* with a reason); SMS and e-mail are never *Sent* | as stated | script |
+| 17 | Payroll / own records | An ordinary Role cannot read or run payroll; attendance lists only its own; Data Centre counts are administrator-only | 403 | script |
+| 18 | Sessions | After an administrator resets a PIN, that person's old session stops working; the new PIN works | 401 then sign-in | script |
+| 19 | Backup / restore | `tools/restore_drill.py` against the staging database (Part C) | `DRILL PASS` | **you** |
+| 20 | Regression scripts | `python tests/test_api_e2e.py --base <staging>` then `python tests/test_tenant_isolation_api.py --base <staging>` | e2e 0 failed; isolation 36 isolated / 0 leaking | **you** |
+
+Also look at the staging UI once, as a human: sign in as `mf` before and after the migration ("No Role assigned" then the normal
+screens), open a project as the Projects-only Role (no Profitability block), and open the catalogue and a quote.
+**Never run step 20 or the script against production**: they create records.
+
+## Part C. Real-database restore drill (isolated database, approved credentials)
+1. **Approve** the credentials in writing and say which cluster and database. Use an Atlas user that can read the source and
+   `readWrite` on the drill database only. Put `MONGO_URL` in your shell or the Render shell, **never in chat or a file in the repository**.
+2. Choose names: source `madio_crm_staging` (first run) and drill `madio_crm_staging_restore_drill` (must contain `drill`, must not exist yet or be empty).
+3. Run, with the output file **outside the repository** and not in an Actions artifact:
+   ```bash
+   cd backend
+   python tools/restore_drill.py --source-db madio_crm_staging --drill-db madio_crm_staging_restore_drill --out /secure/place/drill.tar.gz
+   ```
+4. Expected: every collection `ok: true`, `records_identical: true`, `indexes_identical: true`, last line `DRILL PASS`, plus the seconds taken
+   (your recovery time) and the file size. Save the output.
+5. Then, with the same command and `--source-db madio_crm` (**read-only on the source**; production is only read) once you approve it,
+   into a `..._drill` database. Delete the drill database afterwards; encrypt or delete the backup file.
+6. Record: date, source, record count, seconds, file size, result. Only then can the backup gate be marked verified.
+
+## Pass, fail and roll back
+**Pass** = A3 all confirmed with evidence, steps 1 to 20 ticked with output, no 5xx in the Render logs for the session, CI green on the same commit.
+Anything else is a fail; send me the failing row and its output.
+**Roll back:** Render → *Deploys* → redeploy the previous successful deploy, set the branch back to `main`, switch Auto-Deploy back on.
+Production is unaffected throughout.
+
+**Stop and ask:** I will not deploy, apply the migration on production, merge, or touch production data without your explicit approval.

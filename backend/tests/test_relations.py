@@ -402,6 +402,7 @@ def test_starter_flows_switch_on_once_for_a_company_with_none(monkeypatch):
 def test_new_user_keeps_team_role_and_access_flags():
     from models import UserCreate
     async def go():
+        await server.db.roles.insert_one({"id": "r1", "tenant_id": ADMIN["tenant_id"], "name": "Furniture", "permissions": []})
         u = await server.create_user(UserCreate(username="FM1", name="Furniture Manager", pin="1234", role="user",
                                                 team_id="t1", role_id="r1", can_view_cost=True), user=ADMIN)
         stored = await server.db.users.find_one({"id": u["id"]})

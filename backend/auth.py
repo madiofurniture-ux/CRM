@@ -48,11 +48,13 @@ def verify_pin(pin: str, hashed: str) -> bool:
 
 
 def create_token(user_id: str, username: str, role: str) -> str:
+    now = datetime.now(timezone.utc)
     payload = {
         "sub": user_id,
         "username": username,
         "role": role,
-        "exp": datetime.now(timezone.utc) + timedelta(days=ACCESS_TOKEN_EXPIRE_DAYS),
+        "iat": int(now.timestamp()),       # whole seconds: compared with the user's pin_changed_at
+        "exp": now + timedelta(days=ACCESS_TOKEN_EXPIRE_DAYS),
     }
     return jwt.encode(payload, _secret(), algorithm=JWT_ALGORITHM)
 
@@ -77,6 +79,18 @@ async def get_current_user(request: Request) -> dict:
     user = await db.users.find_one({"id": payload["sub"]}, {"_id": 0, "pin_hash": 0})
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
+    # Deactivating someone (Role Manager) must end their access at once, including a
+    # token they already hold. Accounts from before the flag existed have no `active`
+    # key and stay usable; only an explicit False locks one out. 401, not 403, so
+    # the app signs them out cleanly instead of showing "not permitted" on every screen.
+    if user.get("active") is False:
+        raise HTTPException(status_code=401, detail="This account has been deactivated. Ask an administrator.")
+    # A PIN is changed because it leaked, a phone was lost or someone left, so a token
+    # issued before the change must stop working with it. (A token with no iat predates
+    # this check; it survives only until the PIN is next changed.)
+    changed = user.get("pin_changed_at")
+    if changed and int(payload.get("iat") or 0) < int(changed):
+        raise HTTPException(status_code=401, detail="Your PIN was changed. Sign in again with the new PIN.")
     return user
 
 

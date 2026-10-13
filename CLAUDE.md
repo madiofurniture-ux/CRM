@@ -189,6 +189,13 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   follow the lines (`_refresh_quote_totals`). Typologies + markup live in
   Master Data → Quotations (`/quote-settings`). See `docs/QUOTATIONS.md`.
 - Don't rename or restructure modules outside the task's scope.
+- Access control (release hardening, `docs/GOLIVE_SPRINT_STATUS.md`): a non-admin needs a valid Role
+  (`permissions.py`; no Role = no module access; `ALLOW_ROLELESS_ACCOUNTS=1` is the temporary bridge, see
+  `docs/ROLE_MIGRATION.md`). Tests run with the bridge on via `tests/conftest.py` unless a module sets
+  `STRICT_ROLES = True`. Projects: cost, margin, incentive and petty-cash budget only for
+  `_may_see_project_financials`; own/team scope = projects the person takes part in plus unassigned ones
+  (`_projects_scoped`). Quote conversion takes turns per company (`_ORDER_LOCKS`). Backups: `tools/db_backup.py`,
+  `tools/restore_drill.py`, `docs/BACKUP_RESTORE.md`. Never commit a secret, a backup, or business data.
 
 ## End-to-end flow (the spine)
 Visitor → Lead → Quotation → Sales Order → Vendor PO → Vendor Delivery

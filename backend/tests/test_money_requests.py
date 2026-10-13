@@ -249,3 +249,60 @@ def test_policy_endpoint_is_admin_only_and_applies(db):
         assert [s["level"] for s in r["approvals"]] == ["manager", "finance"]
         assert (await server.get_expense_policy(user=OTHER))["finance_threshold"] == 5000
     run(go())
+
+
+# ── nobody approves or pays out their own request (unless they are an administrator) ──────
+SELF_FIN = {"id": "u-selffin", "tenant_id": T, "name": "Accounts Clerk", "role": "user", "role_id": "r-finance"}
+
+
+def test_a_finance_person_cannot_approve_or_pay_their_own_request(db):
+    async def go():
+        await db.users.insert_one(dict(SELF_FIN))
+        await _insert(db, "cashbooks", {"id": "W1", "book_name": "HDFC Current", "status": "ACTIVE",
+                                        "current_balance": 50000, "strict_overdraft": True})
+        # no reporting manager, so finance is the only step, and the raiser is finance
+        r = await server.create_money_request(req(amount=8000, category="Material"), user=SELF_FIN)
+        assert [s["level"] for s in r["approvals"]] == ["finance"]
+        assert r["can_decide"] is False                                      # the screen does not offer it
+        with pytest.raises(HTTPException) as e:
+            await server.approve_money_request(r["id"], {}, user=SELF_FIN)
+        assert e.value.status_code == 403 and "yourself" in e.value.detail.lower()
+        with pytest.raises(HTTPException) as e:
+            await server.reject_money_request(r["id"], {"note": "no"}, user=SELF_FIN)
+        assert e.value.status_code == 403
+        # another finance person can
+        r = await server.approve_money_request(r["id"], {}, user=FIN)
+        assert r["status"] == "Pending transfer"
+        # but the raiser still cannot pay it out to themselves
+        assert r["can_transfer"] is True                                      # FIN's view
+        mine = [x for x in await server.list_money_requests(user=SELF_FIN) if x["id"] == r["id"]][0]
+        assert mine["can_transfer"] is False
+        with pytest.raises(HTTPException) as e:
+            await server.transfer_money_request(r["id"], MoneyRequestTransfer(cashbook_id="W1", utr="UTR1"), user=SELF_FIN)
+        assert e.value.status_code == 403 and "yourself" in e.value.detail.lower()
+        assert (await db.cashbooks.find_one({"id": "W1"}))["current_balance"] == 50000
+        done = await server.transfer_money_request(r["id"], MoneyRequestTransfer(cashbook_id="W1", utr="UTR1"), user=FIN)
+        assert done["status"] == "Transferred"
+    run(go())
+
+
+def test_the_manager_chain_is_untouched_by_the_self_rule(db):
+    async def go():
+        r = await server.create_money_request(req(amount=300, receipt_url=PHOTO), user=REP)
+        assert [s["level"] for s in r["approvals"]] == ["manager"]
+        r = await server.approve_money_request(r["id"], {}, user=MGR)         # the manager is not the raiser
+        assert r["status"] == "Pending transfer"
+    run(go())
+
+
+def test_an_administrator_may_approve_and_pay_their_own_request(db):
+    async def go():
+        await _insert(db, "cashbooks", {"id": "W1", "book_name": "HDFC Current", "status": "ACTIVE",
+                                        "current_balance": 50000, "strict_overdraft": True})
+        r = await server.create_money_request(req(amount=900), user=ADMIN)
+        assert r["can_decide"] is True
+        r = await server.approve_money_request(r["id"], {}, user=ADMIN)
+        assert r["status"] == "Pending transfer" and r["can_transfer"] is True
+        done = await server.transfer_money_request(r["id"], MoneyRequestTransfer(cashbook_id="W1", utr="UTR9"), user=ADMIN)
+        assert done["status"] == "Transferred"
+    run(go())
