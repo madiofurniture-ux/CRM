@@ -12806,7 +12806,7 @@ async def _install_starter_flows(user: dict) -> dict:
 #   company has switched prices on for the Studio and the caller may see quotations.
 # * Edits are guarded by `revision`: a stale save is refused with 409 and the current board.
 # ══════════════════════════════════════════════════════════════════════════════════
-_THUMBS: dict = {}          # (sku, picture length) -> small data URL for stock items, so a list never re-encodes
+_THUMBS: dict = {}          # (tenant_id, sku, picture length) -> small data URL for stock items, so a list never re-encodes
 
 
 async def _studio_settings(user: dict) -> dict:
@@ -12846,14 +12846,18 @@ async def studio_config_update(payload: dict, user: dict = Depends(require_admin
     return {"prices_enabled": show}
 
 
-def _studio_thumb(p: dict) -> str:
-    """A small picture for a card: the catalogue item's own thumbnail, else one made from a stock item's picture."""
+def _studio_thumb(p: dict, tenant_id: str) -> str:
+    """A small picture for a card: the catalogue item's own thumbnail, else one made from a stock item's picture.
+    `_studio_products`'s projection never selects tenant_id (it only keeps display fields), so the cache key
+    takes it from the caller instead — a SKU is not guaranteed unique across tenants, and keying this
+    process-wide cache on SKU alone would let one tenant's product photo be served to another's as that
+    SKU's thumbnail."""
     if p.get("thumb"):
         return p["thumb"]
     src = p.get("image_url") or ""
     if not src.startswith("data:image/"):
         return ""
-    key = (p.get("sku"), len(src))
+    key = (tenant_id, p.get("sku"), len(src))
     if key not in _THUMBS:
         if len(_THUMBS) > 600:
             _THUMBS.clear()
@@ -12929,7 +12933,8 @@ async def studio_products(request: Request, q: str = "", division: str = "", cat
         if not division or division == "All" or r.get("division") == division:
             if r.get("category"):
                 categories[r["category"]] = categories.get(r["category"], 0) + 1
-    return {"items": [studio.card(r, price_ok=price_ok, thumb=_studio_thumb(r)) for r in rows],
+    tenant_id = tenancy.tenant_of(user)
+    return {"items": [studio.card(r, price_ok=price_ok, thumb=_studio_thumb(r, tenant_id)) for r in rows],
             "total": total, "page": page, "page_size": page_size, "pages": max(1, -(-total // page_size)),
             "facets": {"divisions": dict(sorted(divisions.items())), "categories": dict(sorted(categories.items())),
                        **(sc.facets(division, [r for r in facet_rows if r.get("division") == division]) if chosen
@@ -13309,7 +13314,7 @@ async def _board_view(board: dict, user: dict, roles: list, *, full: bool = True
     shown = []
     for it in items if full else items[:3]:
         p = prods.get(it["sku"])
-        card = studio.card(p, price_ok=price_ok, thumb=_studio_thumb(p)) if p else {
+        card = studio.card(p, price_ok=price_ok, thumb=_studio_thumb(p, tenancy.tenant_of(user))) if p else {
             "sku": it["sku"], "name": it.get("name", ""), "division": it.get("division", ""), "category": it.get("category", ""),
             "thumb": "", "virtual": it.get("virtual", False), "needs_estimate": studio.needs_estimate(it.get("division", ""))}
         shown.append({"id": it["id"], "sku": it["sku"], "variant": it.get("variant") or {}, "note": it.get("note", ""),
