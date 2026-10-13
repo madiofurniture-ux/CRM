@@ -204,7 +204,7 @@ export default function Leads() {
   const openNew = () => { setEditing(null); setForm(empty); setArchDraft(null); setShow(true); };
   const openEdit = (l) => {
     setEditing(l);
-    setForm({ ...empty, ...l, custom_fields: l.custom_fields || {}, remarks_history: l.remarks_history || [] });
+    setForm({ ...empty, follow_up_date: "", ...l, custom_fields: l.custom_fields || {}, remarks_history: l.remarks_history || [] });
     setArchDraft(null);
     setShow(true);
   };

@@ -5,7 +5,7 @@ const NOT_TODAY = new Set(["completion_date"]);
 export const isCustom = (key) => String(key).startsWith("custom:");
 const customKey = (key) => key.slice(7);
 export const blank = (v) => v === null || v === undefined || (typeof v === "string" && !v.trim()) || (Array.isArray(v) && !v.length);
-const norm = (v) => (blank(v) ? "" : String(v).trim());
+export const norm = (v) => (blank(v) ? "" : String(v).trim());
 
 /** Does a {field, op, value} condition hold for these values? No condition always holds. */
 export function holds(cond, values) {

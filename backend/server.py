@@ -2168,6 +2168,17 @@ async def normalize_visitor(doc: dict, existing: dict | None, user: dict) -> Non
         doc["remarks"] = _shape_remarks(doc["remarks"])
 
 
+def _canon_date(value, label: str) -> str:
+    """A date field's value as YYYY-MM-DD. The app's date parser also reads day-first text from older data ("31-12-2026"); that is
+    accepted on the way in but stored in one form, so string comparisons and sorting stay right. Blank stays blank."""
+    if value in (None, ""):
+        return ""
+    parsed = lc.parse_date(value)
+    if not parsed:
+        raise HTTPException(status_code=400, detail=f"{label} must be a valid date (YYYY-MM-DD)")
+    return parsed.isoformat()
+
+
 async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
     """Leads are this app's customer-intake record, so this is where phone
     uniqueness is enforced (see _reject_duplicate_phone)."""
@@ -2202,8 +2213,8 @@ async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
         raise HTTPException(status_code=400, detail=str(e))
     if doc.get("whatsapp") and not (existing is not None and doc["whatsapp"] == existing.get("whatsapp")):
         doc["whatsapp"] = _phone_or_400(doc["whatsapp"])
-    if doc.get("follow_up_date") and not lc.parse_date(doc["follow_up_date"]):
-        raise HTTPException(status_code=400, detail="follow_up_date must be a valid date (YYYY-MM-DD)")
+    if "follow_up_date" in doc:
+        doc["follow_up_date"] = _canon_date(doc["follow_up_date"], "follow_up_date")
     for k in ("next_action", "location", "requirement"):
         if k in doc and doc[k] is not None:
             doc[k] = str(doc[k]).strip()[:500]
@@ -2498,6 +2509,8 @@ async def _sync_lead_followup_task(lead: dict, user: dict):
         if existing.get("due_date") != due or existing.get("done"):
             await db.tasks.update_one(owned, {"$set": {"due_date": due, "done": False}})
         return
+    # One follow-up task per lead (the date on the lead is the source of truth). An upsert on the same key keeps two requests
+    # that arrive together from each inserting their own.
     task = {
         "id": new_id(), "created_at": now_iso(),
         "title": f"Follow up — {lead.get('name', '')}", "priority": "Medium",
@@ -2507,7 +2520,7 @@ async def _sync_lead_followup_task(lead: dict, user: dict):
     }
     stamp_fy(task, "tasks")
     tenancy.stamp(task, "tasks", user)
-    await db.tasks.insert_one(dict(task))
+    await db.tasks.update_one(owned, {"$setOnInsert": {k: v for k, v in task.items() if k not in owned}}, upsert=True)
 
 
 async def _notify_quote_created(doc: dict, user: dict):
@@ -2770,8 +2783,14 @@ async def normalize_call(doc: dict, existing: dict | None, user: dict) -> None:
     else:
         doc.pop("lead_id", None)        # only /calls/{id}/convert links a lead
         doc.pop("by_user_id", None)
-    if doc.get("outcome") and doc.get("outcome") != "Callback" and "callback_date" not in doc:
-        doc["callback_date"] = ""
+    # A callback date means something only when the outcome is Callback; anything else carries none (a form that always sends
+    # its date field must not leave a call looking as if a callback were booked).
+    if existing is None or "outcome" in doc or "callback_date" in doc:
+        outcome = doc["outcome"] if "outcome" in doc else (existing or {}).get("outcome")
+        if outcome != "Callback":
+            doc["callback_date"] = ""
+        elif "callback_date" in doc:
+            doc["callback_date"] = _canon_date(doc["callback_date"], "callback_date")
 
 
 make_crud(api, "calls", "calls", CallCreate, Call, module="calls", owner_field="by_user",
@@ -5665,6 +5684,17 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
     record = await coll.find_one(owned, {"_id": 0})
     if not record:
         raise HTTPException(status_code=404, detail="Not found")
+    if entity == "lead":
+        # The lead timeline writes to the lead: the same view / edit rights and own-or-team scope as the lead itself.
+        roles = await _require_permission("leads", "view", user)
+        owners = await _scope_owners(user, roles, "leads")
+        if owners is not None and record.get("assigned_to") not in owners:
+            raise HTTPException(status_code=404, detail="Not found")
+        if payload.get("next_follow_up"):
+            await _require_permission("leads", "edit", user)
+    rid = str(payload.get("request_id") or "").strip()[:64]
+    if rid and any(e.get("rid") == rid for e in record.get("log") or []):
+        return record                    # the same submission arriving again (a retry): already saved, nothing more to do
     # Snapped to a star bucket here too: a log entry's confidence is
     # denormalized onto the quote itself below, so an unsnapped value would
     # land on the record and defeat the validator on QuoteCreate.
@@ -5677,6 +5707,8 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
         "text": text, "confidence_level": confidence,
         "kind": str(payload.get("kind") or "note"),
     }
+    if rid:
+        entry["rid"] = rid
     update = {"$push": {"log": entry}}
     # Denormalized onto the quote itself (not just the log entry) so the
     # follow-up dashboard can bucket by date without scanning every quote's
@@ -5692,9 +5724,7 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
     if entity == "lead" and payload.get("next_follow_up"):
         # A follow-up scheduled from the lead's timeline IS the lead's follow-up date: the Follow-ups screen,
         # the Follow-up task and the pipeline all read follow_up_date.
-        due = str(payload["next_follow_up"]).strip()
-        if not lc.parse_date(due):
-            raise HTTPException(status_code=400, detail="next_follow_up must be a valid date (YYYY-MM-DD)")
+        due = _canon_date(str(payload["next_follow_up"]).strip(), "next_follow_up")
         update["$set"] = {"follow_up_date": due, "updated_at": now_iso()}
     await coll.update_one(owned, update)
     record["log"] = record.get("log", []) + [entry]
@@ -6961,6 +6991,9 @@ async def create_project(data: ProjectCreate, user=Depends(get_current_user)):
         existing_nos = await db.projects.find(
             tenancy.scope({}, "projects", user), {"project_no": 1, "_id": 0}).to_list(5000)
         doc["project_no"] = lc.next_project_no(existing_nos)
+    if await db.projects.find_one(tenancy.scope({"project_no": doc["project_no"]}, "projects", user), {"_id": 1}):
+        # A double click or a retry must not make a second project with the same number.
+        raise HTTPException(status_code=409, detail=f"Project number {doc['project_no']} already exists")
     await validate_stage("projects", doc, user)
     stamp_fy(doc, "projects")
     tenancy.stamp(doc, "projects", user)
@@ -7033,8 +7066,9 @@ async def _check_project_integrity(doc: dict, existing: dict | None, user: dict)
         if not await db.customers.find_one(tenancy.scope({"id": doc["customer_id"]}, "customers", user), {"_id": 1}):
             raise HTTPException(400, "customer_id does not match a customer")
     for f in ("start_date", "target_date", "completion_date", "next_payment_due"):
-        if doc.get(f) and not lc.parse_date(doc[f]):
-            raise HTTPException(400, f"{f} must be a valid date (YYYY-MM-DD)")
+        if doc.get(f):
+            doc[f] = _canon_date(doc[f], f)
+            merged[f] = doc[f]
     start = lc.parse_date(merged.get("start_date")) if merged.get("start_date") else None
     for f, label in (("target_date", "Expected completion"), ("completion_date", "Completion date")):
         d = lc.parse_date(merged.get(f)) if merged.get(f) else None
