@@ -408,3 +408,87 @@ def test_customer_and_lead_forms_are_independent_and_company_scoped(world):
     assert _do(client, "rep", "POST", "/api/leads", lead()).status_code == 200            # the lead form is unaffected
     assert _do(client, "outsider", "GET", "/api/forms/customer/admin").json()["published"] is None
     assert asyncio.run(db.form_configs.count_documents({"tenant_id": OTHER})) == 0
+
+
+# ── Projects ──────────────────────────────────────────────────────────────────────────────────────
+
+def project_body(**extra):
+    return {"project_no": "PRJ-T1", "customer": "Test Customer", "division": "Furniture", **extra}
+
+
+def ppublish(client, c):
+    assert _do(client, "boss", "PUT", "/api/forms/project/draft", {"config": c}).status_code == 200
+    r = _do(client, "boss", "POST", "/api/forms/project/publish")
+    assert r.status_code == 200, r.text
+
+
+def test_project_money_ownership_and_links_cannot_be_on_a_form():
+    keys = {c["key"] for c in forms.catalog("project")}
+    assert not keys & {"project_no", "customer", "customer_id", "division", "value", "paid", "tax_total", "estimated_value",
+                       "budgeted_petty_cash", "incentive_total", "next_payment_due", "partner_name", "assigned_engineer", "costing", "stage"}
+    assert {"project_name", "project_type", "site_address", "start_date", "target_date", "remarks"} <= keys
+    c = forms.default_config("project")
+    c["fields"].append({**c["fields"][0], "key": "incentive_total"})
+    with pytest.raises(forms.FormConfigError):
+        forms.validate_config("project", c, [], set())
+
+
+def test_project_form_needs_no_quick_fields_but_lists_detail_fields(world):
+    client, _ = world
+    forms.validate_config("project", forms.default_config("project"), [], set())
+    d = {f["key"] for f in _do(client, "boss", "GET", "/api/forms/project/config?mode=detail").json()["fields"]}
+    assert {"project_name", "site_address", "remarks"} <= d
+
+
+def test_project_rules_bind_creation_and_edits_without_blocking_ordinary_edits(world):
+    client, db = world
+    asyncio.run(db.roles.update_one({"id": "r-sales"}, {"$set": {"permissions": [grant("projects", "view", "create", "edit")]}}))
+    c = forms.default_config("project")
+    next(f for f in c["fields"] if f["key"] == "site_address")["required"] = True
+    ppublish(client, c)
+    assert _do(client, "boss", "POST", "/api/projects", project_body()).status_code == 422
+    r = _do(client, "boss", "POST", "/api/projects", project_body(site_address="Plot 5"))
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+    assert _do(client, "boss", "PUT", f"/api/projects/{pid}", {"remarks": "ok"}).status_code == 200
+    got = {x["id"]: x for x in _do(client, "boss", "GET", "/api/projects").json()}[pid]
+    assert got["site_address"] == "Plot 5" and got["remarks"] == "ok"
+    assert _do(client, "boss", "PUT", f"/api/projects/{pid}", {"site_address": ""}).status_code in (400, 422)
+
+
+def test_project_role_limited_field_rejects_other_roles(world):
+    client, db = world
+    asyncio.run(db.roles.update_many({"id": {"$in": ["r-sales", "r-junior"]}}, {"$set": {"permissions": [grant("projects", "view", "create", "edit")]}}))
+    asyncio.run(db.projects.insert_one({"id": "p1", "tenant_id": TENANT, "project_no": "P-1", "customer": "Test Customer", "division": "Furniture",
+                                        "site_address": "A", "created_at": NOW, "stage": "Survey"}))
+    c = forms.default_config("project")
+    next(f for f in c["fields"] if f["key"] == "site_address")["edit_roles"] = ["r-sales"]
+    ppublish(client, c)
+    assert _do(client, "junior", "PUT", "/api/projects/p1", {"site_address": "B"}).status_code == 403
+    assert _do(client, "rep", "PUT", "/api/projects/p1", {"site_address": "B"}).status_code == 200
+
+
+# ── Follow-ups ────────────────────────────────────────────────────────────────────────────────────
+
+def test_a_follow_up_dated_beyond_a_week_still_shows_on_the_follow_ups_screen(world):
+    client, _ = world
+    from datetime import date, timedelta
+    far = (date.today() + timedelta(days=30)).isoformat()
+    lid = _do(client, "rep", "POST", "/api/leads", lead(follow_up_date=far)).json()["id"]
+    s = _do(client, "rep", "GET", "/api/followups/summary").json()
+    assert s["counts"]["later"] == 1 and [l["id"] for l in s["later"]] == [lid]
+    assert s["counts"]["no_follow_up"] == 0
+
+
+def test_a_follow_up_scheduled_from_the_lead_timeline_sets_the_lead_date_and_task(world):
+    client, db = world
+    from datetime import date, timedelta
+    lid = _do(client, "rep", "POST", "/api/leads", lead(follow_up_date="")).json()["id"]
+    day = (date.today() + timedelta(days=2)).isoformat()
+    r = _do(client, "rep", "POST", f"/api/log/lead/{lid}", {"text": "Called, will revert", "next_follow_up": day})
+    assert r.status_code == 200 and r.json()["follow_up_date"] == day
+    s = _do(client, "rep", "GET", "/api/followups/summary").json()
+    assert [l["id"] for l in s["upcoming"]] == [lid]
+    task = asyncio.run(db.tasks.find_one({"ref": lid, "ref_type": "lead"}))
+    assert task and task["due_date"] == day
+    assert _do(client, "rep", "POST", f"/api/log/lead/{lid}", {"text": "x", "next_follow_up": "not-a-date"}).status_code == 400

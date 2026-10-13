@@ -19,7 +19,7 @@ export default function Tasks() {
   const [filter, setFilter] = useState("Open"); // Open / Done / All
   const [show, setShow] = useState(false);
   const [saving, setSaving] = useState(false);
-  const empty = { title: "", priority: "Medium", due_date: "", due_time: "", remind_minutes: 15, assigned_to: "", category: "General", notes: "", done: false,
+  const empty = { title: "", priority: "Medium", due_date: todayIST(), due_time: "", remind_minutes: 15, assigned_to: "", category: "General", notes: "", done: false,
                   customer_id: "", project_id: "", ref: "", ref_type: "", linked_entity_name: "" };
   const [form, setForm] = useState(empty);
 

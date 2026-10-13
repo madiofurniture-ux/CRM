@@ -4,7 +4,7 @@ import Topbar from "@/components/Topbar";
 import EmptyState from "@/components/EmptyState";
 import AttachmentPanel from "@/components/AttachmentPanel";
 import api from "@/lib/api";
-import { fmtDate } from "@/lib/format";
+import { fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
@@ -172,7 +172,7 @@ const inputCls = "w-full px-3 py-2 border border-[var(--border)] rounded-lg bg-w
 
 function NewTicket({ projects, onClose, onSaved }) {
   const [q, setQ] = useState("");
-  const [form, setForm] = useState({ project_id: "", complaint: "", priority: "Medium", ticket_type: "", assigned_to: "", visit_date: "" });
+  const [form, setForm] = useState({ project_id: "", complaint: "", priority: "Medium", ticket_type: "", assigned_to: "", visit_date: todayIST() });
   const [saving, setSaving] = useState(false);
   const matches = useMemo(() => {
     const s = q.trim().toLowerCase();

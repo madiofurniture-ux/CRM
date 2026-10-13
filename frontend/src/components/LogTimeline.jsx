@@ -23,7 +23,7 @@ export default function LogTimeline({ entity, itemId, entries = [], onAppended }
   const [kind, setKind] = useState("Note");
   const [nextFollowUp, setNextFollowUp] = useState("");
   const [busy, setBusy] = useState(false);
-  const scheduling = entity === "quote";
+  const scheduling = entity === "quote" || entity === "lead";
 
   const add = async () => {
     if (!text.trim() || busy) return;

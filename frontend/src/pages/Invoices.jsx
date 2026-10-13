@@ -46,7 +46,7 @@ export default function Invoices() {
   const [stock, setStock] = useState({});   // sku -> live stock for the lines in the open form
 
   const empty = {
-    invoice_no: "", date: todayIST(), due_date: "",
+    invoice_no: "", date: todayIST(), due_date: todayIST(),
     customer: "", billing_address: "", phone: "", gstin: "",
     place_of_supply: "Telangana", is_igst: false,
     line_items: [emptyItem()],

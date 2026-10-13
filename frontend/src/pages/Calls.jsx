@@ -50,7 +50,7 @@ const field = "px-2.5 py-2 rounded-[var(--radius-sm)] border border-[var(--color
 
 const blank = (division = "Furniture") => ({
   phone: "", name: "", company: "", location: "", division, call_type: "Cold call",
-  outcome: "", notes: "", callback_date: "",
+  outcome: "", notes: "", callback_date: todayIST(),
 });
 
 export default function Calls() {

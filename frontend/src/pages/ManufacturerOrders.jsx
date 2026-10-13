@@ -43,7 +43,7 @@ const emptyForm = {
   date: todayIST(), vendor_id: "", project_id: "",
   division: "", site_location: "", description: "", quote_no: "", po_id: "",
   image_url: "", notes: "", actual_amount: "", tax_rate: "0",
-  bank_due: "", other_due: "", status: "Quoted", promised_date: "", delivered_date: "",
+  bank_due: "", other_due: "", status: "Quoted", promised_date: todayIST(), delivered_date: "",
 };
 
 // Promised vs actual delivery: late when delivered after the promise, or

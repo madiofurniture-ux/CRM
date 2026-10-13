@@ -19,7 +19,8 @@ import { usePrivacyMode } from "@/context/PrivacyModeContext";
 import { projectLifecycleStages } from "@/lib/lifecycle";
 import api from "@/lib/api";
 import { inrFull, fmtDate, marginTone, todayIST } from "@/lib/format";
-import { HardHat, Compass, FileText, Wrench, CheckCircle2, Flag, ChevronRight, X, UserCheck, Calendar, Pencil, Trash2, FolderOpen, Phone, MessageCircle } from "lucide-react";
+import { HardHat, Compass, FileText, Wrench, CheckCircle2, Flag, ChevronRight, X, UserCheck, Calendar, Pencil, Trash2, FolderOpen, Phone, MessageCircle, ListChecks } from "lucide-react";
+import FormDialog from "@/components/forms/FormDialog";
 import { toast } from "sonner";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import ColumnFilters from "@/components/ColumnFilters";
@@ -68,6 +69,7 @@ export default function Projects() {
   const cf = useColumnFilters("projects", COLUMNS);
   const applyColumns = cf.apply;
   const [showModal, setShowModal] = useState(false);
+  const [detailProject, setDetailProject] = useState(null);   // configurable Detailed Edit
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
   const [logProject, setLogProject] = useState(null);
@@ -101,7 +103,7 @@ export default function Projects() {
     site_address: "",
     assigned_engineer: "",
     start_date: todayIST(),
-    target_date: "",
+    target_date: todayIST(),
     remarks: "",
     quote_ref: "",
     project_name: "",
@@ -366,6 +368,14 @@ export default function Projects() {
                         data-testid={`project-edit-${p.id}`}
                       >
                         <Pencil size={13} />
+                      </button>
+                      <button
+                        onClick={() => setDetailProject(p)}
+                        className="p-1 rounded hover:bg-[var(--surface-2)] text-[var(--ink-2)]"
+                        title="Detailed edit (configurable form)" aria-label={`Detailed edit for ${p.project_no || "project"}`}
+                        data-testid={`project-detail-${p.id}`}
+                      >
+                        <ListChecks size={13} />
                       </button>
                       <button
                         onClick={() => setLogProject(p)}
@@ -750,6 +760,10 @@ export default function Projects() {
             </div>
           </div>
         </div>
+      )}
+      {detailProject && (
+        <FormDialog module="project" endpoint="projects" record={detailProject} title={`Details — ${detailProject.project_no || "project"}`}
+                    onClose={() => setDetailProject(null)} onSaved={() => load()} />
       )}
     </>
   );

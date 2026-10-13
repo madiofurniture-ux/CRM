@@ -5689,9 +5689,18 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
             set_fields["confidence_level"] = entry["confidence_level"]
         if set_fields:
             update["$set"] = set_fields
+    if entity == "lead" and payload.get("next_follow_up"):
+        # A follow-up scheduled from the lead's timeline IS the lead's follow-up date: the Follow-ups screen,
+        # the Follow-up task and the pipeline all read follow_up_date.
+        due = str(payload["next_follow_up"]).strip()
+        if not lc.parse_date(due):
+            raise HTTPException(status_code=400, detail="next_follow_up must be a valid date (YYYY-MM-DD)")
+        update["$set"] = {"follow_up_date": due, "updated_at": now_iso()}
     await coll.update_one(owned, update)
     record["log"] = record.get("log", []) + [entry]
     record.update(update.get("$set", {}))
+    if entity == "lead" and "follow_up_date" in update.get("$set", {}):
+        await _sync_lead_followup_task(record, user)
     return record
 
 
@@ -6928,6 +6937,7 @@ async def create_project(data: ProjectCreate, user=Depends(get_current_user)):
     roles = await _require_permission("projects", "create", user)
     may_fin = await _may_see_project_financials(user, roles)
     doc = data.model_dump()
+    await apply_form_rules("project", doc, None, user)       # the published form's rules, if any
     # Money fields are set by the system (costing through its own validated route, the incentive when the
     # deal is won), not typed into a new project; only a person who may see them can supply them.
     if may_fin and doc.get("costing") is not None:
@@ -6972,6 +6982,7 @@ async def update_project(project_id: str, data: ProjectUpdate, user=Depends(get_
     existing = await db.projects.find_one(owned, {"_id": 0})
     if not existing:
         raise HTTPException(404, "Project not found")
+    await apply_form_rules("project", patch, existing, user)    # judge only what this edit changes
     await _link("projects", patch, user, existing)
     await _check_picklists("projects", patch, existing, user)
     await _check_project_integrity(patch, existing, user)
@@ -7641,11 +7652,11 @@ async def followups_summary(assigned_to: str = "", division: str = "", inactive_
         return [_slim_lead(r) for r in rows[:200]]
 
     return {
-        "counts": {"overdue": len(b["overdue"]), "today": len(b["today"]), "upcoming": len(b["upcoming"]),
+        "counts": {"overdue": len(b["overdue"]), "today": len(b["today"]), "upcoming": len(b["upcoming"]), "later": len(b["later"]),
                    "no_follow_up": len(b["no_follow_up"]), "no_next_action": len(no_action),
                    "inactive": len(b["inactive"]), "unassigned": len(unassigned),
                    "overdue_payments": len(overdue_payments), "open_service_tickets": open_tickets},
-        "overdue": pack(b["overdue"]), "today": pack(b["today"]), "upcoming": pack(b["upcoming"]),
+        "overdue": pack(b["overdue"]), "today": pack(b["today"]), "upcoming": pack(b["upcoming"]), "later": pack(b["later"]),
         "no_follow_up": pack(b["no_follow_up"]), "no_next_action": pack(no_action),
         "inactive": pack(b["inactive"]), "unassigned": pack(unassigned),
         "overdue_payments": overdue_payments,

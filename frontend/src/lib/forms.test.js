@@ -46,3 +46,13 @@ test("sections group in configured order, and reordering swaps neighbours withou
   expect(moveItem(list, 0, -1)).toBe(list);
   expect(list).toEqual([1, 2, 3]);
 });
+
+test("a new record starts with today in every empty date field, but not completion and not when editing", () => {
+  const fields = [F("start_date", { type: "date" }), F("target_date", { type: "date", default: "2030-01-01" }), F("completion_date", { type: "date" }), F("name")];
+  const fresh = initialValues(fields);
+  expect(fresh.start_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  expect(fresh.target_date).toBe("2030-01-01");
+  expect(fresh.completion_date).toBe("");
+  const edit = initialValues(fields, { name: "A" });
+  expect(edit.start_date).toBe("");
+});

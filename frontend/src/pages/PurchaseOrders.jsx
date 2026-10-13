@@ -65,7 +65,7 @@ export default function PurchaseOrders() {
 
   const empty = {
     date: todayIST(), vendor_id: "", project_id: "",
-    payment_terms: "", delivery_address: "", expected_date: "", status: "Draft",
+    payment_terms: "", delivery_address: "", expected_date: todayIST(), status: "Draft",
     remarks: "", line_items: [emptyLine()],
   };
   const [form, setForm] = useState(empty);

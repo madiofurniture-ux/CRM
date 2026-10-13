@@ -104,7 +104,7 @@ export default function Leads() {
     date: todayIST(), name: "", phone: "", source: "Walk-in",
     architect_id: "", architect_name: "",
     reference: "", attended_by: "", confidence_level: "",
-    stage: "New", follow_up_date: "", remarks_history: [], assigned_to: "", assigned_to_id: "", value: 0,
+    stage: "New", follow_up_date: todayIST(), remarks_history: [], assigned_to: "", assigned_to_id: "", value: 0,
     custom_fields: {},
     division: "", email: "", whatsapp: "", location: "", requirement: "", priority: "Medium", next_action: "",
   };
@@ -656,9 +656,10 @@ export default function Leads() {
               <StageProgressBar stages={leadLifecycleStages(logLead)} />
               <LogTimeline
                 entity="lead" itemId={logLead.id} entries={logLead.log || []}
-                onAppended={(log) => {
-                  setLogLead((p) => ({ ...p, log }));
-                  setRows((p) => p.map((x) => x.id === logLead.id ? { ...x, log } : x));
+                onAppended={(log, rec) => {
+                  const fu = rec?.follow_up_date !== undefined ? { follow_up_date: rec.follow_up_date } : {};   // a follow-up scheduled here sets the lead's date
+                  setLogLead((p) => ({ ...p, log, ...fu }));
+                  setRows((p) => p.map((x) => x.id === logLead.id ? { ...x, log, ...fu } : x));
                 }}
               />
               <LinkedTasksPanel refId={logLead.id} refType="lead" entityName={logLead.name} />

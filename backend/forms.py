@@ -42,6 +42,14 @@ PROTECTED = set(wf._HIDDEN_FIELDS) | set(wf._UNSETTABLE_FIELDS) | {
 MODULES = {
     "lead": {"label": "Leads", "model": "LeadCreate", "permission": "leads", "entity": "lead", "division_field": "division",
              "name_field": "name"},
+    # Projects are created from a customer and a quote, so Quick Add is not offered (quick_create False): the form governs
+    # Detailed Edit and the rules below also bind creation through the existing New Project screen. `protected` adds to PROTECTED.
+    "project": {"label": "Projects", "model": "ProjectCreate", "permission": "projects", "entity": "project", "division_field": "division",
+                "name_field": "project_name", "quick_create": False,
+                "protected": {"customer", "phone", "division", "value", "tax_total", "paid", "estimated_value", "budgeted_petty_cash",
+                              "incentive_total", "next_payment_due", "completion_percentage", "current_milestone", "quote_ref",
+                              "project_manager", "partner_code", "partner_name", "partner_role", "costing", "milestones",
+                              "stakeholders", "sales_rep_id", "partner_id", "quote_id", "sale_id", "lead_id"}},
     "customer": {"label": "Customers", "model": "CustomerCreate", "permission": "customers", "entity": "customer",
                  "division_field": "division", "name_field": "name"},
 }
@@ -72,13 +80,17 @@ def _kind(name: str, ftype: str) -> str:
     return "text"
 
 
+def _extra_protected(module: str) -> set:
+    return MODULES[module].get("protected", set())
+
+
 def catalog(module: str) -> list[dict]:
     """The built-in fields a form may use: columns of the create model, minus everything protected.
     [{key, label, type, required_by_model, default}]"""
     model = _model(module)
     out = []
     for f in wf.field_catalog(MODULES[module]["entity"]):
-        if f["key"] in PROTECTED:
+        if f["key"] in PROTECTED or f["key"] in _extra_protected(module):
             continue
         mf = model.model_fields.get(f["key"])
         default = None if mf is None or mf.is_required() else mf.default
@@ -140,6 +152,7 @@ def validate_config(module: str, raw: Any, custom_defs: list, role_ids: set) -> 
     cat = {c["key"]: c for c in catalog(module)}
     customs = {custom_id(d["key"]): d for d in custom_defs}
     protected_required = model_required(module)
+    quick_create = MODULES[module].get("quick_create", True)
 
     sections_in = raw.get("sections") if isinstance(raw.get("sections"), list) else []
     if len(sections_in) > MAX_SECTIONS:
@@ -166,7 +179,7 @@ def validate_config(module: str, raw: Any, custom_defs: list, role_ids: set) -> 
     for n, f in enumerate(fields_in):
         f = f if isinstance(f, dict) else {}
         key = str(f.get("key") or "")
-        if key in PROTECTED or key in ("custom_fields", "tenant_id", "id"):
+        if key in PROTECTED or key in _extra_protected(module) or key in ("custom_fields", "tenant_id", "id"):
             raise FormConfigError(f"“{key}” is a protected field and cannot be put on a form.")
         custom = is_custom(key)
         base = customs.get(key) if custom else cat.get(key)
@@ -195,7 +208,7 @@ def validate_config(module: str, raw: Any, custom_defs: list, role_ids: set) -> 
             raise FormConfigError(f"“{label}”: the default must be plain text, a number or yes/no.")
         if isinstance(default, str) and default.startswith("@") and default not in ("@today",) and not default.startswith("@field:"):
             raise FormConfigError(f"“{label}”: unknown default “{default}”.")
-        if required and enabled and not quick and default in (None, ""):
+        if quick_create and required and enabled and not quick and default in (None, ""):
             raise FormConfigError(f"“{label}” is required, so it must be on the Quick Add form or have a default; "
                                   "otherwise nobody could create a record. (Later-stage requirements belong in Workflows.)")
         opts = f.get("options")
@@ -238,7 +251,7 @@ def validate_config(module: str, raw: Any, custom_defs: list, role_ids: set) -> 
         item["required_if"] = _cond(item["required_if"], f"“{item['label']}” required-if", known, item["key"])
         if item["show_if"] and item["key"] in protected_required:
             raise FormConfigError(f"“{item['label']}” is required by the system and cannot be hidden conditionally.")
-    if not any(f["quick"] for f in out):
+    if quick_create and not any(f["quick"] for f in out):
         raise FormConfigError("Put at least one field on the Quick Add form.")
     for k in protected_required:
         f = next((x for x in out if x["key"] == k), None)
@@ -281,6 +294,14 @@ DEFAULTS = {
             ("value", "requirement", False, {"label": "Budget"}), ("priority", "requirement", False),
             ("follow_up_date", "followup", False), ("next_action", "followup", False), ("confidence_level", "followup", False),
             ("remarks", "notes", False),
+        ],
+    },
+    "project": {
+        "sections": [("site", "Site"), ("schedule", "Schedule"), ("notes", "Notes")],
+        "fields": [
+            ("project_name", "site", False), ("project_type", "site", False), ("site_address", "site", False),
+            ("start_date", "schedule", False), ("target_date", "schedule", False, {"label": "Expected completion"}),
+            ("completion_date", "schedule", False), ("remarks", "notes", False),
         ],
     },
     "customer": {

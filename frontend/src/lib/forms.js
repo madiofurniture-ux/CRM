@@ -1,6 +1,7 @@
 // Pure helpers for the configurable forms (backend/forms.py is the authority; these mirror its rules so the screen can guide).
 import { todayIST } from "@/lib/format";
 
+const NOT_TODAY = new Set(["completion_date"]);
 export const isCustom = (key) => String(key).startsWith("custom:");
 const customKey = (key) => key.slice(7);
 export const blank = (v) => v === null || v === undefined || (typeof v === "string" && !v.trim()) || (Array.isArray(v) && !v.length);
@@ -35,7 +36,11 @@ export function initialValues(fields, record = null) {
     const v = read(record, f.key);
     out[f.key] = v !== undefined && v !== null ? v : record ? (f.type === "boolean" ? false : "") : (f.auto ? "" : resolveDefault(f, {}));
   });
-  if (!record) fields.filter((f) => f.auto).forEach((f) => { out[f.key] = resolveDefault(f, out); });
+  if (!record) {
+    fields.filter((f) => f.auto).forEach((f) => { out[f.key] = resolveDefault(f, out); });
+    // A new record starts with today in every empty date field. (Not a completion date: that would mark new work as finished.)
+    fields.filter((f) => f.type === "date" && !NOT_TODAY.has(f.key) && blank(out[f.key])).forEach((f) => { out[f.key] = todayIST(); });
+  }
   return out;
 }
 

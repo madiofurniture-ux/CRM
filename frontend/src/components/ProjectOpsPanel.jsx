@@ -433,7 +433,7 @@ function SurveyTab({ project, data, reload }) {
 
 function ServiceTab({ project, data, reload }) {
   const [show, setShow] = useState(false);
-  const [form, setForm] = useState({ complaint: "", priority: "Medium", assigned_to: "", visit_date: "" });
+  const [form, setForm] = useState({ complaint: "", priority: "Medium", assigned_to: "", visit_date: todayIST() });
   const [saving, setSaving] = useState(false);
   const save = async () => {
     if (!form.complaint.trim()) { toast.error("Describe the complaint"); return; }
@@ -443,7 +443,7 @@ function ServiceTab({ project, data, reload }) {
         status: form.visit_date ? "VISIT SCHEDULED" : form.assigned_to ? "ASSIGNED" : "OPEN" });
       toast.success("Service ticket raised");
       setShow(false);
-      setForm({ complaint: "", priority: "Medium", assigned_to: "", visit_date: "" });
+      setForm({ complaint: "", priority: "Medium", assigned_to: "", visit_date: todayIST() });
       reload();
     } catch (e) {
       toast.error(err(e, "Could not raise ticket"));

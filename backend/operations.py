@@ -378,7 +378,7 @@ def followup_buckets(leads: Iterable[dict], today: Optional[date] = None,
     lead with no date at all; inactive is an open lead untouched for
     `inactive_days` (by updated_at, falling back to created_at/date)."""
     today = today or date.today()
-    out = {"overdue": [], "today": [], "upcoming": [], "no_follow_up": [], "inactive": []}
+    out = {"overdue": [], "today": [], "upcoming": [], "later": [], "no_follow_up": [], "inactive": []}
     for l in leads:
         if str(l.get("stage") or "") in CLOSED_LEAD_STAGES:
             continue
@@ -391,11 +391,13 @@ def followup_buckets(leads: Iterable[dict], today: Optional[date] = None,
             out["today"].append(l)
         elif (fu - today).days <= upcoming_days:
             out["upcoming"].append(l)
+        else:
+            out["later"].append(l)          # dated beyond the window: still on the screen, never silently dropped
         last = (str(l.get("updated_at") or "") or str(l.get("created_at") or "")
                 or str(l.get("date") or ""))[:10]
         ld = lc.parse_date(last) if last else None
         if ld and (today - ld).days >= inactive_days:
             out["inactive"].append(l)
-    for k in ("overdue", "today", "upcoming"):
+    for k in ("overdue", "today", "upcoming", "later"):
         out[k].sort(key=lambda l: str(l.get("follow_up_date") or ""))
     return out

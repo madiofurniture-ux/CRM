@@ -1,6 +1,6 @@
 # Configurable forms (Quick Add / Detailed Edit)
 
-Status: **Leads and Customers.** The engine (`backend/forms.py`) and routes are generic by module; `lead` and `customer` are registered
+Status: **Leads, Customers and Projects.** The engine (`backend/forms.py`) and routes are generic by module; `lead` and `customer` are registered
 in `forms.MODULES`, each with a `normalize_*_configured` wrapper that calls `apply_form_rules` first. Other modules are *inventoried* below but not wired. Extend one module at a time after review.
 
 ## 1. Audit — what exists today
@@ -9,7 +9,7 @@ in `forms.MODULES`, each with a `normalize_*_configured` wrapper that calls `app
 |---|---|---|---|
 | Leads | `models.LeadBase/LeadCreate`; `server.normalize_lead`; `make_crud("leads")` | model + normalize (phone format/uniqueness, email, division, priority, follow-up date) | **Yes (this slice)** |
 | Customers | `models.CustomerCreate`; `normalize_customer_configured` | model + normalize (phone format and uniqueness, server-assigned `code`) | **Yes** — protected: code, balance, lifetime_value, first_sale_id, customer_since, lead_id, stage, lat/lng, team_id |
-| Projects | `models.ProjectCreate`; `make_crud("projects")`; costing via `PUT /projects/{id}/costing` | model + role/financial gates (`_may_see_project_financials`) | Planned; money fields stay protected |
+| Projects | `models.ProjectCreate`; `POST/PUT /projects` call `apply_form_rules`; costing via `PUT /projects/{id}/costing` | model + role/financial gates (`_may_see_project_financials`) | **Yes (Detailed Edit + rules on create/edit; no Quick Add)** — protected: number, customer, division, phone, all money, partner, quote/sale/lead links, owner/manager, milestones |
 | Furniture | inventory (`InventoryCreate`) and virtual catalogue items (`virtual_items`) attributes | model + picklists | Not wired; catalogue attributes already admin-managed |
 | Doors & Windows | `DWSurveyCreate`, `DWOpeningCreate` (room, type, w, h, qty, frame, glass, mesh, lintel, hardware finish, handle position, notes) | model + picklists (`PICKLIST_FIELDS`) | Not wired; areas/pricing derive server-side |
 | MAP | `SiteSurveyCreate`, project partner (applicator) fields | model | Not wired |
@@ -101,3 +101,17 @@ publishes it in the builder.
 Quick Add: name, phone, division, email. Detailed Edit: Contact (company, alternate contact and phone), Address and site (address,
 Google Maps link, GSTIN), Other (source, gender, confidence, remarks). Every key exists in `CustomerCreate`. The customer number,
 balances and lifetime value are server-owned and cannot be placed on a form.
+
+## 7. Projects
+
+Projects are created from a customer and often a quote, so Quick Add is not offered (`quick_create: False`); the form drives Detailed
+Edit, and its rules also bind creation and edits through the existing New Project screen. Configurable: project name, type, site
+address, start / expected completion / completion dates, remarks, custom fields. Money, partner, number, customer and division stay
+with their own validated routes (`MODULES["project"]["protected"]`).
+
+## 8. Dates
+
+A new record opens with today in every empty date field (`lib/forms.js` for configurable forms; the Lead, Project, Task, Call,
+Invoice, Purchase Order, Manufacturer Order and Service create forms directly). Exceptions: completion and delivery dates (a
+default would mark new work as finished), and the follow-up date on a timeline note (a default would reschedule the follow-up on
+every note). Editing never fills a date.
