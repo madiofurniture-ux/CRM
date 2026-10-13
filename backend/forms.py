@@ -228,7 +228,7 @@ def validate_config(module: str, raw: Any, custom_defs: list, role_ids: set) -> 
         item = {"key": key, "source": "custom" if custom else "builtin", "label": label, "help": _text(f.get("help"), HELP_MAX),
                 "type": ftype, "quick": quick and enabled, "detail": detail, "required": required, "section": section,
                 "order": n, "default": default, "options": opts, "readonly": bool(f.get("readonly")) and not locked,
-                "enabled": enabled, **rules, **roles, "show_if": f.get("show_if"), "required_if": f.get("required_if")}
+                "enabled": enabled, "auto": isinstance(default, str) and default.startswith("@"), **rules, **roles, "show_if": f.get("show_if"), "required_if": f.get("required_if")}
         out.append(item)
     for item in out:           # conditions refer to other fields, so they are checked once every key is known
         item["show_if"] = _cond(item["show_if"], f"“{item['label']}” show-if", known, item["key"])
@@ -327,11 +327,13 @@ def view_for(cfg: dict, mode: str, role_id: str, admin: bool, custom_defs: list)
     for f in sorted(cfg["fields"], key=lambda x: x["order"]):
         if not f.get("enabled", True) or not role_allows(f, "visible_roles", role_id, admin):
             continue
-        if mode == "quick" and not f["quick"]:
-            continue
+        auto_hidden = mode == "quick" and not f["quick"] and f.get("auto")
+        if mode == "quick" and not f["quick"] and not auto_hidden:
+            continue            # (auto fields ride along unseen so the client can fill their defaults)
         if mode == "detail" and not f["detail"] and not f["quick"]:
             continue
         item = dict(f)
+        item["hidden"] = bool(auto_hidden)
         item["editable"] = (not f.get("readonly")) and role_allows(f, "edit_roles", role_id, admin)
         item["section_label"] = sections.get(f["section"], {}).get("label", "")
         out.append(item)

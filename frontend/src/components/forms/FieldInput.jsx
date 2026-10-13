@@ -1,0 +1,47 @@
+import { useId } from "react";
+
+const base = "w-full px-3 py-2 rounded-lg border bg-[var(--color-surface)] text-sm disabled:opacity-60 disabled:cursor-not-allowed";
+
+/** One configured field. Labelled, with help and error wired to the control; read-only fields are shown disabled with a reason. */
+export default function FieldInput({ field, value, onChange, error }) {
+  const id = useId();
+  const disabled = !field.editable;
+  const border = error ? "border-[var(--color-danger)]" : "border-[var(--color-border)]";
+  const describedBy = [field.help && `${id}-help`, error && `${id}-err`, disabled && `${id}-ro`].filter(Boolean).join(" ") || undefined;
+  const common = { id, disabled, "aria-describedby": describedBy, "aria-invalid": error ? true : undefined, "data-testid": `ff-${field.key}` };
+  let control;
+  if (field.type === "boolean") {
+    control = <input type="checkbox" {...common} checked={!!value} onChange={(e) => onChange(e.target.checked)} className="h-4 w-4" />;
+  } else if (field.options?.length || field.type === "select") {
+    control = (
+      <select {...common} value={value ?? ""} onChange={(e) => onChange(e.target.value)} className={`${base} ${border}`}>
+        <option value="">— Select —</option>
+        {(field.options || []).map((o) => <option key={o} value={o}>{o}</option>)}
+      </select>
+    );
+  } else if (field.type === "textarea") {
+    control = <textarea {...common} rows={3} value={value ?? ""} maxLength={field.max_length || undefined} onChange={(e) => onChange(e.target.value)} className={`${base} ${border}`} />;
+  } else {
+    const type = { number: "number", date: "date", email: "email", phone: "tel" }[field.type] || "text";
+    control = <input {...common} type={type} inputMode={field.type === "phone" ? "tel" : undefined} min={field.min ?? undefined} max={field.max ?? undefined}
+                     maxLength={field.max_length || undefined} value={value ?? ""} onChange={(e) => onChange(e.target.value)} className={`${base} ${border}`} />;
+  }
+  const required = field.required || !!field.required_if;
+  return (
+    <div className={field.type === "textarea" ? "col-span-2" : ""}>
+      {field.type === "boolean" ? (
+        <label htmlFor={id} className="flex items-center gap-2 text-sm">{control}<span>{field.label}</span></label>
+      ) : (
+        <>
+          <label htmlFor={id} className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">
+            {field.label}{required && <span aria-hidden="true"> *</span>}
+          </label>
+          {control}
+        </>
+      )}
+      {field.help && <p id={`${id}-help`} className="mt-1 text-xs text-[var(--color-text-muted)]">{field.help}</p>}
+      {disabled && <p id={`${id}-ro`} className="mt-1 text-xs text-[var(--color-text-muted)]">Read-only{field.readonly ? "" : " for your role"}.</p>}
+      {error && <p id={`${id}-err`} role="alert" className="mt-1 text-xs text-[var(--color-danger)]">{error}</p>}
+    </div>
+  );
+}

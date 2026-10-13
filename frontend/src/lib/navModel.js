@@ -31,7 +31,7 @@ export const SECTIONS = [
     "incentives", "petty"] },
   { id: "insights", label: "Insights", ids: ["reports", "executive", "record-chain"] },
   { id: "people", label: "People", ids: ["tasks", "daily-planner", "attendance", "payroll", "discussions"] },
-  { id: "setup", label: "Setup", ids: ["data-centre", "roles", "workflows", "flows", "go-live", "audit-trail"] },
+  { id: "setup", label: "Setup", ids: ["data-centre", "roles", "workflows", "flows", "forms", "go-live", "audit-trail"] },
 ];
 
 // nav.js `app` group -> section, for a page that is not listed above.

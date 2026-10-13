@@ -26,7 +26,7 @@ PAGE_TO_MODULE = {
 OPEN_PAGES = {"dashboard", "alerts", "attendance", "workflows", "master-data", "business", "custom-fields",
               "calls-log", "record-chain", "financial-year", "data-centre"}
 # Pages only an administrator may use. Never proposed.
-ADMIN_PAGES = {"roles", "teams", "roles-permissions", "audit-trail", "go-live", "flows"}
+ADMIN_PAGES = {"roles", "teams", "roles-permissions", "audit-trail", "go-live", "flows", "forms"}
 
 ACTIONS = ("view", "create", "edit", "delete", "approve", "export")
 

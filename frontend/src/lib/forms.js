@@ -1,0 +1,100 @@
+// Pure helpers for the configurable forms (backend/forms.py is the authority; these mirror its rules so the screen can guide).
+import { todayIST } from "@/lib/format";
+
+export const isCustom = (key) => String(key).startsWith("custom:");
+const customKey = (key) => key.slice(7);
+export const blank = (v) => v === null || v === undefined || (typeof v === "string" && !v.trim()) || (Array.isArray(v) && !v.length);
+const norm = (v) => (blank(v) ? "" : String(v).trim());
+
+/** Does a {field, op, value} condition hold for these values? No condition always holds. */
+export function holds(cond, values) {
+  if (!cond) return true;
+  const cur = values[cond.field];
+  switch (cond.op) {
+    case "blank": return blank(cur);
+    case "nonblank": return !blank(cur);
+    case "ne": return norm(cur).toLowerCase() !== norm(cond.value).toLowerCase();
+    case "in": return (cond.value || []).some((v) => norm(v).toLowerCase() === norm(cur).toLowerCase());
+    default: return norm(cur).toLowerCase() === norm(cond.value).toLowerCase();
+  }
+}
+
+export function resolveDefault(field, values) {
+  const d = field.default;
+  if (d === "@today") return todayIST();
+  if (typeof d === "string" && d.startsWith("@field:")) return values[d.slice(7)] ?? "";
+  return d ?? (field.type === "boolean" ? false : "");
+}
+
+const read = (record, key) => (isCustom(key) ? (record?.custom_fields || {})[customKey(key)] : record?.[key]);
+
+/** Starting values: the record's own where it has them, else the form's default. Auto defaults (@today, @field:x) are filled last. */
+export function initialValues(fields, record = null) {
+  const out = {};
+  fields.forEach((f) => {
+    const v = read(record, f.key);
+    out[f.key] = v !== undefined && v !== null ? v : record ? (f.type === "boolean" ? false : "") : (f.auto ? "" : resolveDefault(f, {}));
+  });
+  if (!record) fields.filter((f) => f.auto).forEach((f) => { out[f.key] = resolveDefault(f, out); });
+  return out;
+}
+
+/** The fields to show right now, hiding those whose show-if fails. */
+export const shownFields = (fields, values) => fields.filter((f) => !f.hidden && holds(f.show_if, values));
+
+/** Mirror of the server's required rules, for messages before saving. */
+export function problems(fields, values) {
+  const out = {};
+  fields.forEach((f) => {
+    if (f.hidden || !holds(f.show_if, values) || !f.editable) return;
+    const v = values[f.key];
+    const need = f.required || (f.required_if && holds(f.required_if, values));
+    if (need && blank(v)) out[f.key] = `${f.label} is required.`;
+    else if (!blank(v) && f.options?.length && !f.options.map((o) => o.toLowerCase()).includes(String(v).toLowerCase())) out[f.key] = `${f.label} must be one of: ${f.options.join(", ")}.`;
+    else if (!blank(v) && f.type === "number" && Number.isNaN(Number(v))) out[f.key] = `${f.label} must be a number.`;
+    else if (!blank(v) && f.type === "number" && f.min != null && Number(v) < f.min) out[f.key] = `${f.label} must be at least ${f.min}.`;
+    else if (!blank(v) && f.type === "number" && f.max != null && Number(v) > f.max) out[f.key] = `${f.label} must be at most ${f.max}.`;
+    else if (!blank(v) && f.max_length && String(v).length > f.max_length) out[f.key] = `${f.label} is longer than ${f.max_length} characters.`;
+  });
+  return out;
+}
+
+const cast = (f, v) => (f.type === "number" ? (blank(v) ? "" : Number(v)) : typeof v === "string" ? v.trim() : v);
+
+/** The body to send. Creating: every field with a value. Editing: ONLY editable fields the person changed, so omitted fields keep their stored values. */
+export function buildPayload(fields, values, record = null) {
+  const body = {};
+  const custom = {};
+  fields.forEach((f) => {
+    if (!f.editable && record) return;
+    const v = cast(f, values[f.key]);
+    if (record) {
+      if (norm(v) === norm(read(record, f.key))) return;
+    } else if (blank(v) && f.type !== "boolean") return;
+    if (isCustom(f.key)) custom[customKey(f.key)] = blank(v) && f.type !== "boolean" ? null : v;
+    else body[f.key] = v;
+  });
+  if (Object.keys(custom).length) body.custom_fields = custom;
+  return body;
+}
+
+export function groupBySection(fields, sections) {
+  const order = Object.fromEntries((sections || []).map((s, i) => [s.id, i]));
+  const label = Object.fromEntries((sections || []).map((s) => [s.id, s.label]));
+  const groups = [];
+  fields.forEach((f) => {
+    let g = groups.find((x) => x.id === f.section);
+    if (!g) { g = { id: f.section, label: label[f.section] || "", order: order[f.section] ?? 99, fields: [] }; groups.push(g); }
+    g.fields.push(f);
+  });
+  return groups.sort((a, b) => a.order - b.order);
+}
+
+/** Swap an item with its neighbour (`dir` -1 up, +1 down); returns a new array. */
+export function moveItem(list, index, dir) {
+  const to = index + dir;
+  if (to < 0 || to >= list.length) return list;
+  const next = list.slice();
+  [next[index], next[to]] = [next[to], next[index]];
+  return next;
+}

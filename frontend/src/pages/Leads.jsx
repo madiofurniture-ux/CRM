@@ -28,8 +28,9 @@ import api, { formatApiError } from "@/lib/api";
 import { fmtDate, inrFull, todayIST } from "@/lib/format";
 import { validateIndianPhone } from "@/lib/phone";
 import { toast } from "sonner";
-import { Phone, Calendar, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload } from "lucide-react";
+import { Phone, Calendar, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks } from "lucide-react";
 import WhatsAppButton from "@/components/WhatsAppButton";
+import FormDialog from "@/components/forms/FormDialog";
 import usePicklists from "@/hooks/usePicklists";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 
@@ -67,6 +68,8 @@ export default function Leads() {
   const [search, setSearch] = useState("");
   const [fStage, setFStage] = usePersistedState("leads.stage", "All");
   const [show, setShow] = useState(false);
+  const [quickAdd, setQuickAdd] = useState(false);       // configurable Quick Add (forms engine)
+  const [detailLead, setDetailLead] = useState(null);   // configurable Detailed Edit
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
   const [users, setUsers] = useState([]);
@@ -303,6 +306,7 @@ export default function Leads() {
         addLabel="Add Lead"
         actions={
           <>
+            {canCreate && <button onClick={() => setQuickAdd(true)} className="px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-sm font-semibold hover:bg-[var(--color-surface-muted)]" data-testid="leads-quick-add">Quick add</button>}
             <button onClick={exportCsv} title="Export CSV" className="p-2 rounded-lg hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid="leads-export"><Download size={16} /></button>
             <button onClick={() => setShowImport(true)} title="Import CSV" className="p-2 rounded-lg hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid="leads-import-open"><Upload size={16} /></button>
           </>
@@ -429,6 +433,9 @@ export default function Leads() {
                                         refType="lead" refId={l.id} testId={`lead-wa-${l.id}`} />
                         {canEdit && (
                           <button onClick={() => openEdit(l)} className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" title="Edit lead" data-testid={`lead-edit-${l.id}`}><Pencil size={13} /></button>
+                        )}
+                        {canEdit && (
+                          <button onClick={() => setDetailLead(l)} className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" title="Detailed edit (configurable form)" aria-label={`Detailed edit for ${l.name || "lead"}`} data-testid={`lead-detail-${l.id}`}><ListChecks size={13} /></button>
                         )}
                         <button onClick={() => setLogLead(l)} title="Follow-up timeline" className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`lead-log-${l.id}`}><MessageSquare size={13} /></button>
                         {canDelete && (
@@ -663,6 +670,14 @@ export default function Leads() {
 
       {showImport && (
         <CsvImportModal entity="leads" onClose={() => setShowImport(false)} onImported={load} />
+      )}
+      {quickAdd && (
+        <FormDialog module="lead" endpoint="leads" title="Quick add lead" onClose={() => setQuickAdd(false)} onSaved={() => load()}
+                    fullFormLabel="Open full form"
+                    onOpenFullForm={(v) => { setQuickAdd(false); setEditing(null); setArchDraft(null); setForm({ ...empty, ...Object.fromEntries(Object.entries(v).filter(([k, x]) => !k.startsWith("custom:") && x !== "")) }); setShow(true); }} />
+      )}
+      {detailLead && (
+        <FormDialog module="lead" endpoint="leads" record={detailLead} title={`Details — ${detailLead.name || "lead"}`} onClose={() => setDetailLead(null)} onSaved={() => load()} />
       )}
     </>
   );

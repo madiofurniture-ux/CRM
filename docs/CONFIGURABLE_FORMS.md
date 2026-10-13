@@ -1,0 +1,97 @@
+# Configurable forms (Quick Add / Detailed Edit)
+
+Status: **slice 1 — Leads only.** The engine (`backend/forms.py`) and routes are generic by module; only `lead` is registered
+in `forms.MODULES`. Other modules are *inventoried* below but not wired. Extend one module at a time after review.
+
+## 1. Audit — what exists today
+
+| Area | Source of truth | Validation | Configurable now? |
+|---|---|---|---|
+| Leads | `models.LeadBase/LeadCreate`; `server.normalize_lead`; `make_crud("leads")` | model + normalize (phone format/uniqueness, email, division, priority, follow-up date) | **Yes (this slice)** |
+| Customers | `models.CustomerCreate`; `make_crud("customers")` | model + normalize | Planned (same hook) |
+| Projects | `models.ProjectCreate`; `make_crud("projects")`; costing via `PUT /projects/{id}/costing` | model + role/financial gates (`_may_see_project_financials`) | Planned; money fields stay protected |
+| Furniture | inventory (`InventoryCreate`) and virtual catalogue items (`virtual_items`) attributes | model + picklists | Not wired; catalogue attributes already admin-managed |
+| Doors & Windows | `DWSurveyCreate`, `DWOpeningCreate` (room, type, w, h, qty, frame, glass, mesh, lintel, hardware finish, handle position, notes) | model + picklists (`PICKLIST_FIELDS`) | Not wired; areas/pricing derive server-side |
+| MAP | `SiteSurveyCreate`, project partner (applicator) fields | model | Not wired |
+| Quotations | `QuoteCreate`/`QuoteLineCreate`, `quotation_templates.py` division presets | server totals (`_refresh_quote_totals`), approval lock, numbering | **Layout/descriptive only, later.** Pricing, tax, discount, approval, numbering, status are protected |
+| Architect Studio / moodboards | `studio.py` | server-validated | Not wired; architect-facing, so no financial fields ever |
+
+Existing mechanisms that this design **reuses rather than duplicates**:
+
+* **Custom fields** (`custom_field_defs`, `custom_fields` dict on lead/customer/project) — the only metadata-backed extra
+  attributes. A form can place them (`custom:<key>`); it does not create new storage.
+* **Workflow stage gates** (`tenancy` stage schema `required_fields`, `workflow_rules.missing_required`) — unchanged. They
+  decide what a *stage move* needs; forms decide what a *save* needs. Both apply; neither loosens the other.
+* **Picklists** (`_check_picklists`) — unchanged, still run after the form rules.
+
+## 2. Lead field inventory (`LeadCreate`, 29 fields)
+
+| Field | Type | Model | Class | Notes |
+|---|---|---|---|---|
+| name | text | required | configurable (cannot be made optional) | |
+| phone | phone | required | configurable (cannot be made optional) | normalised + de-duplicated by `normalize_lead` |
+| source | select | required | configurable (cannot be made optional) | non-Architect source clears the architect picker |
+| reference | text | required | configurable, auto-filled from source | |
+| date | date | required | configurable, auto-filled with today | |
+| division | select | optional | configurable | also selects which form version applies |
+| requirement, location, next_action, remarks | text/textarea | optional | configurable | trimmed server-side |
+| email, whatsapp | email/phone | optional | configurable | validated by `normalize_lead` |
+| value | number | optional | configurable (shown as **Budget**) | expected deal size, not a price/margin |
+| priority | select | optional | configurable | Low/Medium/High/Hot enforced by model code |
+| follow_up_date | date | optional | configurable | drives the follow-up task |
+| confidence_level | number | optional | configurable | |
+| custom_fields.* | per definition | optional | configurable | validated against `custom_field_defs` |
+| customer_id, project_id, visitor_id, architect_id/name | link | optional | **protected** | set by pickers/`relations.link` |
+| stage, stage_history, stage_entered_at | workflow | optional | **protected** | workflow engine only |
+| assigned_to, assigned_to_id, attended_by, team_id | ownership | optional | **protected** | existing assignment UI/permissions |
+| remarks_history, log, shortlist | history | optional | **protected** | server-stamped |
+| id, tenant_id, created_at, … | system | — | **protected** | |
+
+Customers and Projects: identifiers (`code`, `project_no`), links (`lead_id`, `quote_id`, `sale_id`, `customer_id`), ownership
+(`sales_rep_id`, `team_id`), money (`value`, `tax_total`, `paid`, `costing`, `incentive_total`, `budgeted_petty_cash`,
+`lifetime_value`, `balance`, `estimated_value`, `next_payment_due`), history (`log`, `milestones`) and partner fields are protected
+(`forms.PROTECTED`). Remaining descriptive fields (address, GSTIN, gender, alt contact, site address, dates, remarks, project type…)
+are candidates when each module is wired.
+
+## 3. Data model — `form_configs`
+
+One row per tenant + module + division (`""` = all divisions). Tenant-scoped (`TENANT_COLLECTIONS`, `tenancy.scope/stamp`).
+
+```
+{ id, tenant_id, module, division, status: draft|published|superseded, version, note,
+  config: { sections:[{id,label,order}],
+            fields:[{key, source: builtin|custom, label, help, type, quick, detail, required, section, order,
+                     default, options[], min, max, max_length, readonly, enabled,
+                     visible_roles[], edit_roles[], show_if, required_if, auto}] },
+  created_by, created_at, updated_at, published_by, published_at }
+```
+
+Conditions: `{field, op: eq|ne|in|nonblank|blank, value}`. Limits: 60 fields, 12 sections, 50 options per list.
+
+Schema change: **one new collection, no change to existing documents, no migration.** Rollback: stop publishing (or restore an
+earlier version); deleting the collection returns every module to its built-in behaviour.
+
+## 4. Behaviour and security rules
+
+* No published form → no effect (exactly the pre-existing save path).
+* Server enforcement is in `normalize_lead_configured` (runs before `normalize_lead`, on the raw payload): read-only and Role edit
+  limits → 403; required / conditional / option / number-range rules → 422. Fields the person did not change are not judged, so
+  editing one field never trips over a newly-required field on an older record. Creating checks the whole record.
+* A field hidden by a condition cannot be filled through the API either (422).
+* `custom_fields` are merged (omitted keys keep their values; `null` removes one); unknown keys are refused.
+* Config cannot name a protected or non-existent field, make a model-required field optional/disabled, or require a field that
+  is neither on Quick Add nor has a default. Roles named in rules must exist.
+* Only administrators read the builder data or save/publish/restore/discard. Every change is written to `audit_log`
+  (`form.draft_saved`, `form.published`, `form.restored`, `form.draft_discarded`).
+* Disabling or hiding a field never deletes stored values.
+
+**Limits (honest):** role "visible" is a presentation control. The Leads API still returns the whole lead to anyone allowed to view
+leads; confidential data (landing price, margins) is protected by the existing redaction, not by forms, and cannot be placed on a
+form. Restore copies an older version into the draft; it goes live only when published.
+
+## 5. Initial MADIO Leads layout (proposal — not published automatically)
+
+Quick Add: name, phone, division, source, requirement (reference and enquiry date auto-filled).
+Detailed Edit: Contact (email, WhatsApp, location), Requirement (Budget, priority), Follow-up (date, next action, confidence),
+Notes (remarks). Every key exists in `LeadCreate`; nothing was invented. Not seeded into any tenant: an admin reviews and
+publishes it in the builder.

@@ -1163,7 +1163,7 @@ ALL_MODULE_IDS = [
     "roles", "teams", "roles-permissions", "executive", "commissions", "cashbook",
     "record-contacts", "custom-fields", "project-pnl", "daily-planner", "incentives", "quote-builder",
     "finance-payments", "purchase-orders", "master-data", "manufacturer-orders",
-    "payroll", "calls", "analytics", "expenses", "pnl", "flows", "go-live",
+    "payroll", "calls", "analytics", "expenses", "pnl", "flows", "go-live", "forms",
     # Routed pages that were never listed here, so every tenant (admins
     # included) got "No access" on them.
     "audit-trail", "data-health", "discussions", "record-chain",
@@ -1186,7 +1186,7 @@ RETIRED_MODULE_IDS = {"requirements", "configurator"}
 # switched ON for it rather than silently hidden (the payroll-menu defect).
 # Every module id added after seen_modules tracking began goes in this tuple.
 MODULES_ADDED_AFTER_TRACKING = ("calls", "analytics", "expenses", "pnl", "flows", "go-live",
-                                "audit-trail", "data-health", "discussions", "record-chain")
+                                "audit-trail", "data-health", "discussions", "record-chain", "forms")
 MODULES_BEFORE_SEEN_TRACKING = [m for m in ALL_MODULE_IDS if m not in MODULES_ADDED_AFTER_TRACKING]
 
 
