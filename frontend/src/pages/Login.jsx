@@ -6,9 +6,18 @@ import api, { formatApiError } from "@/lib/api";
 import { toast, Toaster } from "sonner";
 
 // Login runs before auth, so it can't know which tenant to brand for yet
-// (tenant-specific branding shows post-login, in Sidebar). This is a
-// deployment-wide product name, overridable per install without a code change.
+// (tenant-specific branding shows post-login, in Sidebar). These are
+// deployment-wide (one per Render+Cloudflare deploy, i.e. one per business),
+// overridable without a code change — a second client gets their own env
+// values, not a fork of this file. Unset, they keep MADIO's current look.
 const PRODUCT_NAME = process.env.REACT_APP_PRODUCT_NAME || "CRM";
+const LOGO_LETTER = (process.env.REACT_APP_LOGO_LETTER || "M").slice(0, 1).toUpperCase();
+const HERO_TAGLINE = process.env.REACT_APP_HERO_TAGLINE || "Furniture · Paints · D&W";
+const HERO_HEADLINE = process.env.REACT_APP_HERO_HEADLINE || "Every visitor.\nEvery quote.\nEvery deal — captured.";
+const HERO_COPY = process.env.REACT_APP_HERO_COPY ||
+  "Built for showrooms that move fast. Track walk-ins, manage pipelines, quote on the floor, and watch your inventory in real time.";
+const HERO_IMAGE = process.env.REACT_APP_HERO_IMAGE ||
+  "https://images.unsplash.com/photo-1682184805271-11671b7ecf4c?crop=entropy&cs=srgb&fm=jpg&q=85&w=1400";
 
 export default function Login() {
   const { user, login } = useAuth();
@@ -89,25 +98,26 @@ export default function Login() {
       {/* Left: hero */}
       <div className="hidden lg:flex w-1/2 relative items-end p-12">
         <img
-          src="https://images.unsplash.com/photo-1682184805271-11671b7ecf4c?crop=entropy&cs=srgb&fm=jpg&q=85&w=1400"
+          src={HERO_IMAGE}
           alt=""
           className="absolute inset-0 w-full h-full object-cover"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
         <div className="relative z-10 text-white max-w-md">
           <div className="flex items-center gap-3 mb-6">
-            <div className="w-11 h-11 rounded-xl bg-[var(--brand)] flex items-center justify-center font-heading font-bold text-lg">M</div>
+            <div className="w-11 h-11 rounded-xl bg-[var(--brand)] flex items-center justify-center font-heading font-bold text-lg">{LOGO_LETTER}</div>
             <div>
               <div className="font-heading text-xl font-bold tracking-tight">{PRODUCT_NAME}</div>
-              <div className="text-[11px] uppercase tracking-[0.2em] text-white/70">Furniture · Paints · D&W</div>
+              <div className="text-[11px] uppercase tracking-[0.2em] text-white/70">{HERO_TAGLINE}</div>
             </div>
           </div>
           <h2 className="font-heading text-4xl font-bold leading-tight mb-3">
-            Every visitor.<br />Every quote.<br />Every deal — captured.
+            {HERO_HEADLINE.split("\n").map((line, i) => (
+              <span key={i}>{line}{i < HERO_HEADLINE.split("\n").length - 1 && <br />}</span>
+            ))}
           </h2>
           <p className="text-white/80 text-sm leading-relaxed">
-            Built for showrooms that move fast. Track walk-ins, manage pipelines,
-            quote on the floor, and watch your inventory in real time.
+            {HERO_COPY}
           </p>
         </div>
       </div>
@@ -119,7 +129,7 @@ export default function Login() {
 
         <div className="w-full max-w-md relative z-10">
           <div className="lg:hidden mb-8 flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[var(--brand)] flex items-center justify-center text-white font-heading font-bold">M</div>
+            <div className="w-10 h-10 rounded-xl bg-[var(--brand)] flex items-center justify-center text-white font-heading font-bold">{LOGO_LETTER}</div>
             <div className="font-heading text-lg font-bold">{PRODUCT_NAME}</div>
           </div>
 
