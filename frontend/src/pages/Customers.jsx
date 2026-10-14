@@ -261,7 +261,11 @@ export default function Customers() {
                     {customFieldDefs.filter((d) => d.show_table).map((d) => (
                       <td key={d.key} className="hidden lg:table-cell px-4 py-3 text-[var(--color-text-muted)]">{String((c.custom_fields || {})[d.key] ?? "")}</td>
                     ))}
-                    <td className="px-4 py-3 text-right flex items-center justify-end gap-1">
+                    {/* Plain table-cell (not flex) so it stretches to the row's real height the
+                        same as every sibling cell; the icon row lives on an inner flex div
+                        instead. See Leads.jsx's identical fix for why. */}
+                    <td className="px-4 py-3 text-right">
+                      <div className="flex items-center justify-end gap-1">
                       {c.phone && (
                         <a href={`tel:${c.phone}`} title="Call" className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`customer-call-${c.id}`}><Phone size={14} /></a>
                       )}
@@ -298,6 +302,7 @@ export default function Customers() {
                       >
                         <Compass size={14} />
                       </button>
+                      </div>
                     </td>
                   </tr>
                 ))}

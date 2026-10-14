@@ -430,7 +430,14 @@ export default function Leads() {
                       {customFieldDefs.filter((d) => d.show_table).map((d) => (
                         <td key={d.key} className="hidden lg:table-cell px-4 py-3 text-[var(--color-text-muted)]">{String((l.custom_fields || {})[d.key] ?? "")}</td>
                       ))}
-                      <td className="px-2 py-3 flex items-center gap-1">
+                      {/* A flex `<td>` doesn't stretch to the row's full height the way a plain
+                          table-cell does, so when a sibling cell wraps to two lines (follow-up
+                          date + "no next action" below it), this one's icons floated near the
+                          top with a gap under them. Keeping the td a plain cell (default
+                          vertical-align: middle centers it against the real row height) and
+                          moving the flex row onto an inner div fixes that. */}
+                      <td className="px-2 py-3">
+                        <div className="flex items-center gap-1">
                         {l.phone && (
                           <a href={`tel:${l.phone}`} title="Call" className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`lead-call-${l.id}`}><Phone size={13} /></a>
                         )}
@@ -446,6 +453,7 @@ export default function Leads() {
                         {canDelete && (
                           <button onClick={() => remove(l.id)} title="Delete" className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--color-danger)]"><Trash2 size={13} /></button>
                         )}
+                        </div>
                       </td>
                     </tr>
                   );
