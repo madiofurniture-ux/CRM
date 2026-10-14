@@ -6,7 +6,7 @@ import Alert from "@/components/ui/Alert";
 import DynamicForm from "@/components/forms/DynamicForm";
 import useFormConfig from "@/hooks/useFormConfig";
 import api, { formatApiError } from "@/lib/api";
-import { blank, buildPayload, initialValues, problems, resolveDefault } from "@/lib/forms";
+import { blank, buildPayload, norm, initialValues, problems, resolveDefault } from "@/lib/forms";
 
 /** Quick Add (no `record`) or Detailed Edit (with `record`) for one module, drawn from the published form. Both save to the module's
  * own API: Quick Add POSTs a new record; Detailed Edit PUTs only the fields that changed, so everything else keeps its stored value. */
@@ -26,6 +26,14 @@ export default function FormDialog({ module, endpoint, record = null, division =
     // keep what the person already typed when the form widens from Quick to Detailed
     setValues((prev) => ({ ...initialValues(fields, record), ...Object.fromEntries(Object.entries(prev).filter(([k]) => fields.some((f) => f.key === k))) }));
   }, [config, fields, record]);
+
+  // Closing with typed-in changes asks first, so a stray Escape or backdrop click cannot throw them away.
+  const dirty = useMemo(() => {
+    if (!config) return false;
+    if (editing) return Object.keys(buildPayload(fields, values, record)).length > 0;
+    return fields.some((f) => !f.hidden && !blank(values[f.key]) && norm(values[f.key]) !== norm(initialValues([f], null)[f.key]));
+  }, [config, fields, values, record, editing]);
+  const close = () => { if (!dirty || saving || window.confirm("Discard your changes?")) onClose(); };
 
   const set = (key, v) => { setValues((p) => ({ ...p, [key]: v })); setErrors((p) => ({ ...p, [key]: undefined })); };
 
@@ -51,12 +59,12 @@ export default function FormDialog({ module, endpoint, record = null, division =
   };
 
   return (
-    <Dialog title={title || (editing ? "Edit details" : "Quick add")} onClose={onClose} size="lg" drawer={editing}
+    <Dialog title={title || (editing ? "Edit details" : "Quick add")} onClose={close} size="lg" drawer={editing}
             footer={
               <>
                 {!editing && !expanded && <Button variant="ghost" onClick={() => setExpanded(true)} data-testid="form-expand">More fields</Button>}
                 {!editing && onOpenFullForm && <Button variant="ghost" onClick={() => onOpenFullForm(values)} data-testid="form-full">{fullFormLabel || "Open full form"}</Button>}
-                <Button variant="secondary" onClick={onClose}>Cancel</Button>
+                <Button variant="secondary" onClick={close}>Cancel</Button>
                 <Button onClick={save} loading={saving} disabled={loading || !!error} data-testid="form-save">{editing ? "Save changes" : "Add"}</Button>
               </>
             }>
