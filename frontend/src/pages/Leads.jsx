@@ -246,6 +246,11 @@ export default function Leads() {
     if (form.email && !/^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$/.test(form.email.trim())) { toast.error("Enter a valid email address"); return; }
     const closed = ["won", "lost"].includes(String(form.stage || "").toLowerCase());
     if (!closed && !form.follow_up_date) toast.warning("No follow-up date — this lead will show under 'No follow-up date' until one is set.");
+    // Only enforced on create: an existing lead's follow-up legitimately falls into the
+    // past once it's overdue, and editing other fields on it must not be blocked by that.
+    if (!editing && form.follow_up_date && form.follow_up_date < todayIST()) {
+      return toast.error("Follow-up date can't be in the past");
+    }
     setSaving(true);
     const payload = { ...form, phone: phoneCheck.normalized, whatsapp: waCheck.normalized, email: (form.email || "").trim() };
     try {
@@ -580,7 +585,10 @@ export default function Leads() {
                   {STAGES.map((s) => <option key={s}>{s}</option>)}
                 </select>
               </div>
-              <Fld l="Follow up" t="date" v={form.follow_up_date} oc={(v) => setForm({ ...form, follow_up_date: v })} />
+              {/* min only on create: an existing lead's follow-up can legitimately fall into
+                  the past (that's what "overdue" means) and must stay editable without being
+                  forced forward just because today moved past it. */}
+              <Fld l="Follow up" t="date" v={form.follow_up_date} oc={(v) => setForm({ ...form, follow_up_date: v })} min={editing ? undefined : todayIST()} />
               <Fld l="Next action" v={form.next_action || ""} oc={(v) => setForm({ ...form, next_action: v })} cls="col-span-2" t2="lf-next-action" />
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Assigned to (Staff)</label>
@@ -684,11 +692,11 @@ export default function Leads() {
   );
 }
 
-function Fld({ l, v, oc, t = "text", cls = "", t2 }) {
+function Fld({ l, v, oc, t = "text", cls = "", t2, min }) {
   return (
     <div className={cls}>
       <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">{l}</label>
-      <input type={t} value={v} onChange={(e) => oc(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm outline-none focus:border-[var(--color-primary)]" data-testid={t2} />
+      <input type={t} value={v} min={min} onChange={(e) => oc(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm outline-none focus:border-[var(--color-primary)]" data-testid={t2} />
     </div>
   );
 }
