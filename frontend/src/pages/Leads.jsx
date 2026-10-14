@@ -154,6 +154,13 @@ export default function Leads() {
     const l = rows.find((r) => r.id === id);
     if (l) setLogLead(l);
   }, [searchParams, rows]);
+  // /leads?quick=1 (the sidebar's "Quick add lead") opens the Quick Add form once and tidies the address.
+  useEffect(() => {
+    if (searchParams.get("quick") !== "1") return;
+    if (canCreate) setQuickAdd(true);
+    searchParams.delete("quick");
+    setSearchParams(searchParams, { replace: true });
+  }, [searchParams]);   // eslint-disable-line react-hooks/exhaustive-deps
   const closeLog = () => {
     setLogLead(null);
     if (searchParams.get("open")) { searchParams.delete("open"); setSearchParams(searchParams, { replace: true }); }
