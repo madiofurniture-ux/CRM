@@ -247,7 +247,7 @@ class LeadCreate(LeadBase):
     def _valid_name(cls, v):
         return lc.validate_person_name(v)
 
-    @field_validator("confidence_level")
+    @field_validator("confidence_level", mode="before")
     @classmethod
     def _snap_confidence(cls, v):
         return lc.snap_confidence(v)
@@ -375,7 +375,7 @@ class QuoteBase(BaseModel):
 
 
 class QuoteCreate(QuoteBase):
-    @field_validator("confidence_level")
+    @field_validator("confidence_level", mode="before")
     @classmethod
     def _snap_confidence(cls, v):
         return lc.snap_confidence(v)
@@ -1999,7 +1999,7 @@ class CustomerCreate(CustomerBase):
             raise ValueError("Phone number is required")
         return v
 
-    @field_validator("confidence_level")
+    @field_validator("confidence_level", mode="before")
     @classmethod
     def _snap_confidence(cls, v):
         return lc.snap_confidence(v)
