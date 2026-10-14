@@ -15,7 +15,7 @@ import { useTenantConfig } from "@/context/TenantConfigContext";
 import api, { formatApiError } from "@/lib/api";
 import { downloadFile } from "@/lib/pdf";
 import { OBJECT_COLOR } from "@/lib/apps";
-import { fmtDate, fmtRelativeDateTime } from "@/lib/format";
+import { fmtDate, fmtRelativeDateTime, todayIST } from "@/lib/format";
 
 const AUDIENCE = {
   external: { label: "Customers & architects", help: "Staff can open it and share links with customers and architects.", Icon: Globe, tone: "text-[var(--color-success)]" },
@@ -307,7 +307,7 @@ function MetaFields({ form, set, optional, vendorMode }) {
 function PublishDialog({ replaces, vendorMode, onClose, onSaved }) {
   const [form, setForm] = useState({
     title: "", division: replaces?.division || "All", kind: replaces?.kind || (vendorMode ? "Brochure" : ""),
-    audience: vendorMode ? "restricted" : (replaces?.audience || "external"), valid_from: "", notes: "",
+    audience: vendorMode ? "restricted" : (replaces?.audience || "external"), valid_from: todayIST(), notes: "",
     ...(vendorMode ? { vendor_id: replaces?.vendor_id || "" } : {}),
   });
   const set = (p) => setForm((f) => ({ ...f, ...p }));
