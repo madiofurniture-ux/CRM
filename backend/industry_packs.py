@@ -24,7 +24,7 @@ CORE_MODULES = [
     "quote-followups", "sales", "tasks", "daily-planner", "calls", "analytics",
     "invoice-gen", "outstanding", "finance-payments", "expenses", "cashbook", "pnl",
     "attendance", "payroll", "executive", "financial-year", "data-centre",
-    "workflows", "flows", "business", "setup", "roles", "teams", "roles-permissions",
+    "workflows", "flows", "forms", "business", "setup", "roles", "teams", "roles-permissions",
     "custom-fields", "master-data", "audit-trail", "data-health", "discussions",
     "record-chain",
 ]
@@ -409,11 +409,10 @@ async def apply_pack(db, user: dict, pack_id: str, *, all_module_ids: list[str],
         raise ValueError("No tenant on this account")
     report: dict[str, Any] = {"pack": pack_id, "name": pack["name"]}
 
-    # Business profile: divisions, lead sources, industry, default terms.
+    # Business profile: divisions, industry, default terms.
     owned = tenancy.scope({}, "business_profiles", user)
     profile = await db.business_profiles.find_one(owned, {"_id": 0}) or {}
-    update: dict[str, Any] = {"industry": pack_id, "lead_sources": list(pack["lead_sources"]),
-                              "default_terms": pack.get("terms", "")}
+    update: dict[str, Any] = {"industry": pack_id, "default_terms": pack.get("terms", "")}
     if replace_divisions or not profile.get("divisions"):
         update["divisions"] = [dict(d) for d in pack["divisions"]]
         report["divisions"] = [d["name"] for d in pack["divisions"]]
@@ -421,6 +420,14 @@ async def apply_pack(db, user: dict, pack_id: str, *, all_module_ids: list[str],
         report["divisions"] = "kept"
     await db.business_profiles.update_one(owned, {"$set": tenancy.stamp(update, "business_profiles", user)},
                                           upsert=True)
+
+    # Lead sources are a Master Data picklist (server.PICKLISTS "lead_sources",
+    # stored in settings key "picklists" and checked when a lead is saved), so
+    # the pack's sources go there — still editable in Master Data afterwards.
+    pq = tenancy.scope({"key": "picklists"}, "settings", user)
+    await db.settings.update_one(pq, {"$set": tenancy.stamp(
+        {"key": "picklists", "lists.lead_sources": list(pack["lead_sources"])}, "settings", user)}, upsert=True)
+    report["lead_sources"] = list(pack["lead_sources"])
 
     # Lead workflow.
     wf_q = tenancy.scope({"entity": "lead"}, "workflows", user)

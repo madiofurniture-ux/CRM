@@ -1,21 +1,27 @@
 import { useState, useRef } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { IS_LIGHTNING, IS_MODERN } from "@/lib/featureFlags";
+import { sectionLabel, sectionOf } from "@/lib/navModel";
+import { navItemForPath } from "@/lib/apps";
+import { ObjectTile } from "@/components/lightning/LightningShell";
 import { Search, Plus, Bell, Shield, ShieldCheck, X } from "lucide-react";
 import { usePrivacyMode } from "@/context/PrivacyModeContext";
 import api from "@/lib/api";
 
 // Where a search hit opens. Functions deep-link to the record itself.
 const RESULT_ROUTE = {
-  customer: (r) => `/customers?open=${r.id}`, lead: (r) => `/leads?open=${r.id}`,
-  quotation: (r) => `/quotes/ws/${r.id}`, project: (r) => `/projects?open=${r.id}`,
+  customer: (r) => `/customers/${r.id}`, lead: (r) => `/leads?open=${r.id}`,
+  quotation: (r) => `/quotes/ws/${r.id}`, project: (r) => `/projects/${r.id}`,
   service_ticket: (r) => `/service?ticket=${r.id}`, architect: () => "/architects",
+  virtual_item: (r) => `/virtual-catalogue?q=${encodeURIComponent((r.subtitle || "").split(" ")[0] || r.title)}`,
   inventory: () => "/inventory", employee: () => "/admin/roles",
 };
-const TYPE_LABEL = { service_ticket: "service" };
+const TYPE_LABEL = { service_ticket: "service", virtual_item: "catalogue" };
 
 export default function Topbar({ title, subtitle, onAdd, addLabel = "New", actions }) {
   const { isOtherHidden, requestUnlock, relock } = usePrivacyMode();
   const nav = useNavigate();
+  const { pathname } = useLocation();
   const [q, setQ] = useState("");
   const [results, setResults] = useState([]);
   const [open, setOpen2] = useState(false);
@@ -56,6 +62,78 @@ export default function Topbar({ title, subtitle, onAdd, addLabel = "New", actio
       ))}
     </div>
   );
+
+  const privacyButton = (
+    <button
+      onClick={isOtherHidden ? requestUnlock : relock}
+      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-semibold shrink-0 ${
+        isOtherHidden ? "bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" : "bg-[var(--color-primary)] text-white"
+      }`}
+      title={isOtherHidden ? "Privacy Mode: ON — Other amounts masked" : "Unlocked — all Other amounts visible. Click to relock."}
+      aria-label={isOtherHidden ? "Privacy Mode on, Other amounts masked. Click to unlock." : "Privacy Mode unlocked. Click to relock."}
+      data-testid="privacy-mode-toggle"
+    >
+      {isOtherHidden ? <Shield size={15} strokeWidth={1.8} /> : <ShieldCheck size={15} strokeWidth={1.8} />}
+      <span className="hidden sm:inline">{isOtherHidden ? "Privacy Mode" : "Unlocked"}</span>
+    </button>
+  );
+
+  // Modern shell: search, reminders and the account live in the global top bar; the page gets a header
+  // with a breadcrumb, its title and its own actions.
+  if (IS_MODERN) {
+    const item = navItemForPath(pathname);
+    const crumb = item ? sectionLabel(sectionOf(item)) : "";
+    return (
+      <header className="px-4 sm:px-6 pt-5 pb-1" data-testid="topbar">
+        <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
+          <div className="flex-1 min-w-[12rem]">
+            <nav aria-label="Breadcrumb" className="text-xs text-[var(--color-text-muted)] flex items-center gap-1.5 mb-1">
+              <Link to="/" className="hover:text-[var(--color-primary)]">Home</Link>
+              {crumb && crumb !== "Home" && <><span aria-hidden="true">/</span><span>{crumb}</span></>}
+              {item && item.label !== title && <><span aria-hidden="true">/</span><span>{item.label}</span></>}
+            </nav>
+            <h1 className="font-heading text-[22px] sm:text-[26px] font-bold tracking-tight text-[var(--color-navy)] leading-tight">{title}</h1>
+            {subtitle && <p className="text-sm text-[var(--color-text-muted)] mt-1 max-w-3xl">{subtitle}</p>}
+          </div>
+          <div className="flex items-center gap-2 flex-wrap justify-end">
+            {actions}
+            {privacyButton}
+            {onAdd && (
+              <button onClick={onAdd} className="btn-primary" data-testid="topbar-add-btn">
+                <Plus size={15} strokeWidth={2} /> {addLabel}
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+    );
+  }
+
+  // Lightning shell: search and the bell live in the global header; the page
+  // gets a header card with its object's icon tile, title and actions.
+  if (IS_LIGHTNING) {
+    const item = navItemForPath(pathname);
+    const objectLabel = item && item.label !== title ? item.label : "";
+    return (
+      <header className="lx-page-header flex flex-wrap items-center gap-3" data-testid="topbar">
+        <ObjectTile id={item?.id} size={36} />
+        <div className="flex-1 min-w-[10rem]">
+          {objectLabel && <div className="text-xs text-[var(--color-text-muted)] leading-tight">{objectLabel}</div>}
+          <h1 className="font-heading text-[18px] sm:text-[20px] font-bold text-[var(--color-text)] leading-tight truncate">{title}</h1>
+          {subtitle && <div className="text-xs text-[var(--color-text-muted)] mt-0.5 truncate">{subtitle}</div>}
+        </div>
+        <div className="flex items-center gap-2 flex-wrap justify-end">
+          {actions}
+          {privacyButton}
+          {onAdd && (
+            <button onClick={onAdd} className="lx-btn lx-btn-brand" data-testid="topbar-add-btn">
+              <Plus size={15} strokeWidth={2} /> {addLabel}
+            </button>
+          )}
+        </div>
+      </header>
+    );
+  }
 
   return (
     <header className="sticky top-0 z-30 h-16 bg-[var(--color-surface)]/85 backdrop-blur-md border-b border-[var(--color-border)] flex items-center px-3 sm:px-6 gap-2 sm:gap-4" data-testid="topbar">

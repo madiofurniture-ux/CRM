@@ -11,6 +11,21 @@ import { inrFull, fmtDate, todayIST } from "@/lib/format";
 import { GST_SLABS } from "@/lib/constants";
 import { X, Factory, ImagePlus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import ColumnFilters from "@/components/ColumnFilters";
+import useColumnFilters from "@/hooks/useColumnFilters";
+
+const MO_COLUMNS = [
+  { key: "order_code", label: "Order no", type: "text" },
+  { key: "vendor_code", label: "Manufacturer code", type: "select" },
+  { key: "description", label: "Description", type: "text" },
+  { key: "site_location", label: "Site", type: "text" },
+  { key: "status", label: "Status", type: "select" },
+  { key: "final_total", label: "Value", type: "number" },
+  { key: "date", label: "Date", type: "date" },
+  { key: "promised_date", label: "Promised", type: "date" },
+  { key: "delivered_date", label: "Delivered", type: "date" },
+  { key: "by_user", label: "Raised by", type: "select" },
+];
 
 // Mirrors models.MO_STATUSES. "Quoted" is this document's draft state and is
 // the one status that does NOT reach project P&L.
@@ -28,7 +43,7 @@ const emptyForm = {
   date: todayIST(), vendor_id: "", project_id: "",
   division: "", site_location: "", description: "", quote_no: "", po_id: "",
   image_url: "", notes: "", actual_amount: "", tax_rate: "0",
-  bank_due: "", other_due: "", status: "Quoted", promised_date: "", delivered_date: "",
+  bank_due: "", other_due: "", status: "Quoted", promised_date: todayIST(), delivered_date: "",
 };
 
 // Promised vs actual delivery: late when delivered after the promise, or
@@ -52,6 +67,7 @@ export default function ManufacturerOrders() {
   const [pos, setPos] = useState([]);
 
   const [fStatus, setFStatus] = useState("All");
+  const cf = useColumnFilters("manufacturer-orders", MO_COLUMNS);
   const [fDivision, setFDivision] = useState("All");
 
   const [show, setShow] = useState(false);
@@ -190,7 +206,8 @@ export default function ManufacturerOrders() {
     }
   };
 
-  const totals = rows.reduce((a, r) => ({
+  const shown = cf.apply(rows);
+  const totals = shown.reduce((a, r) => ({
     final: a.final + (r.final_total || 0),
     // A masked row contributes nothing to a running total, so the footer is
     // shown as unavailable rather than as a smaller, wrong-looking number.
@@ -202,7 +219,7 @@ export default function ManufacturerOrders() {
     <>
       <Topbar
         title="Manufacturer Orders"
-        subtitle={`${rows.length} orders · ${inrFull(totals.final)} ordered`}
+        subtitle={`${shown.length} orders · ${inrFull(totals.final)} ordered`}
         onAdd={openNew}
         addLabel="New Order"
       />
@@ -221,6 +238,7 @@ export default function ManufacturerOrders() {
             <option>All</option>
             {divisions.map((d) => <option key={d.id} value={d.slug}>{d.name}</option>)}
           </select>
+          <ColumnFilters filters={cf} rows={rows} shown={shown.length} testid="mo-filters" />
           <div className="flex-1" />
           <div className="text-sm text-[var(--ink-3)] self-center">
             Outstanding:{" "}
@@ -256,7 +274,7 @@ export default function ManufacturerOrders() {
                 </tr>
               </thead>
               <tbody>
-                {!loading && rows.map((o) => (
+                {!loading && shown.map((o) => (
                   <tr key={o.id} className="border-t border-[var(--border-light)] hover:bg-[var(--surface-2)]/50"
                     data-testid={`mo-${o.id}`}>
                     <td className="px-4 py-2">
@@ -555,7 +573,7 @@ function SettleModal({ order, onClose, onDone, masked, onUnlock }) {
   return (
     <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-labelledby="mo-settle-title"
-        className="bg-white rounded-2xl border border-[var(--border)] w-full max-w-md"
+        className="bg-white rounded-2xl border border-[var(--border)] w-full max-w-md max-h-[92vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between px-5 py-4 border-b">
           <h3 id="mo-settle-title" className="font-heading font-semibold text-lg">Record Settlement</h3>

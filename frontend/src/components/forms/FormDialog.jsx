@@ -1,0 +1,69 @@
+import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
+import Dialog from "@/components/ui/Dialog";
+import Button from "@/components/ui/Button";
+import Alert from "@/components/ui/Alert";
+import DynamicForm from "@/components/forms/DynamicForm";
+import useFormConfig from "@/hooks/useFormConfig";
+import api, { formatApiError } from "@/lib/api";
+import { blank, buildPayload, initialValues, problems, resolveDefault } from "@/lib/forms";
+
+/** Quick Add (no `record`) or Detailed Edit (with `record`) for one module, drawn from the published form. Both save to the module's
+ * own API: Quick Add POSTs a new record; Detailed Edit PUTs only the fields that changed, so everything else keeps its stored value. */
+export default function FormDialog({ module, endpoint, record = null, division = "", title, onClose, onSaved, fullFormLabel, onOpenFullForm }) {
+  const editing = !!record;
+  const [expanded, setExpanded] = useState(editing);
+  const mode = expanded ? "detail" : "quick";
+  const { loading, error, config } = useFormConfig(module, mode, record?.division || division);
+  const fields = useMemo(() => config?.fields || [], [config]);
+  const [values, setValues] = useState({});
+  const [errors, setErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState("");
+
+  useEffect(() => {
+    if (!config) return;
+    // keep what the person already typed when the form widens from Quick to Detailed
+    setValues((prev) => ({ ...initialValues(fields, record), ...Object.fromEntries(Object.entries(prev).filter(([k]) => fields.some((f) => f.key === k))) }));
+  }, [config, fields, record]);
+
+  const set = (key, v) => { setValues((p) => ({ ...p, [key]: v })); setErrors((p) => ({ ...p, [key]: undefined })); };
+
+  const save = async () => {
+    if (saving) return;
+    const withAuto = { ...values };
+    fields.filter((f) => f.auto && blank(withAuto[f.key])).forEach((f) => { withAuto[f.key] = resolveDefault(f, withAuto); });
+    const found = problems(fields, withAuto);
+    if (Object.keys(found).length) { setErrors(found); setFailure("Please fix the highlighted fields."); return; }
+    const payload = buildPayload(fields, withAuto, record);
+    if (editing && !Object.keys(payload).length) { onClose(); return; }
+    setSaving(true); setFailure("");
+    try {
+      const { data } = editing ? await api.put(`/${endpoint}/${record.id}`, payload) : await api.post(`/${endpoint}`, payload);
+      toast.success(editing ? "Saved" : "Added");
+      onSaved?.(data);
+      onClose();
+    } catch (e) {
+      setFailure(formatApiError(e.response?.data?.detail) || "Save failed");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog title={title || (editing ? "Edit details" : "Quick add")} onClose={onClose} size="lg" drawer={editing}
+            footer={
+              <>
+                {!editing && !expanded && <Button variant="ghost" onClick={() => setExpanded(true)} data-testid="form-expand">More fields</Button>}
+                {!editing && onOpenFullForm && <Button variant="ghost" onClick={() => onOpenFullForm(values)} data-testid="form-full">{fullFormLabel || "Open full form"}</Button>}
+                <Button variant="secondary" onClick={onClose}>Cancel</Button>
+                <Button onClick={save} loading={saving} disabled={loading || !!error} data-testid="form-save">{editing ? "Save changes" : "Add"}</Button>
+              </>
+            }>
+      {loading && <p className="text-sm text-[var(--color-text-muted)]" role="status">Loading form…</p>}
+      {error && <Alert tone="danger">Could not load this form. {formatApiError(error.response?.data?.detail)}</Alert>}
+      {failure && <div className="mb-3"><Alert tone="danger">{failure}</Alert></div>}
+      {config && <DynamicForm fields={fields} sections={config.sections} values={values} onChange={set} errors={errors} />}
+    </Dialog>
+  );
+}

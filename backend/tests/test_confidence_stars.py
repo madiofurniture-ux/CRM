@@ -111,15 +111,34 @@ def test_lead_without_confidence_stays_none():
     assert _lead().confidence_level is None
 
 
+def test_lead_blank_string_confidence_stays_none():
+    # Regression: the Confidence star widget sends "" (not an omitted key) when
+    # left unrated. mode="before" on the validator is what lets snap_confidence
+    # see that raw "" and turn it into None — without it, Pydantic's own float
+    # coercion rejects "" before the validator ever runs.
+    assert _lead(confidence_level="").confidence_level is None
+
+
 def test_customer_snaps_confidence():
     c = CustomerCreate(name="Asha Rao", phone="9876543210", confidence_level=33)
     assert c.confidence_level == 40.0
+
+
+def test_customer_blank_string_confidence_stays_none():
+    c = CustomerCreate(name="Asha Rao", phone="9876543210", confidence_level="")
+    assert c.confidence_level is None
 
 
 def test_quote_snaps_confidence():
     q = QuoteCreate(quote_no="Q-1", date="2026-01-01", customer="Asha Rao",
                     confidence_level=55)
     assert q.confidence_level == 60.0
+
+
+def test_quote_blank_string_confidence_stays_none():
+    q = QuoteCreate(quote_no="Q-1", date="2026-01-01", customer="Asha Rao",
+                    confidence_level="")
+    assert q.confidence_level is None
 
 
 def test_every_snapped_value_round_trips_to_its_own_star():

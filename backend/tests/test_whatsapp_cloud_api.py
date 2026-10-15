@@ -2,11 +2,15 @@
 mocked HTTP) and the inbound webhook. Same approach as test_documents.py.
 """
 import asyncio
+import hashlib
+import hmac
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from mongomock_motor import AsyncMongoMockClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -23,11 +27,71 @@ def _mongomock_db(monkeypatch):
     yield
 
 
-def test_send_whatsapp_stub_when_unconfigured(monkeypatch):
+def test_send_whatsapp_says_so_when_it_is_not_connected(monkeypatch):
+    # Nothing leaves the CRM without credentials, so the log must not say "Sent".
     monkeypatch.delenv("WHATSAPP_TOKEN", raising=False)
     monkeypatch.delenv("WHATSAPP_PHONE_ID", raising=False)
     status, error = notif._send_whatsapp("919999999999", "hi")
-    assert (status, error) == ("Sent", "")
+    assert status == "Not sent"
+    assert "isn't connected" in error and "WHATSAPP_TOKEN" in error
+
+
+def test_sms_and_email_are_not_connected_and_say_so():
+    for send in (notif._send_sms, notif._send_email):
+        status, error = send("919999999999", "hi")
+        assert status == "Not sent" and "isn't connected" in error
+
+
+def test_the_log_records_what_really_happened(monkeypatch):
+    monkeypatch.delenv("WHATSAPP_TOKEN", raising=False)
+    monkeypatch.delenv("WHATSAPP_PHONE_ID", raising=False)
+
+    async def run():
+        await notif.notify(server.db, ADMIN, "quote_created", to="9876543210", customer_name="Asha",
+                           ref_type="quote", ref_id="Q-1")
+        await notif.notify(server.db, ADMIN, "quote_created", to="9876543210", customer_name="Asha",
+                           ref_type="quote", ref_id="Q-1", channel="sms")
+        await notif.notify(server.db, ADMIN, "quote_created", to="9876543210", customer_name="Asha",
+                           ref_type="quote", ref_id="Q-1", channel="carrier-pigeon")
+        rows = await server.db.notification_logs.find({}, {"_id": 0}).to_list(10)
+        by_channel = {r["channel"]: r for r in rows}
+        assert by_channel["whatsapp"]["status"] == "Not sent" and by_channel["whatsapp"]["error"]
+        assert by_channel["sms"]["status"] == "Not sent" and by_channel["sms"]["error"]
+        # an unknown channel is not quietly sent by WhatsApp under the wrong name
+        assert by_channel["carrier-pigeon"]["status"] == "Failed" and "channel" in by_channel["carrier-pigeon"]["error"]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("stored,sent_to", [
+    ("9876543210", "919876543210"),            # how the CRM stores an Indian mobile: bare 10 digits
+    ("+91 98765 43210", "919876543210"),
+    ("919876543210", "919876543210"),
+    ("+44 7911 123456", "447911123456"),       # another country's number is passed through untouched
+])
+def test_the_number_is_sent_with_its_country_code(monkeypatch, stored, sent_to):
+    monkeypatch.setenv("WHATSAPP_TOKEN", "fake-token")
+    monkeypatch.setenv("WHATSAPP_PHONE_ID", "12345")
+    seen = {}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        seen["json"] = json
+        return SimpleNamespace(status_code=200, text="{}")
+
+    monkeypatch.setattr(notif.requests, "post", fake_post)
+    assert notif._send_whatsapp(stored, "hi") == ("Sent", "")
+    assert seen["json"]["to"] == sent_to
+
+
+def test_a_request_that_raises_is_reported_failed(monkeypatch):
+    monkeypatch.setenv("WHATSAPP_TOKEN", "fake-token")
+    monkeypatch.setenv("WHATSAPP_PHONE_ID", "12345")
+
+    def boom(*a, **k):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(notif.requests, "post", boom)
+    status, error = notif._send_whatsapp("9876543210", "hi")
+    assert status == "Failed" and "timed out" in error
 
 
 def test_send_whatsapp_calls_graph_api_when_configured(monkeypatch):
@@ -69,20 +133,88 @@ def test_webhook_verification_echoes_challenge_on_matching_token(monkeypatch):
     asyncio.run(run())
 
 
+SECRET = "app-secret-from-meta"
+INBOUND = {"entry": [{"changes": [{"value": {"messages": [
+    {"from": "919999999999", "id": "wamid.1", "text": {"body": "Hello"}}]}}]}]}
+
+
+def _signed(payload, secret=SECRET, signature=None):
+    """A webhook delivery as Meta sends it: the raw body plus X-Hub-Signature-256."""
+    raw = json.dumps(payload).encode() if not isinstance(payload, bytes) else payload
+    sig = signature if signature is not None else "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+    return SimpleNamespace(body=lambda: _async_ret(raw), headers={"x-hub-signature-256": sig})
+
+
+def _configured(monkeypatch, tenant="acme", secret=SECRET):
+    monkeypatch.setattr(server, "WHATSAPP_WEBHOOK_TENANT_ID", tenant)
+    monkeypatch.setattr(server, "WHATSAPP_APP_SECRET", secret)
+
+
+def _stored():
+    return asyncio.run(server.db.whatsapp_messages.count_documents({}))
+
+
 def test_webhook_stores_inbound_message(monkeypatch):
-    monkeypatch.setattr(server, "WHATSAPP_WEBHOOK_TENANT_ID", "acme")
+    _configured(monkeypatch)
 
     async def run():
-        payload = {"entry": [{"changes": [{"value": {"messages": [
-            {"from": "919999999999", "id": "wamid.1", "text": {"body": "Hello"}}
-        ]}}]}]}
-        req = SimpleNamespace(json=lambda: _async_ret(payload))
-        result = await server.whatsapp_webhook_receive(req)
+        result = await server.whatsapp_webhook_receive(_signed(INBOUND))
         assert result == {"ok": True}
         stored = await server.db.whatsapp_messages.find_one({"phone": "919999999999"})
         assert stored["text"] == "Hello"
         assert stored["tenant_id"] == "acme"
     asyncio.run(run())
+
+
+def test_webhook_refuses_an_unsigned_or_wrongly_signed_delivery(monkeypatch):
+    # Anyone on the internet can POST to this URL: only Meta's signature proves who sent it.
+    _configured(monkeypatch)
+    bad = [_signed(INBOUND, signature=""), _signed(INBOUND, signature="sha256=" + "0" * 64),
+           _signed(INBOUND, secret="someone-elses-secret"), _signed(INBOUND, signature="not-a-signature")]
+    for req in bad:
+        with pytest.raises(HTTPException) as e:
+            asyncio.run(server.whatsapp_webhook_receive(req))
+        assert e.value.status_code == 401
+    # a signature over a different body is no good for this one
+    other = json.dumps({"entry": []}).encode()
+    forged = _signed(INBOUND, signature="sha256=" + hmac.new(SECRET.encode(), other, hashlib.sha256).hexdigest())
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(server.whatsapp_webhook_receive(forged))
+    assert e.value.status_code == 401
+    assert _stored() == 0
+
+
+def test_webhook_is_off_until_the_app_secret_and_tenant_are_set(monkeypatch):
+    # No secret means nothing can be verified, so nothing is accepted (fail closed).
+    for tenant, secret in (("acme", ""), ("", SECRET), ("", "")):
+        _configured(monkeypatch, tenant=tenant, secret=secret)
+        with pytest.raises(HTTPException) as e:
+            asyncio.run(server.whatsapp_webhook_receive(_signed(INBOUND)))
+        assert e.value.status_code == 503, (tenant, secret)
+    assert _stored() == 0
+
+
+def test_webhook_rejects_oversize_and_malformed_bodies(monkeypatch):
+    _configured(monkeypatch)
+    big = b'{"entry": [], "pad": "' + b"x" * (server.MAX_WEBHOOK_BYTES + 1) + b'"}'
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(server.whatsapp_webhook_receive(_signed(big)))
+    assert e.value.status_code == 413
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(server.whatsapp_webhook_receive(_signed(b"{not json")))
+    assert e.value.status_code == 400
+    assert _stored() == 0
+
+
+def test_webhook_verification_refuses_a_wrong_or_missing_token(monkeypatch):
+    monkeypatch.setattr(server, "WHATSAPP_VERIFY_TOKEN", "secret123")
+    for params in ({"hub.verify_token": "nope", "hub.challenge": "42"}, {"hub.challenge": "42"}):
+        with pytest.raises(HTTPException) as e:
+            asyncio.run(server.whatsapp_webhook_verify(SimpleNamespace(query_params=params)))
+        assert e.value.status_code == 403
+    monkeypatch.setattr(server, "WHATSAPP_VERIFY_TOKEN", "")      # unset: never matches an empty token
+    with pytest.raises(HTTPException):
+        asyncio.run(server.whatsapp_webhook_verify(SimpleNamespace(query_params={"hub.verify_token": "", "hub.challenge": "1"})))
 
 
 async def _async_ret(value):

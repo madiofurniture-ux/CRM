@@ -6,10 +6,21 @@ import api, { formatApiError } from "@/lib/api";
 import { toast, Toaster } from "sonner";
 
 // Login runs before auth, so it can't know which tenant to brand for yet
-// (tenant-specific branding shows post-login, in Sidebar). This is a
-// deployment-wide product name, overridable per install without a code change.
+// (tenant-specific branding shows post-login, in Sidebar). These are
+// deployment-wide (one per Render+Cloudflare deploy, i.e. one per business),
+// overridable without a code change — a second client gets their own env
+// values, not a fork of this file. Unset, they keep MADIO's current look.
 const PRODUCT_NAME = process.env.REACT_APP_PRODUCT_NAME || "CRM";
-const PRODUCT_TAGLINE = process.env.REACT_APP_PRODUCT_TAGLINE || "Enquiry · Quotation · Delivery · Payment";
+const LOGO_LETTER = (process.env.REACT_APP_LOGO_LETTER || "M").slice(0, 1).toUpperCase();
+const HERO_TAGLINE = process.env.REACT_APP_HERO_TAGLINE || "Furniture · Paints · D&W";
+const HERO_HEADLINE = process.env.REACT_APP_HERO_HEADLINE || "Every visitor.\nEvery quote.\nEvery deal — captured.";
+const HERO_COPY = process.env.REACT_APP_HERO_COPY ||
+  "Built for showrooms that move fast. Track walk-ins, manage pipelines, quote on the floor, and watch your inventory in real time.";
+// REACT_APP_HERO_IMAGE=none draws the hero from theme colours (the product's
+// Stage Path chevrons) instead of a photo — nothing external to load.
+const HERO_IMAGE = process.env.REACT_APP_HERO_IMAGE ||
+  "https://images.unsplash.com/photo-1682184805271-11671b7ecf4c?crop=entropy&cs=srgb&fm=jpg&q=85&w=1400";
+const DRAWN_HERO = HERO_IMAGE.trim().toLowerCase() === "none";
 
 // PINs are 4–6 digits (POST /tenants and user creation accept "at least 4").
 // After a first successful sign-in the device remembers that user's PIN
@@ -133,23 +144,37 @@ export default function Login() {
 
       {/* Left: hero */}
       <div className="hidden lg:flex w-1/2 relative items-end p-12">
-        <div className="absolute inset-0 bg-[var(--stage-current,#014486)]" />
-        <div className="absolute inset-0 opacity-[0.07]" style={{ backgroundImage: "radial-gradient(circle, #fff 1px, transparent 1px)", backgroundSize: "24px 24px" }} />
-        <div className="relative z-10 text-white max-w-lg">
-          <div className="flex items-center gap-3 mb-10">
-            <div className="w-11 h-11 rounded-xl bg-white text-[var(--stage-current,#014486)] flex items-center justify-center font-heading font-bold text-lg">{PRODUCT_NAME.slice(0, 1)}</div>
+        {DRAWN_HERO ? (
+          <>
+            <div className="absolute inset-0 bg-[var(--stage-current,#014486)]" />
+            <div className="absolute inset-0 opacity-[0.07]" style={{ backgroundImage: "radial-gradient(circle, #fff 1px, transparent 1px)", backgroundSize: "24px 24px" }} />
+          </>
+        ) : (
+          <>
+            <img
+              src={HERO_IMAGE}
+              alt=""
+              className="absolute inset-0 w-full h-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
+          </>
+        )}
+        <div className="relative z-10 text-white max-w-md">
+          <div className="flex items-center gap-3 mb-6">
+            <div className="w-11 h-11 rounded-xl bg-[var(--brand)] flex items-center justify-center font-heading font-bold text-lg">{LOGO_LETTER}</div>
             <div>
               <div className="font-heading text-xl font-bold tracking-tight">{PRODUCT_NAME}</div>
-              <div className="text-[11px] uppercase tracking-[0.2em] text-white/70">{PRODUCT_TAGLINE}</div>
+              <div className="text-[11px] uppercase tracking-[0.2em] text-white/70">{HERO_TAGLINE}</div>
             </div>
           </div>
-          <Hero />
-          <h2 className="font-heading text-4xl font-bold leading-tight mt-10 mb-3">
-            Every enquiry.<br />Every quotation.<br />Every rupee — tracked.
+          {DRAWN_HERO && <div className="mb-8"><Hero /></div>}
+          <h2 className="font-heading text-4xl font-bold leading-tight mb-3">
+            {HERO_HEADLINE.split("\n").map((line, i) => (
+              <span key={i}>{line}{i < HERO_HEADLINE.split("\n").length - 1 && <br />}</span>
+            ))}
           </h2>
           <p className="text-white/80 text-sm leading-relaxed">
-            GST-ready quotations and invoices, WhatsApp follow-ups, site and delivery tracking,
-            and the numbers behind them — set up for your trade in minutes.
+            {HERO_COPY}
           </p>
         </div>
       </div>
@@ -161,7 +186,7 @@ export default function Login() {
 
         <div className="w-full max-w-md relative z-10">
           <div className="lg:hidden mb-8 flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[var(--brand)] flex items-center justify-center text-white font-heading font-bold">{PRODUCT_NAME.slice(0, 1)}</div>
+            <div className="w-10 h-10 rounded-xl bg-[var(--brand)] flex items-center justify-center text-white font-heading font-bold">{LOGO_LETTER}</div>
             <div className="font-heading text-lg font-bold">{PRODUCT_NAME}</div>
           </div>
 

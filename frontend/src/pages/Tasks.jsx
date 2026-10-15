@@ -5,20 +5,49 @@ import api from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
 import { Check, Calendar, User, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
+import { Link, useSearchParams } from "react-router-dom";
+import CustomerProjectPicker from "@/components/CustomerProjectPicker";
+import StaffPicker from "@/components/StaffPicker";
+import PicklistSelect from "@/components/PicklistSelect";
 
+const REMIND = [["", "No reminder"], [0, "At the time"], [5, "5 minutes before"], [10, "10 minutes before"],
+  [15, "15 minutes before"], [30, "30 minutes before"], [60, "1 hour before"], [120, "2 hours before"]];
 const PRIORITIES = ["Low", "Medium", "High"];
-const CATEGORIES = ["General", "Sales", "Site Visit", "Marketing", "Delivery", "Inventory", "Admin", "Procurement", "Finance"];
 
 export default function Tasks() {
   const [rows, setRows] = useState([]);
   const [filter, setFilter] = useState("Open"); // Open / Done / All
   const [show, setShow] = useState(false);
   const [saving, setSaving] = useState(false);
-  const empty = { title: "", priority: "Medium", due_date: "", assigned_to: "", category: "General", notes: "", done: false };
+  const empty = { title: "", priority: "Medium", due_date: todayIST(), due_time: "", remind_minutes: 15, assigned_to: "", category: "General", notes: "", done: false,
+                  customer_id: "", project_id: "", ref: "", ref_type: "", linked_entity_name: "" };
   const [form, setForm] = useState(empty);
 
+  const [searchParams, setSearchParams] = useSearchParams();
   const load = async () => { const { data } = await api.get("/tasks"); setRows(data); };
   useEffect(() => { load(); }, []);
+
+  // /tasks?new=1&customer_id=…&project_id=… (customer / project page)
+  useEffect(() => {
+    if (searchParams.get("new") !== "1") return;
+    const customer_id = searchParams.get("customer_id") || "";
+    const project_id = searchParams.get("project_id") || "";
+    ["new", "customer_id", "project_id"].forEach((k) => searchParams.delete(k));
+    setSearchParams(searchParams, { replace: true });
+    setForm({ ...empty, customer_id, project_id, ...(project_id ? { ref: project_id, ref_type: "project" } : {}) });
+    setShow(true);
+    if (project_id && !customer_id) {
+      api.get(`/projects/${project_id}/context`).then(({ data }) => setForm((f) => ({
+        ...f, customer_id: data.customer?.id || "", linked_entity_name: data.customer?.name || data.project?.customer || "",
+      }))).catch(() => {});
+    }
+  }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const onPick = ({ customer, project }) => setForm((f) => ({
+    ...f, customer_id: customer?.id || "", project_id: project?.id || "",
+    ref: project?.id || "", ref_type: project ? "project" : "",
+    linked_entity_name: customer?.name || "",
+  }));
 
   const filtered = useMemo(() => {
     if (filter === "Open") return rows.filter((r) => !r.done);
@@ -80,6 +109,8 @@ export default function Tasks() {
               <div key={t.id} className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-4 flex items-start gap-3 hover:shadow-sm transition" data-testid={`task-${t.id}`}>
                 <button
                   onClick={() => toggle(t)}
+                  aria-label={t.done ? `Mark "${t.title}" not done` : `Mark "${t.title}" done`}
+                  aria-pressed={Boolean(t.done)}
                   className={`w-5 h-5 rounded-md border-2 flex items-center justify-center shrink-0 mt-0.5 transition ${t.done ? "bg-[var(--moss)] border-[var(--moss)]" : "border-[var(--border)] hover:border-[var(--brand)]"}`}
                   data-testid={`task-toggle-${t.id}`}
                 >
@@ -89,14 +120,16 @@ export default function Tasks() {
                   <div className={`text-sm font-medium ${t.done ? "line-through text-[var(--ink-3)]" : "text-[var(--ink)]"}`}>{t.title}</div>
                   <div className="flex flex-wrap items-center gap-3 mt-1.5 text-[11px] text-[var(--ink-3)]">
                     <span className={`flex items-center gap-1 ${overdue ? "text-[var(--danger)] font-semibold" : ""}`}>
-                      <Calendar size={11} />{fmtDate(t.due_date)}
+                      <Calendar size={11} />{fmtDate(t.due_date)}{t.due_time ? `, ${t.due_time}` : ""}{t.due_time && t.remind_minutes != null ? " · reminder on" : ""}
                     </span>
                     {t.assigned_to && <span className="flex items-center gap-1"><User size={11} />{t.assigned_to}</span>}
                     <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--ink-2)]">{t.category}</span>
+                    {t.customer_id && <Link to={`/customers/${t.customer_id}`} className="text-[var(--brand)] hover:underline">{t.linked_entity_name || "Customer"}</Link>}
+                    {(t.project_id || (t.ref_type === "project" && t.ref)) && <Link to={`/projects/${t.project_id || t.ref}`} className="text-[var(--brand)] hover:underline">Project</Link>}
                   </div>
                 </div>
                 <StageBadge stage={t.priority} />
-                <button onClick={() => remove(t.id)} className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={13} /></button>
+                <button onClick={() => remove(t.id)} aria-label={`Delete task ${t.title}`} className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={13} /></button>
               </div>
             );
           })}
@@ -106,31 +139,47 @@ export default function Tasks() {
 
       {show && (
         <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => setShow(false)}>
-          <div className="bg-white rounded-xl border w-full max-w-xl" onClick={(e) => e.stopPropagation()}>
+          <div className="bg-white rounded-xl border w-full max-w-xl max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between px-5 py-4 border-b">
               <h3 className="font-heading font-semibold text-lg">New Task</h3>
-              <button onClick={() => setShow(false)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)]"><X size={16} /></button>
+              <button onClick={() => setShow(false)} aria-label="Close" className="p-1.5 rounded-md hover:bg-[var(--surface-hover)]"><X size={16} /></button>
             </div>
             <div className="p-5 grid grid-cols-2 gap-4">
               <div className="col-span-2">
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Title</label>
                 <input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)]" data-testid="task-title" />
               </div>
+              <div className="col-span-2">
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Customer &amp; project (optional)</label>
+                <CustomerProjectPicker customerId={form.customer_id} projectId={form.project_id} onChange={onPick} testid="task-cpp" compact />
+              </div>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Priority</label>
-                <select value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm">{PRIORITIES.map((p) => <option key={p}>{p}</option>)}</select>
+                <select aria-label="Priority" value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm">{PRIORITIES.map((p) => <option key={p}>{p}</option>)}</select>
               </div>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Category</label>
-                <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm">{CATEGORIES.map((c) => <option key={c}>{c}</option>)}</select>
+                <PicklistSelect list="task_categories" required value={form.category} onChange={(v) => setForm((f) => ({ ...f, category: v }))} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" testId="task-category" />
               </div>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Due date</label>
-                <input type="date" value={form.due_date} onChange={(e) => setForm({ ...form, due_date: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" />
+                <div className="flex gap-2">
+                  <input type="date" value={form.due_date} onChange={(e) => setForm({ ...form, due_date: e.target.value })} className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" aria-label="Due date" />
+                  <input type="time" value={form.due_time || ""} onChange={(e) => setForm({ ...form, due_time: e.target.value })} className="w-28 px-2 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" aria-label="Due time" data-testid="task-due-time" />
+                </div>
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Remind me</label>
+                <select value={form.remind_minutes ?? ""} disabled={!form.due_time}
+                        onChange={(e) => setForm({ ...form, remind_minutes: e.target.value === "" ? null : Number(e.target.value) })}
+                        className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm disabled:opacity-50" data-testid="task-remind"
+                        title={form.due_time ? "" : "Set a due time to get a reminder"}>
+                  {REMIND.map(([v, l]) => <option key={l} value={v}>{l}</option>)}
+                </select>
               </div>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Assign to</label>
-                <input value={form.assigned_to} onChange={(e) => setForm({ ...form, assigned_to: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" />
+                <StaffPicker value={form.assigned_to} onChange={(name) => setForm((f) => ({ ...f, assigned_to: name }))} testId="task-assign" />
               </div>
             </div>
             <div className="px-5 py-4 border-t flex justify-end gap-2">

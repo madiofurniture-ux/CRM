@@ -1,11 +1,16 @@
 /** A graceful "nothing here yet" block for list pages — icon + message,
- * replacing a bare line of text. */
-export default function EmptyState({ icon: Icon, title, hint }) {
+ * replacing a bare line of text. `action` (optional) is a real button or link the person can use next. */
+export default function EmptyState({ icon: Icon, title, hint, action }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-2 py-14 text-center">
-      {Icon && <Icon size={28} strokeWidth={1.5} className="text-[var(--color-text-muted)]" />}
-      <div className="text-sm font-medium text-[var(--color-text-muted)]">{title}</div>
+    <div className="flex flex-col items-center justify-center gap-2 py-14 px-4 text-center" role="status">
+      {Icon && (
+        <span className="w-12 h-12 rounded-full bg-[var(--color-surface-muted)] grid place-items-center text-[var(--color-text-muted)]" aria-hidden="true">
+          <Icon size={22} strokeWidth={1.6} />
+        </span>
+      )}
+      <div className="text-sm font-semibold text-[var(--color-text)]">{title}</div>
       {hint && <div className="text-xs text-[var(--color-text-muted)] max-w-xs">{hint}</div>}
+      {action && <div className="mt-2">{action}</div>}
     </div>
   );
 }

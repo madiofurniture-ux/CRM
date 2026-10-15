@@ -83,6 +83,8 @@ TENANT_COLLECTIONS = {
     "settings", "workflows", "attendance", "vendors", "floors",
     # Flows (flows.py): definitions and their run log.
     "flows", "flow_runs",
+    # Architect Studio moodboards (server.py "ARCHITECT STUDIO"); items refer to products by code.
+    "moodboards",
     "commission_rules", "commission_payouts",
     "teams", "roles", "audit_log", "notification_logs",
     # Call log (cold calls etc.) — server.py "Call log" section.
@@ -93,7 +95,7 @@ TENANT_COLLECTIONS = {
     "record_contacts", "saved_views", "custom_field_defs", "finance_payments",
     "project_daily_logs", "business_profiles", "purchase_orders",
     "sites", "cashbook_transactions", "manufacturer_orders", "documents",
-    "discussions", "whatsapp_messages",
+    "discussions", "whatsapp_messages", "form_configs",
     # Canonical CRM v1 (models_canonical.py / api_canonical.py) — same
     # tenant_id chokepoint as everything else, just new collections.
     "crm_accounts", "crm_contacts", "crm_leads", "crm_opportunities",
@@ -118,6 +120,11 @@ TENANT_COLLECTIONS = {
     "data_resets", "data_reset_archive",
     # Product pictures added to already-loaded stock from the same books.
     "go_live_picture_runs",
+    # Catalogues (catalogues.py): versions, and the links shared outside.
+    "catalogues", "catalogue_shares",
+    # Virtual Catalogue (vendor_catalogue.py): MADIO's made-to-order products
+    # imported from vendors' catalogues, and the imports waiting for review.
+    "virtual_items", "catalogue_imports", "catalogue_import_items",
 }
 
 # Entities a tenant can define custom fields for. Values live on the record's

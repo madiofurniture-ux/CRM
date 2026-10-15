@@ -4,12 +4,18 @@
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="theme-color" content="#C85A32" />
-        <meta name="description" content="MADIO Group CRM — furniture, premium acrylic plasters, doors &amp; windows." />
+        <meta name="description" content="%REACT_APP_PRODUCT_NAME_FULL%" />
         <meta name="robots" content="noindex, nofollow" />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
         <link href="https://fonts.googleapis.com/css2?family=Inter:wght@600&display=swap" rel="stylesheet" />
-        <title>MADIO CRM</title>
+        <!-- Browser tab title / PWA install name. Deployment-wide, same pattern as
+             Login.jsx's hero branding: set via Cloudflare Pages env vars, one value
+             per client deploy. react-scripts' HtmlWebpackPlugin interpolates these
+             %REACT_APP_*% placeholders at build time — if the var isn't set on a
+             given deploy, the literal placeholder text shows up here instead of a
+             blank title, so every deploy (including MADIO's own) MUST set these two. -->
+        <title>%REACT_APP_PRODUCT_NAME_FULL%</title>
 
         <!-- Installable on phones straight from the browser: Chrome/Android shows
              "Install app", iOS Safari uses Share > Add to Home Screen. No app store. -->
@@ -18,7 +24,7 @@
         <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-        <meta name="apple-mobile-web-app-title" content="MADIO" />
+        <meta name="apple-mobile-web-app-title" content="%REACT_APP_PRODUCT_NAME%" />
 
         <!--
           Third-party telemetry deliberately REMOVED (2026-07-27).
@@ -34,7 +40,7 @@
         -->
     </head>
     <body>
-        <noscript>You need to enable JavaScript to run MADIO CRM.</noscript>
+        <noscript>You need to enable JavaScript to run this app.</noscript>
         <div id="root"></div>
     </body>
 </html>

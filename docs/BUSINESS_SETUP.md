@@ -33,7 +33,10 @@ stages with forecast probabilities, lead sources (IndiaMART, JustDial,
 quote terms. Applying one:
 
 - replaces divisions (unless `replace_divisions: false`) and sets
-  `lead_sources`, `industry`, `default_terms` on the business profile;
+  `industry`, `default_terms` on the business profile;
+- writes the pack's lead sources into the Master Data picklist
+  `lead_sources` (settings key `picklists`), which the lead form shows and the
+  server checks on save;
 - writes the lead workflow only when it would not strand a live lead on a
   dropped stage (`lead_workflow_blocked_by` lists those stages);
 - adds missing custom fields, never removes or renames one;
@@ -51,8 +54,9 @@ codes, so "TS", "36" and "Telangana" count as the same state.
 
 ## Lead form
 
-`Leads.jsx` reads divisions and lead sources from `TenantConfigContext`
-(the business profile), not hardcoded MADIO lists.
+`Leads.jsx` reads divisions from `TenantConfigContext` (the business
+profile) and lead sources from the Master Data picklists (`usePicklists`),
+not hardcoded MADIO lists.
 
 ## Plans and the platform console — `backend/plans.py`, `/platform`
 

@@ -1,16 +1,19 @@
 import { useEffect, useState, useMemo } from "react";
+import { useNavigate } from "react-router-dom";
 import Topbar from "@/components/Topbar";
 import SearchSelect from "@/components/SearchSelect";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
 import { validateIndianPhone } from "@/lib/phone";
-import { Phone, MapPin, Building, X, Pencil, Trash2, Plus } from "lucide-react";
+import { Phone, MapPin, Building, X, Pencil, Trash2, Plus, CalendarPlus } from "lucide-react";
 import { toast } from "sonner";
 import AttachmentPanel from "@/components/AttachmentPanel";
+import usePicklists from "@/hooks/usePicklists";
 
-const TYPES = ["Architect", "Designer", "Builder", "Vendor"];
 
 export default function Architects() {
+  const nav = useNavigate();
+  const { values: pick } = usePicklists();
   const [rows, setRows] = useState([]);
   const [staff, setStaff] = useState([]);
   const [search, setSearch] = useState("");
@@ -108,7 +111,7 @@ export default function Architects() {
           <input placeholder="Search name, firm, location…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-72" />
           <select value={fType} onChange={(e) => setFType(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm">
             <option>All</option>
-            {TYPES.map((t) => <option key={t}>{t}</option>)}
+            {pick("architect_types").map((t) => <option key={t}>{t}</option>)}
           </select>
         </div>
 
@@ -122,6 +125,14 @@ export default function Architects() {
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--brand-soft)] text-[var(--brand)] font-semibold uppercase tracking-wider">{a.type}</span>
+                  <button
+                    onClick={() => nav(`/meets?new=1&architect_id=${a.id}`)}
+                    className="p-1 rounded hover:bg-[var(--surface-2)] text-[var(--ink-2)]"
+                    title="Schedule a meeting"
+                    data-testid={`arch-meet-${a.id}`}
+                  >
+                    <CalendarPlus size={13} />
+                  </button>
                   <button
                     onClick={() => openEdit(a)}
                     className="p-1 rounded hover:bg-[var(--surface-2)] text-[var(--ink-2)]"
@@ -156,7 +167,7 @@ export default function Architects() {
 
       {show && (
         <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => setShow(false)}>
-          <div className="bg-white rounded-xl border w-full max-w-xl" onClick={(e) => e.stopPropagation()}>
+          <div className="bg-white rounded-xl border w-full max-w-xl max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between px-5 py-4 border-b">
               <h3 className="font-heading font-semibold text-lg">{editing ? "Edit Contact" : "Add Contact"}</h3>
               <button onClick={() => setShow(false)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)]"><X size={16} /></button>
@@ -166,7 +177,7 @@ export default function Architects() {
               <F l="Firm" v={form.firm} oc={(v) => setForm({ ...form, firm: v })} />
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Type</label>
-                <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm">{TYPES.map((t) => <option key={t}>{t}</option>)}</select>
+                <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm">{pick("architect_types", form?.type).map((t) => <option key={t}>{t}</option>)}</select>
               </div>
               <F l="Location" v={form.location} oc={(v) => setForm({ ...form, location: v })} />
               <div>

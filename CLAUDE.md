@@ -85,8 +85,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Business Setup (`/admin/setup`): industry starter packs
   (`backend/industry_packs.py`), the Indian company/GST profile and the go-live
   checklist (`/api/setup/*`); Indian rules (GSTIN checksum, states, amounts in
-  words) in `backend/india.py` / `frontend/src/lib/india.js`. Lead divisions and
-  sources come from the business profile. Platform → Customers (`/platform`,
+  words) in `backend/india.py` / `frontend/src/lib/india.js`. Lead divisions come
+  from the business profile; a pack writes its lead sources into the Master Data
+  picklist `lead_sources`. Platform → Customers (`/platform`,
   owner tenant only) onboards companies; plans, trials, seats and suspension in
   `backend/plans.py`, enforced in `auth.get_current_user`. Division rollups
   (reports, analytics, P&L) use the tenant's roster via `lc.use_divisions`;
@@ -96,6 +97,83 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   See `docs/BUSINESS_SETUP.md`.
 - Furniture quotes can print as a picture price list (`quote.print_layout =
   "pricelist"`, line `mrp` before GST beside the offer rate).
+- Connected records: every record carries `customer_id` (and `project_id`
+  where it applies), kept right by `backend/relations.py` (`link` on every
+  save and conversion, `propagate_customer` for live copies, `backfill` once).
+  Quotations/orders/invoices/payments keep a snapshot of name/phone. Customer
+  and project pages (`/customers/:id`, `/projects/:id`, `GET
+  /customers|projects/{id}/context`), `CustomerProjectPicker`, and per-column
+  list filters (`useColumnFilters` + `ColumnFilters`). See
+  `docs/CONNECTED_RECORDS.md`.
+- People and partners: each staff member has their own login; seeded role
+  logins carry `shared_login` and are left out of staff pickers
+  (`StaffPicker`, "Handled by / Assigned to"). Vendors have `vendor_type`
+  (Supplier / Applicator / Manufacturer; Master Data); projects carry a
+  partner (`partner_id`, role Applicator for MAP else Supplier). Supplier
+  names stay admin/accounting-only; applicator names are shown.
+- Pricing: landing price (`cost`) is visible to admin, accountant and users
+  with `can_view_cost` (Role Manager — e.g. the Furniture Manager), gated in
+  `_can_see_cost_prices`. Stock items carry quantity price breaks
+  (`price_tiers` [{min_qty, price}], MRP basis); quotation/invoice lines
+  picked from stock (`price_auto`) take the break for their qty
+  (`lc.tier_price`, server-side); a typed rate turns it off.
+- Starter flows switch on once at startup for a company with none
+  (`go_live_auto_starter_flows`, run key `starter-flows-1`).
+- UI shell: Salesforce Lightning-style by default (`components/lightning/*`:
+  global header with search + reminders, App Launcher, app tabs from
+  `lib/apps.js`; `Topbar` renders a page header with the object's icon
+  tile). `REACT_APP_UI_SHELL=sidebar` restores the left-sidebar shell.
+- Master data lists: `PICKLISTS` in server.py (lead sources, project types,
+  task categories, service types, architect types, D&W opening types /
+  frames / glass / hardware finishes, stock categories, units), stored per
+  company in `settings` key `picklists`, edited in Master Data → Lists
+  (`PUT /picklists/{key}`, admin), read with `usePicklists` /
+  `PicklistSelect`. Saves are checked (`_check_picklists`, map
+  `PICKLIST_FIELDS`); unchanged old values are never re-checked; an empty
+  list accepts anything. Project architect is picked from Architects
+  (`ArchitectPicker`, `architect_id`).
+- Catalogues (Sales → Catalogues, `/catalogues`): price lists / brochures /
+  shade cards, one Current version each (`family_id`, `version`); files
+  uploaded (storage.py) or linked from SharePoint `<tenant>/catalogues/` (read
+  live); `audience` external / internal / restricted (landing-price holders);
+  public share links `/c/<token>` (`GET /api/public/catalogues/{token}`, no
+  login) that follow the latest version, expire, can be stopped, count views.
+  `backend/catalogues.py`, `catalogues` + `catalogue_shares`, rides the
+  `documents` permission and `quotes` page grant. See `docs/CATALOGUES.md`.
+- Vendor brochures → Virtual Catalogue (`/vendor-brochures`, `/virtual-catalogue`):
+  - vendors' own brochures are catalogues with `origin: "vendor"`, always
+    restricted and never shared (nav item `costOnly`);
+  - importing one (`backend/vendor_catalogue.py`, pypdf) takes out the
+    vendor's name, contacts, sales copy and logos, and after review makes
+    `virtual_items`: MADIO codes `MV-0001`, MADIO price = vendor price ×
+    markup, re-import updates in place;
+  - virtual items are quoted (lookup `virtual: true`, `_products_by_sku`)
+    but are never stock (no reservation, issue or stock value);
+  - pages are read as one product each, or as a grid of coded captions
+    (shade cards: positions from pypdf's drawing instructions); labels on
+    their own line, "2,80,000/-" prices, divider pages, running titles;
+  - MADIO-branded catalogue PDF (`backend/catalogue_pdf.py`, catalogues with
+    `origin: "generated"`, `layout` products | swatches, regenerate = next
+    version);
+  - mockups and render kits (`backend/mockups.py`: cut-out / room / wall /
+    framed);
+  - also imported from a pasted list or products tagged in the PDF viewer
+    (`POST /vendor-catalogues/rows`, `parse_rows`; PDF.js self-hosted in
+    `frontend/public/vendor/pdfjs/3.11.174/`); items carry `dimensions`,
+    `lead_time`, `moq`, `sale_terms` (size mirrored as the `Size:` spec line);
+    import markup = `catalogue_markup` (Master Data → Quotations, MADIO 2.6);
+  - showroom: the page opens with the quotes, visitors or leads grant
+    (`canAccess` takes a list); zoom, WhatsApp text, quotation / estimate
+    builder (quotes go through the normal quote APIs), and `shortlist` on
+    leads / visitors (server-owned, `/shortlist/{lead|visitor}/{id}`).
+  See `docs/VENDOR_CATALOGUES.md`.
+- "Save view" presets are off Leads and Customers (column filters cover
+  them); `/saved-views` stays in the API, unused by the UI.
+- Reminders: tasks carry `due_time` + `remind_minutes`, meetings
+  `remind_minutes` (default 15); `GET /reminders` lists the signed-in
+  person's timed tasks/meetings (yesterday–tomorrow) and `ReminderCenter`
+  pops them up on any screen (snooze/dismiss kept per browser; optional
+  desktop notifications).
 
 ## Core rules (never break)
 - Every document carries `tenant_id` (the company/tenant) and `division`.
@@ -109,14 +187,28 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - No cross-tenant reads, ever.
 - One codebase. Divisions and tenants are configuration, not forks.
 - Quotation is ONE engine with per-division templates (`quotation_templates.py`);
-  only the formats differ. Division presets (`division_preset(tenant, division)`:
+  only the formats differ. Division presets (`division_preset(tenant, division, settings)`:
   layout, mm/ft lines, rounding, GST, standard terms, highlights, bank, logo in
   `backend/assets/brand/<tenant>/`) drive the workspace and the branded PDF
   (`backend/quote_pdf.py`, `GET /quotes/{id}/pdf`). Quote Builder quotes
   (sections, no lines) print in the same branded format (`layout="builder"`);
   workspace lines carry `group` (printed with subtotals) and `image_url`
-  (typology / product picture).
+  (typology / product picture). Money rules per division/company:
+  `tax_transport` (D&W: GST on transport too), `gst_extra` (MAP: printed
+  total before GST; stored `grand_total` still includes it), `discount_pct`,
+  `markup` (D&W rate = line `cost_rate` × 1.6; `cost_rate` is a landing price,
+  redacted for non-cost staff, never on the sale), `validity_days`,
+  `payment_plans`, `quote_fields` (aluminium rate term). Stored quote totals
+  follow the lines (`_refresh_quote_totals`). Typologies + markup live in
+  Master Data → Quotations (`/quote-settings`). See `docs/QUOTATIONS.md`.
 - Don't rename or restructure modules outside the task's scope.
+- Access control (release hardening, `docs/GOLIVE_SPRINT_STATUS.md`): a non-admin needs a valid Role
+  (`permissions.py`; no Role = no module access; `ALLOW_ROLELESS_ACCOUNTS=1` is the temporary bridge, see
+  `docs/ROLE_MIGRATION.md`). Tests run with the bridge on via `tests/conftest.py` unless a module sets
+  `STRICT_ROLES = True`. Projects: cost, margin, incentive and petty-cash budget only for
+  `_may_see_project_financials`; own/team scope = projects the person takes part in plus unassigned ones
+  (`_projects_scoped`). Quote conversion takes turns per company (`_ORDER_LOCKS`). Backups: `tools/db_backup.py`,
+  `tools/restore_drill.py`, `docs/BACKUP_RESTORE.md`. Never commit a secret, a backup, or business data.
 
 ## End-to-end flow (the spine)
 Visitor → Lead → Quotation → Sales Order → Vendor PO → Vendor Delivery

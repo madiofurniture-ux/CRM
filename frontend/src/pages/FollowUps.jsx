@@ -11,6 +11,7 @@ const BUCKETS = [
   { id: "overdue", label: "Overdue", tone: "text-red-700 bg-red-50 border-red-200" },
   { id: "today", label: "Today", tone: "text-amber-700 bg-amber-50 border-amber-200" },
   { id: "upcoming", label: "Next 7 days", tone: "text-blue-700 bg-blue-50 border-blue-200" },
+  { id: "later", label: "Later", tone: "text-[var(--ink)] bg-white border-[var(--border)]" },
   { id: "no_follow_up", label: "No follow-up date", tone: "text-[var(--ink)] bg-white border-[var(--border)]" },
   { id: "no_next_action", label: "No next action", tone: "text-[var(--ink)] bg-white border-[var(--border)]" },
   { id: "inactive", label: "Inactive 14+ days", tone: "text-[var(--ink)] bg-white border-[var(--border)]" },

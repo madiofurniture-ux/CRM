@@ -3,9 +3,10 @@ import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
 import JourneyDrawer from "@/components/JourneyDrawer";
 import CustomerOverviewDrawer from "@/components/CustomerOverviewDrawer";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import ColumnFilters from "@/components/ColumnFilters";
+import useColumnFilters from "@/hooks/useColumnFilters";
 import StarRating from "@/components/StarRating";
-import SavedViewsBar from "@/components/SavedViewsBar";
 import CustomFieldInput from "@/components/CustomFieldInput";
 import CsvImportModal from "@/components/CsvImportModal";
 import EmptyState from "@/components/EmptyState";
@@ -16,7 +17,8 @@ import useCustomFields from "@/hooks/useCustomFields";
 import api from "@/lib/api";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
-import { Compass, X, Pencil, Phone, MessageCircle, Contact, Download, Upload, FolderOpen } from "lucide-react";
+import { Compass, X, Pencil, Phone, MessageCircle, Contact, Download, Upload, FolderOpen, ListChecks } from "lucide-react";
+import FormDialog from "@/components/forms/FormDialog";
 
 const waLink = (phone, text = "") => {
   const ph = String(phone || "").replace(/\D/g, "").slice(-10);
@@ -28,6 +30,21 @@ const emptyForm = {
   gender: "", confidence_level: "", maps_url: "", lat: "", lng: "",
   alt_contact_name: "", alt_phone: "", team_id: "", custom_fields: {},
 };
+
+const COLUMNS = [
+  { key: "name", label: "Name", type: "text" },
+  { key: "phone", label: "Phone", type: "text" },
+  { key: "code", label: "Customer no.", type: "text" },
+  { key: "company", label: "Company", type: "text" },
+  { key: "email", label: "Email", type: "text" },
+  { key: "stage", label: "Stage", type: "select" },
+  { key: "division", label: "Division", type: "select" },
+  { key: "source", label: "Source", type: "select" },
+  { key: "customer_since", label: "Customer since", type: "date" },
+  { key: "created_at", label: "Added", type: "date" },
+  { key: "lifetime_value", label: "Lifetime value", type: "number" },
+  { key: "balance", label: "Balance", type: "number" },
+];
 
 export default function Customers() {
   const [rows, setRows] = useState([]);
@@ -41,6 +58,8 @@ export default function Customers() {
   const closeOverview = () => { searchParams.delete("open"); setSearchParams(searchParams, { replace: true }); };
   const [editing, setEditing] = useState(null);   // existing customer being edited, or null
   const [show, setShow] = useState(false);
+  const [quickAdd, setQuickAdd] = useState(false);       // configurable Quick Add (forms engine)
+  const [detailCustomer, setDetailCustomer] = useState(null);   // configurable Detailed Edit
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
   const [teams, setTeams] = useState([]);
@@ -51,6 +70,8 @@ export default function Customers() {
   const canCreate = canDo("customers", "create");
   const canEdit = canDo("customers", "edit");
   const [loadError, setLoadError] = useState(null);
+  const cf = useColumnFilters("customers", COLUMNS);
+  const applyColumns = cf.apply;
 
   const load = async () => {
     setLoading(true);
@@ -118,16 +139,26 @@ export default function Customers() {
   const stages = useMemo(() => ["All", ...new Set(rows.map((r) => r.stage).filter(Boolean))], [rows]);
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
-    return rows.filter((r) => {
+    return applyColumns(rows.filter((r) => {
       if (fStage !== "All" && r.stage !== fStage) return false;
-      if (q && !(r.name || "").toLowerCase().includes(q) && !(r.phone || "").includes(q)) return false;
+      if (q && ![r.name, r.phone, r.code, r.email, r.company].some((v) => String(v || "").toLowerCase().includes(q))) return false;
       for (const [key, val] of Object.entries(customFilters)) {
         if (!val) continue;
         if (String((r.custom_fields || {})[key] ?? "") !== String(val)) return false;
       }
       return true;
-    });
-  }, [rows, search, fStage, customFilters]);
+    }));
+  }, [rows, search, fStage, customFilters, applyColumns]);
+
+  // /customers?edit=<id> (from the customer page) opens the edit form.
+  useEffect(() => {
+    const id = searchParams.get("edit");
+    if (!id || !rows.length) return;
+    const c = rows.find((x) => x.id === id);
+    if (c) openEdit(c);
+    searchParams.delete("edit");
+    setSearchParams(searchParams, { replace: true });
+  }, [searchParams, rows]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <>
@@ -138,6 +169,7 @@ export default function Customers() {
         addLabel="New Customer"
         actions={
           <>
+            {canCreate && <button onClick={() => setQuickAdd(true)} className="px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-sm font-semibold hover:bg-[var(--color-surface-muted)]" data-testid="customers-quick-add">Quick add</button>}
             <button onClick={exportCsv} title="Export CSV" className="p-2 rounded-lg hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid="customers-export"><Download size={16} /></button>
             <button onClick={() => setShowImport(true)} title="Import CSV" className="p-2 rounded-lg hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid="customers-import-open"><Upload size={16} /></button>
           </>
@@ -146,16 +178,16 @@ export default function Customers() {
       <div className="p-6" data-testid="customers-page">
         <div className="flex flex-wrap gap-2 mb-4">
           <input
-            placeholder="Search name, phone…"
+            placeholder="Search name, phone, code, email, company…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm outline-none focus:border-[var(--color-primary)] w-72"
           />
-          <select value={fStage} onChange={(e) => setFStage(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm">
+          <select aria-label="Filter by stage" value={fStage} onChange={(e) => setFStage(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm">
             {stages.map((s) => <option key={s}>{s}</option>)}
           </select>
           {customFieldDefs.filter((d) => d.show_filter).map((d) => (
-            <select key={d.key} value={customFilters[d.key] || ""} title={d.label}
+            <select key={d.key} aria-label={d.label} value={customFilters[d.key] || ""} title={d.label}
                     onChange={(e) => setCustomFilters((p) => ({ ...p, [d.key]: e.target.value }))}
                     className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm">
               <option value="">{d.label}: All</option>
@@ -168,11 +200,7 @@ export default function Customers() {
           ))}
         </div>
         <div className="mb-4">
-          <SavedViewsBar
-            entity="customers"
-            filters={{ search, fStage, customFilters }}
-            onApply={(f) => { setSearch(f.search || ""); setFStage(f.fStage || "All"); setCustomFilters(f.customFilters || {}); }}
-          />
+          <ColumnFilters filters={cf} rows={rows} shown={filtered.length} testid="customers-filters" />
         </div>
 
         {loadError ? (
@@ -216,10 +244,13 @@ export default function Customers() {
                 ))}
                 {!loading && filtered.map((c) => (
                   <tr key={c.id} className="border-t border-[var(--color-border)] hover:bg-[var(--color-surface-muted)]" data-testid={`customer-${c.id}`}>
-                    <td className="px-4 py-3 font-medium text-[var(--color-text)]">{c.name}</td>
+                    <td className="px-4 py-3">
+                      <Link to={`/customers/${c.id}`} className="font-medium text-[var(--color-text)] hover:text-[var(--color-primary)] hover:underline" data-testid={`customer-open-${c.id}`}>{c.name}</Link>
+                      {(c.code || c.company) && <div className="text-[11px] text-[var(--color-text-muted)]">{[c.code, c.company].filter(Boolean).join(" · ")}</div>}
+                    </td>
                     <td className="hidden md:table-cell px-4 py-3 font-mono text-[var(--color-text-muted)]">{c.phone}</td>
                     <td className="px-4 py-3">
-                      <select value={c.stage || ""} onChange={(e) => updateStage(c, e.target.value)} disabled={!canEdit} className="px-2 py-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-xs disabled:opacity-60 disabled:cursor-not-allowed" data-testid={`customer-stage-${c.id}`}>
+                      <select aria-label={`Stage of ${c.name || "customer"}`} value={c.stage || ""} onChange={(e) => updateStage(c, e.target.value)} disabled={!canEdit} className="px-2 py-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-xs disabled:opacity-60 disabled:cursor-not-allowed" data-testid={`customer-stage-${c.id}`}>
                         {c.stage && !stages.includes(c.stage) && <option value={c.stage}>{c.stage}</option>}
                         {stages.filter((s) => s !== "All").map((s) => <option key={s}>{s}</option>)}
                       </select>
@@ -230,7 +261,11 @@ export default function Customers() {
                     {customFieldDefs.filter((d) => d.show_table).map((d) => (
                       <td key={d.key} className="hidden lg:table-cell px-4 py-3 text-[var(--color-text-muted)]">{String((c.custom_fields || {})[d.key] ?? "")}</td>
                     ))}
-                    <td className="px-4 py-3 text-right flex items-center justify-end gap-1">
+                    {/* Plain table-cell (not flex) so it stretches to the row's real height the
+                        same as every sibling cell; the icon row lives on an inner flex div
+                        instead. See Leads.jsx's identical fix for why. */}
+                    <td className="px-4 py-3 text-right">
+                      <div className="flex items-center justify-end gap-1">
                       {c.phone && (
                         <a href={`tel:${c.phone}`} title="Call" className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`customer-call-${c.id}`}><Phone size={14} /></a>
                       )}
@@ -246,6 +281,10 @@ export default function Customers() {
                         >
                           <Pencil size={14} />
                         </button>
+                      )}
+                      {canEdit && (
+                        <button onClick={() => setDetailCustomer(c)} title="Detailed edit (configurable form)" aria-label={`Detailed edit for ${c.name || "customer"}`}
+                                className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`customer-detail-${c.id}`}><ListChecks size={14} /></button>
                       )}
                       <button
                         onClick={() => openOverview(c.id)}
@@ -263,6 +302,7 @@ export default function Customers() {
                       >
                         <Compass size={14} />
                       </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -292,7 +332,7 @@ export default function Customers() {
               <CFld l="Alternate Phone" v={form.alt_phone} oc={(v) => setForm({ ...form, alt_phone: v })} />
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Gender</label>
-                <select value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
+                <select aria-label="Gender" value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
                   <option value="">— Not specified —</option>
                   <option value="Male">Male</option>
                   <option value="Female">Female</option>
@@ -303,7 +343,7 @@ export default function Customers() {
                 onChange={(pct) => setForm({ ...form, confidence_level: pct })} />
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Team</label>
-                <select value={form.team_id} onChange={(e) => setForm({ ...form, team_id: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
+                <select aria-label="Team" value={form.team_id} onChange={(e) => setForm({ ...form, team_id: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
                   <option value="">— None —</option>
                   {teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </select>
@@ -334,6 +374,14 @@ export default function Customers() {
 
       {showImport && (
         <CsvImportModal entity="customers" onClose={() => setShowImport(false)} onImported={load} />
+      )}
+      {quickAdd && (
+        <FormDialog module="customer" endpoint="customers" title="Quick add customer" onClose={() => setQuickAdd(false)} onSaved={() => load()}
+                    fullFormLabel="Open full form"
+                    onOpenFullForm={(v) => { setQuickAdd(false); setEditing(null); setForm({ ...emptyForm, ...Object.fromEntries(Object.entries(v).filter(([k, x]) => !k.startsWith("custom:") && x !== "")) }); setShow(true); }} />
+      )}
+      {detailCustomer && (
+        <FormDialog module="customer" endpoint="customers" record={detailCustomer} title={`Details — ${detailCustomer.name || "customer"}`} onClose={() => setDetailCustomer(null)} onSaved={() => load()} />
       )}
     </>
   );

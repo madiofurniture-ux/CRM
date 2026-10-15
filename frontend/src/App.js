@@ -9,7 +9,7 @@ import { TenantConfigProvider } from "@/context/TenantConfigContext";
 import PrivacyPinModal from "@/components/PrivacyPinModal";
 import ProtectedRoute from "@/components/ProtectedRoute";
 import Layout from "@/components/Layout";
-import { UI_THEME } from "@/lib/featureFlags";
+import { UI_THEME, UI_SHELL } from "@/lib/featureFlags";
 
 // Login is the only screen every visitor needs before auth, so it stays in
 // the main bundle. Everything past it loads on demand — the app was
@@ -60,6 +60,7 @@ const DataCentre = lazy(() => import("@/pages/DataCentre"));
 const DataHealth = lazy(() => import("@/pages/DataHealth"));
 const FinancialYear = lazy(() => import("@/pages/FinancialYear"));
 const Workflows = lazy(() => import("@/pages/Workflows"));
+const FormBuilder = lazy(() => import("@/pages/FormBuilder"));
 const Flows = lazy(() => import("@/pages/Flows"));
 const GoLiveData = lazy(() => import("@/pages/GoLiveData"));
 const Setup = lazy(() => import("@/pages/Setup"));
@@ -72,6 +73,8 @@ const RolesPermissions = lazy(() => import("@/pages/RolesPermissions"));
 
 // Operational flow: Customer
 const Customers = lazy(() => import("@/pages/Customers"));
+const CustomerPage = lazy(() => import("@/pages/CustomerPage"));
+const ProjectPage = lazy(() => import("@/pages/ProjectPage"));
 const QuoteFollowups = lazy(() => import("@/pages/QuoteFollowups"));
 const ProjectPnL = lazy(() => import("@/pages/ProjectPnL"));
 const Incentives = lazy(() => import("@/pages/Incentives"));
@@ -79,6 +82,12 @@ const Payments = lazy(() => import("@/pages/Payments"));
 const AuditTrail = lazy(() => import("@/pages/AuditTrail"));
 const RecordChain = lazy(() => import("@/pages/RecordChain"));
 const Service = lazy(() => import("@/pages/Service"));
+const Catalogues = lazy(() => import("@/pages/Catalogues"));
+const VendorBrochures = lazy(() => import("@/pages/VendorBrochures"));
+const VirtualCatalogue = lazy(() => import("@/pages/VirtualCatalogue"));
+const ArchitectStudio = lazy(() => import("@/pages/ArchitectStudio"));
+const Moodboards = lazy(() => import("@/pages/Moodboards"));
+const PublicCatalogue = lazy(() => import("@/pages/PublicCatalogue"));
 const FollowUps = lazy(() => import("@/pages/FollowUps"));
 
 function PageLoader() {
@@ -95,6 +104,7 @@ function App() {
   // rule in index.css's [data-ui-theme="light"] block keys off.
   useEffect(() => {
     document.documentElement.setAttribute("data-ui-theme", UI_THEME);
+    document.documentElement.setAttribute("data-ui-shell", UI_SHELL);
   }, []);
 
   return (
@@ -113,10 +123,11 @@ function App() {
         <Suspense fallback={<PageLoader />}>
         <Routes>
           <Route path="/login" element={<Login />} />
+          <Route path="/c/:token" element={<PublicCatalogue />} />
           <Route
             path="/"
             element={
-              <ProtectedRoute page="dashboard">
+              <ProtectedRoute page="dashboard" landing>
                 <Layout><CommandCentre /></Layout>
               </ProtectedRoute>
             }
@@ -124,7 +135,7 @@ function App() {
           <Route
             path="/overview"
             element={
-              <ProtectedRoute page="dashboard">
+              <ProtectedRoute page="dashboard" landing>
                 <Layout><CommandCentre /></Layout>
               </ProtectedRoute>
             }
@@ -145,6 +156,13 @@ function App() {
           <Route path="/tasks" element={<ProtectedRoute page="tasks"><Layout><Tasks /></Layout></ProtectedRoute>} />
           <Route path="/daily-planner" element={<ProtectedRoute page="daily-planner"><Layout><DailyPlanner /></Layout></ProtectedRoute>} />
           <Route path="/projects" element={<ProtectedRoute page="projects"><Layout><Projects /></Layout></ProtectedRoute>} />
+          <Route path="/projects/:id" element={<ProtectedRoute page="projects"><Layout><ProjectPage /></Layout></ProtectedRoute>} />
+          <Route path="/catalogues" element={<ProtectedRoute page="quotes"><Layout><Catalogues /></Layout></ProtectedRoute>} />
+          <Route path="/architect-studio" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><ArchitectStudio /></Layout></ProtectedRoute>} />
+          <Route path="/architect-studio/boards" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><Moodboards /></Layout></ProtectedRoute>} />
+          <Route path="/architect-studio/boards/:id" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><Moodboards /></Layout></ProtectedRoute>} />
+          <Route path="/virtual-catalogue" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><VirtualCatalogue /></Layout></ProtectedRoute>} />
+          <Route path="/vendor-brochures" element={<ProtectedRoute page="quotes"><Layout><VendorBrochures /></Layout></ProtectedRoute>} />
           <Route path="/service" element={<ProtectedRoute page="projects"><Layout><Service /></Layout></ProtectedRoute>} />
           <Route path="/follow-ups" element={<ProtectedRoute page="leads"><Layout><FollowUps /></Layout></ProtectedRoute>} />
           <Route path="/attendance" element={<ProtectedRoute page="attendance"><Layout><Attendance /></Layout></ProtectedRoute>} />
@@ -176,6 +194,7 @@ function App() {
           <Route path="/admin/data-health" element={<ProtectedRoute page="data-health"><Layout><DataHealth /></Layout></ProtectedRoute>} />
           <Route path="/admin/financial-year" element={<ProtectedRoute page="financial-year"><Layout><FinancialYear /></Layout></ProtectedRoute>} />
           <Route path="/admin/workflows" element={<ProtectedRoute page="workflows"><Layout><Workflows /></Layout></ProtectedRoute>} />
+          <Route path="/admin/forms" element={<ProtectedRoute page="forms"><Layout><FormBuilder /></Layout></ProtectedRoute>} />
           <Route path="/admin/flows" element={<ProtectedRoute page="flows"><Layout><Flows /></Layout></ProtectedRoute>} />
           <Route path="/platform" element={<ProtectedRoute page="platform"><Layout><Platform /></Layout></ProtectedRoute>} />
           <Route path="/admin/setup" element={<ProtectedRoute page="setup"><Layout><Setup /></Layout></ProtectedRoute>} />
@@ -186,6 +205,7 @@ function App() {
           <Route path="/admin/teams" element={<ProtectedRoute page="teams"><Layout><Teams /></Layout></ProtectedRoute>} />
           <Route path="/admin/roles-permissions" element={<ProtectedRoute page="roles-permissions"><Layout><RolesPermissions /></Layout></ProtectedRoute>} />
           <Route path="/customers" element={<ProtectedRoute page="customers"><Layout><Customers /></Layout></ProtectedRoute>} />
+          <Route path="/customers/:id" element={<ProtectedRoute page="customers"><Layout><CustomerPage /></Layout></ProtectedRoute>} />
           <Route path="/quotes/followups" element={<ProtectedRoute page="quote-followups"><Layout><QuoteFollowups /></Layout></ProtectedRoute>} />
           <Route path="/reports/project-pnl" element={<ProtectedRoute page="project-pnl"><Layout><ProjectPnL /></Layout></ProtectedRoute>} />
           <Route path="/incentives" element={<ProtectedRoute page="incentives"><Layout><Incentives /></Layout></ProtectedRoute>} />

@@ -1,10 +1,12 @@
 name: backend tests
 
+# Every push and pull request, not only ones that touch backend/: the module-registry test
+# reads frontend/src, a frontend-only change must still get its production build, and a change
+# to this file or to render.yaml should be checked too. (The old backend/**-only filter let all
+# of those ship without a single check.)
 on:
   push:
-    paths: ["backend/**"]
   pull_request:
-    paths: ["backend/**"]
 
 jobs:
   test:
@@ -36,17 +38,70 @@ jobs:
           grep -nE 'db\.[a-z_]+\.find\(\{\}' server.py | grep -v 'tenant-safe:' \
             && { echo "unscoped query — use scope()"; exit 1; } || true
 
-      - name: Unit tests
+      # The whole suite (permissions, quotes, payments, stock, documents, HR, isolation audit...).
+      # This step used to run two files of the test folder; everything else could regress unseen.
+      - name: Backend test suite
         working-directory: backend
-        run: pytest tests/test_lifecycle.py tests/test_tenancy.py -v
+        run: python -m pytest tests -q
 
       - name: HTTP / tenant-isolation tests
         working-directory: backend
         run: |
+          # seed.py never hardcodes a PIN: roles without a SEED_PINS entry get random ones
+          # and the scripts' login fails with 401 (the job was red on every run for that
+          # reason). Make throwaway PINs for this run; the server below is an in-memory
+          # database that dies with the job.
+          export E2E_ADMIN_PIN=$(python -c "import secrets; print(secrets.randbelow(9000) + 1000)")
+          export E2E_USER_PIN=$(python -c "import secrets; print(secrets.randbelow(9000) + 1000)")
+          export SEED_PINS="Admin:${E2E_ADMIN_PIN},MF:${E2E_USER_PIN}"
           python tests/run_local_server.py --port 8899 &
           for i in $(seq 1 30); do
             curl -sf http://127.0.0.1:8899/ >/dev/null 2>&1 && break
             sleep 1
           done
-          python tests/test_api_e2e.py --base http://127.0.0.1:8899
-          python tests/test_tenant_isolation_api.py --base http://127.0.0.1:8899
+          # Run both and fail if either fails: one broken script must not hide the other.
+          status=0
+          python tests/test_api_e2e.py --base http://127.0.0.1:8899 || status=1
+          python tests/test_tenant_isolation_api.py --base http://127.0.0.1:8899 || status=1
+          # The staging smoke test (docs/STAGING_SMOKE_PLAN.md), steps 1-18, against a second fresh in-memory
+          # server (the e2e script above has already moved the seeded logins onto Roles). This is the same
+          # script that is run against staging, so each commit proves it still works.
+          python tests/run_local_server.py --port 8900 &
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8900/ >/dev/null 2>&1 && break
+            sleep 1
+          done
+          python tests/staging_smoke.py --base http://127.0.0.1:8900 --local-test || status=1
+          exit $status
+
+  # The same build Netlify / Cloudflare Pages run, with warnings treated as errors (CI=true), so a
+  # broken or lint-failing frontend is caught before it is deployed from main.
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+
+      # `npm test` alone starts CRA's watch mode, which runs only tests related to files changed since the last
+      # commit and reports "No tests found" on a clean checkout. --watchAll=false runs every suite, and Jest
+      # exits non-zero if it finds none, so this step cannot pass by discovering nothing.
+      - name: Frontend unit tests
+        working-directory: frontend
+        env:
+          CI: "true"
+        run: npm test -- --watchAll=false
+
+      - name: Production build
+        working-directory: frontend
+        env:
+          CI: "true"
+        run: npm run build

@@ -1,15 +1,18 @@
 """Customer notification dispatcher.
 
-WhatsApp/SMS/Email are stubbed — no provider (Twilio, WhatsApp Business
-API, an SMTP relay, ...) is wired up yet, so `_send_*` just marks the
-message "Sent" without actually transmitting it. The point of this module
-right now is the trigger wiring and the audit trail (notification_logs),
-not the transport: swap a `_send_*` body for a real provider call when one
-is chosen, and every call site in server.py stays unchanged.
+Only WhatsApp has a transport (the Cloud API, when WHATSAPP_TOKEN and
+WHATSAPP_PHONE_ID are set). SMS and e-mail have none yet. The audit trail
+(notification_logs) says exactly what happened, never more:
 
-ponytail: stub transport, upgrade to a real provider client per channel
-when credentials exist. Until then this is a notification LOG, not a
-notification SENDER.
+  Sent               the provider accepted the message for delivery (an HTTP 2xx
+                     from WhatsApp; delivery and read receipts are not tracked yet)
+  Failed             the provider refused it, or the request raised: `error` says why
+  Not sent           no provider is connected for that channel, so nothing left the CRM
+  Opened in WhatsApp staff pressed a click-to-chat button (log_manual_click): the CRM
+                     knows the chat was opened with the text filled in, not that it was sent
+
+Swap a `_send_*` body for a real provider call when one is chosen, and every call
+site in server.py stays unchanged.
 """
 from __future__ import annotations
 
@@ -44,6 +47,15 @@ CLICK_TO_CHAT_EVENTS = {
 }
 
 
+# Click-to-chat sends whose message staff write themselves (the Virtual
+# Catalogue's product details and estimates): logged like the others, but
+# never offered as a template.
+MANUAL_CLICK_LOG = {
+    "product-shared": ("product_details", "Product details sent to {customer_name}: {ref}"),
+    "estimate-shared": ("estimate_shared", "Estimate sent to {customer_name}: {ref}"),
+}
+
+
 class _SafeDict(dict):
     def __missing__(self, key):
         return "{" + key + "}"
@@ -54,16 +66,26 @@ def _render(event: str, **fmt) -> str:
     return template.format_map(_SafeDict(fmt))
 
 
+def _whatsapp_number(to: str) -> str:
+    """The recipient the Cloud API wants: digits only, with the country code. The CRM stores an
+    Indian mobile as the bare 10 digits (lifecycle.normalize_indian_phone), which WhatsApp
+    would reject; a number that already carries a country code is passed through."""
+    digits = "".join(c for c in str(to or "") if c.isdigit())
+    return "91" + digits if len(digits) == 10 else digits
+
+
 def _send_whatsapp(to: str, message: str) -> tuple[str, str]:
     token = os.environ.get("WHATSAPP_TOKEN")
     phone_id = os.environ.get("WHATSAPP_PHONE_ID")
     if not token or not phone_id:
-        return ("Sent", "")  # unconfigured tenant: identical stub behavior
+        return ("Not sent", "WhatsApp isn't connected (WHATSAPP_TOKEN and WHATSAPP_PHONE_ID are not set), "
+                            "so no message left the CRM.")
     try:
         resp = requests.post(
             f"https://graph.facebook.com/v20.0/{phone_id}/messages",
             headers={"Authorization": f"Bearer {token}"},
-            json={"messaging_product": "whatsapp", "to": to, "type": "text", "text": {"body": message}},
+            json={"messaging_product": "whatsapp", "to": _whatsapp_number(to), "type": "text",
+                  "text": {"body": message}},
             timeout=10,
         )
         if resp.status_code >= 400:
@@ -74,11 +96,11 @@ def _send_whatsapp(to: str, message: str) -> tuple[str, str]:
 
 
 def _send_sms(to: str, message: str) -> tuple[str, str]:
-    return ("Sent", "")
+    return ("Not sent", "SMS isn't connected: no SMS provider is set up, so no message left the CRM.")
 
 
 def _send_email(to: str, message: str) -> tuple[str, str]:
-    return ("Sent", "")
+    return ("Not sent", "E-mail isn't connected: no mail provider is set up, so no message left the CRM.")
 
 
 _CHANNELS = {"whatsapp": _send_whatsapp, "sms": _send_sms, "email": _send_email}
@@ -92,9 +114,10 @@ async def notify(db, user: dict, event: str, *, to: str, customer_name: str = ""
     if not to:
         return
     message = _render(event, customer_name=customer_name, ref=ref_id, **fmt)
-    send = _CHANNELS.get(channel, _send_whatsapp)
+    send = _CHANNELS.get(channel)
     try:
-        status, error = send(to, message)
+        # An unknown channel is a failure to send, not a reason to send it down WhatsApp under another name.
+        status, error = send(to, message) if send else ("Failed", f"Unknown channel '{channel}'")
     except Exception as e:
         status, error = "Failed", str(e)
     doc = {
@@ -112,16 +135,20 @@ async def notify(db, user: dict, event: str, *, to: str, customer_name: str = ""
 async def log_manual_click(db, user: dict, context: str, *, to: str, customer_name: str = "",
                             ref_type: str = "", ref_id: str = "") -> None:
     """Logs a click-to-chat WhatsApp button press — no transport call (the
-    browser already opened wa.me directly), status "Sent (manual)" so this
-    is distinguishable from an automated notify() send in the audit trail."""
+    browser already opened wa.me directly). The status is "Opened in WhatsApp",
+    not "Sent": the CRM cannot know whether staff then pressed send."""
     if not to:
         return
-    event = CLICK_TO_CHAT_EVENTS.get(context, context)
-    message = _render(event, customer_name=customer_name, ref=ref_id)
+    if context in MANUAL_CLICK_LOG:
+        event, template = MANUAL_CLICK_LOG[context]
+        message = template.format_map(_SafeDict(customer_name=customer_name, ref=ref_id))
+    else:
+        event = CLICK_TO_CHAT_EVENTS.get(context, context)
+        message = _render(event, customer_name=customer_name, ref=ref_id)
     doc = {
         "id": m.new_id(), "created_at": m.now_iso(), "event": event, "channel": "whatsapp",
         "to": to, "customer_name": customer_name, "ref_type": ref_type, "ref_id": ref_id,
-        "message": message, "status": "Sent (manual)", "error": "",
+        "message": message, "status": "Opened in WhatsApp", "error": "",
     }
     tenancy.stamp(doc, "notification_logs", user)
     try:

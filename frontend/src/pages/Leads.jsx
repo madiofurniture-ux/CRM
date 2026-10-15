@@ -1,5 +1,7 @@
 import { useEffect, useState, useMemo } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import ColumnFilters from "@/components/ColumnFilters";
+import useColumnFilters from "@/hooks/useColumnFilters";
 import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
@@ -12,10 +14,10 @@ import StagePath from "@/components/StagePath";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import { leadLifecycleStages } from "@/lib/lifecycle";
 import CustomerResolver from "@/components/CustomerResolver";
-import SavedViewsBar from "@/components/SavedViewsBar";
 import CustomFieldInput from "@/components/CustomFieldInput";
 import CsvImportModal from "@/components/CsvImportModal";
 import RemarksTimeline from "@/components/RemarksTimeline";
+import ShortlistPanel from "@/components/products/ShortlistPanel";
 import StarRating from "@/components/StarRating";
 import EmptyState from "@/components/EmptyState";
 import { useTenantConfig } from "@/context/TenantConfigContext";
@@ -27,8 +29,10 @@ import api, { formatApiError } from "@/lib/api";
 import { fmtDate, inrFull, todayIST } from "@/lib/format";
 import { validateIndianPhone } from "@/lib/phone";
 import { toast } from "sonner";
-import { Phone, Calendar, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload } from "lucide-react";
+import { Phone, Calendar, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks } from "lucide-react";
 import WhatsAppButton from "@/components/WhatsAppButton";
+import FormDialog from "@/components/forms/FormDialog";
+import usePicklists from "@/hooks/usePicklists";
 
 // Fallback only: the live stage list is the tenant's lead workflow
 // (Admin → Workflows), loaded by useWorkflow below.
@@ -36,6 +40,22 @@ const DEFAULT_STAGES = ["New", "Contacted", "Qualified", "Quoted", "Negotiation"
 
 const PRIORITIES = ["Low", "Medium", "High", "Hot"];
 const PRIORITY_TONE = { Hot: "bg-red-50 text-red-700", High: "bg-amber-50 text-amber-700", Medium: "", Low: "" };
+
+const COLUMNS = [
+  { key: "date", label: "Date", type: "date" },
+  { key: "name", label: "Name", type: "text" },
+  { key: "phone", label: "Phone", type: "text" },
+  { key: "source", label: "Source", type: "select" },
+  { key: "reference", label: "Reference", type: "select" },
+  { key: "architect_name", label: "Architect", type: "select" },
+  { key: "stage", label: "Stage", type: "select", get: (r) => r.stage || "New" },
+  { key: "division", label: "Division", type: "select" },
+  { key: "priority", label: "Priority", type: "select" },
+  { key: "follow_up_date", label: "Follow up", type: "date" },
+  { key: "assigned_to", label: "Attended by", type: "select" },
+  { key: "location", label: "Location", type: "text" },
+  { key: "value", label: "Value", type: "number" },
+];
 
 export default function Leads() {
   const [rows, setRows] = useState([]);
@@ -45,12 +65,18 @@ export default function Leads() {
   const [search, setSearch] = useState("");
   const [fStage, setFStage] = usePersistedState("leads.stage", "All");
   const [show, setShow] = useState(false);
+  const [quickAdd, setQuickAdd] = useState(false);       // configurable Quick Add (forms engine)
+  const [detailLead, setDetailLead] = useState(null);   // configurable Detailed Edit
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
   const [users, setUsers] = useState([]);
   const [logLead, setLogLead] = useState(null);
   const { defs: customFieldDefs } = useCustomFields("lead");
   const [customFilters, setCustomFilters] = useState({});
+  const cf = useColumnFilters("leads", COLUMNS);
+  const { values: pick } = usePicklists();
+  const { divisions } = useTenantConfig();
+  const applyColumns = cf.apply;
   const [fDivision, setFDivision] = usePersistedState("leads.division", "All");
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -61,12 +87,6 @@ export default function Leads() {
   const canEdit = canDo("leads", "edit");
   const lw = useWorkflow("lead", DEFAULT_STAGES);
   const STAGES = lw.labels;
-  // Divisions and lead sources are the tenant's own (Business Settings /
-  // industry pack), not one company's hardcoded lists. A lead whose source
-  // isn't in the list still shows it, marked "(unrecognized)".
-  const { divisions: tenantDivisions, leadSources: SOURCES } = useTenantConfig();
-  const DIVISIONS = tenantDivisions.map((d) => d.slug);
-  const isKnownSource = (src) => SOURCES.some((x) => x.toLowerCase() === String(src || "").trim().toLowerCase());
   const isKnownStage = lw.isKnownStage;
   const canDelete = canDo("leads", "delete");
   // null = the inline "new architect" sub-form is closed. It lives in its own
@@ -81,7 +101,7 @@ export default function Leads() {
     date: todayIST(), name: "", phone: "", source: "Walk-in",
     architect_id: "", architect_name: "",
     reference: "", attended_by: "", confidence_level: "",
-    stage: "New", follow_up_date: "", remarks_history: [], assigned_to: "", assigned_to_id: "", value: 0,
+    stage: "New", follow_up_date: todayIST(), remarks_history: [], assigned_to: "", assigned_to_id: "", value: 0,
     custom_fields: {},
     division: "", email: "", whatsapp: "", location: "", requirement: "", priority: "Medium", next_action: "",
   };
@@ -158,7 +178,7 @@ export default function Leads() {
 
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
-    return rows.filter((r) => {
+    return applyColumns(rows.filter((r) => {
       const stage = String(r.stage || "New").trim().toLowerCase();
       if (fStage !== "All" && stage !== fStage.toLowerCase()) return false;
       if (fDivision !== "All" && (r.division || "") !== fDivision) return false;
@@ -173,8 +193,8 @@ export default function Leads() {
         if (String((r.custom_fields || {})[key] ?? "") !== String(val)) return false;
       }
       return true;
-    });
-  }, [rows, search, fStage, fDivision, customFilters]);
+    }));
+  }, [rows, search, fStage, fDivision, customFilters, applyColumns]);
 
   const today = todayIST();
 
@@ -223,6 +243,11 @@ export default function Leads() {
     if (form.email && !/^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$/.test(form.email.trim())) { toast.error("Enter a valid email address"); return; }
     const closed = ["won", "lost"].includes(String(form.stage || "").toLowerCase());
     if (!closed && !form.follow_up_date) toast.warning("No follow-up date — this lead will show under 'No follow-up date' until one is set.");
+    // Only enforced on create: an existing lead's follow-up legitimately falls into the
+    // past once it's overdue, and editing other fields on it must not be blocked by that.
+    if (!editing && form.follow_up_date && form.follow_up_date < todayIST()) {
+      return toast.error("Follow-up date can't be in the past");
+    }
     setSaving(true);
     const payload = { ...form, phone: phoneCheck.normalized, whatsapp: waCheck.normalized, email: (form.email || "").trim() };
     try {
@@ -283,6 +308,7 @@ export default function Leads() {
         addLabel="Add Lead"
         actions={
           <>
+            {canCreate && <button onClick={() => setQuickAdd(true)} className="px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-sm font-semibold hover:bg-[var(--color-surface-muted)]" data-testid="leads-quick-add">Quick add</button>}
             <button onClick={exportCsv} title="Export CSV" className="p-2 rounded-lg hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid="leads-export"><Download size={16} /></button>
             <button onClick={() => setShowImport(true)} title="Import CSV" className="p-2 rounded-lg hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid="leads-import-open"><Upload size={16} /></button>
           </>
@@ -291,16 +317,16 @@ export default function Leads() {
       <div className="p-3 sm:p-6" data-testid="leads-page">
         <div className="flex flex-wrap gap-2 mb-3">
           <input placeholder="Search name, phone, email, remarks…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm outline-none focus:border-[var(--color-primary)] w-full sm:w-72" data-testid="leads-search" />
-          <select value={fDivision} onChange={(e) => setFDivision(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm" data-testid="leads-division-filter">
+          <select aria-label="Filter by division" value={fDivision} onChange={(e) => setFDivision(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm" data-testid="leads-division-filter">
             <option value="All">All divisions</option>
-            {DIVISIONS.map((d) => <option key={d}>{d}</option>)}
+            {divisions.map((d) => <option key={d.id} value={d.slug}>{d.slug}</option>)}
           </select>
-          <select value={fStage} onChange={(e) => setFStage(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm">
+          <select aria-label="Filter by stage" value={fStage} onChange={(e) => setFStage(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm">
             <option value="All">All</option>
             {STAGES.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
           {customFieldDefs.filter((d) => d.show_filter).map((d) => (
-            <select key={d.key} value={customFilters[d.key] || ""} title={d.label}
+            <select key={d.key} aria-label={d.label} value={customFilters[d.key] || ""} title={d.label}
                     onChange={(e) => setCustomFilters((p) => ({ ...p, [d.key]: e.target.value }))}
                     className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm">
               <option value="">{d.label}: All</option>
@@ -313,11 +339,7 @@ export default function Leads() {
           ))}
         </div>
         <div className="mb-4">
-          <SavedViewsBar
-            entity="leads"
-            filters={{ search, fStage, customFilters }}
-            onApply={(f) => { setSearch(f.search || ""); setFStage(f.fStage || "All"); setCustomFilters(f.customFilters || {}); }}
-          />
+          <ColumnFilters filters={cf} rows={rows} shown={filtered.length} testid="leads-filters" />
         </div>
 
         {loadError ? (
@@ -375,6 +397,11 @@ export default function Leads() {
                         <div className="flex flex-wrap items-center gap-1 mt-0.5">
                           {l.division && <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-primary-soft)] text-[var(--color-primary)] font-semibold">{l.division}</span>}
                           {l.priority && PRIORITY_TONE[l.priority] && <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${PRIORITY_TONE[l.priority]}`}>{l.priority}</span>}
+                          {l.customer_id && <Link to={`/customers/${l.customer_id}`} className="text-[10px] text-[var(--color-primary)] hover:underline" title="Open the customer">Customer →</Link>}
+                          {(l.shortlist || []).length > 0 && (
+                            <button type="button" onClick={() => setLogLead(l)} className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"
+                                    title="Products shortlisted from the Virtual Catalogue" data-testid={`lead-shortlist-${l.id}`}>{l.shortlist.length} shortlisted</button>
+                          )}
                           <span className={`md:hidden text-[10px] ${overdue ? "text-[var(--color-danger)] font-semibold" : "text-[var(--color-text-muted)]"}`}>{l.follow_up_date ? `FU ${fmtDate(l.follow_up_date)}` : ""}</span>
                         </div>
                       </td>
@@ -384,7 +411,7 @@ export default function Leads() {
                       <td className="hidden lg:table-cell px-4 py-3 text-[var(--color-text-muted)]">{l.source}</td>
                       <td className="hidden lg:table-cell px-4 py-3 text-[var(--color-text-muted)]">{l.reference}</td>
                       <td className="px-4 py-3">
-                        <select value={l.stage || "New"} onChange={(e) => updateStage(l, e.target.value).catch(() => {})} disabled={!canEdit} className="px-2 py-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-xs disabled:opacity-60 disabled:cursor-not-allowed" title={!canEdit ? "You don't have permission to change a lead's stage" : !isKnownStage(l.stage) ? "Legacy/imported value — pick a stage to normalize it" : undefined}>
+                        <select aria-label={`Stage of ${l.name || "lead"}`} value={l.stage || "New"} onChange={(e) => updateStage(l, e.target.value).catch(() => {})} disabled={!canEdit} className="px-2 py-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-xs disabled:opacity-60 disabled:cursor-not-allowed" title={!canEdit ? "You don't have permission to change a lead's stage" : !isKnownStage(l.stage) ? "Legacy/imported value — pick a stage to normalize it" : undefined}>
                           {l.stage && !isKnownStage(l.stage) && <option value={l.stage}>{l.stage} (unrecognized)</option>}
                           {STAGES.map((s) => <option key={s}>{s}</option>)}
                         </select>
@@ -400,7 +427,14 @@ export default function Leads() {
                       {customFieldDefs.filter((d) => d.show_table).map((d) => (
                         <td key={d.key} className="hidden lg:table-cell px-4 py-3 text-[var(--color-text-muted)]">{String((l.custom_fields || {})[d.key] ?? "")}</td>
                       ))}
-                      <td className="px-2 py-3 flex items-center gap-1">
+                      {/* A flex `<td>` doesn't stretch to the row's full height the way a plain
+                          table-cell does, so when a sibling cell wraps to two lines (follow-up
+                          date + "no next action" below it), this one's icons floated near the
+                          top with a gap under them. Keeping the td a plain cell (default
+                          vertical-align: middle centers it against the real row height) and
+                          moving the flex row onto an inner div fixes that. */}
+                      <td className="px-2 py-3">
+                        <div className="flex items-center gap-1">
                         {l.phone && (
                           <a href={`tel:${l.phone}`} title="Call" className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`lead-call-${l.id}`}><Phone size={13} /></a>
                         )}
@@ -409,10 +443,14 @@ export default function Leads() {
                         {canEdit && (
                           <button onClick={() => openEdit(l)} className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" title="Edit lead" data-testid={`lead-edit-${l.id}`}><Pencil size={13} /></button>
                         )}
+                        {canEdit && (
+                          <button onClick={() => setDetailLead(l)} className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" title="Detailed edit (configurable form)" aria-label={`Detailed edit for ${l.name || "lead"}`} data-testid={`lead-detail-${l.id}`}><ListChecks size={13} /></button>
+                        )}
                         <button onClick={() => setLogLead(l)} title="Follow-up timeline" className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`lead-log-${l.id}`}><MessageSquare size={13} /></button>
                         {canDelete && (
                           <button onClick={() => remove(l.id)} title="Delete" className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--color-danger)]"><Trash2 size={13} /></button>
                         )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -438,7 +476,7 @@ export default function Leads() {
             </div>
             <div className="px-5 pt-4">
               <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Search Existing Customer</label>
-              <CustomerResolver onSelect={(c) => setForm({ ...form, name: c.name, phone: c.phone })} />
+              <CustomerResolver onSelect={(c) => setForm({ ...form, name: c.name, phone: c.phone, customer_id: c.id })} />
             </div>
             <div className="p-5 grid grid-cols-2 gap-4">
               <Fld l="Date" t="date" v={form.date} oc={(v) => setForm({ ...form, date: v })} />
@@ -457,6 +495,7 @@ export default function Leads() {
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Source</label>
                 <select
+                  aria-label="Source"
                   value={form.source}
                   onChange={(e) => {
                     const source = e.target.value;
@@ -467,8 +506,8 @@ export default function Leads() {
                   className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm"
                   data-testid="lf-source"
                 >
-                  {form.source && !isKnownSource(form.source) && <option value={form.source}>{form.source} (unrecognized)</option>}
-                  {SOURCES.map((s) => <option key={s}>{s}</option>)}
+                  {!form.source && <option value="">— Select —</option>}
+                  {pick("lead_sources", form.source).map((s) => <option key={s}>{s}</option>)}
                 </select>
               </div>
               {form.source === "Architect" && (
@@ -518,9 +557,9 @@ export default function Leads() {
               <Fld l="Reference *" v={form.reference} oc={(v) => setForm({ ...form, reference: v })} />
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Division</label>
-                <select value={form.division || ""} onChange={(e) => setForm({ ...form, division: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm" data-testid="lf-division">
+                <select aria-label="Division" value={form.division || ""} onChange={(e) => setForm({ ...form, division: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm" data-testid="lf-division">
                   <option value="">— Select —</option>
-                  {DIVISIONS.map((d) => <option key={d}>{d}</option>)}
+                  {divisions.map((d) => <option key={d.id} value={d.slug}>{d.slug}</option>)}
                 </select>
               </div>
               <div>
@@ -534,24 +573,27 @@ export default function Leads() {
               <Fld l="Requirement" v={form.requirement || ""} oc={(v) => setForm({ ...form, requirement: v })} cls="col-span-2" t2="lf-requirement" />
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Priority</label>
-                <select value={form.priority || "Medium"} onChange={(e) => setForm({ ...form, priority: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm" data-testid="lf-priority">
+                <select aria-label="Priority" value={form.priority || "Medium"} onChange={(e) => setForm({ ...form, priority: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm" data-testid="lf-priority">
                   {PRIORITIES.map((p) => <option key={p}>{p}</option>)}
                 </select>
               </div>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Attended by</label>
-                <select value={form.attended_by} onChange={(e) => setForm({ ...form, attended_by: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
+                <select aria-label="Attended by" value={form.attended_by} onChange={(e) => setForm({ ...form, attended_by: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
                   <option value="">— Select —</option>
                   {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
                 </select>
               </div>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Stage</label>
-                <select value={form.stage} onChange={(e) => setForm({ ...form, stage: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
+                <select aria-label="Stage" value={form.stage} onChange={(e) => setForm({ ...form, stage: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
                   {STAGES.map((s) => <option key={s}>{s}</option>)}
                 </select>
               </div>
-              <Fld l="Follow up" t="date" v={form.follow_up_date} oc={(v) => setForm({ ...form, follow_up_date: v })} />
+              {/* min only on create: an existing lead's follow-up can legitimately fall into
+                  the past (that's what "overdue" means) and must stay editable without being
+                  forced forward just because today moved past it. */}
+              <Fld l="Follow up" t="date" v={form.follow_up_date} oc={(v) => setForm({ ...form, follow_up_date: v })} min={editing ? undefined : todayIST()} />
               <Fld l="Next action" v={form.next_action || ""} oc={(v) => setForm({ ...form, next_action: v })} cls="col-span-2" t2="lf-next-action" />
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Assigned to (Staff)</label>
@@ -618,14 +660,19 @@ export default function Leads() {
                 {canCreate && <button className="btn-ghost justify-center" disabled={!!converting} onClick={() => convert(logLead, "quote")} data-testid="lead-to-quote">{converting === "quote" ? "Creating…" : "Create quotation"}</button>}
                 {canCreate && <button className="btn-primary justify-center" disabled={!!converting} onClick={() => convert(logLead, "project")} data-testid="lead-to-project">{converting === "project" ? "Starting…" : "Start project"}</button>}
               </div>
+              <ShortlistPanel kind="lead" record={logLead} onChange={(shortlist) => {
+                setLogLead((p) => ({ ...p, shortlist }));
+                setRows((p) => p.map((x) => x.id === logLead.id ? { ...x, shortlist } : x));
+              }} />
               <StagePath wf={lw} value={logLead.stage} record={logLead} canEdit={canEdit}
                          onChange={(stage) => updateStage(logLead, stage)} />
               <StageProgressBar stages={leadLifecycleStages(logLead)} />
               <LogTimeline
                 entity="lead" itemId={logLead.id} entries={logLead.log || []}
-                onAppended={(log) => {
-                  setLogLead((p) => ({ ...p, log }));
-                  setRows((p) => p.map((x) => x.id === logLead.id ? { ...x, log } : x));
+                onAppended={(log, rec) => {
+                  const fu = rec?.follow_up_date !== undefined ? { follow_up_date: rec.follow_up_date } : {};   // a follow-up scheduled here sets the lead's date
+                  setLogLead((p) => ({ ...p, log, ...fu }));
+                  setRows((p) => p.map((x) => x.id === logLead.id ? { ...x, log, ...fu } : x));
                 }}
               />
               <LinkedTasksPanel refId={logLead.id} refType="lead" entityName={logLead.name} />
@@ -638,15 +685,23 @@ export default function Leads() {
       {showImport && (
         <CsvImportModal entity="leads" onClose={() => setShowImport(false)} onImported={load} />
       )}
+      {quickAdd && (
+        <FormDialog module="lead" endpoint="leads" title="Quick add lead" onClose={() => setQuickAdd(false)} onSaved={() => load()}
+                    fullFormLabel="Open full form"
+                    onOpenFullForm={(v) => { setQuickAdd(false); setEditing(null); setArchDraft(null); setForm({ ...empty, ...Object.fromEntries(Object.entries(v).filter(([k, x]) => !k.startsWith("custom:") && x !== "")) }); setShow(true); }} />
+      )}
+      {detailLead && (
+        <FormDialog module="lead" endpoint="leads" record={detailLead} title={`Details — ${detailLead.name || "lead"}`} onClose={() => setDetailLead(null)} onSaved={() => load()} />
+      )}
     </>
   );
 }
 
-function Fld({ l, v, oc, t = "text", cls = "", t2 }) {
+function Fld({ l, v, oc, t = "text", cls = "", t2, min }) {
   return (
     <div className={cls}>
       <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">{l}</label>
-      <input type={t} value={v} onChange={(e) => oc(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm outline-none focus:border-[var(--color-primary)]" data-testid={t2} />
+      <input type={t} value={v} min={min} onChange={(e) => oc(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm outline-none focus:border-[var(--color-primary)]" data-testid={t2} />
     </div>
   );
 }

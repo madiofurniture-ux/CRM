@@ -5,6 +5,7 @@ import { inrFull, fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import { CheckCircle2, Circle, ClipboardList, IndianRupee, LifeBuoy, ListChecks, Plus, Trash2, Ruler } from "lucide-react";
 import AttachmentPanel from "@/components/AttachmentPanel";
+import StaffPicker from "@/components/StaffPicker";
 
 const err = (e, fallback) => e?.response?.data?.detail
   ? (typeof e.response.data.detail === "string" ? e.response.data.detail : fallback)
@@ -229,6 +230,11 @@ function MoneyTab({ project, data, reload }) {
       )}
       <Link to="/payments" className="inline-flex text-xs font-medium text-[var(--brand)] hover:underline">Record a payment →</Link>
 
+      {c.restricted ? (
+        <p className="pt-2 border-t border-[var(--border-light)] text-xs text-[var(--ink-3)]" data-testid="costing-restricted">
+          Cost and margin are shown to finance and cost-authorised staff only.
+        </p>
+      ) : (
       <div className="pt-2 border-t border-[var(--border-light)]">
         <div className="flex items-center justify-between mb-2">
           <div className="text-[11px] uppercase tracking-wider text-[var(--ink-3)] font-semibold">
@@ -286,6 +292,7 @@ function MoneyTab({ project, data, reload }) {
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }
@@ -430,7 +437,7 @@ function SurveyTab({ project, data, reload }) {
 
 function ServiceTab({ project, data, reload }) {
   const [show, setShow] = useState(false);
-  const [form, setForm] = useState({ complaint: "", priority: "Medium", assigned_to: "", visit_date: "" });
+  const [form, setForm] = useState({ complaint: "", priority: "Medium", assigned_to: "", visit_date: todayIST() });
   const [saving, setSaving] = useState(false);
   const save = async () => {
     if (!form.complaint.trim()) { toast.error("Describe the complaint"); return; }
@@ -440,7 +447,7 @@ function ServiceTab({ project, data, reload }) {
         status: form.visit_date ? "VISIT SCHEDULED" : form.assigned_to ? "ASSIGNED" : "OPEN" });
       toast.success("Service ticket raised");
       setShow(false);
-      setForm({ complaint: "", priority: "Medium", assigned_to: "", visit_date: "" });
+      setForm({ complaint: "", priority: "Medium", assigned_to: "", visit_date: todayIST() });
       reload();
     } catch (e) {
       toast.error(err(e, "Could not raise ticket"));
@@ -475,7 +482,10 @@ function ServiceTab({ project, data, reload }) {
                 {["Low", "Medium", "High", "Urgent"].map((p) => <option key={p}>{p}</option>)}
               </select>
             </label>
-            <Input label="Assign to" value={form.assigned_to} onChange={(v) => setForm({ ...form, assigned_to: v })} />
+            <label className="block">
+              <span className="block text-[10px] uppercase tracking-wider text-[var(--ink-3)] font-semibold mb-1">Assign to</span>
+              <StaffPicker value={form.assigned_to} onChange={(name) => setForm((f) => ({ ...f, assigned_to: name }))} />
+            </label>
             <Input label="Visit date" type="date" value={form.visit_date} onChange={(v) => setForm({ ...form, visit_date: v })} />
           </div>
           <div className="flex justify-end gap-2">

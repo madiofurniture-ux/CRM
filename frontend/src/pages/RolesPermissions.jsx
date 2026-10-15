@@ -4,12 +4,15 @@ import api, { formatApiError } from "@/lib/api";
 import { toast } from "sonner";
 import { Save, Plus, Trash2 } from "lucide-react";
 
-// The only modules the backend actually enforces this matrix against today
-// (server.py's make_crud module= calls) — matches AuthContext's GATED_MODULES.
+// The modules the backend enforces this matrix against (server.py's
+// make_crud module= calls and _require_permission) — matches AuthContext's
+// GATED_MODULES. "projects" is enforced on every project route, so a Role has to
+// be able to grant it.
 const MODULES = [
   "leads", "customers", "quotes", "sales", "inventory",
   "visitors", "architects", "tasks", "invoice-gen", "meetplan", "petty", "calls", "analytics",
-  "commissions", "cashbook", "record-contacts", "documents", "discussions",
+  "commissions", "cashbook", "record-contacts", "documents", "discussions", "projects",
+  "payroll", "leave",
 ];
 const ACTIONS = ["view", "create", "edit", "delete", "approve", "export"];
 const SCOPES = ["own", "team", "all"];

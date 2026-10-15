@@ -10,7 +10,7 @@ const AuthContext = createContext(null);
 const GATED_MODULES = [
   "leads", "customers", "quotes", "sales", "inventory",
   "visitors", "architects", "tasks", "invoice-gen", "meetplan", "petty", "calls", "analytics",
-  "commissions", "cashbook", "record-contacts",
+  "commissions", "cashbook", "record-contacts", "projects", "discussions",
   // api_hr.py's own permissions.py-backed modules (_can_hr/_require_hr) —
   // added so a role_id account's Payroll/Leave route+action access mirrors
   // its actual configured grant instead of falling through to the legacy
@@ -72,8 +72,13 @@ export function AuthProvider({ children }) {
     window.location.href = "/login";
   };
 
+  // A list of page ids means any of them (a page several roles share).
   const canAccess = (pageId) => {
+    if (Array.isArray(pageId)) return pageId.some((p) => canAccess(p));
     if (!user) return false;
+    // No valid Role (and the administrator has not switched the transition off): the server refuses
+    // every module, so the screens show none rather than pages that would answer 403.
+    if (user.needs_role) return false;
     if (tenant && Array.isArray(tenant.enabled_modules) && !tenant.enabled_modules.includes(pageId)) return false;
     if (user.role === "admin") return true;
     if (user.role === "accountant" && HR_ROLE_BYPASS_MODULES.includes(pageId)) return true;
@@ -105,8 +110,12 @@ export function AuthProvider({ children }) {
     return action !== "approve" && action !== "export";
   };
 
+  // Landing (cost) prices: admin, accounts, or "Can see landing price" in
+  // Role Manager — the same rule as the server's _can_see_cost_prices.
+  const canSeeCost = !!user && (user.role === "admin" || user.role === "accountant" || !!user.can_view_cost);
+
   return (
-    <AuthContext.Provider value={{ user, loading, tenant, roles, refreshTenant: loadTenant, refreshRoles: loadRoles, login, logout, canAccess, canDo }}>
+    <AuthContext.Provider value={{ user, loading, tenant, roles, refreshTenant: loadTenant, refreshRoles: loadRoles, login, logout, canAccess, canDo, canSeeCost }}>
       {children}
     </AuthContext.Provider>
   );

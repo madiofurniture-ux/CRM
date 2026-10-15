@@ -1,9 +1,13 @@
 """Role/Team permission resolution — pure functions, no DB, no FastAPI.
 
 Layered ON TOP OF (never replacing) the existing admin/user + pages system:
-a user with role_id set is governed by their Role's module matrix; a user
-without one — every account that existed before this feature — keeps
-behaving exactly as it did before. `user.role == "admin"` is always a full-
+a user with role_id set is governed by their Role's module matrix. A
+non-admin account WITHOUT a valid Role (none assigned, the Role was deleted,
+or the Role is switched off) is denied every module action: it used to get
+view/create/edit/delete on everything, with only the screens' `pages` list
+standing in the way. `ROLELESS_ACCESS` is the explicit, logged, temporary
+switch (env ALLOW_ROLELESS_ACCOUNTS=1) that restores the old behaviour while an
+administrator assigns Roles (see docs/ROLE_MIGRATION.md). `user.role == "admin"` is always a full-
 access bypass regardless of role_id: the one guarantee that can never be
 configured away, so a role misconfiguration can never lock an entity out of
 itself (see can()/scope_for()).
@@ -29,9 +33,24 @@ SCOPES = ["own", "team", "all"]
 # require an explicit role grant even for legacy accounts.
 LEGACY_IMPLICIT_ACTIONS = {"view", "create", "edit", "delete"}
 
+# Off by default: an account with no valid Role gets nothing. server.py sets this
+# from ALLOW_ROLELESS_ACCOUNTS at start-up, logs a warning when it is on, and
+# shows it in /api/ready. It exists so the deploy that turns enforcement on does
+# not lock staff out before an administrator has assigned Roles.
+ROLELESS_ACCESS = False
+
 
 def find_role(roles: list[dict], role_id: str) -> Optional[dict]:
-    return next((r for r in roles if r.get("id") == role_id), None)
+    """The Role with this id, unless it has been switched off (a switched-off Role grants nothing)."""
+    role = next((r for r in roles if r.get("id") == role_id), None)
+    return None if role is not None and role.get("active") is False else role
+
+
+def has_valid_role(user: dict, roles: list[dict]) -> bool:
+    """Administrators need none. Everyone else needs a Role that exists and is on."""
+    if user.get("role") == "admin":
+        return True
+    return bool(user.get("role_id")) and find_role(roles, user["role_id"]) is not None
 
 
 def permission_for(role: Optional[dict], module: str) -> dict:
@@ -52,13 +71,15 @@ def permission_for(role: Optional[dict], module: str) -> dict:
 
 def can(user: dict, roles: list[dict], module: str, action: str) -> bool:
     """Would `user` be allowed `action` on `module`?"""
-    if user.get("role") == "admin":
-        return True
+    # A deactivated account can do nothing, an admin's included: this used to come
+    # second, so the admin bypass let a deactivated administrator through.
     if user.get("active") is False:
         return False
+    if user.get("role") == "admin":
+        return True
     role_id = user.get("role_id")
     if not role_id:
-        return action in LEGACY_IMPLICIT_ACTIONS
+        return ROLELESS_ACCESS and action in LEGACY_IMPLICIT_ACTIONS
     role = find_role(roles, role_id)
     return bool(permission_for(role, module).get(action))
 
@@ -69,7 +90,7 @@ def scope_for(user: dict, roles: list[dict], module: str) -> str:
         return "all"
     role_id = user.get("role_id")
     if not role_id:
-        return "all"  # legacy accounts keep seeing everything they always could
+        return "all" if ROLELESS_ACCESS else "own"   # only reachable with the transitional switch; "own" otherwise
     role = find_role(roles, role_id)
     return permission_for(role, module).get("scope", "own")
 

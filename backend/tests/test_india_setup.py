@@ -130,7 +130,12 @@ def test_apply_pack_configures_only_the_callers_tenant():
 
         prof = await server.get_business_profile(user=ADMIN)
         assert prof["industry"] == "solar_electrical"
-        assert "PM Surya Ghar portal" in prof["lead_sources"]
+        # lead sources land in the Master Data picklist the lead form and the
+        # server-side check both read
+        lists = await server.get_picklists(user=ADMIN)
+        assert "PM Surya Ghar portal" in lists["lead_sources"]["values"]
+        other_lists = await server.get_picklists(user=OTHER)
+        assert "PM Surya Ghar portal" not in other_lists["lead_sources"]["values"]
         wf = await server.workflow_get("lead", user=ADMIN)
         assert [s["label"] for s in wf["stages"]][:2] == ["New", "Contacted"]
         me = await server.tenant_me(user=ADMIN)
@@ -300,3 +305,13 @@ def test_new_quote_starts_with_the_packs_terms():
         await server.normalize_quote_template(doc2, None, ADMIN)
         assert doc2["terms"] == ["Full advance.", "No returns."]
     run(go())
+
+
+def test_every_module_is_reachable_from_some_pack():
+    """A module added to ALL_MODULE_IDS must be in CORE_MODULES or a bundle,
+    or companies set up from a pack silently lose it. Only MADIO's go-live
+    importer and the owner's platform console are deliberately left out."""
+    reachable = set(packs.CORE_MODULES)
+    for b in packs.BUNDLES.values():
+        reachable.update(b["modules"])
+    assert set(server.ALL_MODULE_IDS) - reachable == {"go-live", "platform"}

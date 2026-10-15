@@ -5,8 +5,24 @@ import api from "@/lib/api";
 import { GST_DEFAULT, GST_SLABS } from "@/lib/constants";
 import { inrFull, fmtDate, amountInWords, todayIST } from "@/lib/format";
 import { toast } from "sonner";
+import CustomerProjectPicker from "@/components/CustomerProjectPicker";
+import ColumnFilters from "@/components/ColumnFilters";
+import useColumnFilters from "@/hooks/useColumnFilters";
+
+const COLUMNS = [
+  { key: "invoice_no", label: "Invoice no", type: "text" },
+  { key: "customer", label: "Customer", type: "text" },
+  { key: "date", label: "Date", type: "date" },
+  { key: "due_date", label: "Due", type: "date" },
+  { key: "status", label: "Status", type: "select" },
+  { key: "division", label: "Division", type: "select" },
+  { key: "source", label: "Source", type: "select" },
+  { key: "total", label: "Total", type: "number" },
+  { key: "balance", label: "Balance", type: "number" },
+];
 import { Trash2, Edit2, Printer, X, Plus, IndianRupee } from "lucide-react";
 import ProductPicker, { StockBadge, rateFromMrp } from "@/components/ProductPicker";
+import StaffPicker from "@/components/StaffPicker";
 
 const HSN_OPTIONS = ["9403", "3208", "4418", "9401", "6304", "9405"];
 // Furniture/interiors line items are priced per piece, per square foot
@@ -30,7 +46,7 @@ export default function Invoices() {
   const [stock, setStock] = useState({});   // sku -> live stock for the lines in the open form
 
   const empty = {
-    invoice_no: "", date: todayIST(), due_date: "",
+    invoice_no: "", date: todayIST(), due_date: todayIST(),
     customer: "", billing_address: "", phone: "", gstin: "",
     place_of_supply: "Telangana", is_igst: false,
     line_items: [emptyItem()],
@@ -72,13 +88,15 @@ export default function Invoices() {
     return { subtotal, discount_total: disc, cgst, sgst, igst, round_off, total, balance };
   }, [form.line_items, isIgst, form.paid]);
 
+  const cf = useColumnFilters("invoices", COLUMNS);
+  const applyColumns = cf.apply;
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
-    return rows.filter((r) =>
+    return applyColumns(rows.filter((r) =>
       (fStatus === "All" || r.status === fStatus) &&
-      (!q || (r.customer || "").toLowerCase().includes(q) || (r.invoice_no || "").toLowerCase().includes(q))
-    );
-  }, [rows, search, fStatus]);
+      (!q || [r.customer, r.invoice_no, r.phone, r.gstin].some((v) => String(v || "").toLowerCase().includes(q)))
+    ));
+  }, [rows, search, fStatus, applyColumns]);
 
   const totals = useMemo(() => ({
     total: filtered.reduce((a, b) => a + (b.total || 0), 0),
@@ -105,7 +123,9 @@ export default function Invoices() {
     const gst = item.gst_pct ?? GST_DEFAULT;
     const line = { ...emptyItem(), sku: item.sku, hsn: item.hsn || emptyItem().hsn, unit: item.unit || "pcs",
       description: [item.name, item.model_no].filter(Boolean).join(" · "), qty: 1,
-      rate: rateFromMrp(item.mrp, gst), tax_pct: gst };
+      rate: rateFromMrp(item.mrp, gst), tax_pct: gst,
+      // Priced from the item's quantity breaks (the server re-checks on save).
+      price_auto: true, _mrp: item.mrp, _tiers: item.price_tiers || [] };
     const blankOnly = f.line_items.length === 1 && !f.line_items[0].description && !f.line_items[0].rate;
     return { ...f, line_items: blankOnly ? [line] : [...f.line_items, line] };
   });
@@ -129,7 +149,16 @@ export default function Invoices() {
     if (!window.confirm("Delete invoice?")) return;
     await api.delete(`/invoices/${id}`); toast.success("Deleted"); load();
   };
-  const setItem = (idx, k, v) => setForm((f) => ({ ...f, line_items: f.line_items.map((it, i) => i === idx ? { ...it, [k]: v } : it) }));
+  const setItem = (idx, k, v) => setForm((f) => ({ ...f, line_items: f.line_items.map((it, i) => {
+    if (i !== idx) return it;
+    const next = { ...it, [k]: v };
+    if (k === "rate") next.price_auto = false;                       // typed by hand
+    if (k === "qty" && it.price_auto && it._mrp != null) {
+      const tier = [...(it._tiers || [])].reverse().find((t) => (Number(v) || 0) >= t.min_qty);
+      next.rate = rateFromMrp(tier ? tier.price : it._mrp, it.tax_pct);
+    }
+    return next;
+  }) }));
   const addItem = () => setForm((f) => ({ ...f, line_items: [...f.line_items, emptyItem()] }));
   const delItem = (idx) => setForm((f) => ({ ...f, line_items: f.line_items.filter((_, i) => i !== idx) }));
 
@@ -147,6 +176,7 @@ export default function Invoices() {
           <select value={fStatus} onChange={(e) => setFStatus(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm">
             <option>All</option><option>Draft</option><option>Sent</option><option>Paid</option><option>Cancelled</option>
           </select>
+          <ColumnFilters filters={cf} rows={rows} shown={filtered.length} testid="invoices-filters" />
         </div>
 
         <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl overflow-hidden">
@@ -215,8 +245,21 @@ export default function Invoices() {
                 <Fld l="Invoice No" v={form.invoice_no} oc={(v) => setForm({ ...form, invoice_no: v })} t2="inv-no" ph="Assigned on save" />
                 <Fld l="Date" t="date" v={form.date} oc={(v) => setForm({ ...form, date: v })} />
                 <Fld l="Due date" t="date" v={form.due_date} oc={(v) => setForm({ ...form, due_date: v })} />
-                <Fld l="By" v={form.by_user} oc={(v) => setForm({ ...form, by_user: v })} />
-                <Fld l="Customer" v={form.customer} oc={(v) => setForm({ ...form, customer: v })} cls="col-span-2 md:col-span-3" t2="inv-cust" />
+                <div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] mb-1">By</div>
+                  <StaffPicker value={form.by_user} onChange={(name) => setForm((f) => ({ ...f, by_user: name }))} />
+                </div>
+                <div className="col-span-2 md:col-span-3">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] mb-1">Customer &amp; project</div>
+                  <CustomerProjectPicker customerId={form.customer_id || ""} projectId={form.project_id || ""} allowNewProject={false}
+                    onChange={({ customer, project }) => setForm((f) => ({
+                      ...f, customer_id: customer?.id || "", project_id: project?.id || "",
+                      ...(customer ? { customer: customer.company || customer.name, phone: customer.phone || f.phone,
+                                       billing_address: f.billing_address || customer.address || "", gstin: f.gstin || customer.gstin || "" } : {}),
+                    }))}
+                    testid="inv-cpp" />
+                </div>
+                <Fld l="Bill to (as printed)" v={form.customer} oc={(v) => setForm({ ...form, customer: v })} cls="col-span-2 md:col-span-3" t2="inv-cust" />
                 <Fld l="Billing Address" v={form.billing_address} oc={(v) => setForm({ ...form, billing_address: v })} cls="col-span-2 md:col-span-3" />
                 <Fld l="Phone" v={form.phone} oc={(v) => setForm({ ...form, phone: v })} />
                 <Fld l="GSTIN" v={form.gstin} oc={(v) => setForm({ ...form, gstin: v })} />
@@ -365,7 +408,7 @@ function RecordPayment({ invoice, onClose, onSaved }) {
   };
   return (
     <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={onClose}>
-      <div className="bg-white rounded-xl border w-full max-w-sm" onClick={(e) => e.stopPropagation()} data-testid="inv-pay-modal">
+      <div className="bg-white rounded-xl border w-full max-w-sm max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()} data-testid="inv-pay-modal">
         <div className="px-5 py-4 border-b font-heading font-semibold">Record payment · {invoice.invoice_no}</div>
         <div className="p-5 space-y-3">
           <div className="text-sm text-[var(--ink-2)]">Balance due {inrFull(invoice.balance)}</div>
@@ -404,7 +447,7 @@ function InvoicePrint({ invoice, office, onClose }) {
   const tax = (invoice.cgst || 0) + (invoice.sgst || 0) + (invoice.igst || 0);
   return (
     <div className="fixed inset-0 bg-white z-[60] overflow-auto print-view">
-      <div className="max-w-4xl mx-auto p-8 print:p-0" id="print-area">
+      <div className="max-w-4xl mx-auto p-8 print:p-0 max-h-[92vh] overflow-y-auto" id="print-area">
         <div className="flex justify-between items-start mb-8 print:mb-6">
           <div>
             <div className="w-16 h-16 rounded-xl bg-[var(--brand)] flex items-center justify-center text-white font-heading font-bold text-2xl mb-3">M</div>

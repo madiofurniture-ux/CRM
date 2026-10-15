@@ -42,6 +42,8 @@ class UserBase(BaseModel):
     phone: Optional[str] = ""
     email: Optional[str] = ""
     active: bool = True
+    shared_login: bool = False   # a role login shared by several people, not a person (left out of staff pickers)
+    can_view_cost: bool = False  # may see landing price / margin (admin and accountant always can)
     # --- Payroll (all optional with defaults: every account that existed
     # before this feature reads back as an unpaid 'monthly' record with a zero
     # rate, which produces a zero payout rather than a crash or a guess.) ---
@@ -57,6 +59,13 @@ class UserBase(BaseModel):
     # Reporting manager (a users.id in the same tenant) — first approver of
     # this person's money requests. "" = none; finance approves directly.
     reports_to: Optional[str] = ""
+    # Where this person lands after login, as a lib/nav.js page id (e.g.
+    # "leads", "quotes"). "" = work it out from their Role: the first page
+    # in nav order they can open (Dashboard itself if they can see it).
+    # Not validated against the Role's own grants here — a Role can change
+    # after this is set, and the frontend falls back the same way if the
+    # chosen page is no longer open to them.
+    landing_page: Optional[str] = ""
 
 
 class UserCreate(UserBase):
@@ -75,6 +84,8 @@ class UserUpdate(BaseModel):
     phone: Optional[str] = None
     email: Optional[str] = None
     active: Optional[bool] = None
+    shared_login: Optional[bool] = None
+    can_view_cost: Optional[bool] = None
     division: Optional[str] = None
     pay_model: Optional[str] = None
     base_pay_rate: Optional[float] = None
@@ -82,11 +93,14 @@ class UserUpdate(BaseModel):
     overtime_rate_multiplier: Optional[float] = None
     assigned_site_ids: Optional[List[str]] = None
     reports_to: Optional[str] = None
+    landing_page: Optional[str] = None
 
 
 class UserPublic(UserBase):
     id: str
     created_at: str
+    # Computed at sign-in: true when this person has no valid Role, so every module is closed to them.
+    needs_role: bool = False
 
 
 class LoginRequest(BaseModel):
@@ -157,6 +171,9 @@ class RemarkEntry(BaseModel):
 
 class LeadBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
+    # Who / which project this record is for (relations.py keeps these right).
+    customer_id: Optional[str] = ""
+    project_id: Optional[str] = ""
     date: str
     name: str
     phone: Optional[str] = ""
@@ -230,7 +247,7 @@ class LeadCreate(LeadBase):
     def _valid_name(cls, v):
         return lc.validate_person_name(v)
 
-    @field_validator("confidence_level")
+    @field_validator("confidence_level", mode="before")
     @classmethod
     def _snap_confidence(cls, v):
         return lc.snap_confidence(v)
@@ -287,6 +304,9 @@ class Architect(ArchitectBase):
 # ------- Quotes -------
 class QuoteBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
+    # Who / which project this record is for (relations.py keeps these right).
+    customer_id: Optional[str] = ""
+    project_id: Optional[str] = ""
     quote_no: str
     date: str
     customer: str
@@ -321,9 +341,18 @@ class QuoteBase(BaseModel):
     # an open quote past it reads as expired (lc.quote_expired).
     valid_until: Optional[str] = ""
     discount: Optional[float] = 0
-    # Transport / handling, added after GST (untaxed), and the rounding that
-    # makes the net payable a round figure — see lifecycle.quote_total.
+    # When set, the discount is this % of the subtotal and follows the lines
+    # ("Less : Discount 10%"); `discount` then holds the amount it comes to.
+    discount_pct: Optional[float] = 0
+    # Transport / handling (taxed or not per the division preset) and the
+    # rounding that makes the net payable a round figure — lifecycle.quote_total.
     transport: Optional[float] = 0
+    # Per-quotation facts the division prints as terms, e.g. Doors & Windows'
+    # aluminium 6063 rate at the time of quotation ({"aluminium_rate": 480}).
+    extra: Optional[dict] = None
+    # Server-owned: the totals come from workspace lines (kept in step with
+    # them on every line change), not from a typed value.
+    priced_by_lines: Optional[bool] = False
     # "" = the division's standard quotation; "pricelist" = picture price list.
     print_layout: Optional[str] = ""
     round_off: Optional[float] = 0
@@ -346,7 +375,7 @@ class QuoteBase(BaseModel):
 
 
 class QuoteCreate(QuoteBase):
-    @field_validator("confidence_level")
+    @field_validator("confidence_level", mode="before")
     @classmethod
     def _snap_confidence(cls, v):
         return lc.snap_confidence(v)
@@ -361,6 +390,9 @@ class Quote(QuoteBase):
 # order's balance_due) -------
 class SaleBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
+    # Who / which project this record is for (relations.py keeps these right).
+    customer_id: Optional[str] = ""
+    project_id: Optional[str] = ""
     sale_no: str
     date: str
     customer: str
@@ -389,10 +421,18 @@ class Sale(SaleBase):
 
 
 # ------- Vendors -------
+VENDOR_TYPES = ("Supplier", "Applicator", "Manufacturer")
+
+
 class VendorBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
     name: str
     code: Optional[str] = ""  # VEN-NNN, assigned server-side (see lifecycle.next_vendor_code)
+    vendor_type: Optional[str] = "Supplier"   # Supplier / Applicator (MAP painting crews) / Manufacturer
+    division: Optional[str] = ""              # "" = any division
+    phone: Optional[str] = ""
+    contact_person: Optional[str] = ""
+    active: bool = True
 
 
 class VendorCreate(VendorBase):
@@ -417,6 +457,7 @@ class InventoryBase(BaseModel):
     qty: int = 1
     cost: float = 0
     mrp: float = 0
+    price_tiers: List[dict] = Field(default_factory=list)   # [{min_qty, price}] — quantity price breaks, MRP basis
     margin: float = 0
     status: str = "In Stock"  # In Stock / Display / Sold / Missing / Reserved
     location: Optional[str] = "Warehouse"
@@ -480,9 +521,14 @@ class InventoryItem(InventoryBase):
 # ------- Tasks -------
 class TaskBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
+    # Who / which project this record is for (relations.py keeps these right).
+    customer_id: Optional[str] = ""
+    project_id: Optional[str] = ""
     title: str
     priority: str = "Medium"  # Low / Medium / High / Urgent
     due_date: Optional[str] = ""
+    due_time: Optional[str] = ""          # "HH:MM" (IST) — with due_date, when the reminder pops up
+    remind_minutes: Optional[int] = None  # pop up this many minutes before; None = no reminder
     assigned_to: Optional[str] = ""
     category: Optional[str] = "General"
     ref: Optional[str] = ""
@@ -530,6 +576,7 @@ class LineItem(BaseModel):
     unit: Optional[str] = ""
     discount_pct: Optional[float] = 0
     tax_pct: Optional[float] = GST_DOC_DEFAULT  # GST slab for this line (HSN/SAC dependent)
+    price_auto: Optional[bool] = False   # rate follows the stock item's quantity price breaks
 
 
 # ------- Purchase Orders (outbound: what WE buy from a vendor) -------
@@ -545,6 +592,7 @@ PO_COMMITTED_STATUSES = {"Issued", "Received"}
 
 class PurchaseOrderBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
+    customer_id: Optional[str] = ""   # from its project (relations.py)
     po_no: Optional[str] = ""        # PO-YYMM-NNN, assigned server-side
     date: str = ""
     vendor_id: str = ""
@@ -650,6 +698,7 @@ class ManufacturerPayment(BaseModel):
 
 class ManufacturerOrderBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
+    customer_id: Optional[str] = ""   # from its project (relations.py)
     order_code: Optional[str] = ""    # MO-YYMM-NNN, assigned server-side
     date: str = ""
     division: Optional[str] = ""      # Division.slug — "Furniture" / "MAP" / "D&W"
@@ -821,6 +870,7 @@ class Invoice(InvoiceBase):
 # ------- Meet Planner -------
 class MeetBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
+    customer_id: Optional[str] = ""   # from its project (relations.py)
     title: str
     date: str  # ISO date
     start_time: str = "10:00"
@@ -830,6 +880,9 @@ class MeetBase(BaseModel):
     with_person: Optional[str] = ""
     ref_type: Optional[str] = ""  # Lead / Architect / Customer / Internal
     ref_name: Optional[str] = ""
+    # A meeting with an architect / designer points at their Architects
+    # record (a customer meeting uses customer_id); ref_name keeps the name.
+    architect_id: Optional[str] = ""
     # Direct project linkage. Tasks already had this via their generic
     # ref/ref_type pair ("project" is one of the accepted ref_type values);
     # meetings had no equivalent, so a site meeting could not be tied to the
@@ -837,6 +890,7 @@ class MeetBase(BaseModel):
     project_id: Optional[str] = ""
     agenda: Optional[str] = ""
     status: str = "Scheduled"  # Scheduled / Done / Cancelled
+    remind_minutes: Optional[int] = 15    # pop-up reminder this many minutes before start; None = off
     created_by: Optional[str] = ""
     created_by_id: Optional[str] = ""  # stamped server-side; personal-visibility key
 
@@ -1395,39 +1449,18 @@ DEFAULT_DIVISIONS = [
 ]
 
 
-# The lead-source picklist a tenant starts with; industry packs replace it.
-DEFAULT_LEAD_SOURCES = ["Walk-in", "Architect", "Referral", "Website", "WhatsApp", "Instagram",
-                        "Facebook", "Google", "Phone", "Existing Customer", "Social Media",
-                        "Site Visit", "Cold Call", "Other"]
-
-
 class TenantBusinessProfile(BaseModel):
     model_config = ConfigDict(extra="ignore")
     divisions: List[Division] = Field(default_factory=lambda: [d.model_copy() for d in DEFAULT_DIVISIONS])
-    lead_sources: List[str] = Field(default_factory=lambda: list(DEFAULT_LEAD_SOURCES))
     industry: Optional[str] = ""          # industry_packs.PACKS id this tenant started from
     default_terms: Optional[str] = ""     # quotation terms a new quote starts with
+    # Lead sources are not here: they are the Master Data picklist "lead_sources".
 
 
 class TenantBusinessProfileUpdate(BaseModel):
     model_config = ConfigDict(extra="ignore")
     divisions: List[Division]
-    lead_sources: Optional[List[str]] = None
     default_terms: Optional[str] = None
-
-    @field_validator("lead_sources")
-    @classmethod
-    def _clean_sources(cls, v):
-        if v is None:
-            return v
-        out = []
-        for s in v:
-            s = str(s or "").strip()[:60]
-            if s and s.lower() not in {x.lower() for x in out}:
-                out.append(s)
-        if not out:
-            raise ValueError("Keep at least one lead source")
-        return out
 
 
 # ------- Projects Execution -------
@@ -1475,6 +1508,12 @@ class ProjectBase(BaseModel):
     # {estimated: {Material: n, ...}, actual: {...}} — written only through
     # PUT /projects/{id}/costing so categories/negatives are validated.
     costing: Optional[dict] = None
+    # Who does the work: the Applicator on a MAP project, the Supplier
+    # otherwise — a vendors row (vendor_type Applicator / Supplier).
+    partner_id: Optional[str] = ""
+    partner_code: Optional[str] = ""
+    partner_name: Optional[str] = ""
+    partner_role: Optional[str] = ""      # "Applicator" (MAP) / "Supplier"
 
 
 class ProjectCreate(ProjectBase):
@@ -1508,6 +1547,7 @@ class ProjectUpdate(BaseModel):
     estimated_value: Optional[float] = None
     completion_date: Optional[str] = None
     next_payment_due: Optional[str] = None
+    partner_id: Optional[str] = None
 
 
 class ProjectStageUpdate(BaseModel):
@@ -1644,6 +1684,22 @@ class QuoteLineBase(BaseModel):
     # Optional heading the line sits under on the quotation (a floor, a room,
     # "Doors" / "Windows"); lines print grouped with a subtotal per group.
     group: Optional[str] = ""
+    # Picked from stock and not re-priced by hand: the rate follows the item's
+    # quantity price breaks (inventory.price_tiers) whenever qty changes.
+    price_auto: Optional[bool] = False
+    # Manufacturer's rate (Doors & Windows: MFG ₹/sft) — a landing price, so
+    # only admin, accounts and "Can see landing price" staff see or set it.
+    # With rate_auto the customer rate is cost_rate × the division's markup
+    # (1.6 at MADIO) until someone types a rate.
+    cost_rate: Optional[float] = 0
+    rate_auto: Optional[bool] = False
+    # Doors & Windows typology (code in Master Data → Quotations): its
+    # pattern fills the specification and its diagram prints on the quotation.
+    typology: Optional[str] = ""
+    # Model number printed on the Furniture quotation (stock lines take the item's).
+    model_no: Optional[str] = ""
+    # MAP: billed area = measured area plus this much ("area includes wastage").
+    wastage_pct: Optional[float] = 0
 
 class DWOpeningBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -1719,6 +1775,9 @@ class DWOpening(DWOpeningBase):
 
 class PaymentBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
+    # Who / which project this record is for (relations.py keeps these right).
+    customer_id: Optional[str] = ""
+    project_id: Optional[str] = ""
     date: str
     division: str = "Furniture"
     direction: str = "In"               # In / Out / Refund
@@ -1850,6 +1909,9 @@ CALL_TYPES = ["Cold call", "Follow-up", "Inbound"]
 
 class CallBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
+    # Who / which project this record is for (relations.py keeps these right).
+    customer_id: Optional[str] = ""
+    project_id: Optional[str] = ""
     date: str = ""                        # YYYY-MM-DD; defaults to today server-side
     phone: str = ""
     name: Optional[str] = ""
@@ -1944,6 +2006,9 @@ class MoneyRequestTransfer(BaseModel):
 # ------- Customers (post-sale lifecycle record) -------
 class CustomerBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
+    code: Optional[str] = ""        # customer number, "C-0042" (server-assigned)
+    company: Optional[str] = ""
+    source: Optional[str] = ""
     name: str
     phone: str
     email: Optional[str] = ""
@@ -1981,7 +2046,7 @@ class CustomerCreate(CustomerBase):
             raise ValueError("Phone number is required")
         return v
 
-    @field_validator("confidence_level")
+    @field_validator("confidence_level", mode="before")
     @classmethod
     def _snap_confidence(cls, v):
         return lc.snap_confidence(v)

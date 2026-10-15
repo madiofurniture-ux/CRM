@@ -7,13 +7,14 @@ import {
   Users, IndianRupee, AlertTriangle, FileSpreadsheet, PieChart, Fingerprint,
   Layers, Database, Contact, PhoneCall, TrendingUp, Wallet, LineChart, CalendarCheck2, HandCoins,
   LayoutTemplate, Landmark, ShoppingCart, Factory, MessageSquare, PhoneOutgoing,
-  AlarmClock, LifeBuoy, Workflow, Zap, Rocket, Globe,
+  AlarmClock, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette, Rocket, Globe,
 } from "lucide-react";
 
 // app: the switcher group · id: unique key · to: route · label/icon: display
 // perm (optional): the page grant that gates this item when it differs from
 // id — lets a new screen ride an existing grant (Follow-ups -> leads,
-// Service -> projects) so no existing account needs re-permissioning.
+// Service -> projects, Catalogues -> quotes) so no existing account needs re-permissioning.
+// costOnly: only for people who can see landing prices (admin, accounts, "Can see landing price").
 export const NAV = [
   // Overview (pinned — always shown above the app switcher)
   { app: "overview", id: "dashboard", to: "/", label: "Dashboard", icon: LayoutDashboard, pinned: true },
@@ -29,6 +30,12 @@ export const NAV = [
   { app: "sell", id: "quotes", to: "/quotes", label: "Deals / Quotes", icon: FileText },
   { app: "sell", id: "quote-builder", to: "/quotes/builder", label: "Quote Builder", icon: LayoutTemplate },
   { app: "sell", id: "quote-followups", to: "/quotes/followups", label: "Quote Follow-ups", icon: PhoneCall },
+  { app: "sell", id: "catalogues", perm: "quotes", to: "/catalogues", label: "Catalogues", icon: BookOpen },
+  // The showroom's catalogue: whoever quotes, or meets visitors and leads (reception, sales).
+  { app: "sell", id: "architect-studio", perm: ["quotes", "visitors", "leads"], to: "/architect-studio", label: "Architect Studio", icon: Palette },
+  { app: "sell", id: "virtual-catalogue", perm: ["quotes", "visitors", "leads"], to: "/virtual-catalogue", label: "Virtual Catalogue", icon: Images },
+  // Vendors' own brochures: landing-price holders only (costOnly), like the prices inside them.
+  { app: "sell", id: "vendor-brochures", perm: "quotes", to: "/vendor-brochures", label: "Vendor Brochures", icon: BookLock, costOnly: true },
   { app: "sell", id: "sales", to: "/sales", label: "Sales Register", icon: Receipt },
   { app: "sell", id: "visitors", to: "/visitors", label: "Visitors", icon: UserPlus },
 
@@ -77,9 +84,35 @@ export const NAV = [
   { app: "command", id: "setup", to: "/admin/setup", label: "Business Setup", icon: Rocket, adminOnly: true },
   { app: "command", id: "workflows", to: "/admin/workflows", label: "Workflows", icon: Workflow, adminOnly: true },
   { app: "command", id: "flows", to: "/admin/flows", label: "Flows", icon: Zap, adminOnly: true },
+  { app: "command", id: "forms", to: "/admin/forms", label: "Form Builder", icon: LayoutList, adminOnly: true },
   { app: "command", id: "go-live", to: "/admin/go-live", label: "Go-live Data", icon: Database, adminOnly: true },
 ];
 
 // Flat list for the Role Manager permission grid.
 export const ALL_PAGES = NAV.filter((n) => (!n.adminOnly || n.id === "roles") && !n.perm)
   .map((n) => ({ id: n.id, label: n.label }));
+
+// Dashboard isn't granted to every Role (it mixes company-wide numbers a
+// scoped rep shouldn't see). So landing there after login is wrong for them —
+// this picks the first page in NAV order they can actually open, for
+// ProtectedRoute to send them to instead of a blank "No access" screen.
+// Returns null when nothing is accessible at all (e.g. no Role yet).
+export function firstAccessiblePath(canAccess, isAdmin) {
+  for (const item of NAV) {
+    if (item.id === "dashboard") continue;
+    if (item.adminOnly && !isAdmin) continue;
+    if (canAccess(item.perm || item.id)) return item.to;
+  }
+  return null;
+}
+
+// A specific launch page an admin chose for someone in Role Manager
+// (users.landing_page, a NAV id). Returns the route only if that page still
+// exists and the person can still open it — a Role change since it was set
+// doesn't leave them stuck, it's just not honored, same as a removed grant.
+export function landingPagePath(pageId, canAccess) {
+  if (!pageId) return null;
+  const item = NAV.find((n) => n.id === pageId);
+  if (!item || !canAccess(item.perm || item.id)) return null;
+  return item.to;
+}

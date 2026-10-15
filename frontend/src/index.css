@@ -82,6 +82,13 @@
   --font-size-xl: 1.5rem;
 }
 
+/* Shared extras every shell can reference. */
+:root {
+  --color-navy: #14213d;
+  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.05);
+  --shadow-pop: 0 12px 32px rgba(16, 24, 40, 0.16);
+}
+
 /* Light SaaS dashboard theme (REACT_APP_UI_THEME=light) — see
    docs/DESIGN_TOKEN_MAP.md and docs/LIGHT_THEME_MIGRATION_PLAN.md.
    Verified contrast ratios documented in DESIGN_TOKEN_MAP.md. */
@@ -333,3 +340,174 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* ── Lightning shell (components/lightning/*) ─────────────────────────────
+   Global header + app bar + page header with an object icon tile, as in
+   Salesforce Lightning. A thin strip in the three division colours
+   (Furniture walnut, MAP ochre, D&W slate-teal) sits on top of the header. */
+:root {
+  --lx-furniture: #8a5a3b;
+  --lx-map: #c98a1b;
+  --lx-dw: #2e6e73;
+}
+.lx-header {
+  position: sticky; top: 0; z-index: 40;
+  background: var(--color-surface);
+  box-shadow: 0 2px 4px rgba(24, 24, 24, 0.06);
+}
+.lx-divisions { display: grid; grid-template-columns: 1fr 1fr 1fr; height: 3px; }
+.lx-divisions span:nth-child(1) { background: var(--lx-furniture); }
+.lx-divisions span:nth-child(2) { background: var(--lx-map); }
+.lx-divisions span:nth-child(3) { background: var(--lx-dw); }
+.lx-mark {
+  width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center;
+  background: var(--color-primary); color: #fff; font-family: "Manrope", sans-serif; font-weight: 800;
+}
+.lx-search {
+  display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px;
+  border: 1px solid var(--color-border-strong, #c9c9c9); border-radius: 6px; background: var(--color-surface);
+}
+.lx-search:focus-within { border-color: var(--color-primary); box-shadow: 0 0 0 3px var(--color-primary-soft); }
+.lx-icon-btn {
+  width: 36px; height: 36px; display: grid; place-items: center; border-radius: 50%;
+  color: var(--color-text-muted); flex-shrink: 0;
+}
+.lx-icon-btn:hover { background: var(--color-surface-muted); color: var(--color-text); }
+.lx-badge {
+  position: absolute; top: 2px; right: 0; min-width: 18px; height: 18px; padding: 0 4px;
+  border-radius: 9px; background: var(--color-danger); color: #fff; font-size: 11px; font-weight: 700;
+  display: grid; place-items: center; border: 2px solid var(--color-surface);
+}
+.lx-avatar {
+  width: 34px; height: 34px; border-radius: 50%; background: var(--color-primary-soft); color: var(--color-primary);
+  font-weight: 700; font-size: 13px; flex-shrink: 0;
+}
+.lx-appbar {
+  display: flex; align-items: stretch; height: 40px; padding: 0 8px; gap: 4px;
+  border-top: 1px solid var(--color-border); background: var(--color-surface);
+}
+.lx-launcher { width: 40px; display: grid; place-items: center; color: var(--color-text-muted); border-radius: 4px; }
+.lx-launcher:hover { background: var(--color-surface-muted); color: var(--color-primary); }
+.lx-appname {
+  display: flex; align-items: center; padding: 0 16px 0 4px; font-family: "Manrope", sans-serif;
+  font-weight: 700; font-size: 16px; white-space: nowrap; border-right: 1px solid var(--color-border); margin-right: 4px;
+}
+.lx-tab {
+  /* Padding narrows with the screen (12px wide, 8px on a laptop) so more tabs fit before "More". */
+  display: flex; align-items: center; padding: 0 clamp(8px, 0.6vw, 12px); font-size: 13px; white-space: nowrap;
+  color: var(--color-text); border-bottom: 3px solid transparent; border-top: 3px solid transparent;
+}
+.lx-more-count {
+  display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; margin-left: 5px;
+  border-radius: 9px; font-size: 11px; font-weight: 600; background: var(--color-surface-muted); color: var(--color-text-muted);
+}
+.lx-tab:hover { background: var(--color-surface-muted); border-bottom-color: var(--color-border-strong, #c9c9c9); }
+.lx-tab.is-active { border-bottom-color: var(--color-primary); font-weight: 600; background: var(--color-primary-soft); }
+.lx-tile {
+  display: inline-grid; place-items: center; flex-shrink: 0; border-radius: 4px; color: #fff;
+}
+.lx-tile-sm { width: 26px; height: 26px; }
+.lx-app-tile {
+  width: 44px; height: 44px; border-radius: 8px; display: grid; place-items: center; flex-shrink: 0;
+  color: #fff; font-family: "Manrope", sans-serif; font-weight: 800; font-size: 15px;
+}
+.lx-reminder {
+  background: var(--color-surface); border: 1px solid var(--color-border); border-left: 4px solid var(--color-primary);
+  border-radius: 8px; padding: 14px; box-shadow: 0 12px 32px rgba(24, 24, 24, 0.18);
+  animation: lx-in 220ms ease-out;
+}
+@keyframes lx-in { from { transform: translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .lx-reminder { animation: none; } }
+.lx-btn {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 4px;
+  border: 1px solid var(--color-border-strong, #c9c9c9); background: var(--color-surface);
+  color: var(--color-primary); font-size: 13px; font-weight: 600;
+}
+.lx-btn:hover { background: var(--color-surface-muted); }
+.lx-btn-brand { background: var(--color-primary); border-color: var(--color-primary); color: #fff; }
+.lx-btn-brand:hover { background: var(--color-primary-hover); }
+.lx-tab:focus-visible, .lx-btn:focus-visible, .lx-icon-btn:focus-visible, .lx-launcher:focus-visible, .lx-avatar:focus-visible {
+  outline: 2px solid var(--color-primary); outline-offset: 2px;
+}
+/* Page header: a white card under the app bar with the object tile. */
+.lx-page-header {
+  margin: 12px 12px 0; padding: 12px 16px; background: var(--color-surface);
+  border: 1px solid var(--color-border); border-radius: 8px; box-shadow: 0 2px 2px rgba(24, 24, 24, 0.04);
+}
+@media (min-width: 640px) { .lx-page-header { margin: 16px 24px 0; } }
+/* On a phone, one reminder at a time; the next shows when it's dealt with. */
+@media (max-width: 639px) { .lx-reminder:nth-child(n + 2) { display: none; } }
+
+
+/* ── Modern shell (REACT_APP_UI_SHELL unset or "modern"; components/modern/*) ─────────────────────────────
+   Clean white and neutral surfaces, restrained navy and indigo. Every text / background pair below is at
+   least 4.5:1 (primary on white 7.4, muted on white 7.5, success 5.4, warning 5.4, danger 6.6). The legacy
+   Aura tokens are remapped too, so pages that still use them follow the same palette without edits. */
+[data-ui-theme="light"][data-ui-shell="modern"] {
+  --color-bg: #f5f6fa;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f1f3f9;
+  --color-text: #121826;
+  --color-text-muted: #4b5565;
+  --color-border: #e3e6ee;
+  --color-border-strong: #c7ccd9;
+  --color-primary: #3347c4;
+  --color-primary-hover: #27379f;
+  --color-primary-soft: #eef0fd;
+  --color-success: #16794a;
+  --color-warning: #9a5b00;
+  --color-danger: #b42318;
+  --color-navy: #14213d;
+  --color-shadow: rgba(16, 24, 40, 0.06);
+  --radius-sm: 0.5rem;
+  --radius-md: 0.625rem;
+  --radius-lg: 0.875rem;
+
+  --bg: var(--color-bg);
+  --surface-2: var(--color-surface-muted);
+  --surface-hover: #f6f7fd;
+  --ink: var(--color-text);
+  --ink-2: #384152;
+  --ink-3: var(--color-text-muted);
+  --brand: var(--color-primary);
+  --brand-hover: var(--color-primary-hover);
+  --brand-soft: var(--color-primary-soft);
+  --moss: var(--color-success);
+  --moss-soft: #e7f6ee;
+  --warn: var(--color-warning);
+  --warn-soft: #fdf3e1;
+  --danger: var(--color-danger);
+  --danger-soft: #fdecea;
+  --border-light: #eef0f6;
+
+  --primary: 231 59% 49%;
+  --ring: 231 59% 49%;
+  --secondary: 232 82% 96%;
+  --accent: 232 82% 96%;
+  --muted: 228 30% 96%;
+  --muted-foreground: 218 14% 34%;
+  --foreground: 222 34% 11%;
+  --radius: 0.625rem;
+}
+:where([data-ui-shell="modern"]) body { font-feature-settings: "cv02", "cv03", "cv04", "cv11"; }
+/* One visible focus ring everywhere (keyboard only). */
+:where([data-ui-shell="modern"]) :focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+/* Default look for plain tables on every screen; :where() keeps specificity at zero so a page's own classes still win. */
+:where([data-ui-shell="modern"]) main table { border-collapse: separate; border-spacing: 0; }
+:where([data-ui-shell="modern"]) main table thead th {
+  background: var(--color-surface-muted); color: var(--color-text-muted); font-size: 0.75rem; font-weight: 600;
+  letter-spacing: 0.02em; border-bottom: 1px solid var(--color-border); white-space: nowrap;
+}
+:where([data-ui-shell="modern"]) main table tbody td { border-bottom: 1px solid var(--color-border); }
+:where([data-ui-shell="modern"]) main table tbody tr:hover td { background: var(--surface-hover); }
+/* Cards, the existing .card helper and the old gradient buttons settle on the same radii and shadow. */
+[data-ui-shell="modern"] .btn-primary { border-radius: var(--radius-md); box-shadow: var(--shadow-card); }
+[data-ui-shell="modern"] .btn-ghost { border-radius: var(--radius-md); background: var(--color-surface); }
+@media (prefers-reduced-motion: reduce) { [data-ui-shell="modern"] * { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; } }
+
+/* Pages written before the tokens used fixed Tailwind blues; under the modern shell they follow the palette instead. */
+[data-ui-shell="modern"] .border-blue-100, [data-ui-shell="modern"] .border-blue-200 { border-color: var(--color-border); }
+[data-ui-shell="modern"] .bg-blue-50, [data-ui-shell="modern"] .bg-indigo-50 { background-color: var(--color-primary-soft); }
+[data-ui-shell="modern"] .bg-blue-100 { background-color: var(--color-primary-soft); }
+[data-ui-shell="modern"] .bg-blue-500, [data-ui-shell="modern"] .bg-blue-600 { background-color: var(--color-primary); }
+[data-ui-shell="modern"] .text-blue-600, [data-ui-shell="modern"] .text-blue-700, [data-ui-shell="modern"] .text-indigo-700 { color: var(--color-primary-hover); }

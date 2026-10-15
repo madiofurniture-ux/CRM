@@ -4,14 +4,30 @@ import Topbar from "@/components/Topbar";
 import EmptyState from "@/components/EmptyState";
 import AttachmentPanel from "@/components/AttachmentPanel";
 import api from "@/lib/api";
-import { fmtDate } from "@/lib/format";
+import { fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
+import ColumnFilters from "@/components/ColumnFilters";
+import useColumnFilters from "@/hooks/useColumnFilters";
+
+const COLUMNS = [
+  { key: "ticket_no", label: "Ticket", type: "text" },
+  { key: "customer", label: "Customer", type: "text" },
+  { key: "phone", label: "Phone", type: "text" },
+  { key: "project_no", label: "Project", type: "text" },
+  { key: "ticket_type", label: "Type", type: "select" },
+  { key: "priority", label: "Priority", type: "select" },
+  { key: "status", label: "Status", type: "select" },
+  { key: "assigned_to", label: "Assigned to", type: "select" },
+  { key: "visit_date", label: "Visit date", type: "date" },
+  { key: "created_at", label: "Raised", type: "date" },
+];
 import { LifeBuoy, Phone, MessageCircle, X, ShieldCheck } from "lucide-react";
+import StaffPicker from "@/components/StaffPicker";
+import PicklistSelect from "@/components/PicklistSelect";
 
 const STATUSES = ["OPEN", "ASSIGNED", "VISIT SCHEDULED", "IN PROGRESS", "WAITING", "RESOLVED", "CLOSED"];
 const OPEN = new Set(STATUSES.slice(0, 5));
 const PRIORITIES = ["Low", "Medium", "High", "Urgent"];
-const TYPES = ["Warranty", "Paid Service", "Complaint", "Installation Snag", "Other"];
 const TONE = {
   OPEN: "bg-red-50 text-red-700", ASSIGNED: "bg-amber-50 text-amber-700",
   "VISIT SCHEDULED": "bg-blue-50 text-blue-700", "IN PROGRESS": "bg-blue-50 text-blue-700",
@@ -53,12 +69,14 @@ export default function Service() {
     api.get("/projects").then(({ data }) => setProjects(data)).catch(() => setProjects([]));
   }, []);
 
+  const cf = useColumnFilters("service", COLUMNS);
+  const applyColumns = cf.apply;
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return rows.filter((r) =>
+    return applyColumns(rows.filter((r) =>
       (filter === "all" || (filter === "open" ? OPEN.has(r.status) : r.status === filter)) &&
-      (!q || [r.ticket_no, r.customer, r.phone, r.project_no, r.complaint, r.assigned_to].some((v) => String(v || "").toLowerCase().includes(q))));
-  }, [rows, filter, search]);
+      (!q || [r.ticket_no, r.customer, r.phone, r.project_no, r.complaint, r.assigned_to].some((v) => String(v || "").toLowerCase().includes(q)))));
+  }, [rows, filter, search, applyColumns]);
 
   const counts = useMemo(() => {
     const c = { open: 0 };
@@ -83,7 +101,8 @@ export default function Service() {
           ))}
         </div>
         <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search ticket, customer, phone, project…"
-          className="w-full sm:w-96 mb-4 px-3 py-2 rounded-xl bg-white border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)]" />
+          className="w-full sm:w-96 mb-2 px-3 py-2 rounded-xl bg-white border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)]" />
+        <div className="mb-4"><ColumnFilters filters={cf} rows={rows} shown={filtered.length} testid="service-filters" /></div>
 
         {loading && <div className="text-sm text-[var(--ink-3)] py-10 text-center">Loading…</div>}
         {!loading && failed && (
@@ -153,7 +172,7 @@ const inputCls = "w-full px-3 py-2 border border-[var(--border)] rounded-lg bg-w
 
 function NewTicket({ projects, onClose, onSaved }) {
   const [q, setQ] = useState("");
-  const [form, setForm] = useState({ project_id: "", complaint: "", priority: "Medium", ticket_type: "", assigned_to: "", visit_date: "" });
+  const [form, setForm] = useState({ project_id: "", complaint: "", priority: "Medium", ticket_type: "", assigned_to: "", visit_date: todayIST() });
   const [saving, setSaving] = useState(false);
   const matches = useMemo(() => {
     const s = q.trim().toLowerCase();
@@ -208,13 +227,11 @@ function NewTicket({ projects, onClose, onSaved }) {
           </select>
         </Field>
         <Field label="Type">
-          <select className={inputCls} value={form.ticket_type} onChange={(e) => setForm({ ...form, ticket_type: e.target.value })}>
-            <option value="">Auto (warranty if in warranty)</option>
-            {TYPES.map((t) => <option key={t}>{t}</option>)}
-          </select>
+          <PicklistSelect list="service_types" className={inputCls} value={form.ticket_type}
+            onChange={(v) => setForm((f) => ({ ...f, ticket_type: v }))} placeholder="Auto (warranty if in warranty)" />
         </Field>
         <Field label="Assign to">
-          <input className={inputCls} value={form.assigned_to} onChange={(e) => setForm({ ...form, assigned_to: e.target.value })} />
+          <StaffPicker value={form.assigned_to} onChange={(name) => setForm((f) => ({ ...f, assigned_to: name }))} />
         </Field>
         <Field label="Visit date">
           <input type="date" className={inputCls} value={form.visit_date} onChange={(e) => setForm({ ...form, visit_date: e.target.value })} />
@@ -272,7 +289,7 @@ function TicketDetail({ ticket, onClose, onSaved }) {
           </select>
         </Field>
         <Field label="Assigned to">
-          <input className={inputCls} value={form.assigned_to || ""} onChange={(e) => setForm({ ...form, assigned_to: e.target.value })} data-testid="ticket-assign" />
+          <StaffPicker value={form.assigned_to || ""} onChange={(name) => setForm((f) => ({ ...f, assigned_to: name }))} testId="ticket-assign" />
         </Field>
         <Field label="Visit date">
           <input type="date" className={inputCls} value={form.visit_date || ""} onChange={(e) => setForm({ ...form, visit_date: e.target.value })} />

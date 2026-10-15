@@ -14,24 +14,21 @@ const FALLBACK_DIVISIONS = [
  * so a sister business entity's own divisions replace Madio's hardcoded
  * three. `reload` lets the Business Settings editor refresh the roster for
  * every other screen right after a save, instead of leaving them stale
- * until the next full page load. */
-// Mirrors models.DEFAULT_LEAD_SOURCES — used until the profile loads.
-export const FALLBACK_LEAD_SOURCES = ["Walk-in", "Architect", "Referral", "Website", "WhatsApp",
-  "Instagram", "Facebook", "Google", "Phone", "Existing Customer", "Social Media", "Site Visit",
-  "Cold Call", "Other"];
-
+ * until the next full page load. Lead sources are a Master Data picklist
+ * (hooks/usePicklists), not part of this roster. */
 export function TenantConfigProvider({ children }) {
   const [divisions, setDivisions] = useState(FALLBACK_DIVISIONS);
-  const [leadSources, setLeadSources] = useState(FALLBACK_LEAD_SOURCES);
   const [industry, setIndustry] = useState("");
   const [loading, setLoading] = useState(true);
 
   const reload = useCallback(async () => {
+    // Nobody signed in (the login screen, a shared catalogue link): the
+    // profile needs a login, so keep the fallback roster without asking.
+    if (!localStorage.getItem("crm_token")) { setLoading(false); return null; }
     setLoading(true);
     try {
       const { data } = await api.get("/settings/business-profile", { skipCache: true });
       if (data?.divisions?.length) setDivisions(data.divisions);
-      if (data?.lead_sources?.length) setLeadSources(data.lead_sources);
       setIndustry(data?.industry || "");
       return data;
     } catch {
@@ -44,7 +41,7 @@ export function TenantConfigProvider({ children }) {
   useEffect(() => { reload(); }, [reload]);
 
   return (
-    <TenantConfigContext.Provider value={{ divisions, leadSources, industry, loading, reload, setDivisions }}>
+    <TenantConfigContext.Provider value={{ divisions, industry, loading, reload, setDivisions }}>
       {children}
     </TenantConfigContext.Provider>
   );
@@ -53,7 +50,7 @@ export function TenantConfigProvider({ children }) {
 /** Division roster + custom stage labels for the signed-in tenant. */
 export function useTenantConfig() {
   return useContext(TenantConfigContext) || {
-    divisions: FALLBACK_DIVISIONS, leadSources: FALLBACK_LEAD_SOURCES, industry: "", loading: false,
+    divisions: FALLBACK_DIVISIONS, industry: "", loading: false,
     reload: async () => null, setDivisions: () => {},
   };
 }

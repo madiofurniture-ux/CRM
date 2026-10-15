@@ -4,6 +4,7 @@ real server functions called directly, server.db monkeypatched to
 mongomock, plain-dict fake users (no HTTP layer).
 """
 import asyncio
+from fastapi import HTTPException
 import sys
 from pathlib import Path
 
@@ -213,8 +214,10 @@ def test_tenant_isolation_daily_logs_and_division_pulse():
         acme_logs = await server.list_project_daily_logs("p1", user=ADMIN)
         assert len(acme_logs) == 1
 
-        globex_logs = await server.list_project_daily_logs("p1", user=OTHER_TENANT_ADMIN)
-        assert globex_logs == []  # tenant-scoped query, project_id alone isn't enough to leak
+        # another company's project id reads as absent (404), not as an empty list: the project is not theirs to ask about
+        with pytest.raises(HTTPException) as e:
+            await server.list_project_daily_logs("p1", user=OTHER_TENANT_ADMIN)
+        assert e.value.status_code == 404
 
         acme_pulse = {r["division"]: r for r in await server.division_pulse_report(user=ADMIN)}
         assert acme_pulse["Furniture"]["total_contract_value"] == 100000

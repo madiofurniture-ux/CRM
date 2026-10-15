@@ -1,5 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import ColumnFilters from "@/components/ColumnFilters";
+import useColumnFilters from "@/hooks/useColumnFilters";
+
+const COLUMNS = [
+  { key: "date", label: "Date", type: "date" },
+  { key: "name", label: "Name", type: "text" },
+  { key: "phone", label: "Phone", type: "text" },
+  { key: "company", label: "Company", type: "text" },
+  { key: "location", label: "Location", type: "text" },
+  { key: "division", label: "Division", type: "select" },
+  { key: "call_type", label: "Call type", type: "select" },
+  { key: "outcome", label: "Outcome", type: "select" },
+  { key: "by_user", label: "Caller", type: "select" },
+  { key: "callback_date", label: "Callback", type: "date" },
+  { key: "converted", label: "Lead", type: "select", get: (r) => (r.lead_id ? "Converted" : "Not converted"), options: ["Converted", "Not converted"] },
+];
 import Topbar from "@/components/Topbar";
 import EmptyState from "@/components/EmptyState";
 import ErrorState from "@/components/ErrorState";
@@ -34,7 +50,7 @@ const field = "px-2.5 py-2 rounded-[var(--radius-sm)] border border-[var(--color
 
 const blank = (division = "Furniture") => ({
   phone: "", name: "", company: "", location: "", division, call_type: "Cold call",
-  outcome: "", notes: "", callback_date: "",
+  outcome: "", notes: "", callback_date: todayIST(),
 });
 
 export default function Calls() {
@@ -43,7 +59,6 @@ export default function Calls() {
   const canCreate = canDo("calls", "create");
   const canEdit = canDo("calls", "edit");
   const canDelete = canDo("calls", "delete");
-  const DIVISIONS = useTenantConfig().divisions.map((d) => d.slug);
 
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -81,14 +96,17 @@ export default function Calls() {
 
   const callers = useMemo(() => [...new Set(rows.map((r) => r.by_user).filter(Boolean))].sort(), [rows]);
 
+  const cf = useColumnFilters("calls", COLUMNS);
+  const { divisions } = useTenantConfig();
+  const applyColumns = cf.apply;
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return rows.filter((r) =>
+    return applyColumns(rows.filter((r) =>
       (!since || String(r.date || "") >= since)
       && (fOutcome === "All" || r.outcome === fOutcome)
       && (fCaller === "All" || r.by_user === fCaller)
-      && (!q || [r.name, r.phone, r.company, r.location, r.notes].some((v) => String(v || "").toLowerCase().includes(q))));
-  }, [rows, since, fOutcome, fCaller, search]);
+      && (!q || [r.name, r.phone, r.company, r.location, r.notes].some((v) => String(v || "").toLowerCase().includes(q)))));
+  }, [rows, since, fOutcome, fCaller, search, applyColumns]);
 
   const stats = useMemo(() => {
     const total = filtered.length;
@@ -164,7 +182,7 @@ export default function Calls() {
                      value={form.company} onChange={(e) => setForm({ ...form, company: e.target.value })} />
               <select className={field} aria-label="Division" value={form.division}
                       onChange={(e) => setForm({ ...form, division: e.target.value })}>
-                {DIVISIONS.map((d) => <option key={d}>{d}</option>)}
+                {divisions.map((d) => <option key={d.id} value={d.slug}>{d.slug}</option>)}
               </select>
               <select className={field} aria-label="Call type" value={form.call_type}
                       onChange={(e) => setForm({ ...form, call_type: e.target.value })}>
@@ -236,6 +254,7 @@ export default function Calls() {
           </select>
           <input className={`${field} flex-1 min-w-[12rem]`} placeholder="Search name, number, notes" aria-label="Search calls"
                  value={search} onChange={(e) => setSearch(e.target.value)} />
+          <ColumnFilters filters={cf} rows={rows} shown={filtered.length} testid="calls-filters" />
         </div>
 
         {loadError ? (
