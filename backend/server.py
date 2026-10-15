@@ -103,7 +103,7 @@ from models import (
     TenantBusinessProfile, TenantBusinessProfileUpdate,
     Document, DiscussionCreate, Discussion, DirectMessageCreate,
 )
-from seed import seed_all
+from seed import seed_users
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("madio")
@@ -14150,13 +14150,20 @@ async def startup():
                        "Assign Roles (Admin > Role migration) and remove this setting.")
     try:
         await db.users.create_index("username", unique=True)
-        await seed_all(db)
+        # Only the role logins auto-seed on a fresh/empty tenant database — not
+        # demo business data (visitors, leads, quotes, inventory, etc. — see
+        # seed.seed_all). A brand-new environment (a freshly emptied staging
+        # DB, or a real tenant onboarding) should start with working logins
+        # and nothing else, not MADIO's canned sample records. seed_all()
+        # itself is untouched and still used by tests/run_local_server.py to
+        # furnish a fully populated local dev environment on demand.
+        await seed_users(db)
         # Seeded/imported rows bypass the API's stamp_fy(), so make sure every
         # dated record carries its financial year before anyone filters by it.
         # Tenant first: scoping is fail-closed, so an untagged user sees nothing.
         tenanted = await backfill_tenant()
         stamped = await backfill_fy()
-        logger.info("MADIO CRM started; seeded data. Tenant stamped on %s, FY on %s record(s).",
+        logger.info("MADIO CRM started; role logins seeded. Tenant stamped on %s, FY on %s record(s).",
                     tenanted, stamped)
     except Exception as e:
         logger.warning(f"MongoDB connection skipped or unavailable on local machine: {e}")
