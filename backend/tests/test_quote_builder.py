@@ -59,6 +59,29 @@ def test_normalize_quote_template_instantiates_sections_on_create():
     asyncio.run(run())
 
 
+def test_normalize_quote_template_takes_division_from_the_template():
+    # Quote Builder has no division picker of its own — POST /quotes always
+    # carries QuoteCreate's "Furniture" default via model_dump(), even when
+    # the user clicked a D&W or MAP template. Without this, the new quote's
+    # logo/terms/validity (division_preset) silently stayed Furniture's.
+    async def run():
+        doc = {"quote_no": "Q-0010", "customer": "Priya", "template_id": "architectural-doors-glazing",
+               "division": "Furniture"}
+        await server.normalize_quote_template(doc, existing=None, user=ADMIN)
+        assert doc["division"] == "D&W"
+    asyncio.run(run())
+
+
+def test_normalize_quote_template_leaves_division_alone_on_update():
+    # Editing an existing builder quote must not silently re-divisionize it
+    # from its template on every save.
+    async def run():
+        doc = {"template_id": "architectural-doors-glazing", "division": "Furniture"}
+        await server.normalize_quote_template(doc, existing={"id": "q1", "division": "Furniture"}, user=ADMIN)
+        assert doc["division"] == "Furniture"
+    asyncio.run(run())
+
+
 def test_normalize_quote_template_never_overwrites_existing_sections():
     async def run():
         custom_sections = [{"id": "custom-1", "type": "TEXT_BLOCK", "title": "Custom", "text": "hand-written"}]

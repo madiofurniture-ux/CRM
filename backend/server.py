@@ -2923,6 +2923,17 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
     if doc.get("print_layout") and doc["print_layout"] not in quotation_templates.PRINT_LAYOUTS:
         raise HTTPException(status_code=400, detail=f"Unknown print layout '{doc['print_layout']}'")
     doc.pop("priced_by_lines", None)          # server-owned (_refresh_quote_totals)
+    if existing is None and doc.get("template_id"):
+        # Quote Builder has no separate division picker — the chosen template
+        # IS the division. Without this, every Quote Builder quote silently
+        # landed on QuoteCreate's "Furniture" default (model_dump() always
+        # carries a division key, so a template click never overrode it),
+        # which meant the printed logo/layout/terms stayed Furniture's even
+        # for a MAP or D&W template. Must run before the preset lookup below,
+        # which needs the right division to pick the right terms/validity.
+        template = quotation_templates.get_template(doc["template_id"])
+        if template and template.get("division"):
+            doc["division"] = template["division"]
     if existing is None or "extra" in doc or "division" in doc:
         qs = await _quote_settings(user)
         preset = await _quote_preset_for({**(existing or {}), **doc}, user, qs)
