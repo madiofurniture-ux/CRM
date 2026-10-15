@@ -1,0 +1,67 @@
+# One-command install of the CRM on any machine with Docker:
+#
+#   cp .env.example .env      # then edit it (or run deploy/install.sh, which does it for you)
+#   docker compose up -d --build
+#
+# Three containers: MongoDB (data on a named volume), the FastAPI backend, and
+# nginx serving the web app on http://<host>:${HTTP_PORT:-8080} with /api
+# proxied to the backend. Put a TLS proxy (Caddy, nginx, Cloudflare Tunnel) in
+# front for a public domain — see docs/DEPLOY.md.
+name: crm
+
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    # Not published to the host: only the API container talks to it.
+
+  api:
+    build: ./backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      MONGO_URL: mongodb://mongo:27017
+      PORT: "8080"
+      # Uploads live on the "uploads" volume below, so local storage survives
+      # restarts and upgrades (storage.py refuses uploads otherwise).
+      STORAGE_LOCAL_IS_PERSISTENT: "1"
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      mongo:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=4)"]
+      interval: 15s
+      timeout: 6s
+      retries: 10
+      start_period: 20s
+
+  web:
+    build:
+      context: ./frontend
+      args:
+        REACT_APP_PRODUCT_NAME: ${PRODUCT_NAME:-CRM}
+        REACT_APP_LOGO_LETTER: ${LOGO_LETTER:-}
+        REACT_APP_HERO_TAGLINE: ${HERO_TAGLINE:-}
+        REACT_APP_HERO_HEADLINE: ${HERO_HEADLINE:-}
+        REACT_APP_HERO_COPY: ${HERO_COPY:-}
+        REACT_APP_HERO_IMAGE: ${HERO_IMAGE:-none}
+        REACT_APP_UI_SHELL: ${UI_SHELL:-}
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  mongo-data:
+  uploads:

@@ -606,6 +606,36 @@ async def seed_projects(db):
     await db.projects.insert_many(docs)
 
 
+async def seed_clean(db, tenant_id: str) -> dict | None:
+    """A fresh install for a new business (SEED_MODE=clean): one admin login
+    for the owner company and nothing else — no sample visitors, stock, quotes
+    or MADIO's role logins. Idempotent: does nothing once any user exists.
+
+    The admin comes from OWNER_ADMIN_USER / OWNER_ADMIN_PIN (4–6 digits);
+    unset, the username is "admin" and a random PIN is logged ONCE at first
+    boot. Returns {"username", "pin_generated"} when it created the admin."""
+    if await db.users.find_one({}, {"_id": 1}):
+        return None
+    username = (os.environ.get("OWNER_ADMIN_USER") or "admin").strip().lower()
+    pin = (os.environ.get("OWNER_ADMIN_PIN") or "").strip()
+    generated = not pin
+    if generated:
+        pin = f"{secrets.randbelow(900000) + 100000}"
+    if not (pin.isdigit() and 4 <= len(pin) <= 6):
+        raise ValueError("OWNER_ADMIN_PIN must be 4 to 6 digits")
+    await db.users.insert_one({
+        "id": new_id(), "username": username, "name": "Admin",
+        "pin_hash": hash_pin(pin), "role": "admin", "icon": "AD", "color": "#3A3F3A",
+        "pages": None, "tenant_id": tenant_id, "created_at": now_iso(),
+    })
+    if generated:
+        print("=" * 64)
+        print(f"CRM first admin created — username: {username}  PIN: {pin}")
+        print("Shown ONCE. Sign in and change it (or set OWNER_ADMIN_PIN before first boot).")
+        print("=" * 64)
+    return {"username": username, "pin_generated": generated}
+
+
 async def seed_all(db):
     await seed_users(db)
     await seed_visitors(db)

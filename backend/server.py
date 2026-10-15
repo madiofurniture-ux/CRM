@@ -106,7 +106,7 @@ from models import (
     TenantBusinessProfile, TenantBusinessProfileUpdate,
     Document, DiscussionCreate, Discussion, DirectMessageCreate,
 )
-from seed import seed_all
+from seed import seed_all, seed_clean
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("madio")
@@ -14432,7 +14432,13 @@ async def startup():
                        "Assign Roles (Admin > Role migration) and remove this setting.")
     try:
         await db.users.create_index("username", unique=True)
-        await seed_all(db)
+        # SEED_MODE=demo (default, the original install) loads MADIO's sample data
+        # and role logins; SEED_MODE=clean (a new customer's install) creates only
+        # the owner company's first admin (seed.seed_clean).
+        if os.environ.get("SEED_MODE", "demo").strip().lower() == "clean":
+            await seed_clean(db, DEFAULT_TENANT)
+        else:
+            await seed_all(db)
         # Seeded/imported rows bypass the API's stamp_fy(), so make sure every
         # dated record carries its financial year before anyone filters by it.
         # Tenant first: scoping is fail-closed, so an untagged user sees nothing.

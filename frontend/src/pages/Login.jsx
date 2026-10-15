@@ -14,6 +14,8 @@ const PRODUCT_NAME = process.env.REACT_APP_PRODUCT_NAME || "CRM";
 const LOGO_LETTER = (process.env.REACT_APP_LOGO_LETTER || "M").slice(0, 1).toUpperCase();
 const HERO_TAGLINE = process.env.REACT_APP_HERO_TAGLINE || "Furniture · Paints · D&W";
 const HERO_HEADLINE = process.env.REACT_APP_HERO_HEADLINE || "Every visitor.\nEvery quote.\nEvery deal — captured.";
+// A line break may arrive as a real newline or as a literal "\n" (Docker .env files).
+const HERO_LINES = HERO_HEADLINE.split(/\n|\\n/);
 const HERO_COPY = process.env.REACT_APP_HERO_COPY ||
   "Built for showrooms that move fast. Track walk-ins, manage pipelines, quote on the floor, and watch your inventory in real time.";
 // REACT_APP_HERO_IMAGE=none draws the hero from theme colours (the product's
@@ -169,8 +171,8 @@ export default function Login() {
           </div>
           {DRAWN_HERO && <div className="mb-8"><Hero /></div>}
           <h2 className="font-heading text-4xl font-bold leading-tight mb-3">
-            {HERO_HEADLINE.split("\n").map((line, i) => (
-              <span key={i}>{line}{i < HERO_HEADLINE.split("\n").length - 1 && <br />}</span>
+            {HERO_LINES.map((line, i) => (
+              <span key={i}>{line}{i < HERO_LINES.length - 1 && <br />}</span>
             ))}
           </h2>
           <p className="text-white/80 text-sm leading-relaxed">

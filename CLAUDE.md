@@ -95,6 +95,13 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   layout (`Division.survey_kind`) via `ops.use_roster` — call
   `server._tenant_divisions(user)` before any division rule.
   See `docs/BUSINESS_SETUP.md`.
+- Deploy anywhere: `deploy/install.sh "<Company>"` → `docker-compose.yml`
+  (mongo + api + web/nginx proxying /api; volumes for data and uploads),
+  settings documented in `.env.example`. `SEED_MODE=clean` (seed.seed_clean)
+  creates only the owner's first admin; the default `demo` keeps MADIO's
+  sample data for the original Render install. See `docs/DEPLOY.md`; the
+  branch map, target architecture and roadmap are in
+  `docs/PRODUCT_ARCHITECTURE.md`.
 - Furniture quotes can print as a picture price list (`quote.print_layout =
   "pricelist"`, line `mrp` before GST beside the offer rate).
 - Connected records: every record carries `customer_id` (and `project_id`

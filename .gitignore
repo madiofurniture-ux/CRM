@@ -87,6 +87,8 @@ frontend/node_modules/.cache/default-development/5.pack
 .env
 .env.*
 *.env
+# The documented settings template has no secrets and must be committed.
+!.env.example
 credentials.json
 *.key
 .credentials
