@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import Topbar from "@/components/Topbar";
-import { downloadPdf } from "@/lib/pdf";
 import api, { formatApiError } from "@/lib/api";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
+import PdfPreviewModal from "@/components/PdfPreviewModal";
 import { inrFull, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import {
@@ -71,6 +71,7 @@ export default function QuoteBuilder() {
   const [loading, setLoading] = useState(!!id);
   const [dragSection, setDragSection] = useState(null);
   const [dragItem, setDragItem] = useState(null); // { sectionId, index }
+  const [showPdfPreview, setShowPdfPreview] = useState(false);
 
   useEffect(() => {
     api.get("/quotation-templates").then(({ data }) => setTemplates(data)).catch(() => setTemplates([]));
@@ -185,8 +186,10 @@ export default function QuoteBuilder() {
   const previewPdf = async () => {
     if (!quote) return;
     await save();
-    try { await downloadPdf(`/quotes/${quote.id}/pdf`, `Quotation ${quote.quote_no || quote.id}`); }
-    catch { toast.error("Couldn't build the PDF"); }
+    // The PDF reflects whatever was just saved, so save first, then open the
+    // modal — it fetches and shows the PDF itself; a separate Download
+    // button inside it saves the file without re-fetching.
+    setShowPdfPreview(true);
   };
 
   const fs = quote ? computeFinancials(quote.sections || []) : null;
@@ -409,6 +412,10 @@ export default function QuoteBuilder() {
             </div>
           </div>
         </div>
+      )}
+      {showPdfPreview && quote && (
+        <PdfPreviewModal path={`/quotes/${quote.id}/pdf`} filename={`Quotation ${quote.quote_no || quote.id}`}
+          onClose={() => setShowPdfPreview(false)} />
       )}
     </>
   );
