@@ -96,14 +96,16 @@ const FollowUps = lazy(() => import("@/pages/FollowUps"));
 function PageLoader() {
   return (
     <div className="madio-loader-overlay" style={{ position: "fixed" }} role="status" aria-live="polite" aria-label="Loading">
-      <div className="madio-loader-badge">
-        <svg className="madio-loader-ring" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-          <circle className="madio-loader-ring-track" cx="32" cy="32" r="27" strokeWidth="4" />
-          <circle className="madio-loader-ring-sweep" cx="32" cy="32" r="27" strokeWidth="4" />
-        </svg>
-        <span className="madio-loader-mark">M</span>
+      <div className="madio-loader-panel">
+        <div className="madio-loader-badge">
+          <svg className="madio-loader-ring" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+            <circle className="madio-loader-ring-track" cx="32" cy="32" r="27" strokeWidth="4" />
+            <circle className="madio-loader-ring-sweep" cx="32" cy="32" r="27" strokeWidth="4" />
+          </svg>
+          <span className="madio-loader-mark">M</span>
+        </div>
+        <span className="madio-loader-text">MADIO</span>
       </div>
-      <span className="madio-loader-text">MADIO</span>
       <span className="sr-only">Loading…</span>
     </div>
   );
