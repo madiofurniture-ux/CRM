@@ -136,7 +136,7 @@ def sales_voucher(raw: dict) -> dict:
         "gstin": _s(raw.get("party_gstin"), 20).upper(), "place_of_supply": _s(raw.get("place_of_supply"), 60),
         "line_items": lines, "subtotal": subtotal, "cgst": cgst, "sgst": sgst, "igst": igst,
         "is_igst": igst > 0, "total": total, "cancelled": bool(raw.get("cancelled")),
-        "narration": _s(raw.get("narration"), 500),
+        "narration": _s(raw.get("narration"), 500), "remote_id": _s(raw.get("remote_id"), 200),
     }
 
 
@@ -152,7 +152,7 @@ def receipt(raw: dict) -> list[dict]:
     base = {
         "voucher_no": _s(raw.get("voucher_no"), 60), "date": tally_date(raw.get("date")),
         "party": _s(raw.get("party")), "mode": _s(raw.get("mode"), 60) or "Bank",
-        "cancelled": bool(raw.get("cancelled")),
+        "cancelled": bool(raw.get("cancelled")), "remote_id": _s(raw.get("remote_id"), 200),
     }
     rows, applied = [], 0.0
     for i, ref in enumerate(raw.get("bill_refs") or []):
