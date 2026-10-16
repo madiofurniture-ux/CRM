@@ -125,6 +125,48 @@ def test_commit_import_updates_an_existing_row_matched_by_id():
     asyncio.run(run())
 
 
+def test_commit_import_blank_numeric_cell_does_not_crash_the_row():
+    # A blank "value"/"confidence_level" cell arrives as "", and Pydantic
+    # refuses to parse "" as a float even though the field has a default —
+    # every row in a real-world export with any blank numeric cell used to
+    # fail with "Input should be a valid number, unable to parse string as a
+    # number". The field must be left out of the row entirely so the model's
+    # own default (0 / None) applies instead.
+    async def run():
+        db = _db()
+        csv_text = (
+            "Date,Name,Phone,Source,Reference,Value,Confidence\n"
+            "2026-01-01,New Lead,9990001111,Walk-in,Ref,,\n"
+        )
+        mapping = {**LEAD_MAPPING, "Value": "value", "Confidence": "confidence_level"}
+        result = await csv_engine.commit_import(db, "leads", ACME, csv_text, mapping)
+        assert result == {"imported": 1, "updated": 0, "failed": 0, "errors": []}
+        doc = await db.leads.find_one({"phone": "9990001111"})
+        assert doc["value"] == 0
+        assert doc["confidence_level"] is None
+    asyncio.run(run())
+
+
+def test_commit_import_blank_cell_does_not_overwrite_an_existing_value():
+    # On update, a blank cell means "this file has nothing to say about this
+    # field" — it must leave whatever the record already has alone, not wipe
+    # it out just because this particular import left the column empty.
+    async def run():
+        db = _db()
+        await db.leads.insert_one({
+            "id": "L1", "tenant_id": "acme", "date": "2026-01-01", "name": "Name",
+            "phone": "9990001111", "source": "Walk-in", "reference": "Ref", "stage": "New",
+            "value": 50000,
+        })
+        csv_text = "Id,Name,Phone,Source,Reference,Value\nL1,Name,9990001111,Walk-in,Ref,\n"
+        mapping = {**LEAD_MAPPING, "Id": "id", "Value": "value"}
+        result = await csv_engine.commit_import(db, "leads", ACME, csv_text, mapping)
+        assert result == {"imported": 0, "updated": 1, "failed": 0, "errors": []}
+        doc = await db.leads.find_one({"id": "L1"})
+        assert doc["value"] == 50000
+    asyncio.run(run())
+
+
 def test_commit_import_ignores_a_client_supplied_tenant_id_column():
     async def run():
         db = _db()

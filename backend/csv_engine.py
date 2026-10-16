@@ -478,7 +478,17 @@ async def commit_import(db, entity: str, user: dict, csv_text: str, mapping: dic
                 continue
             if field == "id":
                 row_id = str(value or "").strip()
-            elif field in custom_keys:
+                continue
+            # A blank cell means "no data for this field", not the literal
+            # string "" — passed through, it crashes a numeric field (Pydantic
+            # won't parse "" as a float, even when the field has a default)
+            # and, on an update, would overwrite an existing value with
+            # nothing just because this particular file left it blank. Leaving
+            # the key out entirely lets the model's own default apply on
+            # create, and leaves the existing value alone on update.
+            if str(value or "").strip() == "":
+                continue
+            if field in custom_keys:
                 custom[field] = value
             else:
                 record[field] = value
