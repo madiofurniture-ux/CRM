@@ -1,4 +1,5 @@
 import axios from "axios";
+import { startLoading, stopLoading } from "@/lib/loadingStore";
 
 // If REACT_APP_BACKEND_URL is unset the old code produced the literal string
 // "undefined/api" and every request failed. Fall back to same-origin "/api",
@@ -11,8 +12,26 @@ const api = axios.create({ baseURL: API });
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem("crm_token");
   if (token) config.headers.Authorization = `Bearer ${token}`;
+  // Every real network call drives the global loading indicator, except
+  // silent background cache revalidation (config.background below) — that
+  // one's invisible by design, so it must not flash the overlay.
+  if (!config.background) {
+    startLoading();
+    config._trackedLoading = true;
+  }
   return config;
 });
+
+api.interceptors.response.use(
+  (response) => {
+    if (response.config?._trackedLoading) stopLoading();
+    return response;
+  },
+  (error) => {
+    if (error.config?._trackedLoading) stopLoading();
+    return Promise.reject(error);
+  }
+);
 
 // ── GET cache (stale-while-revalidate) ──────────────────────────────────
 // Every page fetches its data fresh on mount, so switching tabs and coming
@@ -32,7 +51,7 @@ api.get = (url, config) => {
   const cached = _cache.get(url);
   if (cached) {
     if (Date.now() >= cached.expiry) {
-      rawGet(url, config)
+      rawGet(url, { ...config, background: true })
         .then((response) => _cache.set(url, { response, expiry: Date.now() + CACHE_TTL_MS }))
         .catch(() => {}); // stale data is still shown; a failed refresh just tries again next visit
     }

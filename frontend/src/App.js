@@ -9,6 +9,7 @@ import { TenantConfigProvider } from "@/context/TenantConfigContext";
 import PrivacyPinModal from "@/components/PrivacyPinModal";
 import ProtectedRoute from "@/components/ProtectedRoute";
 import Layout from "@/components/Layout";
+import GlobalLoader from "@/components/GlobalLoader";
 import { UI_THEME, UI_SHELL } from "@/lib/featureFlags";
 
 // Login is the only screen every visitor needs before auth, so it stays in
@@ -88,10 +89,22 @@ const Moodboards = lazy(() => import("@/pages/Moodboards"));
 const PublicCatalogue = lazy(() => import("@/pages/PublicCatalogue"));
 const FollowUps = lazy(() => import("@/pages/FollowUps"));
 
+// Suspense fallback while a route's lazy chunk downloads — same branded
+// mark as GlobalLoader (lib/loadingStore drives that one off API calls;
+// this one is a static always-on version for the one moment there's no
+// request in flight yet to track, just a chunk loading).
 function PageLoader() {
   return (
-    <div className="flex items-center justify-center min-h-screen text-sm text-[var(--ink-3)]">
-      Loading…
+    <div className="madio-loader-overlay" style={{ position: "fixed" }} role="status" aria-live="polite" aria-label="Loading">
+      <div className="madio-loader-badge">
+        <svg className="madio-loader-ring" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <circle className="madio-loader-ring-track" cx="32" cy="32" r="27" strokeWidth="4" />
+          <circle className="madio-loader-ring-sweep" cx="32" cy="32" r="27" strokeWidth="4" />
+        </svg>
+        <span className="madio-loader-mark">M</span>
+      </div>
+      <span className="madio-loader-text">MADIO</span>
+      <span className="sr-only">Loading…</span>
     </div>
   );
 }
@@ -116,6 +129,7 @@ function App() {
         Skip to main content
       </a>
       <Toaster position="top-right" richColors closeButton />
+      <GlobalLoader />
       <PrivacyPinModal />
       <BrowserRouter>
         <Suspense fallback={<PageLoader />}>
