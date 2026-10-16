@@ -147,6 +147,50 @@ def test_commit_import_blank_numeric_cell_does_not_crash_the_row():
     asyncio.run(run())
 
 
+def test_commit_import_confidence_cell_is_stars_not_percentage():
+    # A person reads/enters confidence as 1-5 stars everywhere in the app —
+    # CSV import/export must speak the same scale, not the internal 0-100
+    # percentage the field happens to be stored as.
+    async def run():
+        db = _db()
+        csv_text = "Date,Name,Phone,Source,Reference,Confidence\n2026-01-01,New Lead,9990001111,Walk-in,Ref,4\n"
+        mapping = {**LEAD_MAPPING, "Confidence": "confidence_level"}
+        result = await csv_engine.commit_import(db, "leads", ACME, csv_text, mapping)
+        assert result == {"imported": 1, "updated": 0, "failed": 0, "errors": []}
+        doc = await db.leads.find_one({"phone": "9990001111"})
+        assert doc["confidence_level"] == 80.0  # 4 stars -> the 80% bucket
+    asyncio.run(run())
+
+
+def test_commit_import_confidence_cell_out_of_range_reports_a_clear_error():
+    async def run():
+        db = _db()
+        csv_text = "Date,Name,Phone,Source,Reference,Confidence\n2026-01-01,New Lead,9990001111,Walk-in,Ref,50\n"
+        mapping = {**LEAD_MAPPING, "Confidence": "confidence_level"}
+        result = await csv_engine.commit_import(db, "leads", ACME, csv_text, mapping)
+        assert result["imported"] == 0
+        assert result["failed"] == 1
+        assert "1 to 5" in result["errors"][0]["error"] or "between 1 and 5" in result["errors"][0]["error"]
+        assert await db.leads.count_documents({}) == 0
+    asyncio.run(run())
+
+
+def test_stream_csv_rows_confidence_column_is_stars_not_percentage():
+    async def run():
+        db = _db()
+        await db.leads.insert_one({
+            "id": "L1", "tenant_id": "acme", "date": "2026-01-01", "name": "N",
+            "phone": "9990001111", "source": "Walk-in", "reference": "Ref", "stage": "New",
+            "confidence_level": 80.0,  # stored bucket for 4 stars
+        })
+        rows = await _collect(csv_engine.stream_csv_rows(db, "leads", ACME))
+        text = "".join(rows)
+        assert "confidence_level" in text.splitlines()[0]
+        idx = text.splitlines()[0].split(",").index("confidence_level")
+        assert text.splitlines()[1].split(",")[idx] == "4"
+    asyncio.run(run())
+
+
 def test_commit_import_blank_cell_does_not_overwrite_an_existing_value():
     # On update, a blank cell means "this file has nothing to say about this
     # field" — it must leave whatever the record already has alone, not wipe

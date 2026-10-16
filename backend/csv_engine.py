@@ -87,7 +87,21 @@ async def export_fields(db, entity: str, user: dict) -> list[str]:
 
 def _row_values(doc: dict, fields: list[str], custom_keys: set[str]) -> list[str]:
     custom = doc.get("custom_fields") or {}
-    return [lc.csv_cell(custom.get(f) if f in custom_keys else doc.get(f)) for f in fields]
+
+    def value(f):
+        if f in custom_keys:
+            return custom.get(f)
+        if f == "confidence_level":
+            # Stored as a 0-100 percentage (the star widget's own bucket
+            # values), but nobody who isn't reading this code thinks in
+            # percentages — the CSV should show the same 1-5 stars the UI
+            # does, both so it reads sensibly and so re-importing an
+            # unedited export round-trips cleanly.
+            stars = lc.confidence_stars(doc.get(f))
+            return stars or ""
+        return doc.get(f)
+
+    return [lc.csv_cell(value(f)) for f in fields]
 
 
 async def stream_csv_rows(db, entity: str, user: dict, owners: Optional[list] = None) -> AsyncGenerator[str, None]:
@@ -472,30 +486,36 @@ async def commit_import(db, entity: str, user: dict, csv_text: str, mapping: dic
         record: dict[str, Any] = {}
         custom: dict[str, Any] = {}
         row_id = ""
-        for header, value in raw.items():
-            field = mapping.get(header, "")
-            if not field:
-                continue
-            if field == "id":
-                row_id = str(value or "").strip()
-                continue
-            # A blank cell means "no data for this field", not the literal
-            # string "" — passed through, it crashes a numeric field (Pydantic
-            # won't parse "" as a float, even when the field has a default)
-            # and, on an update, would overwrite an existing value with
-            # nothing just because this particular file left it blank. Leaving
-            # the key out entirely lets the model's own default apply on
-            # create, and leaves the existing value alone on update.
-            if str(value or "").strip() == "":
-                continue
-            if field in custom_keys:
-                custom[field] = value
-            else:
-                record[field] = value
-        if custom:
-            record["custom_fields"] = custom
-
         try:
+            for header, value in raw.items():
+                field = mapping.get(header, "")
+                if not field:
+                    continue
+                if field == "id":
+                    row_id = str(value or "").strip()
+                    continue
+                # A blank cell means "no data for this field", not the literal
+                # string "" — passed through, it crashes a numeric field
+                # (Pydantic won't parse "" as a float, even when the field
+                # has a default) and, on an update, would overwrite an
+                # existing value with nothing just because this particular
+                # file left it blank. Leaving the key out entirely lets the
+                # model's own default apply on create, and leaves the
+                # existing value alone on update.
+                if str(value or "").strip() == "":
+                    continue
+                if field == "confidence_level":
+                    # The cell holds the 1-5 stars a person actually sees and
+                    # enters in the UI (see _row_values' export side) — not
+                    # the 0-100 percentage the field stores internally.
+                    record[field] = lc.pct_from_stars(value)
+                elif field in custom_keys:
+                    custom[field] = value
+                else:
+                    record[field] = value
+            if custom:
+                record["custom_fields"] = custom
+
             existing = None
             if row_id:
                 # Out-of-scope id reads as "not found" — same 404-not-403
@@ -520,6 +540,11 @@ async def commit_import(db, entity: str, user: dict, csv_text: str, mapping: dic
             failed += 1
             msg = "; ".join(f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in e.errors())
             errors.append({"row": i, "error": msg})
+        except ValueError as e:
+            # pct_from_stars rejects an out-of-range/unparseable confidence
+            # cell before the row ever reaches model validation.
+            failed += 1
+            errors.append({"row": i, "error": str(e)})
         except Exception:  # noqa: BLE001 — one bad row must never abort the batch
             logger.exception("csv_engine.commit_import: row %d failed", i)
             failed += 1
