@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import Topbar from "@/components/Topbar";
 import EmptyState from "@/components/EmptyState";
 import TallyConnectorPanel from "@/components/TallyConnectorPanel";
+import TallyPushPanel from "@/components/finance/TallyPushPanel";
 import api, { formatApiError } from "@/lib/api";
 import { inrFull, todayIST } from "@/lib/format";
 import { toast } from "sonner";
@@ -158,6 +159,7 @@ export default function TallyLedger() {
 
       <div className="p-6 space-y-6" data-testid="tally-ledger-page">
         <TallyConnectorPanel />
+        <TallyPushPanel />
         {/* Tabs + actions */}
         <div className="bg-white border border-[var(--border)] rounded-2xl p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-2">

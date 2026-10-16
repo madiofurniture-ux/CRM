@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { newRequestId } from "@/lib/requestId";
 import api, { formatApiError } from "@/lib/api";
 import { inrFull, todayIST } from "@/lib/format";
 import { useAuth } from "@/context/AuthContext";
@@ -16,6 +17,7 @@ export default function RecordPaymentModal({ target, onClose, onSaved }) {
   const { user } = useAuth();
   const [form, setForm] = useState({ date: todayIST(), amount: target.record.balance || 0, mode: "Other", remarks: "" });
   const [saving, setSaving] = useState(false);
+  const requestId = useRef(newRequestId());   // same id if this save is retried, so the payment is recorded once
   const closeModal = onClose;
 
   const submitPayment = async (e) => {
@@ -37,6 +39,7 @@ export default function RecordPaymentModal({ target, onClose, onSaved }) {
         received_by: user?.name || "",
         phone: target.record.phone || "",
         remarks: form.remarks,
+        request_id: requestId.current,
       };
       if (target.kind === "sale") payload.against_sale_id = target.record.id;
       else payload.against_invoice_id = target.record.id;

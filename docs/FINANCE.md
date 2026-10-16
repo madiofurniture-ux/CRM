@@ -187,3 +187,13 @@ the load report). Classification:
 Entries carry `pnl_exclude` for the rows kept out of P&L. A full load brings
 the cash books; data loaded before this got them once at startup
 (`cash-books-1`), or Admin can run `POST /api/admin/go-live/sharepoint/cash-books`.
+
+## Receivables ageing (`GET /finance/receivables`)
+Source: issued invoices (Sent or Paid) with a balance, from the CRM and from Tally. Draft and Cancelled are not receivables.
+`basis=due` ages from the due date (an invoice with none is aged from its date and flagged); `basis=invoice` from the invoice
+date. Buckets: not yet due, 1–30, 31–60, 61–90, over 90 days. Sums are made in whole paise and returned as exact text, so the
+buckets add up to the total. Shown on the Outstanding page; reconciles with its "Invoice Outstanding" figure.
+
+## Recording a payment twice
+`POST /payments` accepts `request_id` (one per "Record payment" attempt, kept across retries). The same id again returns the
+saved payment instead of recording a second one. Without an id the old behaviour stands. The id is per company.
