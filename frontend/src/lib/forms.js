@@ -24,6 +24,10 @@ export function resolveDefault(field, values) {
   const d = field.default;
   if (d === "@today") return todayIST();
   if (typeof d === "string" && d.startsWith("@field:")) return values[d.slice(7)] ?? "";
+  // "@compose:a+b" joins other fields' current values with a space, skipping blanks (e.g. first_name+surname -> name).
+  if (typeof d === "string" && d.startsWith("@compose:")) {
+    return d.slice(9).split("+").map((k) => (values[k] ?? "").toString().trim()).filter(Boolean).join(" ");
+  }
   return d ?? (field.type === "boolean" ? false : "");
 }
 
