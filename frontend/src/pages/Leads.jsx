@@ -27,6 +27,7 @@ import useCustomFields from "@/hooks/useCustomFields";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, inrFull, todayIST } from "@/lib/format";
 import { validateIndianPhone, validatePhoneForCountry, COUNTRY_CODES } from "@/lib/phone";
+import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
 import { Phone, Calendar, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks } from "lucide-react";
 import WhatsAppButton from "@/components/WhatsAppButton";
@@ -44,16 +45,6 @@ const DEFAULT_STAGES = ["New", "Contacted", "Qualified", "Quoted", "Negotiation"
 // same "unrecognized" fallback pattern as STAGES above covers anything else.
 const PRIORITIES = ["Low", "Medium", "High", "Hot"];
 const PRIORITY_TONE = { Hot: "bg-red-50 text-red-700", High: "bg-amber-50 text-amber-700", Medium: "", Low: "" };
-
-// A legacy lead (or one just converted from a Visitor) only ever had a
-// single `name` field — no first_name/surname split. Best-effort split on
-// the first space so opening it for edit doesn't dump everything into
-// "First Name" with Surname blank.
-const splitLegacyName = (name) => {
-  const parts = String(name || "").trim().split(/\s+/);
-  if (parts.length < 2) return { first_name: parts[0] || "", surname: "" };
-  return { first_name: parts[0], surname: parts.slice(1).join(" ") };
-};
 
 // "FirstName Surname - Location" display, per the Leads redesign — falls
 // back to whatever `name` the record carries (legacy rows, CSV imports)

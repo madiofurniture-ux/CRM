@@ -2153,6 +2153,15 @@ def _lead_out(item: dict, user: dict) -> dict:
 
 async def normalize_visitor(doc: dict, existing: dict | None, user: dict) -> None:
     doc.pop("shortlist", None)          # server-owned: /shortlist routes only
+    # First/Surname are the structured input; `name` stays composed from them whenever either
+    # changes on an edit (mirrors normalize_lead) — creation already goes through VisitorCreate's
+    # own _compose_name — this covers PUT, which bypasses that model and writes a raw partial dict.
+    if "first_name" in doc or "surname" in doc:
+        fn = str(doc.get("first_name") if "first_name" in doc else (existing or {}).get("first_name") or "").strip()
+        sn = str(doc.get("surname") if "surname" in doc else (existing or {}).get("surname") or "").strip()
+        composed = " ".join(p for p in (fn, sn) if p)
+        if composed:
+            doc["name"] = composed
     if "phone" in doc:
         raw = doc.get("phone")
         # An untouched legacy value (edit didn't change the phone field) is left
@@ -2166,6 +2175,8 @@ async def normalize_visitor(doc: dict, existing: dict | None, user: dict) -> Non
         raise HTTPException(status_code=400, detail="customer_type must be Male, Female or Company")
     if "remarks" in doc:
         doc["remarks"] = _shape_remarks(doc["remarks"])
+    if "location" in doc and doc["location"] is not None:
+        doc["location"] = str(doc["location"]).strip()[:500]
 
 
 def _canon_date(value, label: str) -> str:

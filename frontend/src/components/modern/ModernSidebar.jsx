@@ -43,9 +43,13 @@ export default function ModernSidebar({ collapsed = false, onNavigate, brand }) 
             <div key={section.id} className="pb-1">
               {collapsed ? <div className="mx-3 my-2 border-t border-[var(--color-border)] first:hidden" role="presentation" /> : (
                 <button type="button" onClick={() => toggle(section.id)} aria-expanded={!folded} aria-controls={panel}
-                        className="w-full flex items-center justify-between px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] hover:text-[var(--color-text)] rounded">
-                  <span className={section.id === currentSection ? "text-[var(--color-primary-hover)]" : ""} data-current-section={section.id === currentSection ? section.id : undefined}>{section.label}</span>
-                  <ChevronDown size={14} className={`transition-transform ${folded ? "-rotate-90" : ""}`} aria-hidden="true" />
+                        className="w-full flex items-center gap-2 justify-between px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] hover:text-[var(--color-text)] rounded text-left">
+                  {/* flex-1 min-w-0 + text-left: a label long enough to wrap (e.g. "Architect Studio &
+                      Catalogue") otherwise inherits the browser's default centered button text-align,
+                      which is invisible on every one-line label and only shows up as mis-centered wrapped
+                      text here. */}
+                  <span className={`flex-1 min-w-0 text-left ${section.id === currentSection ? "text-[var(--color-primary-hover)]" : ""}`} data-current-section={section.id === currentSection ? section.id : undefined}>{section.label}</span>
+                  <ChevronDown size={14} className={`shrink-0 transition-transform ${folded ? "-rotate-90" : ""}`} aria-hidden="true" />
                 </button>
               )}
               <ul id={panel} hidden={folded} className="space-y-0.5">

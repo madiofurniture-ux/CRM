@@ -7,6 +7,7 @@ import api, { formatApiError } from "@/lib/api";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import { fmtDate, inrFull, todayIST } from "@/lib/format";
 import { validateIndianPhone } from "@/lib/phone";
+import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
 import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
@@ -55,7 +56,7 @@ export default function Visitors() {
   const [archDraft, setArchDraft] = useState(null);
   const [savingArch, setSavingArch] = useState(false);
   const empty = {
-    date: todayIST(), name: "", customer_type: "Male", location: "",
+    date: todayIST(), name: "", first_name: "", surname: "", customer_type: "Male", location: "",
     reference: "", reference_id: "", phone: "", requirement: "",
     attend_person: "", attend_person_id: "", remarks: [], status: "New", stage: "New", ticket_value: 0,
     customer_id: "",
@@ -141,28 +142,37 @@ export default function Visitors() {
   const openNew = () => { setEditing(null); setForm(empty); setCreateNewCustomer(false); setShow(true); };
   const openEdit = (v) => {
     setEditing(v);
-    setForm({ ...empty, ...v, customer_type: v.customer_type || "Male" });
+    const legacy = splitLegacyName(v.name);
+    setForm({
+      ...empty, ...v, customer_type: v.customer_type || "Male",
+      first_name: v.first_name || legacy.first_name, surname: v.surname || legacy.surname,
+    });
     setCreateNewCustomer(false);
     setShow(true);
   };
 
+  const isCompany = form.customer_type === "Company";
+
   const save = async () => {
     if (saving) return;
     if (!phoneCheck.valid) { toast.error(phoneCheck.message); return; }
+    if (!form.first_name.trim()) { toast.error(isCompany ? "Company name is required" : "First name is required"); return; }
+    if (!isCompany && !form.surname.trim()) { toast.error("Surname is required"); return; }
+    if (!form.location.trim()) { toast.error("Location is required"); return; }
     setSaving(true);
     let { customer_id } = form;
+    const name = [form.first_name.trim(), isCompany ? "" : form.surname.trim()].filter(Boolean).join(" ");
     try {
       // "None of these — create new customer" was chosen and nothing was
       // picked from the dropdown afterwards: create the customer record
       // first so the visitor can link to a real customer_id.
       if (createNewCustomer && !customer_id) {
-        if (!form.name.trim()) { toast.error("Name is required to create a new customer"); setSaving(false); return; }
         const { data: customer } = await api.post("/customers", {
-          name: form.name.trim(), phone: phoneCheck.normalized,
+          name, phone: phoneCheck.normalized,
         });
         customer_id = customer.id;
       }
-      const payload = { ...form, customer_id, phone: phoneCheck.normalized, remarks: toRemarksArray(form.remarks) };
+      const payload = { ...form, name, customer_id, phone: phoneCheck.normalized, remarks: toRemarksArray(form.remarks) };
       if (editing) {
         await api.put(`/visitors/${editing.id}`, payload);
         toast.success("Visitor updated");
@@ -290,9 +300,13 @@ export default function Visitors() {
             <div className="px-5 pt-4">
               <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Search Existing Customer</label>
               <CustomerResolver
-                onSelect={(c) => { setForm({ ...form, name: c.name, phone: c.phone, customer_id: c.id }); setCreateNewCustomer(false); }}
+                onSelect={(c) => {
+                  const legacy = splitLegacyName(c.name);
+                  setForm({ ...form, ...legacy, name: c.name, phone: c.phone, customer_id: c.id });
+                  setCreateNewCustomer(false);
+                }}
                 onCreateNew={(query) => {
-                  setForm((f) => ({ ...f, name: f.name.trim() ? f.name : query, customer_id: "" }));
+                  setForm((f) => ({ ...f, first_name: f.first_name.trim() ? f.first_name : query, customer_id: "" }));
                   setCreateNewCustomer(true);
                 }}
               />
@@ -320,7 +334,14 @@ export default function Visitors() {
                 </div>
               </div>
 
-              <Fld l={form.customer_type === "Company" ? "Company Name" : "Name"} v={form.name} oc={(v) => setForm({ ...form, name: v })} t2="vf-name" />
+              {isCompany ? (
+                <Fld l="Company Name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="vf-name" cls="col-span-2" />
+              ) : (
+                <>
+                  <Fld l="First Name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="vf-first-name" />
+                  <Fld l="Surname *" v={form.surname} oc={(v) => setForm({ ...form, surname: v })} t2="vf-surname" />
+                </>
+              )}
 
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Phone</label>
@@ -333,6 +354,8 @@ export default function Visitors() {
                 />
                 {!phoneCheck.valid && <div className="text-[11px] text-[var(--danger)] mt-1" data-testid="vf-phone-error">{phoneCheck.message}</div>}
               </div>
+
+              <Fld l="Location *" v={form.location} oc={(v) => setForm({ ...form, location: v })} t2="vf-location" />
 
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Reference (Architect)</label>

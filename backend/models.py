@@ -126,7 +126,12 @@ class VisitorRemark(BaseModel):
 class VisitorBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
     date: str
+    # `name` stays the canonical display/search field, same convention as Lead — first_name/surname
+    # are the structured input; normalize_visitor composes `name = f"{first_name} {surname}"` on every
+    # write that touches either, so the two can never drift apart. See LeadBase for the fuller rationale.
     name: str
+    first_name: Optional[str] = ""
+    surname: Optional[str] = ""
     # "Male" / "Female" / "Company" — "" means legacy/unset, kept for records
     # created before this field existed.
     customer_type: Optional[str] = ""
@@ -148,7 +153,19 @@ class VisitorBase(BaseModel):
 
 
 class VisitorCreate(VisitorBase):
-    pass
+    # first_name/surname/location are deliberately NOT hard-required here (same tradeoff as
+    # LeadCreate) — the interactive Log Visitor form is what insists on them, client-side.
+    @model_validator(mode="before")
+    @classmethod
+    def _compose_name(cls, data):
+        # Safety net for any caller that sends the split fields without composing `name` itself
+        # (the frontend already sends it composed, same as the Lead form).
+        if isinstance(data, dict) and not str(data.get("name") or "").strip():
+            composed = " ".join(p for p in (str(data.get("first_name") or "").strip(),
+                                             str(data.get("surname") or "").strip()) if p)
+            if composed:
+                data["name"] = composed
+        return data
 
 
 class Visitor(VisitorBase):
