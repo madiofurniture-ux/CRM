@@ -13,6 +13,7 @@ import { X, Factory, ImagePlus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
+import CurrencyInput from "@/components/CurrencyInput";
 
 const MO_COLUMNS = [
   { key: "order_code", label: "Order no", type: "text" },
@@ -476,7 +477,7 @@ export default function ManufacturerOrders() {
               </div>
 
               <div className="grid grid-cols-2 gap-4">
-                <F l="Agreed amount (pre-tax)" t="number" v={form.actual_amount}
+                <F l="Agreed amount (pre-tax)" t="currency" v={form.actual_amount}
                   oc={(v) => setForm({ ...form, actual_amount: v })} testId="mo-actual" />
                 <div>
                   <label htmlFor="mo-tax" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">GST rate</label>
@@ -604,8 +605,8 @@ function SettleModal({ order, onClose, onDone, masked, onUnlock }) {
 
           <div>
             <label htmlFor="mo-settle-amount" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Amount</label>
-            <input id="mo-settle-amount" type="number" min="0" value={amount}
-              onChange={(e) => setAmount(e.target.value)} data-testid="mo-settle-amount"
+            <CurrencyInput id="mo-settle-amount" value={amount}
+              onChange={(n) => setAmount(String(n))} testId="mo-settle-amount"
               className="w-full px-3 py-2 rounded-lg border border-[var(--border)] text-sm" />
             {masked && (
               <div className="text-[11px] text-[var(--ink-3)] mt-1">
@@ -647,11 +648,13 @@ function SettleModal({ order, onClose, onDone, masked, onUnlock }) {
 
 function F({ l, v, oc, t = "text", cls = "", testId }) {
   const id = `mo-f-${l.replace(/\W+/g, "-").toLowerCase()}`;
+  const cls2 = "w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)]";
   return (
     <div className={cls}>
       <label htmlFor={id} className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">{l}</label>
-      <input id={id} type={t} value={v} onChange={(e) => oc(e.target.value)} data-testid={testId}
-        className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)]" />
+      {t === "currency"
+        ? <CurrencyInput id={id} value={v} onChange={(n) => oc(String(n))} testId={testId} className={cls2} />
+        : <input id={id} type={t} value={v} onChange={(e) => oc(e.target.value)} data-testid={testId} className={cls2} />}
     </div>
   );
 }

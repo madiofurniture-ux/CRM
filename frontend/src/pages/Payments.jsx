@@ -6,6 +6,7 @@ import api, { formatApiError } from "@/lib/api";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
+import CurrencyInput from "@/components/CurrencyInput";
 import { Wallet, Landmark, Receipt, X, Download } from "lucide-react";
 
 const MODES = ["All", "BANK_TRANSFER", "OTHER", "SPLIT"];
@@ -198,8 +199,8 @@ export default function Payments() {
                 <div className="border border-blue-100 rounded-xl p-3">
                   <div className="text-xs font-semibold text-blue-700 mb-2">Bank Transfer + GST</div>
                   <label htmlFor="pay-taxable" className="text-[10px] uppercase text-[var(--ink-3)] block mb-1">Taxable Amount</label>
-                  <input id="pay-taxable" type="number" min="0" value={form.bt_taxable} onChange={(e) => setForm({ ...form, bt_taxable: e.target.value })}
-                    className="w-full px-2 py-1.5 rounded-lg border border-[var(--border)] text-sm mb-2" data-testid="pay-taxable" />
+                  <CurrencyInput id="pay-taxable" value={form.bt_taxable} onChange={(n) => setForm({ ...form, bt_taxable: n })}
+                    className="w-full px-2 py-1.5 rounded-lg border border-[var(--border)] text-sm mb-2" testId="pay-taxable" />
                   <label htmlFor="pay-gst-rate" className="text-[10px] uppercase text-[var(--ink-3)] block mb-1">GST Rate %</label>
                   <input id="pay-gst-rate" type="number" min="0" value={form.gst_rate} onChange={(e) => setForm({ ...form, gst_rate: e.target.value })}
                     className="w-full px-2 py-1.5 rounded-lg border border-[var(--border)] text-sm mb-2" />
@@ -210,8 +211,8 @@ export default function Payments() {
                 <div className="border border-[var(--border)] rounded-xl p-3">
                   <div className="text-xs font-semibold text-[var(--ink-2)] mb-2">Other (Direct Settlement)</div>
                   <label htmlFor="pay-other" className="text-[10px] uppercase text-[var(--ink-3)] block mb-1">Other Amount</label>
-                  <input id="pay-other" type="number" min="0" value={form.other_amount} onChange={(e) => setForm({ ...form, other_amount: e.target.value })}
-                    className="w-full px-2 py-1.5 rounded-lg border border-[var(--border)] text-sm mb-2" data-testid="pay-other" />
+                  <CurrencyInput id="pay-other" value={form.other_amount} onChange={(n) => setForm({ ...form, other_amount: n })}
+                    className="w-full px-2 py-1.5 rounded-lg border border-[var(--border)] text-sm mb-2" testId="pay-other" />
                   <label htmlFor="pay-wallet" className="text-[10px] uppercase text-[var(--ink-3)] block mb-1">Credit to Wallet (optional)</label>
                   <input id="pay-wallet" value={form.wallet_id} onChange={(e) => setForm({ ...form, wallet_id: e.target.value })}
                     placeholder="Cashbook wallet id"

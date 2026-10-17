@@ -4,6 +4,7 @@ import { inrFull, todayIST } from "@/lib/format";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
 import { X } from "lucide-react";
+import CurrencyInput from "@/components/CurrencyInput";
 
 const MODES = ["Other", "Bank", "UPI", "Cheque"];
 
@@ -74,15 +75,11 @@ export default function RecordPaymentModal({ target, onClose, onSaved }) {
 
               <div>
                 <label className="block text-xs font-semibold text-[var(--ink-2)] mb-1">Amount Received (₹) *</label>
-                <input
-                  type="number"
-                  required
-                  min="0.01"
-                  step="0.01"
+                <CurrencyInput
                   value={form.amount}
-                  onChange={(e) => setForm({ ...form, amount: e.target.value })}
+                  onChange={(n) => setForm({ ...form, amount: n })}
                   className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--border)] outline-none focus:border-[var(--brand)] font-mono"
-                  data-testid="payment-amount"
+                  testId="payment-amount"
                   autoFocus
                 />
                 <button

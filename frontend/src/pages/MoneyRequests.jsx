@@ -9,6 +9,7 @@ import { useAuth } from "@/context/AuthContext";
 import api, { formatApiError } from "@/lib/api";
 import { inrFull, fmtDate, fmtDateTime, todayIST, isoDateIST } from "@/lib/format";
 import { shrinkImage } from "@/lib/image";
+import CurrencyInput from "@/components/CurrencyInput";
 import { toast } from "sonner";
 import {
   X, Plus, Receipt, CheckCircle2, Clock, XCircle, ArrowUpRight, ZoomIn, ZoomOut,
@@ -492,6 +493,10 @@ function RequestForm({ initial, policy, onClose, onSaved }) {
 
   const save = async (e) => {
     e.preventDefault();
+    // CurrencyInput is a plain text field (so "10.1L" can be typed) — the
+    // native number input's required/min="1" no longer blocks submit, so
+    // the same floor is enforced here instead.
+    if (!(Number(form.amount) >= 1)) { toast.error("Enter an amount of at least ₹1"); return; }
     setSaving(true);
     const body = { ...form, amount: Number(form.amount), project_id: "", sale_id: "", quote_id: "" };
     if (link.type && link.id) body[link.type] = link.id;
@@ -526,8 +531,8 @@ function RequestForm({ initial, policy, onClose, onSaved }) {
           </div>
           <div>
             <label className={labelCls} htmlFor="mrf-amount">Amount (₹)</label>
-            <input id="mrf-amount" className={field} required type="number" min="1" step="0.01" inputMode="decimal" value={form.amount}
-                   onChange={(e) => setForm({ ...form, amount: e.target.value })} data-testid="mrf-amount" />
+            <CurrencyInput id="mrf-amount" className={field} value={form.amount}
+                   onChange={(n) => setForm({ ...form, amount: n })} testId="mrf-amount" />
           </div>
           <div>
             <label className={labelCls} htmlFor="mrf-category">Category</label>
@@ -624,12 +629,12 @@ function PolicyForm({ policy, onClose, onSaved }) {
         <div className="p-5 space-y-4">
           <div>
             <label className={labelCls} htmlFor="pol-fin">Finance approval needed from (₹)</label>
-            <input id="pol-fin" type="number" min="0" className={field} value={form.finance_threshold} onChange={(e) => setForm({ ...form, finance_threshold: e.target.value })} />
+            <CurrencyInput id="pol-fin" className={field} value={form.finance_threshold} onChange={(n) => setForm({ ...form, finance_threshold: n })} />
             <p className="text-xs text-[var(--color-text-muted)] mt-1">Below this, the reporting manager's approval is enough.</p>
           </div>
           <div>
             <label className={labelCls} htmlFor="pol-rec">Receipt photo required from (₹)</label>
-            <input id="pol-rec" type="number" min="0" className={field} value={form.receipt_required_above} onChange={(e) => setForm({ ...form, receipt_required_above: e.target.value })} />
+            <CurrencyInput id="pol-rec" className={field} value={form.receipt_required_above} onChange={(n) => setForm({ ...form, receipt_required_above: n })} />
           </div>
           <div>
             <label className={labelCls} htmlFor="pol-cat">Categories, one per line</label>

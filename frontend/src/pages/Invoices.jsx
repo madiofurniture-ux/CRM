@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
+import CurrencyInput from "@/components/CurrencyInput";
 
 const COLUMNS = [
   { key: "invoice_no", label: "Invoice no", type: "text" },
@@ -314,7 +315,7 @@ export default function Invoices() {
                               {UNIT_OPTIONS.map((u) => <option key={u} value={u}>{u}</option>)}
                             </select>
                           </td>
-                          <td className="p-1"><input type="number" value={it.rate} onChange={(e) => setItem(i, "rate", parseFloat(e.target.value) || 0)} className="w-full px-2 py-1.5 rounded border border-[var(--border)] text-sm text-right font-mono" data-testid={`inv-item-rate-${i}`} /></td>
+                          <td className="p-1"><CurrencyInput value={it.rate} onChange={(n) => setItem(i, "rate", n)} className="w-full px-2 py-1.5 rounded border border-[var(--border)] text-sm text-right font-mono" testId={`inv-item-rate-${i}`} /></td>
                           <td className="p-1"><input type="number" value={it.discount_pct} onChange={(e) => setItem(i, "discount_pct", parseFloat(e.target.value) || 0)} className="w-full px-2 py-1.5 rounded border border-[var(--border)] text-sm text-right font-mono" /></td>
                           <td className="p-1">
                             {/* Quick-select slabs rather than a free number box */}

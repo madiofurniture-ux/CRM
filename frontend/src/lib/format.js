@@ -21,6 +21,24 @@ export const inrFull = (n) => {
   return "₹" + Number(n).toLocaleString("en-IN", { maximumFractionDigits: 0 });
 };
 
+// Lakh/crore shorthand entry, used app-wide by <CurrencyInput> (see
+// components/CurrencyInput.jsx): typing "10.1L" or "1.2Cr" into any currency
+// field expands to the real number (1010000 / 12000000) on blur. A plain
+// number (with or without commas) passes through unchanged. Returns a bare
+// numeric string, or "" for empty input; invalid shorthand (bad number, an
+// unrecognized suffix) is left as-is so the caller's own NaN handling, not
+// this function, decides what an unparseable value means.
+export const expandLakhCroreShorthand = (raw) => {
+  const s = String(raw ?? "").trim();
+  if (!s) return "";
+  const m = s.match(/^(-?\d+(?:\.\d+)?)\s*(l|lac|lacs|lakh|lakhs|cr|crore|crores)$/i);
+  if (!m) return s.replace(/,/g, "");
+  const n = parseFloat(m[1]);
+  if (isNaN(n)) return s;
+  const multiplier = /^cr/i.test(m[2]) ? 10000000 : 100000;
+  return String(Math.round(n * multiplier));
+};
+
 export const fmtDate = (s) => {
   if (!s) return "—";
   try {

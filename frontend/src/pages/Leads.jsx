@@ -33,6 +33,7 @@ import WhatsAppButton from "@/components/WhatsAppButton";
 import FormDialog from "@/components/forms/FormDialog";
 import usePicklists from "@/hooks/usePicklists";
 import { useTenantConfig } from "@/context/TenantConfigContext";
+import CurrencyInput from "@/components/CurrencyInput";
 
 // Fallback only: the live stage list is the tenant's lead workflow
 // (Admin → Workflows), loaded by useWorkflow below.
@@ -763,7 +764,13 @@ export default function Leads() {
               </div>
               <StarRating label="Confidence" testId="lead-confidence" value={form.confidence_level}
                 onChange={(pct) => setForm({ ...form, confidence_level: pct })} />
-              <Fld l="Estimated budget / value (₹)" t="number" v={form.value} oc={(v) => setForm({ ...form, value: parseFloat(v) || 0 })} />
+              <div>
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Estimated budget / value (₹)</label>
+                <CurrencyInput value={form.value} onChange={(n) => setForm({ ...form, value: n })}
+                  placeholder="e.g. 10.1L or 1.2Cr"
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm outline-none focus:border-[var(--color-primary)]"
+                  testId="lf-value" />
+              </div>
               <div className="col-span-2">
                 <RemarksTimeline
                   entries={form.remarks_history}

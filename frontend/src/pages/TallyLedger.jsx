@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import Topbar from "@/components/Topbar";
 import EmptyState from "@/components/EmptyState";
 import TallyConnectorPanel from "@/components/TallyConnectorPanel";
+import CurrencyInput from "@/components/CurrencyInput";
 import api, { formatApiError } from "@/lib/api";
 import { inrFull, todayIST } from "@/lib/format";
 import { toast } from "sonner";
@@ -294,8 +295,8 @@ export default function TallyLedger() {
                     className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--border)] outline-none focus:border-[var(--brand)]" />
                 </Field>
                 <Field label="Amount">
-                  <input type="number" placeholder="0.00" value={form.amount}
-                    onChange={(e) => setForm({ ...form, amount: e.target.value })}
+                  <CurrencyInput placeholder="0.00" value={form.amount}
+                    onChange={(n) => setForm({ ...form, amount: n })}
                     className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--border)] outline-none focus:border-[var(--brand)]" />
                 </Field>
                 <Field label="Direction">

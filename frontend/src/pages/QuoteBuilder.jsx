@@ -4,6 +4,7 @@ import Topbar from "@/components/Topbar";
 import api, { formatApiError } from "@/lib/api";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import PdfPreviewModal from "@/components/PdfPreviewModal";
+import CurrencyInput from "@/components/CurrencyInput";
 import { inrFull, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import {
@@ -294,9 +295,15 @@ export default function QuoteBuilder() {
                             ))}
                             {["qty", "unit_rate", "discount_pct", "gst_rate"].map((f) => (
                               <td key={f} className="py-1 pr-1">
-                                <input type="number" value={item[f]} onChange={(e) => updateItem(sec.id, idx, { [f]: parseFloat(e.target.value) || 0 })}
-                                  onFocus={() => setSelected({ sectionId: sec.id, itemIndex: idx })}
-                                  className="w-16 px-1.5 py-1 rounded border border-[var(--border)] bg-white text-right" />
+                                {f === "unit_rate" ? (
+                                  <CurrencyInput value={item[f]} onChange={(n) => updateItem(sec.id, idx, { [f]: n })}
+                                    onFocus={() => setSelected({ sectionId: sec.id, itemIndex: idx })}
+                                    className="w-16 px-1.5 py-1 rounded border border-[var(--border)] bg-white text-right" />
+                                ) : (
+                                  <input type="number" value={item[f]} onChange={(e) => updateItem(sec.id, idx, { [f]: parseFloat(e.target.value) || 0 })}
+                                    onFocus={() => setSelected({ sectionId: sec.id, itemIndex: idx })}
+                                    className="w-16 px-1.5 py-1 rounded border border-[var(--border)] bg-white text-right" />
+                                )}
                               </td>
                             ))}
                             <td className="py-1 text-right font-mono font-semibold whitespace-nowrap">{inrFull(priceItem(item).line_total)}</td>

@@ -10,6 +10,7 @@ import { downloadPdf } from "@/lib/pdf";
 import api, { formatApiError } from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import { shrinkImage } from "@/lib/image";
+import CurrencyInput from "@/components/CurrencyInput";
 import usePicklists from "@/hooks/usePicklists";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
@@ -373,14 +374,14 @@ export default function QuoteWorkspace() {
                         <td className="px-3 py-2 text-right font-mono text-[var(--ink-3)]">{(l.sft || 0).toFixed(2)}</td>
                         {showMfg && (
                           <td className="px-3 py-2 w-24 bg-[var(--warn-soft)]/30">
-                            <I t="number" v={l.cost_rate || ""} oc={(v) => {
+                            <I t="currency" v={l.cost_rate || ""} oc={(v) => {
                               const cost = parseFloat(v) || 0;
                               patchLine(l, { cost_rate: cost, rate_auto: cost > 0, ...(cost > 0 ? { rate: Math.round(cost * markup * 100) / 100 } : {}) });
                             }} right testId={`quote-line-mfg-${l.id}`} />
                             <MarginHint line={l} markup={markup} onAuto={() => patchLine(l, { rate_auto: true, rate: Math.round(l.cost_rate * markup * 100) / 100 })} />
                           </td>
                         )}
-                        <td className="px-3 py-2 w-24"><I t="number" v={l.rate} oc={(v) => patchLine(l, { rate: parseFloat(v) || 0, price_auto: false, rate_auto: false })} right testId={`quote-line-rate-${l.id}`} />
+                        <td className="px-3 py-2 w-24"><I t="currency" v={l.rate} oc={(v) => patchLine(l, { rate: parseFloat(v) || 0, price_auto: false, rate_auto: false })} right testId={`quote-line-rate-${l.id}`} />
                           {l.sku && !l.price_auto && stock[l.sku]?.price_tiers?.length > 0 && (
                             <button type="button" className="text-[10px] text-[var(--brand)]" onClick={() => patchLine(l, { price_auto: true })}
                                     title="Price this line from the item's quantity pricing again">use qty price</button>
@@ -552,9 +553,9 @@ function LineRows({ line, mm, specFields, patchLine, groups, onPicture, showMrp,
             {showMrp && (
               <label className="inline-flex items-center gap-1 text-[var(--ink-3)]" title="List price before GST, printed beside the offer price (the rate)">
                 MRP ₹
-                <input type="number" value={line.mrp || ""} onChange={(e) => patchLine(line, { mrp: parseFloat(e.target.value) || 0 })}
+                <CurrencyInput value={line.mrp || ""} onChange={(n) => patchLine(line, { mrp: n })}
                        className="w-24 px-1.5 py-0.5 rounded border border-[var(--border)] bg-white text-xs text-right text-[var(--ink)]"
-                       data-testid={`quote-line-mrp-${line.id}`} />
+                       testId={`quote-line-mrp-${line.id}`} />
                 {line.mrp > line.rate && line.rate > 0 && <span className="text-[var(--moss)]">save {Math.round(100 * (line.mrp - line.rate) / line.mrp)}%</span>}
               </label>
             )}
@@ -646,12 +647,12 @@ function TotalsBar({ ws, preset, onSave, busy, transportLabel }) {
           </div>
           {mode === "pct"
             ? <input type="number" value={pct} onChange={(e) => setPct(parseFloat(e.target.value) || 0)} className={box} data-testid="quote-discount-pct" />
-            : <input type="number" value={discount} onChange={(e) => setDiscount(parseFloat(e.target.value) || 0)} className={box} data-testid="quote-discount" />}
+            : <CurrencyInput value={discount} onChange={(n) => setDiscount(n)} className={box} testId="quote-discount" />}
           {mode === "pct" && t.discount > 0 && <div className="text-[11px] font-mono text-[var(--ink-2)] mt-0.5">= {inrFull(t.discount)}</div>}
         </div>
         <div>
           <label className="text-[10px] uppercase tracking-widest font-semibold text-[var(--ink-3)] block mb-1">{transportLabel}</label>
-          <input type="number" value={transport} onChange={(e) => setTransport(parseFloat(e.target.value) || 0)} data-testid="quote-transport" className={box} />
+          <CurrencyInput value={transport} onChange={(n) => setTransport(n)} testId="quote-transport" className={box} />
           {preset.tax_transport && t.transport > 0 && <div className="text-[11px] text-[var(--ink-3)] mt-0.5">GST applies to it too</div>}
         </div>
         <div>
@@ -687,7 +688,9 @@ function Cell({ label, value, strong }) {
   );
 }
 function I({ v, oc, t = "text", right, testId }) {
-  return <input type={t} value={v ?? ""} onChange={(e) => oc(e.target.value)} data-testid={testId} className={`w-full px-2 py-1 rounded border border-[var(--border)] bg-white text-xs outline-none focus:border-[var(--brand)] ${right ? "text-right font-mono" : ""}`} />;
+  const cls = `w-full px-2 py-1 rounded border border-[var(--border)] bg-white text-xs outline-none focus:border-[var(--brand)] ${right ? "text-right font-mono" : ""}`;
+  if (t === "currency") return <CurrencyInput value={v} onChange={(n) => oc(String(n))} testId={testId} className={cls} />;
+  return <input type={t} value={v ?? ""} onChange={(e) => oc(e.target.value)} data-testid={testId} className={cls} />;
 }
 
 

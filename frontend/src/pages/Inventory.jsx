@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import TallyStockCompare from "@/components/TallyStockCompare";
 import PicklistSelect from "@/components/PicklistSelect";
+import CurrencyInput from "@/components/CurrencyInput";
 
 // Dimensions line for cards/list: always shown from the canonical mm values,
 // in the unit the item was entered in.
@@ -490,8 +491,8 @@ export default function Inventory() {
               </div>
               <F l="Model No" v={form.model_no} oc={(v) => setForm({ ...form, model_no: v })} />
               <F l="Qty" t="number" v={form.qty} oc={(v) => setForm({ ...form, qty: parseInt(v) || 0 })} />
-              {showCost && <F l="Cost" t="number" v={form.cost} oc={(v) => setForm({ ...form, cost: parseFloat(v) || 0 })} t2="if-cost" />}
-              <F l="MRP" t="number" v={form.mrp} oc={(v) => setForm({ ...form, mrp: parseFloat(v) || 0 })} />
+              {showCost && <F l="Cost" t="currency" v={form.cost} oc={(v) => setForm({ ...form, cost: parseFloat(v) || 0 })} t2="if-cost" />}
+              <F l="MRP" t="currency" v={form.mrp} oc={(v) => setForm({ ...form, mrp: parseFloat(v) || 0 })} />
               <PriceBreaks tiers={form.price_tiers || []} mrp={form.mrp} cost={showCost ? form.cost : null}
                            onChange={(price_tiers) => setForm((f) => ({ ...f, price_tiers }))} />
               <div>
@@ -580,10 +581,13 @@ export default function Inventory() {
   );
 }
 function F({ l, v, oc, t = "text", cls = "", t2, placeholder = "" }) {
+  const cls2 = "w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)]";
   return (
     <div className={cls}>
       <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">{l}</label>
-      <input type={t} value={v} placeholder={placeholder} onChange={(e) => oc(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)]" data-testid={t2} />
+      {t === "currency"
+        ? <CurrencyInput value={v} onChange={(n) => oc(String(n))} testId={t2} className={cls2} placeholder={placeholder} />
+        : <input type={t} value={v} placeholder={placeholder} onChange={(e) => oc(e.target.value)} className={cls2} data-testid={t2} />}
     </div>
   );
 }
@@ -608,8 +612,8 @@ function PriceBreaks({ tiers, mrp, cost, onChange }) {
             <input type="number" min="2" className={`${cls} w-20`} value={t.min_qty ?? ""} aria-label="From quantity"
                    onChange={(e) => set(i, "min_qty", e.target.value === "" ? "" : Number(e.target.value))} data-testid={`price-break-qty-${i}`} />
             <span className="text-xs text-[var(--ink-3)]">units: ₹</span>
-            <input type="number" min="0" className={`${cls} w-32`} value={t.price ?? ""} aria-label="Price per unit"
-                   onChange={(e) => set(i, "price", e.target.value === "" ? "" : Number(e.target.value))} data-testid={`price-break-price-${i}`} />
+            <CurrencyInput className={`${cls} w-32`} value={t.price ?? ""} aria-label="Price per unit"
+                   onChange={(n) => set(i, "price", n)} testId={`price-break-price-${i}`} />
             {mrp > 0 && p > 0 && <span className="text-xs text-[var(--ink-3)]">{Math.round((1 - p / mrp) * 100)}% off</span>}
             {cost != null && cost > 0 && p > 0 && p < cost && <span className="text-xs text-[var(--danger)]">below landing price</span>}
             <button type="button" className="text-xs text-[var(--danger)] ml-auto" onClick={() => onChange(tiers.filter((_, j) => j !== i))}>Remove</button>

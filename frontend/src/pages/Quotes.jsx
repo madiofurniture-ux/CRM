@@ -10,6 +10,7 @@ import { Trash2, Edit2, X, Plus, Package, FileCheck, Layers, ChevronUp, ChevronD
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import WhatsAppButton from "@/components/WhatsAppButton";
 import { useAuth } from "@/context/AuthContext";
+import CurrencyInput from "@/components/CurrencyInput";
 import EmptyState from "@/components/EmptyState";
 import ErrorState from "@/components/ErrorState";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -498,10 +499,9 @@ export default function Quotes() {
                       {/* Unit Price */}
                       <div className="col-span-2">
                         <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5">Rate (₹)</label>
-                        <input
-                          type="number"
+                        <CurrencyInput
                           value={item.unit_price}
-                          onChange={(e) => updateLineItem(idx, "unit_price", +e.target.value)}
+                          onChange={(n) => updateLineItem(idx, "unit_price", n)}
                           className="w-full px-2 py-1.5 rounded-md border border-[var(--color-border)] font-mono text-xs"
                         />
                       </div>
