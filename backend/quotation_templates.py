@@ -108,7 +108,7 @@ TEMPLATES = [
     {
         "id": "surface-coatings-texture-paint",
         "name": "Surface Coatings & Texture Paint",
-        "division": "Furniture",
+        "division": "MAP",
         "sections": [
             {
                 "id": "sec-interior", "type": "ITEM_GRID", "title": "Interior Walls (per sqft)",

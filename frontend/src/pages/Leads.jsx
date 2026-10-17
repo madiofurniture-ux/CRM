@@ -243,9 +243,12 @@ export default function Leads() {
     if (form.email && !/^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$/.test(form.email.trim())) { toast.error("Enter a valid email address"); return; }
     const closed = ["won", "lost"].includes(String(form.stage || "").toLowerCase());
     if (!closed && !form.follow_up_date) toast.warning("No follow-up date — this lead will show under 'No follow-up date' until one is set.");
-    // Only enforced on create: an existing lead's follow-up legitimately falls into the
-    // past once it's overdue, and editing other fields on it must not be blocked by that.
-    if (!editing && form.follow_up_date && form.follow_up_date < todayIST()) {
+    // An existing lead's follow-up legitimately falls into the past once it's
+    // overdue, and editing other fields on it must not be blocked by that — so
+    // this only fires when the date is being newly set/changed to a past one,
+    // not when it was already in the past before this edit started.
+    if (form.follow_up_date && form.follow_up_date < todayIST()
+        && form.follow_up_date !== (editing?.follow_up_date || "")) {
       return toast.error("Follow-up date can't be in the past");
     }
     setSaving(true);
@@ -590,10 +593,11 @@ export default function Leads() {
                   {STAGES.map((s) => <option key={s}>{s}</option>)}
                 </select>
               </div>
-              {/* min only on create: an existing lead's follow-up can legitimately fall into
-                  the past (that's what "overdue" means) and must stay editable without being
-                  forced forward just because today moved past it. */}
-              <Fld l="Follow up" t="date" v={form.follow_up_date} oc={(v) => setForm({ ...form, follow_up_date: v })} min={editing ? undefined : todayIST()} />
+              {/* min nudges the picker away from past dates (a date input still displays an
+                  already-overdue value fine even when it's before min — only picking a NEW
+                  earlier one is discouraged); save() is what actually enforces this, and only
+                  for a date being newly changed, so an existing overdue date stays editable. */}
+              <Fld l="Follow up" t="date" v={form.follow_up_date} oc={(v) => setForm({ ...form, follow_up_date: v })} min={todayIST()} />
               <Fld l="Next action" v={form.next_action || ""} oc={(v) => setForm({ ...form, next_action: v })} cls="col-span-2" t2="lf-next-action" />
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Assigned to (Staff)</label>

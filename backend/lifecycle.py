@@ -366,6 +366,23 @@ def confidence_stars(pct: Any) -> int:
     return max(1, min(5, round(value / 20)))
 
 
+def pct_from_stars(stars: Any) -> Optional[float]:
+    """0-5 stars -> the 20/40/60/80/100 percentage confidence_level stores.
+    Mirrors frontend/src/components/StarRating.jsx's pctFromStars — used at
+    the CSV import boundary, where a cell holds the 1-5 rating a person
+    actually sees in the UI, not the raw percentage."""
+    if stars is None or stars == "":
+        return None
+    try:
+        value = float(stars)
+    except (TypeError, ValueError):
+        raise ValueError("Confidence must be a number from 1 to 5 (stars)")
+    if not 0 <= value <= 5:
+        raise ValueError("Confidence must be between 1 and 5 stars")
+    n = max(1, min(5, round(value))) if value > 0 else 0
+    return CONFIDENCE_STARS[n - 1] if n else None
+
+
 def snap_confidence(pct: Any) -> Optional[float]:
     """Validate a 0-100 confidence and snap it to its nearest star bucket.
 

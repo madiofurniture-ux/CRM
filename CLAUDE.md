@@ -98,8 +98,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Deploy anywhere: `deploy/install.sh "<Company>"` → `docker-compose.yml`
   (mongo + api + web/nginx proxying /api; volumes for data and uploads),
   settings documented in `.env.example`. `SEED_MODE=clean` (seed.seed_clean)
-  creates only the owner's first admin; the default `demo` keeps MADIO's
-  sample data for the original Render install. See `docs/DEPLOY.md`; the
+  creates only the owner's first admin; unset seeds only MADIO's role logins
+  (`seed_users`, never demo data); `SEED_MODE=demo` loads the full sample
+  dataset (`seed_all`) for demos. See `docs/DEPLOY.md`; the
   branch map, target architecture and roadmap are in
   `docs/PRODUCT_ARCHITECTURE.md`.
 - Furniture quotes can print as a picture price list (`quote.print_layout =

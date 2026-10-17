@@ -106,7 +106,7 @@ from models import (
     TenantBusinessProfile, TenantBusinessProfileUpdate,
     Document, DiscussionCreate, Discussion, DirectMessageCreate,
 )
-from seed import seed_all, seed_clean
+from seed import seed_all, seed_clean, seed_users
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("madio")
@@ -3173,6 +3173,17 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
     if doc.get("print_layout") and doc["print_layout"] not in quotation_templates.PRINT_LAYOUTS:
         raise HTTPException(status_code=400, detail=f"Unknown print layout '{doc['print_layout']}'")
     doc.pop("priced_by_lines", None)          # server-owned (_refresh_quote_totals)
+    if existing is None and doc.get("template_id"):
+        # Quote Builder has no separate division picker — the chosen template
+        # IS the division. Without this, every Quote Builder quote silently
+        # landed on QuoteCreate's "Furniture" default (model_dump() always
+        # carries a division key, so a template click never overrode it),
+        # which meant the printed logo/layout/terms stayed Furniture's even
+        # for a MAP or D&W template. Must run before the preset lookup below,
+        # which needs the right division to pick the right terms/validity.
+        template = quotation_templates.get_template(doc["template_id"])
+        if template and template.get("division"):
+            doc["division"] = template["division"]
     if existing is None or "extra" in doc or "division" in doc:
         qs = await _quote_settings(user)
         preset = await _quote_preset_for({**(existing or {}), **doc}, user, qs)
@@ -14432,19 +14443,27 @@ async def startup():
                        "Assign Roles (Admin > Role migration) and remove this setting.")
     try:
         await db.users.create_index("username", unique=True)
-        # SEED_MODE=demo (default, the original install) loads MADIO's sample data
-        # and role logins; SEED_MODE=clean (a new customer's install) creates only
-        # the owner company's first admin (seed.seed_clean).
-        if os.environ.get("SEED_MODE", "demo").strip().lower() == "clean":
+        # What a fresh database starts with (SEED_MODE):
+        #   unset  — the role logins only (seed_users), never demo business data:
+        #            a freshly emptied staging DB or a real onboarding must not be
+        #            refilled with MADIO's canned visitors/leads/quotes on restart;
+        #   clean  — a new customer's own install: just the owner company's first
+        #            admin, no MADIO role logins (seed.seed_clean, deploy/install.sh);
+        #   demo   — the full sample dataset (seed_all), for demos only; also
+        #            used by tests/run_local_server.py.
+        seed_mode = os.environ.get("SEED_MODE", "").strip().lower()
+        if seed_mode == "clean":
             await seed_clean(db, DEFAULT_TENANT)
-        else:
+        elif seed_mode == "demo":
             await seed_all(db)
+        else:
+            await seed_users(db)
         # Seeded/imported rows bypass the API's stamp_fy(), so make sure every
         # dated record carries its financial year before anyone filters by it.
         # Tenant first: scoping is fail-closed, so an untagged user sees nothing.
         tenanted = await backfill_tenant()
         stamped = await backfill_fy()
-        logger.info("MADIO CRM started; seeded data. Tenant stamped on %s, FY on %s record(s).",
+        logger.info("MADIO CRM started; role logins seeded. Tenant stamped on %s, FY on %s record(s).",
                     tenanted, stamped)
     except Exception as e:
         logger.warning(f"MongoDB connection skipped or unavailable on local machine: {e}")
