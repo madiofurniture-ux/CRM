@@ -15,7 +15,7 @@ when the web stack was restored, so commit ids alone mislead; see
 | `main` (= `preview`) | the live product: Render API + Cloudflare Pages/Netlify | **base** |
 | `claude/design-system-extraction-5rcdhw` | main + SaaS layer (Business Setup, industry packs, India GST rules, plans/trials/seats, platform console, tenant divisions, Docker install) — 0 behind | **merge into main** (PR) |
 | `codex/crm-ux-slices` | 3 ahead, 0 behind: sales-journey navigation, Quick add lead, audit fixes | in progress by its owner — merge when they finish |
-| `claude/modest-pasteur-mlsd7k` | 3 ahead, 72 behind: vendor payouts linked to POs, receipts banked into wallets, typed stock lineage (+291 lines of tests) — **not in main** | merge main into it, then into main |
+| `claude/modest-pasteur-mlsd7k` | vendor payouts linked to POs, receipts banked into wallets, typed stock lineage (+291 lines of tests) | **merged into this branch** (17 Oct) — lands with it; then delete |
 | `codex/configurable-forms`, `codex/modernize-crm-ui`, `claude/architect-studio-2026-10`, `claude/release-hardening-2026-10`, `claude/madio-crm-context-q7nc4m` | 0 ahead — fully in main | delete |
 | 19 branches on the old history line (`staging`, `production`, `New`, `worktree-*`, `feat/*`, `fix/*`, `overnight/*`, `pr/production-merge`, `conflict_220726_0734`, `claude/go-live-*`, `claude/fix-*`, `claude/crm-auth-cross-platform-1ic4uz`, `claude/madio-crm-go-live-px66h5`) | everything useful is in main; what main lacks is retired (Configurator, Requirements, old Sidebar/Dashboard, iteration tests) | delete |
 | `codex/extend-crm-into-erp-quotation-engine` | a single-file HTML prototype + SQL migrations | abandoned approach — delete |

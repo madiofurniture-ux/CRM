@@ -55,6 +55,8 @@ export default function PurchaseOrders() {
   const [rows, setRows] = useState([]);
   const [vendors, setVendors] = useState([]);
   const [projects, setProjects] = useState([]);
+  const [sales, setSales] = useState([]);
+  const [payInfo, setPayInfo] = useState(null);
   const [fStatus, setFStatus] = useState("All");
   const [search, setSearch] = useState("");
   const [show, setShow] = useState(false);
@@ -64,7 +66,7 @@ export default function PurchaseOrders() {
   const [savingVendor, setSavingVendor] = useState(false);
 
   const empty = {
-    date: todayIST(), vendor_id: "", project_id: "",
+    date: todayIST(), vendor_id: "", project_id: "", sale_id: "",
     payment_terms: "", delivery_address: "", expected_date: todayIST(), status: "Draft",
     remarks: "", line_items: [emptyLine()],
   };
@@ -75,6 +77,7 @@ export default function PurchaseOrders() {
     load();
     api.get("/vendors").then(({ data }) => setVendors(data)).catch(() => setVendors([]));
     api.get("/projects").then(({ data }) => setProjects(data)).catch(() => setProjects([]));
+    api.get("/sales").then(({ data }) => setSales(data)).catch(() => setSales([]));
   }, []);
 
   const vendorOptions = useMemo(() => vendors.map((v) => ({
@@ -102,13 +105,16 @@ export default function PurchaseOrders() {
   const openNew = () => { setForm(empty); setEditingId(null); setShow(true); };
   const openEdit = (po) => {
     setForm({
-      date: po.date || "", vendor_id: po.vendor_id || "", project_id: po.project_id || "",
+      date: po.date || "", vendor_id: po.vendor_id || "", project_id: po.project_id || "", sale_id: po.sale_id || "",
       payment_terms: po.payment_terms || "", delivery_address: po.delivery_address || "",
       expected_date: po.expected_date || "", status: po.status || "Draft",
       remarks: po.remarks || "",
       line_items: (po.line_items || []).length ? po.line_items : [emptyLine()],
     });
     setEditingId(po.id);
+    setPayInfo(null);
+    // Paid / balance from the wallet entries that name this PO (needs cashbook access).
+    api.get(`/purchase-orders/${po.id}/payments`, { skipCache: true }).then(({ data }) => setPayInfo(data)).catch(() => setPayInfo(null));
     setShow(true);
   };
 
@@ -300,6 +306,30 @@ export default function PurchaseOrders() {
                   />
                   <div className="text-[11px] text-[var(--ink-3)] mt-1">
                     Linking feeds this order's cost into the project's P&amp;L once it leaves Draft.
+                  </div>
+                </div>
+                {editingId && payInfo && (
+                  <div className="col-span-2 text-xs bg-[var(--surface-2)] rounded-lg px-3 py-2 flex flex-wrap gap-x-6 gap-y-1" data-testid="po-paid-summary">
+                    <span>Value <b className="font-mono">{inrFull(payInfo.value)}</b></span>
+                    <span>Paid <b className="font-mono">{inrFull(payInfo.paid)}</b></span>
+                    {payInfo.pending > 0 && <span>Awaiting approval <b className="font-mono">{inrFull(payInfo.pending)}</b></span>}
+                    <span>Balance <b className="font-mono text-[var(--danger)]">{inrFull(payInfo.balance)}</b></span>
+                  </div>
+                )}
+                <div>
+                  <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Against sales order</label>
+                  <SearchSelect
+                    options={sales
+                      .filter((s) => !form.project_id || s.project_id === form.project_id)
+                      .map((s) => ({ id: s.id, label: s.sale_no || s.id, sub: s.customer }))}
+                    value={form.sale_id}
+                    onChange={(id) => setForm({ ...form, sale_id: id })}
+                    placeholder="Chosen from the project when it has one order"
+                    emptyLabel="No sales orders found"
+                    testId="po-sale"
+                  />
+                  <div className="text-[11px] text-[var(--ink-3)] mt-1">
+                    One order can have several POs; this decides which order's margin carries this cost.
                   </div>
                 </div>
                 <PF l="Date" t="date" v={form.date} oc={(v) => setForm({ ...form, date: v })} />
