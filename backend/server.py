@@ -2172,12 +2172,26 @@ async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
     """Leads are this app's customer-intake record, so this is where phone
     uniqueness is enforced (see _reject_duplicate_phone)."""
     doc.pop("shortlist", None)          # server-owned: /shortlist routes only
+    # First/Surname are the structured input; `name` (search, CSV, relations,
+    # invoices…) stays composed from them whenever either changes on an edit.
+    # Creation already goes through LeadCreate's own _compose_name — this
+    # covers PUT, which bypasses that model and writes a raw partial dict.
+    if "first_name" in doc or "surname" in doc:
+        fn = str(doc.get("first_name") if "first_name" in doc else (existing or {}).get("first_name") or "").strip()
+        sn = str(doc.get("surname") if "surname" in doc else (existing or {}).get("surname") or "").strip()
+        composed = " ".join(p for p in (fn, sn) if p)
+        if composed:
+            doc["name"] = composed
     if "phone" in doc:
         raw = doc.get("phone")
         if existing is not None and raw == existing.get("phone"):
             pass
         else:
-            doc["phone"] = _phone_or_400(raw)
+            country_code = doc.get("phone_country_code") or (existing or {}).get("phone_country_code") or "+91"
+            try:
+                doc["phone"] = lc.normalize_phone_for_country(raw, country_code)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
             await _reject_duplicate_phone("leads", doc["phone"], existing, user)
     # Source moved from free text to a fixed dropdown on the frontend. Only act
     # when source is actually part of this write (PUT payloads are partial) —
@@ -2204,7 +2218,7 @@ async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
         doc["whatsapp"] = _phone_or_400(doc["whatsapp"])
     if doc.get("follow_up_date") and not lc.parse_date(doc["follow_up_date"]):
         raise HTTPException(status_code=400, detail="follow_up_date must be a valid date (YYYY-MM-DD)")
-    for k in ("next_action", "location", "requirement"):
+    for k in ("next_action", "location", "requirement", "address", "map_link"):
         if k in doc and doc[k] is not None:
             doc[k] = str(doc[k]).strip()[:500]
 

@@ -1,5 +1,5 @@
 """Pydantic models for MADIO CRM."""
-from pydantic import AliasChoices, BaseModel, Field, ConfigDict, field_validator
+from pydantic import AliasChoices, BaseModel, Field, ConfigDict, field_validator, model_validator, ValidationInfo
 from typing import List, Literal, Optional, Any
 from datetime import datetime, timezone
 import uuid
@@ -175,7 +175,26 @@ class LeadBase(BaseModel):
     customer_id: Optional[str] = ""
     project_id: Optional[str] = ""
     date: str
+    # `name` stays the canonical display/search field — every existing reader
+    # (search, CSV export, relations.py customer linking, quotes/invoices,
+    # WhatsApp) expects a plain person name, not "Name - Location". first_name
+    # /surname are the structured input on the form; normalize_lead composes
+    # `name = f"{first_name} {surname}"` server-side on every write that
+    # touches either, so the two can never drift apart.
     name: str
+    first_name: Optional[str] = ""
+    surname: Optional[str] = ""
+    # Country code for `phone`, e.g. "+91". Default is India; normalize_lead
+    # only applies the strict 10-digit Indian mobile rule when this is "+91" —
+    # any other code gets a loose digits-only length check, since this app
+    # has no per-country validation rules.
+    phone_country_code: Optional[str] = "+91"
+    # Ticked when a lead is taken without a phone number in hand (e.g. a
+    # walk-in who'll confirm later) — LeadCreate's _phone_required_unless_...
+    # validator only requires `phone` when this is false. Declared before
+    # `phone` below on purpose: a Pydantic field_validator can only see
+    # sibling fields that were already validated, i.e. declared earlier.
+    check_with_manager: bool = False
     phone: Optional[str] = ""
     source: Optional[str] = ""    # channel the lead came through, e.g. "Referral" / "Instagram"
     architect_id: Optional[str] = ""    # Architect.id, set when source == "Architect"
@@ -201,7 +220,16 @@ class LeadBase(BaseModel):
     division: Optional[str] = ""          # Furniture / D&W / MAP
     email: Optional[str] = ""
     whatsapp: Optional[str] = ""          # blank = same as phone
+    # Short locality word (e.g. "Miyapur", "Kukatpally") — mandatory on
+    # creation, shown next to the name ("FirstName Surname - Location") in
+    # the list. Not the full postal address — see `address`/`map_link` below.
     location: Optional[str] = ""
+    # The actual full address, free text, for someone to go find the place —
+    # distinct from the short `location` word above. `map_link` is a pasted
+    # Google Maps pin/share URL, kept as-is (not validated as a real Maps
+    # link — any URL the rep finds useful is fine).
+    address: Optional[str] = ""
+    map_link: Optional[str] = ""
     requirement: Optional[str] = ""
     priority: Optional[str] = "Medium"    # Low / Medium / High / Hot
     next_action: Optional[str] = ""       # what happens at follow_up_date
@@ -217,16 +245,23 @@ class LeadCreate(LeadBase):
     # back to LeadBase's "" default, so a payload that omits the key
     # entirely would otherwise sail through. Required + the validators
     # below together close both gaps (missing key AND empty string).
+    # Redeclared required (no default) so the field stays required *for
+    # Pydantic introspection purposes* (forms-engine/PUT-blanking guards both
+    # key off field.is_required()) — but an empty string is still a valid
+    # str, so this alone doesn't reject "". _phone_required_unless_... below
+    # is what actually rejects blank/missing, and only when check_with_manager
+    # isn't ticked.
     phone: str
+    #
+    # first_name/surname/location are deliberately NOT required here, even
+    # though the Leads form treats all three as mandatory (blocks Save
+    # client-side) — CSV bulk import (csv_engine.py) creates leads through
+    # this same model from files that only ever had a plain `name` column,
+    # with no first_name/surname/location to map. Making them hard-required
+    # here would silently fail every imported row. The interactive form is
+    # the only place that needs to insist on them, so it does.
     source: str
     reference: str
-
-    @field_validator("phone")
-    @classmethod
-    def _phone_required(cls, v):
-        if not str(v or "").strip():
-            raise ValueError("Phone number is required")
-        return v
 
     @field_validator("source")
     @classmethod
@@ -251,6 +286,32 @@ class LeadCreate(LeadBase):
     @classmethod
     def _snap_confidence(cls, v):
         return lc.snap_confidence(v)
+
+    @field_validator("phone")
+    @classmethod
+    def _phone_required_unless_check_with_manager(cls, v, info: ValidationInfo):
+        # A field_validator (not model_validator) on purpose: its error carries
+        # loc=("phone",), which is what lets validate_partial_update's PUT
+        # guard (server.py) recognise this as blocking an edit that actually
+        # touches `phone` — a model-level error has no field loc and that
+        # guard would silently let it through. check_with_manager is declared
+        # earlier in LeadBase so it's already in info.data here.
+        if not info.data.get("check_with_manager") and not str(v or "").strip():
+            raise ValueError("Phone number is required (or tick \"Check with manager\")")
+        return v
+
+    @model_validator(mode="before")
+    @classmethod
+    def _compose_name(cls, data):
+        # The frontend sends `name` already composed from first_name+surname;
+        # this is a safety net for any other caller that sends the split
+        # fields without doing so itself.
+        if isinstance(data, dict) and not str(data.get("name") or "").strip():
+            composed = " ".join(p for p in (str(data.get("first_name") or "").strip(),
+                                             str(data.get("surname") or "").strip()) if p)
+            if composed:
+                data["name"] = composed
+        return data
 
 
 class Lead(LeadBase):

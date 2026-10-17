@@ -11,6 +11,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import pytest
+from fastapi import HTTPException
+from pydantic import ValidationError as PydanticValidationError
+
 from models import ArchitectCreate, LeadCreate, normalize_remarks_history
 from server import (_shape_remark_history, normalize_architect, normalize_lead,
                     validate_partial_update)
@@ -189,3 +193,63 @@ def test_renaming_a_legacy_row_still_persists_the_name():
     legacy = {k: v for k, v in STORED.items() if k != "reference"}
     written = validate_partial_update(LeadCreate, legacy, {"name": "Fixed Name"})
     assert written["name"] == "Fixed Name"
+
+
+# ---------- First Name/Surname -> name; phone country code; check-with-manager ----------
+# The Leads form now collects First Name + Surname (composed server-side into
+# the canonical `name`) and a Location, both mandatory in the UI — but NOT at
+# the LeadCreate/Pydantic level, since CSV bulk import (csv_engine.py) creates
+# leads from this same model with only a plain `name` column and no
+# first_name/surname/location to map (see models.py's comment on LeadCreate).
+
+def test_create_lead_composes_name_from_first_and_surname():
+    payload = {**LEAD, "name": "", "first_name": "Charith", "surname": "Reddy"}
+    lead = LeadCreate(**payload).model_dump()
+    assert lead["name"] == "Charith Reddy"
+
+
+def test_create_lead_without_first_name_surname_still_works_like_csv_import():
+    # No first_name/surname at all — the plain `name` LEAD already carries is
+    # what a CSV-imported row looks like. Must not raise.
+    lead = LeadCreate(**LEAD).model_dump()
+    assert lead["name"] == "Test Lead"
+    assert lead["first_name"] == "" and lead["surname"] == ""
+
+
+def test_editing_surname_recomposes_name_via_normalize_lead():
+    existing = {**LEAD, "id": "L1", "first_name": "Charith", "surname": "Reddy", "name": "Charith Reddy"}
+    doc = {"surname": "Reddy Varma"}
+    asyncio.run(normalize_lead(doc, existing, USER))
+    assert doc["name"] == "Charith Reddy Varma"
+
+
+def test_phone_required_unless_check_with_manager():
+    with pytest.raises(PydanticValidationError):
+        LeadCreate(**{**LEAD, "phone": ""})
+    # Ticking "check with manager" makes a blank phone acceptable.
+    lead = LeadCreate(**{**LEAD, "phone": "", "check_with_manager": True}).model_dump()
+    assert lead["phone"] == "" and lead["check_with_manager"] is True
+
+
+def test_put_blocked_from_blanking_phone_even_with_check_with_manager_untouched():
+    stored = {**LEAD, "id": "L1"}
+    with pytest.raises(HTTPException) as exc:
+        validate_partial_update(LeadCreate, stored, {"phone": ""})
+    assert exc.value.status_code == 422
+
+
+def test_non_indian_country_code_uses_loose_validation(monkeypatch):
+    # A new phone number reaches the duplicate-phone DB lookup — mock it in
+    # just for this test (every other test here stays DB-free, see the
+    # module docstring).
+    import server
+    from mongomock_motor import AsyncMongoMockClient
+    monkeypatch.setattr(server, "db", AsyncMongoMockClient()["leads_phone_cc_test"])
+
+    # +91 still enforces the strict 10-digit Indian mobile rule...
+    with pytest.raises(HTTPException):
+        asyncio.run(normalize_lead({"phone": "12345", "phone_country_code": "+91"}, None, USER))
+    # ...a different country code accepts any reasonable digit run instead.
+    doc = {"phone": "4155552671", "phone_country_code": "+1"}
+    asyncio.run(normalize_lead(doc, None, USER))
+    assert doc["phone"] == "4155552671"

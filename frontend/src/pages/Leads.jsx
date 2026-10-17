@@ -26,7 +26,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import useCustomFields from "@/hooks/useCustomFields";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, inrFull, todayIST } from "@/lib/format";
-import { validateIndianPhone } from "@/lib/phone";
+import { validateIndianPhone, validatePhoneForCountry, COUNTRY_CODES } from "@/lib/phone";
 import { toast } from "sonner";
 import { Phone, Calendar, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks } from "lucide-react";
 import WhatsAppButton from "@/components/WhatsAppButton";
@@ -43,6 +43,25 @@ const DEFAULT_STAGES = ["New", "Contacted", "Qualified", "Quoted", "Negotiation"
 // same "unrecognized" fallback pattern as STAGES above covers anything else.
 const PRIORITIES = ["Low", "Medium", "High", "Hot"];
 const PRIORITY_TONE = { Hot: "bg-red-50 text-red-700", High: "bg-amber-50 text-amber-700", Medium: "", Low: "" };
+
+// A legacy lead (or one just converted from a Visitor) only ever had a
+// single `name` field — no first_name/surname split. Best-effort split on
+// the first space so opening it for edit doesn't dump everything into
+// "First Name" with Surname blank.
+const splitLegacyName = (name) => {
+  const parts = String(name || "").trim().split(/\s+/);
+  if (parts.length < 2) return { first_name: parts[0] || "", surname: "" };
+  return { first_name: parts[0], surname: parts.slice(1).join(" ") };
+};
+
+// "FirstName Surname - Location" display, per the Leads redesign — falls
+// back to whatever `name` the record carries (legacy rows, CSV imports)
+// when there's no location to append.
+const leadDisplayName = (l) => {
+  const name = String(l?.name || "").trim();
+  const location = String(l?.location || "").trim();
+  return location ? `${name} - ${location}` : name;
+};
 
 // division's label is tenant-configurable (Business Settings → Divisions);
 // buildColumns() below fills it in at render time instead of hardcoding
@@ -104,12 +123,13 @@ export default function Leads() {
   // modal. It stays on the Lead record (CSV export still reads it) and rides
   // through untouched on edit via the `...l` spread in openEdit below.
   const empty = {
-    date: todayIST(), name: "", phone: "", source: "Walk-in",
+    date: todayIST(), name: "", first_name: "", surname: "", phone: "", phone_country_code: "+91",
+    check_with_manager: false, source: "Walk-in",
     architect_id: "", architect_name: "",
     reference: "", attended_by: "", confidence_level: "",
     stage: "New", follow_up_date: todayIST(), remarks_history: [], assigned_to: "", assigned_to_id: "", value: 0,
     custom_fields: {},
-    division: "", email: "", whatsapp: "", location: "", requirement: "", priority: "Medium", next_action: "",
+    division: "", email: "", whatsapp: "", location: "", address: "", map_link: "", requirement: "", priority: "Medium", next_action: "",
   };
   const [form, setForm] = useState(empty);
 
@@ -147,7 +167,7 @@ export default function Leads() {
     sub: s.username && s.username !== s.name ? `@${s.username}` : "",
   })), [staff]);
 
-  const phoneCheck = useMemo(() => validateIndianPhone(form.phone), [form.phone]);
+  const phoneCheck = useMemo(() => validatePhoneForCountry(form.phone, form.phone_country_code), [form.phone, form.phone_country_code]);
   const waCheck = useMemo(() => validateIndianPhone(form.whatsapp), [form.whatsapp]);
 
   // /leads?open=<id> (global search, follow-ups) opens that lead's timeline.
@@ -207,7 +227,14 @@ export default function Leads() {
   const openNew = () => { setEditing(null); setForm(empty); setArchDraft(null); setShow(true); };
   const openEdit = (l) => {
     setEditing(l);
-    setForm({ ...empty, ...l, custom_fields: l.custom_fields || {}, remarks_history: l.remarks_history || [] });
+    const legacy = splitLegacyName(l.name);
+    setForm({
+      ...empty, ...l,
+      first_name: l.first_name || legacy.first_name,
+      surname: l.surname || legacy.surname,
+      phone_country_code: l.phone_country_code || "+91",
+      custom_fields: l.custom_fields || {}, remarks_history: l.remarks_history || [],
+    });
     setArchDraft(null);
     setShow(true);
   };
@@ -242,7 +269,13 @@ export default function Leads() {
 
   const save = async () => {
     if (saving) return;
+    if (!form.first_name.trim()) return toast.error("First name is required");
+    if (!form.surname.trim()) return toast.error("Surname is required");
+    if (!form.location.trim()) return toast.error("Location is required");
     if (!phoneCheck.valid) { toast.error(phoneCheck.message); return; }
+    if (!form.check_with_manager && !form.phone.trim()) {
+      return toast.error('Phone number is required (or tick "Check with manager")');
+    }
     if (!form.source.trim()) return toast.error("Source is required");
     if (!editing && !form.reference.trim()) return toast.error("Reference is required");
     if (!waCheck.valid) { toast.error(`WhatsApp: ${waCheck.message}`); return; }
@@ -401,7 +434,7 @@ export default function Leads() {
                     <tr key={l.id} className="border-t border-[var(--color-border)] hover:bg-[var(--color-surface-muted)]/50">
                       <td className="hidden lg:table-cell px-4 py-3 text-[var(--color-text-muted)] whitespace-nowrap">{fmtDate(l.date)}</td>
                       <td className="px-4 py-3">
-                        <button type="button" onClick={() => setLogLead(l)} className="font-medium text-left hover:underline">{l.name}</button>
+                        <button type="button" onClick={() => setLogLead(l)} className="font-medium text-left hover:underline">{leadDisplayName(l)}</button>
                         <div className="flex flex-wrap items-center gap-1 mt-0.5">
                           {l.division && <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-primary-soft)] text-[var(--color-primary)] font-semibold">{l.division}</span>}
                           {l.priority && PRIORITY_TONE[l.priority] && <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${PRIORITY_TONE[l.priority]}`}>{l.priority}</span>}
@@ -483,21 +516,40 @@ export default function Leads() {
             </div>
             <div className="px-5 pt-4">
               <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Search Existing Customer</label>
-              <CustomerResolver onSelect={(c) => setForm({ ...form, name: c.name, phone: c.phone, customer_id: c.id })} />
+              <CustomerResolver onSelect={(c) => setForm({ ...form, ...splitLegacyName(c.name), name: c.name, phone: c.phone, customer_id: c.id })} />
             </div>
             <div className="p-5 grid grid-cols-2 gap-4">
               <Fld l="Date" t="date" v={form.date} oc={(v) => setForm({ ...form, date: v })} />
-              <Fld l="Name" v={form.name} oc={(v) => setForm({ ...form, name: v })} t2="lf-name" />
-              <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Phone</label>
-                <input
-                  value={form.phone}
-                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                  placeholder="9876543210 or +919876543210"
-                  className={`w-full px-3 py-2 rounded-lg border bg-[var(--color-surface)] text-sm outline-none ${phoneCheck.valid ? "border-[var(--color-border)] focus:border-[var(--color-primary)]" : "border-[var(--color-danger)] focus:border-[var(--color-danger)]"}`}
-                  data-testid="lf-phone"
-                />
+              <div />
+              <Fld l="First Name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="lf-first-name" />
+              <Fld l="Surname *" v={form.surname} oc={(v) => setForm({ ...form, surname: v })} t2="lf-surname" />
+              <div className="col-span-2">
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Phone {!form.check_with_manager && "*"}</label>
+                <div className="flex gap-2">
+                  <select
+                    aria-label="Phone country code"
+                    value={form.phone_country_code || "+91"}
+                    onChange={(e) => setForm({ ...form, phone_country_code: e.target.value })}
+                    className="px-2 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm w-28"
+                    data-testid="lf-phone-cc"
+                  >
+                    {COUNTRY_CODES.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}
+                  </select>
+                  <input
+                    value={form.phone}
+                    onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                    placeholder={form.phone_country_code === "+91" ? "9876543210 or +919876543210" : "Phone number"}
+                    className={`flex-1 px-3 py-2 rounded-lg border bg-[var(--color-surface)] text-sm outline-none ${phoneCheck.valid ? "border-[var(--color-border)] focus:border-[var(--color-primary)]" : "border-[var(--color-danger)] focus:border-[var(--color-danger)]"}`}
+                    data-testid="lf-phone"
+                  />
+                </div>
                 {!phoneCheck.valid && <div className="text-[11px] text-[var(--color-danger)] mt-1" data-testid="lf-phone-error">{phoneCheck.message}</div>}
+                <label className="flex items-center gap-2 mt-2 text-xs text-[var(--color-text-muted)]">
+                  <input type="checkbox" checked={!!form.check_with_manager}
+                    onChange={(e) => setForm({ ...form, check_with_manager: e.target.checked })}
+                    data-testid="lf-check-with-manager" />
+                  Check with manager (phone not available yet)
+                </label>
               </div>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Source</label>
@@ -576,7 +628,9 @@ export default function Leads() {
                 {!waCheck.valid && <div className="text-[11px] text-[var(--color-danger)] mt-1">{waCheck.message}</div>}
               </div>
               <Fld l="Email" t="email" v={form.email || ""} oc={(v) => setForm({ ...form, email: v })} t2="lf-email" />
-              <Fld l="Location / Area" v={form.location || ""} oc={(v) => setForm({ ...form, location: v })} t2="lf-location" />
+              <Fld l="Location *" v={form.location || ""} oc={(v) => setForm({ ...form, location: v })} t2="lf-location" />
+              <Fld l="Address (full)" v={form.address || ""} oc={(v) => setForm({ ...form, address: v })} cls="col-span-2" t2="lf-address" />
+              <Fld l="Map Link / Pin" v={form.map_link || ""} oc={(v) => setForm({ ...form, map_link: v })} cls="col-span-2" placeholder="https://maps.app.goo.gl/… or a dropped-pin link" t2="lf-map-link" />
               <Fld l="Requirement" v={form.requirement || ""} oc={(v) => setForm({ ...form, requirement: v })} cls="col-span-2" t2="lf-requirement" />
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Priority</label>
@@ -650,7 +704,7 @@ export default function Leads() {
         <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center sm:p-4" onClick={closeLog}>
           <div className="bg-[var(--color-surface)] rounded-t-2xl sm:rounded-xl border border-[var(--color-border)] w-full max-w-xl shadow-2xl max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between px-5 py-4 border-b">
-              <h3 className="font-heading font-semibold text-lg">{logLead.name}</h3>
+              <h3 className="font-heading font-semibold text-lg">{leadDisplayName(logLead)}</h3>
               <button onClick={closeLog} className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)]" aria-label="Close"><X size={16} /></button>
             </div>
             <div className="p-4 sm:p-5 space-y-4">
@@ -705,11 +759,11 @@ export default function Leads() {
   );
 }
 
-function Fld({ l, v, oc, t = "text", cls = "", t2, min }) {
+function Fld({ l, v, oc, t = "text", cls = "", t2, min, placeholder }) {
   return (
     <div className={cls}>
       <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">{l}</label>
-      <input type={t} value={v} min={min} onChange={(e) => oc(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm outline-none focus:border-[var(--color-primary)]" data-testid={t2} />
+      <input type={t} value={v} min={min} placeholder={placeholder} onChange={(e) => oc(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm outline-none focus:border-[var(--color-primary)]" data-testid={t2} />
     </div>
   );
 }
