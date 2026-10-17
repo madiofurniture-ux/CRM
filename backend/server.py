@@ -5751,9 +5751,23 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
             raise HTTPException(status_code=404, detail="Not found")
         if payload.get("next_follow_up"):
             await _require_permission("leads", "edit", user)
+    elif entity == "quote":
+        # Same rights and own/team scope as the quote itself; changing its follow-up date or confidence is an edit.
+        roles = await _require_permission("quotes", "view", user)
+        owners = await _scope_owners(user, roles, "quotes")
+        if owners is not None and record.get("by_user") not in owners:
+            raise HTTPException(status_code=404, detail="Not found")
+        if "next_follow_up" in payload or payload.get("confidence_level") not in (None, ""):
+            await _require_permission("quotes", "edit", user)
+    elif entity == "project":
+        # Only someone who may open this project (F22 participant scope) writes to its timeline.
+        roles = await _require_permission("projects", "view", user)
+        if not await coll.find_one(await _projects_scoped(owned, user, roles), {"_id": 1}):
+            raise HTTPException(status_code=404, detail="Not found")
     rid = str(payload.get("request_id") or "").strip()[:64]
     if rid and any(e.get("rid") == rid for e in record.get("log") or []):
-        return record                    # the same submission arriving again (a retry): already saved, nothing more to do
+        # the same submission arriving again (a retry): already saved, nothing more to do
+        return _shape_project(record, user, await _may_see_project_financials(user)) if entity == "project" else record
     # Snapped to a star bucket here too: a log entry's confidence is
     # denormalized onto the quote itself below, so an unsnapped value would
     # land on the record and defeat the validator on QuoteCreate.
@@ -5790,6 +5804,8 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
     record.update(update.get("$set", {}))
     if entity == "lead" and "follow_up_date" in update.get("$set", {}):
         await _sync_lead_followup_task(record, user)
+    if entity == "project":
+        return _shape_project(record, user, await _may_see_project_financials(user))
     return record
 
 

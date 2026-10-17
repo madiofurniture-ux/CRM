@@ -1,5 +1,8 @@
 # Architect Studio: audit, design and delivery plan
 
+> **Status 2026-10-17:** Architect Studio (slices 1-5) is merged into `main` and present in both the production API (`1939264`) and the production frontend (`d48a45a`, which lags the API: see [`GO_LIVE_AUDIT_2026-10-17.md`](GO_LIVE_AUDIT_2026-10-17.md) #4). Branch notes below are the original design record (2026-10-12).
+
+
 Branch `claude/architect-studio-2026-10`, cut from the release-hardening head so the Role enforcement (F14), project scope (F22),
 backup tooling and the order-conversion lock are all present underneath it. Nothing here is deployed, merged or migrated in production.
 

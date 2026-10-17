@@ -1,5 +1,8 @@
 # Go-Live Checklist — Canonical CRM v1
 
+> **Status 2026-10-17:** outdated (Canonical CRM v1, a Windows working copy). Use [`GO_LIVE_AUDIT_2026-10-17.md`](GO_LIVE_AUDIT_2026-10-17.md) for the current checklist.
+
+
 Working directory for every command below: `C:\Users\jagad\Projects\CRMNew`.
 
 ## Pre-Deploy
