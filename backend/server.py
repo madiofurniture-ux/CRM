@@ -8527,6 +8527,47 @@ async def customer_resolver(q: str = "", user: dict = Depends(get_current_user))
     return out
 
 
+@api.get("/leads/phone-lookup")
+async def lead_phone_lookup(phone: str = "", country_code: str = "+91", exclude_id: str = "",
+                            user: dict = Depends(get_current_user)):
+    """
+    Live, pre-save check the Leads form calls as a phone number is typed:
+    "does this number already belong to someone under a different name
+    spelling?" Checked against both Leads and Customers — a repeat walk-in
+    is often still just a Lead, not yet converted to a Customer. This is the
+    same number that would otherwise only surface as a hard duplicate-phone
+    error at Save time (_reject_duplicate_phone); here it only ever
+    *suggests* — the frontend prompts the rep to pick, it never
+    auto-overwrites a name the rep already typed.
+    """
+    await _require_any_permission(CUSTOMER_LOOKUP_MODULES, "view", user)
+    try:
+        normalized = lc.normalize_phone_for_country(phone, country_code)
+    except ValueError:
+        return {"found": False}
+    if not normalized:
+        return {"found": False}
+    q = tenancy.scope({"phone": normalized}, "leads", user)
+    if exclude_id:
+        q["id"] = {"$ne": exclude_id}
+    lead = await db.leads.find_one(q, {"_id": 0, "id": 1, "name": 1})
+    if lead:
+        return {"found": True, "name": lead.get("name") or "", "source": "lead", "id": lead["id"]}
+    cust_q = tenancy.scope({"phone": normalized}, "customers", user)
+    if exclude_id:
+        # The lead being edited is normally already linked (relations.link)
+        # to a customer sharing this same phone — that's not "someone else",
+        # so exclude it rather than have editing a lead "discover" itself.
+        self_lead = await db.leads.find_one(
+            tenancy.scope({"id": exclude_id}, "leads", user), {"_id": 0, "customer_id": 1})
+        if self_lead and self_lead.get("customer_id"):
+            cust_q["id"] = {"$ne": self_lead["customer_id"]}
+    cust = await db.customers.find_one(cust_q, {"_id": 0, "id": 1, "name": 1})
+    if cust:
+        return {"found": True, "name": cust.get("name") or "", "source": "customer", "id": cust["id"]}
+    return {"found": False}
+
+
 # ─────────────────────────────────────────────────────────────────────────
 # Quote workspace — line-item builder, discount approval, versions.
 #

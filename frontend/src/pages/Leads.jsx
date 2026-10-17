@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
@@ -169,6 +169,60 @@ export default function Leads() {
 
   const phoneCheck = useMemo(() => validatePhoneForCountry(form.phone, form.phone_country_code), [form.phone, form.phone_country_code]);
   const waCheck = useMemo(() => validateIndianPhone(form.whatsapp), [form.whatsapp]);
+
+  // Type-to-search on the form's own Name fields — on top of, not instead
+  // of, the "Search Existing Customer" box above it. Typing a First Name/
+  // Surname searches the same /customers/search the box uses and offers a
+  // one-click pick, same shape as CustomerResolver's own dropdown.
+  const [nameMatches, setNameMatches] = useState([]);
+  const [showNameMatches, setShowNameMatches] = useState(false);
+  const nameTimer = useRef(null);
+  useEffect(() => {
+    if (!show) return;
+    const q = `${form.first_name} ${form.surname}`.trim();
+    clearTimeout(nameTimer.current);
+    if (q.length < 2) { setNameMatches([]); setShowNameMatches(false); return; }
+    nameTimer.current = setTimeout(async () => {
+      try {
+        const { data } = await api.get(`/customers/search?q=${encodeURIComponent(q)}`);
+        setNameMatches(data);
+        setShowNameMatches(data.length > 0);
+      } catch { setNameMatches([]); setShowNameMatches(false); }
+    }, 350);
+    return () => clearTimeout(nameTimer.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.first_name, form.surname, show]);
+
+  const pickNameMatch = (c) => {
+    setForm((f) => ({ ...f, ...splitLegacyName(c.name), name: c.name, phone: c.phone || f.phone, customer_id: c.id }));
+    setShowNameMatches(false);
+  };
+
+  // Phone-match name-correction prompt: typing in a phone that already
+  // belongs to a saved Lead/Customer under a different name spelling
+  // suggests that name — it never overwrites what the rep typed on its own.
+  const [phoneSuggestion, setPhoneSuggestion] = useState(null);
+  const phoneTimer = useRef(null);
+  useEffect(() => {
+    setPhoneSuggestion(null);
+    if (!show) return;
+    const raw = form.phone.trim();
+    if (!raw || !phoneCheck.valid) return;
+    clearTimeout(phoneTimer.current);
+    phoneTimer.current = setTimeout(async () => {
+      try {
+        const params = new URLSearchParams({ phone: raw, country_code: form.phone_country_code || "+91" });
+        if (editing?.id) params.set("exclude_id", editing.id);
+        const { data } = await api.get(`/leads/phone-lookup?${params.toString()}`);
+        if (data?.found) {
+          const typedName = `${form.first_name} ${form.surname}`.trim();
+          if (data.name && data.name.toLowerCase() !== typedName.toLowerCase()) setPhoneSuggestion(data);
+        }
+      } catch { /* best-effort — never blocks typing */ }
+    }, 400);
+    return () => clearTimeout(phoneTimer.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.phone, form.phone_country_code, phoneCheck.valid, show, editing]);
 
   // /leads?open=<id> (global search, follow-ups) opens that lead's timeline.
   useEffect(() => {
@@ -521,8 +575,28 @@ export default function Leads() {
             <div className="p-5 grid grid-cols-2 gap-4">
               <Fld l="Date" t="date" v={form.date} oc={(v) => setForm({ ...form, date: v })} />
               <div />
-              <Fld l="First Name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="lf-first-name" />
-              <Fld l="Surname *" v={form.surname} oc={(v) => setForm({ ...form, surname: v })} t2="lf-surname" />
+              <div className="relative">
+                <Fld l="First Name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="lf-first-name" />
+              </div>
+              <div className="relative">
+                <Fld l="Surname *" v={form.surname} oc={(v) => setForm({ ...form, surname: v })} t2="lf-surname" />
+                {showNameMatches && (
+                  <div className="absolute z-20 mt-1 left-0 right-0 bg-white border border-[var(--color-border)] rounded-lg shadow-lg max-h-56 overflow-y-auto" data-testid="lf-name-matches">
+                    {nameMatches.map((c) => (
+                      <button key={c.id} type="button" onClick={() => pickNameMatch(c)}
+                        className="w-full text-left px-3 py-2 hover:bg-[var(--color-surface-muted)] border-b border-[var(--color-border)] last:border-0"
+                        data-testid={`lf-name-match-${c.id}`}>
+                        <div className="text-sm font-medium">{c.name}</div>
+                        <div className="text-xs font-mono text-[var(--color-text-muted)]">{c.phone}</div>
+                      </button>
+                    ))}
+                    <button type="button" onClick={() => setShowNameMatches(false)}
+                      className="w-full text-left px-3 py-2 text-xs text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)]">
+                      None of these
+                    </button>
+                  </div>
+                )}
+              </div>
               <div className="col-span-2">
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Phone {!form.check_with_manager && "*"}</label>
                 <div className="flex gap-2">
@@ -550,6 +624,22 @@ export default function Leads() {
                     data-testid="lf-check-with-manager" />
                   Check with manager (phone not available yet)
                 </label>
+                {phoneSuggestion && (
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs bg-amber-50 border border-amber-200 rounded-lg px-3 py-2" data-testid="lf-phone-suggestion">
+                    <span>This phone is already saved as <strong>{phoneSuggestion.name}</strong>. Use that name?</span>
+                    <div className="flex gap-3 shrink-0">
+                      <button type="button" className="font-semibold text-[var(--color-primary)] hover:underline"
+                        onClick={() => { setForm((f) => ({ ...f, ...splitLegacyName(phoneSuggestion.name) })); setPhoneSuggestion(null); }}
+                        data-testid="lf-phone-suggestion-use">
+                        Use this name
+                      </button>
+                      <button type="button" className="text-[var(--color-text-muted)] hover:underline"
+                        onClick={() => setPhoneSuggestion(null)} data-testid="lf-phone-suggestion-dismiss">
+                        Keep mine
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Source</label>
