@@ -64,6 +64,17 @@ const leadDisplayName = (l) => {
   return location ? `${name} - ${location}` : name;
 };
 
+// Has the New Lead form actually been touched? Date/source/stage/priority/
+// country-code all carry real defaults that aren't "the user typed
+// something" — this only looks at fields nobody fills in by just opening
+// the modal, so an accidental close of an untouched form never prompts.
+const isLeadFormDirty = (f) => !!(
+  f.first_name?.trim() || f.surname?.trim() || f.phone?.trim() || f.email?.trim()
+  || f.whatsapp?.trim() || f.location?.trim() || f.address?.trim() || f.map_link?.trim()
+  || f.requirement?.trim() || f.division || f.reference?.trim() || f.attended_by
+  || f.architect_id || (f.value && Number(f.value) !== 0)
+);
+
 // division's label is tenant-configurable (Business Settings → Divisions);
 // buildColumns() below fills it in at render time instead of hardcoding
 // "Division" here.
@@ -94,6 +105,8 @@ export default function Leads() {
   const [detailLead, setDetailLead] = useState(null);   // configurable Detailed Edit
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [abandonPrompt, setAbandonPrompt] = useState(false);   // "Save as draft or discard?" on closing a half-filled New Lead
+  const [draftSaving, setDraftSaving] = useState(false);
   const [users, setUsers] = useState([]);
   const [logLead, setLogLead] = useState(null);
   const { defs: customFieldDefs } = useCustomFields("lead");
@@ -279,7 +292,7 @@ export default function Leads() {
 
   const today = todayIST();
 
-  const openNew = () => { setEditing(null); setForm(empty); setArchDraft(null); setShow(true); };
+  const openNew = () => { setEditing(null); setForm(empty); setArchDraft(null); setAbandonPrompt(false); setShow(true); };
   const openEdit = (l) => {
     setEditing(l);
     const legacy = splitLegacyName(l.name);
@@ -362,6 +375,47 @@ export default function Leads() {
       setSaving(false);
     }
   };
+
+  // Closing a half-filled New Lead (X, backdrop, Cancel) prompts instead of
+  // silently losing what was typed. Editing an existing lead, or an untouched
+  // blank form, closes immediately — nothing to lose either way.
+  const attemptClose = () => {
+    if (!editing && isLeadFormDirty(form)) { setAbandonPrompt(true); return; }
+    setShow(false);
+  };
+  const discardDraft = () => {
+    setAbandonPrompt(false); setShow(false); setEditing(null); setForm(empty); setArchDraft(null);
+  };
+  // Saves whatever was typed as a real (if sparsely filled) lead — filling
+  // in placeholders only for what LeadCreate actually requires server-side
+  // (name, source, reference, and phone unless check_with_manager) — so
+  // nobody loses a half-finished lead just because they got interrupted.
+  const saveDraft = async () => {
+    if (draftSaving) return;
+    setDraftSaving(true);
+    const phone = phoneCheck.valid ? phoneCheck.normalized : "";
+    try {
+      await api.post("/leads", {
+        ...form,
+        first_name: form.first_name.trim() || "Draft",
+        surname: form.surname.trim() || "Lead",
+        source: form.source?.trim() || "Walk-in",
+        reference: form.reference.trim() || "Draft",
+        phone,
+        check_with_manager: form.check_with_manager || !phone,
+        whatsapp: waCheck.valid ? waCheck.normalized : "",
+        email: (form.email || "").trim(),
+      });
+      toast.success("Saved as a draft — come back and finish it later");
+      setAbandonPrompt(false); setShow(false); setEditing(null); setForm(empty); setArchDraft(null);
+      load();
+    } catch (e) {
+      toast.error(formatApiError(e.response?.data?.detail) || "Could not save draft");
+    } finally {
+      setDraftSaving(false);
+    }
+  };
+
   // Sends ONLY the stage — never `{...l, stage}`. `l` is a read-shaped snapshot
   // from the last GET /leads, so resending it whole re-writes every other field
   // from that snapshot: any edit landed since (a rename from this modal, another
@@ -563,11 +617,11 @@ export default function Leads() {
       </div>
 
       {show && (
-        <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center sm:p-4" onClick={() => setShow(false)}>
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center sm:p-4" onClick={attemptClose}>
           <div className="bg-[var(--color-surface)] rounded-t-2xl sm:rounded-xl border border-[var(--color-border)] w-full max-w-xl shadow-2xl max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between px-5 py-4 border-b">
               <h3 className="font-heading font-semibold text-lg">{editing ? "Edit Lead" : "New Lead"}</h3>
-              <button onClick={() => setShow(false)} className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)]"><X size={16} /></button>
+              <button onClick={attemptClose} className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)]"><X size={16} /></button>
             </div>
             <div className="px-5 pt-4">
               <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Search Existing Customer</label>
@@ -788,10 +842,26 @@ export default function Leads() {
               ))}
             </div>
             <div className="px-5 py-4 border-t flex justify-end gap-2">
-              <button className="btn-ghost" onClick={() => setShow(false)}>Cancel</button>
+              <button className="btn-ghost" onClick={attemptClose}>Cancel</button>
               <button className="btn-primary disabled:opacity-60" onClick={save} disabled={saving || !phoneCheck.valid} data-testid="lead-save">
                 {saving ? "Saving…" : editing ? "Save Changes" : "Add Lead"}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {abandonPrompt && (
+        <div className="fixed inset-0 bg-black/60 z-[60] flex items-center justify-center p-4" onClick={() => setAbandonPrompt(false)}>
+          <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] w-full max-w-sm shadow-2xl p-5" onClick={(e) => e.stopPropagation()} data-testid="lead-abandon-prompt">
+            <h4 className="font-heading font-semibold text-base mb-1">Save this lead?</h4>
+            <p className="text-sm text-[var(--color-text-muted)] mb-4">You've started a new lead but haven't saved it. Save what you have as a draft, or discard it.</p>
+            <div className="flex flex-col gap-2">
+              <button className="btn-primary disabled:opacity-60" onClick={saveDraft} disabled={draftSaving} data-testid="lead-abandon-save-draft">
+                {draftSaving ? "Saving…" : "Save as draft"}
+              </button>
+              <button className="btn-ghost text-[var(--color-danger)]" onClick={discardDraft} data-testid="lead-abandon-discard">Discard</button>
+              <button className="btn-ghost" onClick={() => setAbandonPrompt(false)} data-testid="lead-abandon-keep-editing">Keep editing</button>
             </div>
           </div>
         </div>
