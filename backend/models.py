@@ -1127,7 +1127,7 @@ class Document(BaseModel):
     caption: Optional[str] = ""
 
 
-# General Team Board — not tied to one record, unlike the per-record `log`
+# General Discussion Board — not tied to one record, unlike the per-record `log`
 # arrays on Lead/Quote/Project. `parent_id` makes a post a reply in a thread;
 # top-level posts have parent_id == "".
 class DiscussionCreate(BaseModel):
@@ -1409,11 +1409,19 @@ DEFAULT_DIVISIONS = [
 class TenantBusinessProfile(BaseModel):
     model_config = ConfigDict(extra="ignore")
     divisions: List[Division] = Field(default_factory=lambda: [d.model_copy() for d in DEFAULT_DIVISIONS])
+    # What this tenant calls a Division in its own UI — "Division" by default.
+    # A sister entity whose trade doesn't think in "divisions" (e.g. "Product
+    # line", "Brand") renames it here once, in Business Settings, and every
+    # screen that shows the word picks up the new one. The underlying field
+    # name (`division`) and its values (Furniture/MAP/D&W slugs) never change
+    # — this only relabels the word shown next to the picker.
+    division_label: str = "Division"
 
 
 class TenantBusinessProfileUpdate(BaseModel):
     model_config = ConfigDict(extra="ignore")
     divisions: List[Division]
+    division_label: str = "Division"
 
 
 # ------- Projects Execution -------

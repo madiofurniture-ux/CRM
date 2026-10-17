@@ -1,4 +1,4 @@
-"""Tests for the Discussion forum (Team Board): channels, posting, replying,
+"""Tests for the Discussion forum (Discussion Board): channels, posting, replying,
 tenant isolation, and permission gating. Same approach as test_documents.py.
 """
 import asyncio

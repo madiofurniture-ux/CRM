@@ -5972,6 +5972,7 @@ async def get_business_profile(user: dict = Depends(get_current_user)):
 async def update_business_profile(payload: TenantBusinessProfileUpdate,
                                    user: dict = Depends(require_admin)):
     data = payload.model_dump()
+    data["division_label"] = re.sub(r"\s+", " ", str(data.get("division_label") or "")).strip()[:40] or "Division"
     owned = tenancy.scope({}, "business_profiles", user)
     await db.business_profiles.update_one(owned, {"$set": data}, upsert=True)
     return await _get_business_profile(user)
@@ -7520,7 +7521,7 @@ def _survey_division(project: dict) -> str:
     division = ops.normalize_division(project.get("division"))
     if division not in ops.SURVEY_DIVISIONS:
         raise HTTPException(status_code=400, detail=(
-            "Doors & Windows projects use the D&W Survey (openings + BOQ) — open it from D&W Survey."))
+            "Doors & Windows projects use the Site Survey (openings + BOQ) — open it from Site Survey."))
     return division
 
 
@@ -9222,8 +9223,13 @@ async def delete_dw_survey(item_id: str, user: dict = Depends(get_current_user))
 # request. Fixed for consistency; the live behaviour was already correct.
 @api.get("/leads")
 async def list_leads(user: dict = Depends(get_current_user)):
+    # Sort by the lead's own `date` field (what the Date column shows), not
+    # created_at — a lead entered late for an earlier date, or imported from
+    # a CSV with its own dates, would otherwise look shuffled against the
+    # visible column. created_at as the tiebreaker for same-date leads.
     rows = await db.leads.find(
-        tenancy.scope({}, "leads", user), {"_id": 0}).sort("created_at", -1).to_list(5000)
+        tenancy.scope({}, "leads", user), {"_id": 0}).sort(
+        [("date", -1), ("created_at", -1)]).to_list(5000)
     return [_lead_out(r, user) for r in rows]
 @api.get("/payments")
 async def list_payments(user: dict = Depends(get_current_user)):
@@ -11922,7 +11928,7 @@ async def storage_status(user: dict = Depends(require_admin)):
     return await asyncio.to_thread(storage.status)
 
 
-# ------- Discussion forum (Team Board) -------
+# ------- Discussion forum (Discussion Board) -------
 DEFAULT_DISCUSSION_CHANNEL = "General"
 
 

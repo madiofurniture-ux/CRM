@@ -53,7 +53,7 @@ export const ALL_BASEPLATE_SUBNAV = {
   ],
   delivery: [
     { code: "PR", label: "Projects", to: "/projects", page: "projects" },
-    { code: "DW", label: "D&W Survey", to: "/dw-survey", page: "dwsurvey" },
+    { code: "DW", label: "Site Survey", to: "/dw-survey", page: "dwsurvey" },
     { code: "SV", label: "Service & Warranty", to: "/service", page: "projects" },
     { code: "OS", label: "Outstanding", to: "/outstanding", page: "outstanding" },
   ],
@@ -103,7 +103,7 @@ export const ALL_BASEPLATE_SUBNAV = {
     { code: "RP2", label: "Roles & Permissions", to: "/admin/roles-permissions", page: "roles-permissions", adminOnly: true },
     { code: "AU", label: "Audit Trail", to: "/audit", page: "audit-trail", adminOnly: true },
     { code: "RC", label: "Record Chain", to: "/record-chain", page: "record-chain" },
-    { code: "TB", label: "Team Board", to: "/discussions", page: "discussions" },
+    { code: "TB", label: "Discussion Board", to: "/discussions", page: "discussions" },
   ],
   product: [
     { code: "MD", label: "Master Data", to: "/admin/master-data", page: "master-data", adminOnly: true },
@@ -130,7 +130,7 @@ export const ALL_BASEPLATE_TABS = [
 const TAB_FLAGS = { delivery: SHOW_DELIVERY, inventory: SHOW_INVENTORY, finance: SHOW_FINANCE };
 
 // Individual sub-nav items gated per-module, same reasoning as TAB_FLAGS.
-// Record Chain/Team Board live inside the always-visible "control" tab;
+// Record Chain/Discussion Board live inside the always-visible "control" tab;
 // Reports/Executive Analytics inside the always-visible "overview" tab —
 // hence per-item rather than per-tab gating for these. The two Incentives
 // entries (IN/IN2) share SHOW_INCENTIVES.

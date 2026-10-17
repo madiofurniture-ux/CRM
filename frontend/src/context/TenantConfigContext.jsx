@@ -17,6 +17,10 @@ const FALLBACK_DIVISIONS = [
  * until the next full page load. */
 export function TenantConfigProvider({ children }) {
   const [divisions, setDivisions] = useState(FALLBACK_DIVISIONS);
+  // What this tenant calls "Division" in its own UI — renamed once in
+  // Business Settings (division_label on the business profile), picked up
+  // everywhere the word is shown. Defaults to "Division".
+  const [divisionLabel, setDivisionLabel] = useState("Division");
   const [loading, setLoading] = useState(true);
 
   const reload = useCallback(async () => {
@@ -27,6 +31,7 @@ export function TenantConfigProvider({ children }) {
     try {
       const { data } = await api.get("/settings/business-profile");
       if (data?.divisions?.length) setDivisions(data.divisions);
+      if (data?.division_label) setDivisionLabel(data.division_label);
       return data;
     } catch {
       return null; // keep the fallback roster
@@ -38,16 +43,17 @@ export function TenantConfigProvider({ children }) {
   useEffect(() => { reload(); }, [reload]);
 
   return (
-    <TenantConfigContext.Provider value={{ divisions, loading, reload, setDivisions }}>
+    <TenantConfigContext.Provider value={{ divisions, divisionLabel, loading, reload, setDivisions }}>
       {children}
     </TenantConfigContext.Provider>
   );
 }
 
-/** Division roster + custom stage labels for the signed-in tenant. */
+/** Division roster + custom stage labels + this tenant's own word for
+ * "Division" (divisionLabel) for the signed-in tenant. */
 export function useTenantConfig() {
   return useContext(TenantConfigContext) || {
-    divisions: FALLBACK_DIVISIONS, loading: false,
+    divisions: FALLBACK_DIVISIONS, divisionLabel: "Division", loading: false,
     reload: async () => null, setDivisions: () => {},
   };
 }
