@@ -198,7 +198,7 @@ export default function Projects() {
 
   const openEdit = (p) => {
     setEditing(p);
-    setForm({ ...emptyForm, ...p });
+    setForm({ ...emptyForm, start_date: "", target_date: "", ...p });   // a saved project keeps its own dates; today is for new ones only
     setShowModal(true);
   };
 

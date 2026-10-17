@@ -1812,6 +1812,8 @@ class PaymentBase(BaseModel):
     against_quote_no: Optional[str] = ""
     phone: Optional[str] = ""
     remarks: Optional[str] = ""
+    # Client-generated id for one "Record payment" attempt, kept across retries: the same id twice saves once.
+    request_id: Optional[str] = ""
 
 class PaymentCreate(PaymentBase):
     pass

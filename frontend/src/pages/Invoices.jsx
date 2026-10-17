@@ -1,4 +1,5 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useRef, useState, useMemo } from "react";
+import { newRequestId } from "@/lib/requestId";
 import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
 import api from "@/lib/api";
@@ -392,13 +393,14 @@ function RecordPayment({ invoice, onClose, onSaved }) {
   const [date, setDate] = useState(todayIST());
   const [mode, setMode] = useState("Bank");
   const [busy, setBusy] = useState(false);
+  const requestId = useRef(newRequestId());     // same id if this save is retried, so the payment is recorded once
   const save = async () => {
     if (busy || !(amount > 0)) return;
     setBusy(true);
     try {
       await api.post("/payments", {
         date, amount, mode, direction: "In", kind: amount >= invoice.balance ? "Final" : "Part",
-        phone: invoice.phone || "", remarks: `Invoice ${invoice.invoice_no}`,
+        phone: invoice.phone || "", remarks: `Invoice ${invoice.invoice_no}`, request_id: requestId.current,
         // A sale-linked invoice's money is tracked on the sale.
         ...(invoice.sale_id ? { against_sale_id: invoice.sale_id } : { against_invoice_id: invoice.id }),
       });

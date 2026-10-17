@@ -81,3 +81,19 @@ test("a server refusal is shown and the dialog stays open", async () => {
   expect(document.body.textContent).toContain("Email");
   expect(onClose).not.toHaveBeenCalled();
 });
+
+test("closing with typed-in changes asks first, and cancelling keeps them", async () => {
+  api.get.mockResolvedValue(config([f("name")]));
+  const onClose = jest.fn();
+  const confirm = jest.spyOn(window, "confirm").mockReturnValue(false);
+  await mount(<FormDialog module="lead" endpoint="leads" onClose={onClose} />);
+  await click([...document.querySelectorAll("button")].find((b) => b.textContent === "Cancel"));
+  expect(confirm).not.toHaveBeenCalled();                  // nothing typed yet: closes without asking
+  expect(onClose).toHaveBeenCalledTimes(1);
+  await change(document.querySelector("[data-testid=ff-name]"), "Ravi");
+  await click([...document.querySelectorAll("button")].find((b) => b.textContent === "Cancel"));
+  expect(confirm).toHaveBeenCalled();
+  expect(onClose).toHaveBeenCalledTimes(1);                // declined: still open, text still there
+  expect(document.querySelector("[data-testid=ff-name]").value).toBe("Ravi");
+  confirm.mockRestore();
+});

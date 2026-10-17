@@ -245,6 +245,13 @@ export default function Leads() {
     const l = rows.find((r) => r.id === id);
     if (l) setLogLead(l);
   }, [searchParams, rows]);
+  // /leads?quick=1 (the sidebar's "Quick add lead") opens the Quick Add form once and tidies the address.
+  useEffect(() => {
+    if (searchParams.get("quick") !== "1") return;
+    if (canCreate) setQuickAdd(true);
+    searchParams.delete("quick");
+    setSearchParams(searchParams, { replace: true });
+  }, [searchParams]);   // eslint-disable-line react-hooks/exhaustive-deps
   const closeLog = () => {
     setLogLead(null);
     if (searchParams.get("open")) { searchParams.delete("open"); setSearchParams(searchParams, { replace: true }); }
@@ -297,7 +304,7 @@ export default function Leads() {
     setEditing(l);
     const legacy = splitLegacyName(l.name);
     setForm({
-      ...empty, ...l,
+      ...empty, follow_up_date: "", ...l,
       first_name: l.first_name || legacy.first_name,
       surname: l.surname || legacy.surname,
       phone_country_code: l.phone_country_code || "+91",
@@ -917,7 +924,15 @@ export default function Leads() {
       {quickAdd && (
         <FormDialog module="lead" endpoint="leads" title="Quick add lead" onClose={() => setQuickAdd(false)} onSaved={() => load()}
                     fullFormLabel="Open full form"
-                    onOpenFullForm={(v) => { setQuickAdd(false); setEditing(null); setArchDraft(null); setForm({ ...empty, ...Object.fromEntries(Object.entries(v).filter(([k, x]) => !k.startsWith("custom:") && x !== "")) }); setShow(true); }} />
+                    onOpenFullForm={(v) => {
+                      setQuickAdd(false); setEditing(null); setArchDraft(null);
+                      const clean = Object.fromEntries(Object.entries(v).filter(([k, x]) => !k.startsWith("custom:") && x !== ""));
+                      // Quick Add is still a single Name field (forms-engine config) — split
+                      // it so the full form's now-mandatory First Name/Surname aren't blank.
+                      const legacy = splitLegacyName(clean.name);
+                      setForm({ ...empty, ...clean, first_name: clean.first_name || legacy.first_name, surname: clean.surname || legacy.surname });
+                      setShow(true);
+                    }} />
       )}
       {detailLead && (
         <FormDialog module="lead" endpoint="leads" record={detailLead} title={`Details — ${detailLead.name || "lead"}`} onClose={() => setDetailLead(null)} onSaved={() => load()} />

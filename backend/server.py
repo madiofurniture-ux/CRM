@@ -2168,6 +2168,17 @@ async def normalize_visitor(doc: dict, existing: dict | None, user: dict) -> Non
         doc["remarks"] = _shape_remarks(doc["remarks"])
 
 
+def _canon_date(value, label: str) -> str:
+    """A date field's value as YYYY-MM-DD. The app's date parser also reads day-first text from older data ("31-12-2026"); that is
+    accepted on the way in but stored in one form, so string comparisons and sorting stay right. Blank stays blank."""
+    if value in (None, ""):
+        return ""
+    parsed = lc.parse_date(value)
+    if not parsed:
+        raise HTTPException(status_code=400, detail=f"{label} must be a valid date (YYYY-MM-DD)")
+    return parsed.isoformat()
+
+
 async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
     """Leads are this app's customer-intake record, so this is where phone
     uniqueness is enforced (see _reject_duplicate_phone)."""
@@ -2216,8 +2227,8 @@ async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
         raise HTTPException(status_code=400, detail=str(e))
     if doc.get("whatsapp") and not (existing is not None and doc["whatsapp"] == existing.get("whatsapp")):
         doc["whatsapp"] = _phone_or_400(doc["whatsapp"])
-    if doc.get("follow_up_date") and not lc.parse_date(doc["follow_up_date"]):
-        raise HTTPException(status_code=400, detail="follow_up_date must be a valid date (YYYY-MM-DD)")
+    if "follow_up_date" in doc:
+        doc["follow_up_date"] = _canon_date(doc["follow_up_date"], "follow_up_date")
     for k in ("next_action", "location", "requirement", "address", "map_link"):
         if k in doc and doc[k] is not None:
             doc[k] = str(doc[k]).strip()[:500]
@@ -2512,6 +2523,8 @@ async def _sync_lead_followup_task(lead: dict, user: dict):
         if existing.get("due_date") != due or existing.get("done"):
             await db.tasks.update_one(owned, {"$set": {"due_date": due, "done": False}})
         return
+    # One follow-up task per lead (the date on the lead is the source of truth). An upsert on the same key keeps two requests
+    # that arrive together from each inserting their own.
     task = {
         "id": new_id(), "created_at": now_iso(),
         "title": f"Follow up — {lead.get('name', '')}", "priority": "Medium",
@@ -2521,7 +2534,7 @@ async def _sync_lead_followup_task(lead: dict, user: dict):
     }
     stamp_fy(task, "tasks")
     tenancy.stamp(task, "tasks", user)
-    await db.tasks.insert_one(dict(task))
+    await db.tasks.update_one(owned, {"$setOnInsert": {k: v for k, v in task.items() if k not in owned}}, upsert=True)
 
 
 async def _notify_quote_created(doc: dict, user: dict):
@@ -2784,8 +2797,14 @@ async def normalize_call(doc: dict, existing: dict | None, user: dict) -> None:
     else:
         doc.pop("lead_id", None)        # only /calls/{id}/convert links a lead
         doc.pop("by_user_id", None)
-    if doc.get("outcome") and doc.get("outcome") != "Callback" and "callback_date" not in doc:
-        doc["callback_date"] = ""
+    # A callback date means something only when the outcome is Callback; anything else carries none (a form that always sends
+    # its date field must not leave a call looking as if a callback were booked).
+    if existing is None or "outcome" in doc or "callback_date" in doc:
+        outcome = doc["outcome"] if "outcome" in doc else (existing or {}).get("outcome")
+        if outcome != "Callback":
+            doc["callback_date"] = ""
+        elif "callback_date" in doc:
+            doc["callback_date"] = _canon_date(doc["callback_date"], "callback_date")
 
 
 make_crud(api, "calls", "calls", CallCreate, Call, module="calls", owner_field="by_user",
@@ -4034,7 +4053,7 @@ async def normalize_invoice(doc: dict, existing: dict | None, user: dict) -> Non
         doc.update(lc.invoice_totals(lines, bool(is_igst)))
     doc.pop("paid", None)
     doc.pop("balance", None)
-    for f in ("stock_posted", "stock_warnings", "source", "tally_guid"):   # server-owned
+    for f in ("stock_posted", "stock_warnings", "source", "tally_guid", "tally_push"):   # server-owned
         doc.pop(f, None)
     if prev.get("source") == "tally":
         raise HTTPException(status_code=400, detail="This invoice comes from Tally; change it in Tally and it will refresh here.")
@@ -5140,13 +5159,7 @@ async def tally_imports_list(limit: int = 100, user: dict = Depends(get_current_
 async def tally_ingest(payload: dict, x_tally_key: str = Header(default="")):
     """Where the connector posts {kind, items, company}. Authenticated by the
     connector key only; acts inside that key's company."""
-    if not x_tally_key.startswith("mtc_"):
-        raise HTTPException(status_code=401, detail="Connector key missing")
-    rec = await db.tally_connector_keys.find_one({"key_hash": _connector_key_hash(x_tally_key), "revoked": False},
-                                                 {"_id": 0})
-    if not rec or not rec.get("tenant_id"):
-        raise HTTPException(status_code=401, detail="Connector key not recognised or revoked")
-    user = _tally_connector_user(rec["tenant_id"])
+    rec, user = await _tally_connector_from_key(x_tally_key)
     kind = str((payload or {}).get("kind") or "")
     try:
         records, errors = ti.validate_batch(kind, (payload or {}).get("items"))
@@ -5247,6 +5260,29 @@ async def _ingest_ledgers(records: list, user: dict, counts: dict, errors: list)
             counts["skipped"] += 1
 
 
+async def _is_own_voucher(rec: dict, kind: str, user: dict) -> bool:
+    """A voucher the CRM itself put into Tally (CRM → Tally outbox). Recognised by Tally's REMOTEID, or, from a connector
+    too old to send it, by the voucher number of a CRM record that the outbox marked as sent. Records its Tally GUID."""
+    coll = "invoices" if kind == "invoice" else "payments"
+    own = tally.parse_remote_id(rec.get("remote_id", ""))
+    doc = None
+    if own and own[0] == kind:
+        doc = await db[coll].find_one(tenancy.scope({"id": own[1]}, coll, user), {"_id": 0, "id": 1})
+        if not doc:
+            return True                       # ours, but the CRM record is gone: still never import it as new money
+    else:
+        number = rec.get("invoice_no") if kind == "invoice" else rec.get("voucher_no")
+        field = "invoice_no" if kind == "invoice" else "payment_id"
+        if number:
+            doc = await db[coll].find_one(tenancy.scope({field: number, "tally_push.status": "sent",
+                                                         "source": {"$ne": "tally"}}, coll, user), {"_id": 0, "id": 1})
+    if not doc:
+        return False
+    await db[coll].update_one(tenancy.scope({"id": doc["id"]}, coll, user),
+                              {"$set": {"tally_push.confirmed_guid": rec.get("guid", ""), "tally_push.confirmed_at": now_iso()}})
+    return True
+
+
 async def _ingest_sales_vouchers(records: list, user: dict, counts: dict, errors: list) -> None:
     by_name, by_gstin = await _customer_index(user)
     items = await db.inventory.find(tenancy.scope({}, "inventory", user),
@@ -5258,6 +5294,9 @@ async def _ingest_sales_vouchers(records: list, user: dict, counts: dict, errors
                 item_by_name.setdefault(ti.name_key(n), i.get("sku", ""))
     for rec in records:
         try:
+            if await _is_own_voucher(rec, "invoice", user):
+                counts["skipped"] += 1         # a CRM invoice the connector posted to Tally: already here
+                continue
             owned_guid = tenancy.scope({"tally_guid": rec["guid"]}, "invoices", user)
             existing = await db.invoices.find_one(owned_guid, {"_id": 0})
             if not existing:
@@ -5305,6 +5344,9 @@ async def _ingest_receipts(records: list, user: dict, counts: dict, errors: list
                                           {"payment_id": 1, "_id": 0}).to_list(50000)
     for rec in records:
         try:
+            if await _is_own_voucher(rec, "receipt", user):
+                counts["skipped"] += 1         # a CRM receipt posted to Tally: importing it would count the money twice
+                continue
             owned = tenancy.scope({"tally_row_key": rec["row_key"]}, "payments", user)
             prior = await db.payments.find_one(owned, {"_id": 0})
             if rec["cancelled"]:
@@ -5690,6 +5732,17 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
     record = await coll.find_one(owned, {"_id": 0})
     if not record:
         raise HTTPException(status_code=404, detail="Not found")
+    if entity == "lead":
+        # The lead timeline writes to the lead: the same view / edit rights and own-or-team scope as the lead itself.
+        roles = await _require_permission("leads", "view", user)
+        owners = await _scope_owners(user, roles, "leads")
+        if owners is not None and record.get("assigned_to") not in owners:
+            raise HTTPException(status_code=404, detail="Not found")
+        if payload.get("next_follow_up"):
+            await _require_permission("leads", "edit", user)
+    rid = str(payload.get("request_id") or "").strip()[:64]
+    if rid and any(e.get("rid") == rid for e in record.get("log") or []):
+        return record                    # the same submission arriving again (a retry): already saved, nothing more to do
     # Snapped to a star bucket here too: a log entry's confidence is
     # denormalized onto the quote itself below, so an unsnapped value would
     # land on the record and defeat the validator on QuoteCreate.
@@ -5702,6 +5755,8 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
         "text": text, "confidence_level": confidence,
         "kind": str(payload.get("kind") or "note"),
     }
+    if rid:
+        entry["rid"] = rid
     update = {"$push": {"log": entry}}
     # Denormalized onto the quote itself (not just the log entry) so the
     # follow-up dashboard can bucket by date without scanning every quote's
@@ -5717,9 +5772,7 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
     if entity == "lead" and payload.get("next_follow_up"):
         # A follow-up scheduled from the lead's timeline IS the lead's follow-up date: the Follow-ups screen,
         # the Follow-up task and the pipeline all read follow_up_date.
-        due = str(payload["next_follow_up"]).strip()
-        if not lc.parse_date(due):
-            raise HTTPException(status_code=400, detail="next_follow_up must be a valid date (YYYY-MM-DD)")
+        due = _canon_date(str(payload["next_follow_up"]).strip(), "next_follow_up")
         update["$set"] = {"follow_up_date": due, "updated_at": now_iso()}
     await coll.update_one(owned, update)
     record["log"] = record.get("log", []) + [entry]
@@ -5727,6 +5780,309 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
     if entity == "lead" and "follow_up_date" in update.get("$set", {}):
         await _sync_lead_followup_task(record, user)
     return record
+
+
+# ---------- CRM → Tally outbox (sales invoices, customer receipts) ----------
+# Tally runs on the office computer, which the cloud CRM cannot reach, so CRM → Tally works like the pull: the CRM
+# queues ready-made Tally vouchers here and the office connector collects them (GET /tally/outbox), posts each to its
+# local Tally and reports back (POST /tally/outbox/{id}/result). Nothing is sent until a finance user queues it, and
+# nothing is marked "in Tally" until Tally itself has answered. Livekeeping reads Tally, so whatever reaches Tally this
+# way also shows in Livekeeping; there is no separate Livekeeping link (it publishes no API to post to).
+TALLY_OUTBOX_ORDER = {"ledger": 0, "invoice": 1, "receipt": 2}
+TALLY_OUTBOX_LEASE_SECONDS = 600
+
+
+async def _tally_connector_from_key(x_tally_key: str) -> tuple[dict, dict]:
+    if not str(x_tally_key or "").startswith("mtc_"):
+        raise HTTPException(status_code=401, detail="Connector key missing")
+    rec = await db.tally_connector_keys.find_one({"key_hash": _connector_key_hash(x_tally_key), "revoked": False},
+                                                 {"_id": 0})
+    if not rec or not rec.get("tenant_id"):
+        raise HTTPException(status_code=401, detail="Connector key not recognised or revoked")
+    return rec, _tally_connector_user(rec["tenant_id"])
+
+
+async def _tally_mapping(user: dict) -> dict | None:
+    conn = await db.tally_connections.find_one(tenancy.scope({}, "tally_connections", user), {"_id": 0, "mapping": 1})
+    return (conn or {}).get("mapping") or None
+
+
+@api.get("/finance/tally/mapping")
+async def get_tally_mapping(user: dict = Depends(get_current_user)):
+    await _require_permission("cashbook", "view", user)
+    return {"mapping": await _tally_mapping(user), "receipt_modes": list(tally.RECEIPT_MODES)}
+
+
+@api.put("/finance/tally/mapping")
+async def set_tally_mapping(payload: dict, user: dict = Depends(get_current_user)):
+    await _require_permission("cashbook", "approve", user)
+    try:
+        mapping = tally.validate_mapping((payload or {}).get("mapping"))
+    except tally.MappingError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    owned = tenancy.scope({}, "tally_connections", user)
+    if await db.tally_connections.find_one(owned, {"_id": 1}):
+        await db.tally_connections.update_one(owned, {"$set": {"mapping": mapping, "updated_at": now_iso()}})
+    else:
+        doc = {"id": new_id(), "created_at": now_iso(), "updated_at": now_iso(), "company": TALLY_COMPANY,
+               "endpoint_url": TALLY_URL, "mapping": mapping}
+        tenancy.stamp(doc, "tally_connections", user)
+        await db.tally_connections.insert_one(dict(doc))
+    await _audit("tally.mapping_saved", user, "Tally ledger mapping updated")
+    return {"mapping": mapping}
+
+
+def _invoice_push_payload(inv: dict) -> dict:
+    keys = ("invoice_no", "date", "customer", "gstin", "place_of_supply", "subtotal", "cgst", "sgst", "igst",
+            "round_off", "total", "line_items", "notes")
+    return {k: inv.get(k) for k in keys}
+
+
+async def _outbox_last(user: dict, kind: str, source_id: str, status) -> dict | None:
+    q = {"kind": kind, "source_id": source_id, "status": status}
+    return await db.tally_outbox.find_one(tenancy.scope(q, "tally_outbox", user), {"_id": 0}, sort=[("queued_at", -1)])
+
+
+async def _outbox_put(user: dict, *, kind: str, source_id: str, ref: str, xml: str, payload: dict) -> str:
+    """Queue one voucher/master unless the same content already reached Tally. A still-pending item for the same record
+    is replaced (only the latest version is ever sent). Returns queued / unchanged / replaced."""
+    chash = tally.content_hash(payload)
+    sent = await _outbox_last(user, kind, source_id, "sent")
+    if sent and sent.get("content_hash") == chash:
+        return "unchanged"
+    pending = await _outbox_last(user, kind, source_id, {"$in": ["pending", "failed"]})
+    now = now_iso()
+    fields = {"xml": xml, "content_hash": chash, "ref": ref, "status": "pending", "queued_at": now,
+              "queued_by": user.get("name", ""), "message": "", "leased_until": ""}
+    if pending:
+        await db.tally_outbox.update_one(tenancy.scope({"id": pending["id"]}, "tally_outbox", user), {"$set": fields})
+        return "replaced"
+    doc = {"id": new_id(), "kind": kind, "source_id": source_id, "attempts": 0, "created_at": now, **fields}
+    tenancy.stamp(doc, "tally_outbox", user)
+    await db.tally_outbox.insert_one(dict(doc))
+    return "queued"
+
+
+async def _party_for(user: dict, *, customer_id: str = "", name: str = "") -> tuple[str, dict]:
+    """The customer's Tally ledger name (the name Tally already knows them by, when the pull matched one) and details."""
+    cust = None
+    if customer_id:
+        cust = await db.customers.find_one(tenancy.scope({"id": customer_id}, "customers", user), {"_id": 0})
+    ledger = ((cust or {}).get("tally_ledger_name") or (cust or {}).get("name") or name or "").strip()
+    return ledger, cust or {}
+
+
+async def _queue_party_ledger(user: dict, ledger: str, cust: dict, mapping: dict, company: str) -> None:
+    if (cust or {}).get("tally_ledger_name"):
+        return                                    # the pull found this ledger in Tally already
+    details = {"gstin": cust.get("gstin", ""), "phone": cust.get("phone", ""), "address": cust.get("address", "")}
+    xml = tally.build_party_ledger_xml(ledger, details, mapping["debtor_group"], company)
+    await _outbox_put(user, kind="ledger", source_id=ti.name_key(ledger), ref=ledger, xml=xml,
+                      payload={"name": ledger, **details})
+
+
+async def _queue_invoice(inv: dict, user: dict, mapping: dict, company: str) -> dict:
+    ref = inv.get("invoice_no", "")
+    if inv.get("source") == "tally":
+        return {"ref": ref, "status": "skipped", "message": "came from Tally"}
+    if inv.get("status") == "Cancelled":
+        sent = await _outbox_last(user, "invoice", inv["id"], "sent")
+        return {"ref": ref, "status": "manual" if sent else "skipped",
+                "message": "already in Tally: cancel it in Tally by hand" if sent else "cancelled before it reached Tally"}
+    if inv.get("status") not in ("Sent", "Paid"):
+        return {"ref": ref, "status": "skipped", "message": f"status {inv.get('status') or 'Draft'}: issue it first"}
+    party, cust = await _party_for(user, customer_id=inv.get("customer_id", ""), name=inv.get("customer", ""))
+    try:
+        alter = bool(await _outbox_last(user, "invoice", inv["id"], "sent"))
+        xml = tally.build_sales_invoice_xml({**inv, "customer": party}, mapping, company, alter=alter)
+    except ValueError as e:
+        return {"ref": ref, "status": "error", "message": str(e)}
+    await _queue_party_ledger(user, party, cust or {"name": party, "gstin": inv.get("gstin", ""),
+                                                    "phone": inv.get("phone", ""), "address": inv.get("billing_address", "")},
+                              mapping, company)
+    status = await _outbox_put(user, kind="invoice", source_id=inv["id"], ref=ref, xml=xml,
+                               payload={**_invoice_push_payload(inv), "party": party})
+    return {"ref": ref, "status": status, "message": ""}
+
+
+async def _queue_receipt(pay: dict, user: dict, mapping: dict, company: str) -> dict:
+    ref = pay.get("payment_id") or pay.get("id")
+    if pay.get("source") == "tally":
+        return {"ref": ref, "status": "skipped", "message": "came from Tally"}
+    if (pay.get("direction") or "In") != "In":
+        return {"ref": ref, "status": "skipped", "message": "only money received goes to Tally"}
+    inv = None
+    if pay.get("against_invoice_id"):
+        inv = await db.invoices.find_one(tenancy.scope({"id": pay["against_invoice_id"]}, "invoices", user), {"_id": 0})
+    elif pay.get("against_sale_id"):
+        inv = await db.invoices.find_one(tenancy.scope({"sale_id": pay["against_sale_id"], "status": {"$ne": "Cancelled"}},
+                                                       "invoices", user), {"_id": 0})
+    party, cust = await _party_for(user, customer_id=pay.get("customer_id") or (inv or {}).get("customer_id", ""),
+                                   name=(inv or {}).get("customer") or pay.get("party", ""))
+    try:
+        alter = bool(await _outbox_last(user, "receipt", pay["id"], "sent"))
+        xml = tally.build_receipt_xml(pay, party, mapping, company, invoice_no=(inv or {}).get("invoice_no", ""), alter=alter)
+    except ValueError as e:
+        return {"ref": ref, "status": "error", "message": str(e)}
+    await _queue_party_ledger(user, party, cust or {"name": party}, mapping, company)
+    payload = {k: pay.get(k) for k in ("date", "amount", "mode", "direction", "remarks")}
+    status = await _outbox_put(user, kind="receipt", source_id=pay["id"], ref=ref, xml=xml,
+                               payload={**payload, "party": party, "invoice_no": (inv or {}).get("invoice_no", "")})
+    return {"ref": ref, "status": status, "message": ""}
+
+
+@api.post("/finance/tally/outbox/queue")
+async def tally_outbox_queue(payload: dict, user: dict = Depends(get_current_user)):
+    """Queue invoices or receipts for the connector. {kind: invoice|receipt, ids: [...]} or {kind, from: YYYY-MM-DD}.
+    Each record is reported: queued / replaced / unchanged / skipped (why) / error (why) / manual."""
+    await _require_permission("cashbook", "approve", user)
+    kind = str((payload or {}).get("kind") or "")
+    if kind not in ("invoice", "receipt"):
+        raise HTTPException(status_code=400, detail="kind must be invoice or receipt")
+    mapping = await _tally_mapping(user)
+    if not mapping:
+        raise HTTPException(status_code=409, detail="Set the Tally ledger names first (Finance → Tally → Ledger mapping).")
+    company = (await _tally_connection(user))["company"]
+    ids = [str(i) for i in ((payload or {}).get("ids") or [])][:500]
+    since = _canon_date((payload or {}).get("from") or "", "from")
+    coll = "invoices" if kind == "invoice" else "payments"
+    q = {"id": {"$in": ids}} if ids else ({"date": {"$gte": since}} if since else None)
+    if q is None:
+        raise HTTPException(status_code=400, detail="Give ids or a from date")
+    rows = await db[coll].find(tenancy.scope(q, coll, user), {"_id": 0}).sort("date", 1).to_list(500)
+    fn = _queue_invoice if kind == "invoice" else _queue_receipt
+    results = [{"id": r["id"], **(await fn(r, user, mapping, company))} for r in rows]
+    counts = {}
+    for r in results:
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+    await _audit("tally.outbox_queued", user, f"{kind}: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+    return {"results": results, "counts": counts}
+
+
+@api.get("/finance/tally/outbox")
+async def tally_outbox_list(status: str = "", user: dict = Depends(get_current_user)):
+    await _require_permission("cashbook", "view", user)
+    q = {"status": status} if status else {}
+    rows = await db.tally_outbox.find(tenancy.scope(q, "tally_outbox", user), {"_id": 0, "xml": 0}) \
+        .sort("queued_at", -1).to_list(500)
+    counts = {}
+    for r in await db.tally_outbox.find(tenancy.scope({}, "tally_outbox", user), {"_id": 0, "status": 1}).to_list(20000):
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+    return {"items": rows, "counts": counts}
+
+
+@api.post("/finance/tally/outbox/{item_id}/retry")
+async def tally_outbox_retry(item_id: str, user: dict = Depends(get_current_user)):
+    await _require_permission("cashbook", "approve", user)
+    owned = tenancy.scope({"id": item_id, "status": "failed"}, "tally_outbox", user)
+    res = await db.tally_outbox.update_one(owned, {"$set": {"status": "pending", "leased_until": "", "message": ""}})
+    if not res.matched_count:
+        raise HTTPException(status_code=404, detail="No failed item with that id")
+    await _audit("tally.outbox_retry", user, item_id)
+    return {"ok": True}
+
+
+@api.get("/tally/outbox")
+async def tally_outbox_collect(limit: int = 50, x_tally_key: str = Header(default="")):
+    """For the office connector: the next vouchers to post to Tally, ledgers first. Each is leased for ten minutes so a
+    connector that stops half-way does not lose them, and two connectors do not post the same one."""
+    from datetime import datetime, timedelta, timezone
+    rec, user = await _tally_connector_from_key(x_tally_key)
+    now = datetime.now(timezone.utc)
+    lease = (now + timedelta(seconds=TALLY_OUTBOX_LEASE_SECONDS)).isoformat()
+    q = {"status": "pending", "$or": [{"leased_until": ""}, {"leased_until": {"$lt": now.isoformat()}}]}
+    rows = await db.tally_outbox.find(tenancy.scope(q, "tally_outbox", user), {"_id": 0}).to_list(2000)
+    rows.sort(key=lambda r: (TALLY_OUTBOX_ORDER.get(r["kind"], 9), r.get("queued_at", "")))
+    out = []
+    for r in rows[:max(1, min(limit, 200))]:
+        await db.tally_outbox.update_one(tenancy.scope({"id": r["id"]}, "tally_outbox", user), {"$set": {"leased_until": lease}})
+        out.append({"id": r["id"], "kind": r["kind"], "ref": r.get("ref", ""), "xml": r["xml"]})
+    await db.tally_connector_keys.update_one({"id": rec["id"], "tenant_id": rec["tenant_id"]},
+                                             {"$set": {"last_used_at": now_iso()}})
+    return {"items": out}
+
+
+@api.post("/tally/outbox/{item_id}/result")
+async def tally_outbox_result(item_id: str, payload: dict, x_tally_key: str = Header(default="")):
+    """The connector reports what Tally said. Reporting twice is harmless; a sent item stays sent."""
+    _, user = await _tally_connector_from_key(x_tally_key)
+    owned = tenancy.scope({"id": item_id}, "tally_outbox", user)
+    item = await db.tally_outbox.find_one(owned, {"_id": 0, "xml": 0})
+    if not item:
+        raise HTTPException(status_code=404, detail="Unknown outbox item")
+    if item["status"] == "sent":
+        return {"status": "sent"}
+    message = str((payload or {}).get("message") or "")[:500]
+    accepted = bool((payload or {}).get("accepted")) or (item["kind"] == "ledger" and tally.is_already_exists(message))
+    now = now_iso()
+    status = "sent" if accepted else "failed"
+    await db.tally_outbox.update_one(owned, {"$set": {"status": status, "message": message, "leased_until": "",
+                                                       "sent_at": now if accepted else ""}, "$inc": {"attempts": 1}})
+    coll = {"invoice": "invoices", "receipt": "payments"}.get(item["kind"])
+    if coll:
+        await db[coll].update_one(tenancy.scope({"id": item["source_id"]}, coll, user), {"$set": {"tally_push": {
+            "status": status, "at": now, "message": message, "outbox_id": item_id}}})
+    return {"status": status}
+
+
+# ---------- Receivables ageing ----------
+AGEING_BUCKETS = (("current", "Not yet due"), ("d1_30", "1–30 days"), ("d31_60", "31–60 days"),
+                  ("d61_90", "61–90 days"), ("d90_plus", "Over 90 days"))
+
+
+def _ageing_bucket(days_overdue: int) -> str:
+    if days_overdue <= 0:
+        return "current"
+    if days_overdue <= 30:
+        return "d1_30"
+    if days_overdue <= 60:
+        return "d31_60"
+    if days_overdue <= 90:
+        return "d61_90"
+    return "d90_plus"
+
+
+@api.get("/finance/receivables")
+async def receivables_ageing(basis: str = "due", as_of: str = "", user: dict = Depends(get_current_user)):
+    """Who owes what, by age. Source: issued invoices (Sent / Paid; Draft and Cancelled are not receivables) with a balance
+    left, CRM and Tally alike. basis=due ages from the due date (an invoice without one is aged from its date and flagged);
+    basis=invoice ages from the invoice date. Sums are in paise, so the buckets add up exactly to the total."""
+    from datetime import date
+    await _require_any_permission(RECEIPT_MODULES, "view", user, company_wide=True)
+    if basis not in ("due", "invoice"):
+        raise HTTPException(status_code=400, detail="basis must be due or invoice")
+    day = lc.parse_date(_canon_date(as_of, "as_of")) if as_of else date.today()
+    rows = await db.invoices.find(tenancy.scope({"status": {"$in": ["Sent", "Paid"]}}, "invoices", user),
+                                  {"_id": 0, "id": 1, "invoice_no": 1, "date": 1, "due_date": 1, "customer": 1,
+                                   "customer_id": 1, "total": 1, "paid": 1, "balance": 1, "source": 1}).to_list(50000)
+    totals = {k: 0 for k, _ in AGEING_BUCKETS}
+    by_customer: dict = {}
+    items = []
+    for inv in rows:
+        bal = tally.paise(inv.get("balance"))
+        if bal <= 0:
+            continue
+        no_due = basis == "due" and not inv.get("due_date")
+        start = lc.parse_date(inv.get("date") if (basis == "invoice" or no_due) else inv.get("due_date"))
+        overdue = (day - start).days if start else 0
+        bucket = _ageing_bucket(overdue)
+        totals[bucket] += bal
+        key = inv.get("customer_id") or ti.name_key(inv.get("customer", ""))
+        c = by_customer.setdefault(key, {"customer": inv.get("customer", ""), "customer_id": inv.get("customer_id", ""),
+                                         **{k: 0 for k, _ in AGEING_BUCKETS}, "total": 0, "invoices": 0})
+        c[bucket] += bal
+        c["total"] += bal
+        c["invoices"] += 1
+        items.append({**{k: inv.get(k) for k in ("id", "invoice_no", "date", "due_date", "customer", "customer_id", "source")},
+                      "balance": tally.rupees(bal), "days_overdue": max(0, overdue), "bucket": bucket,
+                      "no_due_date": no_due})
+    as_r = lambda d: {k: tally.rupees(v) if isinstance(v, int) and k not in ("invoices",) else v for k, v in d.items()}  # noqa: E731
+    customers = sorted(by_customer.values(), key=lambda c: -c["total"])
+    return {"as_of": day.isoformat(), "basis": basis, "currency": "INR", "buckets": [{"id": k, "label": l} for k, l in AGEING_BUCKETS],
+            "totals": {**{k: tally.rupees(v) for k, v in totals.items()}, "total": tally.rupees(sum(totals.values()))},
+            "customers": [as_r(c) for c in customers], "invoices": sorted(items, key=lambda i: -i["days_overdue"]),
+            "definition": "Issued invoices (Sent or Paid) with a balance; Draft and Cancelled excluded. Amounts are actuals "
+                          "from recorded payments, not estimates."}
 
 
 # ---------- Outstanding report ----------
@@ -6987,6 +7343,9 @@ async def create_project(data: ProjectCreate, user=Depends(get_current_user)):
         existing_nos = await db.projects.find(
             tenancy.scope({}, "projects", user), {"project_no": 1, "_id": 0}).to_list(5000)
         doc["project_no"] = lc.next_project_no(existing_nos)
+    if await db.projects.find_one(tenancy.scope({"project_no": doc["project_no"]}, "projects", user), {"_id": 1}):
+        # A double click or a retry must not make a second project with the same number.
+        raise HTTPException(status_code=409, detail=f"Project number {doc['project_no']} already exists")
     await validate_stage("projects", doc, user)
     stamp_fy(doc, "projects")
     tenancy.stamp(doc, "projects", user)
@@ -7059,8 +7418,9 @@ async def _check_project_integrity(doc: dict, existing: dict | None, user: dict)
         if not await db.customers.find_one(tenancy.scope({"id": doc["customer_id"]}, "customers", user), {"_id": 1}):
             raise HTTPException(400, "customer_id does not match a customer")
     for f in ("start_date", "target_date", "completion_date", "next_payment_due"):
-        if doc.get(f) and not lc.parse_date(doc[f]):
-            raise HTTPException(400, f"{f} must be a valid date (YYYY-MM-DD)")
+        if doc.get(f):
+            doc[f] = _canon_date(doc[f], f)
+            merged[f] = doc[f]
     start = lc.parse_date(merged.get("start_date")) if merged.get("start_date") else None
     for f, label in (("target_date", "Expected completion"), ("completion_date", "Completion date")):
         d = lc.parse_date(merged.get(f)) if merged.get(f) else None
@@ -9371,6 +9731,12 @@ async def create_payment(payload: PaymentCreate, user: dict = Depends(get_curren
     await _require_receipt_access("create", user, payload.against_sale_id or "")
     await _check_payment_links(payload.model_dump(), user)
     doc = payload.model_dump()
+    doc["request_id"] = str(doc.get("request_id") or "").strip()[:64]
+    if doc["request_id"]:
+        # A double click or a retry after a timeout: the payment is already saved, return it rather than record it twice.
+        again = await db.payments.find_one(tenancy.scope({"request_id": doc["request_id"]}, "payments", user), {"_id": 0})
+        if again:
+            return again
     doc["id"] = new_id()
     doc["created_at"] = now_iso()
     if not doc.get("date"):

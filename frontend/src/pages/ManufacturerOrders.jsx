@@ -120,7 +120,7 @@ export default function ManufacturerOrders() {
   const finalTotal = actual + taxAmount;
   const splitTotal = (parseFloat(form.bank_due) || 0) + (parseFloat(form.other_due) || 0);
 
-  const openNew = () => { setForm(emptyForm); setEditingId(null); setShow(true); };
+  const openNew = () => { setForm({ ...emptyForm, date: todayIST(), promised_date: todayIST() }); setEditingId(null); setShow(true); };
   const openEdit = (o) => {
     setForm({
       date: o.date || "", vendor_id: o.vendor_id || "", project_id: o.project_id || "",
@@ -180,7 +180,7 @@ export default function ManufacturerOrders() {
       if (editingId) await api.put(`/manufacturer-orders/${editingId}`, payload);
       else await api.post("/manufacturer-orders", payload);
       toast.success(editingId ? "Order updated" : "Order created");
-      setShow(false); setEditingId(null); setForm(emptyForm); load();
+      setShow(false); setEditingId(null); setForm({ ...emptyForm, date: todayIST(), promised_date: todayIST() }); load();
     } catch (e) {
       toast.error(formatApiError(e.response?.data?.detail) || "Save failed");
     } finally { setSaving(false); }
