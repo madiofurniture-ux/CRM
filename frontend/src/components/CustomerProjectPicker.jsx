@@ -127,7 +127,7 @@ export default function CustomerProjectPicker({
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <Link to={`/customers/${customer.id}`} target="_blank" className="text-xs text-[var(--color-primary)] inline-flex items-center gap-0.5" title="Open the customer in a new tab">
+            <Link to={`/customers/${customer.public_id || customer.id}`} target="_blank" className="text-xs text-[var(--color-primary)] inline-flex items-center gap-0.5" title="Open the customer in a new tab">
               View <ExternalLink size={11} />
             </Link>
             {!disabled && (

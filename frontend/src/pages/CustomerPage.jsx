@@ -83,7 +83,7 @@ export default function CustomerPage() {
                     <div className="text-sm text-[var(--color-text-muted)]">{[c.company, c.division, c.stage].filter(Boolean).join(" · ")}</div>
                   </div>
                   {canDo("customers", "edit") && (
-                    <Link to={`/customers?edit=${c.id}`} className={btn} data-testid="customer-edit"><Pencil size={14} /> Edit</Link>
+                    <Link to={`/customers?edit=${c.public_id || c.id}`} className={btn} data-testid="customer-edit"><Pencil size={14} /> Edit</Link>
                   )}
                 </div>
                 <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">

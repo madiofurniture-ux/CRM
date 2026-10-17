@@ -8061,15 +8061,33 @@ async def followups_summary(assigned_to: str = "", division: str = "", inactive_
     }
 
 
+async def _resolve_customer(customer_id: str, user: dict) -> dict:
+    """The customer page is linked to by the customer's `public_id` (an opaque,
+    random id — see models.new_public_id), never the real database `id`, so the
+    URL gives nothing away. Older links and any caller still using the real id
+    keep working: try the real id first (cheap, exact), then public_id."""
+    customer = await db.customers.find_one(tenancy.scope({"id": customer_id}, "customers", user), {"_id": 0})
+    if not customer:
+        customer = await db.customers.find_one(tenancy.scope({"public_id": customer_id}, "customers", user), {"_id": 0})
+    if not customer:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    if not customer.get("public_id"):
+        # Legacy row from before this field existed — heal it in place so every
+        # link into it (this response included) can use the public id from now on.
+        await rel.assign_public_id(db, customer)
+        await db.customers.update_one(tenancy.scope({"id": customer["id"]}, "customers", user),
+                                      {"$set": {"public_id": customer["public_id"]}})
+    return customer
+
+
 # --------------------------------------------------------- customer overview
 @api.get("/customers/{customer_id}/overview")
 async def customer_overview(customer_id: str, user: dict = Depends(get_current_user)):
     """Customer 360: every project, quote, payment and service ticket, matched
     by customer_id OR phone (legacy rows predate customer_id)."""
     await _require_permission("customers", "view", user)
-    customer = await db.customers.find_one(tenancy.scope({"id": customer_id}, "customers", user), {"_id": 0})
-    if not customer:
-        raise HTTPException(status_code=404, detail="Customer not found")
+    customer = await _resolve_customer(customer_id, user)
+    customer_id = customer["id"]          # the real id, for every match below — see _resolve_customer
     match = [{"customer_id": customer_id}]
     if customer.get("phone"):
         match.append({"phone": customer["phone"]})
@@ -8236,9 +8254,8 @@ async def customer_context(customer_id: str, user: dict = Depends(get_current_us
     the timeline. Records not yet linked but on the same number are included
     (and flagged) so nothing is missed before they're linked."""
     await _require_permission("customers", "view", user)
-    customer = await db.customers.find_one(tenancy.scope({"id": customer_id}, "customers", user), {"_id": 0})
-    if not customer:
-        raise HTTPException(status_code=404, detail="Customer not found")
+    customer = await _resolve_customer(customer_id, user)
+    customer_id = customer["id"]          # the real id, for every match below — see _resolve_customer
     match = _customer_match(customer)
     records = await _context_records(match, user)
     for rows in records.values():
@@ -8267,8 +8284,8 @@ async def project_context(project_id: str, user: dict = Depends(get_current_user
     if project.get("customer_id"):
         customer = await db.customers.find_one(
             tenancy.scope({"id": project["customer_id"]}, "customers", user),
-            {"_id": 0, "id": 1, "code": 1, "name": 1, "phone": 1, "email": 1, "address": 1, "company": 1,
-             "stage": 1})
+            {"_id": 0, "id": 1, "code": 1, "public_id": 1, "name": 1, "phone": 1, "email": 1, "address": 1,
+             "company": 1, "stage": 1})
 
     def match(key):
         clauses = [{"project_id": project_id}]
@@ -8695,8 +8712,10 @@ make_crud(api, "commission-rules", "commission_rules", CommissionRuleCreate, Com
 async def normalize_customer(doc: dict, existing: dict | None, user: dict) -> None:
     if existing is None:
         await rel.assign_code(db, doc, user)
+        await rel.assign_public_id(db, doc)
     else:
         doc.pop("code", None)                 # a customer number never changes
+        doc.pop("public_id", None)             # ...and neither does its public id
     if "phone" in doc and (existing is None or rel.norm_phone(doc.get("phone")) != rel.norm_phone(existing.get("phone"))):
         doc["phone"] = _phone_or_400(doc.get("phone"))
         same = await rel.customer_by_phone(db, doc["phone"], user)
@@ -10161,15 +10180,21 @@ async def global_search(q: str = "", user: dict = Depends(get_current_user)):
     def may(*modules: str) -> bool:
         return any(perm.can(user, roles, m, "view") for m in modules)
 
-    async def add(cursor, kind: str, title_field: str, subtitle_fn, limit=8):
+    async def add(cursor, kind: str, title_field: str, subtitle_fn, limit=8, extra_fn=None):
         async for r in cursor.limit(limit):
-            results.append({"type": kind, "id": r.get("id"), "title": r.get(title_field, ""),
-                             "subtitle": subtitle_fn(r)})
+            row = {"type": kind, "id": r.get("id"), "title": r.get(title_field, ""),
+                   "subtitle": subtitle_fn(r)}
+            if extra_fn:
+                row.update(extra_fn(r))
+            results.append(row)
 
     if may("customers"):
+        # extra_fn: the frontend opens a customer result by public_id (never the real id) when one is
+        # present — see Topbar.jsx / GlobalSearch.jsx RESULT_ROUTE.customer.
         await add(db.customers.find(tenancy.scope({"$or": [{"name": rx}, {"phone": rx}, {"alt_phone": rx}, {"email": rx},
                                                            {"code": rx}, {"company": rx}]}, "customers", user), {"_id": 0}),
-                  "customer", "name", lambda r: " · ".join(x for x in (r.get("code", ""), r.get("phone", ""), r.get("company", "")) if x))
+                  "customer", "name", lambda r: " · ".join(x for x in (r.get("code", ""), r.get("phone", ""), r.get("company", "")) if x),
+                  extra_fn=lambda r: {"public_id": r.get("public_id") or ""})
     if may("leads"):
         lead_q = tenancy.scope({"$or": [{"name": rx}, {"phone": rx}, {"reference": rx}, {"email": rx},
                                         {"whatsapp": rx}, {"id": q}]}, "leads", user)
@@ -14621,6 +14646,15 @@ async def startup():
             partialFilterExpression={"phone": {"$type": "string", "$gt": ""}})
     except Exception as e:
         logger.warning(f"Customer phone-uniqueness index not created: {e}")
+
+    # public_id is checked for uniqueness across all tenants (relations._unique_public_id),
+    # so this index is global too, not per-tenant like the one above.
+    try:
+        await db.customers.create_index(
+            "public_id", unique=True,
+            partialFilterExpression={"public_id": {"$type": "string", "$gt": ""}})
+    except Exception as e:
+        logger.warning(f"Customer public_id-uniqueness index not created: {e}")
 
     # Non-unique lookups behind /customers/search and /search — regex-prefix
     # queries can use these; phone/SKU/vendor_code are the ones people type

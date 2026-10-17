@@ -34,7 +34,7 @@ PROTECTED = set(wf._HIDDEN_FIELDS) | set(wf._UNSETTABLE_FIELDS) | {
     "customer_id", "project_id", "visitor_id", "architect_id", "architect_name", "team_id", "assigned_to_id", "attended_by",
     "log", "remarks_history", "shortlist", "custom_fields", "stage_history", "stage_entered_at", "created_by_id", "closed_at",
     "discount", "discount_pct", "tax_pct", "transport", "round_off", "priced_by_lines", "financial_summary", "sections",
-    "code", "customer_since", "first_sale_id", "lifetime_value", "balance", "lead_id", "lat", "lng",
+    "code", "public_id", "customer_since", "first_sale_id", "lifetime_value", "balance", "lead_id", "lat", "lng",
     "layout_config", "template_id", "line_items", "valid_until", "approval_note", "next_follow_up",
 }
 

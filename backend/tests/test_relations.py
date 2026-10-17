@@ -80,6 +80,19 @@ def test_customer_gets_a_code():
     assert c2["code"] == "C-0002"
 
 
+def test_customer_gets_an_unguessable_public_id_that_never_changes():
+    async def go():
+        c = await _customer()
+        assert c["public_id"] and c["public_id"] != c["id"]
+        assert len(c["public_id"]) == 11 and c["public_id"].isalnum() and c["public_id"].islower()
+        # Doesn't walk sequentially like `code` does, and an edit never reassigns it.
+        c2 = await _customer("Asha", "9000000001")
+        assert c2["public_id"] != c["public_id"]
+        edited = await update_customer(c["id"], {"name": "Ravi K."}, user=ADMIN)
+        assert edited["public_id"] == c["public_id"]
+    run(go())
+
+
 def test_workflow_customer_project_meeting_quote_order():
     async def go():
         c = await _customer()
@@ -195,9 +208,38 @@ def test_backfill_links_by_chain_and_unique_phone_and_is_idempotent():
         assert (await db.meets.find_one({"id": "m1"}))["customer_id"] == "c1"
         assert q["q1"]["customer"] == "Ravi" and q["q1"]["phone"] == "98765 43210"   # typed text untouched
         assert report.get("customer numbers assigned") == 3
+        assert report.get("customer public ids assigned") == 3
+        c1 = await db.customers.find_one({"id": "c1"}, {"_id": 0})
+        assert c1["public_id"] and c1["public_id"] != c1["id"]
         again = await rel.backfill(db, ADMIN)
         assert not any(k for k in again if "linked" in k or "created" in k)
         assert await db.customers.count_documents({"tenant_id": "acme"}) == 4
+    run(go())
+
+
+def test_customer_pages_open_by_public_id_and_heal_legacy_rows():
+    async def go():
+        c = await _customer()
+        # The URL-facing routes resolve by public_id (what a link now carries)...
+        cc = await customer_context(c["public_id"], user=ADMIN)
+        assert cc["customer"]["id"] == c["id"]
+        ov = await customer_overview(c["public_id"], user=ADMIN)
+        assert ov["customer"]["id"] == c["id"]
+        # ...and still resolve by the real id, so an old link kept working too.
+        cc2 = await customer_context(c["id"], user=ADMIN)
+        assert cc2["customer"]["id"] == c["id"]
+        # A legacy row from before this field existed gets one assigned the first time it's opened.
+        await server.db.customers.update_one({"id": c["id"]}, {"$unset": {"public_id": ""}})
+        legacy = await server.db.customers.find_one({"id": c["id"]}, {"_id": 0})
+        assert not legacy.get("public_id")
+        healed = await customer_context(c["id"], user=ADMIN)
+        assert healed["customer"]["public_id"]
+        stored = await server.db.customers.find_one({"id": c["id"]}, {"_id": 0})
+        assert stored["public_id"] == healed["customer"]["public_id"]
+        # Another tenant's customer can't be reached by guessing a public_id either way.
+        other = await _customer("Ravi", "9876543210", user=OTHER)
+        with pytest.raises(HTTPException):
+            await customer_context(other["public_id"], user=ADMIN)
     run(go())
 
 
@@ -213,6 +255,7 @@ def test_links_never_cross_tenants():
 
 
 customer_context = _route("/api/customers/{customer_id}/context")
+customer_overview = _route("/api/customers/{customer_id}/overview")
 project_context = _route("/api/projects/{project_id}/context")
 project_search = _route("/api/projects/search")
 customer_duplicates = _route("/api/customers/duplicates")

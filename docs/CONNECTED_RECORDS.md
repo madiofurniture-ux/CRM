@@ -84,6 +84,23 @@ Customers get a number (`code`, "C-0042"), assigned on create and never
 changed. Customer phones are normalised to 10 digits; a number already on
 another customer is refused with a link to that customer (409).
 
+Customers also get a `public_id` (e.g. `xq91kmzprt`): a short, random,
+unguessable id assigned on create (`relations.assign_public_id`,
+`models.new_public_id`) and never changed. Unlike `code`, it's not
+sequential, so it can't be walked by incrementing. The Customer detail page
+URL, the Customers list, CustomerProjectPicker, the Project page's customer
+link and global search all link to a customer by `public_id` so the real
+database `id` never appears in a URL. `GET /customers/{id}/context` and
+`GET /customers/{id}/overview` resolve either form (`_resolve_customer`
+tries the real id first, then `public_id`), so an old link with the real id
+still works, and a legacy customer that predates this field gets one
+assigned the first time its page is opened (self-healing, on top of the
+batch backfill below). It's checked for uniqueness globally, not per
+tenant — it stands in for an id, not a business number. Records that only
+hold a customer_id foreign key (quotes, sales, projects, tasks, meets…)
+still show the real id in *their own* links to that customer, since those
+collections don't carry a `public_id` snapshot.
+
 Quotation numbers: leave blank and the server gives the next in the
 `AF-YYMM-NNN` series; a number already used is refused (409).
 
@@ -94,7 +111,8 @@ Startup run `relations-1` (GO_LIVE_SHAREPOINT_RUN, claimed in
 `relations.backfill`. Additive only: it fills empty links, never edits names
 or phones on documents. Order:
 
-1. Customer numbers for everyone (oldest first).
+1. Customer numbers for everyone (oldest first), and a `public_id` for
+   anyone missing one.
 2. Prospect customers for leads / quotations whose phone has none.
 3. Orders and quotations get their project from `project.sale_id` / `quote_id`.
 4. Visits, leads, quotations, orders, projects, calls, invoices, surveys,

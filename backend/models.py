@@ -2,6 +2,8 @@
 from pydantic import AliasChoices, BaseModel, Field, ConfigDict, field_validator, model_validator, ValidationInfo
 from typing import List, Literal, Optional, Any
 from datetime import datetime, timezone
+import secrets
+import string
 import uuid
 
 import lifecycle as lc
@@ -13,6 +15,18 @@ def now_iso() -> str:
 
 def new_id() -> str:
     return str(uuid.uuid4())
+
+
+_PUBLIC_ID_ALPHABET = string.ascii_lowercase + string.digits
+
+
+def new_public_id(length: int = 11) -> str:
+    """A short, random, opaque id safe to put in a URL in place of a record's real database id.
+    Unlike a sequential display number ("C-0042"), it carries no information about how many
+    records exist or which one came before it, so it can't be walked by incrementing. Generated
+    with `secrets` (cryptographically random), not `random`. Collision handling (retry against the
+    database) is the caller's job — see relations.assign_public_id."""
+    return "".join(secrets.choice(_PUBLIC_ID_ALPHABET) for _ in range(length))
 
 
 # The GST actually charged on a received bank transfer is a property of that
@@ -2047,7 +2061,10 @@ class MoneyRequestTransfer(BaseModel):
 # ------- Customers (post-sale lifecycle record) -------
 class CustomerBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
-    code: Optional[str] = ""        # customer number, "C-0042" (server-assigned)
+    code: Optional[str] = ""        # customer number, "C-0042" (server-assigned, sequential, OK to be guessable)
+    public_id: Optional[str] = ""   # opaque url-safe id (server-assigned, random) — shown instead of the real
+                                     # `id` in links, so the database id itself is never exposed. See
+                                     # relations.assign_public_id / new_public_id.
     company: Optional[str] = ""
     source: Optional[str] = ""
     name: str

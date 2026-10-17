@@ -31,7 +31,7 @@ import re
 from typing import Any, Optional
 
 import tenancy
-from models import new_id, now_iso
+from models import new_id, new_public_id, now_iso
 
 
 class RelationError(ValueError):
@@ -233,6 +233,28 @@ async def assign_code(db, doc: dict, user: dict) -> None:
         doc["code"] = f"C-{await _next_code(db, user):04d}"
 
 
+async def _unique_public_id(db) -> str:
+    """A `public_id` that isn't already taken. Checked across all tenants (not
+    `tenancy.scope`'d) because it stands in for the record's real id in a URL —
+    nothing about it needs to be tenant-scoped, and keeping the check global is
+    simpler than reasoning about per-tenant collisions. Collisions are astronomically
+    unlikely (36^11 keyspace) but the retry costs nothing."""
+    for _ in range(8):
+        candidate = new_public_id()
+        if not await db.customers.find_one({"public_id": candidate}, {"_id": 1}):
+            return candidate
+    # Practically unreachable; widen instead of looping forever.
+    return new_public_id(16)
+
+
+async def assign_public_id(db, doc: dict) -> None:
+    """Short, random, unguessable id to show in place of a customer's real database id
+    (in the Customer detail page URL, for instance) — unlike `code`, it's not sequential,
+    so it can't be walked by incrementing and gives away nothing about record count."""
+    if not doc.get("public_id"):
+        doc["public_id"] = await _unique_public_id(db)
+
+
 async def backfill(db, user: dict, *, create_prospects: bool = True) -> dict:
     """Link existing records. Additive: only empty links are filled; names
     and phones on documents are left as they are."""
@@ -252,6 +274,11 @@ async def backfill(db, user: dict, *, create_prospects: bool = True) -> dict:
             await db.customers.update_one(tenancy.scope({"id": c["id"]}, "customers", user),
                                           {"$set": {"code": c["code"]}})
             bump("customer numbers assigned")
+        if not c.get("public_id"):
+            c["public_id"] = await _unique_public_id(db)
+            await db.customers.update_one(tenancy.scope({"id": c["id"]}, "customers", user),
+                                          {"$set": {"public_id": c["public_id"]}})
+            bump("customer public ids assigned")
     by_phone: dict[str, list] = {}
     for c in customers:
         p = norm_phone(c.get("phone"))
