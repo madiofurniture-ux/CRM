@@ -8,6 +8,7 @@ import DivisionsManager from "@/components/DivisionsManager";
 import VendorsManager from "@/components/VendorsManager";
 import PicklistsManager from "@/components/PicklistsManager";
 import QuoteSettingsManager from "@/components/QuoteSettingsManager";
+import FeatureFlagsManager from "@/components/FeatureFlagsManager";
 
 // Single home for tenant-wide reference lists that get reused across
 // screens instead of each screen managing its own copy — Locations
@@ -42,6 +43,7 @@ export default function MasterData() {
         <PicklistsManager />
         <QuoteSettingsManager />
         <VendorsManager />
+        <FeatureFlagsManager />
       </div>
     </>
   );

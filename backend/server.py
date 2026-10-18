@@ -49,6 +49,7 @@ import safe_fetch
 import relations as rel
 import lifecycle as lc
 import permissions as perm
+import feature_flags as ff
 import notifications as notif
 import agent_tasks
 import csv_engine
@@ -6504,6 +6505,36 @@ async def put_picklist(key: str, payload: dict, user: dict = Depends(require_adm
                                  upsert=True)
     await _audit("picklist_changed", user, f"{PICKLISTS[key][0]}: {len(values)} values")
     return (await _picklists(user))[key]
+
+
+async def _feature_flags(user: dict) -> dict[str, bool]:
+    saved = await db.settings.find_one(tenancy.scope({"key": "feature_flags"}, "settings", user), {"_id": 0}) or {}
+    return ff.resolve_flags(saved.get("flags"))
+
+
+@api.get("/feature-flags")
+async def get_feature_flags(user: dict = Depends(get_current_user)):
+    """Every registered flag, resolved for this tenant. Any authenticated
+    user can read this — the frontend gates UI on it, same as picklists."""
+    flags = await _feature_flags(user)
+    return {
+        key: {"label": label, "description": desc, "enabled": flags[key]}
+        for key, (label, _default, desc) in ff.FEATURE_FLAGS.items()
+    }
+
+
+@api.put("/feature-flags/{key}")
+async def put_feature_flag(key: str, payload: dict, user: dict = Depends(require_admin)):
+    if key not in ff.FEATURE_FLAGS:
+        raise HTTPException(status_code=404, detail="No such feature flag")
+    enabled = bool((payload or {}).get("enabled"))
+    saved = await db.settings.find_one(tenancy.scope({"key": "feature_flags"}, "settings", user), {"_id": 0}) or {}
+    flags = {**(saved.get("flags") or {}), key: enabled}
+    await db.settings.update_one(tenancy.scope({"key": "feature_flags"}, "settings", user),
+                                  {"$set": tenancy.stamp({"key": "feature_flags", "flags": flags}, "settings", user)},
+                                  upsert=True)
+    await _audit("feature_flag_changed", user, f"{ff.FEATURE_FLAGS[key][0]}: {'on' if enabled else 'off'}")
+    return (await get_feature_flags(user))[key]
 
 
 async def _get_settings(user: dict) -> dict:
