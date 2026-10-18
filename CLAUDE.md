@@ -18,8 +18,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - **System of record:** Python (FastAPI) backend + MongoDB, React frontend.
   Multi-tenancy is built in `backend/tenancy.py`.
 - Layout: `backend/` (FastAPI, deployed to Render via `render.yaml`),
-  `frontend/` (React/CRA + craco + Tailwind, deployed to Netlify via
-  `netlify.toml`), `docs/` (PRD, module architecture, Mongo indexes, go-live
+  `frontend/` (React/CRA + craco + Tailwind, served by Cloudflare Pages:
+  crm.madio.in production, staging.madio.in staging; `netlify.toml` is the old
+  Netlify setup, being retired), `docs/` (PRD, module architecture, Mongo indexes, go-live
   checklist).
 - History: commit `bc0af67` accidentally deleted the web stack from `main`; it
   was restored unchanged from `c04a55a` on `claude/madio-crm-context-q7nc4m`.
