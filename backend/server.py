@@ -239,8 +239,11 @@ async def ready(request: Request):
 # who sends a fresh fake value on every request bypasses it completely. The
 # username-keyed bucket below cannot be bypassed that way (it doesn't depend on
 # any client-controlled input) and is what actually bounds the guess rate
-# against a given account. Both are in memory, enough for a single instance;
-# a multi-instance deployment would need a shared store to be strict.
+# against a given account. The IP bucket is in memory only. The username bucket
+# is also written to Mongo (`login_throttle`, one row per username, removed by a
+# TTL index once the lockout ends), because the production API restarts often
+# (free Render instance) and an in-memory-only lockout reset on every restart.
+# login_throttle is platform auth state like `users`, not tenant business data.
 LOGIN_MAX_ATTEMPTS = int(os.environ.get("LOGIN_MAX_ATTEMPTS", "6"))
 LOGIN_LOCKOUT_SECONDS = int(os.environ.get("LOGIN_LOCKOUT_SECONDS", "900"))
 _login_fails: dict = {}           # "ip|username" -> (count, lockout_until)
@@ -277,30 +280,56 @@ def _fail_bucket(bucket: dict, key: str):
                 bucket.pop(k, None)
 
 
-def _login_check(key: str, username: str):
+async def _login_check(key: str, username: str):
     _check_bucket(_login_fails, key)
+    if username not in _login_fails_by_user:        # after a restart: the stored count still counts
+        try:
+            row = await db.login_throttle.find_one({"_id": username})
+        except Exception as e:                        # the lockout must never be what stops a sign-in
+            logger.warning(f"login_throttle read failed: {e}")
+            row = None
+        if row and float(row.get("until", 0)) > time.time():
+            _login_fails_by_user[username] = (int(row.get("count", 0)), float(row["until"]))
     _check_bucket(_login_fails_by_user, username)
 
 
-def _login_fail(key: str, username: str):
+async def _login_fail(key: str, username: str):
+    from datetime import datetime, timezone
     _fail_bucket(_login_fails, key)
     _fail_bucket(_login_fails_by_user, username)
+    count, until = _login_fails_by_user[username]
+    try:
+        await db.login_throttle.update_one(
+            {"_id": username},
+            {"$set": {"count": count, "until": until,
+                      "expires_at": datetime.fromtimestamp(until, timezone.utc)}},
+            upsert=True)
+    except Exception as e:
+        logger.warning(f"login_throttle write failed: {e}")
+
+
+async def _login_clear(key: str, username: str):
+    _login_fails.pop(key, None)
+    _login_fails_by_user.pop(username, None)
+    try:
+        await db.login_throttle.delete_one({"_id": username})
+    except Exception as e:
+        logger.warning(f"login_throttle clear failed: {e}")
 
 
 @api.post("/auth/login", response_model=LoginResponse)
 async def login(payload: LoginRequest, request: Request):
     username = payload.username.lower().strip()
     key = _login_key(request, username)
-    _login_check(key, username)
+    await _login_check(key, username)
     user = await db.users.find_one({"username": username})
     if not user:
-        _login_fail(key, username)
+        await _login_fail(key, username)
         raise HTTPException(status_code=401, detail="Invalid username or PIN")
     if not verify_pin(payload.pin, user["pin_hash"]):
-        _login_fail(key, username)
+        await _login_fail(key, username)
         raise HTTPException(status_code=401, detail="Invalid username or PIN")
-    _login_fails.pop(key, None)           # a good PIN clears both counters
-    _login_fails_by_user.pop(username, None)
+    await _login_clear(key, username)     # a good PIN clears both counters
     # Said only after the PIN is right, so a wrong guess learns nothing about the account.
     if user.get("active") is False:
         raise HTTPException(status_code=403, detail="This account has been deactivated. Ask an administrator.")
@@ -7395,6 +7424,13 @@ async def update_project(project_id: str, data: ProjectUpdate, user=Depends(get_
     if not existing:
         raise HTTPException(404, "Project not found")
     await apply_form_rules("project", patch, existing, user)    # judge only what this edit changes
+    if not await _may_see_project_financials(user, roles):
+        # Contract value and amount paid are money of record: site staff with project edit rights may update
+        # the work, not the figures. Unchanged values (a whole-form save) pass.
+        moved = [f for f in PROJECT_MONEY_FIELDS
+                 if f in patch and lc.money(patch[f] or 0) != lc.money(existing.get(f) or 0)]
+        if moved:
+            raise HTTPException(403, f"Changing {', '.join(moved)} needs finance rights (cost prices or Cashbook view)")
     await _link("projects", patch, user, existing)
     await _check_picklists("projects", patch, existing, user)
     await _check_project_integrity(patch, existing, user)
@@ -7534,6 +7570,7 @@ from models import (  # noqa: E402
 # people about to be given it). A project assigned to others is not theirs. Administrators and Roles with
 # scope "all" see everything. Names are display names, as everywhere else in this system.
 PROJECT_FINANCIAL_FIELDS = ("costing", "incentive_total", "budgeted_petty_cash")
+PROJECT_MONEY_FIELDS = ("value", "estimated_value", "paid")       # visible to the team, changed only with finance rights
 PROJECT_ASSIGNMENT_FIELDS = ("assigned_engineer", "project_manager", "sales_rep_id")      # who is given the work
 PROJECT_PARTICIPANT_FIELDS = PROJECT_ASSIGNMENT_FIELDS + ("created_by",)                 # ...plus whoever made the record
 
@@ -14629,6 +14666,7 @@ async def startup():
                        "Assign Roles (Admin > Role migration) and remove this setting.")
     try:
         await db.users.create_index("username", unique=True)
+        await db.login_throttle.create_index("expires_at", expireAfterSeconds=0)
         # Only the role logins auto-seed on a fresh/empty tenant database — not
         # demo business data (visitors, leads, quotes, inventory, etc. — see
         # seed.seed_all). A brand-new environment (a freshly emptied staging
