@@ -8,6 +8,7 @@ import {
 } from "@/lib/featureFlags";
 import GlobalSearch from "@/components/lightning/GlobalSearch";
 import ReminderCenter from "@/components/lightning/ReminderCenter";
+import TeamPanel from "@/components/team/TeamPanel";
 
 // Same reversible module gating as the sidebar shell (featureFlags.js).
 const ITEM_FLAG = {
@@ -90,6 +91,7 @@ export default function LightningShell({ children }) {
             <div className="hidden sm:flex w-full justify-center"><GlobalSearch /></div>
           </div>
           <button type="button" className="sm:hidden lx-icon-btn" aria-label="Search" onClick={() => setMobileSearch(true)} data-testid="mobile-search-btn"><Search size={18} /></button>
+          <TeamPanel />
           <ReminderCenter />
           <div className="relative" ref={profileRef}>
             <button type="button" onClick={() => setProfile((p) => !p)} aria-expanded={profile} aria-label={`Account: ${user?.name || ""}`}

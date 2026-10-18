@@ -167,6 +167,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`birth_date`, `anniversary`, `special_dates`, deliberately outside the models so form saves never touch them),
   photos (`profile_photos`), links between people (`people_links`), dashboard calendar
   (`GET /people/upcoming-dates`). `backend/people.py`, `PersonProfilePanel`, `SpecialDatesWidget`.
+- Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
+  `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 
 - CI/CD (`docs/CI_CD.md`): "backend tests" on every push; `deploy-staging.yml` (`preview` →
   staging.madio.in + `madio-crm-api-staging`) and `deploy-production.yml` (`main` → crm.madio.in +

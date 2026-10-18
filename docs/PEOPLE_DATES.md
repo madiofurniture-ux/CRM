@@ -17,3 +17,20 @@ module the Role can't open is left out of the profile; the calendar lists only t
 Screens: the customer page (panel under the header), Architects → edit a contact (panel above attachments), and the
 dashboard card "Birthdays & anniversaries" (month calendar with dots, list with "turns 41" / "12 years", WhatsApp
 wishes link). Tests: `backend/tests/test_people.py`, `frontend/src/lib/specialDates.test.js`.
+
+# Team status (presence)
+
+Promoter notes items 5–6 (2026-10-18). `backend/presence.py` (rules), "Presence" block in `server.py`,
+`frontend/src/lib/presence.jsx` (one shared feed), `components/team/TeamPanel.jsx`, dots in `pages/Discussions.jsx`.
+
+* Every open CRM tab sends `POST /presence/heartbeat` about once a minute (not while the tab is hidden) and refreshes
+  `GET /presence`. Kept in `presence` (tenant-scoped, one row per person).
+* Status: **offline** if the last heartbeat is older than 3 minutes; otherwise a status the person chose
+  (`PUT /presence/me`: In showroom, In a meeting, On site, Away; "Online (automatic)" clears it), else **In a meeting**
+  when a Meet Planner entry of theirs (created by them or listing them as attendee) is on right now, else **Online**.
+  Green = online, orange = meeting / showroom / site, yellow = away, grey = offline ("seen 5 min ago").
+* Listed: active people of the same company with their own login; seeded shared role logins have no status.
+* Header **Team** button (badge = colleagues around) opens a side panel: my status, everyone's status, and a quick
+  1:1 chat over the same direct messages as Discussions (needs the Discussions grant). Discussions shows the same
+  dots on the Direct Messages list, the open conversation and a Team list under Channels.
+* Tests: `backend/tests/test_presence.py`, `frontend/src/lib/presence.test.js`.

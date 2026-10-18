@@ -54,6 +54,7 @@ import notifications as notif
 import agent_tasks
 import csv_engine
 import people
+import presence
 import quotation_templates
 import storage
 import tally
@@ -13015,6 +13016,65 @@ async def list_my_dm_conversations(user: dict = Depends(get_current_user)):
     ]
     convos.sort(key=lambda c: c["last_at"], reverse=True)
     return convos
+
+
+# ------- Presence: who is online / in a meeting / in the showroom / on site / away / offline -------
+# presence.py holds the rules. One row per person in `presence` (tenant-scoped), written by the
+# heartbeat each open CRM tab sends. Colleagues' status is open to any signed-in person of the same
+# company, like the staff directory; seeded shared role logins are left out.
+async def _presence_rows(user: dict) -> dict:
+    return {r["user_id"]: r async for r in db.presence.find(tenancy.scope({}, "presence", user), {"_id": 0})}
+
+
+async def _in_meeting_now(user: dict) -> set:
+    """Names / ids of people with a Meet Planner entry on right now."""
+    from datetime import date, datetime as _dt
+    today, now = date.today().isoformat(), _dt.now().strftime("%H:%M")          # IST wall clock
+    busy = set()
+    async for m in db.meets.find(tenancy.scope({"date": today}, "meets", user), {"_id": 0}):
+        if presence.meeting_now(m, today, now, _hhmm):
+            busy.update(x for x in [m.get("created_by_id"), m.get("created_by"), *(m.get("attendees") or [])] if x)
+    return busy
+
+
+@api.post("/presence/heartbeat")
+async def presence_heartbeat(user: dict = Depends(get_current_user)):
+    """Called by every open CRM tab about once a minute."""
+    q = tenancy.scope({"user_id": user["id"]}, "presence", user)
+    doc = tenancy.stamp({"user_id": user["id"], "last_seen": now_iso()}, "presence", user)
+    await db.presence.update_one(q, {"$set": doc, "$setOnInsert": {"id": new_id(), "status": ""}}, upsert=True)
+    return {"ok": True}
+
+
+@api.put("/presence/me")
+async def presence_set_mine(body: dict, user: dict = Depends(get_current_user)):
+    """Set your own status ("in_showroom", "in_meeting", "on_site", "away") or clear it ("" / "online")."""
+    try:
+        status = presence.clean_status((body or {}).get("status"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    q = tenancy.scope({"user_id": user["id"]}, "presence", user)
+    doc = tenancy.stamp({"user_id": user["id"], "status": status, "last_seen": now_iso()}, "presence", user)
+    await db.presence.update_one(q, {"$set": doc, "$setOnInsert": {"id": new_id()}}, upsert=True)
+    return {"status": status or "online"}
+
+
+@api.get("/presence")
+async def presence_list(user: dict = Depends(get_current_user)):
+    from datetime import datetime as _dt, timezone as _tz
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    rows, busy, now = await _presence_rows(user), await _in_meeting_now(user), _dt.now(_tz.utc)
+    out = []
+    async for u in db.users.find({"tenant_id": tid, "active": {"$ne": False}, "shared_login": {"$ne": True}},
+                                 {"_id": 0, "id": 1, "name": 1, "icon": 1, "color": 1}):
+        row = rows.get(u["id"])
+        st = presence.status_of(row, now, in_meeting=bool({u["id"], u.get("name")} & busy))
+        out.append({"user_id": u["id"], "name": u.get("name", ""), "icon": u.get("icon", ""), "color": u.get("color", ""),
+                    "status": st, "label": presence.LABELS[st], "last_seen": (row or {}).get("last_seen", ""),
+                    "manual": (row or {}).get("status", ""), "me": u["id"] == user["id"]})
+    order = {"online": 0, "in_meeting": 1, "in_showroom": 1, "on_site": 1, "away": 2, "offline": 3}
+    out.sort(key=lambda r: (order[r["status"]], r["name"].lower()))
+    return out
 
 
 # ------- WhatsApp Cloud API webhook (Phase 4, credential-gated) -------

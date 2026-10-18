@@ -91,6 +91,8 @@ TENANT_COLLECTIONS = {
     "calls",
     # People extras: profile photos and links between customers / architects (people.py).
     "profile_photos", "people_links",
+    # Team status heartbeats (presence.py).
+    "presence",
     # Money requests (expenses.py / server.py "MONEY REQUESTS").
     "money_requests",
     "cashbooks", "cashbook_entries", "agent_tasks", "agent_conversations",
