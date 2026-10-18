@@ -6,7 +6,7 @@ import {
   Building2, CalendarDays, Hammer, DoorOpen, Package, BarChart3, ListTodo,
   Users, IndianRupee, AlertTriangle, FileSpreadsheet, PieChart, Fingerprint,
   Layers, Database, Contact, PhoneCall, TrendingUp, Wallet, LineChart, CalendarCheck2, HandCoins,
-  LayoutTemplate, Landmark, ShoppingCart, Factory, MessageSquare, PhoneOutgoing,
+  LayoutTemplate, Footprints, Landmark, ShoppingCart, Factory, MessageSquare, PhoneOutgoing,
   AlarmClock, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette,
 } from "lucide-react";
 
@@ -29,6 +29,7 @@ export const NAV = [
   { app: "sell", id: "pipeline", to: "/pipeline", label: "Pipeline", icon: Columns3 },
   { app: "sell", id: "quotes", to: "/quotes", label: "Deals / Quotes", icon: FileText },
   { app: "sell", id: "quote-builder", to: "/quotes/builder", label: "Quote Builder", icon: LayoutTemplate },
+  { app: "sell", id: "store-walk", perm: "quotes", to: "/quotes/walk", label: "Store Walk Quote", icon: Footprints },
   { app: "sell", id: "quote-followups", to: "/quotes/followups", label: "Quote Follow-ups", icon: PhoneCall },
   { app: "sell", id: "catalogues", perm: "quotes", to: "/catalogues", label: "Catalogues", icon: BookOpen },
   // The showroom's catalogue: whoever quotes, or meets visitors and leads (reception, sales).

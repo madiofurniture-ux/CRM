@@ -3472,7 +3472,8 @@ async def _form_lines_to_quote_lines(doc: dict, user: dict) -> None:
             rate = round(rate * (1 - disc / 100), 2)
         auto = bool(sku) and i.get("price_auto") is not False and not disc
         line = await create_line(QuoteLineCreate(quote_id=doc["id"], version=version, description=name, sku=sku,
-                                                 qty=lc.money(i.get("qty")) or 1, rate=rate, price_auto=auto),
+                                                 qty=lc.money(i.get("qty")) or 1, rate=rate, price_auto=auto,
+                                                 group=str(i.get("group") or "").strip()[:60]),
                                  user=user)
         await db.quote_lines.update_one(tenancy.scope({"id": line["id"]}, "quote_lines", user),
                                         {"$set": {"from_form": True}})
@@ -4175,15 +4176,17 @@ def _lookup_words(q: str) -> list:
 @api.get("/inventory/lookup")
 async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", category: str = "", vendor: str = "",
                            colour: str = "", thumbs: bool = False, offset: int = 0, source: str = "",
-                           in_stock: bool = False, user: dict = Depends(get_current_user)):
+                           in_stock: bool = False, floor: str = "", user: dict = Depends(get_current_user)):
     """Product picker for quotation and invoice lines: search by name, SKU, model, category, colour / finish or
-    vendor code (vendor name too for those who may see it), narrowed by `category`, `vendor` (a vendor code) and
-    `colour`; with live stock and quantity price breaks; landing cost only for those allowed to see it."""
+    vendor code (vendor name too for those who may see it), narrowed by `category`, `vendor` (a vendor code),
+    `colour` and `floor` (the showroom floor an item stands on, its `location`); with live stock and quantity price
+    breaks; landing cost only for those allowed to see it."""
     await _require_product_lookup(user)
     see_vendor = _can_see_vendor_names(user)
     words = [w[:60] for w in _lookup_words(q)]
     exact = [x.strip() for x in str(skus or "").split(",") if x.strip()][:100]
     category, vendor, colour = (str(x or "").strip()[:60] for x in (category, vendor, colour))
+    floor = lc.normalize_location(str(floor or "").strip()[:60])
     fields = ["name", "sku", "model_no", "tally_name", "category", "material_finish", "vendor_code"] + \
         (["vendor"] if see_vendor else [])
     if exact:                                   # live stock for lines already on a document
@@ -4199,6 +4202,8 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
                                     for f in ("material_finish", "name")]})
         if in_stock:
             clauses.append({"qty": {"$gt": 0}})
+        if floor:
+            clauses.append({"location": {"$regex": f"^{re.escape(floor)}$", "$options": "i"}})
         query = {"$and": clauses} if clauses else {}
     # The picture gallery pages through one source at a time (stock / made to order) with `offset`.
     cap = max(1, min(int(limit or 20), 60 if thumbs else 50))
@@ -4219,7 +4224,7 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
     # Virtual Catalogue products (made to order) are picked the same way; archived ones only for lines already
     # on a document. They carry MADIO's own codes, not a vendor's, so a vendor filter leaves them out.
     virtual = []
-    if exact or (not vendor and not in_stock and source != "stock"):
+    if exact or (not vendor and not in_stock and not floor and source != "stock"):
         vclauses = [{"$or": [{f: {"$regex": w, "$options": "i"}}
                              for f in ("name", "sku", "category", "subtitle", "features")]} for w in words]
         if category:
@@ -4249,6 +4254,7 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
         "price_tiers": lc.clean_price_tiers(i.get("price_tiers")),
         **pos.get(i.get("sku"), lc.stock_position(i.get("qty"), 0)),
         "tally_qty": i.get("tally_qty"), "vendor_code": i.get("vendor_code", ""),
+        "location": i.get("location", ""),
         **({"thumb": i.get("thumb", "")} if thumbs else {}),
         # Supplier names are admin/accountant only; the vendor code is shown to everyone.
         **({"vendor": i.get("vendor", "")} if see_vendor else {}),
@@ -4264,13 +4270,17 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
 
 @api.get("/inventory/lookup/facets")
 async def inventory_lookup_facets(user: dict = Depends(get_current_user)):
-    """The filter choices for the product picker: categories, vendors (code, and name for those who may see it)
-    and colours / finishes in use."""
+    """The filter choices for the product picker: categories, vendors (code, and name for those who may see it),
+    colours / finishes and the showroom floors items stand on (Ground Floor first, then upwards)."""
     await _require_product_lookup(user)
     see_vendor = _can_see_vendor_names(user)
-    cats, vendors, colours = set(), {}, set()
+    cats, vendors, colours, floors = set(), {}, set(), set()
     async for i in db.inventory.find(tenancy.scope({}, "inventory", user),
-                                     {"_id": 0, "category": 1, "vendor_code": 1, "vendor": 1, "material_finish": 1}):
+                                     {"_id": 0, "category": 1, "vendor_code": 1, "vendor": 1, "material_finish": 1,
+                                      "location": 1}):
+        loc = lc.normalize_location(i.get("location") or "")
+        if loc == "Ground Floor" or re.fullmatch(r"\d+(st|nd|rd|th) Floor", loc):
+            floors.add(loc)              # showroom floors only, not notes like "Sold" or "Godown-2"
         if (i.get("category") or "").strip():
             cats.add(i["category"].strip())
         code = (i.get("vendor_code") or "").strip()
@@ -4284,7 +4294,14 @@ async def inventory_lookup_facets(user: dict = Depends(get_current_user)):
             cats.add(v["category"].strip())
     return {"categories": sorted(cats, key=str.lower),
             "vendors": [{"code": c, **({"name": n} if n else {})} for c, n in sorted(vendors.items())],
-            "colours": sorted(colours, key=str.lower)[:300]}
+            "colours": sorted(colours, key=str.lower)[:300],
+            "floors": sorted(floors, key=_floor_order)}
+
+
+def _floor_order(name: str):
+    """Ground Floor, 1st Floor, 2nd Floor … upwards."""
+    m = re.match(r"(\d+)(st|nd|rd|th) Floor$", name)
+    return -1 if name == "Ground Floor" else int(m.group(1)) if m else 999
 
 
 async def _reserve_for_sale(sale: dict, user: dict) -> None:

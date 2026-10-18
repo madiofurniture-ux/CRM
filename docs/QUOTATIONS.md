@@ -123,3 +123,24 @@ Thumbnails: `inventory.thumb` (about 280 px JPEG), made once per picture after e
 (`_inventory_after_write`, keyed by `thumb_key`) and, for pictures saved earlier, the first time the gallery shows the
 item. `GET /inventory/lookup` takes `thumbs`, `offset`, `source` (stock | virtual) and `in_stock`; without `thumbs` it
 stays light for the text picker. Tests: `backend/tests/test_product_search.py`.
+
+## Store walk: quoting on a phone in the showroom (2026-10-19)
+Sales → Store Walk Quote (`/quotes/walk`, also the card at the top of Quotations; the `quotes` grant):
+- **Find products by floor.** Floor chips (Ground Floor … 4th Floor) come from the items' `location`
+  (`GET /inventory/lookup/facets` → `floors`, showroom floors only, so notes like "Sold" or "Godown" are left out)
+  and narrow the list (`GET /inventory/lookup?floor=`); "All floors" also shows made-to-order products. Search
+  works as everywhere (name, code, colour, category, vendor code). Every card shows its floor.
+- **Scan a tag.** On phones whose browser can read barcodes (Chrome on Android), the scan button reads a barcode or
+  QR code on the tag and adds the product with that SKU.
+- **Rooms.** Products go into the room chosen at the top (Living Room, Dining, Master Bedroom… or a new one). The
+  room becomes the line's `group`, so the PDF prints the products room by room with subtotals.
+- **Basket.** Quantities, the room, and a special rate (before GST; it switches off MRP pricing for that line) can be
+  changed. The total shown is an estimate from the MRP and price breaks. The basket stays on the phone until the
+  quotation is made, so a reload or a lost signal loses nothing.
+- **Make quotation** saves it in one request (`POST /quotes` with `line_items`: sku, qty, `group`, MRP-based rate). The
+  server prices the lines as usual: MRP, price breaks, division GST. A walk-in typed by name and phone is linked to the
+  customer with that phone if there is one.
+- **Share.** The PDF can then be shared straight to WhatsApp or email from the phone's share menu (or downloaded),
+  with a WhatsApp message and a link to the Quote Workspace for further changes.
+
+Tests: `backend/tests/test_store_walk.py`.

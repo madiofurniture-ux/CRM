@@ -6,7 +6,7 @@ import api from "@/lib/api";
 import useWorkflow from "@/hooks/useWorkflow";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
-import { Trash2, Edit2, X, Plus, Package, FileCheck, Layers, ChevronUp, ChevronDown, Lock, LayoutGrid } from "lucide-react";
+import { Trash2, Edit2, X, Plus, Package, FileCheck, Layers, ChevronUp, ChevronDown, Lock, LayoutGrid, Footprints } from "lucide-react";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import WhatsAppButton from "@/components/WhatsAppButton";
 import { useAuth } from "@/context/AuthContext";
@@ -292,6 +292,16 @@ export default function Quotes() {
       <Topbar title="Quotations Engine" subtitle={`${filtered.length} quotes · Total Value ${inrFull(total)}`} onAdd={canCreate ? () => openNew() : undefined} addLabel="New Quotation" />
 
       <div className="p-6" data-testid="quotes-page">
+        {canCreate && (
+          <Link to="/quotes/walk" className="mb-4 flex items-center gap-3 p-3 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-primary)]"
+                data-testid="quotes-store-walk">
+            <span className="w-10 h-10 rounded-xl bg-[var(--color-primary)] text-white grid place-items-center shrink-0"><Footprints size={18} /></span>
+            <span className="min-w-0">
+              <span className="block font-semibold text-sm">Store walk quotation</span>
+              <span className="block text-xs text-[var(--color-text-muted)]">On your phone: pick products floor by floor with the customer and share the PDF there and then.</span>
+            </span>
+          </Link>
+        )}
         {/* Filters */}
         <div className="flex flex-wrap gap-2 mb-4">
           <input
