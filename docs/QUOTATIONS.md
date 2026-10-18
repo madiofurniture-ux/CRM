@@ -108,3 +108,18 @@ top of an MRP that already includes it. Now (`_form_lines_to_quote_lines`, run a
 
 Quotations saved the old way are converted the next time they are saved; until then their PDF prints the products
 from the old fields. Tests: `backend/tests/test_quote_form_lines.py`.
+
+## Choosing products by picture (2026-10-19)
+
+`components/ProductGallery.jsx`: a picture grid of stock items ("Stock items") or Virtual Catalogue products ("Made to
+order"), opened from **Pictures** in the Quote Workspace toolbar and **Choose by picture** in the Quotations form.
+Search matches every word against name, SKU, model, category, colour / finish and vendor code; category chips, a vendor
+select (codes; names for admin/accountant), a colour / finish box and "Available only" narrow it; "Show more" pages
+through 40 at a time. Tap cards to choose several, set each quantity, then **Add to quotation**: each becomes a line
+priced like any stock line (MRP with GST taken out once, quantity price breaks, division GST). The Furniture formats
+(catalogue: picture, model, colour, description; price list: picture, MRP vs offer) print the item's picture.
+
+Thumbnails: `inventory.thumb` (about 280 px JPEG), made once per picture after every inventory save
+(`_inventory_after_write`, keyed by `thumb_key`) and, for pictures saved earlier, the first time the gallery shows the
+item. `GET /inventory/lookup` takes `thumbs`, `offset`, `source` (stock | virtual) and `in_stock`; without `thumbs` it
+stays light for the text picker. Tests: `backend/tests/test_product_search.py`.

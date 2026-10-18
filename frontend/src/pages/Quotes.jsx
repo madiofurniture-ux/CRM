@@ -6,7 +6,7 @@ import api from "@/lib/api";
 import useWorkflow from "@/hooks/useWorkflow";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
-import { Trash2, Edit2, X, Plus, Package, FileCheck, Layers, ChevronUp, ChevronDown, Lock } from "lucide-react";
+import { Trash2, Edit2, X, Plus, Package, FileCheck, Layers, ChevronUp, ChevronDown, Lock, LayoutGrid } from "lucide-react";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import WhatsAppButton from "@/components/WhatsAppButton";
 import { useAuth } from "@/context/AuthContext";
@@ -18,6 +18,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import ColumnFilters from "@/components/ColumnFilters";
 import ProductPicker, { rateFromMrp } from "@/components/ProductPicker";
+import ProductGallery from "@/components/ProductGallery";
 import useColumnFilters from "@/hooks/useColumnFilters";
 
 // Fallback only: the live list is the tenant's quotation workflow (Admin → Workflows).
@@ -62,6 +63,7 @@ export default function Quotes() {
   // Form lines are saved as real quotation lines priced on the server (division GST, MRP / price breaks for stock
   // items); here the rate is before GST and `total_amount` is the line's amount before GST.
   const emptyItem = { sku: "", name: "", division: "Furniture", qty: 1, unit_price: 0, discount_pct: 0, total_amount: 0, price_auto: false };
+  const [gallery, setGallery] = useState(false);
   const [wsLines, setWsLines] = useState([]);        // lines added in the Quote Workspace (shown, edited there)
   const [formLineIds, setFormLineIds] = useState([]); // ids of the form's own lines when editing
   const lineAmount = (it) => (Number(it.unit_price) || 0) * (Number(it.qty) || 0) * (1 - (Number(it.discount_pct) || 0) / 100);
@@ -217,13 +219,24 @@ export default function Quotes() {
       const updated = [...prev.line_items];
       // MRP includes GST: the line's rate is the MRP with GST taken out once; the server applies the
       // quantity price breaks and the division's GST on save.
-      const item = { ...updated[index], sku: inv.sku, name: inv.name, price_auto: true,
+      const item = { ...updated[index], sku: inv.sku, name: inv.name, price_auto: true, thumb: inv.thumb || "",
                      unit_price: rateFromMrp(inv.mrp || 0, inv.gst_pct ?? 18) };
       item.total_amount = lineAmount(item);
       updated[index] = item;
       return { ...prev, line_items: updated, value: updated.reduce((a, b) => a + (b.total_amount || 0), 0) };
     });
   };
+
+  // Products chosen by picture: each becomes a line (rate from MRP before GST, priced again on save).
+  const addFromGallery = (chosen) => setForm((prev) => {
+    const added = chosen.map(({ item, qty }) => {
+      const it = { ...emptyItem, division: prev.division, sku: item.sku, name: item.name, qty, price_auto: true,
+                   thumb: item.thumb || "", unit_price: rateFromMrp(item.mrp || 0, item.gst_pct ?? 18) };
+      return { ...it, total_amount: lineAmount(it) };
+    });
+    const keep = prev.line_items.filter((it) => it.sku || it.name || Number(it.unit_price));   // drop blank rows
+    return { ...prev, line_items: [...keep, ...added] };
+  });
 
   const removeLineItem = (index) => {
     setForm((prev) => {
@@ -241,7 +254,8 @@ export default function Quotes() {
     }
     setSaving(true);
     const terms = (form.terms || []).map((t) => t.trim()).filter(Boolean);
-    const payload = { ...form, terms, remarks: terms.join("\n") };
+    const payload = { ...form, terms, remarks: terms.join("\n"),
+                      line_items: form.line_items.map(({ thumb, ...it }) => it) };     // pictures stay on the stock item
     try {
       if (editing && formLineIds.length && !form.line_items.length) {
         // Every form line was removed: take them off the quotation (the server rebuilds them only from a non-empty list).
@@ -479,6 +493,7 @@ export default function Quotes() {
                     <Package size={16} className="text-[var(--color-primary)]" />
                     <h4 className="font-bold text-sm text-[var(--color-text)]">Inventory Line Items</h4>
                   </div>
+                  <div className="flex items-center">
                   <button
                     type="button"
                     onClick={addLineItem}
@@ -487,6 +502,16 @@ export default function Quotes() {
                     <Plus size={14} />
                     Add Product / Stock Item
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setGallery(true)}
+                    className="ml-2 flex items-center gap-1 text-xs font-semibold text-[var(--color-primary)] border border-[var(--color-primary)] px-3 py-1.5 rounded-lg hover:bg-[var(--color-primary-soft)] transition"
+                    data-testid="quote-form-gallery"
+                  >
+                    <LayoutGrid size={14} />
+                    Choose by picture
+                  </button>
+                  </div>
                 </div>
 
                 <div className="space-y-2 border border-[var(--color-border)] rounded-xl p-3 bg-[var(--color-surface-muted)]">
@@ -494,7 +519,10 @@ export default function Quotes() {
                     <div key={idx} className="bg-[var(--color-surface)] p-3 rounded-lg border border-[var(--color-border)] grid grid-cols-12 gap-2 items-center text-xs">
                       {/* SKU / Stock Picker */}
                       <div className="col-span-4">
-                        <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5">Stock Item / SKU</label>
+                        <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase mb-0.5 flex items-center gap-1.5">
+                          {item.thumb && <img src={item.thumb} alt="" className="w-7 h-7 rounded object-cover border" />}
+                          Stock Item / SKU
+                        </label>
                         <ProductPicker
                           onPick={(inv) => pickProduct(idx, inv)}
                           placeholder={item.sku ? `${item.sku} · search to change…` : "Search name, category, colour, vendor…"}
@@ -621,6 +649,7 @@ export default function Quotes() {
           </div>
         </div>
       )}
+    {gallery && <ProductGallery title="Choose products by picture" onClose={() => setGallery(false)} onAdd={addFromGallery} testId="quote-form-gallery-dialog" />}
     </>
   );
 }

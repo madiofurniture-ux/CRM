@@ -3424,8 +3424,27 @@ async def normalize_sale(doc: dict, existing: dict | None, user: dict) -> None:
 make_crud(api, "sales", "sales", SaleCreate, Sale, module="sales", owner_field="by_user",
           on_create=_notify_order_confirmed, entity="sale", after_write=_sale_after_write,
           normalize=normalize_sale)
+def _inventory_thumb(image_url: str) -> str:
+    """A small copy of a stock item's picture for the product gallery: a stored (data URL) picture is shrunk;
+    a picture given as a web link is used as it is."""
+    src = str(image_url or "")
+    if src.startswith("data:"):
+        return vcat.thumb(src)
+    return src if src.startswith("https://") else ""
+
+
+async def _inventory_after_write(doc: dict, user: dict) -> None:
+    """Keep the gallery thumbnail in step with the item's picture (made once per picture, not per search)."""
+    src = str(doc.get("image_url") or "")
+    key = hashlib.sha1(src.encode()).hexdigest() if src else ""
+    if doc.get("thumb_key", "") != key:
+        await db.inventory.update_one(tenancy.scope({"id": doc["id"]}, "inventory", user),
+                                      {"$set": {"thumb": _inventory_thumb(src) if src else "", "thumb_key": key}})
+
+
 make_crud(api, "inventory", "inventory", InventoryCreate, InventoryItem, module="inventory",
-          normalize=normalize_inventory, redact=redact_inventory, entity="inventory")
+          normalize=normalize_inventory, redact=redact_inventory, entity="inventory",
+          after_write=_inventory_after_write)
 
 
 def _render_price_tag_pdf(item: dict, division: Optional[dict]) -> bytes:
@@ -4047,7 +4066,8 @@ def _lookup_words(q: str) -> list:
 
 @api.get("/inventory/lookup")
 async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", category: str = "", vendor: str = "",
-                           colour: str = "", user: dict = Depends(get_current_user)):
+                           colour: str = "", thumbs: bool = False, offset: int = 0, source: str = "",
+                           in_stock: bool = False, user: dict = Depends(get_current_user)):
     """Product picker for quotation and invoice lines: search by name, SKU, model, category, colour / finish or
     vendor code (vendor name too for those who may see it), narrowed by `category`, `vendor` (a vendor code) and
     `colour`; with live stock and quantity price breaks; landing cost only for those allowed to see it."""
@@ -4069,21 +4089,36 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
         if colour:
             clauses.append({"$or": [{f: {"$regex": re.escape(colour), "$options": "i"}}
                                     for f in ("material_finish", "name")]})
+        if in_stock:
+            clauses.append({"qty": {"$gt": 0}})
         query = {"$and": clauses} if clauses else {}
-    cap = max(1, min(int(limit or 20), 50))
-    items = await db.inventory.find(tenancy.scope(query, "inventory", user), {"_id": 0}) \
-        .sort("name", 1).to_list(cap)
+    # The picture gallery pages through one source at a time (stock / made to order) with `offset`.
+    cap = max(1, min(int(limit or 20), 60 if thumbs else 50))
+    skip = max(0, int(offset or 0)) if not exact else 0
+    items = [] if source == "virtual" and not exact else \
+        await db.inventory.find(tenancy.scope(query, "inventory", user), {"_id": 0, "image_url": 0}) \
+        .sort("name", 1).skip(skip).to_list(cap)
+    if thumbs:
+        # Pictures saved before thumbnails existed get theirs now, once.
+        for i in items:
+            if "thumb_key" not in i:
+                full = await db.inventory.find_one(tenancy.scope({"id": i["id"]}, "inventory", user),
+                                                   {"_id": 0, "image_url": 1}) or {}
+                src = str(full.get("image_url") or "")
+                i["thumb"] = _inventory_thumb(src) if src else ""
+                await db.inventory.update_one(tenancy.scope({"id": i["id"]}, "inventory", user), {"$set": {
+                    "thumb": i["thumb"], "thumb_key": hashlib.sha1(src.encode()).hexdigest() if src else ""}})
     # Virtual Catalogue products (made to order) are picked the same way; archived ones only for lines already
     # on a document. They carry MADIO's own codes, not a vendor's, so a vendor filter leaves them out.
     virtual = []
-    if exact or not vendor:
+    if exact or (not vendor and not in_stock and source != "stock"):
         vclauses = [{"$or": [{f: {"$regex": w, "$options": "i"}}
                              for f in ("name", "sku", "category", "subtitle", "features")]} for w in words]
         if category:
             vclauses.append({"category": {"$regex": f"^{re.escape(category)}$", "$options": "i"}})
         vquery = {"sku": {"$in": exact}} if exact else {"status": {"$ne": "Archived"}, **({"$and": vclauses} if vclauses else {})}
         virtual = await db.virtual_items.find(tenancy.scope(vquery, "virtual_items", user),
-                                              {"_id": 0, "images": 0}).sort("name", 1).to_list(cap)
+                                              {"_id": 0, "images": 0}).sort("name", 1).skip(skip).to_list(cap)
         if colour and not exact:
             virtual = [v for v in virtual
                        if colour.lower() in f"{vcat.finish_line(v.get('features'))} {v.get('name', '')}".lower()]
@@ -4106,6 +4141,7 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
         "price_tiers": lc.clean_price_tiers(i.get("price_tiers")),
         **pos.get(i.get("sku"), lc.stock_position(i.get("qty"), 0)),
         "tally_qty": i.get("tally_qty"), "vendor_code": i.get("vendor_code", ""),
+        **({"thumb": i.get("thumb", "")} if thumbs else {}),
         # Supplier names are admin/accountant only; the vendor code is shown to everyone.
         **({"vendor": i.get("vendor", "")} if see_vendor else {}),
         # Landing price only for those allowed to see it (admin, accounts,

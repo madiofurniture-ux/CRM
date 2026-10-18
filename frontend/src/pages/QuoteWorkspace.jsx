@@ -6,6 +6,7 @@ import StageProgressBar from "@/components/StageProgressBar";
 import LogTimeline from "@/components/LogTimeline";
 import AttachmentPanel from "@/components/AttachmentPanel";
 import ProductPicker, { StockBadge, rateFromMrp } from "@/components/ProductPicker";
+import ProductGallery from "@/components/ProductGallery";
 import { downloadPdf } from "@/lib/pdf";
 import api, { formatApiError } from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
@@ -14,7 +15,7 @@ import CurrencyInput from "@/components/CurrencyInput";
 import usePicklists from "@/hooks/usePicklists";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
-import { ChevronLeft, Plus, Trash2, ArrowRightCircle, GitBranch, FileDown, SlidersHorizontal, FolderPlus, ImagePlus, X } from "lucide-react";
+import { ChevronLeft, Plus, Trash2, ArrowRightCircle, GitBranch, FileDown, SlidersHorizontal, FolderPlus, ImagePlus, X, LayoutGrid } from "lucide-react";
 
 // Full detail workspace for one quote: line-item builder, discount + approval, versions.
 export default function QuoteWorkspace() {
@@ -26,6 +27,7 @@ export default function QuoteWorkspace() {
   const [pipeline, setPipeline] = useState(null);
   const [tab, setTab] = useState("lines");
   const [busy, setBusy] = useState(false);
+  const [gallery, setGallery] = useState(false);
   const lineTimers = useRef({});   // per-line debounce timers, kept across renders
   const [stock, setStock] = useState({});   // sku -> live stock for inventory-linked lines
   // Group new lines are added under (a floor, a room, "Doors"); groups that
@@ -143,22 +145,37 @@ export default function QuoteWorkspace() {
   };
   // A product from inventory becomes a priced line; MRP includes GST, so the
   // pre-GST rate is used because the quote adds GST on its total.
-  const addProduct = async (item) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const taxPct = q.tax_pct ?? 18;
-      await api.post("/quote-lines", {
-        quote_id: id, version: q.version || 1, w: 0, h: 0, qty: 1, group: curGroup, model_no: item.model_no || "",
+  const postProduct = (item, qty = 1) => {
+    const taxPct = q.tax_pct ?? 18;
+    return api.post("/quote-lines", {
+        quote_id: id, version: q.version || 1, w: 0, h: 0, qty, group: curGroup, model_no: item.model_no || "",
         description: [item.name, item.model_no, item.material_finish].filter(Boolean).join(" · "),
         rate: rateFromMrp(item.mrp, item.gst_pct ?? taxPct), sku: item.sku, unit: item.unit, hsn: item.hsn,
         price_auto: true,           // the server prices it from the item's quantity breaks
         // Same basis as the rate (before GST): the price-list quotation prints both.
         mrp: rateFromMrp(item.mrp, item.gst_pct ?? taxPct),
       });
+  };
+  const addProduct = async (item) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await postProduct(item, 1);
       if (!item.virtual && item.available <= 0) toast.warning(`${item.name}: none available in stock right now`);
       await load();
     } finally { setBusy(false); }
+  };
+  // Several products chosen by picture, each with its quantity, added in one go.
+  const addFromGallery = async (chosen) => {
+    setBusy(true);
+    try {
+      for (const { item, qty } of chosen) await postProduct(item, qty);       // one by one: lines keep the order chosen
+      const short = chosen.filter(({ item, qty }) => !item.virtual && Number(item.available ?? 0) < qty);
+      if (short.length) toast.warning(`Not enough in stock for: ${short.map(({ item }) => item.name).join(", ")}`);
+      toast.success(`${chosen.length} product${chosen.length > 1 ? "s" : ""} added`);
+      await load();
+    } catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't add the products"); }
+    finally { setBusy(false); }
   };
 
   const setPrintLayout = async (value) => {
@@ -324,6 +341,9 @@ export default function QuoteWorkspace() {
                   </select>
                   <button onClick={addGroup} className="btn-ghost" data-testid="quote-add-group"><FolderPlus size={14} /> Add group</button>
                   <ProductPicker onPick={addProduct} className="w-56 md:w-72" testId="quote-product-picker" />
+                  <button onClick={() => setGallery(true)} disabled={busy} className="btn-ghost disabled:opacity-60" data-testid="quote-open-gallery">
+                    <LayoutGrid size={14} /> Pictures
+                  </button>
                   <button onClick={addLine} disabled={busy} className="btn-ghost disabled:opacity-60"><Plus size={14} /> Add line</button>
                 </div>
               </div>
@@ -461,6 +481,7 @@ export default function QuoteWorkspace() {
 
         {tab === "attachments" && <AttachmentPanel entity="quote" itemId={q.id} />}
       </div>
+    {gallery && <ProductGallery title="Add products by picture" onClose={() => setGallery(false)} onAdd={addFromGallery} testId="quote-gallery" />}
     </>
   );
 }

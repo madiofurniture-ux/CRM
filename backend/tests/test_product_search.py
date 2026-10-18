@@ -1,6 +1,7 @@
 """Product picker search: words across name / category / colour / vendor code, filters by category, vendor code and
 colour, and the filter choices (facets). Supplier names stay admin/accountant-only, in results and facets alike."""
 import asyncio
+import base64
 import sys
 from pathlib import Path
 
@@ -87,3 +88,41 @@ def test_facets_list_this_company_only():
     assert f["colours"] == ["Cappuccino fabric", "Green velvet", "Walnut veneer"]
     assert run(facets(user=OTHER))["vendors"] == [{"code": "V-07"}]
     assert skus(run(lookup(q="dining", user=OTHER))) == ["GX-1"]
+
+
+def _png_data_url(w=1200, h=900, colour=(120, 60, 30)):
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (w, h), colour).save(buf, "PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def test_gallery_thumbnails_are_small_and_follow_the_picture(db):
+    from models import InventoryCreate
+    create = next(r.endpoint for r in server.api.routes if getattr(r, "path", "") == "/api/inventory" and "POST" in r.methods)
+    update = next(r.endpoint for r in server.api.routes if getattr(r, "path", "") == "/api/inventory/{item_id}" and "PUT" in r.methods)
+    big = _png_data_url()
+    item = run(create(InventoryCreate(sku="MF-9", name="Accent chair", vendor_code="V-07", image_url=big), user=ADMIN))
+    row = run(db.inventory.find_one({"id": item["id"]}))
+    assert row["thumb"].startswith("data:image/jpeg") and len(row["thumb"]) < len(big) / 3
+    got = run(lookup(q="accent", thumbs=True, user=FLOOR))[0]
+    assert got["thumb"] == row["thumb"] and "image_url" not in got
+    assert "thumb" not in run(lookup(q="accent", user=FLOOR))[0]                 # the text picker stays light
+    run(update(item["id"], {**{k: v for k, v in row.items() if k != "_id"}, "image_url": ""}, user=ADMIN))
+    assert run(db.inventory.find_one({"id": item["id"]}))["thumb"] == ""
+
+
+def test_old_pictures_get_a_thumbnail_on_first_gallery_view(db):
+    run(db.inventory.update_one({"sku": "MF-1"}, {"$set": {"image_url": _png_data_url(colour=(10, 90, 10))}}))
+    got = next(r for r in run(lookup(q="T-2090", thumbs=True, user=ADMIN)) if r["sku"] == "MF-1")
+    assert got["thumb"].startswith("data:image/jpeg")
+    assert run(db.inventory.find_one({"sku": "MF-1"}))["thumb_key"]
+
+
+def test_gallery_paging_source_and_in_stock(db):
+    run(db.inventory.update_one({"sku": "MF-3"}, {"$set": {"qty": 0}}))
+    assert skus(run(lookup(source="stock", limit=2, user=ADMIN))) == ["MF-2", "MF-3"]            # C-85, SLEEPO
+    assert skus(run(lookup(source="stock", limit=2, offset=2, user=ADMIN))) == ["MF-1"]
+    assert skus(run(lookup(source="virtual", user=ADMIN))) == ["MV-0001"]
+    assert set(skus(run(lookup(in_stock=True, user=ADMIN)))) == {"MF-1", "MF-2"}             # no made-to-order, no zero stock
