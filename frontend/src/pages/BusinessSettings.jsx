@@ -6,6 +6,7 @@ import { useTenantConfig } from "@/context/TenantConfigContext";
 import { toast } from "sonner";
 import { Save } from "lucide-react";
 import DivisionsManager from "@/components/DivisionsManager";
+import PlatformCompanies from "@/components/PlatformCompanies";
 
 // Mirrors backend ALL_MODULE_IDS (server.py) — kept as a flat list here since
 // this is the only screen that needs the full set with human labels.
@@ -109,6 +110,8 @@ export default function BusinessSettings() {
         <button onClick={save} disabled={saving} className="btn-primary disabled:opacity-60" data-testid="business-settings-save">
           <Save size={14} /> {saving ? "Saving…" : "Save"}
         </button>
+
+        {isAdmin && <PlatformCompanies />}
       </div>
     </>
   );

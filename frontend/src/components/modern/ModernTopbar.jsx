@@ -5,6 +5,7 @@ import { useAuth } from "@/context/AuthContext";
 import GlobalSearch from "@/components/lightning/GlobalSearch";
 import ReminderCenter from "@/components/lightning/ReminderCenter";
 import TeamPanel from "@/components/team/TeamPanel";
+import OrgSwitcher from "@/components/OrgSwitcher";
 
 /** Global top bar: sidebar toggle, brand, search (Ctrl/⌘ K), reminders and the account menu. Page titles and actions belong to
  * each page's own header (components/Topbar.jsx). */
@@ -36,6 +37,7 @@ export default function ModernTopbar({ collapsed, onToggle, onOpenMobile }) {
         <span className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--color-navy)] text-white grid place-items-center font-bold text-sm" aria-hidden="true">{(tenant?.name || "M").slice(0, 1).toUpperCase()}</span>
         <span className="hidden lg:block font-heading font-bold text-[15px] tracking-tight text-[var(--color-navy)]">{tenant?.name || "MADIO"}</span>
       </Link>
+      <OrgSwitcher />
       <div className="flex-1 hidden sm:flex justify-center min-w-0 px-2"><GlobalSearch /></div>
       <div className="flex-1 sm:hidden" />
       <button type="button" className={`sm:hidden ${iconBtn}`} aria-label="Search" onClick={() => setSearch(true)} data-testid="mobile-search-btn"><Search size={19} /></button>

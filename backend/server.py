@@ -103,7 +103,7 @@ from models import (
     SplitPaymentCreate, PrivacyPinSet, PrivacyPinVerify, normalize_settlement, mask_settlement,
     normalize_remarks_history,
     ProjectDailyLogCreate,
-    TenantBusinessProfile, TenantBusinessProfileUpdate,
+    TenantBusinessProfile, TenantBusinessProfileUpdate, Division,
     Document, DiscussionCreate, Discussion, DirectMessageCreate,
 )
 from seed import seed_users
@@ -340,6 +340,102 @@ async def login(payload: LoginRequest, request: Request):
     public = {k: v for k, v in user.items() if k not in ("_id", "pin_hash")}
     public["needs_role"] = await _needs_role(public)
     return {"token": token, "user": public}
+
+
+# ── Linked accounts: one person, two companies (e.g. MADIO and Lucente Kitchens) ──
+# Each company keeps its own data, so a person who works for both has an account in each; the platform owner links
+# the two (mutually). The header's company switcher then signs in to the linked account: which company's data a
+# request sees still comes only from the account it is signed in as (never from a header or a claim). Every link,
+# unlink and switch is written to the audit log of the companies involved.
+MAX_LINKED_ACCOUNTS = 5
+
+
+async def _linked_accounts(user: dict) -> list:
+    ids = [i for i in (user.get("linked_user_ids") or []) if i and i != user.get("id")]
+    if not ids:
+        return []
+    out = []
+    async for u in db.users.find({"id": {"$in": ids}, "active": {"$ne": False}, "linked_user_ids": user["id"]},
+                                 {"_id": 0, "id": 1, "name": 1, "username": 1, "tenant_id": 1, "role": 1}):
+        t = await db.tenants.find_one({"id": u.get("tenant_id")},  # tenant-safe: the linked account's own company name
+                                      {"_id": 0, "name": 1, "display_name": 1, "primary_color": 1}) or {}
+        out.append({"user_id": u["id"], "name": u.get("name", ""), "username": u.get("username", ""),
+                    "tenant_id": u.get("tenant_id", ""), "company": t.get("display_name") or t.get("name") or u.get("tenant_id", ""),
+                    "color": t.get("primary_color", "")})
+    return sorted(out, key=lambda r: r["company"].lower())
+
+
+@api.get("/auth/linked-accounts")
+async def linked_accounts(user: dict = Depends(get_current_user)):
+    """The other companies this person may switch to (their linked accounts)."""
+    return await _linked_accounts(user)
+
+
+@api.post("/auth/switch/{target_user_id}")
+async def switch_account(target_user_id: str, user: dict = Depends(get_current_user)):
+    """Sign in to a linked account in another company. Allowed only when the platform owner linked the two accounts
+    both ways and the target account is active."""
+    if target_user_id not in {a["user_id"] for a in await _linked_accounts(user)}:
+        raise HTTPException(status_code=403, detail="That account isn't linked to yours")
+    target = await db.users.find_one({"id": target_user_id}, {"_id": 0})
+    if not target or target.get("active") is False:
+        raise HTTPException(status_code=403, detail="That account isn't available")
+    await _audit("account.switched_out", user, f"to {target.get('username')} ({target.get('tenant_id')})")
+    await _audit("account.switched_in", target, f"from {user.get('username')} ({user.get('tenant_id')})")
+    token = create_token(target["id"], target["username"], target["role"])
+    public = {k: v for k, v in target.items() if k not in ("_id", "pin_hash")}
+    public["needs_role"] = await _needs_role(public)
+    return {"token": token, "user": public}
+
+
+def _require_platform_owner(user: dict) -> None:
+    if user.get("role") != "admin" or tenancy.tenant_of(user) != DEFAULT_TENANT:
+        raise HTTPException(status_code=403, detail="Only the platform owner's administrators can link accounts")
+
+
+@api.get("/platform/account-links")
+async def platform_account_links(user: dict = Depends(require_admin)):
+    _require_platform_owner(user)
+    out = []
+    async for u in db.users.find({"linked_user_ids.0": {"$exists": True}},  # tenant-safe: platform owner only (above)
+                                 {"_id": 0, "id": 1, "name": 1, "username": 1, "tenant_id": 1, "linked_user_ids": 1}):
+        for other in u.get("linked_user_ids") or []:
+            if u["id"] < other:                                   # each pair once
+                o = await db.users.find_one({"id": other}, {"_id": 0, "id": 1, "name": 1, "username": 1, "tenant_id": 1}) or {}
+                out.append({"a": {k: u.get(k) for k in ("id", "name", "username", "tenant_id")},
+                            "b": {k: o.get(k) for k in ("id", "name", "username", "tenant_id")}})
+    return out
+
+
+@api.post("/platform/account-links")
+async def platform_link_accounts(body: dict, user: dict = Depends(require_admin)):
+    """Link two accounts (usernames) of different companies so their owner can switch between them."""
+    _require_platform_owner(user)
+    names = [str((body or {}).get(k) or "").lower().strip() for k in ("username_a", "username_b")]
+    a, b = [await db.users.find_one({"username": n}, {"_id": 0}) if n else None for n in names]
+    if not a or not b:
+        raise HTTPException(status_code=404, detail="Both usernames must exist")
+    if a["id"] == b["id"] or a.get("tenant_id") == b.get("tenant_id"):
+        raise HTTPException(status_code=400, detail="Link two accounts of different companies")
+    if a.get("shared_login") or b.get("shared_login"):
+        raise HTTPException(status_code=400, detail="Shared role logins can't be linked; link a person's own account")
+    for x, y in ((a, b), (b, a)):
+        if y["id"] not in (x.get("linked_user_ids") or []) and len(x.get("linked_user_ids") or []) >= MAX_LINKED_ACCOUNTS:
+            raise HTTPException(status_code=400, detail=f"{x['username']} already has {MAX_LINKED_ACCOUNTS} linked accounts")
+    await db.users.update_one({"id": a["id"]}, {"$addToSet": {"linked_user_ids": b["id"]}})
+    await db.users.update_one({"id": b["id"]}, {"$addToSet": {"linked_user_ids": a["id"]}})
+    for x, y in ((a, b), (b, a)):
+        await _audit("account.linked", {**x, "name": user.get("name", "")}, f"{x['username']} <-> {y['username']} ({y.get('tenant_id')})")
+    return {"ok": True}
+
+
+@api.delete("/platform/account-links/{user_a}/{user_b}")
+async def platform_unlink_accounts(user_a: str, user_b: str, user: dict = Depends(require_admin)):
+    _require_platform_owner(user)
+    await db.users.update_one({"id": user_a}, {"$pull": {"linked_user_ids": user_b}})
+    await db.users.update_one({"id": user_b}, {"$pull": {"linked_user_ids": user_a}})
+    await _audit("account.unlinked", user, f"{user_a} <-> {user_b}")
+    return {"ok": True}
 
 
 @api.get("/auth/roles")
@@ -1362,11 +1458,23 @@ async def tenant_create(payload: dict, user: dict = Depends(require_admin)):
         import secrets as _s
         pin = f"{_s.randbelow(9000) + 1000}"
 
-    await db.tenants.insert_one({
+    tenant_doc = {
         "id": tid, "slug": tid, "name": name,
         "plan": str(payload.get("plan") or "trial"),
         "status": "active", "created_at": now_iso(),
-    })
+    }
+    # Optional starting branding (the company's admin can change it in Business Settings).
+    for k in ("display_name", "short_name", "primary_color", "secondary_color"):
+        if str(payload.get(k) or "").strip():
+            tenant_doc[k] = str(payload[k]).strip()[:60]
+    await db.tenants.insert_one(tenant_doc)
+    # Optional divisions (e.g. Lucente Kitchens: Kitchens, Wardrobes); otherwise the default roster.
+    divs = [d for d in (payload.get("divisions") or []) if isinstance(d, dict) and str(d.get("slug") or "").strip()]
+    if divs:
+        profile = TenantBusinessProfile(divisions=[Division(id=tenancy.slugify_tenant(d["slug"]), name=str(d.get("name") or d["slug"]),
+                                                            slug=str(d["slug"]).strip()) for d in divs[:12]]).model_dump()
+        profile["tenant_id"] = tid
+        await db.business_profiles.insert_one(profile)
     await db.users.insert_one({
         "id": new_id(), "username": admin_user, "name": "Admin",
         "pin_hash": hash_pin(pin), "role": "admin",

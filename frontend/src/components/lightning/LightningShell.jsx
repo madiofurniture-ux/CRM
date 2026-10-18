@@ -9,6 +9,7 @@ import {
 import GlobalSearch from "@/components/lightning/GlobalSearch";
 import ReminderCenter from "@/components/lightning/ReminderCenter";
 import TeamPanel from "@/components/team/TeamPanel";
+import OrgSwitcher from "@/components/OrgSwitcher";
 
 // Same reversible module gating as the sidebar shell (featureFlags.js).
 const ITEM_FLAG = {
@@ -87,6 +88,7 @@ export default function LightningShell({ children }) {
             <span className="lx-mark">{(tenant?.name || "M").slice(0, 1).toUpperCase()}</span>
             <span className="hidden lg:block font-heading font-bold text-[15px] tracking-tight">{tenant?.name || "MADIO"}</span>
           </Link>
+          <OrgSwitcher />
           <div className="flex-1 flex justify-center min-w-0">
             <div className="hidden sm:flex w-full justify-center"><GlobalSearch /></div>
           </div>

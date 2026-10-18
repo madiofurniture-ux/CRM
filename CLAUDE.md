@@ -163,6 +163,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   pops them up on any screen (snooze/dismiss kept per browser; optional
   desktop notifications).
 
+- Second company + switcher (`docs/LINKED_COMPANIES.md`): Lucente Kitchens is its own tenant (Add company in
+  Business Settings, `POST /tenants` with branding/divisions). Platform owner links a person's accounts
+  (`users.linked_user_ids`, mutual); `POST /auth/switch/{id}` signs in to the linked account (`OrgSwitcher`).
+  Lucente quote preset: Kitchens/Wardrobes, 50/40/10 plan.
+
 - People extras (`docs/PEOPLE_DATES.md`): birthday / anniversary / special dates on customers and architects
   (`birth_date`, `anniversary`, `special_dates`, deliberately outside the models so form saves never touch them),
   photos (`profile_photos`), links between people (`people_links`), dashboard calendar
