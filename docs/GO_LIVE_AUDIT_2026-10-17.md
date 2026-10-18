@@ -98,3 +98,22 @@ build), console errors on production, production CORS value, production performa
 * `frontend/functions/api/[[path]].js`: backend from `BACKEND_URL`; 503 when unset or not https.
 * CI: runs `frontend/functions-tests/proxy.test.mjs`.
 * Tests: `backend/tests/test_timeline_authz.py` (fails on `1939264`, passes on the RC), proxy test.
+
+## 6. Branch review and release merge (2026-10-18)
+
+Every remote branch was compared with `main` (`1939264`). Result:
+
+| Branch / PR | Commits not in `main` | Decision |
+|---|---|---|
+| `codex/go-live-rc-2026-10-17` | this release | **Release.** Timeline authz, proxy guard, backups, CI/CD, login lockout persisted (#8), project money gate (#6), proxy host fallback |
+| `claude/modest-pasteur-mlsd7k` | 3 (vendor/cash links: PO ↔ sales order, PO ↔ vendor order, receipt ↔ wallet, payout ↔ PO) | **Merged into the release** (5 files had conflicts, resolved keeping both sides; `test_vendor_cash_links.py` passes). Closes the CLAUDE.md spine rule "Vendor PO linked to a Sales Order" |
+| `feature-flags-infra` | 1 (per-tenant feature flags) | **Merged into the release** (clean; admin-only Master Data screen) |
+| `claude/design-system-extraction-5rcdhw` (PR #15) | 18 (Business Setup, industry packs, plans, platform console) | **After go-live.** Roadmap step 3 (SaaS), 8 conflicting files incl. `server.py`/`models.py`; review on its own against the released `main` |
+| `feat/project-petty-cash-ledger` (PR #12) | 5 | **Close.** Superseded: petty cash is read-only history (Cashbook wallets replaced it); Command Centre already on `main` |
+| `claude/madio-crm-go-live-px66h5` (PR #11) | 47 (old stack, no common base) | **Close.** Superseded by `backend/tools/reset_user_pin.py` |
+| `worktree-e2e-qa-fixes`, `worktree-madio-canonical-crm-v1`, `worktree-hashed-enchanting-pinwheel` | 1–2 each | Already on `main` in later form (cashbook mask, IST week planner, brand colours, canonical CRM v1) |
+| 12 branches 221 commits behind (`claude/crm-auth-*`, `pr/production-merge`, `production`, `New`, `conflict_*` …) | pre-restore web stack | **Archive/delete** after go-live; nothing to carry over |
+| `staging` | 0 ahead, 181 behind | Unused (staging deploys from `preview`); delete |
+
+Release order: release branch → `preview` (staging.madio.in + staging API) → check → `main` (crm.madio.in + production API).
+Checks on the merged release: backend 1869 passed, frontend 15 suites / 99 tests, `CI=true` production build, proxy test.
