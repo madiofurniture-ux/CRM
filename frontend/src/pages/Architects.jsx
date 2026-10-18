@@ -8,10 +8,13 @@ import { validateIndianPhone } from "@/lib/phone";
 import { Phone, MapPin, Building, X, Pencil, Trash2, Plus, CalendarPlus } from "lucide-react";
 import { toast } from "sonner";
 import AttachmentPanel from "@/components/AttachmentPanel";
+import PersonProfilePanel from "@/components/PersonProfilePanel";
+import { useAuth } from "@/context/AuthContext";
 import usePicklists from "@/hooks/usePicklists";
 
 
 export default function Architects() {
+  const { canDo } = useAuth();
   const nav = useNavigate();
   const { values: pick } = usePicklists();
   const [rows, setRows] = useState([]);
@@ -242,7 +245,10 @@ export default function Architects() {
               <F l="Remarks" v={form.remarks} oc={(v) => setForm({ ...form, remarks: v })} cls="col-span-2" />
             </div>
             {editing && (
-              <div className="px-5 pb-5">
+              <div className="px-5 pb-5 space-y-5">
+                <div className="pt-4 border-t">
+                  <PersonProfilePanel kind="architect" id={editing.id} name={editing.name} canEdit={canDo("architects", "edit")} testid="arch-profile" />
+                </div>
                 <AttachmentPanel entity="architect" itemId={editing.id} />
               </div>
             )}

@@ -53,6 +53,7 @@ import feature_flags as ff
 import notifications as notif
 import agent_tasks
 import csv_engine
+import people
 import quotation_templates
 import storage
 import tally
@@ -9061,6 +9062,141 @@ async def _customer_written(doc: dict, user: dict) -> None:
     # Live copies (leads, projects, meetings, calls…) follow the customer;
     # issued quotations, orders and invoices keep what they said.
     await rel.propagate_customer(db, doc, user)
+
+
+# ---------- People: birthdays, anniversaries, special dates, photos and links (customers, architects) ----------
+# people.py holds the rules. Everything rides the record's own module: view to read, edit to change.
+async def _people_record(kind: str, pid: str, user: dict, action: str = "view") -> dict:
+    if kind not in people.KINDS:
+        raise HTTPException(status_code=404, detail="Not found")
+    coll, module = people.KINDS[kind]
+    await _require_permission(module, action, user)
+    rec = await db[coll].find_one(tenancy.scope({"id": pid}, coll, user), {"_id": 0})
+    if not rec:
+        raise HTTPException(status_code=404, detail="Not found")
+    return rec
+
+
+async def _may_view_module(module: str, user: dict) -> bool:
+    try:
+        await _require_permission(module, "view", user)
+        return True
+    except HTTPException:
+        return False
+
+
+@api.get("/people/{kind}/{pid}/profile")
+async def people_profile(kind: str, pid: str, user: dict = Depends(get_current_user)):
+    rec = await _people_record(kind, pid, user)
+    links = []
+    q = {"$or": [{"a_kind": kind, "a_id": pid}, {"b_kind": kind, "b_id": pid}]}
+    async for ln in db.people_links.find(tenancy.scope(q, "people_links", user), {"_id": 0}):
+        mine_a = ln["a_kind"] == kind and ln["a_id"] == pid
+        okind, oid = (ln["b_kind"], ln["b_id"]) if mine_a else (ln["a_kind"], ln["a_id"])
+        coll, module = people.KINDS.get(okind, (None, None))
+        if not coll or not await _may_view_module(module, user):
+            continue                                          # the other person is in a module this Role can't open
+        other = await db[coll].find_one(tenancy.scope({"id": oid}, coll, user),
+                                        {"_id": 0, "id": 1, "public_id": 1, "name": 1, "phone": 1, "firm": 1})
+        if other:
+            links.append({"id": ln["id"], "relation": ln.get("relation", ""), "kind": okind, **other})
+    has_photo = bool(await db.profile_photos.find_one(
+        tenancy.scope({"owner_kind": kind, "owner_id": pid}, "profile_photos", user), {"_id": 1}))
+    return {"birth_date": rec.get("birth_date", ""), "anniversary": rec.get("anniversary", ""),
+            "special_dates": rec.get("special_dates") or [], "has_photo": has_photo, "links": links,
+            "relations": list(people.RELATIONS)}
+
+
+@api.put("/people/{kind}/{pid}/dates")
+async def people_set_dates(kind: str, pid: str, body: dict, user: dict = Depends(get_current_user)):
+    await _people_record(kind, pid, user, "edit")
+    try:
+        dates = people.clean_dates(body or {})
+    except people.PeopleError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    coll = people.KINDS[kind][0]
+    await db[coll].update_one(tenancy.scope({"id": pid}, coll, user), {"$set": {**dates, "updated_at": now_iso()}})
+    return dates
+
+
+@api.get("/people/{kind}/{pid}/photo")
+async def people_get_photo(kind: str, pid: str, user: dict = Depends(get_current_user)):
+    await _people_record(kind, pid, user)
+    row = await db.profile_photos.find_one(
+        tenancy.scope({"owner_kind": kind, "owner_id": pid}, "profile_photos", user), {"_id": 0, "data_url": 1})
+    if not row:
+        raise HTTPException(status_code=404, detail="No photo")
+    return row
+
+
+@api.put("/people/{kind}/{pid}/photo")
+async def people_set_photo(kind: str, pid: str, body: dict, user: dict = Depends(get_current_user)):
+    await _people_record(kind, pid, user, "edit")
+    try:
+        data_url = people.clean_photo((body or {}).get("data_url"))
+    except people.PeopleError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    q = tenancy.scope({"owner_kind": kind, "owner_id": pid}, "profile_photos", user)
+    doc = tenancy.stamp({"owner_kind": kind, "owner_id": pid, "data_url": data_url, "updated_at": now_iso(),
+                         "updated_by": user.get("name", "")}, "profile_photos", user)
+    await db.profile_photos.update_one(q, {"$set": doc, "$setOnInsert": {"id": new_id()}}, upsert=True)
+    return {"ok": True}
+
+
+@api.delete("/people/{kind}/{pid}/photo")
+async def people_delete_photo(kind: str, pid: str, user: dict = Depends(get_current_user)):
+    await _people_record(kind, pid, user, "edit")
+    await db.profile_photos.delete_one(
+        tenancy.scope({"owner_kind": kind, "owner_id": pid}, "profile_photos", user))
+    return {"ok": True}
+
+
+@api.post("/people/{kind}/{pid}/links")
+async def people_add_link(kind: str, pid: str, body: dict, user: dict = Depends(get_current_user)):
+    """Link this person to another customer / architect (family member, partner firm…); both sides see it."""
+    await _people_record(kind, pid, user, "edit")
+    okind, oid = str((body or {}).get("other_kind") or ""), str((body or {}).get("other_id") or "")
+    relation = str((body or {}).get("relation") or "").strip()[:40] or "Other"
+    if (okind, oid) == (kind, pid):
+        raise HTTPException(status_code=400, detail="A person can't be linked to themselves")
+    await _people_record(okind, oid, user)                        # must exist in this company and be viewable
+    pair = [{"a_kind": kind, "a_id": pid, "b_kind": okind, "b_id": oid},
+            {"a_kind": okind, "a_id": oid, "b_kind": kind, "b_id": pid}]
+    if await db.people_links.find_one(tenancy.scope({"$or": pair}, "people_links", user), {"_id": 1}):
+        raise HTTPException(status_code=409, detail="These two are already linked")
+    doc = tenancy.stamp({"id": new_id(), **pair[0], "relation": relation, "created_at": now_iso(),
+                         "created_by": user.get("name", "")}, "people_links", user)
+    await db.people_links.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+@api.delete("/people/links/{link_id}")
+async def people_remove_link(link_id: str, user: dict = Depends(get_current_user)):
+    ln = await db.people_links.find_one(tenancy.scope({"id": link_id}, "people_links", user), {"_id": 0})
+    if not ln:
+        raise HTTPException(status_code=404, detail="Not found")
+    await _people_record(ln["a_kind"], ln["a_id"], user, "edit")
+    await db.people_links.delete_one(tenancy.scope({"id": link_id}, "people_links", user))
+    return {"ok": True}
+
+
+@api.get("/people/upcoming-dates")
+async def people_upcoming_dates(start: str = "", days: int = 30, user: dict = Depends(get_current_user)):
+    """Birthdays, anniversaries and special dates from `start` (default today) for `days`, for the customers and
+    architects this Role may open: the dashboard calendar."""
+    first, last = people.window(start, days)
+    have = {"$or": [{"birth_date": {"$gt": ""}}, {"anniversary": {"$gt": ""}}, {"special_dates.0": {"$exists": True}}]}
+    out = []
+    for kind, (coll, module) in people.KINDS.items():
+        if not await _may_view_module(module, user):
+            continue
+        async for rec in db[coll].find(tenancy.scope(have, coll, user),
+                                       {"_id": 0, "id": 1, "public_id": 1, "name": 1, "phone": 1,
+                                        "birth_date": 1, "anniversary": 1, "special_dates": 1}):
+            out.extend(people.upcoming(rec, kind, first, last))
+    out.sort(key=lambda e: (e["date"], e["person"]["name"].lower()))
+    return {"start": first.isoformat(), "end": last.isoformat(), "events": out[:500]}
 
 
 make_crud(api, "customers", "customers", CustomerCreate, Customer, module="customers",

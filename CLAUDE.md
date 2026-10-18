@@ -163,6 +163,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   pops them up on any screen (snooze/dismiss kept per browser; optional
   desktop notifications).
 
+- People extras (`docs/PEOPLE_DATES.md`): birthday / anniversary / special dates on customers and architects
+  (`birth_date`, `anniversary`, `special_dates`, deliberately outside the models so form saves never touch them),
+  photos (`profile_photos`), links between people (`people_links`), dashboard calendar
+  (`GET /people/upcoming-dates`). `backend/people.py`, `PersonProfilePanel`, `SpecialDatesWidget`.
+
 - CI/CD (`docs/CI_CD.md`): "backend tests" on every push; `deploy-staging.yml` (`preview` →
   staging.madio.in + `madio-crm-api-staging`) and `deploy-production.yml` (`main` → crm.madio.in +
   `madio-crm-api`) share `deploy.yml`: Render deploy hook at the tested commit, Cloudflare Pages Direct Upload

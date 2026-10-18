@@ -10,6 +10,7 @@ import SectionCard from "@/components/SectionCard";
 import SecondaryButton from "@/components/SecondaryButton";
 import ErrorState from "@/components/ErrorState";
 import EmptyState from "@/components/EmptyState";
+import SpecialDatesWidget from "@/components/SpecialDatesWidget";
 
 function greeting(hour) {
   if (hour < 12) return "Good morning";
@@ -72,6 +73,7 @@ export default function CommandCentre() {
   const [fu, setFu] = useState(null);
   const showMoney = canAccess("expenses");
   const showFollowups = canAccess("leads");
+  const showDates = canAccess("customers") || canAccess("architects");
 
   const load = useCallback(() => {
     setLoading(true);
@@ -192,6 +194,12 @@ export default function CommandCentre() {
                     </div>
                   )}
                 </SectionCard>
+
+                {showDates && (
+                  <SectionCard title="Birthdays & anniversaries" subtitle="Customers and architects">
+                    <SpecialDatesWidget />
+                  </SectionCard>
+                )}
 
                 <SectionCard title="Discount approvals">
                   {loading && !overview ? (
