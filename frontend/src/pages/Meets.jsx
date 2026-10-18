@@ -2,11 +2,12 @@ import { useEffect, useState, useMemo } from "react";
 import Topbar from "@/components/Topbar";
 import api, { formatApiError } from "@/lib/api";
 import { toast } from "sonner";
-import { ChevronLeft, ChevronRight, MapPin, Users as UsersIcon, X, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, MapPin, Users as UsersIcon, X, Trash2, CalendarPlus } from "lucide-react";
 import { todayIST, isoDateIST } from "@/lib/format";
 import { Link, useSearchParams } from "react-router-dom";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import ArchitectPicker from "@/components/ArchitectPicker";
+import { googleCalendarUrl, meetTimeProblem } from "@/lib/calendar";
 
 const REMIND = [["", "No reminder"], [0, "At the time"], [5, "5 minutes before"], [10, "10 minutes before"],
   [15, "15 minutes before"], [30, "30 minutes before"], [60, "1 hour before"], [120, "2 hours before"]];
@@ -113,6 +114,8 @@ export default function Meets() {
   const save = async () => {
     if (saving) return;
     if (withOf(form) === "architect" && !form.architect_id && !form.ref_name) { toast.error("Pick the architect"); return; }
+    const timeProblem = meetTimeProblem(form.start_time, form.end_time);
+    if (timeProblem) { toast.error(timeProblem); return; }
     setSaving(true);
     try {
       if (editing) { await api.put(`/meets/${editing.id}`, form); toast.success("Meet updated"); }
@@ -221,6 +224,13 @@ export default function Meets() {
                   </div>
                   {m.agenda && <div className="text-xs text-[var(--ink-3)] mt-1.5 line-clamp-2">{m.agenda}</div>}
                 </div>
+                {googleCalendarUrl(m) && (
+                <a href={googleCalendarUrl(m)} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}
+                   title="Add to Google Calendar" aria-label={`Add ${m.title} to Google Calendar`}
+                   className="p-1.5 rounded-md hover:bg-[var(--surface-2)] text-[var(--brand)]" data-testid={`meet-gcal-${m.id}`}>
+                  <CalendarPlus size={13} />
+                </a>
+                )}
                 <button onClick={(e) => { e.stopPropagation(); remove(m.id); }} className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={13} /></button>
               </div>
             ))}
@@ -262,6 +272,11 @@ export default function Meets() {
               <div className="grid grid-cols-2 gap-2">
                 <F l="Start" t="time" v={form.start_time} oc={(v) => setForm({ ...form, start_time: v })} />
                 <F l="End" t="time" v={form.end_time} oc={(v) => setForm({ ...form, end_time: v })} />
+                {meetTimeProblem(form.start_time, form.end_time) && (
+                  <div className="col-span-2 text-[11px] text-[var(--danger)]" role="alert" data-testid="meet-time-error">
+                    {meetTimeProblem(form.start_time, form.end_time)}
+                  </div>
+                )}
               </div>
               <div className="col-span-2 sm:col-span-1">
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Remind me</label>
@@ -278,10 +293,17 @@ export default function Meets() {
               </div>
             </div>
             <div className="px-5 py-4 border-t flex justify-between">
-              {editing ? <button onClick={() => { remove(editing.id); setShow(false); }} className="btn-ghost text-[var(--danger)]"><Trash2 size={13} />Delete</button> : <span />}
+              <div className="flex gap-2">
+                {editing ? <button onClick={() => { remove(editing.id); setShow(false); }} className="btn-ghost text-[var(--danger)]"><Trash2 size={13} />Delete</button> : null}
+                {googleCalendarUrl(form) && !meetTimeProblem(form.start_time, form.end_time) && (
+                  <a href={googleCalendarUrl(form)} target="_blank" rel="noopener noreferrer" className="btn-ghost" data-testid="meet-gcal">
+                    <CalendarPlus size={13} />Google Calendar
+                  </a>
+                )}
+              </div>
               <div className="flex gap-2">
                 <button className="btn-ghost" onClick={() => setShow(false)}>Cancel</button>
-                <button className="btn-primary disabled:opacity-60" onClick={save} disabled={saving} data-testid="meet-save">{saving ? "Saving…" : editing ? "Save" : "Schedule"}</button>
+                <button className="btn-primary disabled:opacity-60" onClick={save} disabled={saving || !!meetTimeProblem(form.start_time, form.end_time)} data-testid="meet-save">{saving ? "Saving…" : editing ? "Save" : "Schedule"}</button>
               </div>
             </div>
           </div>

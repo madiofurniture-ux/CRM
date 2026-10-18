@@ -3,12 +3,13 @@ import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
 import api from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
-import { Check, Calendar, User, Trash2, X } from "lucide-react";
+import { Check, Calendar, User, Trash2, X, Pencil } from "lucide-react";
 import { toast } from "sonner";
 import { Link, useSearchParams } from "react-router-dom";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import StaffPicker from "@/components/StaffPicker";
 import PicklistSelect from "@/components/PicklistSelect";
+import { useTenantConfig } from "@/context/TenantConfigContext";
 
 const REMIND = [["", "No reminder"], [0, "At the time"], [5, "5 minutes before"], [10, "10 minutes before"],
   [15, "15 minutes before"], [30, "30 minutes before"], [60, "1 hour before"], [120, "2 hours before"]];
@@ -17,9 +18,12 @@ const PRIORITIES = ["Low", "Medium", "High"];
 export default function Tasks() {
   const [rows, setRows] = useState([]);
   const [filter, setFilter] = useState("Open"); // Open / Done / All
+  const [division, setDivision] = useState("All");
+  const [editing, setEditing] = useState(null);     // the task being edited, or null for a new one
+  const { divisions } = useTenantConfig();
   const [show, setShow] = useState(false);
   const [saving, setSaving] = useState(false);
-  const empty = { title: "", priority: "Medium", due_date: todayIST(), due_time: "", remind_minutes: 15, assigned_to: "", category: "General", notes: "", done: false,
+  const empty = { title: "", priority: "Medium", due_date: todayIST(), due_time: "", remind_minutes: 15, assigned_to: "", category: "General", division: "", notes: "", done: false,
                   customer_id: "", project_id: "", ref: "", ref_type: "", linked_entity_name: "" };
   const [form, setForm] = useState(empty);
 
@@ -50,10 +54,11 @@ export default function Tasks() {
   }));
 
   const filtered = useMemo(() => {
-    if (filter === "Open") return rows.filter((r) => !r.done);
-    if (filter === "Done") return rows.filter((r) => r.done);
-    return rows;
-  }, [rows, filter]);
+    const byDiv = division === "All" ? rows : rows.filter((r) => (r.division || "") === division);
+    if (filter === "Open") return byDiv.filter((r) => !r.done);
+    if (filter === "Done") return byDiv.filter((r) => r.done);
+    return byDiv;
+  }, [rows, filter, division]);
 
   const today = todayIST();
 
@@ -71,10 +76,19 @@ export default function Tasks() {
   const save = async () => {
     if (saving) return;
     setSaving(true);
-    try { await api.post("/tasks", form); toast.success("Task added"); setShow(false); setForm(empty); load(); }
-    catch { toast.error("Save failed"); }
+    try {
+      if (editing) { await api.put(`/tasks/${editing.id}`, { ...editing, ...form }); toast.success("Task updated"); }
+      else { await api.post("/tasks", form); toast.success("Task added"); }
+      setShow(false); setEditing(null); setForm(empty); load();
+    } catch (e) { toast.error(e?.response?.data?.detail || "Save failed"); }
     finally { setSaving(false); }
   };
+  const openEdit = (t) => {
+    setEditing(t);
+    setForm({ ...empty, ...Object.fromEntries(Object.keys(empty).map((k) => [k, t[k] ?? empty[k]])) });
+    setShow(true);
+  };
+  const close = () => { setShow(false); setEditing(null); };
   const remove = async (id) => { if (!window.confirm("Delete task?")) return; await api.delete(`/tasks/${id}`); load(); };
 
   return (
@@ -82,11 +96,12 @@ export default function Tasks() {
       <Topbar
         title="Tasks"
         subtitle={`${counts.open} open · ${counts.overdue} overdue · ${counts.today} due today`}
-        onAdd={() => { setForm(empty); setShow(true); }}
+        onAdd={() => { setEditing(null); setForm(empty); setShow(true); }}
         addLabel="New Task"
       />
       <div className="p-6" data-testid="tasks-page">
-        <div className="flex items-center gap-1 mb-4 bg-[var(--surface-2)] inline-flex rounded-lg p-0.5">
+        <div className="flex flex-wrap items-center gap-2 mb-4">
+        <div className="flex items-center gap-1 bg-[var(--surface-2)] inline-flex rounded-lg p-0.5">
           {["Open", "Done", "All"].map((f) => (
             <button
               key={f}
@@ -100,6 +115,12 @@ export default function Tasks() {
               </span>
             </button>
           ))}
+        </div>
+          <select aria-label="Division" value={division} onChange={(e) => setDivision(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="task-division-filter">
+            <option value="All">All divisions</option>
+            {divisions.map((d) => <option key={d.id || d.slug} value={d.slug}>{d.slug}</option>)}
+          </select>
         </div>
 
         <div className="space-y-2">
@@ -124,11 +145,13 @@ export default function Tasks() {
                     </span>
                     {t.assigned_to && <span className="flex items-center gap-1"><User size={11} />{t.assigned_to}</span>}
                     <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--ink-2)]">{t.category}</span>
+                    {t.division && <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--ink-2)]">{t.division}</span>}
                     {t.customer_id && <Link to={`/customers/${t.customer_id}`} className="text-[var(--brand)] hover:underline">{t.linked_entity_name || "Customer"}</Link>}
                     {(t.project_id || (t.ref_type === "project" && t.ref)) && <Link to={`/projects/${t.project_id || t.ref}`} className="text-[var(--brand)] hover:underline">Project</Link>}
                   </div>
                 </div>
                 <StageBadge stage={t.priority} />
+                <button onClick={() => openEdit(t)} aria-label={`Edit task ${t.title}`} className="p-1.5 rounded-md hover:bg-[var(--surface-2)] text-[var(--ink-2)]" data-testid={`task-edit-${t.id}`}><Pencil size={13} /></button>
                 <button onClick={() => remove(t.id)} aria-label={`Delete task ${t.title}`} className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={13} /></button>
               </div>
             );
@@ -138,11 +161,11 @@ export default function Tasks() {
       </div>
 
       {show && (
-        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => setShow(false)}>
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={close}>
           <div className="bg-white rounded-xl border w-full max-w-xl max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between px-5 py-4 border-b">
-              <h3 className="font-heading font-semibold text-lg">New Task</h3>
-              <button onClick={() => setShow(false)} aria-label="Close" className="p-1.5 rounded-md hover:bg-[var(--surface-hover)]"><X size={16} /></button>
+              <h3 className="font-heading font-semibold text-lg">{editing ? "Edit Task" : "New Task"}</h3>
+              <button onClick={close} aria-label="Close" className="p-1.5 rounded-md hover:bg-[var(--surface-hover)]"><X size={16} /></button>
             </div>
             <div className="p-5 grid grid-cols-2 gap-4">
               <div className="col-span-2">
@@ -160,6 +183,28 @@ export default function Tasks() {
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Category</label>
                 <PicklistSelect list="task_categories" required value={form.category} onChange={(v) => setForm((f) => ({ ...f, category: v }))} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" testId="task-category" />
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Division</label>
+                <select aria-label="Task division" value={form.division || ""} onChange={(e) => setForm({ ...form, division: e.target.value })}
+                        className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="task-division">
+                  <option value="">Any division</option>
+                  {divisions.map((d) => <option key={d.id || d.slug} value={d.slug}>{d.slug}</option>)}
+                </select>
+              </div>
+              {editing && (
+                <div>
+                  <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Status</label>
+                  <select aria-label="Task status" value={form.done ? "Done" : "Open"} onChange={(e) => setForm({ ...form, done: e.target.value === "Done" })}
+                          className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="task-status">
+                    <option>Open</option><option>Done</option>
+                  </select>
+                </div>
+              )}
+              <div className="col-span-2">
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Notes</label>
+                <textarea rows={2} value={form.notes || ""} onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="task-notes" />
               </div>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Due date</label>
@@ -183,8 +228,8 @@ export default function Tasks() {
               </div>
             </div>
             <div className="px-5 py-4 border-t flex justify-end gap-2">
-              <button className="btn-ghost" onClick={() => setShow(false)}>Cancel</button>
-              <button className="btn-primary disabled:opacity-60" onClick={save} disabled={saving} data-testid="task-save">{saving ? "Saving…" : "Create"}</button>
+              <button className="btn-ghost" onClick={close}>Cancel</button>
+              <button className="btn-primary disabled:opacity-60" onClick={save} disabled={saving || !form.title.trim()} data-testid="task-save">{saving ? "Saving…" : editing ? "Save" : "Create"}</button>
             </div>
           </div>
         </div>

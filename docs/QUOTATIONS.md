@@ -81,3 +81,12 @@ A percentage discount is set only through `POST /quotes/{id}/save-total` (`disco
 - totals following the lines, % discount approval, settings validation, schedules and validity.
 
 `backend/tests/test_quote_branding.py` covers presets and the PDF.
+
+## Product search on quotation lines (2026-10-18)
+
+Quotation and invoice lines are picked with `ProductPicker` (`GET /inventory/lookup`): every word typed is matched on
+its own against name, SKU, model, category, colour / finish (`material_finish`) and vendor code (vendor name only for
+admin/accountant, the supplier-name rule). The filter button adds Category, Vendor (by code) and Colour / finish,
+whose choices come from `GET /inventory/lookup/facets`. Virtual Catalogue items are found by their specification
+lines too, and are left out when a vendor is chosen (they carry MADIO codes). The quotation form no longer loads the
+whole inventory into a dropdown.

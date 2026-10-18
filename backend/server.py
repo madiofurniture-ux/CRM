@@ -2310,9 +2310,12 @@ async def normalize_task(doc: dict, existing: dict | None, user: dict) -> None:
     directly and never go through this hook — so here `done` is always the
     authoritative signal. Reopening (done=False) a rolled-over task keeps it
     marked Rolled Over rather than resetting it to Pending."""
+    if existing is None and not str(doc.get("assigned_to") or "").strip():
+        doc["assigned_to"] = user.get("name", "")          # assigned on save: a new task is the creator's unless given
     if doc.get("done"):
         doc["status"] = "Completed"
-        doc["completed_at"] = now_iso()
+        # Editing a task that was already done keeps when it was done.
+        doc["completed_at"] = ((existing or {}).get("completed_at") if (existing or {}).get("done") else "") or now_iso()
     else:
         current_status = (existing or {}).get("status", "")
         doc["status"] = current_status if current_status == "Rolled Over" else "Pending"
@@ -3980,40 +3983,64 @@ async def _stock_positions(user: dict, skus: list | None = None) -> dict:
     return {i["sku"]: lc.stock_position(i.get("qty"), reserved.get(i["sku"], 0)) for i in items if i.get("sku")}
 
 
-@api.get("/inventory/lookup")
-async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", user: dict = Depends(get_current_user)):
-    """Product picker for quotation and invoice lines: search by name, SKU or
-    model, with live stock and quantity price breaks; landing cost only for
-    those allowed to see it. Open to anyone who can work
-    on quotations, invoices or inventory."""
-    allowed = False
+async def _require_product_lookup(user: dict) -> None:
+    """The product picker is open to anyone who can work on quotations, invoices or inventory."""
     for module in ("quotes", "invoice-gen", "inventory"):
         try:
             await _require_permission(module, "view", user)
-            allowed = True
-            break
+            return
         except HTTPException:
             continue
-    if not allowed:
-        raise HTTPException(status_code=403, detail="Not permitted")
-    term = re.escape(str(q or "").strip())[:60]
+    raise HTTPException(status_code=403, detail="Not permitted")
+
+
+def _lookup_words(q: str) -> list:
+    """Search words, each matched on its own (so "walnut dining chair" finds a chair whose finish is walnut)."""
+    return [re.escape(w) for w in str(q or "").strip().split()[:6] if w][:6]
+
+
+@api.get("/inventory/lookup")
+async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", category: str = "", vendor: str = "",
+                           colour: str = "", user: dict = Depends(get_current_user)):
+    """Product picker for quotation and invoice lines: search by name, SKU, model, category, colour / finish or
+    vendor code (vendor name too for those who may see it), narrowed by `category`, `vendor` (a vendor code) and
+    `colour`; with live stock and quantity price breaks; landing cost only for those allowed to see it."""
+    await _require_product_lookup(user)
+    see_vendor = _can_see_vendor_names(user)
+    words = [w[:60] for w in _lookup_words(q)]
     exact = [x.strip() for x in str(skus or "").split(",") if x.strip()][:100]
+    category, vendor, colour = (str(x or "").strip()[:60] for x in (category, vendor, colour))
+    fields = ["name", "sku", "model_no", "tally_name", "category", "material_finish", "vendor_code"] + \
+        (["vendor"] if see_vendor else [])
     if exact:                                   # live stock for lines already on a document
         query, limit = {"sku": {"$in": exact}}, len(exact)
     else:
-        query = {"$or": [{f: {"$regex": term, "$options": "i"}} for f in ("name", "sku", "model_no", "tally_name")]} \
-            if term else {}
+        clauses = [{"$or": [{f: {"$regex": w, "$options": "i"}} for f in fields]} for w in words]
+        if category:
+            clauses.append({"category": {"$regex": f"^{re.escape(category)}$", "$options": "i"}})
+        if vendor:
+            clauses.append({"vendor_code": {"$regex": f"^{re.escape(vendor)}$", "$options": "i"}})
+        if colour:
+            clauses.append({"$or": [{f: {"$regex": re.escape(colour), "$options": "i"}}
+                                    for f in ("material_finish", "name")]})
+        query = {"$and": clauses} if clauses else {}
     cap = max(1, min(int(limit or 20), 50))
     items = await db.inventory.find(tenancy.scope(query, "inventory", user), {"_id": 0}) \
         .sort("name", 1).to_list(cap)
-    # Virtual Catalogue products (made to order) are picked the same way;
-    # archived ones only for lines already on a document.
-    vquery = {"sku": {"$in": exact}} if exact else {
-        "status": {"$ne": "Archived"},
-        **({"$or": [{f: {"$regex": term, "$options": "i"}} for f in ("name", "sku", "category", "subtitle")]}
-           if term else {})}
-    virtual = await db.virtual_items.find(tenancy.scope(vquery, "virtual_items", user),
-                                          {"_id": 0, "images": 0}).sort("name", 1).to_list(cap)
+    # Virtual Catalogue products (made to order) are picked the same way; archived ones only for lines already
+    # on a document. They carry MADIO's own codes, not a vendor's, so a vendor filter leaves them out.
+    virtual = []
+    if exact or not vendor:
+        vclauses = [{"$or": [{f: {"$regex": w, "$options": "i"}}
+                             for f in ("name", "sku", "category", "subtitle", "features")]} for w in words]
+        if category:
+            vclauses.append({"category": {"$regex": f"^{re.escape(category)}$", "$options": "i"}})
+        vquery = {"sku": {"$in": exact}} if exact else {"status": {"$ne": "Archived"}, **({"$and": vclauses} if vclauses else {})}
+        virtual = await db.virtual_items.find(tenancy.scope(vquery, "virtual_items", user),
+                                              {"_id": 0, "images": 0}).sort("name", 1).to_list(cap)
+        if colour and not exact:
+            virtual = [v for v in virtual
+                       if colour.lower() in f"{vcat.finish_line(v.get('features'))} {v.get('name', '')}".lower()]
     pos = await _stock_positions(user, [i.get("sku") for i in items if i.get("sku")])
     see_cost = _can_see_cost_prices(user)
     made_to_order = [{
@@ -4022,7 +4049,7 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", user: d
         "mrp": lc.money(v.get("mrp")), "hsn": v.get("hsn") or "", "unit": v.get("unit") or "pcs",
         "gst_pct": v.get("gst_pct"), "material_finish": vcat.finish_line(v.get("features")),
         "price_tiers": [], "on_hand": None, "reserved": None, "available": None, "tally_qty": None,
-        "virtual": True, "thumb": v.get("thumb", ""),
+        "virtual": True, "thumb": v.get("thumb", ""), "vendor_code": "",
         **({"cost": lc.money(v.get("cost"))} if see_cost else {}),
     } for v in virtual]
     stock = [{
@@ -4032,7 +4059,9 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", user: d
         "gst_pct": i.get("gst_pct"), "material_finish": i.get("material_finish", ""),
         "price_tiers": lc.clean_price_tiers(i.get("price_tiers")),
         **pos.get(i.get("sku"), lc.stock_position(i.get("qty"), 0)),
-        "tally_qty": i.get("tally_qty"),
+        "tally_qty": i.get("tally_qty"), "vendor_code": i.get("vendor_code", ""),
+        # Supplier names are admin/accountant only; the vendor code is shown to everyone.
+        **({"vendor": i.get("vendor", "")} if see_vendor else {}),
         # Landing price only for those allowed to see it (admin, accounts,
         # anyone granted "Can see landing price").
         **({"cost": lc.money(i.get("cost"))} if see_cost else {}),
@@ -4041,6 +4070,31 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", user: d
     if not exact:
         out = sorted(out, key=lambda r: str(r.get("name") or "").lower())[:cap]
     return out
+
+
+@api.get("/inventory/lookup/facets")
+async def inventory_lookup_facets(user: dict = Depends(get_current_user)):
+    """The filter choices for the product picker: categories, vendors (code, and name for those who may see it)
+    and colours / finishes in use."""
+    await _require_product_lookup(user)
+    see_vendor = _can_see_vendor_names(user)
+    cats, vendors, colours = set(), {}, set()
+    async for i in db.inventory.find(tenancy.scope({}, "inventory", user),
+                                     {"_id": 0, "category": 1, "vendor_code": 1, "vendor": 1, "material_finish": 1}):
+        if (i.get("category") or "").strip():
+            cats.add(i["category"].strip())
+        code = (i.get("vendor_code") or "").strip()
+        if code:
+            vendors.setdefault(code, (i.get("vendor") or "").strip() if see_vendor else "")
+        if (i.get("material_finish") or "").strip():
+            colours.add(i["material_finish"].strip())
+    async for v in db.virtual_items.find(tenancy.scope({"status": {"$ne": "Archived"}}, "virtual_items", user),
+                                         {"_id": 0, "category": 1}):
+        if (v.get("category") or "").strip():
+            cats.add(v["category"].strip())
+    return {"categories": sorted(cats, key=str.lower),
+            "vendors": [{"code": c, **({"name": n} if n else {})} for c, n in sorted(vendors.items())],
+            "colours": sorted(colours, key=str.lower)[:300]}
 
 
 async def _reserve_for_sale(sale: dict, user: dict) -> None:
@@ -4291,7 +4345,18 @@ async def normalize_meet(doc: dict, existing: dict | None, user: dict) -> None:
     """A meeting with an architect is tied to their Architects record: the
     name fills the reference (and "with", when that's blank). The customer /
     project a meeting is about stays separate (relations.py), so an
-    architect meeting can still be about a client's project."""
+    architect meeting can still be about a client's project. A meeting must end after it starts."""
+    # Judged only when the times change, so an older meeting saved with odd times can still be edited.
+    if existing is None or any(k in doc and doc[k] != existing.get(k) for k in ("start_time", "end_time")):
+        merged = {**(existing or {}), **doc}
+        times = {}
+        for label, key in (("Start", "start_time"), ("End", "end_time")):
+            raw = str(merged.get(key) or "").strip()
+            times[key] = _hhmm(raw)                           # "14:30", "2:30 pm" and "09.15" all read
+            if raw and not times[key]:
+                raise HTTPException(status_code=400, detail=f"{label} time isn't a time of day")
+        if times["start_time"] and times["end_time"] and times["end_time"] <= times["start_time"]:
+            raise HTTPException(status_code=400, detail="The meeting must end after it starts")
     if "architect_id" not in doc or doc.get("architect_id") == (existing or {}).get("architect_id"):
         return
     aid = str(doc.get("architect_id") or "").strip()

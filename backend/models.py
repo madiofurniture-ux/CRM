@@ -623,6 +623,7 @@ class TaskBase(BaseModel):
     remind_minutes: Optional[int] = None  # pop up this many minutes before; None = no reminder
     assigned_to: Optional[str] = ""
     category: Optional[str] = "General"
+    division: Optional[str] = ""  # Division.slug the task is for ("" = not division-specific)
     ref: Optional[str] = ""
     ref_type: Optional[str] = ""  # "" / lead / quote / sale / project — what `ref` points at
     linked_entity_name: Optional[str] = ""  # display name for ref/ref_type, e.g. the project's customer name
@@ -975,7 +976,7 @@ class MeetBase(BaseModel):
     title: str
     date: str  # ISO date
     start_time: str = "10:00"
-    end_time: str = "11:00"
+    end_time: str = ""                # "" = open-ended; when given it must be after start_time
     location: Optional[str] = ""
     attendees: List[str] = []
     with_person: Optional[str] = ""

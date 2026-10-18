@@ -17,6 +17,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Link, useSearchParams } from "react-router-dom";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import ColumnFilters from "@/components/ColumnFilters";
+import ProductPicker from "@/components/ProductPicker";
 import useColumnFilters from "@/hooks/useColumnFilters";
 
 // Fallback only: the live list is the tenant's quotation workflow (Admin → Workflows).
@@ -40,7 +41,6 @@ const COLUMNS = [
 export default function Quotes() {
   const STAGES = useWorkflow("quote", DEFAULT_STAGES).labels;
   const [rows, setRows] = useState([]);
-  const [inventory, setInventory] = useState([]);
   const [search, setSearch] = useState("");
   const [fDiv, setFDiv] = usePersistedState("quotes.division", "All");
   const [fStage, setFStage] = usePersistedState("quotes.stage", "All");
@@ -95,12 +95,8 @@ export default function Quotes() {
     } finally {
       setLoading(false);
     }
-    // Inventory only feeds the line-item SKU picker inside the create/edit
-    // modal — a caller who can view Quotations but not Stock (a real,
-    // legitimate RBAC combination) must still see the quotations list;
-    // this failing independently just means their modal's SKU autocomplete
-    // stays empty rather than blocking the page.
-    api.get("/inventory").then(({ data }) => setInventory(data)).catch(() => setInventory([]));
+    // Line-item products are searched on demand by ProductPicker (GET /inventory/lookup, open to Quotes
+    // users), so the whole inventory is no longer loaded with the page.
   };
 
   useEffect(() => {
@@ -113,13 +109,6 @@ export default function Quotes() {
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [showForm]);
-
-  const filteredInventory = useMemo(() => {
-    if (!form.division) return inventory;
-    return inventory.filter(
-      (item) => item.category?.toLowerCase().includes(form.division.toLowerCase()) || form.division === "Furniture" || !item.category
-    );
-  }, [inventory, form.division]);
 
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
@@ -189,14 +178,6 @@ export default function Quotes() {
       const updated = [...prev.line_items];
       const item = { ...updated[index], [field]: val };
 
-      if (field === "sku") {
-        const invMatch = inventory.find((i) => i.sku === val);
-        if (invMatch) {
-          item.name = invMatch.name;
-          item.unit_price = invMatch.mrp || invMatch.cost || 0;
-        }
-      }
-
       const base = (item.unit_price || 0) * (item.qty || 1);
       const afterDisc = base * (1 - (item.discount_pct || 0) / 100);
       item.total_amount = afterDisc * (1 + (item.gst_pct || 18) / 100);
@@ -205,6 +186,19 @@ export default function Quotes() {
 
       const grandTotal = updated.reduce((a, b) => a + (b.total_amount || 0), 0);
       return { ...prev, line_items: updated, value: grandTotal };
+    });
+  };
+
+  // A product chosen in the picker: its SKU, name and MRP (and GST rate) fill the line.
+  const pickProduct = (index, inv) => {
+    setForm((prev) => {
+      const updated = [...prev.line_items];
+      const item = { ...updated[index], sku: inv.sku, name: inv.name, unit_price: inv.mrp || 0,
+                     gst_pct: inv.gst_pct ?? updated[index].gst_pct };
+      const afterDisc = (item.unit_price || 0) * (item.qty || 1) * (1 - (item.discount_pct || 0) / 100);
+      item.total_amount = afterDisc * (1 + (item.gst_pct || 18) / 100);
+      updated[index] = item;
+      return { ...prev, line_items: updated, value: updated.reduce((a, b) => a + (b.total_amount || 0), 0) };
     });
   };
 
@@ -474,19 +468,19 @@ export default function Quotes() {
                       {/* SKU / Stock Picker */}
                       <div className="col-span-4">
                         <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5">Stock Item / SKU</label>
-                        <select
-                          aria-label="Product"
-                          value={item.sku}
-                          onChange={(e) => updateLineItem(idx, "sku", e.target.value)}
-                          className="w-full px-2 py-1.5 rounded-md border border-[var(--color-border)] outline-none text-xs bg-[var(--color-surface)]"
-                        >
-                          <option value="">Custom Item / Select Stock...</option>
-                          {inventory.map((inv) => (
-                            <option key={inv.id} value={inv.sku}>
-                              {inv.sku} - {inv.name} (MRP ₹{inv.mrp})
-                            </option>
-                          ))}
-                        </select>
+                        <ProductPicker
+                          onPick={(inv) => pickProduct(idx, inv)}
+                          placeholder={item.sku ? `${item.sku} · search to change…` : "Search name, category, colour, vendor…"}
+                          testId={`quote-line-${idx}-picker`}
+                        />
+                        {item.sku && (
+                          <div className="mt-1 flex items-center gap-1 text-[10px] font-mono text-[var(--color-text-muted)]">
+                            <span className="truncate">{item.sku}</span>
+                            <button type="button" onClick={() => updateLineItem(idx, "sku", "")} className="text-[var(--color-primary)] font-sans font-semibold">
+                              Custom item
+                            </button>
+                          </div>
+                        )}
                         <input
                           type="text"
                           placeholder="Item description"

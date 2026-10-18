@@ -41,6 +41,7 @@ export default function Visitors() {
   const [architects, setArchitects] = useState([]);
   const [staff, setStaff] = useState([]);
   const [search, setSearch] = useState("");
+  const [view, setView] = useState("All");       // All / Today / Not converted / Converted
   const [fStage, setFStage] = usePersistedState("visitors.stage", "All");
   const [show, setShow] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -128,14 +129,18 @@ export default function Visitors() {
 
   const cf = useColumnFilters("visitors", COLUMNS);
   const applyColumns = cf.apply;
+  const isConverted = (r) => Boolean(leadByVisitor[r.id] || r.converted_lead_id);
+  const today = todayIST();
+  const inView = (r, name) => name === "All" || (name === "Today" && r.date === today)
+    || (name === "Converted" && isConverted(r)) || (name === "Not converted" && !isConverted(r));
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
     return applyColumns(rows.filter((r) => {
       const stage = String(r.stage || "New").trim().toLowerCase();
-      return (fStage === "All" || stage === fStage.toLowerCase()) &&
+      return inView(r, view) && (fStage === "All" || stage === fStage.toLowerCase()) &&
         (!q || [r.name, r.requirement, r.reference, r.phone].some((v) => String(v || "").toLowerCase().includes(q)));
     }));
-  }, [rows, search, fStage, applyColumns]);
+  }, [rows, search, fStage, applyColumns, view, leadByVisitor, today]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const phoneCheck = useMemo(() => validateIndianPhone(form.phone), [form.phone]);
 
@@ -201,6 +206,16 @@ export default function Visitors() {
     <>
       <Topbar title="Visitors" subtitle={`${filtered.length} walk-ins · today's lobby`} onAdd={openNew} addLabel="Log Visitor" />
       <div className="p-6" data-testid="visitors-page">
+        <div className="flex flex-wrap items-center gap-1 mb-3 bg-[var(--surface-2)] w-fit rounded-lg p-0.5" role="group" aria-label="Show visitors">
+          {["All", "Today", "Not converted", "Converted"].map((name) => (
+            <button key={name} type="button" onClick={() => setView(name)} aria-pressed={view === name}
+                    className={`px-3 py-1.5 text-sm rounded-md font-medium transition ${view === name ? "bg-white shadow-sm text-[var(--ink)]" : "text-[var(--ink-2)]"}`}
+                    data-testid={`visitor-view-${name.replace(" ", "-").toLowerCase()}`}>
+              {name}
+              <span className="ml-1.5 text-[10px] font-mono text-[var(--ink-3)]">{rows.filter((r) => inView(r, name)).length}</span>
+            </button>
+          ))}
+        </div>
         <div className="flex flex-wrap gap-2 mb-4">
           <input placeholder="Search name, requirement, reference…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-80" data-testid="visitors-search" />
           <select value={fStage} onChange={(e) => setFStage(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm">
@@ -228,7 +243,9 @@ export default function Visitors() {
               </thead>
               <tbody>
                 {filtered.map((v) => (
-                  <tr key={v.id} className="border-t border-[var(--border-light)] hover:bg-[var(--surface-2)]/50">
+                  <tr key={v.id} className={`border-t border-[var(--border-light)] ${isConverted(v)
+                    ? "bg-emerald-50/70 hover:bg-emerald-50 shadow-[inset_3px_0_0_#059669]" : "hover:bg-[var(--surface-2)]/50"}`}
+                      data-converted={isConverted(v) ? "yes" : "no"}>
                     <td className="px-4 py-3 text-[var(--ink-2)] whitespace-nowrap">{fmtDate(v.date)}</td>
                     <td className="px-4 py-3 font-medium">
                       {v.name}
@@ -258,7 +275,7 @@ export default function Visitors() {
                     <td className="px-2 py-3">
                       <div className="flex items-center justify-end gap-1">
                         {leadByVisitor[v.id] || v.converted_lead_id ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded-full bg-[var(--moss-soft)] text-[var(--moss)] font-semibold uppercase tracking-wider" title={leadByVisitor[v.id]?.id}>
+                          <span className="inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded-full bg-emerald-100 text-emerald-800 font-semibold uppercase tracking-wider" title={leadByVisitor[v.id]?.id}>
                             <CheckCircle2 size={11} /> {leadByVisitor[v.id] ? `Lead: ${leadByVisitor[v.id].name}` : "Lead"}
                           </span>
                         ) : (
