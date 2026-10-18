@@ -17,7 +17,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Link, useSearchParams } from "react-router-dom";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import ColumnFilters from "@/components/ColumnFilters";
-import ProductPicker from "@/components/ProductPicker";
+import ProductPicker, { rateFromMrp } from "@/components/ProductPicker";
 import useColumnFilters from "@/hooks/useColumnFilters";
 
 // Fallback only: the live list is the tenant's quotation workflow (Admin → Workflows).
@@ -59,7 +59,12 @@ export default function Quotes() {
   const cf = useColumnFilters("quotes", COLUMNS);
   const applyColumns = cf.apply;
 
-  const emptyItem = { sku: "", name: "", division: "Furniture", qty: 1, unit_price: 0, discount_pct: 0, gst_pct: 18, total_amount: 0 };
+  // Form lines are saved as real quotation lines priced on the server (division GST, MRP / price breaks for stock
+  // items); here the rate is before GST and `total_amount` is the line's amount before GST.
+  const emptyItem = { sku: "", name: "", division: "Furniture", qty: 1, unit_price: 0, discount_pct: 0, total_amount: 0, price_auto: false };
+  const [wsLines, setWsLines] = useState([]);        // lines added in the Quote Workspace (shown, edited there)
+  const [formLineIds, setFormLineIds] = useState([]); // ids of the form's own lines when editing
+  const lineAmount = (it) => (Number(it.unit_price) || 0) * (Number(it.qty) || 0) * (1 - (Number(it.discount_pct) || 0) / 100);
 
   const empty = {
     quote_no: "",
@@ -122,6 +127,8 @@ export default function Quotes() {
 
   const openNew = (prefill = {}) => {
     setEditing(null);
+    setWsLines([]);
+    setFormLineIds([]);
     setForm({
       ...empty,
       quote_no: "",                 // the server gives the next number in the series
@@ -162,8 +169,24 @@ export default function Quotes() {
     setEditing(r);
     // Older quotes have one remarks block: show it as one point per line.
     const terms = r.terms?.length ? r.terms : String(r.remarks || "").split("\n").map((t) => t.trim()).filter(Boolean);
-    setForm({ ...r, line_items: r.line_items || [], terms });
+    setForm({ ...r, line_items: (r.line_items || []).filter((i) => "unit_price" in i || "name" in i), terms });
+    setWsLines([]);
+    setFormLineIds([]);
     setShowForm(true);
+    if (r.sections?.length) return;
+    // The quotation's priced lines: the form's own are editable here, the rest belong to the Quote Workspace.
+    api.get(`/quotes/${r.id}/workspace`, { skipCache: true }).then(({ data }) => {
+      const mine = (data.lines || []).filter((l) => l.from_form);
+      setWsLines((data.lines || []).filter((l) => !l.from_form));
+      setFormLineIds(mine.map((l) => l.id));
+      if (mine.length) {
+        setForm((f) => ({ ...f, line_items: mine.map((l) => {
+          const it = { sku: l.sku || "", name: l.description || "", qty: l.qty || 1, unit_price: l.rate || 0,
+                       discount_pct: 0, price_auto: Boolean(l.price_auto) };
+          return { ...it, total_amount: lineAmount(it) };
+        }) }));
+      }
+    }).catch(() => {});
   };
 
   const addLineItem = () => {
@@ -177,10 +200,9 @@ export default function Quotes() {
     setForm((prev) => {
       const updated = [...prev.line_items];
       const item = { ...updated[index], [field]: val };
-
-      const base = (item.unit_price || 0) * (item.qty || 1);
-      const afterDisc = base * (1 - (item.discount_pct || 0) / 100);
-      item.total_amount = afterDisc * (1 + (item.gst_pct || 18) / 100);
+      if (field === "unit_price") item.price_auto = false;          // a typed rate stays as typed
+      if (field === "sku" && !val) item.price_auto = false;         // back to a custom item
+      item.total_amount = lineAmount(item);
 
       updated[index] = item;
 
@@ -193,10 +215,11 @@ export default function Quotes() {
   const pickProduct = (index, inv) => {
     setForm((prev) => {
       const updated = [...prev.line_items];
-      const item = { ...updated[index], sku: inv.sku, name: inv.name, unit_price: inv.mrp || 0,
-                     gst_pct: inv.gst_pct ?? updated[index].gst_pct };
-      const afterDisc = (item.unit_price || 0) * (item.qty || 1) * (1 - (item.discount_pct || 0) / 100);
-      item.total_amount = afterDisc * (1 + (item.gst_pct || 18) / 100);
+      // MRP includes GST: the line's rate is the MRP with GST taken out once; the server applies the
+      // quantity price breaks and the division's GST on save.
+      const item = { ...updated[index], sku: inv.sku, name: inv.name, price_auto: true,
+                     unit_price: rateFromMrp(inv.mrp || 0, inv.gst_pct ?? 18) };
+      item.total_amount = lineAmount(item);
       updated[index] = item;
       return { ...prev, line_items: updated, value: updated.reduce((a, b) => a + (b.total_amount || 0), 0) };
     });
@@ -220,6 +243,10 @@ export default function Quotes() {
     const terms = (form.terms || []).map((t) => t.trim()).filter(Boolean);
     const payload = { ...form, terms, remarks: terms.join("\n") };
     try {
+      if (editing && formLineIds.length && !form.line_items.length) {
+        // Every form line was removed: take them off the quotation (the server rebuilds them only from a non-empty list).
+        await Promise.all(formLineIds.map((lid) => api.delete(`/quote-lines/${lid}`)));
+      }
       if (editing) {
         await api.put(`/quotes/${editing.id}`, payload);
         toast.success("Quotation updated");
@@ -492,7 +519,7 @@ export default function Quotes() {
 
                       {/* Unit Price */}
                       <div className="col-span-2">
-                        <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5">Rate (₹)</label>
+                        <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5" title="Before GST. A stock item's rate comes from its MRP; typing a rate keeps yours.">Rate (₹, pre-GST)</label>
                         <CurrencyInput
                           value={item.unit_price}
                           onChange={(n) => updateLineItem(idx, "unit_price", n)}
@@ -524,7 +551,7 @@ export default function Quotes() {
 
                       {/* Line Amount */}
                       <div className="col-span-2 text-right">
-                        <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5">Incl GST 18%</label>
+                        <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5">Amount (pre-GST)</label>
                         <div className="font-mono font-bold text-[var(--color-text)] py-1.5">{inrFull(item.total_amount || 0)}</div>
                       </div>
 
@@ -537,7 +564,21 @@ export default function Quotes() {
                     </div>
                   ))}
 
-                  {form.line_items.length === 0 && (
+                  {wsLines.length > 0 && (
+                    <div className="rounded-lg border border-dashed border-[var(--color-border)] p-3 text-xs" data-testid="quote-ws-lines">
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="font-semibold">{wsLines.length} line{wsLines.length > 1 ? "s" : ""} added in the Quote Workspace</span>
+                        {editing && <Link to={`/quotes/ws/${editing.id}`} className="text-[var(--color-primary)] font-semibold">Edit in workspace →</Link>}
+                      </div>
+                      {wsLines.slice(0, 6).map((l) => (
+                        <div key={l.id} className="flex justify-between gap-2 text-[var(--color-text-muted)]">
+                          <span className="truncate">{l.description || l.sku}</span>
+                          <span className="font-mono shrink-0">{inrFull(l.amount || 0)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {form.line_items.length === 0 && wsLines.length === 0 && (
                     <div className="text-center py-6 text-[var(--color-text-muted)] text-xs">No items added yet. Click "Add Product" to populate quotation line items.</div>
                   )}
                 </div>
@@ -552,8 +593,11 @@ export default function Quotes() {
             {/* Modal Footer with Grand Total */}
             <div className="px-6 py-4 border-t border-[var(--color-border)] flex items-center justify-between bg-[var(--color-surface-muted)] shrink-0">
               <div>
-                <span className="text-[10px] uppercase font-mono tracking-wider text-[var(--color-text-muted)] block">Calculated Grand Total</span>
-                <span className="font-mono text-xl font-bold text-[var(--color-primary)]">{inrFull(form.value)}</span>
+                <span className="text-[10px] uppercase font-mono tracking-wider text-[var(--color-text-muted)] block">Items before GST</span>
+                <span className="font-mono text-xl font-bold text-[var(--color-primary)]" data-testid="quote-form-subtotal">
+                  {inrFull(form.line_items.reduce((a, it) => a + lineAmount(it), 0) + wsLines.reduce((a, l) => a + (Number(l.amount) || 0), 0))}
+                </span>
+                <span className="block text-[10px] text-[var(--color-text-muted)]">GST, discount approval and the grand total are worked out on save.</span>
               </div>
 
               <div className="flex items-center gap-2">

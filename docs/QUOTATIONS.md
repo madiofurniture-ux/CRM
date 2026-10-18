@@ -90,3 +90,21 @@ admin/accountant, the supplier-name rule). The filter button adds Category, Vend
 whose choices come from `GET /inventory/lookup/facets`. Virtual Catalogue items are found by their specification
 lines too, and are left out when a vendor is chosen (they carry MADIO codes). The quotation form no longer loads the
 whole inventory into a dropdown.
+
+## Quotations form lines are priced lines (2026-10-19)
+
+The Quotations page form (New / Edit Quotation) used to keep its products in `quote.line_items` in its own shape
+(`name`, `unit_price`, per-line GST), which the totals engine, the branded PDF and quote→order conversion did not read:
+such a quotation had a ₹0 grand total and a PDF without its products, and a product picked from stock had GST added on
+top of an MRP that already includes it. Now (`_form_lines_to_quote_lines`, run after every quote save):
+
+* each form line becomes a `quote_lines` row tagged `from_form`, created through the normal quote-line path: a stock
+  item picked and not re-priced is `price_auto` (rate from MRP with GST taken out once, quantity price breaks); a typed
+  rate stays; a line discount comes off the rate; the division preset sets GST; `_refresh_quote_totals` fills the totals;
+* `quote.line_items` is then emptied and `priced_by_lines` set, so PDF, lists and conversion read the lines;
+* saving the form again replaces only `from_form` lines of the current version; lines added in the Quote Workspace are
+  never touched (the form lists them read-only with "Edit in workspace"); removing every form line deletes them;
+* the form shows rates and amounts before GST; GST, discount approval and the grand total come from the server.
+
+Quotations saved the old way are converted the next time they are saved; until then their PDF prints the products
+from the old fields. Tests: `backend/tests/test_quote_form_lines.py`.

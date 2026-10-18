@@ -3318,8 +3318,11 @@ async def quote_pdf(quote_id: str, user: dict = Depends(get_current_user)):
         pdf_bytes = await _branded_builder_pdf(quote, user)
     else:
         if not lines:
-            lines = [lc.calc_line({"description": i.get("description", ""), "w": i.get("w", 0),
-                                   "h": i.get("h", 0), "qty": i.get("qty", 1), "rate": i.get("rate", 0),
+            # Old flat lines, or Quotations-form lines saved before they became priced lines (name / unit_price).
+            lines = [lc.calc_line({"description": i.get("description") or i.get("name", ""), "w": i.get("w", 0),
+                                   "h": i.get("h", 0), "qty": i.get("qty", 1),
+                                   "rate": i.get("rate") if i.get("rate") is not None else
+                                   lc.money(i.get("unit_price")) * (1 - min(max(lc.money(i.get("discount_pct")), 0), 100) / 100),
                                    "sku": i.get("sku", ""), "version": version})
                      for i in quote.get("line_items") or []]
         pdf_bytes = await _branded_quote_pdf(quote, lines, user)
@@ -3329,7 +3332,48 @@ async def quote_pdf(quote_id: str, user: dict = Depends(get_current_user)):
     )
 
 
+def _is_form_line(item) -> bool:
+    """A line typed in the Quotations form (name / unit_price), as opposed to the old flat workspace shape."""
+    return isinstance(item, dict) and ("unit_price" in item or "name" in item)
+
+
+async def _form_lines_to_quote_lines(doc: dict, user: dict) -> None:
+    """The Quotations form sends its products as `line_items` (name, unit_price, qty, discount_pct). They become
+    real quotation lines here, priced by the same engine as the Quote Workspace: a product picked from stock and not
+    re-priced takes its rate from the MRP (GST taken out once) and the quantity price breaks; a typed rate stays; a
+    line discount comes off the rate. The quotation's division sets GST, and its totals, PDF and order follow the
+    lines. Saving the form again replaces only the lines that came from the form, never lines added in the workspace."""
+    items = doc.get("line_items") or []
+    if doc.get("sections") or not doc.get("id") or not any(_is_form_line(i) for i in items):
+        return
+    version = int(doc.get("version") or 1)
+    await db.quote_lines.delete_many(tenancy.scope(
+        {"quote_id": doc["id"], "version": version, "from_form": True}, "quote_lines", user))
+    create_line = next(r.endpoint for r in api.routes
+                       if getattr(r, "path", "") == "/api/quote-lines" and "POST" in getattr(r, "methods", ()))
+    for i in items:
+        if not _is_form_line(i):
+            continue
+        name = str(i.get("name") or i.get("description") or "").strip()
+        sku = str(i.get("sku") or "").strip()
+        if not name and not sku:
+            continue                                       # an empty row left in the form
+        disc = min(max(lc.money(i.get("discount_pct")), 0), 100)
+        rate = lc.money(i.get("unit_price"))
+        if disc:
+            rate = round(rate * (1 - disc / 100), 2)
+        auto = bool(sku) and i.get("price_auto") is not False and not disc
+        line = await create_line(QuoteLineCreate(quote_id=doc["id"], version=version, description=name, sku=sku,
+                                                 qty=lc.money(i.get("qty")) or 1, rate=rate, price_auto=auto),
+                                 user=user)
+        await db.quote_lines.update_one(tenancy.scope({"id": line["id"]}, "quote_lines", user),
+                                        {"$set": {"from_form": True}})
+    await db.quotes.update_one(tenancy.scope({"id": doc["id"]}, "quotes", user),
+                               {"$set": {"line_items": [], "priced_by_lines": True}})
+
+
 async def _quote_after_write(doc: dict, user: dict) -> None:
+    await _form_lines_to_quote_lines(doc, user)
     # A changed division, GST rate or transport re-totals a line-priced quote.
     await _refresh_quote_totals(doc.get("id", ""), user)
 
