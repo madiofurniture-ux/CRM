@@ -119,5 +119,8 @@ def test_lucente_quotation_format(world):
     pdf = call(client, None, "GET", f"/quotes/{q['id']}/pdf", tok=tok)
     import io
     from pypdf import PdfReader
-    text = "".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf.content)).pages)
-    assert "Lucente Kitchens" in text and "900 × 560 × 720" in text and "material readiness" in text
+    reader = PdfReader(io.BytesIO(pdf.content))
+    text = "".join(p.extract_text() for p in reader.pages)
+    assert "900 × 560 × 720" in text and "material readiness" in text
+    assert reader.pages[0].images                                                    # Lucente's logo heads the page
+    assert "Madhapur" in text and "www.lucentekitchens.com" in text and "The Art Of Contemporary Living" in text

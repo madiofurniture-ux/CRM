@@ -30,10 +30,11 @@ modular kitchen, wardrobe…):
 - catalogue layout in mm;
 - each line shows Size (W × D × H mm), Carcass, Shutter / Finish (its own column) and Hardware;
 - GST 18% on top, validity 15 days;
+- header: Lucente logo (`backend/assets/brand/lucente/kitchens.png`), "The Art Of Contemporary Living", the Madhapur
+  address, email and website, in charcoal and gold (preset `pdf_colors`; any company can set its own);
 - payment plan: **50% advance with order, 40% on material readiness, 10% after installation & handover**.
 
-Address, GSTIN, bank details, standard terms and the logo (`backend/assets/brand/lucente/kitchens.png`) are left
-blank until Lucente provides them. Set them in Master Data → Quotations once signed in to Lucente, or add them to the
-preset.
+Phone, GSTIN, bank details and standard terms are still blank until Lucente provides them; add them to the preset
+(`COMPANY_PRESETS["lucente"]`) or set them in Master Data → Quotations once signed in to Lucente.
 
 Tests: `backend/tests/test_linked_companies.py`.

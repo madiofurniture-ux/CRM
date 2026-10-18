@@ -111,7 +111,10 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
                                     TableStyle)
 
     font, bold = _fonts()
-    navy, gold, pale = colors.HexColor(NAVY), colors.HexColor(GOLD), colors.HexColor(PALE)
+    # A company may print in its own colours (preset `pdf_colors`: {"dark", "accent", "pale"}); MADIO's otherwise.
+    pc = preset.get("pdf_colors") or {}
+    navy, gold, pale = (colors.HexColor(pc.get("dark") or NAVY), colors.HexColor(pc.get("accent") or GOLD),
+                        colors.HexColor(pc.get("pale") or PALE))
     base = ParagraphStyle("b", fontName=font, fontSize=8, leading=10)
     small = ParagraphStyle("s", parent=base, fontSize=7, leading=9)
     white = ParagraphStyle("w", parent=base, textColor=colors.white, fontSize=7.5, alignment=TA_CENTER)
@@ -152,7 +155,8 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
     address = office.get("address") if office.get("address") and office.get("address") != "Hyderabad, Telangana" \
         else preset.get("address")
     strip = " | ".join(x for x in (e(preset.get("tagline")), e(address),
-                                    f"Ph: {e(preset['phone'])}" if preset.get("phone") else "") if x)
+                                    f"Ph: {e(preset['phone'])}" if preset.get("phone") else "",
+                                    e(preset.get("email")), e(preset.get("website"))) if x)
     if strip:
         t = Table([[P(strip, white)]], colWidths=[width])
         t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), navy), ("TOPPADDING", (0, 0), (-1, -1), 4),
