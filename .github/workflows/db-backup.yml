@@ -1,0 +1,120 @@
+name: database backup
+
+# Nightly no-cost backup of the production MongoDB (docs/BACKUP_RESTORE.md, "No-cost automated backup").
+#   1. back up the database (read-only) and verify every checksum and count,
+#   2. restore it into a throwaway MongoDB on the runner: a backup is only proven by a restore,
+#   3. encrypt it (AES-256, passphrase kept by the owner) and prove it decrypts back byte for byte,
+#   4. copy the encrypted file to the company's SharePoint ("CRM Backups/<tenant>/db/") and prune
+#      old copies (newest 14 + one per month for 12 months).
+# Only the encrypted file ever leaves the runner. With no secrets set, the job says so and stops green.
+# Scheduled workflows run only from the default branch, so this starts once it is on main.
+on:
+  schedule:
+    - cron: "47 20 * * *"          # 02:17 IST
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+    env:
+      BACKUP_MONGO_URL: ${{ secrets.BACKUP_MONGO_URL }}
+      BACKUP_DB_NAME: ${{ secrets.BACKUP_DB_NAME }}
+      BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+      SHAREPOINT_TENANT_ID: ${{ secrets.SHAREPOINT_TENANT_ID }}
+      SHAREPOINT_CLIENT_ID: ${{ secrets.SHAREPOINT_CLIENT_ID }}
+      SHAREPOINT_CLIENT_SECRET: ${{ secrets.SHAREPOINT_CLIENT_SECRET }}
+      SHAREPOINT_SITE_URL: ${{ secrets.SHAREPOINT_SITE_URL }}
+      SHAREPOINT_LIBRARY: ${{ secrets.SHAREPOINT_LIBRARY }}
+      BACKUP_SHAREPOINT_FOLDER: ${{ vars.BACKUP_SHAREPOINT_FOLDER }}
+      BACKUP_TENANT: ${{ vars.BACKUP_TENANT }}
+    steps:
+      - name: Check configuration
+        id: cfg
+        run: |
+          if [ -z "$BACKUP_MONGO_URL" ] || [ -z "$BACKUP_DB_NAME" ] || [ -z "$BACKUP_PASSPHRASE" ]; then
+            echo "::notice::Backups are not configured (BACKUP_MONGO_URL, BACKUP_DB_NAME, BACKUP_PASSPHRASE). Nothing was done."
+            echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ ${#BACKUP_PASSPHRASE} -lt 20 ]; then
+            echo "::error::BACKUP_PASSPHRASE must be at least 20 characters."; exit 1
+          fi
+          sp=true
+          for v in SHAREPOINT_TENANT_ID SHAREPOINT_CLIENT_ID SHAREPOINT_CLIENT_SECRET SHAREPOINT_SITE_URL; do
+            [ -n "${!v}" ] || sp=false
+          done
+          if [ "$sp" != true ] && [ "${{ vars.BACKUP_ARTIFACT }}" != "true" ]; then
+            echo "::error::No off-site destination: set the SHAREPOINT_* secrets, or the BACKUP_ARTIFACT variable to true."; exit 1
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          echo "sharepoint=$sp" >> "$GITHUB_OUTPUT"
+          echo "name=madio-crm-$(TZ=Asia/Kolkata date +%Y-%m-%dT%H%M)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.cfg.outputs.run == 'true'
+
+      - uses: actions/setup-python@v5
+        if: steps.cfg.outputs.run == 'true'
+        with:
+          python-version: "3.11"
+
+      - name: Install backup tools
+        if: steps.cfg.outputs.run == 'true'
+        run: pip install "pymongo==4.5.0" "requests>=2.31.0"
+
+      - name: Back up and verify
+        if: steps.cfg.outputs.run == 'true'
+        working-directory: backend
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/bk"
+          MONGO_URL="$BACKUP_MONGO_URL" DB_NAME="$BACKUP_DB_NAME" \
+            python tools/db_backup.py backup "$RUNNER_TEMP/bk/${{ steps.cfg.outputs.name }}.tar.gz"
+          python tools/db_backup.py verify "$RUNNER_TEMP/bk/${{ steps.cfg.outputs.name }}.tar.gz"
+
+      - name: Restore check (throwaway database on this runner)
+        if: steps.cfg.outputs.run == 'true'
+        working-directory: backend
+        run: |
+          MONGO_URL="mongodb://127.0.0.1:27017" DB_NAME="" \
+            python tools/db_backup.py restore "$RUNNER_TEMP/bk/${{ steps.cfg.outputs.name }}.tar.gz" --into-db restore_check
+
+      - name: Encrypt and prove it decrypts
+        if: steps.cfg.outputs.run == 'true'
+        run: |
+          cd "$RUNNER_TEMP/bk"
+          f="${{ steps.cfg.outputs.name }}.tar.gz"
+          openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 -pass env:BACKUP_PASSPHRASE -in "$f" -out "$f.enc"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:BACKUP_PASSPHRASE -in "$f.enc" -out roundtrip.tar.gz
+          cmp "$f" roundtrip.tar.gz
+          shred -u "$f" roundtrip.tar.gz       # the plain copy never leaves the runner
+          ls -l "$f.enc"
+
+      - name: Copy to SharePoint and prune old copies
+        if: steps.cfg.outputs.run == 'true' && steps.cfg.outputs.sharepoint == 'true'
+        working-directory: backend
+        run: |
+          python tools/backup_offsite.py upload "$RUNNER_TEMP/bk/${{ steps.cfg.outputs.name }}.tar.gz.enc"
+          python tools/backup_offsite.py prune --keep-daily 14 --keep-monthly 12
+
+      # Optional second copy, encrypted, kept 30 days in this private repository's Actions storage.
+      - name: Keep encrypted copy as a workflow artifact
+        if: steps.cfg.outputs.run == 'true' && vars.BACKUP_ARTIFACT == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.cfg.outputs.name }}
+          path: ${{ runner.temp }}/bk/${{ steps.cfg.outputs.name }}.tar.gz.enc
+          retention-days: 30
+          if-no-files-found: error

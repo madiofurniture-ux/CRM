@@ -13,8 +13,8 @@ unless you say --replace, and if that database is the one in DB_NAME (production
 repeat its name with --confirm-db.
 
 Where the backup file lives is a decision about customer data. It holds every record in the
-company, so keep it OUT of this repository (the repository is public) and out of GitHub Actions
-artifacts; see docs/BACKUP_RESTORE.md. Uploaded files are not in MongoDB: they are in SharePoint.
+company, so keep it OUT of this repository and never let it leave a machine unencrypted (the
+nightly workflow encrypts it before it is copied anywhere); see docs/BACKUP_RESTORE.md. Uploaded files are not in MongoDB: they are in SharePoint.
 """
 from __future__ import annotations
 

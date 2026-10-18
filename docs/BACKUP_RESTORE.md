@@ -32,22 +32,82 @@ drill below.
 
 ## Where the file may live
 
-A backup holds every customer, price, cost and salary record. The repository is **public**:
+A backup holds every customer, price, cost and salary record. (The repository is private since
+October 2026; that does not make it a place for business data.)
 
-* never commit a backup, and never upload one as a GitHub Actions artifact;
-* keep it in a place only the owner can open (a company OneDrive/SharePoint folder with
-  restricted access, or an encrypted drive), and encrypt it first: `gpg -c file.tar.gz`
-  or a password-protected 7-Zip archive. Keep the password in a password manager, not beside the file;
+* never commit a backup, and never let an **unencrypted** one leave the machine that took it;
+* keep it in a place only the owner can open (the restricted SharePoint folder below, or an
+  encrypted drive), encrypted: the nightly workflow uses `openssl enc -aes-256-cbc -pbkdf2`; by hand
+  `gpg -c file.tar.gz` or a password-protected 7-Zip archive works too. Keep the passphrase in a
+  password manager, not beside the file;
 * keep the environment values (`MONGO_URL`, `JWT_SECRET`, `SHAREPOINT_*`, `WHATSAPP_*`) in the
   password manager too: a restored database is useless without a way to run the server.
+
+## No-cost automated backup (nightly workflow)
+
+`.github/workflows/db-backup.yml` runs at 02:17 IST every night (and on demand from the Actions tab):
+
+1. `db_backup.py backup` + `verify` against production (read-only);
+2. **restore check**: the file is restored into a throwaway MongoDB 7 on the runner, every collection's count
+   checked against the manifest. Every night is a small restore drill;
+3. encrypted with AES-256 (`BACKUP_PASSPHRASE`), decrypted again and compared byte for byte, then the plain
+   copy is shredded;
+4. the `.enc` file is copied to the company SharePoint with the existing Graph app registration
+   (`backend/tools/backup_offsite.py`), into **`CRM Backups/madio/db/`**: a separate folder from the CRM's
+   uploaded files. Old copies are pruned: the newest 14, plus the newest of each of the last 12 months.
+   Only files named `madio-crm-YYYY-MM-DD…tar.gz.enc` are ever deleted.
+
+Cost: nothing extra. A run takes about 2 minutes of the private repository's 2,000 free Actions minutes a
+month (≈ 60/month); storage is in the Microsoft 365 plan the company already has. A second copy for free:
+sync the `CRM Backups` folder to the office PC with OneDrive ("Always keep on this device"), which gives an
+on-premises copy too.
+
+Without the secrets the job does nothing and stays green, so it is safe to merge before the setup. Scheduled
+workflows only run from `main`: it starts after the release that carries it is merged.
+
+### Owner setup (once, about 15 minutes)
+
+1. **Atlas → Database Access → Add user** `crm_backup`, built-in role **read** on `madio_crm` only (it cannot
+   change data). Network Access must allow GitHub's runners: if the cluster already allows `0.0.0.0/0` for
+   Render, nothing to do.
+2. **SharePoint**: create the folder `CRM Backups` in the same document library, restricted to the owner
+   (and the accountant if wanted). The CRM's app registration already has write access to the library.
+3. **GitHub → Settings → Secrets and variables → Actions → New repository secret**:
+
+   | Secret | Value |
+   |---|---|
+   | `BACKUP_MONGO_URL` | the `crm_backup` user's connection string |
+   | `BACKUP_DB_NAME` | `madio_crm` |
+   | `BACKUP_PASSPHRASE` | a long random passphrase (≥ 20 characters), saved in the password manager **first** |
+   | `SHAREPOINT_TENANT_ID`, `SHAREPOINT_CLIENT_ID`, `SHAREPOINT_CLIENT_SECRET`, `SHAREPOINT_SITE_URL` | the same values as on Render (`SHAREPOINT_LIBRARY` too if it is not `Documents`) |
+
+   Optional repository **variables**: `BACKUP_SHAREPOINT_FOLDER` (default `CRM Backups`), `BACKUP_TENANT`
+   (default `madio`), `BACKUP_ARTIFACT=true` to also keep the encrypted file 30 days as a workflow artifact
+   (counts against the free 500 MB Actions storage).
+4. Actions → **database backup** → *Run workflow*; check the green run and the file in SharePoint. Then do
+   the decrypt-and-restore below once on any PC, so you know the passphrase works.
+
+If the passphrase is lost the backups cannot be opened by anyone. Rotate it by changing the secret: older
+files keep the old passphrase, so keep both until those files are pruned.
+
+### Restoring from the nightly file
+
+```bash
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in madio-crm-2026-10-19T0217.tar.gz.enc -out madio.tar.gz
+cd backend && python tools/db_backup.py verify madio.tar.gz
+python tools/db_backup.py restore madio.tar.gz --into-db madio_crm_restore     # then "Recovering production"
+```
+
+(On Windows `openssl` comes with Git for Windows: run it in Git Bash.)
 
 ## Suggested routine (owner decides)
 
 | What | When | Keep |
 |---|---|---|
-| `backup` + `verify`, from the office PC or any machine that can reach Atlas | nightly, or at least before every deploy and every go-live data load | 7 daily, 4 weekly, 12 monthly |
-| Copy of the SharePoint `CRM Images and content` folder | follows SharePoint's own retention; confirm it is on | per company policy |
-| Restore drill | once before go-live, then quarterly | note the date and the record counts |
+| Nightly workflow above (backup, verify, restore check, encrypted SharePoint copy) | every night, automatic | 14 daily + 12 monthly |
+| `backup` + `verify` by hand | before every deploy and every go-live data load | until the next nightly copy |
+| Copy of the SharePoint `CRM Images and content` folder | follows SharePoint's own retention and recycle bin (93 days); confirm versioning is on | per company policy |
+| Full restore drill against a real cluster (below) | once before go-live, then quarterly | note the date and the record counts |
 
 Take it at a quiet hour: collections are copied one after another, so a backup taken while
 people are saving is consistent within each collection but not guaranteed across them.
@@ -56,7 +116,7 @@ size (the whole database is expected to be well under a few hundred MB).
 
 **Atlas:** which tier the cluster is on is not visible from the repository. The free M0 tier
 has no backups at all; paid tiers have snapshots you can restore from the Atlas console. Check
-the cluster's **Backup** tab; if it says nothing is taken, this tool is the only copy.
+the cluster's **Backup** tab; if it says nothing is taken, the nightly workflow is the only copy.
 
 ## Restore drill (do this once before go-live)
 
