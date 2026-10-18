@@ -96,3 +96,6 @@ credentials.json
 
 # Files saved by STORAGE_BACKEND=local (dev/test runs); never committed.
 backend/uploads/
+
+# Generated per target by .github/workflows/deploy.yml; a committed copy would change Cloudflare project settings
+frontend/wrangler.toml

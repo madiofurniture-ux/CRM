@@ -162,6 +162,12 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   pops them up on any screen (snooze/dismiss kept per browser; optional
   desktop notifications).
 
+- CI/CD (`docs/CI_CD.md`): "backend tests" on every push; `deploy-staging.yml` (`preview` →
+  staging.madio.in + `madio-crm-api-staging`) and `deploy-production.yml` (`main` → crm.madio.in +
+  `madio-crm-api`) share `deploy.yml`: Render deploy hook at the tested commit, Cloudflare Pages Direct Upload
+  (one project per target, `wrangler.toml` generated with `BACKEND_URL`), post-deploy checks
+  (`backend/tools/render_deploy.py`, `post_deploy_check.py`). Never commit `frontend/wrangler.toml`.
+
 ## Core rules (never break)
 - Every document carries `tenant_id` (the company/tenant) and `division`.
   The codebase uses `tenant_id`, not `company_id`. Don't introduce a second name.
