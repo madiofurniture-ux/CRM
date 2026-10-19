@@ -7,6 +7,7 @@ load_dotenv(ROOT_DIR / ".env")
 
 import os
 import re
+from collections import Counter
 import time as _time
 
 # Business dates are Indian: date.today() (sale/quote dates, YYMM numbering,
@@ -4293,16 +4294,21 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
 @api.get("/inventory/lookup/facets")
 async def inventory_lookup_facets(user: dict = Depends(get_current_user)):
     """The filter choices for the product picker: categories, vendors (code, and name for those who may see it),
-    colours / finishes and the showroom floors items stand on (Ground Floor first, then upwards)."""
+    colours / finishes, and the places items stand in for Store Walk (`floors`): showroom floors first (Ground Floor
+    upwards), then other places used by at least two items (Showroom, Warehouse, Godown…), busiest first. Status
+    words typed into the location ("Sold", "Missing") and stray notes are left out."""
     await _require_product_lookup(user)
     see_vendor = _can_see_vendor_names(user)
-    cats, vendors, colours, floors = set(), {}, set(), set()
+    cats, vendors, colours, floors, places = set(), {}, set(), set(), {}
     async for i in db.inventory.find(tenancy.scope({}, "inventory", user),
                                      {"_id": 0, "category": 1, "vendor_code": 1, "vendor": 1, "material_finish": 1,
                                       "location": 1}):
         loc = lc.normalize_location(i.get("location") or "")
         if loc == "Ground Floor" or re.fullmatch(r"\d+(st|nd|rd|th) Floor", loc):
-            floors.add(loc)              # showroom floors only, not notes like "Sold" or "Godown-2"
+            floors.add(loc)
+        elif _is_place(loc):
+            # One place however it was typed ("Showroom", "showroom"); shown as its most common spelling.
+            places.setdefault(loc.casefold(), Counter())[loc] += 1
         if (i.get("category") or "").strip():
             cats.add(i["category"].strip())
         code = (i.get("vendor_code") or "").strip()
@@ -4317,7 +4323,17 @@ async def inventory_lookup_facets(user: dict = Depends(get_current_user)):
     return {"categories": sorted(cats, key=str.lower),
             "vendors": [{"code": c, **({"name": n} if n else {})} for c, n in sorted(vendors.items())],
             "colours": sorted(colours, key=str.lower)[:300],
-            "floors": sorted(floors, key=_floor_order)}
+            "floors": sorted(floors, key=_floor_order) + [
+                spellings.most_common(1)[0][0] for spellings in sorted(places.values(), key=lambda c: -sum(c.values()))
+                if sum(spellings.values()) >= 2]}
+
+
+_NOT_A_PLACE = re.compile(r"(sold|missing|damaged|returned|lost|n/?a|nil|none|tbd)", re.I)
+
+
+def _is_place(loc: str) -> bool:
+    """A location that names somewhere items stand (Showroom, Godown-2), not a status or a note."""
+    return 2 <= len(loc) <= 24 and not loc.isdigit() and not _NOT_A_PLACE.fullmatch(loc) and len(loc.split()) <= 3
 
 
 def _floor_order(name: str):

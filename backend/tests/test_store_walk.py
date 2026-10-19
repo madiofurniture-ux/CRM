@@ -63,7 +63,18 @@ def test_floor_filter_and_floor_shown_on_each_product():
 
 def test_facets_list_floors_ground_first_then_upwards():
     f = run(facets(user=A))
-    assert f["floors"] == ["Ground Floor", "2nd Floor", "4th Floor"]                 # not "Warehouse"
+    assert f["floors"] == ["Ground Floor", "2nd Floor", "4th Floor"]                 # "Warehouse": one item only
+
+
+def test_places_like_showroom_and_godown_are_offered_but_not_status_notes(db):
+    """MADIO's stock says where it is as Showroom / Warehouse / Godown rather than a floor."""
+    for n, loc in enumerate(["Showroom", "Showroom", "showroom ", "Godown", "Godown", "Sold", "Sold", "Missing",
+                             "Missing", "12", "12", "Warehouse"]):
+        run(add_item(InventoryCreate(sku=f"PL-{n}", name=f"Place item {n}", vendor_code="V-01", mrp=1000, qty=1,
+                                     location=loc), user=A))
+    f = run(facets(user=A))
+    assert f["floors"] == ["Ground Floor", "2nd Floor", "4th Floor", "Showroom", "Warehouse", "Godown"]   # busiest first
+    assert {r["sku"] for r in look(floor="showroom", source="stock")} == {"PL-0", "PL-1", "PL-2"}
 
 
 def test_one_save_makes_a_priced_quote_grouped_by_room(db):

@@ -137,7 +137,10 @@ Sales → Store Walk Quote (`/quotes/walk`, also the card at the top of Quotatio
   prints beside it. The server keeps only short spec text and a JPEG / PNG / WebP data image up to 350,000
   characters (`_form_line_specs`, `_form_line_picture`). It is not added to the Virtual Catalogue; importing a
   vendor's products stays with landing-price holders (Vendor Brochures).
-- **Find products by floor.** Floor chips (Ground Floor … 4th Floor) come from the items' `location`
+- **Find products by place.** Chips for the showroom floors (Ground Floor upwards) and the other places stock stands
+  in (Showroom, Warehouse, Godown…: any location two or more items share, grouped however it was typed; status words
+  like "Sold" or "Missing" are left out). Earlier only "nth Floor" locations showed, so MADIO's stock (Showroom /
+  Warehouse / Godown) got no chips. Floor chips (Ground Floor … 4th Floor) come from the items' `location`
   (`GET /inventory/lookup/facets` → `floors`, showroom floors only, so notes like "Sold" or "Godown" are left out)
   and narrow the store list (`GET /inventory/lookup?source=stock&floor=`). Search
   works as everywhere (name, code, colour, category, vendor code). Every card shows its floor.
@@ -155,3 +158,9 @@ Sales → Store Walk Quote (`/quotes/walk`, also the card at the top of Quotatio
   with a WhatsApp message and a link to the Quote Workspace for further changes.
 
 Tests: `backend/tests/test_store_walk.py`.
+
+## Quotation form on a phone (2026-10-19)
+Each product line stacks on a phone: the product search takes the full width, then rate / qty / discount, then the
+amount. "Add Product / Stock Item" puts the cursor in the new line's search, and the results scroll into view.
+Before, the line kept its desktop grid on a phone: the search box was a few characters wide and its list opened
+below the visible part of the form, so products could not be picked there.

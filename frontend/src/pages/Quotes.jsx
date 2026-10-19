@@ -526,15 +526,17 @@ export default function Quotes() {
 
                 <div className="space-y-2 border border-[var(--color-border)] rounded-xl p-3 bg-[var(--color-surface-muted)]">
                   {form.line_items.map((item, idx) => (
-                    <div key={idx} className="bg-[var(--color-surface)] p-3 rounded-lg border border-[var(--color-border)] grid grid-cols-12 gap-2 items-center text-xs">
-                      {/* SKU / Stock Picker */}
-                      <div className="col-span-4">
+                    <div key={idx} className="bg-[var(--color-surface)] p-3 rounded-lg border border-[var(--color-border)] grid grid-cols-12 gap-2 items-center text-xs"
+                         data-testid={`quote-line-${idx}`}>
+                      {/* SKU / Stock Picker — the full width on a phone, so the search and its list are usable there */}
+                      <div className="col-span-12 sm:col-span-4">
                         <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase mb-0.5 flex items-center gap-1.5">
                           {item.thumb && <img src={item.thumb} alt="" className="w-7 h-7 rounded object-cover border" />}
                           Stock Item / SKU
                         </label>
                         <ProductPicker
                           onPick={(inv) => pickProduct(idx, inv)}
+                          autoFocus={idx === form.line_items.length - 1 && !item.sku && !item.name}
                           placeholder={item.sku ? `${item.sku} · search to change…` : "Search name, category, colour, vendor…"}
                           testId={`quote-line-${idx}-picker`}
                         />
@@ -551,12 +553,12 @@ export default function Quotes() {
                           placeholder="Item description"
                           value={item.name}
                           onChange={(e) => updateLineItem(idx, "name", e.target.value)}
-                          className="w-full px-2 py-1 rounded border border-[var(--color-border)] mt-1 text-[11px]"
+                          className="w-full px-2 py-1 rounded border border-[var(--color-border)] mt-1 text-sm sm:text-[11px]"
                         />
                       </div>
 
                       {/* Unit Price */}
-                      <div className="col-span-2">
+                      <div className="col-span-5 sm:col-span-2">
                         <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5" title="Before GST. A stock item's rate comes from its MRP; typing a rate keeps yours.">Rate (₹, pre-GST)</label>
                         <CurrencyInput
                           value={item.unit_price}
@@ -566,7 +568,7 @@ export default function Quotes() {
                       </div>
 
                       {/* Quantity */}
-                      <div className="col-span-2">
+                      <div className="col-span-3 sm:col-span-2">
                         <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5">Qty</label>
                         <input
                           type="number"
@@ -577,7 +579,7 @@ export default function Quotes() {
                       </div>
 
                       {/* Discount % */}
-                      <div className="col-span-1">
+                      <div className="col-span-3 sm:col-span-1">
                         <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5">Disc %</label>
                         <input
                           type="number"
@@ -587,8 +589,8 @@ export default function Quotes() {
                         />
                       </div>
 
-                      {/* Line Amount */}
-                      <div className="col-span-2 text-right">
+                      {/* Line Amount (its own row under the numbers on a phone) */}
+                      <div className="col-span-12 sm:col-span-2 text-right order-last sm:order-none">
                         <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5">Amount (pre-GST)</label>
                         <div className="font-mono font-bold text-[var(--color-text)] py-1.5">{inrFull(item.total_amount || 0)}</div>
                       </div>

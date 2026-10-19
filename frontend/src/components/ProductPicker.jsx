@@ -13,7 +13,7 @@ let facetsCache = null;          // the filter choices change rarely: one fetch 
  * `onPick(item)` gets the GET /inventory/lookup row.
  */
 export default function ProductPicker({ onPick, placeholder = "Search product, category, colour or vendor…",
-                                        testId = "product-picker", className = "", filters = true }) {
+                                        testId = "product-picker", className = "", filters = true, autoFocus = false }) {
   const [q, setQ] = useState("");
   const [rows, setRows] = useState([]);
   const [open, setOpen] = useState(false);
@@ -23,6 +23,7 @@ export default function ProductPicker({ onPick, placeholder = "Search product, c
   const [f, setF] = useState({ category: "", vendor: "", colour: "" });
   const timer = useRef(null);
   const box = useRef(null);
+  const list = useRef(null);
   const active = Object.values(f).filter(Boolean).length;
 
   useEffect(() => {
@@ -45,6 +46,12 @@ export default function ProductPicker({ onPick, placeholder = "Search product, c
     }, 250);
     return () => clearTimeout(timer.current);
   }, [q, open, f]);
+
+  // In a form that scrolls (the quotation form on a phone), bring the results into view instead of leaving them
+  // below the fold or under a sticky footer.
+  useEffect(() => {
+    if (open && rows.length) list.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+  }, [open, rows]);
 
   // Close when focus or a click leaves the whole picker (input, filters and list), not when moving between them.
   useEffect(() => {
@@ -69,10 +76,12 @@ export default function ProductPicker({ onPick, placeholder = "Search product, c
           value={q}
           onChange={(e) => { setQ(e.target.value); setOpen(true); }}
           onFocus={() => setOpen(true)}
+          autoFocus={autoFocus}
+          enterKeyHint="search"
           onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); } }}
           placeholder={placeholder}
           aria-label={placeholder}
-          className="w-full text-sm outline-none bg-transparent min-w-0"
+          className="w-full text-base sm:text-sm outline-none bg-transparent min-w-0"
           data-testid={`${testId}-input`}
         />
         {filters && (
@@ -110,13 +119,13 @@ export default function ProductPicker({ onPick, placeholder = "Search product, c
               )}
             </div>
           )}
-          <ul role="listbox" className="max-h-72 overflow-auto">
+          <ul role="listbox" ref={list} className="max-h-72 overflow-auto">
             {loading && rows.length === 0 && <li className="px-3 py-2 text-xs text-[var(--ink-3)]">Searching…</li>}
             {!loading && rows.length === 0 && <li className="px-3 py-2 text-xs text-[var(--ink-3)]">No matching products</li>}
             {rows.map((r) => (
               <li key={r.sku} role="option" aria-selected="false">
                 <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => pick(r)}
-                        className="w-full text-left px-3 py-2 hover:bg-[var(--surface-2)] flex items-start gap-2"
+                        className="w-full text-left px-3 py-2.5 sm:py-2 hover:bg-[var(--surface-2)] flex items-start gap-2"
                         data-testid={`${testId}-opt-${r.sku}`}>
                   <Package size={14} className="mt-0.5 text-[var(--ink-3)] shrink-0" />
                   <span className="flex-1 min-w-0">

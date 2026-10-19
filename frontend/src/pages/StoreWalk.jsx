@@ -215,10 +215,10 @@ export default function StoreWalk() {
           )}
         </div>
         {source === "stock" && (
-          <div className="flex gap-1.5 overflow-x-auto -mx-1 px-1 pb-0.5 items-center" aria-label="Floor" role="group">
+          <div className="flex gap-1.5 overflow-x-auto -mx-1 px-1 pb-0.5 items-center" aria-label="Floor or place" role="group">
             {["", ...floors].map((f) => (
               <button key={f || "all"} type="button" onClick={() => setFloor(f)} aria-pressed={floor === f} className={chip(floor === f)}
-                      data-testid={`walk-floor-${f || "all"}`}>{f || "All floors"}</button>
+                      data-testid={`walk-floor-${f || "all"}`}>{f || "Everywhere"}</button>
             ))}
             <label className="shrink-0 flex items-center gap-1.5 text-sm px-2 whitespace-nowrap">
               <input type="checkbox" checked={inStock} onChange={(e) => setInStock(e.target.checked)} data-testid="walk-in-stock" /> Available now
