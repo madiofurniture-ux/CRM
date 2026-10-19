@@ -862,15 +862,22 @@ async def _require_permission(module: str, action: str, user: dict) -> list:
     return roles
 
 
+# Modules whose unassigned records are the team's shared pool: an "own" / "team" Role also sees (and can pick up)
+# records nobody has been given yet, as projects do (`_projects_scoped`). Without it, leads loaded from MADIO's
+# sheets (which name no salesperson) were invisible to every Sales account, and so were leads a shared division
+# login (MF, MAP) works, since a shared login is never anyone's "Assigned to".
+UNASSIGNED_IN_SCOPE = {"leads"}
+
+
 async def _scope_owners(user: dict, roles: list, module: str) -> Optional[list]:
     """None = no scope restriction ("all"). Otherwise the list of owner-field
-    values ("own" -> just this user's name, "team" -> the whole team's)."""
+    values ("own" -> just this user's name, "team" -> the whole team's), plus
+    "nobody" ("" / missing) for the modules in UNASSIGNED_IN_SCOPE."""
     scope = perm.scope_for(user, roles, module)
     if scope == "all":
         return None
-    if scope == "team":
-        return await _team_member_names(user)
-    return [user.get("name", "")]
+    names = await _team_member_names(user) if scope == "team" else [user.get("name", "")]
+    return [*names, "", None] if module in UNASSIGNED_IN_SCOPE else names
 
 
 # F14: an account with no valid Role is refused every module action. ALLOW_ROLELESS_ACCOUNTS=1 is the
