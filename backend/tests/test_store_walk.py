@@ -79,3 +79,34 @@ def test_one_save_makes_a_priced_quote_grouped_by_room(db):
     assert stored["subtotal"] == pytest.approx(30000) and stored["grand_total"] == pytest.approx(35400)
     text = "".join(p.extract_text() for p in PdfReader(io.BytesIO(run(quote_pdf(q["id"], user=A)).body)).pages)
     assert "Living Room" in text and "Master Bedroom" in text
+
+
+PNG = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+
+
+def test_a_product_added_by_hand_keeps_its_size_finish_and_photo(db):
+    """Seen in a vendor's book on the floor: typed in with its price (before GST), size, finish and a photo."""
+    q = run(create_quote(QuoteCreate(quote_no="", date="2026-10-19", customer="Walk-in Asha", phone="9876500072",
+                                     division="Furniture", stage="Quoted", line_items=[
+        {"sku": "", "name": "Accent chair (made to order)", "qty": 2, "unit_price": 20000, "price_auto": False,
+         "group": "Living Room", "specs": {"size": "700 × 750 × 820 mm", "colour": "Teal velvet"}, "image_url": PNG},
+        {"sku": "", "name": "Side table", "qty": 1, "unit_price": 5000, "price_auto": False,
+         "image_url": "javascript:alert(1)", "specs": {"colour": {"nested": "no"}}},
+    ]), user=A))
+    lines = {l["description"]: l for l in run(db.quote_lines.find({"quote_id": q["id"]}, {"_id": 0}).to_list(10))}
+    chair, table = lines["Accent chair (made to order)"], lines["Side table"]
+    assert chair["rate"] == 20000 and chair["sku"] == "" and chair["image_url"] == PNG
+    assert chair["specs"] == {"size": "700 × 750 × 820 mm", "colour": "Teal velvet"}
+    assert table["image_url"] == "" and not table.get("specs")                        # bad picture / spec dropped
+    stored = run(db.quotes.find_one({"id": q["id"]}, {"_id": 0}))
+    assert stored["subtotal"] == pytest.approx(45000) and stored["grand_total"] == pytest.approx(53100)
+    text = "".join(p.extract_text() for p in PdfReader(io.BytesIO(run(quote_pdf(q["id"], user=A)).body)).pages)
+    assert "Accent chair" in text and "Teal velvet" in text and "700 × 750 × 820 mm" in text
+
+
+def test_stock_and_made_to_order_page_separately():
+    """The store tab pages through stock only, so "Show more" never skips a stock item."""
+    first = look(source="stock", limit=2)
+    second = look(source="stock", limit=2, offset=2)
+    assert len(first) == 2 and len(second) == 2 and not ({r["sku"] for r in first} & {r["sku"] for r in second})
+    assert all(not r.get("virtual") for r in first + second)

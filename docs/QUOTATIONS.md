@@ -126,9 +126,20 @@ stays light for the text picker. Tests: `backend/tests/test_product_search.py`.
 
 ## Store walk: quoting on a phone in the showroom (2026-10-19)
 Sales → Store Walk Quote (`/quotes/walk`, also the card at the top of Quotations; the `quotes` grant):
+- **Customer first.** The bar at the top links the quotation to a saved customer (search by name or phone, or add
+  one) or notes a new walk-in by name and phone. "Make quotation" asks for the customer if none is linked yet.
+- **In our store / Vendor catalogues.** Two tabs, one source each (so "Show more" pages correctly): what stands in the
+  store (stock items, with floor, stock badge and "Available now"), and made-to-order products from vendor catalogues
+  (the Virtual Catalogue, at MADIO's price).
+- **Add a product by hand.** For something from a vendor's book that isn't in the CRM: name, size, colour / finish,
+  price per piece incl. GST, quantity, room and an optional photo (shrunk on the phone to a small JPEG). It becomes
+  a typed-rate line (`sku` empty, rate before GST) whose `specs` (size, colour) print under the name and whose photo
+  prints beside it. The server keeps only short spec text and a JPEG / PNG / WebP data image up to 350,000
+  characters (`_form_line_specs`, `_form_line_picture`). It is not added to the Virtual Catalogue; importing a
+  vendor's products stays with landing-price holders (Vendor Brochures).
 - **Find products by floor.** Floor chips (Ground Floor … 4th Floor) come from the items' `location`
   (`GET /inventory/lookup/facets` → `floors`, showroom floors only, so notes like "Sold" or "Godown" are left out)
-  and narrow the list (`GET /inventory/lookup?floor=`); "All floors" also shows made-to-order products. Search
+  and narrow the store list (`GET /inventory/lookup?source=stock&floor=`). Search
   works as everywhere (name, code, colour, category, vendor code). Every card shows its floor.
 - **Scan a tag.** On phones whose browser can read barcodes (Chrome on Android), the scan button reads a barcode or
   QR code on the tag and adds the product with that SKU.

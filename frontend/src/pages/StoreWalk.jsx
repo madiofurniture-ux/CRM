@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { Search, X, Package, Plus, Minus, Trash2, ShoppingBag, ScanLine, FileText, Share2, Download,
-         MessageCircle, Footprints, Check } from "lucide-react";
+         MessageCircle, Footprints, Check, Store, BookOpen, User, PenLine, Camera } from "lucide-react";
 import api from "@/lib/api";
 import { inrFull, todayIST } from "@/lib/format";
 import { downloadPdf } from "@/lib/pdf";
@@ -23,15 +23,36 @@ function unitMrp(item, qty) {
   const tiers = (item.price_tiers || []).filter((t) => qty >= Number(t.min_qty || 0)).sort((a, b) => b.min_qty - a.min_qty);
   return Number(tiers[0]?.price ?? item.mrp) || 0;
 }
+const NO_CUST = { customer_id: "", customer: "", phone: "" };
+const PHOTO_MAX = 340_000;           // the server keeps a hand-added product's photo up to 350,000 characters
+
+/** A phone photo shrunk to a small JPEG data: URL (longest side 800 px, then smaller until it fits). */
+async function shrinkPhoto(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = bad; i.src = url; });
+    for (const [side, quality] of [[800, 0.72], [640, 0.6], [480, 0.5]]) {
+      const k = Math.min(1, side / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      const out = c.toDataURL("image/jpeg", quality);
+      if (out.length <= PHOTO_MAX) return out;
+    }
+    return "";
+  } finally { URL.revokeObjectURL(url); }
+}
 const loadDraft = (uid) => {
   try { return JSON.parse(localStorage.getItem(draftKey(uid)) || "null") || null; } catch { return null; }
 };
 
 /**
- * Store Walk: build a quotation on a phone while walking a customer through the showroom floors. Pick a floor (or
- * search everything, or scan a product's tag), tap products into the current room, and "Make quotation" saves it in
- * one go, priced on the server like any quotation (MRP, price breaks, division GST). The PDF is then ready to share
- * on WhatsApp. The basket is kept on this phone until the quotation is made, so a lost signal or a reload loses nothing.
+ * Store Walk: build a quotation on a phone while walking a customer through the showroom floors. Link the customer
+ * first (or type a walk-in), then pick from what stands in the store (by floor, search, or a scanned tag), from
+ * vendor catalogues (made to order), or add a product by hand from a vendor's book (name, size, finish, price,
+ * photo). Products go into the current room, and "Make quotation" saves it in one go, priced on the server like any
+ * quotation (MRP, price breaks, division GST). The PDF is then ready to share on WhatsApp. The basket is kept on
+ * this phone until the quotation is made, so a lost signal or a reload loses nothing.
  */
 export default function StoreWalk() {
   const { user } = useAuth();
@@ -40,7 +61,11 @@ export default function StoreWalk() {
   const [lines, setLines] = useState(saved?.lines || []);          // [{ item, qty, room, rate? }]
   const [room, setRoom] = useState(saved?.room || "");
   const [rooms, setRooms] = useState(saved?.rooms || ROOMS);
-  const [cust, setCust] = useState(saved?.cust || { customer_id: "", customer: "", phone: "" });
+  const [cust, setCust] = useState(saved?.cust || NO_CUST);
+  const [source, setSource] = useState(saved?.source || "stock");   // stock (in our store) | virtual (vendor catalogues)
+  const [inStock, setInStock] = useState(false);
+  const [custOpen, setCustOpen] = useState(false);
+  const [manual, setManual] = useState(false);
   const [division, setDivision] = useState(saved?.division || "Furniture");
   const [floor, setFloor] = useState("");
   const [q, setQ] = useState("");
@@ -56,16 +81,18 @@ export default function StoreWalk() {
   const canScan = typeof window !== "undefined" && "BarcodeDetector" in window;
 
   useEffect(() => {
-    try { localStorage.setItem(draftKey(user?.id), JSON.stringify({ lines, room, rooms, cust, division })); } catch { /* private mode */ }
-  }, [lines, room, rooms, cust, division, user?.id]);
+    try { localStorage.setItem(draftKey(user?.id), JSON.stringify({ lines, room, rooms, cust, division, source })); } catch { /* private mode or full */ }
+  }, [lines, room, rooms, cust, division, source, user?.id]);
   useEffect(() => {
     api.get("/inventory/lookup/facets").then(({ data }) => setFloors(data?.floors || [])).catch(() => setFloors([]));
   }, []);
 
   const fetchPage = useCallback((offset) => {
     const id = ++reqId.current;
-    const p = new URLSearchParams({ q: q.trim(), limit: String(PAGE), offset: String(offset), thumbs: "true" });
-    if (floor) { p.set("floor", floor); p.set("source", "stock"); }
+    // One source at a time, so paging never skips a product: what stands in the store, or vendor catalogues.
+    const p = new URLSearchParams({ q: q.trim(), limit: String(PAGE), offset: String(offset), thumbs: "true", source });
+    if (source === "stock" && floor) p.set("floor", floor);
+    if (source === "stock" && inStock) p.set("in_stock", "true");
     setLoading(true);
     return api.get(`/inventory/lookup?${p.toString()}`, { skipCache: true })
       .then(({ data }) => {
@@ -76,19 +103,20 @@ export default function StoreWalk() {
       })
       .catch(() => { if (id === reqId.current && !offset) setRows([]); })
       .finally(() => { if (id === reqId.current) setLoading(false); });
-  }, [q, floor]);
+  }, [q, floor, source, inStock]);
   useEffect(() => {
     const t = setTimeout(() => fetchPage(0), 250);
     return () => clearTimeout(t);
   }, [fetchPage]);
 
-  const keyOf = (item, r) => `${item.sku}|${r}`;
-  const inBasket = (item) => lines.filter((l) => l.item.sku === item.sku).reduce((a, l) => a + l.qty, 0);
+  const keyOf = (item, r) => `${item.sku || item.key}|${r}`;
+  const inBasket = (item) => lines.filter((l) => l.item.sku && l.item.sku === item.sku).reduce((a, l) => a + l.qty, 0);
   const add = (item, n = 1) => setLines((ls) => {
     const i = ls.findIndex((l) => keyOf(l.item, l.room) === keyOf(item, room));
     if (i >= 0) return ls.map((l, j) => (j === i ? { ...l, qty: l.qty + n } : l));
     return [...ls, { item, qty: n, room }];
   });
+  const addManual = ({ item, qty, room: r }) => { setLines((ls) => [...ls, { item, qty, room: r }]); toast.success(`Added ${item.name}`); };
   const setQty = (idx, qty) => setLines((ls) => (qty <= 0 ? ls.filter((_, j) => j !== idx) : ls.map((l, j) => (j === idx ? { ...l, qty } : l))));
   const patch = (idx, p) => setLines((ls) => ls.map((l, j) => (j === idx ? { ...l, ...p } : l)));
   const lineMrp = (l) => (l.rate != null && l.rate !== "" ? Number(l.rate) * (1 + (Number(l.item.gst_pct ?? 18) || 0) / 100)
@@ -110,14 +138,14 @@ export default function StoreWalk() {
       let { data } = await api.get(`/inventory/lookup?skus=${encodeURIComponent(value)}`, { skipCache: true });
       if (!data?.length) ({ data } = await api.get(`/inventory/lookup?q=${encodeURIComponent(value)}&limit=2&thumbs=true`, { skipCache: true }));
       if (data?.length === 1) { add(data[0]); toast.success(`Added ${data[0].name}`); }
-      else { setQ(value); setFloor(""); toast(data?.length ? "Several products match; pick one" : `No product with code ${value}`); }
+      else { setQ(value); setFloor(""); setSource("stock"); toast(data?.length ? "Several products match; pick one" : `No product with code ${value}`); }
     } catch { toast.error("Couldn't look that code up"); }
   };
 
   const make = async () => {
     if (!lines.length || busy) return;
-    if (!cust.customer_id && !cust.customer.trim()) { toast.error("Add the customer's name (or pick them)"); return; }
-    if (!cust.customer_id && cust.phone && !/^\+?\d[\d\s-]{8,}$/.test(cust.phone.trim())) { toast.error("Check the phone number"); return; }
+    if (!cust.customer_id && !cust.customer.trim()) { toast("Link the customer first"); setCustOpen(true); return; }
+    if (!cust.customer_id && cust.phone && !/^\+?\d[\d\s-]{8,}$/.test(cust.phone.trim())) { toast.error("Check the phone number"); setCustOpen(true); return; }
     setBusy(true);
     try {
       const { data } = await api.post("/quotes", {
@@ -125,8 +153,10 @@ export default function StoreWalk() {
         phone: cust.phone.trim(), division, stage: "Quoted", mode: "Walk-in", terms: [],
         line_items: lines.map((l) => {
           const typed = l.rate != null && l.rate !== "";
-          return { sku: l.item.sku, name: l.item.name, qty: l.qty, group: l.room || "", price_auto: !typed,
-                   unit_price: typed ? Number(l.rate) : rateFromMrp(l.item.mrp || 0, l.item.gst_pct ?? 18) };
+          return { sku: l.item.sku || "", name: l.item.name, qty: l.qty, group: l.room || "", price_auto: !typed && !l.item.manual,
+                   unit_price: typed ? Number(l.rate) : rateFromMrp(l.item.mrp || 0, l.item.gst_pct ?? 18),
+                   // Added by hand: its size / finish print under the name, and its photo beside it.
+                   ...(l.item.manual ? { specs: l.item.specs || {}, image_url: l.item.thumb || "" } : {}) };
         }),
       });
       // The server prices the lines after saving; its workspace has the final totals.
@@ -140,7 +170,7 @@ export default function StoreWalk() {
     } finally { setBusy(false); }
   };
 
-  if (done) return <Made quote={done} onNew={() => { setDone(null); setCust({ customer_id: "", customer: "", phone: "" }); setRoom(""); }} />;
+  if (done) return <Made quote={done} onNew={() => { setDone(null); setCust(NO_CUST); setRoom(""); }} />;
 
   return (
     <div className="max-w-5xl mx-auto px-3 sm:px-6 pb-28" data-testid="store-walk">
@@ -149,6 +179,28 @@ export default function StoreWalk() {
         <div className="flex items-center gap-2">
           <h1 className="font-semibold text-lg flex items-center gap-2 mr-auto"><Footprints size={18} /> Store walk</h1>
           <Link to="/quotes" className="text-sm text-[var(--color-text-muted,#6b7280)] hover:underline">All quotations</Link>
+        </div>
+        <button type="button" onClick={() => setCustOpen(true)} data-testid="walk-customer"
+                className={`w-full flex items-center gap-2 px-3 py-2 rounded-xl border text-left ${cust.customer
+                  ? "bg-white border-[var(--color-border,#e5e7eb)]" : "bg-amber-50 border-amber-200"}`}>
+          <User size={16} className="shrink-0" />
+          {cust.customer ? (
+            <span className="min-w-0 flex-1 text-sm truncate"><b>{cust.customer}</b>{cust.phone ? ` · ${cust.phone}` : ""}
+              {!cust.customer_id && <span className="text-xs text-[var(--color-text-muted,#6b7280)]"> · new walk-in</span>}</span>
+          ) : <span className="flex-1 text-sm font-medium">Link the customer</span>}
+          <span className="text-xs text-[var(--color-primary,#2563eb)] shrink-0">{cust.customer ? "Change" : "Pick or add"}</span>
+        </button>
+        <div className="flex gap-2">
+          <div className="flex flex-1 rounded-xl bg-[var(--color-surface-2,#eef0f3)] p-1 text-sm" role="group" aria-label="Products from">
+            {[["stock", "In our store", Store], ["virtual", "Vendor catalogues", BookOpen]].map(([k, l, Icon]) => (
+              <button key={k} type="button" onClick={() => setSource(k)} aria-pressed={source === k} data-testid={`walk-source-${k}`}
+                      className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg ${source === k ? "bg-white shadow-sm font-semibold" : "text-[var(--color-text-muted,#4b5563)]"}`}>
+                <Icon size={15} /> {l}
+              </button>
+            ))}
+          </div>
+          <button type="button" onClick={() => setManual(true)} aria-label="Add a product by hand" data-testid="walk-manual"
+                  className="px-3 rounded-xl border border-[var(--color-border,#e5e7eb)] bg-white flex items-center gap-1 text-sm"><PenLine size={16} /><span className="hidden sm:inline">By hand</span></button>
         </div>
         <div className="flex gap-2">
           <label className="flex items-center gap-2 flex-1 min-w-0 px-3 py-2.5 rounded-xl border border-[var(--color-border,#e5e7eb)] bg-white focus-within:border-[var(--color-primary,#2563eb)]">
@@ -162,13 +214,22 @@ export default function StoreWalk() {
                     aria-label="Scan a product tag" data-testid="walk-scan"><ScanLine size={18} /></button>
           )}
         </div>
-        {floors.length > 0 && (
-          <div className="flex gap-1.5 overflow-x-auto -mx-1 px-1 pb-0.5" aria-label="Floor" role="group">
+        {source === "stock" && (
+          <div className="flex gap-1.5 overflow-x-auto -mx-1 px-1 pb-0.5 items-center" aria-label="Floor" role="group">
             {["", ...floors].map((f) => (
               <button key={f || "all"} type="button" onClick={() => setFloor(f)} aria-pressed={floor === f} className={chip(floor === f)}
                       data-testid={`walk-floor-${f || "all"}`}>{f || "All floors"}</button>
             ))}
+            <label className="shrink-0 flex items-center gap-1.5 text-sm px-2 whitespace-nowrap">
+              <input type="checkbox" checked={inStock} onChange={(e) => setInStock(e.target.checked)} data-testid="walk-in-stock" /> Available now
+            </label>
           </div>
+        )}
+        {source === "virtual" && (
+          <p className="text-xs text-[var(--color-text-muted,#6b7280)]">
+            Made to order from vendor catalogues, at MADIO's price. Not in the list? <button type="button" onClick={() => setManual(true)}
+              className="text-[var(--color-primary,#2563eb)] font-medium">Add it by hand</button>.
+          </p>
         )}
         <div className="flex gap-1.5 overflow-x-auto -mx-1 px-1 pb-0.5 items-center" aria-label="Room for new items" role="group">
           <span className="text-xs text-[var(--color-text-muted,#6b7280)] shrink-0">Adding to</span>
@@ -192,7 +253,7 @@ export default function StoreWalk() {
                   {r.thumb ? <img src={r.thumb} alt="" loading="lazy" className="w-full h-full object-cover" />
                     : <Package size={26} className="text-[var(--color-text-muted,#9ca3af)]" aria-hidden="true" />}
                   {n > 0 && <span className="absolute top-1.5 right-1.5 min-w-[22px] h-[22px] px-1 rounded-full bg-[var(--color-primary,#2563eb)] text-white text-xs font-bold grid place-items-center">{n}</span>}
-                  {r.location && !floor && <span className="absolute bottom-1.5 left-1.5 text-[10px] px-1.5 py-0.5 rounded bg-black/60 text-white">{r.location}</span>}
+                  {r.location && !floor && !r.virtual && <span className="absolute bottom-1.5 left-1.5 text-[10px] px-1.5 py-0.5 rounded bg-black/60 text-white">{r.location}</span>}
                   {r.virtual && <span className="absolute bottom-1.5 left-1.5 text-[10px] px-1.5 py-0.5 rounded bg-black/60 text-white">Made to order</span>}
                 </div>
                 <div className="p-2">
@@ -210,7 +271,13 @@ export default function StoreWalk() {
           );
         })}
       </div>
-      {!loading && rows.length === 0 && <div className="text-center text-sm text-[var(--color-text-muted,#6b7280)] py-12">No products here. Try another floor or fewer words.</div>}
+      {!loading && rows.length === 0 && (
+        <div className="text-center text-sm text-[var(--color-text-muted,#6b7280)] py-12 space-y-3">
+          <div>{source === "stock" ? "Nothing in the store matches. Try another floor, fewer words, or the vendor catalogues."
+            : "No catalogue product matches."}</div>
+          <button type="button" onClick={() => setManual(true)} className="btn-ghost inline-flex items-center gap-1.5"><PenLine size={15} /> Add a product by hand</button>
+        </div>
+      )}
       {loading && <div className="text-center text-sm text-[var(--color-text-muted,#6b7280)] py-4">Loading…</div>}
       {more && !loading && <div className="text-center mt-3"><button type="button" onClick={() => fetchPage(rows.length)} className="btn-ghost">Show more</button></div>}
 
@@ -227,10 +294,12 @@ export default function StoreWalk() {
 
       {basket && (
         <Basket lines={lines} setQty={setQty} patch={patch} rooms={rooms} lineMrp={lineMrp} approx={approx}
-                cust={cust} setCust={setCust} division={division} setDivision={setDivision} divisions={divisions}
+                cust={cust} onCustomer={() => setCustOpen(true)} division={division} setDivision={setDivision} divisions={divisions}
                 busy={busy} onMake={make} onClose={() => setBasket(false)} onClear={() => { if (window.confirm("Empty the basket?")) { setLines([]); setBasket(false); } }} />
       )}
       {scan && <Scanner onCode={onScan} onClose={() => setScan(false)} />}
+      {custOpen && <CustomerSheet cust={cust} division={division} onSave={(c) => { setCust(c); setCustOpen(false); }} onClose={() => setCustOpen(false)} />}
+      {manual && <ManualSheet rooms={rooms} room={room} onAdd={(x) => { addManual(x); setManual(false); }} onClose={() => setManual(false)} />}
     </div>
   );
 }
@@ -256,10 +325,8 @@ function Sheet({ title, onClose, children, footer, testid }) {
   );
 }
 
-function Basket({ lines, setQty, patch, rooms, lineMrp, approx, cust, setCust, division, setDivision, divisions, busy, onMake, onClose, onClear }) {
-  const [typed, setTyped] = useState(!cust.customer_id && Boolean(cust.customer));
+function Basket({ lines, setQty, patch, rooms, lineMrp, approx, cust, onCustomer, division, setDivision, divisions, busy, onMake, onClose, onClear }) {
   const groups = [...new Set(lines.map((l) => l.room || ""))];
-  const field = "w-full px-3 py-2.5 rounded-lg border border-[var(--color-border,#e5e7eb)] text-base outline-none focus:border-[var(--color-primary,#2563eb)]";
   return (
     <Sheet title="Basket" onClose={onClose} testid="walk-basket" footer={(
       <div className="border-t p-3 space-y-2 bg-[var(--color-surface-2,#f9fafb)] rounded-b-2xl">
@@ -272,23 +339,12 @@ function Basket({ lines, setQty, patch, rooms, lineMrp, approx, cust, setCust, d
       </div>
     )}>
       <div className="p-4 space-y-3 border-b">
-        <div className="flex items-center justify-between">
-          <span className="text-sm font-semibold">Customer</span>
-          <button type="button" className="text-xs text-[var(--color-primary,#2563eb)]" onClick={() => setTyped(!typed)}>
-            {typed ? "Pick a saved customer" : "New walk-in (type name & phone)"}
-          </button>
-        </div>
-        {typed ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <input className={field} placeholder="Name" aria-label="Customer name" value={cust.customer} autoComplete="off"
-                   onChange={(e) => setCust({ customer_id: "", customer: e.target.value, phone: cust.phone })} data-testid="walk-cust-name" />
-            <input className={field} placeholder="Phone" aria-label="Customer phone" inputMode="tel" value={cust.phone}
-                   onChange={(e) => setCust({ customer_id: "", customer: cust.customer, phone: e.target.value })} data-testid="walk-cust-phone" />
-          </div>
-        ) : (
-          <CustomerProjectPicker customerId={cust.customer_id} withProject={false} division={division} testid="walk-cpp" compact
-                                 onChange={({ customer }) => setCust({ customer_id: customer?.id || "", customer: customer?.name || "", phone: customer?.phone || "" })} />
-        )}
+        <button type="button" onClick={onCustomer} className="w-full flex items-center gap-2 text-left" data-testid="walk-basket-customer">
+          <User size={16} />
+          <span className="flex-1 min-w-0 text-sm truncate">{cust.customer ? <><b>{cust.customer}</b>{cust.phone ? ` · ${cust.phone}` : ""}</>
+            : <span className="text-[var(--color-danger,#dc2626)] font-medium">No customer linked yet</span>}</span>
+          <span className="text-xs text-[var(--color-primary,#2563eb)]">{cust.customer ? "Change" : "Link"}</span>
+        </button>
         {divisions?.length > 1 && (
           <label className="flex items-center gap-2 text-sm">Division
             <select value={division} onChange={(e) => setDivision(e.target.value)} className="ml-auto px-2 py-1.5 rounded-lg border bg-white">
@@ -302,7 +358,7 @@ function Basket({ lines, setQty, patch, rooms, lineMrp, approx, cust, setCust, d
           {(groups.length > 1 || g) && <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-muted,#6b7280)] mb-1">{g || "No room"}</div>}
           <ul className="divide-y">
             {lines.map((l, idx) => (l.room || "") !== g ? null : (
-              <li key={`${l.item.sku}-${idx}`} className="py-2.5 flex gap-3" data-testid={`walk-line-${l.item.sku}`}>
+              <li key={`${l.item.sku || l.item.key}-${idx}`} className="py-2.5 flex gap-3" data-testid={`walk-line-${l.item.sku || "manual"}`}>
                 <div className="w-14 h-14 rounded-lg bg-[var(--color-surface-2,#f3f4f6)] overflow-hidden shrink-0 grid place-items-center">
                   {l.item.thumb ? <img src={l.item.thumb} alt="" className="w-full h-full object-cover" /> : <Package size={18} className="text-[var(--color-text-muted,#9ca3af)]" />}
                 </div>
@@ -310,7 +366,10 @@ function Basket({ lines, setQty, patch, rooms, lineMrp, approx, cust, setCust, d
                   <div className="flex items-start gap-2">
                     <div className="flex-1 min-w-0">
                       <div className="text-sm font-medium leading-snug">{l.item.name}</div>
-                      <div className="text-[11px] text-[var(--color-text-muted,#6b7280)] font-mono">{l.item.sku}</div>
+                      <div className="text-[11px] text-[var(--color-text-muted,#6b7280)]">
+                        {l.item.manual ? ["Added by hand", l.item.specs?.size, l.item.specs?.colour].filter(Boolean).join(" · ")
+                          : <span className="font-mono">{l.item.sku}</span>}
+                      </div>
                     </div>
                     <span className="text-sm font-mono font-semibold">{inrFull(Math.round(lineMrp(l)))}</span>
                   </div>
@@ -318,7 +377,7 @@ function Basket({ lines, setQty, patch, rooms, lineMrp, approx, cust, setCust, d
                     <div className="flex items-center gap-1">
                       <button type="button" onClick={() => setQty(idx, l.qty - 1)} aria-label="One less" className="w-8 h-8 rounded-lg border grid place-items-center">
                         {l.qty === 1 ? <Trash2 size={14} /> : <Minus size={14} />}</button>
-                      <span className="w-8 text-center font-semibold" data-testid={`walk-qty-${l.item.sku}`}>{l.qty}</span>
+                      <span className="w-8 text-center font-semibold" data-testid={`walk-qty-${l.item.sku || "manual"}`}>{l.qty}</span>
                       <button type="button" onClick={() => setQty(idx, l.qty + 1)} aria-label="One more" className="w-8 h-8 rounded-lg border grid place-items-center"><Plus size={14} /></button>
                     </div>
                     <select value={l.room || ""} onChange={(e) => patch(idx, { room: e.target.value })} aria-label="Room" className="text-xs px-2 py-1.5 rounded-lg border bg-white max-w-[9rem]">
@@ -338,6 +397,117 @@ function Basket({ lines, setQty, patch, rooms, lineMrp, approx, cust, setCust, d
       <div className="px-4 pb-4 pt-1 text-xs text-[var(--color-text-muted,#6b7280)] flex items-center gap-3">
         <span className="flex-1">Prices from the MRP and price breaks; a special rate is before GST. The quotation is priced on the server.</span>
         <button type="button" onClick={onClear} className="text-[var(--color-danger,#dc2626)] shrink-0">Empty basket</button>
+      </div>
+    </Sheet>
+  );
+}
+
+const field = "w-full px-3 py-2.5 rounded-lg border border-[var(--color-border,#e5e7eb)] text-base outline-none focus:border-[var(--color-primary,#2563eb)]";
+
+/** Link the quotation to a saved customer (search, or add one there), or note a new walk-in by name and phone. */
+function CustomerSheet({ cust, division, onSave, onClose }) {
+  const [typed, setTyped] = useState(!cust.customer_id && Boolean(cust.customer));
+  const [walkIn, setWalkIn] = useState(cust.customer_id ? NO_CUST : cust);
+  return (
+    <Sheet title="Customer" onClose={onClose} testid="walk-customer-sheet" footer={typed && (
+      <div className="border-t p-3">
+        <button type="button" disabled={!walkIn.customer.trim()} onClick={() => onSave({ ...walkIn, customer_id: "" })}
+                className="w-full py-3 rounded-xl bg-[var(--color-primary,#2563eb)] text-white font-semibold disabled:opacity-60" data-testid="walk-cust-save">Use this customer</button>
+      </div>
+    )}>
+      <div className="p-4 space-y-3">
+        <div className="flex rounded-xl bg-[var(--color-surface-2,#eef0f3)] p-1 text-sm" role="group">
+          {[[false, "Saved customer"], [true, "New walk-in"]].map(([v, l]) => (
+            <button key={l} type="button" onClick={() => setTyped(v)} aria-pressed={typed === v}
+                    className={`flex-1 py-1.5 rounded-lg ${typed === v ? "bg-white shadow-sm font-semibold" : ""}`}>{l}</button>
+          ))}
+        </div>
+        {typed ? (
+          <>
+            <input className={field} placeholder="Name" aria-label="Customer name" value={walkIn.customer} autoComplete="off"
+                   onChange={(e) => setWalkIn({ ...walkIn, customer: e.target.value })} data-testid="walk-cust-name" />
+            <input className={field} placeholder="Phone" aria-label="Customer phone" inputMode="tel" value={walkIn.phone}
+                   onChange={(e) => setWalkIn({ ...walkIn, phone: e.target.value })} data-testid="walk-cust-phone" />
+            <p className="text-xs text-[var(--color-text-muted,#6b7280)]">Saved as a customer with the quotation. If the phone number is already on file, the quotation goes to that customer.</p>
+          </>
+        ) : (
+          <>
+            <CustomerProjectPicker customerId={cust.customer_id} withProject={false} division={division} testid="walk-cpp"
+                                   onChange={({ customer }) => customer && onSave({ customer_id: customer.id, customer: customer.name || "", phone: customer.phone || "" })} />
+            <p className="text-xs text-[var(--color-text-muted,#6b7280)]">Search by name or phone. Not found? Add them from the search, or use "New walk-in".</p>
+          </>
+        )}
+        {cust.customer && (
+          <button type="button" onClick={() => onSave(NO_CUST)} className="text-xs text-[var(--color-danger,#dc2626)]">Remove {cust.customer} from this quotation</button>
+        )}
+      </div>
+    </Sheet>
+  );
+}
+
+/** A product that isn't in the store or the CRM's catalogues, e.g. from a vendor's book: typed in with its
+ * selling price (incl. GST, like the MRP on a tag), size, finish and a photo; it prints on the quotation like any line. */
+function ManualSheet({ rooms, room, onAdd, onClose }) {
+  const [f, setF] = useState({ name: "", size: "", colour: "", price: "", qty: 1, room, photo: "" });
+  const [shrinking, setShrinking] = useState(false);
+  const price = Number(f.price) || 0;
+  const ok = f.name.trim() && price > 0 && f.qty > 0;
+  const pick = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setShrinking(true);
+    try {
+      const photo = await shrinkPhoto(file);
+      if (!photo) toast.error("That photo is too large; try again closer in");
+      setF((x) => ({ ...x, photo }));
+    } catch { toast.error("Couldn't read that photo"); } finally { setShrinking(false); }
+  };
+  const add = () => onAdd({
+    qty: Number(f.qty) || 1, room: f.room,
+    item: { key: `m-${Date.now()}`, manual: true, sku: "", name: f.name.trim().slice(0, 200), mrp: price, gst_pct: 18,
+            thumb: f.photo, specs: { ...(f.size.trim() ? { size: f.size.trim() } : {}), ...(f.colour.trim() ? { colour: f.colour.trim() } : {}) } },
+  });
+  return (
+    <Sheet title="Add a product by hand" onClose={onClose} testid="walk-manual-sheet" footer={(
+      <div className="border-t p-3">
+        <button type="button" onClick={add} disabled={!ok || shrinking} data-testid="walk-manual-add"
+                className="w-full py-3 rounded-xl bg-[var(--color-primary,#2563eb)] text-white font-semibold disabled:opacity-60">
+          Add {ok ? `· ${inrFull(Math.round(price * (Number(f.qty) || 1)))}` : "to basket"}
+        </button>
+      </div>
+    )}>
+      <div className="p-4 space-y-3">
+        <p className="text-xs text-[var(--color-text-muted,#6b7280)]">For something from a vendor's catalogue or book that isn't listed. Write MADIO's description; the vendor's name never goes on the quotation.</p>
+        <input className={field} placeholder="Product name *" aria-label="Product name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} data-testid="walk-manual-name" />
+        <div className="grid grid-cols-2 gap-2">
+          <input className={field} placeholder="Size" aria-label="Size" value={f.size} onChange={(e) => setF({ ...f, size: e.target.value })} data-testid="walk-manual-size" />
+          <input className={field} placeholder="Colour / finish" aria-label="Colour or finish" value={f.colour} onChange={(e) => setF({ ...f, colour: e.target.value })} data-testid="walk-manual-colour" />
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <label className="text-xs text-[var(--color-text-muted,#6b7280)]">Price per piece, incl. GST *
+            <input className={`${field} mt-1`} type="number" inputMode="decimal" min="0" value={f.price} onChange={(e) => setF({ ...f, price: e.target.value })} data-testid="walk-manual-price" />
+          </label>
+          <label className="text-xs text-[var(--color-text-muted,#6b7280)]">Quantity
+            <input className={`${field} mt-1`} type="number" inputMode="numeric" min="1" value={f.qty} onChange={(e) => setF({ ...f, qty: Math.max(1, Number(e.target.value) || 1) })} data-testid="walk-manual-qty" />
+          </label>
+        </div>
+        <label className="flex items-center gap-2 text-sm">Room
+          <select value={f.room} onChange={(e) => setF({ ...f, room: e.target.value })} className="ml-auto px-2 py-1.5 rounded-lg border bg-white">
+            <option value="">No room</option>
+            {rooms.map((r) => <option key={r} value={r}>{r}</option>)}
+          </select>
+        </label>
+        <div className="flex items-center gap-3">
+          <div className="w-20 h-20 rounded-lg bg-[var(--color-surface-2,#f3f4f6)] overflow-hidden grid place-items-center shrink-0">
+            {f.photo ? <img src={f.photo} alt="" className="w-full h-full object-cover" /> : <Camera size={22} className="text-[var(--color-text-muted,#9ca3af)]" />}
+          </div>
+          <label className="btn-ghost inline-flex items-center gap-1.5 cursor-pointer">
+            <Camera size={15} /> {shrinking ? "Preparing…" : f.photo ? "Retake photo" : "Photo (optional)"}
+            <input type="file" accept="image/*" capture="environment" className="hidden" onChange={pick} data-testid="walk-manual-photo" />
+          </label>
+          {f.photo && <button type="button" onClick={() => setF({ ...f, photo: "" })} className="text-xs text-[var(--color-danger,#dc2626)]">Remove</button>}
+        </div>
       </div>
     </Sheet>
   );

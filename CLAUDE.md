@@ -84,7 +84,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   payments). P&L is stated before GST (`lc.net_of_gst`, `po_net`, `mo_net`;
   sales carry `tax_total`). See `docs/FINANCE.md`.
 - Store Walk (`/quotes/walk`, `pages/StoreWalk.jsx`): phone quoting in the showroom: floor filter
-  (`lookup?floor=`, facets `floors` from item `location`), rooms → line `group`, one-save quote, PDF share.
+  (`lookup?floor=`, facets `floors` from item `location`), rooms → line `group`, one-save quote, PDF share;
+  tabs In our store (`source=stock`) / Vendor catalogues (`source=virtual`), customer bar, products added by hand
+  (form lines carry `specs` + a checked `image_url`).
 - Furniture quotes can print as a picture price list (`quote.print_layout =
   "pricelist"`, line `mrp` before GST beside the offer rate).
 - Connected records: every record carries `customer_id` (and `project_id`

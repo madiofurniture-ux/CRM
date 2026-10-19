@@ -3445,6 +3445,26 @@ def _is_form_line(item) -> bool:
     return isinstance(item, dict) and ("unit_price" in item or "name" in item)
 
 
+FORM_LINE_PICTURE_MAX = 350_000      # characters of data: URL — a phone photo shrunk to ~800 px JPEG fits well under
+
+
+def _form_line_specs(specs) -> dict | None:
+    """Size / colour typed for a product added by hand (e.g. from a vendor's book): short text values only."""
+    if not isinstance(specs, dict):
+        return None
+    out = {str(k)[:30]: str(v).strip()[:120] for k, v in list(specs.items())[:8]
+           if isinstance(v, (str, int, float)) and str(v).strip()}
+    return out or None
+
+
+def _form_line_picture(src) -> str:
+    """A photo for a product added by hand: a small JPEG / PNG / WebP data: URL, else nothing."""
+    src = str(src or "")
+    if len(src) > FORM_LINE_PICTURE_MAX or not re.match(r"data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$", src):
+        return ""
+    return src
+
+
 async def _form_lines_to_quote_lines(doc: dict, user: dict) -> None:
     """The Quotations form sends its products as `line_items` (name, unit_price, qty, discount_pct). They become
     real quotation lines here, priced by the same engine as the Quote Workspace: a product picked from stock and not
@@ -3473,7 +3493,9 @@ async def _form_lines_to_quote_lines(doc: dict, user: dict) -> None:
         auto = bool(sku) and i.get("price_auto") is not False and not disc
         line = await create_line(QuoteLineCreate(quote_id=doc["id"], version=version, description=name, sku=sku,
                                                  qty=lc.money(i.get("qty")) or 1, rate=rate, price_auto=auto,
-                                                 group=str(i.get("group") or "").strip()[:60]),
+                                                 group=str(i.get("group") or "").strip()[:60],
+                                                 specs=_form_line_specs(i.get("specs")),
+                                                 image_url=_form_line_picture(i.get("image_url"))),
                                  user=user)
         await db.quote_lines.update_one(tenancy.scope({"id": line["id"]}, "quote_lines", user),
                                         {"$set": {"from_form": True}})
