@@ -52,8 +52,8 @@ REVIEWED = {
     # deliberately checked for uniqueness across ALL tenants, not scoped to one, same as the id itself.
     ("relations.py", "_unique_public_id", "customers", "find_one"): "public_id is a global (cross-tenant) key by design, like id",
     # System jobs that walk every company on purpose.
-    ("server.py", "backfill_fy", "<dynamic>", "find"): "start-up backfill across companies",
-    ("server.py", "backfill_fy", "<dynamic>", "update_one"): "by _id of the row just read",
+    ("server.py", "_backfill_fy_collection", "<dynamic>", "find"): "start-up backfill across companies",
+    ("server.py", "_backfill_fy_collection", "<dynamic>", "update_many"): "by the _ids of the rows just read",
     ("server.py", "run_scheduled_flows", "flows", "find"): "scheduler: every company's active flows, run per tenant",
     ("server.py", "run_scheduled_flows", "flow_runs", "find"): "scheduler: waiting runs, narrowed to a tenant when given",
     # `owned` is the scoped filter returned by the lookup that found the row.

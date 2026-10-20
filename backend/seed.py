@@ -1,5 +1,6 @@
 """Seed real sample data on startup."""
 import json
+import asyncio
 import os
 import random
 import re
@@ -127,31 +128,35 @@ def _norm_phone(p):
 
 
 async def seed_users(db):
-    missing = {u["username"] for u in SEED_USERS
-               if not await db.users.find_one({"username": u["username"]}, {"_id": 1})}
+    # The role logins are checked side by side: one after another, their ~25 round trips to the database held up
+    # every start of the server by several seconds.
+    found = await asyncio.gather(*[db.users.find_one({"username": u["username"]}) for u in SEED_USERS])
+    missing = {u["username"] for u, f in zip(SEED_USERS, found) if not f}
     pins = _seed_pins(missing) if missing else {}
-    for u in SEED_USERS:
-        existing = await db.users.find_one({"username": u["username"]})
-        if existing:
-            # Mark the seeded role logins as shared (once; an admin can untick it).
-            await db.users.update_one({"username": u["username"], "shared_login": {"$exists": False}},
-                                      {"$set": {"shared_login": True}})
-            if u["pages"] is not None:
-                await db.users.update_one({"username": u["username"]}, {"$addToSet": {"pages": {"$each": ["projects", "attendance"]}}})
-            continue
-        doc = {
-            "id": new_id(),
-            "username": u["username"],
-            "name": u["name"],
-            "pin_hash": hash_pin(pins[u["username"]]),
-            "role": u["role"],
-            "icon": u["icon"],
-            "color": u["color"],
-            "pages": u["pages"],
-            "shared_login": True,
-            "created_at": now_iso(),
-        }
-        await db.users.insert_one(doc)
+    await asyncio.gather(*[_seed_user(db, u, existing, pins) for u, existing in zip(SEED_USERS, found)])
+
+
+async def _seed_user(db, u: dict, existing, pins: dict) -> None:
+    if existing:
+        # Mark the seeded role logins as shared (once; an admin can untick it).
+        await db.users.update_one({"username": u["username"], "shared_login": {"$exists": False}},
+                                  {"$set": {"shared_login": True}})
+        if u["pages"] is not None:
+            await db.users.update_one({"username": u["username"]}, {"$addToSet": {"pages": {"$each": ["projects", "attendance"]}}})
+        return
+    doc = {
+        "id": new_id(),
+        "username": u["username"],
+        "name": u["name"],
+        "pin_hash": hash_pin(pins[u["username"]]),
+        "role": u["role"],
+        "icon": u["icon"],
+        "color": u["color"],
+        "pages": u["pages"],
+        "shared_login": True,
+        "created_at": now_iso(),
+    }
+    await db.users.insert_one(doc)
 
 
 

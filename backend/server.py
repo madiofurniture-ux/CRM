@@ -6,6 +6,7 @@ ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
 
 import os
+import sys
 import re
 from collections import Counter
 import time as _time
@@ -1139,7 +1140,11 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
     @router.get(f"/{base}")
     async def _list(request: Request = None, mask_other: bool = True,
                     user: dict = Depends(get_current_user)):
-        q = await fy_query(collection, user=user)
+        if module:
+            # The company's hide rules and the caller's Role at the same time: two round trips in one.
+            q, roles = await asyncio.gather(fy_query(collection, user=user), _require_permission(module, "view", user))
+        else:
+            q = await fy_query(collection, user=user)
         # Optional so the closure stays directly callable with keyword args —
         # a good many tests exercise these routes as plain functions, and
         # FastAPI injects the real Request over the default in a live call.
@@ -1148,7 +1153,6 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             if value:
                 q[field] = value
         if module:
-            roles = await _require_permission(module, "view", user)
             owners = await _scope_owners(user, roles, module)
             if owners is not None and owner_field:
                 q[owner_field] = {"$in": owners}
@@ -1349,12 +1353,25 @@ async def backfill_tenant() -> int:
             "id": DEFAULT_TENANT, "slug": DEFAULT_TENANT, "name": DEFAULT_TENANT_NAME,
             "plan": "owner", "status": "active", "created_at": now_iso(),
         })
-    touched = 0
-    for coll in list(tenancy.TENANT_COLLECTIONS) + ["users"]:
-        res = await db[coll].update_many({"tenant_id": {"$exists": False}},
-                                         {"$set": {"tenant_id": DEFAULT_TENANT}})
-        touched += res.modified_count
-    return touched
+    # All collections at once: run one after another, the ~90 round trips to the database made every wake-up of
+    # the server wait half a minute before it answered anyone.
+    results = await asyncio.gather(*[
+        db[coll].update_many({"tenant_id": {"$exists": False}}, {"$set": {"tenant_id": DEFAULT_TENANT}})
+        for coll in list(tenancy.TENANT_COLLECTIONS) + ["users"]])
+    return sum(r.modified_count for r in results)
+
+
+async def _backfill_fy_collection(coll: str) -> int:
+    """`fy` on one collection's rows that lack it: one read, then one write per financial year (not one per row)."""
+    field = FY_DATE_FIELD.get(coll, "date")
+    by_fy: dict = {}
+    async for doc in db[coll].find({"$or": [{"fy": {"$exists": False}}, {"fy": ""}]}, {"_id": 1, field: 1}):
+        fy = fy_of(doc.get(field, ""))
+        if fy:
+            by_fy.setdefault(fy, []).append(doc["_id"])
+    for fy, ids in by_fy.items():
+        await db[coll].update_many({"_id": {"$in": ids}}, {"$set": {"fy": fy}})
+    return sum(len(ids) for ids in by_fy.values())
 
 
 async def backfill_fy() -> int:
@@ -1366,19 +1383,7 @@ async def backfill_fy() -> int:
     but no financial year and the FY screen would list nothing. Runs at startup
     and is idempotent (it only touches rows where fy is missing/blank).
     """
-    touched = 0
-    for coll in FY_COLLECTIONS:
-        field = FY_DATE_FIELD.get(coll, "date")
-        cursor = db[coll].find(
-            {"$or": [{"fy": {"$exists": False}}, {"fy": ""}]},
-            {"_id": 1, field: 1},
-        )
-        async for doc in cursor:
-            fy = fy_of(doc.get(field, ""))
-            if fy:
-                await db[coll].update_one({"_id": doc["_id"]}, {"$set": {"fy": fy}})
-                touched += 1
-    return touched
+    return sum(await asyncio.gather(*[_backfill_fy_collection(c) for c in FY_COLLECTIONS]))
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -3563,6 +3568,36 @@ async def normalize_sale(doc: dict, existing: dict | None, user: dict) -> None:
 make_crud(api, "sales", "sales", SaleCreate, Sale, module="sales", owner_field="by_user",
           on_create=_notify_order_confirmed, entity="sale", after_write=_sale_after_write,
           normalize=normalize_sale)
+async def _fill_thumbs(items: list, user: dict) -> None:
+    """Give these inventory rows (dicts with `id`) their thumbnail, in place and in the database."""
+    pics = {d["id"]: str(d.get("image_url") or "") async for d in db.inventory.find(
+        tenancy.scope({"id": {"$in": [i["id"] for i in items]}}, "inventory", user), {"_id": 0, "id": 1, "image_url": 1})}
+    made = await asyncio.to_thread(lambda: {k: (_inventory_thumb(v) if v else "") for k, v in pics.items()})
+    for i in items:
+        i["thumb"] = made.get(i["id"], "")
+    await asyncio.gather(*[db.inventory.update_one(tenancy.scope({"id": iid}, "inventory", user), {"$set": {
+        "thumb": made[iid], "thumb_key": hashlib.sha1(src.encode()).hexdigest() if src else ""}})
+        for iid, src in pics.items()])
+
+
+async def _warm_thumbnails(batch: int = 40, pause: float = 1.0) -> int:
+    """After a start, make the thumbnails still missing (e.g. stock restored from an archive), a few at a time, so
+    the first person to open the picture gallery doesn't wait for them."""
+    done = 0
+    while True:
+        rows = await db.inventory.find({"thumb_key": {"$exists": False}, "tenant_id": {"$exists": True}},
+                                       {"_id": 0, "id": 1, "tenant_id": 1}).to_list(batch)
+        if not rows:
+            return done
+        by_tenant: dict = {}
+        for r in rows:
+            by_tenant.setdefault(r["tenant_id"], []).append(r)
+        for tid, group in by_tenant.items():
+            await _fill_thumbs(group, {"tenant_id": tid, "role": "admin", "name": "system"})
+        done += len(rows)
+        await asyncio.sleep(pause)                    # leave the (small) CPU to the people using the CRM
+
+
 def _inventory_thumb(image_url: str) -> str:
     """A small copy of a stock item's picture for the product gallery: a stored (data URL) picture is shrunk;
     a picture given as a web link is used as it is."""
@@ -4242,15 +4277,11 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
         await db.inventory.find(tenancy.scope(query, "inventory", user), {"_id": 0, "image_url": 0}) \
         .sort("name", 1).skip(skip).to_list(cap)
     if thumbs:
-        # Pictures saved before thumbnails existed get theirs now, once.
-        for i in items:
-            if "thumb_key" not in i:
-                full = await db.inventory.find_one(tenancy.scope({"id": i["id"]}, "inventory", user),
-                                                   {"_id": 0, "image_url": 1}) or {}
-                src = str(full.get("image_url") or "")
-                i["thumb"] = _inventory_thumb(src) if src else ""
-                await db.inventory.update_one(tenancy.scope({"id": i["id"]}, "inventory", user), {"$set": {
-                    "thumb": i["thumb"], "thumb_key": hashlib.sha1(src.encode()).hexdigest() if src else ""}})
+        # Pictures saved before thumbnails existed get theirs now, once: their pictures in one read, the thumbnails
+        # written together (one item at a time was two database round trips each, ~13 s for a page of 30).
+        missing = [i for i in items if "thumb_key" not in i]
+        if missing:
+            await _fill_thumbs(missing, user)
     # Virtual Catalogue products (made to order) are picked the same way; archived ones only for lines already
     # on a document. They carry MADIO's own codes, not a vendor's, so a vendor filter leaves them out.
     virtual = []
@@ -15606,20 +15637,22 @@ async def startup():
     # under time pressure at a showroom counter, so they're the ones worth
     # an index over a full collection scan.
     try:
-        await db.customers.create_index([("tenant_id", 1), ("name", 1)])
-        await db.leads.create_index([("tenant_id", 1), ("phone", 1)])
-        await db.quotes.create_index([("tenant_id", 1), ("quote_no", 1)])
-        await db.inventory.create_index([("tenant_id", 1), ("sku", 1)])
-        await db.inventory.create_index([("tenant_id", 1), ("vendor_code", 1)])
+        await asyncio.gather(
+            db.customers.create_index([("tenant_id", 1), ("name", 1)]),
+            db.leads.create_index([("tenant_id", 1), ("phone", 1)]),
+            db.quotes.create_index([("tenant_id", 1), ("quote_no", 1)]),
+            db.inventory.create_index([("tenant_id", 1), ("sku", 1)]),
+            db.inventory.create_index([("tenant_id", 1), ("vendor_code", 1)]))
     except Exception as e:
         logger.warning(f"Search indexes not created: {e}")
     # Virtual Catalogue: one MADIO code per company (two imports committing
     # at once can't hand out the same MV- code), and a vendor's items found
     # quickly when their next catalogue is imported.
     try:
-        await db.virtual_items.create_index([("tenant_id", 1), ("sku", 1)], unique=True)
-        await db.virtual_items.create_index([("tenant_id", 1), ("vendor_id", 1)])
-        await db.catalogue_import_items.create_index([("tenant_id", 1), ("import_id", 1)])
+        await asyncio.gather(
+            db.virtual_items.create_index([("tenant_id", 1), ("sku", 1)], unique=True),
+            db.virtual_items.create_index([("tenant_id", 1), ("vendor_id", 1)]),
+            db.catalogue_import_items.create_index([("tenant_id", 1), ("import_id", 1)]))
     except Exception as e:
         logger.warning(f"Virtual catalogue indexes not created: {e}")
 
@@ -15630,13 +15663,17 @@ async def startup():
     # `email` field (login is by `username`) and Project's lifecycle field
     # is `stage`, not `status`.
     try:
-        await db.users.create_index([("tenant_id", 1), ("username", 1)])
-        await db.attendance.create_index([("tenant_id", 1), ("user_id", 1), ("check_in_at", -1)])
-        await db.leads.create_index([("tenant_id", 1), ("stage", 1), ("created_at", -1)])
-        await db.projects.create_index([("tenant_id", 1), ("stage", 1)])
-        await db.cashbook_transactions.create_index([("tenant_id", 1), ("needs_review", 1), ("tally_synced", 1)])
+        await asyncio.gather(
+            db.users.create_index([("tenant_id", 1), ("username", 1)]),
+            db.attendance.create_index([("tenant_id", 1), ("user_id", 1), ("check_in_at", -1)]),
+            db.leads.create_index([("tenant_id", 1), ("stage", 1), ("created_at", -1)]),
+            db.projects.create_index([("tenant_id", 1), ("stage", 1)]),
+            db.cashbook_transactions.create_index([("tenant_id", 1), ("needs_review", 1), ("tally_synced", 1)]))
     except Exception as e:
         logger.warning(f"Dashboard/session indexes not created: {e}")
+
+    if "pytest" not in sys.modules:
+        asyncio.create_task(_warm_thumbnails())
 
     # One-time go-live load from SharePoint, in the background so a slow
     # download never delays the server answering health checks.
