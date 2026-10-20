@@ -153,3 +153,24 @@ that with "Balance adjustment" entries (out of P&L), recognises hand-typed
 closing rows ("closing Blance"), and checks each month's closing against the
 sheet — every wallet reconciles for April–September 2026. `cash-books-2`
 replaced the first production import once at startup.
+
+## Stock is protected, and can be put back on its own (2026-10-20)
+A load replaces the whole stock list (and its pictures) with what is in the workbooks. Stock comes only from the
+Receipts & Payments book's Stock list or the MIS Closing Stock, so a load made with other files (e.g. only the AF
+Sheet, to bring in leads) leaves the CRM with almost no stock. That happened on 19 Oct 2026.
+
+- **Guard:** when the CRM has 20 or more stock items and the workbooks would leave fewer than half of them, the
+  preview says so (`stock_check`: current / incoming / shrinks) and the load is refused unless "Replace the stock
+  too" is ticked (`replace_stock`). The SharePoint load takes the same flag; the one-time startup load never
+  replaces stock this way.
+- **Restore stock** (Previous loads → "Restore stock (N)", `POST /admin/go-live/resets/{id}/restore-stock`):
+  puts back only the stock items and stock movements a load archived, next to what is in the CRM now. Leads,
+  quotations and everything else are untouched.
+  - An archived item that is the same product as one in the CRM now (same code and name, or the only item with
+    that name on both sides) only gets back a picture it lost.
+  - One whose code is now used by a different product comes back under the next free code in its series (the
+    product in the CRM keeps its code, so quotations made since stay right).
+  - Its stock movements come back with it, except reservations for orders that are no longer in the CRM.
+  - `dry_run: true` reports what would happen; the screen shows that first and asks for RESTORE STOCK.
+  - Running it again adds nothing twice.
+Tests: `backend/tests/test_restore_stock.py`.

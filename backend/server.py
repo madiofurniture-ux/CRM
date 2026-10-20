@@ -13487,21 +13487,43 @@ def _go_live_view(result: dict) -> dict:
     return {k: v for k, v in result.items() if k != "records"}
 
 
+STOCK_SHRINK_MIN = 20     # a company with at least this many stock items …
+STOCK_SHRINK_RATIO = 0.5  # … is warned when a load would leave fewer than half of them
+
+
+async def _go_live_stock_check(result: dict, user: dict) -> dict:
+    """How many stock items the company has now and how many the workbooks bring. A load replaces the whole stock
+    list, so workbooks without the Stock list (Receipts & Payments book) or MIS Closing Stock leave only what they
+    contain: loading leads that way on 19 Oct 2026 took MADIO's 600 stock items and their pictures off the screens."""
+    current = await db.inventory.count_documents(tenancy.scope({}, "inventory", user))
+    incoming = len(result["records"].get("inventory") or [])
+    return {"current": current, "incoming": incoming,
+            "shrinks": current >= STOCK_SHRINK_MIN and incoming < current * STOCK_SHRINK_RATIO}
+
+
 async def _go_live_preview(named_files: list, include_hr: bool, user: dict) -> dict:
     result = await _go_live_build(named_files, user)
     return {**_go_live_view(result), "will_clear": await _go_live_current_counts(user, include_hr),
+            "stock_check": await _go_live_stock_check(result, user),
             "confirm_phrase": gl.CONFIRM_PHRASE,
             "samples": {k: v[:3] for k, v in result["records"].items()}}
 
 
 async def _go_live_apply(named_files: list, user: dict, *, include_hr: bool, apply_office: bool,
-                         run_key: str = "", source: str = "upload") -> dict:
+                         run_key: str = "", source: str = "upload", replace_stock: bool = False) -> dict:
     """Archive the company's business data, clear it and load the workbooks.
-    `run_key` (the SharePoint auto-load's) makes a load happen at most once."""
+    `run_key` (the SharePoint auto-load's) makes a load happen at most once.
+    A load that would leave far less stock than the company has is refused unless `replace_stock`."""
     tid = tenancy.tenant_of(user)
     if not tid:
         raise HTTPException(status_code=403, detail="No company on this account")
     result = await _go_live_build(named_files, user)
+    check = await _go_live_stock_check(result, user)
+    if check["shrinks"] and not replace_stock:
+        raise HTTPException(status_code=400, detail=(
+            f"These workbooks have {check['incoming']} stock items; the CRM has {check['current']} now. Loading them "
+            "would replace the stock list (and its pictures) with theirs. Add the Receipts & Payments book (Stock "
+            "list) or the MIS (Closing Stock), or tick 'Replace the stock too' if that is what you want."))
     reset_id = new_id()
     if run_key:
         # Claim the run before touching anything: a second instance or a
@@ -13637,10 +13659,10 @@ async def go_live_preview(files: List[UploadFile] = File(...), include_hr: bool 
 @api.post("/admin/go-live/load")
 async def go_live_load(files: List[UploadFile] = File(...), confirm: str = Form(""),
                        include_hr: bool = Form(False), apply_office: bool = Form(True),
-                       user: dict = Depends(require_admin)):
+                       replace_stock: bool = Form(False), user: dict = Depends(require_admin)):
     _go_live_confirmed(confirm)
-    return await _go_live_apply(await _go_live_files(files), user,
-                                include_hr=include_hr, apply_office=apply_office)
+    return await _go_live_apply(await _go_live_files(files), user, include_hr=include_hr,
+                                apply_office=apply_office, replace_stock=replace_stock)
 
 
 # ── The same load from a SharePoint folder (<SHAREPOINT_FOLDER>/go-live) ──
@@ -13697,6 +13719,7 @@ async def go_live_sharepoint_load(payload: dict, user: dict = Depends(require_ad
     _go_live_confirmed(payload.get("confirm"))
     return await _go_live_apply(await _go_live_sharepoint_files(), user,
                                 include_hr=bool(payload.get("include_hr")),
+                                replace_stock=payload.get("replace_stock") is True,
                                 apply_office=payload.get("apply_office", True) is not False,
                                 source="sharepoint")
 
@@ -14249,6 +14272,102 @@ async def go_live_restore(reset_id: str, payload: dict, user: dict = Depends(req
                                               "restored_by": user.get("name", "")}})
     await _audit("go_live_restore", user, f"Reset {reset_id} undone: restored {sum(restored.values())} records")
     return {"restored": restored}
+
+
+def _next_free_sku(sku: str, taken: set) -> str:
+    """The next unused code in the same series ("MF-0326" → "MF-0609" when 0327…0608 are taken), else sku-R1, -R2…"""
+    m = re.fullmatch(r"(.*?)(\d+)", sku or "")
+    if m:
+        prefix, width = m.group(1), len(m.group(2))
+        nums = [int(t[len(prefix):]) for t in taken if t.startswith(prefix) and t[len(prefix):].isdigit()]
+        n = max(nums + [int(m.group(2))]) + 1
+        while f"{prefix}{n:0{width}d}" in taken:
+            n += 1
+        return f"{prefix}{n:0{width}d}"
+    n = 1
+    while f"{sku}-R{n}" in taken:
+        n += 1
+    return f"{sku}-R{n}"
+
+
+@api.post("/admin/go-live/resets/{reset_id}/restore-stock")
+async def go_live_restore_stock(reset_id: str, payload: dict = None, user: dict = Depends(require_admin)):
+    """Put back only the stock a load archived (items with their pictures, and their stock history), leaving
+    everything else as it is now: the loaded leads, quotations and anything entered since. An archived item that
+    is the same product as one in the CRM now (same code and name, or the only item with that name) only gets back
+    a picture it lost; one whose code is now used by a different product comes back under the next free code.
+    Reservations for orders that no longer exist are left out. `dry_run` says what would happen and changes
+    nothing; otherwise `confirm` must be RESTORE STOCK. Running it again adds nothing twice."""
+    payload = payload or {}
+    dry = payload.get("dry_run") is True
+    if not dry and str(payload.get("confirm") or "").strip().upper() != "RESTORE STOCK":
+        raise HTTPException(status_code=400, detail="Type RESTORE STOCK to confirm")
+    reset = await db.data_resets.find_one(tenancy.scope({"id": reset_id}, "data_resets", user), {"_id": 0})
+    if not reset:
+        raise HTTPException(status_code=404, detail="Load not found")
+    archived = {"inventory": [], "stock_movements": []}
+    async for a in db.data_reset_archive.find(tenancy.scope(
+            {"reset_id": reset_id, "collection": {"$in": list(archived)}}, "data_reset_archive", user), {"_id": 0}):
+        archived[a["collection"]].append(a["doc"])
+    if not archived["inventory"]:
+        raise HTTPException(status_code=400, detail="That load archived no stock items")
+    current = await db.inventory.find(tenancy.scope({}, "inventory", user), {"_id": 0}).to_list(50000)
+    by_sku = {i.get("sku"): i for i in current if i.get("sku")}
+    name_key = lambda d: re.sub(r"\s+", " ", str(d.get("name") or "")).strip().casefold()
+    names_now = Counter(name_key(i) for i in current)
+    names_then = Counter(name_key(i) for i in archived["inventory"])
+    by_name = {name_key(i): i for i in current}
+    taken = set(by_sku) | {i.get("sku") for i in archived["inventory"] if i.get("sku")}
+    ids_now = {i.get("id") for i in current}
+    sales_now = {s["id"] async for s in db.sales.find(tenancy.scope({}, "sales", user), {"_id": 0, "id": 1})}
+    move_ids_now = {m["id"] async for m in db.stock_movements.find(tenancy.scope({}, "stock_movements", user),
+                                                                    {"_id": 0, "id": 1})}
+    picture_fields = ("image_url", "thumb", "thumb_key")
+    to_insert, pictures, renamed, same = [], [], [], 0
+    sku_map = {}                                       # archived code -> code it comes back under (inserted items)
+    for item in archived["inventory"]:
+        old, key = item.get("sku") or "", name_key(item)
+        twin = by_sku.get(old) if old and name_key(by_sku.get(old, {})) == key else None
+        if not twin and key and names_now[key] == 1 and names_then[key] == 1:
+            twin = by_name[key]
+        if twin:
+            same += 1
+            if item.get("image_url") and not twin.get("image_url"):
+                pictures.append((twin["id"], {f: item.get(f, "") for f in picture_fields if item.get(f) is not None}))
+            continue
+        doc = dict(item)
+        if old in by_sku:                              # that code now belongs to a different product
+            doc["sku"] = _next_free_sku(old, taken)
+            taken.add(doc["sku"])
+            renamed.append({"name": item.get("name", ""), "from": old, "to": doc["sku"]})
+        if doc.get("id") in ids_now or not doc.get("id"):
+            doc["id"] = new_id()
+        sku_map[old] = doc["sku"]
+        to_insert.append(tenancy.stamp(doc, "inventory", user))
+    moves = []
+    for m in archived["stock_movements"]:
+        if m.get("product_id") not in sku_map or m.get("id") in move_ids_now:
+            continue
+        if m.get("type") == "Reservation" and m.get("ref_sale_id") and m["ref_sale_id"] not in sales_now:
+            continue                                   # held for an order that is no longer in the CRM
+        moves.append(tenancy.stamp({**m, "product_id": sku_map[m["product_id"]]}, "stock_movements", user))
+    out = {"archived_items": len(archived["inventory"]), "already_here": same, "to_add": len(to_insert),
+           "pictures_back": len(pictures), "new_codes": renamed[:50], "new_codes_count": len(renamed),
+           "movements": len(moves), "dry_run": dry}
+    if dry:
+        return out
+    for i in range(0, len(to_insert), 500):
+        await db.inventory.insert_many([dict(d) for d in to_insert[i:i + 500]])
+    for i in range(0, len(moves), 500):
+        await db.stock_movements.insert_many([dict(d) for d in moves[i:i + 500]])
+    for item_id, fields in pictures:
+        await db.inventory.update_one(tenancy.scope({"id": item_id}, "inventory", user), {"$set": fields})
+    await db.data_resets.update_one(tenancy.scope({"id": reset_id}, "data_resets", user),
+                                    {"$set": {"stock_restored_at": now_iso(), "stock_restored_by": user.get("name", "")}})
+    await _audit("go_live_restore_stock", user, f"Reset {reset_id}: stock restored — {len(to_insert)} items added "
+                                                f"({len(renamed)} under new codes), {len(pictures)} pictures put back, "
+                                                f"{len(moves)} stock movements")
+    return out
 
 
 @api.post("/admin/go-live/starter-flows")

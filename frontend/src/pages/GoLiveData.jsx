@@ -3,7 +3,7 @@ import Topbar from "@/components/Topbar";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDateTime } from "@/lib/format";
 import { toast } from "sonner";
-import { Upload, FileSpreadsheet, AlertTriangle, CheckCircle2, Undo2, Zap, Loader2, Image as ImageIcon } from "lucide-react";
+import { Upload, FileSpreadsheet, AlertTriangle, CheckCircle2, Undo2, Zap, Loader2, Image as ImageIcon, PackageCheck } from "lucide-react";
 
 /**
  * Admin screen: Go-live data. Upload the working spreadsheets (enquiry book,
@@ -74,6 +74,7 @@ export default function GoLiveData() {
   const [includeHr, setIncludeHr] = useState(false);
   const [preview, setPreview] = useState(null);
   const [confirm, setConfirm] = useState("");
+  const [replaceStock, setReplaceStock] = useState(false);
   const [busy, setBusy] = useState("");
   const [result, setResult] = useState(null);
   const [resets, setResets] = useState([]);
@@ -118,14 +119,16 @@ export default function GoLiveData() {
         const fd = form();
         fd.append("confirm", confirm);
         fd.append("apply_office", "true");
+        fd.append("replace_stock", replaceStock ? "true" : "false");
         ({ data } = await api.post("/admin/go-live/load", fd, { timeout: 300000 }));
       } else {
         ({ data } = await api.post("/admin/go-live/sharepoint/load",
-          { confirm, include_hr: includeHr, apply_office: true }, { timeout: 300000 }));
+          { confirm, include_hr: includeHr, apply_office: true, replace_stock: replaceStock }, { timeout: 300000 }));
       }
       setResult(data);
       setPreview(null);
       setConfirm("");
+      setReplaceStock(false);
       toast.success("Data loaded");
       loadResets();
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Load failed"); }
@@ -141,6 +144,32 @@ export default function GoLiveData() {
       toast.success("Previous data restored");
       loadResets();
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Undo failed"); }
+    finally { setBusy(""); }
+  };
+
+  // Stock only: puts back the stock items (with their pictures) and stock history a load archived, next to what
+  // is there now. Shows what it will do first; nothing else changes.
+  const restoreStock = async (r) => {
+    setBusy(`stock-${r.id}`);
+    try {
+      const { data: plan } = await api.post(`/admin/go-live/resets/${r.id}/restore-stock`, { dry_run: true });
+      if (!plan.to_add && !plan.pictures_back) {
+        toast.success(`Nothing to restore: all ${plan.archived_items} stock items from that load are already here`);
+        return;
+      }
+      const codes = plan.new_codes_count
+        ? `\n${plan.new_codes_count} come back under a new code because theirs is now used by another product`
+          + ` (e.g. ${plan.new_codes.slice(0, 3).map((c) => `${c.name}: ${c.from} → ${c.to}`).join("; ")}).` : "";
+      const typed = window.prompt(
+        `Restore the stock archived by the load of ${fmtDateTime(r.at)}?\n\n`
+        + `${plan.to_add} stock items come back with their pictures and ${plan.movements} stock movements; `
+        + `${plan.pictures_back} items in the CRM now get their picture back; ${plan.already_here} are already here.${codes}\n\n`
+        + "Leads, quotations and everything else stay as they are.\n\nType RESTORE STOCK to confirm.");
+      if (!typed) return;
+      const { data } = await api.post(`/admin/go-live/resets/${r.id}/restore-stock`, { confirm: typed });
+      toast.success(`${data.to_add} stock items and ${data.pictures_back} pictures restored`);
+      loadResets();
+    } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't restore the stock"); }
     finally { setBusy(""); }
   };
 
@@ -248,11 +277,22 @@ export default function GoLiveData() {
                   : "There is no existing business data to remove."}
                 {" "}Users, roles, settings, workflows and flows stay. You can undo this below.
               </p>
+              {preview.stock_check?.shrinks && (
+                <div className="rounded-lg bg-[var(--danger-soft,#fef2f2)] p-2.5 text-sm space-y-1.5" data-testid="golive-stock-warning">
+                  <p className="font-semibold flex items-center gap-1 text-[var(--danger)]"><AlertTriangle size={14} />
+                    These workbooks have {preview.stock_check.incoming} stock items; the CRM has {preview.stock_check.current} now.</p>
+                  <p>Loading replaces the whole stock list, pictures included, with what is in these files. To keep the stock,
+                    add the Receipts &amp; Payments book (Stock list) or the MIS (Closing Stock).</p>
+                  <label className="flex items-center gap-2"><input type="checkbox" checked={replaceStock}
+                    onChange={(e) => setReplaceStock(e.target.checked)} data-testid="golive-replace-stock" /> Replace the stock too</label>
+                </div>
+              )}
               <div className="flex flex-wrap gap-2 items-center">
                 <input value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder={`Type ${preview.confirm_phrase}`}
                        className="px-2.5 py-1.5 rounded-lg border border-[var(--border)] text-sm w-56" data-testid="golive-confirm" />
                 <button type="button" className="btn-primary text-sm disabled:opacity-60" data-testid="golive-load"
-                        disabled={confirm.trim().toUpperCase() !== preview.confirm_phrase || !!busy} onClick={doLoad}>
+                        disabled={confirm.trim().toUpperCase() !== preview.confirm_phrase || !!busy
+                          || (preview.stock_check?.shrinks && !replaceStock)} onClick={doLoad}>
                   {busy === "load" ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} Delete and load
                 </button>
               </div>
@@ -310,7 +350,15 @@ export default function GoLiveData() {
                       loaded {Object.values(r.loaded || {}).reduce((a, n) => a + n, 0)} · archived {Object.values(r.archived || {}).reduce((a, n) => a + n, 0)}
                     </td>
                     <td className="pr-3 text-xs">{r.status === "restored" ? `undone ${fmtDateTime(r.restored_at)}` : r.status}</td>
-                    <td className="text-right">
+                    <td className="text-right whitespace-nowrap">
+                      {r.status !== "restored" && (r.archived?.inventory || 0) > 0 && (
+                        <button type="button" className="btn-ghost text-xs mr-1" onClick={() => restoreStock(r)} disabled={!!busy}
+                                title="Put back only the stock items, their pictures and stock history this load archived"
+                                data-testid={`golive-restore-stock-${r.id}`}>
+                          {busy === `stock-${r.id}` ? <Loader2 size={12} className="animate-spin" /> : <PackageCheck size={12} />}
+                          {r.stock_restored_at ? " Stock restored · check again" : ` Restore stock (${r.archived.inventory})`}
+                        </button>
+                      )}
                       {r.status !== "restored" && (
                         <button type="button" className="btn-ghost text-xs" onClick={() => undo(r)} disabled={!!busy}>
                           <Undo2 size={12} /> Undo
