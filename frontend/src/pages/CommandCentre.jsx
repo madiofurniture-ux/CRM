@@ -12,6 +12,7 @@ import ErrorState from "@/components/ErrorState";
 import EmptyState from "@/components/EmptyState";
 import SetupNudge from "@/components/SetupNudge";
 import SpecialDatesWidget from "@/components/SpecialDatesWidget";
+import HotLeadsWidget from "@/components/HotLeadsWidget";
 
 function greeting(hour) {
   if (hour < 12) return "Good morning";
@@ -197,6 +198,12 @@ export default function CommandCentre() {
                     </div>
                   )}
                 </SectionCard>
+
+                {showFollowups && (
+                  <SectionCard title="Leads to work first" subtitle="Rule-based score and next best action">
+                    <HotLeadsWidget />
+                  </SectionCard>
+                )}
 
                 {showDates && (
                   <SectionCard title="Birthdays & anniversaries" subtitle="Customers and architects">

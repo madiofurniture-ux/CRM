@@ -35,6 +35,7 @@ import WhatsAppButton from "@/components/WhatsAppButton";
 import FormDialog from "@/components/forms/FormDialog";
 import usePicklists from "@/hooks/usePicklists";
 import CurrencyInput from "@/components/CurrencyInput";
+import LeadScoreBadge from "@/components/LeadScoreBadge";
 
 // Fallback only: the live stage list is the tenant's lead workflow
 // (Admin → Workflows), loaded by useWorkflow below.
@@ -88,6 +89,8 @@ export default function Leads() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [fStage, setFStage] = usePersistedState("leads.stage", "All");
+  const [fGrade, setFGrade] = usePersistedState("leads.grade", "All");
+  const [scores, setScores] = useState({});
   const [show, setShow] = useState(false);
   const [quickAdd, setQuickAdd] = useState(false);       // configurable Quick Add (forms engine)
   const [detailLead, setDetailLead] = useState(null);   // configurable Detailed Edit
@@ -142,6 +145,9 @@ export default function Leads() {
     try {
       const { data } = await api.get("/leads");
       setRows(data);
+      // Rule-based score + next best action; the list still works without it.
+      api.get("/leads/scores", { skipCache: true })
+        .then((r) => setScores(r.data?.scores || {})).catch(() => setScores({}));
     } catch (e) {
       setLoadError(e?.response?.status === 401 || e?.response?.status === 403 ? "unauthorized" : "error");
     } finally { setLoading(false); }
@@ -271,6 +277,7 @@ export default function Leads() {
       const stage = String(r.stage || "New").trim().toLowerCase();
       if (fStage !== "All" && stage !== fStage.toLowerCase()) return false;
       if (fDivision !== "All" && (r.division || "") !== fDivision) return false;
+      if (fGrade !== "All" && scores[r.id]?.grade !== fGrade) return false;
       // Search the legacy flat remark AND every entry in the history, so a
       // note added after this change is still findable.
       const remarkText = [r.remarks || "", ...(r.remarks_history || []).map((e) => e.text || "")].join(" ").toLowerCase();
@@ -283,7 +290,7 @@ export default function Leads() {
       }
       return true;
     }));
-  }, [rows, search, fStage, fDivision, customFilters, applyColumns]);
+  }, [rows, search, fStage, fDivision, fGrade, scores, customFilters, applyColumns]);
 
   const today = todayIST();
 
@@ -467,6 +474,10 @@ export default function Leads() {
             <option value="All">All divisions</option>
             {divisions.map((d) => <option key={d.id} value={d.slug}>{d.slug}</option>)}
           </select>
+          <select aria-label="Filter by lead score" value={fGrade} onChange={(e) => setFGrade(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm" data-testid="leads-grade-filter">
+            <option value="All">Any score</option>
+            {["Hot", "Warm", "Cool", "Cold"].map((g) => <option key={g} value={g}>{g}</option>)}
+          </select>
           <select aria-label="Filter by stage" value={fStage} onChange={(e) => setFStage(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm">
             <option value="All">All</option>
             {STAGES.map((s) => <option key={s} value={s}>{s}</option>)}
@@ -540,6 +551,7 @@ export default function Leads() {
                       <td className="px-4 py-3">
                         <button type="button" onClick={() => setLogLead(l)} className="font-medium text-left hover:underline">{leadDisplayName(l)}</button>
                         <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                          <LeadScoreBadge leadId={l.id} score={scores[l.id]} />
                           {l.division && <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-primary-soft)] text-[var(--color-primary)] font-semibold">{l.division}</span>}
                           {l.priority && PRIORITY_TONE[l.priority] && <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${PRIORITY_TONE[l.priority]}`}>{l.priority}</span>}
                           {l.customer_id && <Link to={`/customers/${l.customer_id}`} className="text-[10px] text-[var(--color-primary)] hover:underline" title="Open the customer">Customer →</Link>}
@@ -564,7 +576,9 @@ export default function Leads() {
                         <span className="inline-flex items-center gap-1"><Calendar size={11} />{fmtDate(l.follow_up_date)}</span>
                         {l.next_action
                           ? <div className="text-[11px] text-[var(--color-text)] truncate max-w-[180px]" title={l.next_action}>{l.next_action}</div>
-                          : !["Won", "Lost"].includes(l.stage) && <div className="text-[11px] text-[var(--color-danger)]">no next action</div>}
+                          : scores[l.id]?.next_action
+                            ? <div className="text-[11px] text-[var(--color-primary)] truncate max-w-[180px]" title={scores[l.id].next_action.why}>Suggested: {scores[l.id].next_action.label}</div>
+                            : !["Won", "Lost"].includes(l.stage) && <div className="text-[11px] text-[var(--color-danger)]">no next action</div>}
                       </td>
                       <td className="hidden lg:table-cell px-4 py-3 text-[var(--color-text-muted)]">{userName(l.attended_by) || l.assigned_to}</td>
                       <td className="px-4 py-3 text-right font-mono">{inrFull(l.value)}</td>

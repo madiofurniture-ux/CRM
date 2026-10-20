@@ -182,6 +182,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   See `docs/VENDOR_CATALOGUES.md`.
 - "Save view" presets are off Leads and Customers (column filters cover
   them); `/saved-views` stays in the API, unused by the UI.
+- Lead scoring (rule-based, no AI): `backend/lead_scoring.py` scores open
+  leads 0–100 (fit / intent / freshness) with reasons and a next-best action;
+  `GET /leads/scores`, `GET /leads/{id}/score`, weights per company in
+  `settings.lead_scoring` (Master Data → Lead scoring). Computed on read, never
+  stored. See `docs/LEAD_SCORING.md`.
 - Reminders: tasks carry `due_time` + `remind_minutes`, meetings
   `remind_minutes` (default 15); `GET /reminders` lists the signed-in
   person's timed tasks/meetings (yesterday–tomorrow) and `ReminderCenter`

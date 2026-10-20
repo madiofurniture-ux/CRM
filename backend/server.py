@@ -40,6 +40,7 @@ import api_hr
 import api_wallets
 import api_budget
 import operations as ops
+import lead_scoring as ls
 import catalogues as catx
 import catalogue_pdf
 import studio
@@ -8934,6 +8935,106 @@ async def _resolve_customer(customer_id: str, user: dict) -> dict:
 
 
 # --------------------------------------------------------- customer overview
+# ---------- Lead scoring (rule-based, no AI) ----------
+async def _lead_score_rules(user: dict) -> dict:
+    saved = await db.settings.find_one(tenancy.scope({"key": "lead_scoring"}, "settings", user), {"_id": 0}) or {}
+    return ls.rules(saved.get("rules"))
+
+
+def _phone10(v) -> str:
+    d = re.sub(r"\D", "", str(v or ""))
+    return d[-10:] if len(d) >= 10 else ""
+
+
+async def _score_leads(leads: list, user: dict) -> dict:
+    """{lead id: score} for these (already scoped) leads. Quotes and calls are
+    read once for the lot; calls match by lead_id or by phone."""
+    r = await _lead_score_rules(user)
+    ids = [l["id"] for l in leads if l.get("id")]
+    phones = {p for p in (_phone10(l.get("phone")) for l in leads) if p}
+    quotes = await db.quotes.find(tenancy.scope({"lead_id": {"$in": ids}}, "quotes", user),
+                                  {"_id": 0, "lead_id": 1, "quote_no": 1, "date": 1, "created_at": 1,
+                                   "status": 1, "grand_total": 1, "value": 1}).to_list(20000)
+    calls = await db.calls.find(tenancy.scope({}, "calls", user),
+                                {"_id": 0, "lead_id": 1, "phone": 1, "date": 1, "created_at": 1,
+                                 "outcome": 1, "callback_date": 1}).to_list(50000)
+    q_by, c_by_lead, c_by_phone = {}, {}, {}
+    for q in quotes:
+        q_by.setdefault(q.get("lead_id"), []).append(q)
+    for c in calls:
+        if c.get("lead_id") in ids:
+            c_by_lead.setdefault(c["lead_id"], []).append(c)
+        elif _phone10(c.get("phone")) in phones:
+            c_by_phone.setdefault(_phone10(c.get("phone")), []).append(c)
+    today = _ist_today()
+    return {l["id"]: ls.score_lead(l, quotes=q_by.get(l["id"], []),
+                                   calls=c_by_lead.get(l["id"], []) + c_by_phone.get(_phone10(l.get("phone")), []),
+                                   rule_set=r, today=today)
+            for l in leads if l.get("id")}
+
+
+async def _scoped_leads_query(user: dict, roles) -> dict:
+    q: dict = {}
+    owners = await _scope_owners(user, roles, "leads")
+    if owners is not None:
+        q["assigned_to"] = {"$in": owners}
+    return q
+
+
+@api.get("/leads/scores")
+async def lead_scores(division: str = "", user: dict = Depends(get_current_user)):
+    """Score, grade and next-best action for every open lead the caller may see,
+    plus counts per grade and the hottest leads to work first."""
+    await _tenant_divisions(user)
+    roles = await _require_permission("leads", "view", user)
+    q = await _scoped_leads_query(user, roles)
+    q["stage"] = {"$nin": sorted(ops.CLOSED_LEAD_STAGES)}
+    if division:
+        q["division"] = ops.normalize_division(division)
+    leads = await db.leads.find(tenancy.scope(q, "leads", user),
+                                {"_id": 0, "custom_fields": 0}).to_list(5000)
+    scores = await _score_leads(leads, user)
+    by_id = {l["id"]: l for l in leads if l.get("id")}
+    top = sorted(scores.items(), key=lambda kv: -kv[1]["score"])[:10]
+    return {"scores": {k: {kk: v[kk] for kk in ("score", "grade", "next_action", "last_touch")}
+                       for k, v in scores.items()},
+            "counts": ls.summary(scores.values()),
+            "top": [{"id": k, "name": by_id[k].get("name", ""), "phone": by_id[k].get("phone", ""),
+                     "stage": by_id[k].get("stage", ""), "assigned_to": by_id[k].get("assigned_to", ""),
+                     **{kk: v[kk] for kk in ("score", "grade", "next_action")}} for k, v in top]}
+
+
+@api.get("/leads/{lead_id}/score")
+async def lead_score(lead_id: str, user: dict = Depends(get_current_user)):
+    """One lead's score with every reason behind it."""
+    await _tenant_divisions(user)
+    roles = await _require_permission("leads", "view", user)
+    q = await _scoped_leads_query(user, roles)
+    lead = await db.leads.find_one(tenancy.scope({**q, "id": lead_id}, "leads", user), {"_id": 0})
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    return (await _score_leads([lead], user))[lead_id]
+
+
+@api.get("/lead-scoring/rules")
+async def get_lead_scoring_rules(user: dict = Depends(get_current_user)):
+    await _require_permission("leads", "view", user)
+    return {"rules": await _lead_score_rules(user), "defaults": ls.rules(None)}
+
+
+@api.put("/lead-scoring/rules")
+async def put_lead_scoring_rules(payload: dict, user: dict = Depends(require_admin)):
+    try:
+        cleaned = ls.clean_rules((payload or {}).get("rules") or {})
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    await db.settings.update_one(tenancy.scope({"key": "lead_scoring"}, "settings", user),
+                                 {"$set": tenancy.stamp({"key": "lead_scoring", "rules": cleaned}, "settings", user)},
+                                 upsert=True)
+    await _audit("lead_scoring_changed", user, f"{len(cleaned)} rule(s) set")
+    return {"rules": ls.rules(cleaned), "defaults": ls.rules(None)}
+
+
 @api.get("/customers/{customer_id}/overview")
 async def customer_overview(customer_id: str, user: dict = Depends(get_current_user)):
     """Customer 360: every project, quote, payment and service ticket, matched
