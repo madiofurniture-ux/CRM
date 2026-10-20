@@ -119,5 +119,5 @@ Ready-to-run prompts for each gap are at the repository root
 | 0 — Consolidate (now) | one branch of truth | merge this branch into main; merge `modest-pasteur` and `crm-ux-slices`; delete superseded branches |
 | 1 — Sell to the first 10 companies | self-serve trial to paid | prompt 5 (sign-up + Razorpay), 7 (OTP login, own PIN), 9 (white-label), 12 (indexes, rate limits, monitoring) |
 | 2 — Indian compliance & reach | daily-use parity with Indian expectations | prompt 6 (WhatsApp per company), 8 (e-invoice IRN, e-way bill, GSTR-1), 10 (languages), 11 (DPDP) |
-| 3 — Intelligence | the "smart CRM" story | rule-based lead score + next action; then the opt-in LLM features above |
+| 3 — Intelligence | the "smart CRM" story | rule-based lead score + next action (done, `docs/LEAD_SCORING.md`); then the opt-in LLM features above |
 | 4 — Scale | 100+ companies | split `server.py` into routers; background job runner; per-tenant usage metering; read replicas |
