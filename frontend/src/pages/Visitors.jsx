@@ -7,6 +7,7 @@ import api, { formatApiError } from "@/lib/api";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import { fmtDate, inrFull, todayIST } from "@/lib/format";
 import { validateIndianPhone } from "@/lib/phone";
+import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
 import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
@@ -40,6 +41,7 @@ export default function Visitors() {
   const [architects, setArchitects] = useState([]);
   const [staff, setStaff] = useState([]);
   const [search, setSearch] = useState("");
+  const [view, setView] = useState("All");       // All / Today / Not converted / Converted
   const [fStage, setFStage] = usePersistedState("visitors.stage", "All");
   const [show, setShow] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -55,7 +57,7 @@ export default function Visitors() {
   const [archDraft, setArchDraft] = useState(null);
   const [savingArch, setSavingArch] = useState(false);
   const empty = {
-    date: todayIST(), name: "", customer_type: "Male", location: "",
+    date: todayIST(), name: "", first_name: "", surname: "", customer_type: "Male", location: "",
     reference: "", reference_id: "", phone: "", requirement: "",
     attend_person: "", attend_person_id: "", remarks: [], status: "New", stage: "New", ticket_value: 0,
     customer_id: "",
@@ -127,42 +129,55 @@ export default function Visitors() {
 
   const cf = useColumnFilters("visitors", COLUMNS);
   const applyColumns = cf.apply;
+  const isConverted = (r) => Boolean(leadByVisitor[r.id] || r.converted_lead_id);
+  const today = todayIST();
+  const inView = (r, name) => name === "All" || (name === "Today" && r.date === today)
+    || (name === "Converted" && isConverted(r)) || (name === "Not converted" && !isConverted(r));
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
     return applyColumns(rows.filter((r) => {
       const stage = String(r.stage || "New").trim().toLowerCase();
-      return (fStage === "All" || stage === fStage.toLowerCase()) &&
+      return inView(r, view) && (fStage === "All" || stage === fStage.toLowerCase()) &&
         (!q || [r.name, r.requirement, r.reference, r.phone].some((v) => String(v || "").toLowerCase().includes(q)));
     }));
-  }, [rows, search, fStage, applyColumns]);
+  }, [rows, search, fStage, applyColumns, view, leadByVisitor, today]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const phoneCheck = useMemo(() => validateIndianPhone(form.phone), [form.phone]);
 
   const openNew = () => { setEditing(null); setForm(empty); setCreateNewCustomer(false); setShow(true); };
   const openEdit = (v) => {
     setEditing(v);
-    setForm({ ...empty, ...v, customer_type: v.customer_type || "Male" });
+    const legacy = splitLegacyName(v.name);
+    setForm({
+      ...empty, ...v, customer_type: v.customer_type || "Male",
+      first_name: v.first_name || legacy.first_name, surname: v.surname || legacy.surname,
+    });
     setCreateNewCustomer(false);
     setShow(true);
   };
 
+  const isCompany = form.customer_type === "Company";
+
   const save = async () => {
     if (saving) return;
     if (!phoneCheck.valid) { toast.error(phoneCheck.message); return; }
+    if (!form.first_name.trim()) { toast.error(isCompany ? "Company name is required" : "First name is required"); return; }
+    if (!isCompany && !form.surname.trim()) { toast.error("Surname is required"); return; }
+    if (!form.location.trim()) { toast.error("Location is required"); return; }
     setSaving(true);
     let { customer_id } = form;
+    const name = [form.first_name.trim(), isCompany ? "" : form.surname.trim()].filter(Boolean).join(" ");
     try {
       // "None of these — create new customer" was chosen and nothing was
       // picked from the dropdown afterwards: create the customer record
       // first so the visitor can link to a real customer_id.
       if (createNewCustomer && !customer_id) {
-        if (!form.name.trim()) { toast.error("Name is required to create a new customer"); setSaving(false); return; }
         const { data: customer } = await api.post("/customers", {
-          name: form.name.trim(), phone: phoneCheck.normalized,
+          name, phone: phoneCheck.normalized,
         });
         customer_id = customer.id;
       }
-      const payload = { ...form, customer_id, phone: phoneCheck.normalized, remarks: toRemarksArray(form.remarks) };
+      const payload = { ...form, name, customer_id, phone: phoneCheck.normalized, remarks: toRemarksArray(form.remarks) };
       if (editing) {
         await api.put(`/visitors/${editing.id}`, payload);
         toast.success("Visitor updated");
@@ -191,6 +206,16 @@ export default function Visitors() {
     <>
       <Topbar title="Visitors" subtitle={`${filtered.length} walk-ins · today's lobby`} onAdd={openNew} addLabel="Log Visitor" />
       <div className="p-6" data-testid="visitors-page">
+        <div className="flex flex-wrap items-center gap-1 mb-3 bg-[var(--surface-2)] w-fit rounded-lg p-0.5" role="group" aria-label="Show visitors">
+          {["All", "Today", "Not converted", "Converted"].map((name) => (
+            <button key={name} type="button" onClick={() => setView(name)} aria-pressed={view === name}
+                    className={`px-3 py-1.5 text-sm rounded-md font-medium transition ${view === name ? "bg-white shadow-sm text-[var(--ink)]" : "text-[var(--ink-2)]"}`}
+                    data-testid={`visitor-view-${name.replace(" ", "-").toLowerCase()}`}>
+              {name}
+              <span className="ml-1.5 text-[10px] font-mono text-[var(--ink-3)]">{rows.filter((r) => inView(r, name)).length}</span>
+            </button>
+          ))}
+        </div>
         <div className="flex flex-wrap gap-2 mb-4">
           <input placeholder="Search name, requirement, reference…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-80" data-testid="visitors-search" />
           <select value={fStage} onChange={(e) => setFStage(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm">
@@ -218,7 +243,9 @@ export default function Visitors() {
               </thead>
               <tbody>
                 {filtered.map((v) => (
-                  <tr key={v.id} className="border-t border-[var(--border-light)] hover:bg-[var(--surface-2)]/50">
+                  <tr key={v.id} className={`border-t border-[var(--border-light)] ${isConverted(v)
+                    ? "bg-emerald-50/70 hover:bg-emerald-50 shadow-[inset_3px_0_0_#059669]" : "hover:bg-[var(--surface-2)]/50"}`}
+                      data-converted={isConverted(v) ? "yes" : "no"}>
                     <td className="px-4 py-3 text-[var(--ink-2)] whitespace-nowrap">{fmtDate(v.date)}</td>
                     <td className="px-4 py-3 font-medium">
                       {v.name}
@@ -248,7 +275,7 @@ export default function Visitors() {
                     <td className="px-2 py-3">
                       <div className="flex items-center justify-end gap-1">
                         {leadByVisitor[v.id] || v.converted_lead_id ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded-full bg-[var(--moss-soft)] text-[var(--moss)] font-semibold uppercase tracking-wider" title={leadByVisitor[v.id]?.id}>
+                          <span className="inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded-full bg-emerald-100 text-emerald-800 font-semibold uppercase tracking-wider" title={leadByVisitor[v.id]?.id}>
                             <CheckCircle2 size={11} /> {leadByVisitor[v.id] ? `Lead: ${leadByVisitor[v.id].name}` : "Lead"}
                           </span>
                         ) : (
@@ -290,9 +317,13 @@ export default function Visitors() {
             <div className="px-5 pt-4">
               <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Search Existing Customer</label>
               <CustomerResolver
-                onSelect={(c) => { setForm({ ...form, name: c.name, phone: c.phone, customer_id: c.id }); setCreateNewCustomer(false); }}
+                onSelect={(c) => {
+                  const legacy = splitLegacyName(c.name);
+                  setForm({ ...form, ...legacy, name: c.name, phone: c.phone, customer_id: c.id });
+                  setCreateNewCustomer(false);
+                }}
                 onCreateNew={(query) => {
-                  setForm((f) => ({ ...f, name: f.name.trim() ? f.name : query, customer_id: "" }));
+                  setForm((f) => ({ ...f, first_name: f.first_name.trim() ? f.first_name : query, customer_id: "" }));
                   setCreateNewCustomer(true);
                 }}
               />
@@ -320,7 +351,14 @@ export default function Visitors() {
                 </div>
               </div>
 
-              <Fld l={form.customer_type === "Company" ? "Company Name" : "Name"} v={form.name} oc={(v) => setForm({ ...form, name: v })} t2="vf-name" />
+              {isCompany ? (
+                <Fld l="Company Name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="vf-name" cls="col-span-2" />
+              ) : (
+                <>
+                  <Fld l="First Name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="vf-first-name" />
+                  <Fld l="Surname *" v={form.surname} oc={(v) => setForm({ ...form, surname: v })} t2="vf-surname" />
+                </>
+              )}
 
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Phone</label>
@@ -333,6 +371,8 @@ export default function Visitors() {
                 />
                 {!phoneCheck.valid && <div className="text-[11px] text-[var(--danger)] mt-1" data-testid="vf-phone-error">{phoneCheck.message}</div>}
               </div>
+
+              <Fld l="Location *" v={form.location} oc={(v) => setForm({ ...form, location: v })} t2="vf-location" />
 
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Reference (Architect)</label>

@@ -19,6 +19,7 @@ import PdfTagger from "@/components/products/PdfTagger";
 import useCatalogueMeta from "@/components/products/useCatalogueMeta";
 import { brandTag, dimsOf, withoutSizeLines } from "@/components/products/productText";
 import { useAuth } from "@/context/AuthContext";
+import CurrencyInput from "@/components/CurrencyInput";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import usePicklists from "@/hooks/usePicklists";
 import api, { formatApiError } from "@/lib/api";
@@ -845,10 +846,10 @@ function ReviewRow({ r, typed, known, onChange, onSplit, markup }) {
         <label className="text-xs space-y-0.5"><span>Vendor's code</span>
           <input className={field} value={r.vendor_item_code} onChange={(e) => onChange({ vendor_item_code: e.target.value })} /></label>
         <label className="text-xs space-y-0.5"><span>Vendor's price (landing)</span>
-          <input type="number" min="0" className={field} value={r.vendor_price} onChange={(e) => onChange({ vendor_price: e.target.value })} /></label>
+          <CurrencyInput className={field} value={r.vendor_price} onChange={(n) => onChange({ vendor_price: n })} /></label>
         <label className="text-xs space-y-0.5"><span>MADIO price (incl. GST)</span>
-          <input type="number" min="0" className={field} value={r.mrp} onChange={(e) => onChange({ mrp: e.target.value })}
-                 placeholder={suggested ? String(suggested) : "Price on request"} data-testid={`vc-mrp-${r.rid}`} /></label>
+          <CurrencyInput className={field} value={r.mrp} onChange={(n) => onChange({ mrp: n })}
+                 placeholder={suggested ? String(suggested) : "Price on request"} testId={`vc-mrp-${r.rid}`} /></label>
         <div className="text-[11px] text-[var(--color-text-muted)] self-end pb-2">
           {suggested ? `× ${markup} = ${inrFull(suggested)}` : "Set a markup or type MADIO's price"}
         </div>
@@ -959,9 +960,9 @@ function EditDialog({ item, onClose, onSaved }) {
           <label className="block text-sm space-y-1"><span className="font-medium">Terms</span>
             <input className={field} value={form.sale_terms} onChange={(e) => set({ sale_terms: e.target.value })} placeholder="GST included, transport extra" /></label>
           <label className="block text-sm space-y-1"><span className="font-medium">MADIO price (incl. GST)</span>
-            <input type="number" min="0" className={field} value={form.mrp} onChange={(e) => set({ mrp: e.target.value })} data-testid="vc-edit-mrp" /></label>
+            <CurrencyInput className={field} value={form.mrp} onChange={(n) => set({ mrp: n })} testId="vc-edit-mrp" /></label>
           <label className="block text-sm space-y-1"><span className="font-medium">Landing price (vendor's)</span>
-            <input type="number" min="0" className={field} value={form.cost} onChange={(e) => set({ cost: e.target.value })} /></label>
+            <CurrencyInput className={field} value={form.cost} onChange={(n) => set({ cost: n })} /></label>
           <label className="block text-sm space-y-1"><span className="font-medium">Vendor's code</span>
             <input className={field} value={form.vendor_item_code} onChange={(e) => set({ vendor_item_code: e.target.value })} /></label>
           <label className="block text-sm space-y-1 sm:col-span-2"><span className="font-medium">Specification (one per line)</span>

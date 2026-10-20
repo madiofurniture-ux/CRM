@@ -18,8 +18,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - **System of record:** Python (FastAPI) backend + MongoDB, React frontend.
   Multi-tenancy is built in `backend/tenancy.py`.
 - Layout: `backend/` (FastAPI, deployed to Render via `render.yaml`),
-  `frontend/` (React/CRA + craco + Tailwind, deployed to Netlify via
-  `netlify.toml`), `docs/` (PRD, module architecture, Mongo indexes, go-live
+  `frontend/` (React/CRA + craco + Tailwind, served by Cloudflare Pages:
+  crm.madio.in production, staging.madio.in staging; `netlify.toml` is the old
+  Netlify setup, being retired), `docs/` (PRD, module architecture, Mongo indexes, go-live
   checklist).
 - History: commit `bc0af67` accidentally deleted the web stack from `main`; it
   was restored unchanged from `c04a55a` on `claude/madio-crm-context-q7nc4m`.
@@ -103,6 +104,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   dataset (`seed_all`) for demos. See `docs/DEPLOY.md`; the
   branch map, target architecture and roadmap are in
   `docs/PRODUCT_ARCHITECTURE.md`.
+- Store Walk (`/quotes/walk`, `pages/StoreWalk.jsx`): phone quoting in the showroom: floor filter
+  (`lookup?floor=`, facets `floors` from item `location`), rooms → line `group`, one-save quote, PDF share;
+  tabs In our store (`source=stock`) / Vendor catalogues (`source=virtual`), customer bar, products added by hand
+  (form lines carry `specs` + a checked `image_url`).
 - Furniture quotes can print as a picture price list (`quote.print_layout =
   "pricelist"`, line `mrp` before GST beside the offer rate).
 - Connected records: every record carries `customer_id` (and `project_id`
@@ -183,6 +188,24 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   pops them up on any screen (snooze/dismiss kept per browser; optional
   desktop notifications).
 
+- Second company + switcher (`docs/LINKED_COMPANIES.md`): Lucente Kitchens is its own tenant (Add company in
+  Business Settings, `POST /tenants` with branding/divisions). Platform owner links a person's accounts
+  (`users.linked_user_ids`, mutual); `POST /auth/switch/{id}` signs in to the linked account (`OrgSwitcher`).
+  Lucente quote preset: Kitchens/Wardrobes, 50/40/10 plan.
+
+- People extras (`docs/PEOPLE_DATES.md`): birthday / anniversary / special dates on customers and architects
+  (`birth_date`, `anniversary`, `special_dates`, deliberately outside the models so form saves never touch them),
+  photos (`profile_photos`), links between people (`people_links`), dashboard calendar
+  (`GET /people/upcoming-dates`). `backend/people.py`, `PersonProfilePanel`, `SpecialDatesWidget`.
+- Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
+  `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
+
+- CI/CD (`docs/CI_CD.md`): "backend tests" on every push; `deploy-staging.yml` (`preview` →
+  staging.madio.in + `madio-crm-api-staging`) and `deploy-production.yml` (`main` → crm.madio.in +
+  `madio-crm-api`) share `deploy.yml`: Render deploy hook at the tested commit, Cloudflare Pages Direct Upload
+  (one project per target, `wrangler.toml` generated with `BACKEND_URL`), post-deploy checks
+  (`backend/tools/render_deploy.py`, `post_deploy_check.py`). Never commit `frontend/wrangler.toml`.
+
 ## Core rules (never break)
 - Every document carries `tenant_id` (the company/tenant) and `division`.
   The codebase uses `tenant_id`, not `company_id`. Don't introduce a second name.
@@ -215,7 +238,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `docs/ROLE_MIGRATION.md`). Tests run with the bridge on via `tests/conftest.py` unless a module sets
   `STRICT_ROLES = True`. Projects: cost, margin, incentive and petty-cash budget only for
   `_may_see_project_financials`; own/team scope = projects the person takes part in plus unassigned ones
-  (`_projects_scoped`). Quote conversion takes turns per company (`_ORDER_LOCKS`). Backups: `tools/db_backup.py`,
+  (`_projects_scoped`). Leads: own/team scope also covers unassigned leads (the team's pool,
+  `UNASSIGNED_IN_SCOPE` in `_scope_owners`), so imported leads and shared division logins (MF, MAP) see them. Quote conversion takes turns per company (`_ORDER_LOCKS`). Backups: `tools/db_backup.py`,
   `tools/restore_drill.py`, `docs/BACKUP_RESTORE.md`. Never commit a secret, a backup, or business data.
 
 ## End-to-end flow (the spine)

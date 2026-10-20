@@ -6,6 +6,7 @@ import api from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import { AlertTriangle, FileText, TrendingUp, IndianRupee } from "lucide-react";
 import RecordPaymentModal from "@/components/RecordPaymentModal";
+import ReceivablesAgeing from "@/components/finance/ReceivablesAgeing";
 
 const BUCKET_COLORS = { "0-30": "#4A5D4E", "31-60": "#D48B30", "61-90": "#C85A32", "90+": "#B24040" };
 
@@ -32,6 +33,8 @@ export default function Outstanding() {
           <KpiCard label="Invoice Outstanding" value={inrFull(data?.invoice_outstanding)} accent="warn" icon={FileText} />
           <KpiCard label="Hot Pipeline" value={inrFull(data?.hot_pipeline)} accent="brand" icon={TrendingUp} />
         </div>
+
+        <ReceivablesAgeing />
 
         <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-5">
           <div className="font-heading font-semibold text-[var(--ink)] mb-4">Aging on sales balances</div>

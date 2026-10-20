@@ -81,3 +81,86 @@ A percentage discount is set only through `POST /quotes/{id}/save-total` (`disco
 - totals following the lines, % discount approval, settings validation, schedules and validity.
 
 `backend/tests/test_quote_branding.py` covers presets and the PDF.
+
+## Product search on quotation lines (2026-10-18)
+
+Quotation and invoice lines are picked with `ProductPicker` (`GET /inventory/lookup`): every word typed is matched on
+its own against name, SKU, model, category, colour / finish (`material_finish`) and vendor code (vendor name only for
+admin/accountant, the supplier-name rule). The filter button adds Category, Vendor (by code) and Colour / finish,
+whose choices come from `GET /inventory/lookup/facets`. Virtual Catalogue items are found by their specification
+lines too, and are left out when a vendor is chosen (they carry MADIO codes). The quotation form no longer loads the
+whole inventory into a dropdown.
+
+## Quotations form lines are priced lines (2026-10-19)
+
+The Quotations page form (New / Edit Quotation) used to keep its products in `quote.line_items` in its own shape
+(`name`, `unit_price`, per-line GST), which the totals engine, the branded PDF and quote→order conversion did not read:
+such a quotation had a ₹0 grand total and a PDF without its products, and a product picked from stock had GST added on
+top of an MRP that already includes it. Now (`_form_lines_to_quote_lines`, run after every quote save):
+
+* each form line becomes a `quote_lines` row tagged `from_form`, created through the normal quote-line path: a stock
+  item picked and not re-priced is `price_auto` (rate from MRP with GST taken out once, quantity price breaks); a typed
+  rate stays; a line discount comes off the rate; the division preset sets GST; `_refresh_quote_totals` fills the totals;
+* `quote.line_items` is then emptied and `priced_by_lines` set, so PDF, lists and conversion read the lines;
+* saving the form again replaces only `from_form` lines of the current version; lines added in the Quote Workspace are
+  never touched (the form lists them read-only with "Edit in workspace"); removing every form line deletes them;
+* the form shows rates and amounts before GST; GST, discount approval and the grand total come from the server.
+
+Quotations saved the old way are converted the next time they are saved; until then their PDF prints the products
+from the old fields. Tests: `backend/tests/test_quote_form_lines.py`.
+
+## Choosing products by picture (2026-10-19)
+
+`components/ProductGallery.jsx`: a picture grid of stock items ("Stock items") or Virtual Catalogue products ("Made to
+order"), opened from **Pictures** in the Quote Workspace toolbar and **Choose by picture** in the Quotations form.
+Search matches every word against name, SKU, model, category, colour / finish and vendor code; category chips, a vendor
+select (codes; names for admin/accountant), a colour / finish box and "Available only" narrow it; "Show more" pages
+through 40 at a time. Tap cards to choose several, set each quantity, then **Add to quotation**: each becomes a line
+priced like any stock line (MRP with GST taken out once, quantity price breaks, division GST). The Furniture formats
+(catalogue: picture, model, colour, description; price list: picture, MRP vs offer) print the item's picture.
+
+Thumbnails: `inventory.thumb` (about 280 px JPEG), made once per picture after every inventory save
+(`_inventory_after_write`, keyed by `thumb_key`) and, for pictures saved earlier, the first time the gallery shows the
+item. `GET /inventory/lookup` takes `thumbs`, `offset`, `source` (stock | virtual) and `in_stock`; without `thumbs` it
+stays light for the text picker. Tests: `backend/tests/test_product_search.py`.
+
+## Store walk: quoting on a phone in the showroom (2026-10-19)
+Sales → Store Walk Quote (`/quotes/walk`, also the card at the top of Quotations; the `quotes` grant):
+- **Customer first.** The bar at the top links the quotation to a saved customer (search by name or phone, or add
+  one) or notes a new walk-in by name and phone. "Make quotation" asks for the customer if none is linked yet.
+- **In our store / Vendor catalogues.** Two tabs, one source each (so "Show more" pages correctly): what stands in the
+  store (stock items, with floor, stock badge and "Available now"), and made-to-order products from vendor catalogues
+  (the Virtual Catalogue, at MADIO's price).
+- **Add a product by hand.** For something from a vendor's book that isn't in the CRM: name, size, colour / finish,
+  price per piece incl. GST, quantity, room and an optional photo (shrunk on the phone to a small JPEG). It becomes
+  a typed-rate line (`sku` empty, rate before GST) whose `specs` (size, colour) print under the name and whose photo
+  prints beside it. The server keeps only short spec text and a JPEG / PNG / WebP data image up to 350,000
+  characters (`_form_line_specs`, `_form_line_picture`). It is not added to the Virtual Catalogue; importing a
+  vendor's products stays with landing-price holders (Vendor Brochures).
+- **Find products by place.** Chips for the showroom floors (Ground Floor upwards) and the other places stock stands
+  in (Showroom, Warehouse, Godown…: any location two or more items share, grouped however it was typed; status words
+  like "Sold" or "Missing" are left out). Earlier only "nth Floor" locations showed, so MADIO's stock (Showroom /
+  Warehouse / Godown) got no chips. Floor chips (Ground Floor … 4th Floor) come from the items' `location`
+  (`GET /inventory/lookup/facets` → `floors`, showroom floors only, so notes like "Sold" or "Godown" are left out)
+  and narrow the store list (`GET /inventory/lookup?source=stock&floor=`). Search
+  works as everywhere (name, code, colour, category, vendor code). Every card shows its floor.
+- **Scan a tag.** On phones whose browser can read barcodes (Chrome on Android), the scan button reads a barcode or
+  QR code on the tag and adds the product with that SKU.
+- **Rooms.** Products go into the room chosen at the top (Living Room, Dining, Master Bedroom… or a new one). The
+  room becomes the line's `group`, so the PDF prints the products room by room with subtotals.
+- **Basket.** Quantities, the room, and a special rate (before GST; it switches off MRP pricing for that line) can be
+  changed. The total shown is an estimate from the MRP and price breaks. The basket stays on the phone until the
+  quotation is made, so a reload or a lost signal loses nothing.
+- **Make quotation** saves it in one request (`POST /quotes` with `line_items`: sku, qty, `group`, MRP-based rate). The
+  server prices the lines as usual: MRP, price breaks, division GST. A walk-in typed by name and phone is linked to the
+  customer with that phone if there is one.
+- **Share.** The PDF can then be shared straight to WhatsApp or email from the phone's share menu (or downloaded),
+  with a WhatsApp message and a link to the Quote Workspace for further changes.
+
+Tests: `backend/tests/test_store_walk.py`.
+
+## Quotation form on a phone (2026-10-19)
+Each product line stacks on a phone: the product search takes the full width, then rate / qty / discount, then the
+amount. "Add Product / Stock Item" puts the cursor in the new line's search, and the results scroll into view.
+Before, the line kept its desktop grid on a phone: the search box was a few characters wide and its list opened
+below the visible part of the form, so products could not be picked there.

@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { CheckCircle2, Circle, ClipboardList, IndianRupee, LifeBuoy, ListChecks, Plus, Trash2, Ruler } from "lucide-react";
 import AttachmentPanel from "@/components/AttachmentPanel";
 import StaffPicker from "@/components/StaffPicker";
+import CurrencyInput from "@/components/CurrencyInput";
 
 const err = (e, fallback) => e?.response?.data?.detail
   ? (typeof e.response.data.detail === "string" ? e.response.data.detail : fallback)
@@ -260,14 +261,14 @@ function MoneyTab({ project, data, reload }) {
                   <td className="py-1.5">{cat}</td>
                   <td className="text-right">
                     {editing
-                      ? <input type="number" min="0" inputMode="decimal" value={est[cat] ?? 0} onChange={(e) => setEst({ ...est, [cat]: e.target.value })}
-                          className="w-24 px-2 py-1 border border-[var(--border)] rounded text-right font-mono" data-testid={`est-${cat}`} />
+                      ? <CurrencyInput value={est[cat] ?? 0} onChange={(n) => setEst({ ...est, [cat]: n })}
+                          className="w-24 px-2 py-1 border border-[var(--border)] rounded text-right font-mono" testId={`est-${cat}`} />
                       : <span className="font-mono">{inrFull(c.estimated[cat])}</span>}
                   </td>
                   <td className="text-right">
                     {editing
-                      ? <input type="number" min="0" inputMode="decimal" value={act[cat] ?? 0} onChange={(e) => setAct({ ...act, [cat]: e.target.value })}
-                          className="w-24 px-2 py-1 border border-[var(--border)] rounded text-right font-mono" data-testid={`act-${cat}`} />
+                      ? <CurrencyInput value={act[cat] ?? 0} onChange={(n) => setAct({ ...act, [cat]: n })}
+                          className="w-24 px-2 py-1 border border-[var(--border)] rounded text-right font-mono" testId={`act-${cat}`} />
                       : <span className="font-mono">{inrFull(c.actual[cat])}</span>}
                   </td>
                 </tr>

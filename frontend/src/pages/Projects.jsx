@@ -29,6 +29,7 @@ import StaffPicker from "@/components/StaffPicker";
 import PartnerPicker, { partnerRole } from "@/components/PartnerPicker";
 import PicklistSelect from "@/components/PicklistSelect";
 import ArchitectPicker from "@/components/ArchitectPicker";
+import CurrencyInput from "@/components/CurrencyInput";
 
 const COLUMNS = [
   { key: "project_no", label: "Project #", type: "text" },
@@ -197,7 +198,7 @@ export default function Projects() {
 
   const openEdit = (p) => {
     setEditing(p);
-    setForm({ ...emptyForm, ...p });
+    setForm({ ...emptyForm, start_date: "", target_date: "", ...p });   // a saved project keeps its own dates; today is for new ones only
     setShowModal(true);
   };
 
@@ -644,10 +645,9 @@ export default function Projects() {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-[var(--ink-2)] mb-1">Project Value (₹)</label>
-                  <input
-                    type="number"
+                  <CurrencyInput
                     value={form.value}
-                    onChange={(e) => setForm({ ...form, value: +e.target.value })}
+                    onChange={(n) => setForm({ ...form, value: n })}
                     className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--border)] outline-none focus:border-[var(--brand)] font-mono"
                   />
                 </div>

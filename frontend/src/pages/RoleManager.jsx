@@ -169,10 +169,19 @@ export default function RoleManager() {
               </div>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Color</label>
-                <div className="flex gap-2">
+                <div className="flex items-center gap-2">
                   {COLORS.map((c) => (
-                    <button key={c} onClick={() => setForm({ ...form, color: c })} className={`w-7 h-7 rounded-md ${form.color === c ? "ring-2 ring-offset-2 ring-[var(--ink)]" : ""}`} style={{ background: c }} />
+                    <button key={c} type="button" onClick={() => setForm({ ...form, color: c })} className={`w-7 h-7 rounded-md ${form.color === c ? "ring-2 ring-offset-2 ring-[var(--ink)]" : ""}`} style={{ background: c }} title={c} />
                   ))}
+                  {/* Full palette, as an extra option beyond the 6 presets above — a
+                      native color input is the simplest reliable cross-browser swatch
+                      picker, and it still writes the same hex string into form.color. */}
+                  <label className={`relative w-7 h-7 rounded-md border border-dashed border-[var(--ink-3)] flex items-center justify-center cursor-pointer overflow-hidden ${!COLORS.includes(form.color) ? "ring-2 ring-offset-2 ring-[var(--ink)]" : ""}`}
+                    style={!COLORS.includes(form.color) ? { background: form.color } : undefined} title="Pick any color">
+                    {COLORS.includes(form.color) && <Plus size={13} className="text-[var(--ink-3)]" />}
+                    <input type="color" value={form.color} onChange={(e) => setForm({ ...form, color: e.target.value })}
+                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" data-testid="ru-color-custom" />
+                  </label>
                 </div>
               </div>
               <div>

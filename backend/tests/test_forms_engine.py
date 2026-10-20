@@ -70,8 +70,10 @@ def _do(client, who, method, path, body=None):
 
 
 def lead(**extra):
-    return {"date": "2026-10-01", "name": "Test Lead", "phone": "9000000001", "source": "Walk-in", "reference": "Walk-in",
-            "division": "Furniture", **extra}
+    # first_name/surname/location: the default Quick Add layout now marks these required once published
+    # (matching the full New Lead form), so a realistic payload carries them too.
+    return {"date": "2026-10-01", "name": "Test Lead", "first_name": "Test", "surname": "Lead", "phone": "9000000001",
+            "source": "Walk-in", "reference": "Walk-in", "division": "Furniture", "location": "Kondapur", **extra}
 
 
 def cfg():
@@ -103,7 +105,9 @@ def test_the_default_layout_is_valid_and_has_quick_and_detail_fields():
     c = forms.validate_config("lead", cfg(), [], set())
     quick = [f["key"] for f in forms.view_for(c, "quick", "", True, [])]
     detail = [f["key"] for f in forms.view_for(c, "detail", "", True, [])]
-    assert quick[:2] == ["name", "phone"] and set(quick) < set(detail)
+    # "name" rides along hidden (auto-composed from first_name+surname) — see forms.DEFAULTS["lead"].
+    assert quick[:4] == ["name", "first_name", "surname", "phone"] and set(quick) < set(detail)
+    assert "location" in quick               # mandatory on Quick Add too, matching the full New Lead form
     assert "email" in detail and "email" not in quick
 
 
@@ -238,7 +242,7 @@ def test_required_and_option_rules_apply_on_create(world):
     require(c, "location")
     field(c, "priority")["options"] = ["Low", "High"]
     publish(client, c)
-    assert _do(client, "rep", "POST", "/api/leads", lead()).status_code == 422
+    assert _do(client, "rep", "POST", "/api/leads", lead(location="")).status_code == 422
     assert _do(client, "rep", "POST", "/api/leads", lead(location="Kondapur", priority="Medium")).status_code == 422
     assert _do(client, "rep", "POST", "/api/leads", lead(location="Kondapur", priority="High")).status_code == 200
 
@@ -326,7 +330,7 @@ def test_a_division_form_overrides_the_all_divisions_form(world):
     base = cfg()
     publish(client, base)
     mine = cfg()
-    require(mine, "location")
+    require(mine, "email")
     publish(client, mine, division="MAP")
     assert _do(client, "rep", "POST", "/api/leads", lead(division="Furniture")).status_code == 200
     assert _do(client, "rep", "POST", "/api/leads", lead(phone="9000000030", division="MAP")).status_code == 422

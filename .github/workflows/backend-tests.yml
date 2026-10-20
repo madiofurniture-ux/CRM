@@ -100,6 +100,11 @@ jobs:
           CI: "true"
         run: npm test -- --watchAll=false
 
+      # The Cloudflare Pages /api proxy must refuse when it has no configured backend (never fall back to production).
+      - name: Cloudflare API proxy check
+        working-directory: frontend
+        run: node functions-tests/proxy.test.mjs
+
       - name: Production build
         working-directory: frontend
         env:

@@ -181,6 +181,14 @@ FURNITURE_SPEC_FIELDS = [
     {"key": "colour", "label": "Colour / Finish", "column": True},
     {"key": "size", "label": "Size"},
 ]
+# Kitchens and wardrobes (Lucente Kitchens): a module is priced per unit; its size, carcass and shutter finish
+# print under the description (W × D × H in mm), so sizes never turn the rate into a per-area price.
+KITCHEN_SPEC_FIELDS = [
+    {"key": "size", "label": "Size (W × D × H mm)"},
+    {"key": "carcass", "label": "Carcass"},
+    {"key": "shutter", "label": "Shutter / Finish", "column": True},
+    {"key": "hardware", "label": "Hardware"},
+]
 MAP_SPEC_FIELDS = [
     {"key": "finish", "label": "Finish", "list": "map_finishes", "column": True},
     {"key": "colour", "label": "Colour code"},
@@ -214,11 +222,33 @@ GENERIC = {
     "MAP": {**_BLANK, "layout": "finish", "dims": "ft", "round_to": 1, "line_label": "Areas",
             "transport_label": "Transport / Handling", "spec_fields": MAP_SPEC_FIELDS, "wastage": True,
             "total_label": "GRAND TOTAL"},
+    "Kitchens": {**_BLANK, "layout": "catalogue", "dims": "mm", "round_to": 1, "line_label": "Modules",
+                 "transport_label": "Installation & Transport", "spec_fields": KITCHEN_SPEC_FIELDS,
+                 "total_label": "GRAND TOTAL"},
+    "Wardrobes": {**_BLANK, "layout": "catalogue", "dims": "mm", "round_to": 1, "line_label": "Units",
+                  "transport_label": "Installation & Transport", "spec_fields": KITCHEN_SPEC_FIELDS,
+                  "total_label": "GRAND TOTAL"},
     "D&W": {**_BLANK, "layout": "openings", "dims": "mm", "round_to": 100, "line_label": "Windows",
             "spec_fields": DW_SPEC_FIELDS, "transport_label": "Transport / Handling", "typologies": True},
 }
 
+# Lucente Kitchens (tenant "lucente"): name, tagline, address, email, website and logo as supplied by Lucente, and the
+# milestone plan from the brief (50 / 40 / 10). GSTIN, phone, bank and standard terms are left blank until the
+# company provides them (nothing is invented here); they print as soon as they are set.
+_LUCENTE_PLAN = [{"above": 0, "stages": [{"label": "Advance with order", "pct": 50},
+                                         {"label": "On material readiness", "pct": 40},
+                                         {"label": "After installation & handover", "pct": 10}]}]
 COMPANY_PRESETS = {
+    "lucente": {
+        "_all": {"tax_pct": 18, "name": "Lucente Kitchens", "tagline": "The Art Of Contemporary Living",
+                 "address": "100 Feet Rd & Ayyappa Society Rd, Siddhi Vinayak Nagar, Madhapur, Hyderabad, "
+                            "Telangana 500081",
+                 "email": "raghu.lucente@gmail.com", "website": "www.lucentekitchens.com",
+                 "validity_days": 15, "payment_plans": _LUCENTE_PLAN,
+                 "pdf_colors": {"dark": "#2B2B2B", "accent": "#C9A55C", "pale": "#F4F1EA"}},
+        "Kitchens": {"name": "Lucente Kitchens", "logo": "kitchens.png"},
+        "Wardrobes": {"name": "Lucente Wardrobes", "logo": "kitchens.png"},
+    },
     "madio": {
         "_all": {
             "tax_pct": 18,
@@ -321,7 +351,9 @@ COMPANY_PRESETS = {
 PRINT_LAYOUTS = {"pricelist": "Picture price list (MRP / offer price)"}
 
 DIVISION_ALIASES = {"dw": "D&W", "d&w": "D&W", "doors & windows": "D&W", "doors and windows": "D&W",
-                    "map": "MAP", "furniture": "Furniture"}
+                    "map": "MAP", "furniture": "Furniture",
+                    "kitchen": "Kitchens", "kitchens": "Kitchens", "lucente kitchens": "Kitchens",
+                    "modular kitchen": "Kitchens", "wardrobe": "Wardrobes", "wardrobes": "Wardrobes"}
 
 
 def division_key(division: str) -> str:
@@ -336,7 +368,8 @@ def division_preset(tenant_id: str, division: str, settings: dict | None = None)
     preset's."""
     key = division_key(division)
     company = COMPANY_PRESETS.get(str(tenant_id or ""), {})
-    out = {"division": key, "name": "", "invocation": "", "address": "", "phone": "", "payable_to": "",
+    out = {"division": key, "name": "", "invocation": "", "address": "", "phone": "", "email": "", "website": "",
+           "payable_to": "",
            **copy.deepcopy(GENERIC[key])}
     for layer in (company.get("_all") or {}, company.get(key) or {}):
         for k, v in layer.items():

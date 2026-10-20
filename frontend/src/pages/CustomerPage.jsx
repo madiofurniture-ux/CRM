@@ -7,6 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { RecordList, Timeline, GROUPS } from "@/components/ContextRecords";
 import { NewProjectForm } from "@/components/CustomerProjectPicker";
 import ShareDialog, { SharedLinks } from "@/components/CatalogueShare";
+import PersonProfilePanel from "@/components/PersonProfilePanel";
 import { useAuth } from "@/context/AuthContext";
 import api from "@/lib/api";
 import { inrFull } from "@/lib/format";
@@ -83,7 +84,7 @@ export default function CustomerPage() {
                     <div className="text-sm text-[var(--color-text-muted)]">{[c.company, c.division, c.stage].filter(Boolean).join(" · ")}</div>
                   </div>
                   {canDo("customers", "edit") && (
-                    <Link to={`/customers?edit=${c.id}`} className={btn} data-testid="customer-edit"><Pencil size={14} /> Edit</Link>
+                    <Link to={`/customers?edit=${c.public_id || c.id}`} className={btn} data-testid="customer-edit"><Pencil size={14} /> Edit</Link>
                   )}
                 </div>
                 <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
@@ -119,6 +120,10 @@ export default function CustomerPage() {
                   </div>
                 ))}
               </div>
+            </div>
+
+            <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
+              <PersonProfilePanel kind="customer" id={c.id} name={c.name} canEdit={canDo("customers", "edit")} testid="customer-profile" />
             </div>
 
             <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]">

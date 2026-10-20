@@ -1,0 +1,55 @@
+name: deploy production
+
+# crm.madio.in + madio-crm-api, from `main` only.
+# - Automatic: a push to `main` whose "backend tests" run is green deploys, once the repository variable
+#   PRODUCTION_AUTO_DEPLOY is "true". Until then nothing reaches production from here.
+# - Manual / rollback: "Run workflow" with a commit that is on `main` and passed the tests, and type crm.madio.in.
+# GitHub Free has no approval gate for private repositories: merging a reviewed pull request into `main` is the
+# approval. Shared steps and safety checks: deploy.yml. Setup: docs/CI_CD.md.
+on:
+  workflow_run:
+    workflows: ["backend tests"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit to deploy (must be on main; an older one rolls back)"
+        default: main
+        required: true
+      confirm:
+        description: "Type crm.madio.in to confirm a production deploy"
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  resolve:
+    if: >
+      (github.event_name == 'workflow_dispatch' && inputs.confirm == 'crm.madio.in') ||
+      (github.event_name == 'workflow_run' && vars.PRODUCTION_AUTO_DEPLOY == 'true' &&
+       github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      sha: ${{ steps.r.outputs.sha }}
+    steps:
+      - id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.event.workflow_run.head_sha }}
+        run: echo "sha=$(gh api "repos/${{ github.repository }}/commits/$REF" --jq .sha)" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: resolve
+    uses: ./.github/workflows/deploy.yml
+    with:
+      target: production
+      sha: ${{ needs.resolve.outputs.sha }}
+      branch: main
+      api_url: https://madio-crm-api.onrender.com
+      render_service_id: srv-d9qdmsrm8hqs7389g44g
+      latest_only: ${{ github.event_name != 'workflow_dispatch' }}
+    secrets: inherit

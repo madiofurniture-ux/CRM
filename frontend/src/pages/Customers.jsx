@@ -154,7 +154,7 @@ export default function Customers() {
   useEffect(() => {
     const id = searchParams.get("edit");
     if (!id || !rows.length) return;
-    const c = rows.find((x) => x.id === id);
+    const c = rows.find((x) => x.id === id || x.public_id === id);
     if (c) openEdit(c);
     searchParams.delete("edit");
     setSearchParams(searchParams, { replace: true });
@@ -245,7 +245,7 @@ export default function Customers() {
                 {!loading && filtered.map((c) => (
                   <tr key={c.id} className="border-t border-[var(--color-border)] hover:bg-[var(--color-surface-muted)]" data-testid={`customer-${c.id}`}>
                     <td className="px-4 py-3">
-                      <Link to={`/customers/${c.id}`} className="font-medium text-[var(--color-text)] hover:text-[var(--color-primary)] hover:underline" data-testid={`customer-open-${c.id}`}>{c.name}</Link>
+                      <Link to={`/customers/${c.public_id || c.id}`} className="font-medium text-[var(--color-text)] hover:text-[var(--color-primary)] hover:underline" data-testid={`customer-open-${c.id}`}>{c.name}</Link>
                       {(c.code || c.company) && <div className="text-[11px] text-[var(--color-text-muted)]">{[c.code, c.company].filter(Boolean).join(" · ")}</div>}
                     </td>
                     <td className="hidden md:table-cell px-4 py-3 font-mono text-[var(--color-text-muted)]">{c.phone}</td>
@@ -287,7 +287,7 @@ export default function Customers() {
                                 className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`customer-detail-${c.id}`}><ListChecks size={14} /></button>
                       )}
                       <button
-                        onClick={() => openOverview(c.id)}
+                        onClick={() => openOverview(c.public_id || c.id)}
                         title="Projects, payments & service"
                         className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"
                         data-testid={`customer-overview-${c.id}`}

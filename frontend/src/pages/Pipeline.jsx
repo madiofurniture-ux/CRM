@@ -13,6 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import useWorkflow from "@/hooks/useWorkflow";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import StaffPicker from "@/components/StaffPicker";
+import CurrencyInput from "@/components/CurrencyInput";
 
 // Fallback only: columns come from the tenant's quotation workflow
 // (Admin → Workflows), loaded by useWorkflow in the component.
@@ -403,12 +404,11 @@ export default function Pipeline() {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">Deal Value (₹)</label>
-                  <input
-                    type="number"
+                  <CurrencyInput
                     value={form.value}
-                    onChange={(e) => setForm({ ...form, value: +e.target.value })}
+                    onChange={(n) => setForm({ ...form, value: n })}
                     className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--color-border)] font-mono outline-none focus:border-[var(--color-primary)]"
-                    data-testid="deal-value"
+                    testId="deal-value"
                   />
                 </div>
                 <div>

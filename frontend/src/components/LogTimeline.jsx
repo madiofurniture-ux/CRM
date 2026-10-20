@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import api from "@/lib/api";
 import StarRating, { starsFromPct } from "@/components/StarRating";
 import { fmtDate } from "@/lib/format";
@@ -24,20 +24,28 @@ export default function LogTimeline({ entity, itemId, entries = [], onAppended }
   const [nextFollowUp, setNextFollowUp] = useState("");
   const [busy, setBusy] = useState(false);
   const scheduling = entity === "quote" || entity === "lead";
+  const inFlight = useRef(false);                 // state alone cannot stop two clicks in the same tick
+  const attempt = useRef(null);                   // one id per entry, kept across retries so the server saves it once
 
   const add = async () => {
-    if (!text.trim() || busy) return;
+    if (!text.trim() || busy || inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
+    if (!attempt.current) attempt.current = (globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`);
     try {
       const { data } = await api.post(`/log/${entity}/${itemId}`, {
         text: text.trim(), kind,
         confidence_level: confidence,
+        request_id: attempt.current,
         ...(scheduling ? { next_follow_up: nextFollowUp } : {}),
       });
+      attempt.current = null;
       setText(""); setConfidence(null); setNextFollowUp("");
       onAppended?.(data.log || [], data);
-    } catch { toast.error("Couldn't save follow-up entry"); }
-    finally { setBusy(false); }
+    } catch (e) {
+      const d = e?.response?.data?.detail;       // the text and date stay in the box so nothing typed is lost
+      toast.error(typeof d === "string" ? d : "Couldn't save follow-up entry");
+    } finally { inFlight.current = false; setBusy(false); }
   };
 
   return (

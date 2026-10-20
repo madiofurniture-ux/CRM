@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { ChevronDown, LayoutDashboard } from "lucide-react";
+import { ChevronDown, LayoutDashboard, Plus } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { navItemForPath } from "@/lib/apps";
 import { buildSections, makeVisible, sectionOf } from "@/lib/navModel";
@@ -13,7 +13,7 @@ const writeClosed = (v) => { try { window.localStorage.setItem(OPEN_KEY, JSON.st
  * page you are on never stays folded. Only pages the person may open are listed (same rule as every other shell). */
 export default function ModernSidebar({ collapsed = false, onNavigate, brand }) {
   const { pathname } = useLocation();
-  const { user, tenant, canAccess, canSeeCost } = useAuth();
+  const { user, tenant, canAccess, canDo, canSeeCost } = useAuth();
   const [closed, setClosed] = useState(readClosed);
   const sections = useMemo(() => buildSections(makeVisible({ user, tenant, canAccess, canSeeCost })),
     [user, tenant, canAccess, canSeeCost]);
@@ -21,11 +21,21 @@ export default function ModernSidebar({ collapsed = false, onNavigate, brand }) 
   const currentSection = current ? sectionOf(current) : "";
 
   useEffect(() => { writeClosed(closed); }, [closed]);
+  const canQuickAdd = Boolean(canDo?.("leads", "create"));          // the same right the Leads page needs to add one
   const toggle = (id) => setClosed((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
 
   return (
     <nav aria-label="Main" className={`h-full flex flex-col bg-[var(--color-surface)] border-r border-[var(--color-border)] transition-[width] duration-200 ${collapsed ? "w-[68px]" : "w-64"}`} data-testid="modern-sidebar">
       {brand}
+      {canQuickAdd && (
+        <div className={`px-2 pt-3 ${collapsed ? "flex justify-center" : ""}`}>
+          <Link to="/leads?quick=1" onClick={onNavigate} data-testid="modern-quick-add-lead" title={collapsed ? "Quick add lead" : undefined}
+                aria-label={collapsed ? "Quick add lead" : undefined}
+                className={`flex items-center justify-center gap-2 rounded-[var(--radius-md)] bg-[var(--color-primary)] text-white font-semibold text-sm min-h-[40px] hover:bg-[var(--color-primary-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)] ${collapsed ? "w-10" : "w-full px-3"}`}>
+            <Plus size={16} aria-hidden="true" />{!collapsed && "Quick add lead"}
+          </Link>
+        </div>
+      )}
       <div className="flex-1 overflow-y-auto overflow-x-hidden py-3 px-2 space-y-1">
         {sections.map((section) => {
           const folded = !collapsed && closed.includes(section.id) && section.id !== currentSection;
@@ -34,9 +44,13 @@ export default function ModernSidebar({ collapsed = false, onNavigate, brand }) 
             <div key={section.id} className="pb-1">
               {collapsed ? <div className="mx-3 my-2 border-t border-[var(--color-border)] first:hidden" role="presentation" /> : (
                 <button type="button" onClick={() => toggle(section.id)} aria-expanded={!folded} aria-controls={panel}
-                        className="w-full flex items-center justify-between px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] hover:text-[var(--color-text)] rounded">
-                  {section.label}
-                  <ChevronDown size={14} className={`transition-transform ${folded ? "-rotate-90" : ""}`} aria-hidden="true" />
+                        className="w-full flex items-center gap-2 justify-between px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] hover:text-[var(--color-text)] rounded text-left">
+                  {/* flex-1 min-w-0 + text-left: a label long enough to wrap (e.g. "Architect Studio &
+                      Catalogue") otherwise inherits the browser's default centered button text-align,
+                      which is invisible on every one-line label and only shows up as mis-centered wrapped
+                      text here. */}
+                  <span className={`flex-1 min-w-0 text-left ${section.id === currentSection ? "text-[var(--color-primary-hover)]" : ""}`} data-current-section={section.id === currentSection ? section.id : undefined}>{section.label}</span>
+                  <ChevronDown size={14} className={`shrink-0 transition-transform ${folded ? "-rotate-90" : ""}`} aria-hidden="true" />
                 </button>
               )}
               <ul id={panel} hidden={folded} className="space-y-0.5">

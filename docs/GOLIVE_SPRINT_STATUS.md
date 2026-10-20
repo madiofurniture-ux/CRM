@@ -1,5 +1,8 @@
 # Go-live sprint status: release hardening
 
+> **Status 2026-10-17:** historical record of the release-hardening sprint (Checkpoint 8, 2026-10-11, branch `claude/release-hardening-2026-10`, since merged). The current gate status and issue register for `main` = `1939264` are in [`GO_LIVE_AUDIT_2026-10-17.md`](GO_LIVE_AUDIT_2026-10-17.md).
+
+
 The persistent checkpoint for the release-hardening sprint. Each checkpoint says
 what changed, which tests actually ran, what is still unverified, and the
 single next action. A gate is only marked **PASS** with evidence in this file.

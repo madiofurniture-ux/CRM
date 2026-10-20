@@ -5,18 +5,19 @@ import ModernSidebar from "./ModernSidebar";
 let mockPath = "/quotes";
 let mockUser = { role: "user", name: "Test" };
 let mockAccess = () => true;
+let mockCreate = true;
 jest.mock("react-router-dom", () => ({
   Link: ({ to, children, onClick, ...p }) => <a href={to} onClick={(e) => { e.preventDefault(); if (onClick) onClick(e); }} {...p}>{children}</a>,
   useLocation: () => ({ pathname: mockPath }),
 }));
-jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ user: mockUser, canAccess: (p) => mockAccess(p), canSeeCost: false }) }));
+jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ user: mockUser, canAccess: (p) => mockAccess(p), canDo: (m, a) => mockAccess(m) && (a !== "create" || mockCreate), canSeeCost: false }) }));
 
 global.IS_REACT_ACT_ENVIRONMENT = true;
 let host, root;
 const mount = async (props = {}) => { host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host); await act(async () => { root.render(<ModernSidebar {...props} />); }); };
 const click = async (el) => { await act(async () => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); }); };
 const links = () => [...host.querySelectorAll("a")].map((a) => a.getAttribute("data-testid"));
-afterEach(() => { if (root) { act(() => root.unmount()); host.remove(); root = undefined; } window.localStorage.clear(); mockPath = "/quotes"; mockUser = { role: "user" }; mockAccess = () => true; });
+afterEach(() => { if (root) { act(() => root.unmount()); host.remove(); root = undefined; } window.localStorage.clear(); mockPath = "/quotes"; mockUser = { role: "user" }; mockAccess = () => true; mockCreate = true; });
 
 test("lists only the pages the person has a grant for, grouped under their sections", async () => {
   mockAccess = (p) => ["quotes", "leads", "dashboard"].includes(Array.isArray(p) ? p[0] : p);
@@ -25,7 +26,7 @@ test("lists only the pages the person has a grant for, grouped under their secti
   expect(links()).not.toContain("modern-nav-inventory");
   expect(links()).not.toContain("modern-nav-roles");                       // admin-only
   const headings = [...host.querySelectorAll("button[aria-expanded]")].map((b) => b.textContent);
-  expect(headings).toEqual(["Home", "Sales", "Catalogue"]);                 // Catalogue rides the quotes grant; sections with nothing to show are not drawn
+  expect(headings).toEqual(["Dashboard", "Lead Management", "Quotations", "Architect Studio & Catalogue"]);                 // Catalogue rides the quotes grant; sections with nothing to show are not drawn
 });
 
 test("marks the page you are on, including a sub-route of it", async () => {
@@ -50,15 +51,15 @@ test("a group can be folded and the choice is remembered, but the group of the c
   await mount();
   const heading = (name) => [...host.querySelectorAll("button[aria-expanded]")].find((b) => b.textContent === name);
   const hidden = (id) => host.querySelector(`#nav-${id}`).hidden;
-  await click(heading("Home"));
-  expect(heading("Home").getAttribute("aria-expanded")).toBe("false");
-  expect(hidden("home")).toBe(true);
-  expect(JSON.parse(window.localStorage.getItem("madio.nav.closed"))).toEqual(["home"]);
-  await click(heading("Sales"));                                            // the page you are on
-  expect(hidden("sales")).toBe(false);
+  await click(heading("Dashboard"));
+  expect(heading("Dashboard").getAttribute("aria-expanded")).toBe("false");
+  expect(hidden("dashboard")).toBe(true);
+  expect(JSON.parse(window.localStorage.getItem("madio.nav.closed"))).toEqual(["dashboard"]);
+  await click(heading("Lead Management"));                                            // the page you are on
+  expect(hidden("leads")).toBe(false);
   act(() => root.unmount()); host.remove();
   await mount();                                                            // reloaded
-  expect(hidden("home")).toBe(true);
+  expect(hidden("dashboard")).toBe(true);
 });
 
 test("choosing a link tells the shell (so a phone drawer can close)", async () => {
@@ -73,4 +74,35 @@ test("a blocked localStorage does not break the sidebar", async () => {
   await mount();
   expect(links().length).toBeGreaterThan(5);
   spy.mockRestore();
+});
+
+test("Quick add lead is offered to someone who may create leads, goes to Leads' quick form, and is absent otherwise", async () => {
+  await mount();
+  const a = host.querySelector('[data-testid="modern-quick-add-lead"]');
+  expect(a.getAttribute("href")).toBe("/leads?quick=1");
+  expect(a.textContent).toContain("Quick add lead");
+  act(() => root.unmount()); host.remove();
+  mockCreate = false;
+  await mount();
+  expect(host.querySelector('[data-testid="modern-quick-add-lead"]')).toBeNull();
+  act(() => root.unmount()); host.remove();
+  mockCreate = true; mockAccess = (p) => p === "quotes";
+  await mount();
+  expect(host.querySelector('[data-testid="modern-quick-add-lead"]')).toBeNull();           // no Leads grant at all
+});
+
+test("collapsed, Quick add lead keeps its name", async () => {
+  await mount({ collapsed: true });
+  expect(host.querySelector('[data-testid="modern-quick-add-lead"]').getAttribute("aria-label")).toBe("Quick add lead");
+});
+
+test("a deep link marks both the page and its section", async () => {
+  mockPath = "/quotes/ws/abc123";
+  await mount();
+  expect(host.querySelector('[aria-current="page"]').getAttribute("data-testid")).toBe("modern-nav-quotes");
+  expect(host.querySelector("[data-current-section]").getAttribute("data-current-section")).toBe("quotations");
+  mockPath = "/customers/xyz";
+  act(() => root.unmount()); host.remove();
+  await mount();
+  expect(host.querySelector('[aria-current="page"]').getAttribute("data-testid")).toBe("modern-nav-customers");
 });

@@ -131,7 +131,7 @@ export default function DWSurvey() {
   if (openId && current) {
     return (
       <>
-        <Topbar title={`D&W Survey · ${current.survey_id}`} subtitle={`${openings.length} openings · ${totalArea.toFixed(2)} sqft`}
+        <Topbar title={`Site Survey · ${current.survey_id}`} subtitle={`${openings.length} openings · ${totalArea.toFixed(2)} sqft`}
           actions={<button onClick={convert} className="btn-ghost"><FileText size={14} /> Convert to Quote</button>} />
         <div className="p-6 space-y-5" data-testid="dwsurvey-detail">
           <div className="flex items-center justify-between">

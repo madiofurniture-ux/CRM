@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
@@ -27,12 +27,14 @@ import { Skeleton } from "@/components/ui/skeleton";
 import useCustomFields from "@/hooks/useCustomFields";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, inrFull, todayIST } from "@/lib/format";
-import { validateIndianPhone } from "@/lib/phone";
+import { validateIndianPhone, validatePhoneForCountry, COUNTRY_CODES } from "@/lib/phone";
+import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
 import { Phone, Calendar, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks } from "lucide-react";
 import WhatsAppButton from "@/components/WhatsAppButton";
 import FormDialog from "@/components/forms/FormDialog";
 import usePicklists from "@/hooks/usePicklists";
+import CurrencyInput from "@/components/CurrencyInput";
 
 // Fallback only: the live stage list is the tenant's lead workflow
 // (Admin → Workflows), loaded by useWorkflow below.
@@ -41,15 +43,37 @@ const DEFAULT_STAGES = ["New", "Contacted", "Qualified", "Quoted", "Negotiation"
 const PRIORITIES = ["Low", "Medium", "High", "Hot"];
 const PRIORITY_TONE = { Hot: "bg-red-50 text-red-700", High: "bg-amber-50 text-amber-700", Medium: "", Low: "" };
 
-const COLUMNS = [
+// "FirstName Surname - Location" display, per the Leads redesign — falls
+// back to whatever `name` the record carries (legacy rows, CSV imports)
+// when there's no location to append.
+const leadDisplayName = (l) => {
+  const name = String(l?.name || "").trim();
+  const location = String(l?.location || "").trim();
+  return location ? `${name} - ${location}` : name;
+};
+
+// Has the New Lead form actually been touched? Date/source/stage/priority/
+// country-code all carry real defaults that aren't "the user typed
+// something" — this only looks at fields nobody fills in by just opening
+// the modal, so an accidental close of an untouched form never prompts.
+const isLeadFormDirty = (f) => !!(
+  f.first_name?.trim() || f.surname?.trim() || f.phone?.trim() || f.email?.trim()
+  || f.whatsapp?.trim() || f.location?.trim() || f.address?.trim() || f.map_link?.trim()
+  || f.requirement?.trim() || f.division || f.reference?.trim() || f.attended_by
+  || f.architect_id || (f.value && Number(f.value) !== 0)
+);
+
+// division's label is tenant-configurable (Business Settings → Divisions);
+// buildColumns() below fills it in at render time instead of hardcoding
+// "Division" here.
+const baseColumns = (divisionLabel) => [
   { key: "date", label: "Date", type: "date" },
   { key: "name", label: "Name", type: "text" },
   { key: "phone", label: "Phone", type: "text" },
-  { key: "source", label: "Source", type: "select" },
   { key: "reference", label: "Reference", type: "select" },
   { key: "architect_name", label: "Architect", type: "select" },
   { key: "stage", label: "Stage", type: "select", get: (r) => r.stage || "New" },
-  { key: "division", label: "Division", type: "select" },
+  { key: "division", label: divisionLabel, type: "select" },
   { key: "priority", label: "Priority", type: "select" },
   { key: "follow_up_date", label: "Follow up", type: "date" },
   { key: "assigned_to", label: "Attended by", type: "select" },
@@ -69,13 +93,16 @@ export default function Leads() {
   const [detailLead, setDetailLead] = useState(null);   // configurable Detailed Edit
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [abandonPrompt, setAbandonPrompt] = useState(false);   // "Save as draft or discard?" on closing a half-filled New Lead
+  const [draftSaving, setDraftSaving] = useState(false);
   const [users, setUsers] = useState([]);
   const [logLead, setLogLead] = useState(null);
   const { defs: customFieldDefs } = useCustomFields("lead");
   const [customFilters, setCustomFilters] = useState({});
+  const { divisions, divisionLabel } = useTenantConfig();
+  const COLUMNS = useMemo(() => baseColumns(divisionLabel), [divisionLabel]);
   const cf = useColumnFilters("leads", COLUMNS);
   const { values: pick } = usePicklists();
-  const { divisions } = useTenantConfig();
   const applyColumns = cf.apply;
   const [fDivision, setFDivision] = usePersistedState("leads.division", "All");
   const [searchParams, setSearchParams] = useSearchParams();
@@ -98,12 +125,13 @@ export default function Leads() {
   // modal. It stays on the Lead record (CSV export still reads it) and rides
   // through untouched on edit via the `...l` spread in openEdit below.
   const empty = {
-    date: todayIST(), name: "", phone: "", source: "Walk-in",
+    date: todayIST(), name: "", first_name: "", surname: "", phone: "", phone_country_code: "+91",
+    check_with_manager: false, source: "Walk-in",
     architect_id: "", architect_name: "",
     reference: "", attended_by: "", confidence_level: "",
     stage: "New", follow_up_date: todayIST(), remarks_history: [], assigned_to: "", assigned_to_id: "", value: 0,
     custom_fields: {},
-    division: "", email: "", whatsapp: "", location: "", requirement: "", priority: "Medium", next_action: "",
+    division: "", email: "", whatsapp: "", location: "", address: "", map_link: "", requirement: "", priority: "Medium", next_action: "",
   };
   const [form, setForm] = useState(empty);
 
@@ -141,8 +169,62 @@ export default function Leads() {
     sub: s.username && s.username !== s.name ? `@${s.username}` : "",
   })), [staff]);
 
-  const phoneCheck = useMemo(() => validateIndianPhone(form.phone), [form.phone]);
+  const phoneCheck = useMemo(() => validatePhoneForCountry(form.phone, form.phone_country_code), [form.phone, form.phone_country_code]);
   const waCheck = useMemo(() => validateIndianPhone(form.whatsapp), [form.whatsapp]);
+
+  // Type-to-search on the form's own Name fields — on top of, not instead
+  // of, the "Search Existing Customer" box above it. Typing a First Name/
+  // Surname searches the same /customers/search the box uses and offers a
+  // one-click pick, same shape as CustomerResolver's own dropdown.
+  const [nameMatches, setNameMatches] = useState([]);
+  const [showNameMatches, setShowNameMatches] = useState(false);
+  const nameTimer = useRef(null);
+  useEffect(() => {
+    if (!show) return;
+    const q = `${form.first_name} ${form.surname}`.trim();
+    clearTimeout(nameTimer.current);
+    if (q.length < 2) { setNameMatches([]); setShowNameMatches(false); return; }
+    nameTimer.current = setTimeout(async () => {
+      try {
+        const { data } = await api.get(`/customers/search?q=${encodeURIComponent(q)}`);
+        setNameMatches(data);
+        setShowNameMatches(data.length > 0);
+      } catch { setNameMatches([]); setShowNameMatches(false); }
+    }, 350);
+    return () => clearTimeout(nameTimer.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.first_name, form.surname, show]);
+
+  const pickNameMatch = (c) => {
+    setForm((f) => ({ ...f, ...splitLegacyName(c.name), name: c.name, phone: c.phone || f.phone, customer_id: c.id }));
+    setShowNameMatches(false);
+  };
+
+  // Phone-match name-correction prompt: typing in a phone that already
+  // belongs to a saved Lead/Customer under a different name spelling
+  // suggests that name — it never overwrites what the rep typed on its own.
+  const [phoneSuggestion, setPhoneSuggestion] = useState(null);
+  const phoneTimer = useRef(null);
+  useEffect(() => {
+    setPhoneSuggestion(null);
+    if (!show) return;
+    const raw = form.phone.trim();
+    if (!raw || !phoneCheck.valid) return;
+    clearTimeout(phoneTimer.current);
+    phoneTimer.current = setTimeout(async () => {
+      try {
+        const params = new URLSearchParams({ phone: raw, country_code: form.phone_country_code || "+91" });
+        if (editing?.id) params.set("exclude_id", editing.id);
+        const { data } = await api.get(`/leads/phone-lookup?${params.toString()}`);
+        if (data?.found) {
+          const typedName = `${form.first_name} ${form.surname}`.trim();
+          if (data.name && data.name.toLowerCase() !== typedName.toLowerCase()) setPhoneSuggestion(data);
+        }
+      } catch { /* best-effort — never blocks typing */ }
+    }, 400);
+    return () => clearTimeout(phoneTimer.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.phone, form.phone_country_code, phoneCheck.valid, show, editing]);
 
   // /leads?open=<id> (global search, follow-ups) opens that lead's timeline.
   useEffect(() => {
@@ -151,6 +233,13 @@ export default function Leads() {
     const l = rows.find((r) => r.id === id);
     if (l) setLogLead(l);
   }, [searchParams, rows]);
+  // /leads?quick=1 (the sidebar's "Quick add lead") opens the Quick Add form once and tidies the address.
+  useEffect(() => {
+    if (searchParams.get("quick") !== "1") return;
+    if (canCreate) setQuickAdd(true);
+    searchParams.delete("quick");
+    setSearchParams(searchParams, { replace: true });
+  }, [searchParams]);   // eslint-disable-line react-hooks/exhaustive-deps
   const closeLog = () => {
     setLogLead(null);
     if (searchParams.get("open")) { searchParams.delete("open"); setSearchParams(searchParams, { replace: true }); }
@@ -198,10 +287,17 @@ export default function Leads() {
 
   const today = todayIST();
 
-  const openNew = () => { setEditing(null); setForm(empty); setArchDraft(null); setShow(true); };
+  const openNew = () => { setEditing(null); setForm(empty); setArchDraft(null); setAbandonPrompt(false); setShow(true); };
   const openEdit = (l) => {
     setEditing(l);
-    setForm({ ...empty, ...l, custom_fields: l.custom_fields || {}, remarks_history: l.remarks_history || [] });
+    const legacy = splitLegacyName(l.name);
+    setForm({
+      ...empty, follow_up_date: "", ...l,
+      first_name: l.first_name || legacy.first_name,
+      surname: l.surname || legacy.surname,
+      phone_country_code: l.phone_country_code || "+91",
+      custom_fields: l.custom_fields || {}, remarks_history: l.remarks_history || [],
+    });
     setArchDraft(null);
     setShow(true);
   };
@@ -236,7 +332,13 @@ export default function Leads() {
 
   const save = async () => {
     if (saving) return;
+    if (!form.first_name.trim()) return toast.error("First name is required");
+    if (!form.surname.trim()) return toast.error("Surname is required");
+    if (!form.location.trim()) return toast.error("Location is required");
     if (!phoneCheck.valid) { toast.error(phoneCheck.message); return; }
+    if (!form.check_with_manager && !form.phone.trim()) {
+      return toast.error('Phone number is required (or tick "Check with manager")');
+    }
     if (!form.source.trim()) return toast.error("Source is required");
     if (!editing && !form.reference.trim()) return toast.error("Reference is required");
     if (!waCheck.valid) { toast.error(`WhatsApp: ${waCheck.message}`); return; }
@@ -268,6 +370,47 @@ export default function Leads() {
       setSaving(false);
     }
   };
+
+  // Closing a half-filled New Lead (X, backdrop, Cancel) prompts instead of
+  // silently losing what was typed. Editing an existing lead, or an untouched
+  // blank form, closes immediately — nothing to lose either way.
+  const attemptClose = () => {
+    if (!editing && isLeadFormDirty(form)) { setAbandonPrompt(true); return; }
+    setShow(false);
+  };
+  const discardDraft = () => {
+    setAbandonPrompt(false); setShow(false); setEditing(null); setForm(empty); setArchDraft(null);
+  };
+  // Saves whatever was typed as a real (if sparsely filled) lead — filling
+  // in placeholders only for what LeadCreate actually requires server-side
+  // (name, source, reference, and phone unless check_with_manager) — so
+  // nobody loses a half-finished lead just because they got interrupted.
+  const saveDraft = async () => {
+    if (draftSaving) return;
+    setDraftSaving(true);
+    const phone = phoneCheck.valid ? phoneCheck.normalized : "";
+    try {
+      await api.post("/leads", {
+        ...form,
+        first_name: form.first_name.trim() || "Draft",
+        surname: form.surname.trim() || "Lead",
+        source: form.source?.trim() || "Walk-in",
+        reference: form.reference.trim() || "Draft",
+        phone,
+        check_with_manager: form.check_with_manager || !phone,
+        whatsapp: waCheck.valid ? waCheck.normalized : "",
+        email: (form.email || "").trim(),
+      });
+      toast.success("Saved as a draft — come back and finish it later");
+      setAbandonPrompt(false); setShow(false); setEditing(null); setForm(empty); setArchDraft(null);
+      load();
+    } catch (e) {
+      toast.error(formatApiError(e.response?.data?.detail) || "Could not save draft");
+    } finally {
+      setDraftSaving(false);
+    }
+  };
+
   // Sends ONLY the stage — never `{...l, stage}`. `l` is a read-shaped snapshot
   // from the last GET /leads, so resending it whole re-writes every other field
   // from that snapshot: any edit landed since (a rename from this modal, another
@@ -320,7 +463,7 @@ export default function Leads() {
       <div className="p-3 sm:p-6" data-testid="leads-page">
         <div className="flex flex-wrap gap-2 mb-3">
           <input placeholder="Search name, phone, email, remarks…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm outline-none focus:border-[var(--color-primary)] w-full sm:w-72" data-testid="leads-search" />
-          <select aria-label="Filter by division" value={fDivision} onChange={(e) => setFDivision(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm" data-testid="leads-division-filter">
+          <select aria-label={`Filter by ${divisionLabel.toLowerCase()}`} value={fDivision} onChange={(e) => setFDivision(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm" data-testid="leads-division-filter">
             <option value="All">All divisions</option>
             {divisions.map((d) => <option key={d.id} value={d.slug}>{d.slug}</option>)}
           </select>
@@ -357,17 +500,16 @@ export default function Leads() {
             <table className="w-full text-sm">
               <thead className="bg-[var(--color-surface-muted)]">
                 <tr className="text-[11px] uppercase tracking-wider text-[var(--color-text-muted)]">
-                  <th className="hidden lg:table-cell text-left font-semibold px-4 py-2.5">Date</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Name</th>
-                  <th className="hidden md:table-cell text-left font-semibold px-4 py-2.5">Phone</th>
-                  <th className="hidden lg:table-cell text-left font-semibold px-4 py-2.5">Source</th>
-                  <th className="hidden lg:table-cell text-left font-semibold px-4 py-2.5">Reference</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Stage</th>
-                  <th className="hidden md:table-cell text-left font-semibold px-4 py-2.5">Follow up</th>
-                  <th className="hidden lg:table-cell text-left font-semibold px-4 py-2.5">Attended by</th>
-                  <th className="text-right font-semibold px-4 py-2.5">Value</th>
+                  <th className="hidden lg:table-cell text-center font-semibold px-4 py-2.5">Date</th>
+                  <th className="text-center font-semibold px-4 py-2.5">Name</th>
+                  <th className="hidden md:table-cell text-center font-semibold px-4 py-2.5">Phone</th>
+                  <th className="hidden lg:table-cell text-center font-semibold px-4 py-2.5">Reference</th>
+                  <th className="text-center font-semibold px-4 py-2.5">Stage</th>
+                  <th className="hidden md:table-cell text-center font-semibold px-4 py-2.5">Follow up</th>
+                  <th className="hidden lg:table-cell text-center font-semibold px-4 py-2.5">Attended by</th>
+                  <th className="text-center font-semibold px-4 py-2.5">Value</th>
                   {customFieldDefs.filter((d) => d.show_table).map((d) => (
-                    <th key={d.key} className="hidden lg:table-cell text-left font-semibold px-4 py-2.5">{d.label}</th>
+                    <th key={d.key} className="hidden lg:table-cell text-center font-semibold px-4 py-2.5">{d.label}</th>
                   ))}
                   <th></th>
                 </tr>
@@ -396,7 +538,7 @@ export default function Leads() {
                     <tr key={l.id} className="border-t border-[var(--color-border)] hover:bg-[var(--color-surface-muted)]/50">
                       <td className="hidden lg:table-cell px-4 py-3 text-[var(--color-text-muted)] whitespace-nowrap">{fmtDate(l.date)}</td>
                       <td className="px-4 py-3">
-                        <button type="button" onClick={() => setLogLead(l)} className="font-medium text-left hover:underline">{l.name}</button>
+                        <button type="button" onClick={() => setLogLead(l)} className="font-medium text-left hover:underline">{leadDisplayName(l)}</button>
                         <div className="flex flex-wrap items-center gap-1 mt-0.5">
                           {l.division && <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-primary-soft)] text-[var(--color-primary)] font-semibold">{l.division}</span>}
                           {l.priority && PRIORITY_TONE[l.priority] && <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${PRIORITY_TONE[l.priority]}`}>{l.priority}</span>}
@@ -411,7 +553,6 @@ export default function Leads() {
                       <td className="hidden md:table-cell px-4 py-3 font-mono text-xs text-[var(--color-text-muted)]">
                         {l.phone && <span className="inline-flex items-center gap-1"><Phone size={11} className="text-[var(--color-text-muted)]" />{l.phone}</span>}
                       </td>
-                      <td className="hidden lg:table-cell px-4 py-3 text-[var(--color-text-muted)]">{l.source}</td>
                       <td className="hidden lg:table-cell px-4 py-3 text-[var(--color-text-muted)]">{l.reference}</td>
                       <td className="px-4 py-3">
                         <select aria-label={`Stage of ${l.name || "lead"}`} value={l.stage || "New"} onChange={(e) => updateStage(l, e.target.value).catch(() => {})} disabled={!canEdit} className="px-2 py-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-xs disabled:opacity-60 disabled:cursor-not-allowed" title={!canEdit ? "You don't have permission to change a lead's stage" : !isKnownStage(l.stage) ? "Legacy/imported value — pick a stage to normalize it" : undefined}>
@@ -459,7 +600,7 @@ export default function Leads() {
                   );
                 })}
                 {!loading && filtered.length === 0 && (
-                  <tr><td colSpan={10 + customFieldDefs.filter((d) => d.show_table).length}>
+                  <tr><td colSpan={9 + customFieldDefs.filter((d) => d.show_table).length}>
                     <EmptyState icon={Sparkles} title="No leads yet" hint="New leads you add or capture will show up here." />
                   </td></tr>
                 )}
@@ -471,29 +612,84 @@ export default function Leads() {
       </div>
 
       {show && (
-        <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center sm:p-4" onClick={() => setShow(false)}>
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center sm:p-4" onClick={attemptClose}>
           <div className="bg-[var(--color-surface)] rounded-t-2xl sm:rounded-xl border border-[var(--color-border)] w-full max-w-xl shadow-2xl max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between px-5 py-4 border-b">
               <h3 className="font-heading font-semibold text-lg">{editing ? "Edit Lead" : "New Lead"}</h3>
-              <button onClick={() => setShow(false)} className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)]"><X size={16} /></button>
+              <button onClick={attemptClose} className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)]"><X size={16} /></button>
             </div>
             <div className="px-5 pt-4">
               <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Search Existing Customer</label>
-              <CustomerResolver onSelect={(c) => setForm({ ...form, name: c.name, phone: c.phone, customer_id: c.id })} />
+              <CustomerResolver onSelect={(c) => setForm({ ...form, ...splitLegacyName(c.name), name: c.name, phone: c.phone, customer_id: c.id })} />
             </div>
             <div className="p-5 grid grid-cols-2 gap-4">
               <Fld l="Date" t="date" v={form.date} oc={(v) => setForm({ ...form, date: v })} />
-              <Fld l="Name" v={form.name} oc={(v) => setForm({ ...form, name: v })} t2="lf-name" />
-              <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Phone</label>
-                <input
-                  value={form.phone}
-                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                  placeholder="9876543210 or +919876543210"
-                  className={`w-full px-3 py-2 rounded-lg border bg-[var(--color-surface)] text-sm outline-none ${phoneCheck.valid ? "border-[var(--color-border)] focus:border-[var(--color-primary)]" : "border-[var(--color-danger)] focus:border-[var(--color-danger)]"}`}
-                  data-testid="lf-phone"
-                />
+              <div />
+              <div className="relative">
+                <Fld l="First Name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="lf-first-name" />
+              </div>
+              <div className="relative">
+                <Fld l="Surname *" v={form.surname} oc={(v) => setForm({ ...form, surname: v })} t2="lf-surname" />
+                {showNameMatches && (
+                  <div className="absolute z-20 mt-1 left-0 right-0 bg-white border border-[var(--color-border)] rounded-lg shadow-lg max-h-56 overflow-y-auto" data-testid="lf-name-matches">
+                    {nameMatches.map((c) => (
+                      <button key={c.id} type="button" onClick={() => pickNameMatch(c)}
+                        className="w-full text-left px-3 py-2 hover:bg-[var(--color-surface-muted)] border-b border-[var(--color-border)] last:border-0"
+                        data-testid={`lf-name-match-${c.id}`}>
+                        <div className="text-sm font-medium">{c.name}</div>
+                        <div className="text-xs font-mono text-[var(--color-text-muted)]">{c.phone}</div>
+                      </button>
+                    ))}
+                    <button type="button" onClick={() => setShowNameMatches(false)}
+                      className="w-full text-left px-3 py-2 text-xs text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)]">
+                      None of these
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="col-span-2">
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Phone {!form.check_with_manager && "*"}</label>
+                <div className="flex gap-2">
+                  <select
+                    aria-label="Phone country code"
+                    value={form.phone_country_code || "+91"}
+                    onChange={(e) => setForm({ ...form, phone_country_code: e.target.value })}
+                    className="px-2 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm w-28"
+                    data-testid="lf-phone-cc"
+                  >
+                    {COUNTRY_CODES.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}
+                  </select>
+                  <input
+                    value={form.phone}
+                    onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                    placeholder={form.phone_country_code === "+91" ? "9876543210 or +919876543210" : "Phone number"}
+                    className={`flex-1 px-3 py-2 rounded-lg border bg-[var(--color-surface)] text-sm outline-none ${phoneCheck.valid ? "border-[var(--color-border)] focus:border-[var(--color-primary)]" : "border-[var(--color-danger)] focus:border-[var(--color-danger)]"}`}
+                    data-testid="lf-phone"
+                  />
+                </div>
                 {!phoneCheck.valid && <div className="text-[11px] text-[var(--color-danger)] mt-1" data-testid="lf-phone-error">{phoneCheck.message}</div>}
+                <label className="flex items-center gap-2 mt-2 text-xs text-[var(--color-text-muted)]">
+                  <input type="checkbox" checked={!!form.check_with_manager}
+                    onChange={(e) => setForm({ ...form, check_with_manager: e.target.checked })}
+                    data-testid="lf-check-with-manager" />
+                  Check with manager (phone not available yet)
+                </label>
+                {phoneSuggestion && (
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs bg-amber-50 border border-amber-200 rounded-lg px-3 py-2" data-testid="lf-phone-suggestion">
+                    <span>This phone is already saved as <strong>{phoneSuggestion.name}</strong>. Use that name?</span>
+                    <div className="flex gap-3 shrink-0">
+                      <button type="button" className="font-semibold text-[var(--color-primary)] hover:underline"
+                        onClick={() => { setForm((f) => ({ ...f, ...splitLegacyName(phoneSuggestion.name) })); setPhoneSuggestion(null); }}
+                        data-testid="lf-phone-suggestion-use">
+                        Use this name
+                      </button>
+                      <button type="button" className="text-[var(--color-text-muted)] hover:underline"
+                        onClick={() => setPhoneSuggestion(null)} data-testid="lf-phone-suggestion-dismiss">
+                        Keep mine
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Source</label>
@@ -559,8 +755,8 @@ export default function Leads() {
               )}
               <Fld l="Reference *" v={form.reference} oc={(v) => setForm({ ...form, reference: v })} />
               <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Division</label>
-                <select aria-label="Division" value={form.division || ""} onChange={(e) => setForm({ ...form, division: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm" data-testid="lf-division">
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">{divisionLabel}</label>
+                <select aria-label={divisionLabel} value={form.division || ""} onChange={(e) => setForm({ ...form, division: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm" data-testid="lf-division">
                   <option value="">— Select —</option>
                   {divisions.map((d) => <option key={d.id} value={d.slug}>{d.slug}</option>)}
                 </select>
@@ -572,7 +768,9 @@ export default function Leads() {
                 {!waCheck.valid && <div className="text-[11px] text-[var(--color-danger)] mt-1">{waCheck.message}</div>}
               </div>
               <Fld l="Email" t="email" v={form.email || ""} oc={(v) => setForm({ ...form, email: v })} t2="lf-email" />
-              <Fld l="Location / Area" v={form.location || ""} oc={(v) => setForm({ ...form, location: v })} t2="lf-location" />
+              <Fld l="Location *" v={form.location || ""} oc={(v) => setForm({ ...form, location: v })} t2="lf-location" />
+              <Fld l="Address (full)" v={form.address || ""} oc={(v) => setForm({ ...form, address: v })} cls="col-span-2" t2="lf-address" />
+              <Fld l="Map Link / Pin" v={form.map_link || ""} oc={(v) => setForm({ ...form, map_link: v })} cls="col-span-2" placeholder="https://maps.app.goo.gl/… or a dropped-pin link" t2="lf-map-link" />
               <Fld l="Requirement" v={form.requirement || ""} oc={(v) => setForm({ ...form, requirement: v })} cls="col-span-2" t2="lf-requirement" />
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Priority</label>
@@ -615,7 +813,13 @@ export default function Leads() {
               </div>
               <StarRating label="Confidence" testId="lead-confidence" value={form.confidence_level}
                 onChange={(pct) => setForm({ ...form, confidence_level: pct })} />
-              <Fld l="Estimated budget / value (₹)" t="number" v={form.value} oc={(v) => setForm({ ...form, value: parseFloat(v) || 0 })} />
+              <div>
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Estimated budget / value (₹)</label>
+                <CurrencyInput value={form.value} onChange={(n) => setForm({ ...form, value: n })}
+                  placeholder="e.g. 10.1L or 1.2Cr"
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm outline-none focus:border-[var(--color-primary)]"
+                  testId="lf-value" />
+              </div>
               <div className="col-span-2">
                 <RemarksTimeline
                   entries={form.remarks_history}
@@ -633,10 +837,26 @@ export default function Leads() {
               ))}
             </div>
             <div className="px-5 py-4 border-t flex justify-end gap-2">
-              <button className="btn-ghost" onClick={() => setShow(false)}>Cancel</button>
+              <button className="btn-ghost" onClick={attemptClose}>Cancel</button>
               <button className="btn-primary disabled:opacity-60" onClick={save} disabled={saving || !phoneCheck.valid} data-testid="lead-save">
                 {saving ? "Saving…" : editing ? "Save Changes" : "Add Lead"}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {abandonPrompt && (
+        <div className="fixed inset-0 bg-black/60 z-[60] flex items-center justify-center p-4" onClick={() => setAbandonPrompt(false)}>
+          <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] w-full max-w-sm shadow-2xl p-5" onClick={(e) => e.stopPropagation()} data-testid="lead-abandon-prompt">
+            <h4 className="font-heading font-semibold text-base mb-1">Save this lead?</h4>
+            <p className="text-sm text-[var(--color-text-muted)] mb-4">You've started a new lead but haven't saved it. Save what you have as a draft, or discard it.</p>
+            <div className="flex flex-col gap-2">
+              <button className="btn-primary disabled:opacity-60" onClick={saveDraft} disabled={draftSaving} data-testid="lead-abandon-save-draft">
+                {draftSaving ? "Saving…" : "Save as draft"}
+              </button>
+              <button className="btn-ghost text-[var(--color-danger)]" onClick={discardDraft} data-testid="lead-abandon-discard">Discard</button>
+              <button className="btn-ghost" onClick={() => setAbandonPrompt(false)} data-testid="lead-abandon-keep-editing">Keep editing</button>
             </div>
           </div>
         </div>
@@ -646,7 +866,7 @@ export default function Leads() {
         <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center sm:p-4" onClick={closeLog}>
           <div className="bg-[var(--color-surface)] rounded-t-2xl sm:rounded-xl border border-[var(--color-border)] w-full max-w-xl shadow-2xl max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between px-5 py-4 border-b">
-              <h3 className="font-heading font-semibold text-lg">{logLead.name}</h3>
+              <h3 className="font-heading font-semibold text-lg">{leadDisplayName(logLead)}</h3>
               <button onClick={closeLog} className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)]" aria-label="Close"><X size={16} /></button>
             </div>
             <div className="p-4 sm:p-5 space-y-4">
@@ -692,7 +912,15 @@ export default function Leads() {
       {quickAdd && (
         <FormDialog module="lead" endpoint="leads" title="Quick add lead" onClose={() => setQuickAdd(false)} onSaved={() => load()}
                     fullFormLabel="Open full form"
-                    onOpenFullForm={(v) => { setQuickAdd(false); setEditing(null); setArchDraft(null); setForm({ ...empty, ...Object.fromEntries(Object.entries(v).filter(([k, x]) => !k.startsWith("custom:") && x !== "")) }); setShow(true); }} />
+                    onOpenFullForm={(v) => {
+                      setQuickAdd(false); setEditing(null); setArchDraft(null);
+                      const clean = Object.fromEntries(Object.entries(v).filter(([k, x]) => !k.startsWith("custom:") && x !== ""));
+                      // Quick Add is still a single Name field (forms-engine config) — split
+                      // it so the full form's now-mandatory First Name/Surname aren't blank.
+                      const legacy = splitLegacyName(clean.name);
+                      setForm({ ...empty, ...clean, first_name: clean.first_name || legacy.first_name, surname: clean.surname || legacy.surname });
+                      setShow(true);
+                    }} />
       )}
       {detailLead && (
         <FormDialog module="lead" endpoint="leads" record={detailLead} title={`Details — ${detailLead.name || "lead"}`} onClose={() => setDetailLead(null)} onSaved={() => load()} />
@@ -701,11 +929,11 @@ export default function Leads() {
   );
 }
 
-function Fld({ l, v, oc, t = "text", cls = "", t2, min }) {
+function Fld({ l, v, oc, t = "text", cls = "", t2, min, placeholder }) {
   return (
     <div className={cls}>
       <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">{l}</label>
-      <input type={t} value={v} min={min} onChange={(e) => oc(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm outline-none focus:border-[var(--color-primary)]" data-testid={t2} />
+      <input type={t} value={v} min={min} placeholder={placeholder} onChange={(e) => oc(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm outline-none focus:border-[var(--color-primary)]" data-testid={t2} />
     </div>
   );
 }

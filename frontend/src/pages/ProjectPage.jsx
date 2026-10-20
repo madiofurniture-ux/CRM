@@ -62,7 +62,7 @@ export default function ProjectPage() {
       <div className="p-4 sm:p-6 space-y-4" data-testid="project-page">
         <nav className="text-xs text-[var(--color-text-muted)] flex items-center gap-1 flex-wrap" aria-label="Breadcrumb">
           <Link to="/customers" className="hover:underline">Customers</Link> <ChevronRight size={12} />
-          {c ? <Link to={`/customers/${c.id}`} className="hover:underline">{c.name}</Link> : <span>{p?.customer || "…"}</span>}
+          {c ? <Link to={`/customers/${c.public_id || c.id}`} className="hover:underline">{c.name}</Link> : <span>{p?.customer || "…"}</span>}
           <ChevronRight size={12} /> <span className="text-[var(--color-text)]">{p ? (p.project_name || p.project_no) : "…"}</span>
         </nav>
 
@@ -94,7 +94,7 @@ export default function ProjectPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <div className="text-[11px] uppercase tracking-wide text-[var(--color-text-muted)]">Customer</div>
-                        <Link to={`/customers/${c.id}`} className="font-medium text-[var(--color-primary)]">{c.name}</Link>
+                        <Link to={`/customers/${c.public_id || c.id}`} className="font-medium text-[var(--color-primary)]">{c.name}</Link>
                         {c.code && <span className="ml-1.5 text-[11px] font-mono text-[var(--color-text-muted)]">{c.code}</span>}
                         <div className="text-xs text-[var(--color-text-muted)]">{[c.company, c.email].filter(Boolean).join(" · ")}</div>
                       </div>

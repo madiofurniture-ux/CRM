@@ -9,6 +9,7 @@ import { inrFull, fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import { usePrivacyMode } from "@/context/PrivacyModeContext";
+import CurrencyInput from "@/components/CurrencyInput";
 import {
   Plus, ArrowDownCircle, ArrowUpCircle, Download, Trash2, X, Wallet,
   Check, Ban, Briefcase, Smartphone,
@@ -386,8 +387,8 @@ export default function Cashbook() {
                   {projects.map((p) => <option key={p.id} value={p.id}>{p.project_no || p.customer}</option>)}
                 </select>
               </div>
-              <Field label="Opening Balance" type="number" value={bookForm.initial_balance} onChange={(v) => setBookForm({ ...bookForm, initial_balance: v })} />
-              <Field label="Imprest Limit (0 = none)" type="number" value={bookForm.imprest_limit} onChange={(v) => setBookForm({ ...bookForm, imprest_limit: v })} />
+              <Field label="Opening Balance" type="currency" value={bookForm.initial_balance} onChange={(v) => setBookForm({ ...bookForm, initial_balance: v })} />
+              <Field label="Imprest Limit (0 = none)" type="currency" value={bookForm.imprest_limit} onChange={(v) => setBookForm({ ...bookForm, imprest_limit: v })} />
               <label className="flex items-center gap-2 text-sm">
                 <input type="checkbox" checked={bookForm.strict_overdraft} onChange={(e) => setBookForm({ ...bookForm, strict_overdraft: e.target.checked })} />
                 Block expenses that would overdraw this wallet
@@ -408,7 +409,7 @@ export default function Cashbook() {
               <button onClick={() => setDrawer(null)}><X size={16} /></button>
             </div>
             <div className="space-y-3">
-              <Field label="Amount *" type="number" value={entryForm.amount} onChange={(v) => setEntryForm({ ...entryForm, amount: v })} />
+              <Field label="Amount *" type="currency" value={entryForm.amount} onChange={(v) => setEntryForm({ ...entryForm, amount: v })} />
               {drawer === "CASH_OUT" && (
                 <div>
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Category</label>
@@ -513,8 +514,13 @@ function Field({ label, value, onChange, type = "text" }) {
   return (
     <div>
       <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">{label}</label>
-      <input type={type} value={value} onChange={(e) => onChange(e.target.value)}
-        className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" />
+      {type === "currency" ? (
+        <CurrencyInput value={value} onChange={(n) => onChange(n)}
+          className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" />
+      ) : (
+        <input type={type} value={value} onChange={(e) => onChange(e.target.value)}
+          className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" />
+      )}
     </div>
   );
 }

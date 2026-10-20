@@ -6,14 +6,16 @@ import StageProgressBar from "@/components/StageProgressBar";
 import LogTimeline from "@/components/LogTimeline";
 import AttachmentPanel from "@/components/AttachmentPanel";
 import ProductPicker, { StockBadge, rateFromMrp } from "@/components/ProductPicker";
+import ProductGallery from "@/components/ProductGallery";
 import { downloadPdf } from "@/lib/pdf";
 import api, { formatApiError } from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import { shrinkImage } from "@/lib/image";
+import CurrencyInput from "@/components/CurrencyInput";
 import usePicklists from "@/hooks/usePicklists";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
-import { ChevronLeft, Plus, Trash2, ArrowRightCircle, GitBranch, FileDown, SlidersHorizontal, FolderPlus, ImagePlus, X } from "lucide-react";
+import { ChevronLeft, Plus, Trash2, ArrowRightCircle, GitBranch, FileDown, SlidersHorizontal, FolderPlus, ImagePlus, X, LayoutGrid } from "lucide-react";
 
 // Full detail workspace for one quote: line-item builder, discount + approval, versions.
 export default function QuoteWorkspace() {
@@ -25,6 +27,7 @@ export default function QuoteWorkspace() {
   const [pipeline, setPipeline] = useState(null);
   const [tab, setTab] = useState("lines");
   const [busy, setBusy] = useState(false);
+  const [gallery, setGallery] = useState(false);
   const lineTimers = useRef({});   // per-line debounce timers, kept across renders
   const [stock, setStock] = useState({});   // sku -> live stock for inventory-linked lines
   // Group new lines are added under (a floor, a room, "Doors"); groups that
@@ -142,22 +145,37 @@ export default function QuoteWorkspace() {
   };
   // A product from inventory becomes a priced line; MRP includes GST, so the
   // pre-GST rate is used because the quote adds GST on its total.
-  const addProduct = async (item) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const taxPct = q.tax_pct ?? 18;
-      await api.post("/quote-lines", {
-        quote_id: id, version: q.version || 1, w: 0, h: 0, qty: 1, group: curGroup, model_no: item.model_no || "",
+  const postProduct = (item, qty = 1) => {
+    const taxPct = q.tax_pct ?? 18;
+    return api.post("/quote-lines", {
+        quote_id: id, version: q.version || 1, w: 0, h: 0, qty, group: curGroup, model_no: item.model_no || "",
         description: [item.name, item.model_no, item.material_finish].filter(Boolean).join(" · "),
         rate: rateFromMrp(item.mrp, item.gst_pct ?? taxPct), sku: item.sku, unit: item.unit, hsn: item.hsn,
         price_auto: true,           // the server prices it from the item's quantity breaks
         // Same basis as the rate (before GST): the price-list quotation prints both.
         mrp: rateFromMrp(item.mrp, item.gst_pct ?? taxPct),
       });
+  };
+  const addProduct = async (item) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await postProduct(item, 1);
       if (!item.virtual && item.available <= 0) toast.warning(`${item.name}: none available in stock right now`);
       await load();
     } finally { setBusy(false); }
+  };
+  // Several products chosen by picture, each with its quantity, added in one go.
+  const addFromGallery = async (chosen) => {
+    setBusy(true);
+    try {
+      for (const { item, qty } of chosen) await postProduct(item, qty);       // one by one: lines keep the order chosen
+      const short = chosen.filter(({ item, qty }) => !item.virtual && Number(item.available ?? 0) < qty);
+      if (short.length) toast.warning(`Not enough in stock for: ${short.map(({ item }) => item.name).join(", ")}`);
+      toast.success(`${chosen.length} product${chosen.length > 1 ? "s" : ""} added`);
+      await load();
+    } catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't add the products"); }
+    finally { setBusy(false); }
   };
 
   const setPrintLayout = async (value) => {
@@ -323,6 +341,9 @@ export default function QuoteWorkspace() {
                   </select>
                   <button onClick={addGroup} className="btn-ghost" data-testid="quote-add-group"><FolderPlus size={14} /> Add group</button>
                   <ProductPicker onPick={addProduct} className="w-56 md:w-72" testId="quote-product-picker" />
+                  <button onClick={() => setGallery(true)} disabled={busy} className="btn-ghost disabled:opacity-60" data-testid="quote-open-gallery">
+                    <LayoutGrid size={14} /> Pictures
+                  </button>
                   <button onClick={addLine} disabled={busy} className="btn-ghost disabled:opacity-60"><Plus size={14} /> Add line</button>
                 </div>
               </div>
@@ -373,14 +394,14 @@ export default function QuoteWorkspace() {
                         <td className="px-3 py-2 text-right font-mono text-[var(--ink-3)]">{(l.sft || 0).toFixed(2)}</td>
                         {showMfg && (
                           <td className="px-3 py-2 w-24 bg-[var(--warn-soft)]/30">
-                            <I t="number" v={l.cost_rate || ""} oc={(v) => {
+                            <I t="currency" v={l.cost_rate || ""} oc={(v) => {
                               const cost = parseFloat(v) || 0;
                               patchLine(l, { cost_rate: cost, rate_auto: cost > 0, ...(cost > 0 ? { rate: Math.round(cost * markup * 100) / 100 } : {}) });
                             }} right testId={`quote-line-mfg-${l.id}`} />
                             <MarginHint line={l} markup={markup} onAuto={() => patchLine(l, { rate_auto: true, rate: Math.round(l.cost_rate * markup * 100) / 100 })} />
                           </td>
                         )}
-                        <td className="px-3 py-2 w-24"><I t="number" v={l.rate} oc={(v) => patchLine(l, { rate: parseFloat(v) || 0, price_auto: false, rate_auto: false })} right testId={`quote-line-rate-${l.id}`} />
+                        <td className="px-3 py-2 w-24"><I t="currency" v={l.rate} oc={(v) => patchLine(l, { rate: parseFloat(v) || 0, price_auto: false, rate_auto: false })} right testId={`quote-line-rate-${l.id}`} />
                           {l.sku && !l.price_auto && stock[l.sku]?.price_tiers?.length > 0 && (
                             <button type="button" className="text-[10px] text-[var(--brand)]" onClick={() => patchLine(l, { price_auto: true })}
                                     title="Price this line from the item's quantity pricing again">use qty price</button>
@@ -460,6 +481,7 @@ export default function QuoteWorkspace() {
 
         {tab === "attachments" && <AttachmentPanel entity="quote" itemId={q.id} />}
       </div>
+    {gallery && <ProductGallery title="Add products by picture" onClose={() => setGallery(false)} onAdd={addFromGallery} testId="quote-gallery" />}
     </>
   );
 }
@@ -552,9 +574,9 @@ function LineRows({ line, mm, specFields, patchLine, groups, onPicture, showMrp,
             {showMrp && (
               <label className="inline-flex items-center gap-1 text-[var(--ink-3)]" title="List price before GST, printed beside the offer price (the rate)">
                 MRP ₹
-                <input type="number" value={line.mrp || ""} onChange={(e) => patchLine(line, { mrp: parseFloat(e.target.value) || 0 })}
+                <CurrencyInput value={line.mrp || ""} onChange={(n) => patchLine(line, { mrp: n })}
                        className="w-24 px-1.5 py-0.5 rounded border border-[var(--border)] bg-white text-xs text-right text-[var(--ink)]"
-                       data-testid={`quote-line-mrp-${line.id}`} />
+                       testId={`quote-line-mrp-${line.id}`} />
                 {line.mrp > line.rate && line.rate > 0 && <span className="text-[var(--moss)]">save {Math.round(100 * (line.mrp - line.rate) / line.mrp)}%</span>}
               </label>
             )}
@@ -646,12 +668,12 @@ function TotalsBar({ ws, preset, onSave, busy, transportLabel }) {
           </div>
           {mode === "pct"
             ? <input type="number" value={pct} onChange={(e) => setPct(parseFloat(e.target.value) || 0)} className={box} data-testid="quote-discount-pct" />
-            : <input type="number" value={discount} onChange={(e) => setDiscount(parseFloat(e.target.value) || 0)} className={box} data-testid="quote-discount" />}
+            : <CurrencyInput value={discount} onChange={(n) => setDiscount(n)} className={box} testId="quote-discount" />}
           {mode === "pct" && t.discount > 0 && <div className="text-[11px] font-mono text-[var(--ink-2)] mt-0.5">= {inrFull(t.discount)}</div>}
         </div>
         <div>
           <label className="text-[10px] uppercase tracking-widest font-semibold text-[var(--ink-3)] block mb-1">{transportLabel}</label>
-          <input type="number" value={transport} onChange={(e) => setTransport(parseFloat(e.target.value) || 0)} data-testid="quote-transport" className={box} />
+          <CurrencyInput value={transport} onChange={(n) => setTransport(n)} testId="quote-transport" className={box} />
           {preset.tax_transport && t.transport > 0 && <div className="text-[11px] text-[var(--ink-3)] mt-0.5">GST applies to it too</div>}
         </div>
         <div>
@@ -687,7 +709,9 @@ function Cell({ label, value, strong }) {
   );
 }
 function I({ v, oc, t = "text", right, testId }) {
-  return <input type={t} value={v ?? ""} onChange={(e) => oc(e.target.value)} data-testid={testId} className={`w-full px-2 py-1 rounded border border-[var(--border)] bg-white text-xs outline-none focus:border-[var(--brand)] ${right ? "text-right font-mono" : ""}`} />;
+  const cls = `w-full px-2 py-1 rounded border border-[var(--border)] bg-white text-xs outline-none focus:border-[var(--brand)] ${right ? "text-right font-mono" : ""}`;
+  if (t === "currency") return <CurrencyInput value={v} onChange={(n) => oc(String(n))} testId={testId} className={cls} />;
+  return <input type={t} value={v ?? ""} onChange={(e) => oc(e.target.value)} data-testid={testId} className={cls} />;
 }
 
 

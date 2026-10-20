@@ -12,7 +12,7 @@ const blankDivision = () => ({
 /** Shared Divisions master-data manager — the single place these get
  * created/edited/deleted. Every other screen's division dropdown just
  * consumes the resulting list, same as how Locations work in LocationsManager. */
-export default function DivisionsManager({ divisions, onChange, onSaved }) {
+export default function DivisionsManager({ divisions, onChange, divisionLabel, onLabelChange, onSaved }) {
   const [saving, setSaving] = useState(false);
 
   const updateDivision = (id, patch) => onChange(divisions.map((d) => (d.id === id ? { ...d, ...patch } : d)));
@@ -28,10 +28,11 @@ export default function DivisionsManager({ divisions, onChange, onSaved }) {
     setSaving(true);
     try {
       const clean = divisions.map(({ _milestones_text, ...d }) => d); // eslint-disable-line no-unused-vars
-      const { data } = await api.put("/settings/business-profile", { divisions: clean });
+      const { data } = await api.put("/settings/business-profile", { divisions: clean, division_label: divisionLabel || "Division" });
       onChange(data.divisions);
+      onLabelChange?.(data.division_label);
       // Refresh the app-wide roster too, so every other screen's division
-      // dropdowns pick the change up without a page reload.
+      // dropdowns/labels pick the change up without a page reload.
       await onSaved?.();
       toast.success("Divisions saved");
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); }
@@ -48,6 +49,14 @@ export default function DivisionsManager({ divisions, onChange, onSaved }) {
         <button onClick={addDivision} disabled={!divisions} className="btn-ghost text-xs" data-testid="division-add">
           <Plus size={14} /> Add Division
         </button>
+      </div>
+
+      <div className="max-w-xs">
+        <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">What to call "Division" in this CRM</label>
+        <input value={divisionLabel ?? ""} onChange={(e) => onLabelChange?.(e.target.value)} placeholder="Division"
+          className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)]"
+          data-testid="division-label-input" />
+        <div className="text-xs text-[var(--ink-3)] mt-1">Relabels the word everywhere it appears (filters, forms, columns). The divisions themselves — Furniture, MAP, D&amp;W — don't change.</div>
       </div>
 
       {!divisions && <div className="text-sm text-[var(--ink-3)]">Loading…</div>}

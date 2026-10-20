@@ -4,11 +4,15 @@ import api from "@/lib/api";
 import { fmtDate } from "@/lib/format";
 import { useAuth } from "@/context/AuthContext";
 import { Hash, Send, AtSign, MessageCircle, Users } from "lucide-react";
+import { usePresence, PresenceDot, STATUS, MY_CHOICES, setMyStatus, lastSeenText } from "@/lib/presence";
 
 const POLL_MS = 15000;
 
 export default function Discussions() {
   const { user } = useAuth();
+  const { rows: team } = usePresence();
+  const statusOf = (id) => team.find((r) => r.user_id === id);
+  const myManual = team.find((r) => r.me)?.manual || "";
   const [mode, setMode] = useState("channels"); // "channels" | "dms"
 
   // ---- channels ----
@@ -127,7 +131,7 @@ export default function Discussions() {
 
   return (
     <div className="flex flex-col h-screen">
-      <Topbar title={mode === "channels" ? "Team Board" : "Direct Messages"} />
+      <Topbar title={mode === "channels" ? "Discussion Board" : "Direct Messages"} />
 
       <div className="flex items-center gap-1 px-3 py-2 border-b border-[var(--border)] bg-[var(--surface)] shrink-0">
         <button onClick={() => setMode("channels")}
@@ -142,6 +146,14 @@ export default function Discussions() {
           data-testid="mode-dms">
           <MessageCircle size={13} /> Direct Messages
         </button>
+        <label className="ml-auto flex items-center gap-1.5 text-xs text-[var(--ink-3)]">
+          <PresenceDot status={team.find((r) => r.me)?.status || "online"} />
+          <span className="hidden sm:inline">My status</span>
+          <select value={myManual} onChange={(e) => setMyStatus(e.target.value)} aria-label="My status"
+                  className="px-2 py-1 rounded-md border border-[var(--border)] bg-white text-xs text-[var(--ink)]" data-testid="discussions-my-status">
+            {MY_CHOICES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select>
+        </label>
       </div>
 
       {mode === "channels" ? (
@@ -154,6 +166,16 @@ export default function Discussions() {
                 <Hash size={13} /> {c}
               </button>
             ))}
+            <div className="pt-4 mt-3 border-t border-[var(--border-light)]">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-3)] mb-1.5 px-1">Team</div>
+              {team.filter((r) => !r.me).map((r) => (
+                <button key={r.user_id} onClick={() => { setMode("dms"); openDm(r.user_id, r.name); }}
+                        className="w-full text-left px-2 py-1 rounded-lg text-xs flex items-center gap-1.5 text-[var(--ink-2)] hover:bg-[var(--surface-2)]"
+                        title={r.status === "offline" ? lastSeenText(r.last_seen) : r.label} data-testid={`channel-team-${r.user_id}`}>
+                  <PresenceDot status={r.status} /> <span className="truncate">{r.name}</span>
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="flex-1 flex flex-col min-w-0">
@@ -228,11 +250,17 @@ export default function Discussions() {
                 className={`w-full text-left px-3 py-2.5 border-b border-[var(--border-light)] flex items-center gap-2.5 ${
                   activeDm?.id === c.id ? "bg-[var(--brand-soft)]" : "hover:bg-[var(--surface-2)]"}`}
               >
-                <div className="w-9 h-9 rounded-full bg-[var(--brand)] text-white flex items-center justify-center text-xs font-bold shrink-0">
-                  {c.name?.slice(0, 2).toUpperCase()}
+                <div className="relative shrink-0">
+                  <div className="w-9 h-9 rounded-full bg-[var(--brand)] text-white flex items-center justify-center text-xs font-bold">
+                    {c.name?.slice(0, 2).toUpperCase()}
+                  </div>
+                  {statusOf(c.id) && <PresenceDot status={statusOf(c.id).status} className="absolute -bottom-0.5 -right-0.5" />}
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-medium text-[var(--ink)] truncate">{c.name}</div>
+                  {statusOf(c.id) && statusOf(c.id).status !== "offline" && (
+                    <div className="text-[10px] text-[var(--ink-3)]">{statusOf(c.id).label}</div>
+                  )}
                   <div className="text-xs text-[var(--ink-3)] truncate">{c.last_text || "No messages yet"}</div>
                 </div>
               </button>
@@ -246,8 +274,12 @@ export default function Discussions() {
               </div>
             ) : (
               <>
-                <div className="px-4 py-2.5 border-b border-[var(--border)] font-semibold text-sm text-[var(--ink)]">
+                <div className="px-4 py-2.5 border-b border-[var(--border)] font-semibold text-sm text-[var(--ink)] flex items-center gap-2">
+                  {statusOf(activeDm.id) && <PresenceDot status={statusOf(activeDm.id).status} />}
                   {activeDm.name}
+                  <span className="text-xs font-normal text-[var(--ink-3)]">
+                    {statusOf(activeDm.id) ? (statusOf(activeDm.id).status === "offline" ? lastSeenText(statusOf(activeDm.id).last_seen) : STATUS[statusOf(activeDm.id).status]?.label) : ""}
+                  </span>
                 </div>
                 <div className="flex-1 overflow-y-auto p-4 space-y-2 bg-[var(--surface-2)]/40">
                   {dmMessages.length === 0 && (

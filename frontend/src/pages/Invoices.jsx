@@ -1,4 +1,5 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useRef, useState, useMemo } from "react";
+import { newRequestId } from "@/lib/requestId";
 import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
 import api from "@/lib/api";
@@ -8,6 +9,7 @@ import { toast } from "sonner";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
+import CurrencyInput from "@/components/CurrencyInput";
 
 const COLUMNS = [
   { key: "invoice_no", label: "Invoice no", type: "text" },
@@ -314,7 +316,7 @@ export default function Invoices() {
                               {UNIT_OPTIONS.map((u) => <option key={u} value={u}>{u}</option>)}
                             </select>
                           </td>
-                          <td className="p-1"><input type="number" value={it.rate} onChange={(e) => setItem(i, "rate", parseFloat(e.target.value) || 0)} className="w-full px-2 py-1.5 rounded border border-[var(--border)] text-sm text-right font-mono" data-testid={`inv-item-rate-${i}`} /></td>
+                          <td className="p-1"><CurrencyInput value={it.rate} onChange={(n) => setItem(i, "rate", n)} className="w-full px-2 py-1.5 rounded border border-[var(--border)] text-sm text-right font-mono" testId={`inv-item-rate-${i}`} /></td>
                           <td className="p-1"><input type="number" value={it.discount_pct} onChange={(e) => setItem(i, "discount_pct", parseFloat(e.target.value) || 0)} className="w-full px-2 py-1.5 rounded border border-[var(--border)] text-sm text-right font-mono" /></td>
                           <td className="p-1">
                             {/* Quick-select slabs rather than a free number box */}
@@ -391,13 +393,14 @@ function RecordPayment({ invoice, onClose, onSaved }) {
   const [date, setDate] = useState(todayIST());
   const [mode, setMode] = useState("Bank");
   const [busy, setBusy] = useState(false);
+  const requestId = useRef(newRequestId());     // same id if this save is retried, so the payment is recorded once
   const save = async () => {
     if (busy || !(amount > 0)) return;
     setBusy(true);
     try {
       await api.post("/payments", {
         date, amount, mode, direction: "In", kind: amount >= invoice.balance ? "Final" : "Part",
-        phone: invoice.phone || "", remarks: `Invoice ${invoice.invoice_no}`,
+        phone: invoice.phone || "", remarks: `Invoice ${invoice.invoice_no}`, request_id: requestId.current,
         // A sale-linked invoice's money is tracked on the sale.
         ...(invoice.sale_id ? { against_sale_id: invoice.sale_id } : { against_invoice_id: invoice.id }),
       });

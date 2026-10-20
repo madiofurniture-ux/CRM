@@ -6,6 +6,7 @@ import { useTenantConfig } from "@/context/TenantConfigContext";
 import { toast } from "sonner";
 import { Save } from "lucide-react";
 import DivisionsManager from "@/components/DivisionsManager";
+import PlatformCompanies from "@/components/PlatformCompanies";
 
 // Mirrors backend ALL_MODULE_IDS (server.py) — kept as a flat list here since
 // this is the only screen that needs the full set with human labels.
@@ -19,7 +20,7 @@ const MODULES = [
   { id: "expenses", label: "Money Requests" }, { id: "pnl", label: "Profit & Loss" }, { id: "architects", label: "Architects" },
   { id: "inventory", label: "Inventory" }, { id: "stock-ledger", label: "Stock Ledger" },
   { id: "inv-analytics", label: "Inventory Analytics" }, { id: "projects", label: "Projects" },
-  { id: "dwsurvey", label: "D&W Survey" }, { id: "attendance", label: "Attendance" },
+  { id: "dwsurvey", label: "Site Survey" }, { id: "attendance", label: "Attendance" },
   { id: "tasks", label: "Tasks" }, { id: "meetplan", label: "Meet Planner" },
   { id: "customers", label: "Customers" }, { id: "invoice-gen", label: "Tax Invoices" },
   { id: "petty", label: "Petty Cash" }, { id: "outstanding", label: "Outstanding" },
@@ -31,11 +32,12 @@ const MODULES = [
 
 export default function BusinessSettings() {
   const { user, tenant, refreshTenant } = useAuth();
-  const { divisions: tenantDivisions, loading: tenantLoading, reload: reloadTenantConfig } = useTenantConfig();
+  const { divisions: tenantDivisions, divisionLabel: tenantDivisionLabel, loading: tenantLoading, reload: reloadTenantConfig } = useTenantConfig();
   const isAdmin = user?.role === "admin";
   const [form, setForm] = useState(null);
   const [saving, setSaving] = useState(false);
   const [divisions, setDivisions] = useState(null);
+  const [divisionLabel, setDivisionLabel] = useState(null);
 
   useEffect(() => {
     if (tenant) setForm({
@@ -50,7 +52,8 @@ export default function BusinessSettings() {
   // /settings/business-profile here — one fetch, one source of truth.
   useEffect(() => {
     if (divisions === null && !tenantLoading) setDivisions(tenantDivisions);
-  }, [divisions, tenantLoading, tenantDivisions]);
+    if (divisionLabel === null && !tenantLoading) setDivisionLabel(tenantDivisionLabel);
+  }, [divisions, divisionLabel, tenantLoading, tenantDivisions, tenantDivisionLabel]);
 
   const toggle = (id) => setForm((f) => ({
     ...f,
@@ -88,7 +91,9 @@ export default function BusinessSettings() {
           </div>
         </div>
 
-        <DivisionsManager divisions={divisions} onChange={setDivisions} onSaved={reloadTenantConfig} />
+        <DivisionsManager divisions={divisions} onChange={setDivisions}
+                          divisionLabel={divisionLabel} onLabelChange={setDivisionLabel}
+                          onSaved={reloadTenantConfig} />
 
         <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-5">
           <div className="font-heading font-semibold text-sm mb-3">Enabled Modules</div>
@@ -105,6 +110,8 @@ export default function BusinessSettings() {
         <button onClick={save} disabled={saving} className="btn-primary disabled:opacity-60" data-testid="business-settings-save">
           <Save size={14} /> {saving ? "Saving…" : "Save"}
         </button>
+
+        {isAdmin && <PlatformCompanies />}
       </div>
     </>
   );

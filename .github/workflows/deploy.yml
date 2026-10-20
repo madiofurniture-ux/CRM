@@ -1,0 +1,209 @@
+name: deploy (shared steps)
+
+# One set of deploy steps for both pipelines; deploy-staging.yml and deploy-production.yml call it with their own
+# target. Plan-free: GitHub Free has no deployment environments for private repositories, so the secrets are named
+# per target (STAGING_* / PRODUCTION_*) and every safety check is a step here. See docs/CI_CD.md.
+#
+#   gate  -> the commit passed "backend tests", is on the target's branch, and the config is not cross-wired
+#   api   -> Render deploy hook with ?ref=<commit>, wait until live, /api/health reports the right environment
+#   web   -> build the React app for the target, deploy to its own Cloudflare Pages project (Direct Upload),
+#            then check the new deployment and the public domain serve this commit and reach the right API
+#   smoke -> staging only, optional: tests/staging_smoke.py against the staging API (synthetic "ZZ Smoke" data)
+on:
+  workflow_call:
+    inputs:
+      target: { type: string, required: true }        # staging | production
+      sha: { type: string, required: true }
+      branch: { type: string, required: true }        # preview | main
+      api_url: { type: string, required: true }
+      render_service_id: { type: string, required: true }
+      latest_only: { type: boolean, default: true }   # automatic runs skip a commit that is no longer the tip
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: deploy-${{ inputs.target }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.g.outputs.go }}
+      api: ${{ steps.g.outputs.api }}
+      web: ${{ steps.g.outputs.web }}
+      project: ${{ steps.g.outputs.project }}
+    steps:
+      - id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET: ${{ inputs.target }}
+          SHA: ${{ inputs.sha }}
+          BRANCH: ${{ inputs.branch }}
+          API_URL: ${{ inputs.api_url }}
+          LATEST_ONLY: ${{ inputs.latest_only }}
+          HAS_CF: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+          HAS_HOOK: ${{ (inputs.target == 'production' && secrets.RENDER_PRODUCTION_DEPLOY_HOOK != '') || (inputs.target == 'staging' && secrets.RENDER_STAGING_DEPLOY_HOOK != '') }}
+          PROJECT: ${{ inputs.target == 'production' && (vars.PRODUCTION_PAGES_PROJECT || 'madio-crm-production') || (vars.STAGING_PAGES_PROJECT || 'madio-crm-staging') }}
+          OTHER_PROJECT: ${{ inputs.target == 'production' && (vars.STAGING_PAGES_PROJECT || 'madio-crm-staging') || (vars.PRODUCTION_PAGES_PROJECT || 'madio-crm-production') }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          case "$TARGET:$BRANCH" in staging:preview|production:main) ;; *) fail "target $TARGET may not deploy from $BRANCH" ;; esac
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || fail "not a full commit SHA: $SHA"
+          # Cross-wiring guards: the staging pipeline never talks to the production API or Pages project, and back.
+          if [ "$TARGET" = staging ]; then
+            [[ "$API_URL" == *staging* ]] || fail "staging API URL must contain 'staging': $API_URL"
+          else
+            [[ "$API_URL" != *staging* ]] || fail "production must not use a staging API: $API_URL"
+          fi
+          [ "$PROJECT" != "$OTHER_PROJECT" ] || fail "staging and production must use different Cloudflare Pages projects"
+          # The commit must be on the target branch and must have passed the full test workflow.
+          rel=$(gh api "repos/$REPO/compare/$SHA...$BRANCH" --jq .status)
+          [[ "$rel" == identical || "$rel" == ahead ]] || fail "$SHA is not on $BRANCH ($rel)"
+          ok=$(gh api "repos/$REPO/actions/workflows/backend-tests.yml/runs?head_sha=$SHA&status=success&per_page=1" --jq .total_count)
+          [ "$ok" -gt 0 ] || fail "\"backend tests\" has not passed on $SHA"
+          tip=$(gh api "repos/$REPO/commits/$BRANCH" --jq .sha)
+          if [ "$LATEST_ONLY" = true ] && [ "$tip" != "$SHA" ]; then
+            echo "::notice::$BRANCH has moved on to ${tip:0:12}; that commit deploys itself. Skipping ${SHA:0:12}."
+            echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$HAS_CF" != true ] && [ "$HAS_HOOK" != true ]; then
+            echo "::notice::The $TARGET pipeline is not configured yet (docs/CI_CD.md). Nothing deployed."
+            echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          [ "$HAS_HOOK" = true ] || echo "::notice::No Render deploy hook for $TARGET: the API is left to Render's own auto-deploy."
+          [ "$HAS_CF" = true ] || echo "::notice::No Cloudflare credentials: the $TARGET front end is not deployed by this pipeline."
+          { echo "go=true"; echo "api=$HAS_HOOK"; echo "web=$HAS_CF"; echo "project=$PROJECT"; } >> "$GITHUB_OUTPUT"
+          echo "Deploying ${SHA:0:12} from $BRANCH to $TARGET (Pages project $PROJECT, API $API_URL)."
+
+  api:
+    needs: gate
+    if: needs.gate.outputs.go == 'true' && needs.gate.outputs.api == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          sparse-checkout: backend/tools
+      - name: Deploy the API on Render and wait until it is live
+        # Both targets' values come in and the shell picks one: an expression like `a && X || Y` would quietly fall
+        # through to the other target's secret when X is empty.
+        env:
+          PROD_HOOK: ${{ secrets.RENDER_PRODUCTION_DEPLOY_HOOK }}
+          STAGING_HOOK: ${{ secrets.RENDER_STAGING_DEPLOY_HOOK }}
+          PROD_READY: ${{ secrets.PRODUCTION_READY_TOKEN }}
+          STAGING_READY: ${{ secrets.STAGING_READY_TOKEN }}
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: |
+          if [ "${{ inputs.target }}" = production ]; then
+            export RENDER_DEPLOY_HOOK="$PROD_HOOK" READY_TOKEN="$PROD_READY"
+          else
+            export RENDER_DEPLOY_HOOK="$STAGING_HOOK" READY_TOKEN="$STAGING_READY"
+          fi
+          unset PROD_HOOK STAGING_HOOK PROD_READY STAGING_READY
+          python3 backend/tools/render_deploy.py --commit "${{ inputs.sha }}" --api "${{ inputs.api_url }}" \
+            --expect-env "${{ inputs.target }}" --service-id "${{ inputs.render_service_id }}"
+
+  web:
+    needs: [gate, api]
+    # Runs when the API step succeeded or was not configured; never after a failed API deploy.
+    if: always() && needs.gate.outputs.go == 'true' && needs.gate.outputs.web == 'true' && (needs.api.result == 'success' || needs.api.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PROJECT: ${{ needs.gate.outputs.project }}
+      SHA: ${{ inputs.sha }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER: wrangler@4.137.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build for ${{ inputs.target }}
+        working-directory: frontend
+        env:
+          CI: "true"
+          REACT_APP_ENV: ${{ inputs.target }}
+          REACT_APP_BACKEND_URL: ""          # same-origin /api, forwarded by functions/api to BACKEND_URL below
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          printf '{"commit":"%s","target":"%s","built_at":"%s"}\n' "$SHA" "${{ inputs.target }}" "$(date -u +%FT%TZ)" > build/version.json
+
+      # The Pages project's config as code: its name and the API its /api proxy forwards to. Written here, per target,
+      # so the two projects can never share a value by copy-paste in the dashboard.
+      - name: Pages config for ${{ inputs.target }}
+        working-directory: frontend
+        run: |
+          cat > wrangler.toml <<EOF
+          name = "$PROJECT"
+          pages_build_output_dir = "build"
+          compatibility_date = "2024-09-23"
+
+          [vars]
+          BACKEND_URL = "${{ inputs.api_url }}"
+          EOF
+          cat wrangler.toml
+
+      - name: Deploy to Cloudflare Pages
+        id: deploy
+        working-directory: frontend
+        run: |
+          set -o pipefail
+          if ! npx --yes "$WRANGLER" pages project list 2>/dev/null | grep -qE "(^|[[:space:]│])$PROJECT([[:space:]│]|$)"; then
+            npx --yes "$WRANGLER" pages project create "$PROJECT" --production-branch main
+          fi
+          npx --yes "$WRANGLER" pages deploy --project-name "$PROJECT" --branch main \
+            --commit-hash "$SHA" --commit-message "${{ inputs.target }} ${SHA:0:12}" --commit-dirty=true | tee deploy.log
+          url=$(grep -oE 'https://[a-z0-9-]+\.[a-z0-9-]+\.pages\.dev' deploy.log | tail -1 || true)
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Check the new deployment
+        if: steps.deploy.outputs.url != ''
+        run: python3 backend/tools/post_deploy_check.py --site "${{ steps.deploy.outputs.url }}" --commit "$SHA" --expect-env "${{ inputs.target }}"
+
+      - name: Check the public site
+        env:
+          PROD_SITE: ${{ vars.PRODUCTION_SITE_URL }}
+          STAGING_SITE: ${{ vars.STAGING_SITE_URL }}
+        run: |
+          if [ "${{ inputs.target }}" = production ]; then SITE="$PROD_SITE"; else SITE="$STAGING_SITE"; fi
+          if [ -z "$SITE" ]; then
+            echo "::notice::${{ inputs.target }} site URL variable not set (set it once the domain is on project $PROJECT)."; exit 0
+          fi
+          python3 backend/tools/post_deploy_check.py --site "$SITE" --commit "$SHA" --expect-env "${{ inputs.target }}"
+
+  smoke:
+    needs: [gate, web]
+    if: inputs.target == 'staging' && needs.web.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      E2E_ADMIN_PIN: ${{ secrets.STAGING_E2E_ADMIN_PIN }}
+      E2E_USER_PIN: ${{ secrets.STAGING_E2E_USER_PIN }}
+      READY_TOKEN: ${{ secrets.STAGING_READY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          sparse-checkout: backend/tests
+      - name: Staging smoke test (synthetic data only)
+        run: |
+          if [ -z "$E2E_ADMIN_PIN" ] || [ -z "$E2E_USER_PIN" ]; then
+            echo "::notice::STAGING_E2E_ADMIN_PIN / STAGING_E2E_USER_PIN not set: smoke test skipped."; exit 0
+          fi
+          python3 backend/tests/staging_smoke.py --base "${{ inputs.api_url }}"

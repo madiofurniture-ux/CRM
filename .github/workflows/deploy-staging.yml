@@ -1,0 +1,46 @@
+name: deploy staging
+
+# staging.madio.in + madio-crm-api-staging, from the `preview` branch. Every push to `preview` whose
+# "backend tests" run is green deploys by itself; "Run workflow" redeploys any commit already on `preview`.
+# Shared steps and safety checks: deploy.yml. Setup and the branch flow: docs/CI_CD.md.
+on:
+  workflow_run:
+    workflows: ["backend tests"]
+    types: [completed]
+    branches: [preview]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit or branch to deploy (must be on preview)"
+        default: preview
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  resolve:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      sha: ${{ steps.r.outputs.sha }}
+    steps:
+      - id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.event.workflow_run.head_sha }}
+        run: echo "sha=$(gh api "repos/${{ github.repository }}/commits/$REF" --jq .sha)" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: resolve
+    uses: ./.github/workflows/deploy.yml
+    with:
+      target: staging
+      sha: ${{ needs.resolve.outputs.sha }}
+      branch: preview
+      api_url: https://madio-crm-api-staging.onrender.com
+      render_service_id: srv-daa8o5qjnfac73fs23bg
+      latest_only: ${{ github.event_name != 'workflow_dispatch' }}
+    secrets: inherit

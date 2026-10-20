@@ -44,6 +44,8 @@ api.interceptors.response.use(
 // an edit is never shown stale.
 const CACHE_TTL_MS = 20_000;
 const _cache = new Map(); // url -> { response, expiry }
+// structuredClone is missing on older phones (iOS Safari before 15.4); API data is plain JSON, so this copy is exact.
+const cloneData = (d) => (typeof structuredClone === "function" ? structuredClone(d) : JSON.parse(JSON.stringify(d ?? null)));
 
 const rawGet = api.get.bind(api);
 api.get = (url, config) => {
@@ -62,7 +64,7 @@ api.get = (url, config) => {
         .then((response) => _cache.set(url, { response, expiry: Date.now() + CACHE_TTL_MS }))
         .catch(() => {}); // stale data is still shown; a failed refresh just tries again next visit
     }
-    return Promise.resolve({ ...cached.response, data: structuredClone(cached.response.data) });
+    return Promise.resolve({ ...cached.response, data: cloneData(cached.response.data) });
   }
   return rawGet(url, config).then((response) => {
     _cache.set(url, { response, expiry: Date.now() + CACHE_TTL_MS });

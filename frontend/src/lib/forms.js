@@ -5,7 +5,7 @@ const NOT_TODAY = new Set(["completion_date"]);
 export const isCustom = (key) => String(key).startsWith("custom:");
 const customKey = (key) => key.slice(7);
 export const blank = (v) => v === null || v === undefined || (typeof v === "string" && !v.trim()) || (Array.isArray(v) && !v.length);
-const norm = (v) => (blank(v) ? "" : String(v).trim());
+export const norm = (v) => (blank(v) ? "" : String(v).trim());
 
 /** Does a {field, op, value} condition hold for these values? No condition always holds. */
 export function holds(cond, values) {
@@ -24,6 +24,10 @@ export function resolveDefault(field, values) {
   const d = field.default;
   if (d === "@today") return todayIST();
   if (typeof d === "string" && d.startsWith("@field:")) return values[d.slice(7)] ?? "";
+  // "@compose:a+b" joins other fields' current values with a space, skipping blanks (e.g. first_name+surname -> name).
+  if (typeof d === "string" && d.startsWith("@compose:")) {
+    return d.slice(9).split("+").map((k) => (values[k] ?? "").toString().trim()).filter(Boolean).join(" ");
+  }
   return d ?? (field.type === "boolean" ? false : "");
 }
 

@@ -6,7 +6,7 @@ import {
   Building2, CalendarDays, Hammer, DoorOpen, Package, BarChart3, ListTodo,
   Users, IndianRupee, AlertTriangle, FileSpreadsheet, PieChart, Fingerprint,
   Layers, Database, Contact, PhoneCall, TrendingUp, Wallet, LineChart, CalendarCheck2, HandCoins,
-  LayoutTemplate, Landmark, ShoppingCart, Factory, MessageSquare, PhoneOutgoing,
+  LayoutTemplate, Footprints, Landmark, ShoppingCart, Factory, MessageSquare, PhoneOutgoing,
   AlarmClock, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette, Rocket, Globe,
 } from "lucide-react";
 
@@ -29,6 +29,7 @@ export const NAV = [
   { app: "sell", id: "pipeline", to: "/pipeline", label: "Pipeline", icon: Columns3 },
   { app: "sell", id: "quotes", to: "/quotes", label: "Deals / Quotes", icon: FileText },
   { app: "sell", id: "quote-builder", to: "/quotes/builder", label: "Quote Builder", icon: LayoutTemplate },
+  { app: "sell", id: "store-walk", perm: "quotes", to: "/quotes/walk", label: "Store Walk Quote", icon: Footprints },
   { app: "sell", id: "quote-followups", to: "/quotes/followups", label: "Quote Follow-ups", icon: PhoneCall },
   { app: "sell", id: "catalogues", perm: "quotes", to: "/catalogues", label: "Catalogues", icon: BookOpen },
   // The showroom's catalogue: whoever quotes, or meets visitors and leads (reception, sales).
@@ -42,7 +43,7 @@ export const NAV = [
   // Deliver
   { app: "deliver", id: "projects", to: "/projects", label: "Projects", icon: Hammer },
   { app: "deliver", id: "service", perm: "projects", to: "/service", label: "Service & Warranty", icon: LifeBuoy },
-  { app: "deliver", id: "dwsurvey", to: "/dw-survey", label: "D&W Survey", icon: DoorOpen },
+  { app: "deliver", id: "dwsurvey", to: "/dw-survey", label: "Site Survey", icon: DoorOpen },
   { app: "deliver", id: "outstanding", to: "/outstanding", label: "Outstanding", icon: AlertTriangle },
 
   // Stock
@@ -75,7 +76,7 @@ export const NAV = [
   { app: "command", id: "attendance", to: "/attendance", label: "Attendance", icon: Fingerprint },
   { app: "command", id: "payroll", to: "/people/payroll", label: "Payroll", icon: IndianRupee },
   { app: "command", id: "data-centre", to: "/data-centre", label: "Data Centre", icon: Database },
-  { app: "command", id: "discussions", to: "/discussions", label: "Team Board", icon: MessageSquare },
+  { app: "command", id: "discussions", to: "/discussions", label: "Discussion Board", icon: MessageSquare },
   { app: "command", id: "record-chain", to: "/record-chain", label: "Record Chain", icon: TrendingUp },
   { app: "command", id: "audit-trail", to: "/audit", label: "Audit Trail", icon: AlertTriangle, adminOnly: true },
   { app: "command", id: "roles", to: "/admin/roles", label: "Role Manager", icon: Users, adminOnly: true },

@@ -109,6 +109,27 @@ def normalize_indian_phone(raw: Any) -> str:
     return digits
 
 
+_PHONE_LOOSE_DIGITS = re.compile(r"^\d{6,14}$")
+
+
+def normalize_phone_for_country(raw: Any, country_code: str) -> str:
+    """Same contract as normalize_indian_phone (bare digits out, '' passes
+    through, ValueError with a caller-facing message on anything invalid),
+    but for a Lead's phone_country_code: "+91" gets the real Indian-mobile
+    rule above; any other code gets a loose "digits only, 6-14 long" check —
+    this app has no per-country validation rules beyond India."""
+    code = str(country_code or "+91").strip() or "+91"
+    if code == "+91":
+        return normalize_indian_phone(raw)
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    digits = re.sub(r"[\s-]", "", s).lstrip("+")
+    if not _PHONE_LOOSE_DIGITS.match(digits):
+        raise ValueError(f"Enter a valid phone number for {code} (6-14 digits).")
+    return digits
+
+
 def latest_remark_text(remarks: Any) -> str:
     """Visitors' `remarks` is either a legacy plain string or the newer list of
     dated entries ([{"text": ..., "at": ...}, ...]). Either way, return the

@@ -7,6 +7,7 @@ load_dotenv(ROOT_DIR / ".env")
 
 import os
 import re
+from collections import Counter
 import time as _time
 
 # Business dates are Indian: date.today() (sale/quote dates, YYMM numbering,
@@ -49,9 +50,12 @@ import safe_fetch
 import relations as rel
 import lifecycle as lc
 import permissions as perm
+import feature_flags as ff
 import notifications as notif
 import agent_tasks
 import csv_engine
+import people
+import presence
 import quotation_templates
 import storage
 import tally
@@ -103,7 +107,7 @@ from models import (
     SplitPaymentCreate, PrivacyPinSet, PrivacyPinVerify, normalize_settlement, mask_settlement,
     normalize_remarks_history,
     ProjectDailyLogCreate,
-    TenantBusinessProfile, TenantBusinessProfileUpdate,
+    TenantBusinessProfile, TenantBusinessProfileUpdate, Division,
     Document, DiscussionCreate, Discussion, DirectMessageCreate,
 )
 from seed import seed_all, seed_clean, seed_users
@@ -242,8 +246,11 @@ async def ready(request: Request):
 # who sends a fresh fake value on every request bypasses it completely. The
 # username-keyed bucket below cannot be bypassed that way (it doesn't depend on
 # any client-controlled input) and is what actually bounds the guess rate
-# against a given account. Both are in memory, enough for a single instance;
-# a multi-instance deployment would need a shared store to be strict.
+# against a given account. The IP bucket is in memory only. The username bucket
+# is also written to Mongo (`login_throttle`, one row per username, removed by a
+# TTL index once the lockout ends), because the production API restarts often
+# (free Render instance) and an in-memory-only lockout reset on every restart.
+# login_throttle is platform auth state like `users`, not tenant business data.
 LOGIN_MAX_ATTEMPTS = int(os.environ.get("LOGIN_MAX_ATTEMPTS", "6"))
 LOGIN_LOCKOUT_SECONDS = int(os.environ.get("LOGIN_LOCKOUT_SECONDS", "900"))
 _login_fails: dict = {}           # "ip|username" -> (count, lockout_until)
@@ -280,33 +287,59 @@ def _fail_bucket(bucket: dict, key: str):
                 bucket.pop(k, None)
 
 
-def _login_check(key: str, username: str):
+async def _login_check(key: str, username: str):
     _check_bucket(_login_fails, key)
+    if username not in _login_fails_by_user:        # after a restart: the stored count still counts
+        try:
+            row = await db.login_throttle.find_one({"_id": username})
+        except Exception as e:                        # the lockout must never be what stops a sign-in
+            logger.warning(f"login_throttle read failed: {e}")
+            row = None
+        if row and float(row.get("until", 0)) > time.time():
+            _login_fails_by_user[username] = (int(row.get("count", 0)), float(row["until"]))
     _check_bucket(_login_fails_by_user, username)
 
 
-def _login_fail(key: str, username: str):
+async def _login_fail(key: str, username: str):
+    from datetime import datetime, timezone
     _fail_bucket(_login_fails, key)
     _fail_bucket(_login_fails_by_user, username)
+    count, until = _login_fails_by_user[username]
+    try:
+        await db.login_throttle.update_one(
+            {"_id": username},
+            {"$set": {"count": count, "until": until,
+                      "expires_at": datetime.fromtimestamp(until, timezone.utc)}},
+            upsert=True)
+    except Exception as e:
+        logger.warning(f"login_throttle write failed: {e}")
+
+
+async def _login_clear(key: str, username: str):
+    _login_fails.pop(key, None)
+    _login_fails_by_user.pop(username, None)
+    try:
+        await db.login_throttle.delete_one({"_id": username})
+    except Exception as e:
+        logger.warning(f"login_throttle clear failed: {e}")
 
 
 @api.post("/auth/login", response_model=LoginResponse)
 async def login(payload: LoginRequest, request: Request):
     username = payload.username.lower().strip()
     key = _login_key(request, username)
-    _login_check(key, username)
+    await _login_check(key, username)
     user = await db.users.find_one({"username": username})
     if not user:
-        _login_fail(key, username)
+        await _login_fail(key, username)
         raise HTTPException(status_code=401, detail="Invalid username or PIN")
     if not verify_pin(payload.pin, user["pin_hash"]):
-        _login_fail(key, username)
+        await _login_fail(key, username)
         raise HTTPException(status_code=401, detail="Invalid username or PIN")
     tenant = await db.tenants.find_one({"id": user.get("tenant_id") or ""}, {"_id": 0}) if user.get("tenant_id") else None
     if tenant and not plans.state(tenant)["can_read"]:
         raise HTTPException(status_code=403, detail=plans.state(tenant)["reason"])
-    _login_fails.pop(key, None)           # a good PIN clears both counters
-    _login_fails_by_user.pop(username, None)
+    await _login_clear(key, username)     # a good PIN clears both counters
     # Said only after the PIN is right, so a wrong guess learns nothing about the account.
     if user.get("active") is False:
         raise HTTPException(status_code=403, detail="This account has been deactivated. Ask an administrator.")
@@ -314,6 +347,102 @@ async def login(payload: LoginRequest, request: Request):
     public = {k: v for k, v in user.items() if k not in ("_id", "pin_hash")}
     public["needs_role"] = await _needs_role(public)
     return {"token": token, "user": public}
+
+
+# ── Linked accounts: one person, two companies (e.g. MADIO and Lucente Kitchens) ──
+# Each company keeps its own data, so a person who works for both has an account in each; the platform owner links
+# the two (mutually). The header's company switcher then signs in to the linked account: which company's data a
+# request sees still comes only from the account it is signed in as (never from a header or a claim). Every link,
+# unlink and switch is written to the audit log of the companies involved.
+MAX_LINKED_ACCOUNTS = 5
+
+
+async def _linked_accounts(user: dict) -> list:
+    ids = [i for i in (user.get("linked_user_ids") or []) if i and i != user.get("id")]
+    if not ids:
+        return []
+    out = []
+    async for u in db.users.find({"id": {"$in": ids}, "active": {"$ne": False}, "linked_user_ids": user["id"]},
+                                 {"_id": 0, "id": 1, "name": 1, "username": 1, "tenant_id": 1, "role": 1}):
+        t = await db.tenants.find_one({"id": u.get("tenant_id")},  # tenant-safe: the linked account's own company name
+                                      {"_id": 0, "name": 1, "display_name": 1, "primary_color": 1}) or {}
+        out.append({"user_id": u["id"], "name": u.get("name", ""), "username": u.get("username", ""),
+                    "tenant_id": u.get("tenant_id", ""), "company": t.get("display_name") or t.get("name") or u.get("tenant_id", ""),
+                    "color": t.get("primary_color", "")})
+    return sorted(out, key=lambda r: r["company"].lower())
+
+
+@api.get("/auth/linked-accounts")
+async def linked_accounts(user: dict = Depends(get_current_user)):
+    """The other companies this person may switch to (their linked accounts)."""
+    return await _linked_accounts(user)
+
+
+@api.post("/auth/switch/{target_user_id}")
+async def switch_account(target_user_id: str, user: dict = Depends(get_current_user)):
+    """Sign in to a linked account in another company. Allowed only when the platform owner linked the two accounts
+    both ways and the target account is active."""
+    if target_user_id not in {a["user_id"] for a in await _linked_accounts(user)}:
+        raise HTTPException(status_code=403, detail="That account isn't linked to yours")
+    target = await db.users.find_one({"id": target_user_id}, {"_id": 0})
+    if not target or target.get("active") is False:
+        raise HTTPException(status_code=403, detail="That account isn't available")
+    await _audit("account.switched_out", user, f"to {target.get('username')} ({target.get('tenant_id')})")
+    await _audit("account.switched_in", target, f"from {user.get('username')} ({user.get('tenant_id')})")
+    token = create_token(target["id"], target["username"], target["role"])
+    public = {k: v for k, v in target.items() if k not in ("_id", "pin_hash")}
+    public["needs_role"] = await _needs_role(public)
+    return {"token": token, "user": public}
+
+
+def _require_platform_owner(user: dict) -> None:
+    if user.get("role") != "admin" or tenancy.tenant_of(user) != DEFAULT_TENANT:
+        raise HTTPException(status_code=403, detail="Only the platform owner's administrators can link accounts")
+
+
+@api.get("/platform/account-links")
+async def platform_account_links(user: dict = Depends(require_admin)):
+    _require_platform_owner(user)
+    out = []
+    async for u in db.users.find({"linked_user_ids.0": {"$exists": True}},  # tenant-safe: platform owner only (above)
+                                 {"_id": 0, "id": 1, "name": 1, "username": 1, "tenant_id": 1, "linked_user_ids": 1}):
+        for other in u.get("linked_user_ids") or []:
+            if u["id"] < other:                                   # each pair once
+                o = await db.users.find_one({"id": other}, {"_id": 0, "id": 1, "name": 1, "username": 1, "tenant_id": 1}) or {}
+                out.append({"a": {k: u.get(k) for k in ("id", "name", "username", "tenant_id")},
+                            "b": {k: o.get(k) for k in ("id", "name", "username", "tenant_id")}})
+    return out
+
+
+@api.post("/platform/account-links")
+async def platform_link_accounts(body: dict, user: dict = Depends(require_admin)):
+    """Link two accounts (usernames) of different companies so their owner can switch between them."""
+    _require_platform_owner(user)
+    names = [str((body or {}).get(k) or "").lower().strip() for k in ("username_a", "username_b")]
+    a, b = [await db.users.find_one({"username": n}, {"_id": 0}) if n else None for n in names]
+    if not a or not b:
+        raise HTTPException(status_code=404, detail="Both usernames must exist")
+    if a["id"] == b["id"] or a.get("tenant_id") == b.get("tenant_id"):
+        raise HTTPException(status_code=400, detail="Link two accounts of different companies")
+    if a.get("shared_login") or b.get("shared_login"):
+        raise HTTPException(status_code=400, detail="Shared role logins can't be linked; link a person's own account")
+    for x, y in ((a, b), (b, a)):
+        if y["id"] not in (x.get("linked_user_ids") or []) and len(x.get("linked_user_ids") or []) >= MAX_LINKED_ACCOUNTS:
+            raise HTTPException(status_code=400, detail=f"{x['username']} already has {MAX_LINKED_ACCOUNTS} linked accounts")
+    await db.users.update_one({"id": a["id"]}, {"$addToSet": {"linked_user_ids": b["id"]}})
+    await db.users.update_one({"id": b["id"]}, {"$addToSet": {"linked_user_ids": a["id"]}})
+    for x, y in ((a, b), (b, a)):
+        await _audit("account.linked", {**x, "name": user.get("name", "")}, f"{x['username']} <-> {y['username']} ({y.get('tenant_id')})")
+    return {"ok": True}
+
+
+@api.delete("/platform/account-links/{user_a}/{user_b}")
+async def platform_unlink_accounts(user_a: str, user_b: str, user: dict = Depends(require_admin)):
+    _require_platform_owner(user)
+    await db.users.update_one({"id": user_a}, {"$pull": {"linked_user_ids": user_b}})
+    await db.users.update_one({"id": user_b}, {"$pull": {"linked_user_ids": user_a}})
+    await _audit("account.unlinked", user, f"{user_a} <-> {user_b}")
+    return {"ok": True}
 
 
 @api.get("/auth/roles")
@@ -751,15 +880,22 @@ async def _require_permission(module: str, action: str, user: dict) -> list:
     return roles
 
 
+# Modules whose unassigned records are the team's shared pool: an "own" / "team" Role also sees (and can pick up)
+# records nobody has been given yet, as projects do (`_projects_scoped`). Without it, leads loaded from MADIO's
+# sheets (which name no salesperson) were invisible to every Sales account, and so were leads a shared division
+# login (MF, MAP) works, since a shared login is never anyone's "Assigned to".
+UNASSIGNED_IN_SCOPE = {"leads"}
+
+
 async def _scope_owners(user: dict, roles: list, module: str) -> Optional[list]:
     """None = no scope restriction ("all"). Otherwise the list of owner-field
-    values ("own" -> just this user's name, "team" -> the whole team's)."""
+    values ("own" -> just this user's name, "team" -> the whole team's), plus
+    "nobody" ("" / missing) for the modules in UNASSIGNED_IN_SCOPE."""
     scope = perm.scope_for(user, roles, module)
     if scope == "all":
         return None
-    if scope == "team":
-        return await _team_member_names(user)
-    return [user.get("name", "")]
+    names = await _team_member_names(user) if scope == "team" else [user.get("name", "")]
+    return [*names, "", None] if module in UNASSIGNED_IN_SCOPE else names
 
 
 # F14: an account with no valid Role is refused every module action. ALLOW_ROLELESS_ACCOUNTS=1 is the
@@ -1420,14 +1556,26 @@ async def tenant_create(payload: dict, user: dict = Depends(require_admin)):
     plan = str(payload.get("plan") or "trial")
     if plan not in plans.PLANS or plan == "owner":
         raise HTTPException(status_code=400, detail=f"Unknown plan '{plan}'")
-    await db.tenants.insert_one({
+    tenant_doc = {
         "id": tid, "slug": tid, "name": name, "display_name": name,
         "plan": plan, "status": "active", "created_at": now_iso(),
         "trial_ends_at": plans.trial_end() if plan == "trial" else "",
         "contact_name": str(payload.get("contact_name") or "").strip(),
         "contact_phone": str(payload.get("contact_phone") or "").strip(),
         "city": str(payload.get("city") or "").strip(),
-    })
+    }
+    # Optional starting branding (the company's admin can change it in Business Settings).
+    for k in ("display_name", "short_name", "primary_color", "secondary_color"):
+        if str(payload.get(k) or "").strip():
+            tenant_doc[k] = str(payload[k]).strip()[:60]
+    await db.tenants.insert_one(tenant_doc)
+    # Optional divisions (e.g. Lucente Kitchens: Kitchens, Wardrobes); otherwise the default roster.
+    divs = [d for d in (payload.get("divisions") or []) if isinstance(d, dict) and str(d.get("slug") or "").strip()]
+    if divs:
+        profile = TenantBusinessProfile(divisions=[Division(id=tenancy.slugify_tenant(d["slug"]), name=str(d.get("name") or d["slug"]),
+                                                            slug=str(d["slug"]).strip()) for d in divs[:12]]).model_dump()
+        profile["tenant_id"] = tid
+        await db.business_profiles.insert_one(profile)
     await db.users.insert_one({
         "id": new_id(), "username": admin_user, "name": "Admin",
         "pin_hash": hash_pin(pin), "role": "admin",
@@ -2405,6 +2553,15 @@ def _lead_out(item: dict, user: dict) -> dict:
 
 async def normalize_visitor(doc: dict, existing: dict | None, user: dict) -> None:
     doc.pop("shortlist", None)          # server-owned: /shortlist routes only
+    # First/Surname are the structured input; `name` stays composed from them whenever either
+    # changes on an edit (mirrors normalize_lead) — creation already goes through VisitorCreate's
+    # own _compose_name — this covers PUT, which bypasses that model and writes a raw partial dict.
+    if "first_name" in doc or "surname" in doc:
+        fn = str(doc.get("first_name") if "first_name" in doc else (existing or {}).get("first_name") or "").strip()
+        sn = str(doc.get("surname") if "surname" in doc else (existing or {}).get("surname") or "").strip()
+        composed = " ".join(p for p in (fn, sn) if p)
+        if composed:
+            doc["name"] = composed
     if "phone" in doc:
         raw = doc.get("phone")
         # An untouched legacy value (edit didn't change the phone field) is left
@@ -2418,18 +2575,45 @@ async def normalize_visitor(doc: dict, existing: dict | None, user: dict) -> Non
         raise HTTPException(status_code=400, detail="customer_type must be Male, Female or Company")
     if "remarks" in doc:
         doc["remarks"] = _shape_remarks(doc["remarks"])
+    if "location" in doc and doc["location"] is not None:
+        doc["location"] = str(doc["location"]).strip()[:500]
+
+
+def _canon_date(value, label: str) -> str:
+    """A date field's value as YYYY-MM-DD. The app's date parser also reads day-first text from older data ("31-12-2026"); that is
+    accepted on the way in but stored in one form, so string comparisons and sorting stay right. Blank stays blank."""
+    if value in (None, ""):
+        return ""
+    parsed = lc.parse_date(value)
+    if not parsed:
+        raise HTTPException(status_code=400, detail=f"{label} must be a valid date (YYYY-MM-DD)")
+    return parsed.isoformat()
 
 
 async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
     """Leads are this app's customer-intake record, so this is where phone
     uniqueness is enforced (see _reject_duplicate_phone)."""
     doc.pop("shortlist", None)          # server-owned: /shortlist routes only
+    # First/Surname are the structured input; `name` (search, CSV, relations,
+    # invoices…) stays composed from them whenever either changes on an edit.
+    # Creation already goes through LeadCreate's own _compose_name — this
+    # covers PUT, which bypasses that model and writes a raw partial dict.
+    if "first_name" in doc or "surname" in doc:
+        fn = str(doc.get("first_name") if "first_name" in doc else (existing or {}).get("first_name") or "").strip()
+        sn = str(doc.get("surname") if "surname" in doc else (existing or {}).get("surname") or "").strip()
+        composed = " ".join(p for p in (fn, sn) if p)
+        if composed:
+            doc["name"] = composed
     if "phone" in doc:
         raw = doc.get("phone")
         if existing is not None and raw == existing.get("phone"):
             pass
         else:
-            doc["phone"] = _phone_or_400(raw)
+            country_code = doc.get("phone_country_code") or (existing or {}).get("phone_country_code") or "+91"
+            try:
+                doc["phone"] = lc.normalize_phone_for_country(raw, country_code)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
             await _reject_duplicate_phone("leads", doc["phone"], existing, user)
     # Source moved from free text to a fixed dropdown on the frontend. Only act
     # when source is actually part of this write (PUT payloads are partial) —
@@ -2456,9 +2640,9 @@ async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
         raise HTTPException(status_code=400, detail=str(e))
     if doc.get("whatsapp") and not (existing is not None and doc["whatsapp"] == existing.get("whatsapp")):
         doc["whatsapp"] = _phone_or_400(doc["whatsapp"])
-    if doc.get("follow_up_date") and not lc.parse_date(doc["follow_up_date"]):
-        raise HTTPException(status_code=400, detail="follow_up_date must be a valid date (YYYY-MM-DD)")
-    for k in ("next_action", "location", "requirement"):
+    if "follow_up_date" in doc:
+        doc["follow_up_date"] = _canon_date(doc["follow_up_date"], "follow_up_date")
+    for k in ("next_action", "location", "requirement", "address", "map_link"):
         if k in doc and doc[k] is not None:
             doc[k] = str(doc[k]).strip()[:500]
 
@@ -2498,9 +2682,12 @@ async def normalize_task(doc: dict, existing: dict | None, user: dict) -> None:
     directly and never go through this hook — so here `done` is always the
     authoritative signal. Reopening (done=False) a rolled-over task keeps it
     marked Rolled Over rather than resetting it to Pending."""
+    if existing is None and not str(doc.get("assigned_to") or "").strip():
+        doc["assigned_to"] = user.get("name", "")          # assigned on save: a new task is the creator's unless given
     if doc.get("done"):
         doc["status"] = "Completed"
-        doc["completed_at"] = now_iso()
+        # Editing a task that was already done keeps when it was done.
+        doc["completed_at"] = ((existing or {}).get("completed_at") if (existing or {}).get("done") else "") or now_iso()
     else:
         current_status = (existing or {}).get("status", "")
         doc["status"] = current_status if current_status == "Rolled Over" else "Pending"
@@ -2752,6 +2939,8 @@ async def _sync_lead_followup_task(lead: dict, user: dict):
         if existing.get("due_date") != due or existing.get("done"):
             await db.tasks.update_one(owned, {"$set": {"due_date": due, "done": False}})
         return
+    # One follow-up task per lead (the date on the lead is the source of truth). An upsert on the same key keeps two requests
+    # that arrive together from each inserting their own.
     task = {
         "id": new_id(), "created_at": now_iso(),
         "title": f"Follow up — {lead.get('name', '')}", "priority": "Medium",
@@ -2761,7 +2950,7 @@ async def _sync_lead_followup_task(lead: dict, user: dict):
     }
     stamp_fy(task, "tasks")
     tenancy.stamp(task, "tasks", user)
-    await db.tasks.insert_one(dict(task))
+    await db.tasks.update_one(owned, {"$setOnInsert": {k: v for k, v in task.items() if k not in owned}}, upsert=True)
 
 
 async def _notify_quote_created(doc: dict, user: dict):
@@ -3024,8 +3213,14 @@ async def normalize_call(doc: dict, existing: dict | None, user: dict) -> None:
     else:
         doc.pop("lead_id", None)        # only /calls/{id}/convert links a lead
         doc.pop("by_user_id", None)
-    if doc.get("outcome") and doc.get("outcome") != "Callback" and "callback_date" not in doc:
-        doc["callback_date"] = ""
+    # A callback date means something only when the outcome is Callback; anything else carries none (a form that always sends
+    # its date field must not leave a call looking as if a callback were booked).
+    if existing is None or "outcome" in doc or "callback_date" in doc:
+        outcome = doc["outcome"] if "outcome" in doc else (existing or {}).get("outcome")
+        if outcome != "Callback":
+            doc["callback_date"] = ""
+        elif "callback_date" in doc:
+            doc["callback_date"] = _canon_date(doc["callback_date"], "callback_date")
 
 
 make_crud(api, "calls", "calls", CallCreate, Call, module="calls", owner_field="by_user",
@@ -3493,8 +3688,11 @@ async def quote_pdf(quote_id: str, user: dict = Depends(get_current_user)):
         pdf_bytes = await _branded_builder_pdf(quote, user)
     else:
         if not lines:
-            lines = [lc.calc_line({"description": i.get("description", ""), "w": i.get("w", 0),
-                                   "h": i.get("h", 0), "qty": i.get("qty", 1), "rate": i.get("rate", 0),
+            # Old flat lines, or Quotations-form lines saved before they became priced lines (name / unit_price).
+            lines = [lc.calc_line({"description": i.get("description") or i.get("name", ""), "w": i.get("w", 0),
+                                   "h": i.get("h", 0), "qty": i.get("qty", 1),
+                                   "rate": i.get("rate") if i.get("rate") is not None else
+                                   lc.money(i.get("unit_price")) * (1 - min(max(lc.money(i.get("discount_pct")), 0), 100) / 100),
                                    "sku": i.get("sku", ""), "version": version})
                      for i in quote.get("line_items") or []]
         pdf_bytes = await _branded_quote_pdf(quote, lines, user)
@@ -3504,7 +3702,71 @@ async def quote_pdf(quote_id: str, user: dict = Depends(get_current_user)):
     )
 
 
+def _is_form_line(item) -> bool:
+    """A line typed in the Quotations form (name / unit_price), as opposed to the old flat workspace shape."""
+    return isinstance(item, dict) and ("unit_price" in item or "name" in item)
+
+
+FORM_LINE_PICTURE_MAX = 350_000      # characters of data: URL — a phone photo shrunk to ~800 px JPEG fits well under
+
+
+def _form_line_specs(specs) -> dict | None:
+    """Size / colour typed for a product added by hand (e.g. from a vendor's book): short text values only."""
+    if not isinstance(specs, dict):
+        return None
+    out = {str(k)[:30]: str(v).strip()[:120] for k, v in list(specs.items())[:8]
+           if isinstance(v, (str, int, float)) and str(v).strip()}
+    return out or None
+
+
+def _form_line_picture(src) -> str:
+    """A photo for a product added by hand: a small JPEG / PNG / WebP data: URL, else nothing."""
+    src = str(src or "")
+    if len(src) > FORM_LINE_PICTURE_MAX or not re.match(r"data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$", src):
+        return ""
+    return src
+
+
+async def _form_lines_to_quote_lines(doc: dict, user: dict) -> None:
+    """The Quotations form sends its products as `line_items` (name, unit_price, qty, discount_pct). They become
+    real quotation lines here, priced by the same engine as the Quote Workspace: a product picked from stock and not
+    re-priced takes its rate from the MRP (GST taken out once) and the quantity price breaks; a typed rate stays; a
+    line discount comes off the rate. The quotation's division sets GST, and its totals, PDF and order follow the
+    lines. Saving the form again replaces only the lines that came from the form, never lines added in the workspace."""
+    items = doc.get("line_items") or []
+    if doc.get("sections") or not doc.get("id") or not any(_is_form_line(i) for i in items):
+        return
+    version = int(doc.get("version") or 1)
+    await db.quote_lines.delete_many(tenancy.scope(
+        {"quote_id": doc["id"], "version": version, "from_form": True}, "quote_lines", user))
+    create_line = next(r.endpoint for r in api.routes
+                       if getattr(r, "path", "") == "/api/quote-lines" and "POST" in getattr(r, "methods", ()))
+    for i in items:
+        if not _is_form_line(i):
+            continue
+        name = str(i.get("name") or i.get("description") or "").strip()
+        sku = str(i.get("sku") or "").strip()
+        if not name and not sku:
+            continue                                       # an empty row left in the form
+        disc = min(max(lc.money(i.get("discount_pct")), 0), 100)
+        rate = lc.money(i.get("unit_price"))
+        if disc:
+            rate = round(rate * (1 - disc / 100), 2)
+        auto = bool(sku) and i.get("price_auto") is not False and not disc
+        line = await create_line(QuoteLineCreate(quote_id=doc["id"], version=version, description=name, sku=sku,
+                                                 qty=lc.money(i.get("qty")) or 1, rate=rate, price_auto=auto,
+                                                 group=str(i.get("group") or "").strip()[:60],
+                                                 specs=_form_line_specs(i.get("specs")),
+                                                 image_url=_form_line_picture(i.get("image_url"))),
+                                 user=user)
+        await db.quote_lines.update_one(tenancy.scope({"id": line["id"]}, "quote_lines", user),
+                                        {"$set": {"from_form": True}})
+    await db.quotes.update_one(tenancy.scope({"id": doc["id"]}, "quotes", user),
+                               {"$set": {"line_items": [], "priced_by_lines": True}})
+
+
 async def _quote_after_write(doc: dict, user: dict) -> None:
+    await _form_lines_to_quote_lines(doc, user)
     # A changed division, GST rate or transport re-totals a line-priced quote.
     await _refresh_quote_totals(doc.get("id", ""), user)
 
@@ -3555,8 +3817,27 @@ async def normalize_sale(doc: dict, existing: dict | None, user: dict) -> None:
 make_crud(api, "sales", "sales", SaleCreate, Sale, module="sales", owner_field="by_user",
           on_create=_notify_order_confirmed, entity="sale", after_write=_sale_after_write,
           normalize=normalize_sale)
+def _inventory_thumb(image_url: str) -> str:
+    """A small copy of a stock item's picture for the product gallery: a stored (data URL) picture is shrunk;
+    a picture given as a web link is used as it is."""
+    src = str(image_url or "")
+    if src.startswith("data:"):
+        return vcat.thumb(src)
+    return src if src.startswith("https://") else ""
+
+
+async def _inventory_after_write(doc: dict, user: dict) -> None:
+    """Keep the gallery thumbnail in step with the item's picture (made once per picture, not per search)."""
+    src = str(doc.get("image_url") or "")
+    key = hashlib.sha1(src.encode()).hexdigest() if src else ""
+    if doc.get("thumb_key", "") != key:
+        await db.inventory.update_one(tenancy.scope({"id": doc["id"]}, "inventory", user),
+                                      {"$set": {"thumb": _inventory_thumb(src) if src else "", "thumb_key": key}})
+
+
 make_crud(api, "inventory", "inventory", InventoryCreate, InventoryItem, module="inventory",
-          normalize=normalize_inventory, redact=redact_inventory, entity="inventory")
+          normalize=normalize_inventory, redact=redact_inventory, entity="inventory",
+          after_write=_inventory_after_write)
 
 
 def _render_price_tag_pdf(item: dict, division: Optional[dict]) -> bytes:
@@ -4160,40 +4441,84 @@ async def _stock_positions(user: dict, skus: list | None = None) -> dict:
     return {i["sku"]: lc.stock_position(i.get("qty"), reserved.get(i["sku"], 0)) for i in items if i.get("sku")}
 
 
-@api.get("/inventory/lookup")
-async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", user: dict = Depends(get_current_user)):
-    """Product picker for quotation and invoice lines: search by name, SKU or
-    model, with live stock and quantity price breaks; landing cost only for
-    those allowed to see it. Open to anyone who can work
-    on quotations, invoices or inventory."""
-    allowed = False
+async def _require_product_lookup(user: dict) -> None:
+    """The product picker is open to anyone who can work on quotations, invoices or inventory."""
     for module in ("quotes", "invoice-gen", "inventory"):
         try:
             await _require_permission(module, "view", user)
-            allowed = True
-            break
+            return
         except HTTPException:
             continue
-    if not allowed:
-        raise HTTPException(status_code=403, detail="Not permitted")
-    term = re.escape(str(q or "").strip())[:60]
+    raise HTTPException(status_code=403, detail="Not permitted")
+
+
+def _lookup_words(q: str) -> list:
+    """Search words, each matched on its own (so "walnut dining chair" finds a chair whose finish is walnut)."""
+    return [re.escape(w) for w in str(q or "").strip().split()[:6] if w][:6]
+
+
+@api.get("/inventory/lookup")
+async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", category: str = "", vendor: str = "",
+                           colour: str = "", thumbs: bool = False, offset: int = 0, source: str = "",
+                           in_stock: bool = False, floor: str = "", user: dict = Depends(get_current_user)):
+    """Product picker for quotation and invoice lines: search by name, SKU, model, category, colour / finish or
+    vendor code (vendor name too for those who may see it), narrowed by `category`, `vendor` (a vendor code),
+    `colour` and `floor` (the showroom floor an item stands on, its `location`); with live stock and quantity price
+    breaks; landing cost only for those allowed to see it."""
+    await _require_product_lookup(user)
+    see_vendor = _can_see_vendor_names(user)
+    words = [w[:60] for w in _lookup_words(q)]
     exact = [x.strip() for x in str(skus or "").split(",") if x.strip()][:100]
+    category, vendor, colour = (str(x or "").strip()[:60] for x in (category, vendor, colour))
+    floor = lc.normalize_location(str(floor or "").strip()[:60])
+    fields = ["name", "sku", "model_no", "tally_name", "category", "material_finish", "vendor_code"] + \
+        (["vendor"] if see_vendor else [])
     if exact:                                   # live stock for lines already on a document
         query, limit = {"sku": {"$in": exact}}, len(exact)
     else:
-        query = {"$or": [{f: {"$regex": term, "$options": "i"}} for f in ("name", "sku", "model_no", "tally_name")]} \
-            if term else {}
-    cap = max(1, min(int(limit or 20), 50))
-    items = await db.inventory.find(tenancy.scope(query, "inventory", user), {"_id": 0}) \
-        .sort("name", 1).to_list(cap)
-    # Virtual Catalogue products (made to order) are picked the same way;
-    # archived ones only for lines already on a document.
-    vquery = {"sku": {"$in": exact}} if exact else {
-        "status": {"$ne": "Archived"},
-        **({"$or": [{f: {"$regex": term, "$options": "i"}} for f in ("name", "sku", "category", "subtitle")]}
-           if term else {})}
-    virtual = await db.virtual_items.find(tenancy.scope(vquery, "virtual_items", user),
-                                          {"_id": 0, "images": 0}).sort("name", 1).to_list(cap)
+        clauses = [{"$or": [{f: {"$regex": w, "$options": "i"}} for f in fields]} for w in words]
+        if category:
+            clauses.append({"category": {"$regex": f"^{re.escape(category)}$", "$options": "i"}})
+        if vendor:
+            clauses.append({"vendor_code": {"$regex": f"^{re.escape(vendor)}$", "$options": "i"}})
+        if colour:
+            clauses.append({"$or": [{f: {"$regex": re.escape(colour), "$options": "i"}}
+                                    for f in ("material_finish", "name")]})
+        if in_stock:
+            clauses.append({"qty": {"$gt": 0}})
+        if floor:
+            clauses.append({"location": {"$regex": f"^{re.escape(floor)}$", "$options": "i"}})
+        query = {"$and": clauses} if clauses else {}
+    # The picture gallery pages through one source at a time (stock / made to order) with `offset`.
+    cap = max(1, min(int(limit or 20), 60 if thumbs else 50))
+    skip = max(0, int(offset or 0)) if not exact else 0
+    items = [] if source == "virtual" and not exact else \
+        await db.inventory.find(tenancy.scope(query, "inventory", user), {"_id": 0, "image_url": 0}) \
+        .sort("name", 1).skip(skip).to_list(cap)
+    if thumbs:
+        # Pictures saved before thumbnails existed get theirs now, once.
+        for i in items:
+            if "thumb_key" not in i:
+                full = await db.inventory.find_one(tenancy.scope({"id": i["id"]}, "inventory", user),
+                                                   {"_id": 0, "image_url": 1}) or {}
+                src = str(full.get("image_url") or "")
+                i["thumb"] = _inventory_thumb(src) if src else ""
+                await db.inventory.update_one(tenancy.scope({"id": i["id"]}, "inventory", user), {"$set": {
+                    "thumb": i["thumb"], "thumb_key": hashlib.sha1(src.encode()).hexdigest() if src else ""}})
+    # Virtual Catalogue products (made to order) are picked the same way; archived ones only for lines already
+    # on a document. They carry MADIO's own codes, not a vendor's, so a vendor filter leaves them out.
+    virtual = []
+    if exact or (not vendor and not in_stock and not floor and source != "stock"):
+        vclauses = [{"$or": [{f: {"$regex": w, "$options": "i"}}
+                             for f in ("name", "sku", "category", "subtitle", "features")]} for w in words]
+        if category:
+            vclauses.append({"category": {"$regex": f"^{re.escape(category)}$", "$options": "i"}})
+        vquery = {"sku": {"$in": exact}} if exact else {"status": {"$ne": "Archived"}, **({"$and": vclauses} if vclauses else {})}
+        virtual = await db.virtual_items.find(tenancy.scope(vquery, "virtual_items", user),
+                                              {"_id": 0, "images": 0}).sort("name", 1).skip(skip).to_list(cap)
+        if colour and not exact:
+            virtual = [v for v in virtual
+                       if colour.lower() in f"{vcat.finish_line(v.get('features'))} {v.get('name', '')}".lower()]
     pos = await _stock_positions(user, [i.get("sku") for i in items if i.get("sku")])
     see_cost = _can_see_cost_prices(user)
     made_to_order = [{
@@ -4202,7 +4527,7 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", user: d
         "mrp": lc.money(v.get("mrp")), "hsn": v.get("hsn") or "", "unit": v.get("unit") or "pcs",
         "gst_pct": v.get("gst_pct"), "material_finish": vcat.finish_line(v.get("features")),
         "price_tiers": [], "on_hand": None, "reserved": None, "available": None, "tally_qty": None,
-        "virtual": True, "thumb": v.get("thumb", ""),
+        "virtual": True, "thumb": v.get("thumb", ""), "vendor_code": "",
         **({"cost": lc.money(v.get("cost"))} if see_cost else {}),
     } for v in virtual]
     stock = [{
@@ -4212,7 +4537,11 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", user: d
         "gst_pct": i.get("gst_pct"), "material_finish": i.get("material_finish", ""),
         "price_tiers": lc.clean_price_tiers(i.get("price_tiers")),
         **pos.get(i.get("sku"), lc.stock_position(i.get("qty"), 0)),
-        "tally_qty": i.get("tally_qty"),
+        "tally_qty": i.get("tally_qty"), "vendor_code": i.get("vendor_code", ""),
+        "location": i.get("location", ""),
+        **({"thumb": i.get("thumb", "")} if thumbs else {}),
+        # Supplier names are admin/accountant only; the vendor code is shown to everyone.
+        **({"vendor": i.get("vendor", "")} if see_vendor else {}),
         # Landing price only for those allowed to see it (admin, accounts,
         # anyone granted "Can see landing price").
         **({"cost": lc.money(i.get("cost"))} if see_cost else {}),
@@ -4221,6 +4550,57 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", user: d
     if not exact:
         out = sorted(out, key=lambda r: str(r.get("name") or "").lower())[:cap]
     return out
+
+
+@api.get("/inventory/lookup/facets")
+async def inventory_lookup_facets(user: dict = Depends(get_current_user)):
+    """The filter choices for the product picker: categories, vendors (code, and name for those who may see it),
+    colours / finishes, and the places items stand in for Store Walk (`floors`): showroom floors first (Ground Floor
+    upwards), then other places used by at least two items (Showroom, Warehouse, Godown…), busiest first. Status
+    words typed into the location ("Sold", "Missing") and stray notes are left out."""
+    await _require_product_lookup(user)
+    see_vendor = _can_see_vendor_names(user)
+    cats, vendors, colours, floors, places = set(), {}, set(), set(), {}
+    async for i in db.inventory.find(tenancy.scope({}, "inventory", user),
+                                     {"_id": 0, "category": 1, "vendor_code": 1, "vendor": 1, "material_finish": 1,
+                                      "location": 1}):
+        loc = lc.normalize_location(i.get("location") or "")
+        if loc == "Ground Floor" or re.fullmatch(r"\d+(st|nd|rd|th) Floor", loc):
+            floors.add(loc)
+        elif _is_place(loc):
+            # One place however it was typed ("Showroom", "showroom"); shown as its most common spelling.
+            places.setdefault(loc.casefold(), Counter())[loc] += 1
+        if (i.get("category") or "").strip():
+            cats.add(i["category"].strip())
+        code = (i.get("vendor_code") or "").strip()
+        if code:
+            vendors.setdefault(code, (i.get("vendor") or "").strip() if see_vendor else "")
+        if (i.get("material_finish") or "").strip():
+            colours.add(i["material_finish"].strip())
+    async for v in db.virtual_items.find(tenancy.scope({"status": {"$ne": "Archived"}}, "virtual_items", user),
+                                         {"_id": 0, "category": 1}):
+        if (v.get("category") or "").strip():
+            cats.add(v["category"].strip())
+    return {"categories": sorted(cats, key=str.lower),
+            "vendors": [{"code": c, **({"name": n} if n else {})} for c, n in sorted(vendors.items())],
+            "colours": sorted(colours, key=str.lower)[:300],
+            "floors": sorted(floors, key=_floor_order) + [
+                spellings.most_common(1)[0][0] for spellings in sorted(places.values(), key=lambda c: -sum(c.values()))
+                if sum(spellings.values()) >= 2]}
+
+
+_NOT_A_PLACE = re.compile(r"(sold|missing|damaged|returned|lost|n/?a|nil|none|tbd)", re.I)
+
+
+def _is_place(loc: str) -> bool:
+    """A location that names somewhere items stand (Showroom, Godown-2), not a status or a note."""
+    return 2 <= len(loc) <= 24 and not loc.isdigit() and not _NOT_A_PLACE.fullmatch(loc) and len(loc.split()) <= 3
+
+
+def _floor_order(name: str):
+    """Ground Floor, 1st Floor, 2nd Floor … upwards."""
+    m = re.match(r"(\d+)(st|nd|rd|th) Floor$", name)
+    return -1 if name == "Ground Floor" else int(m.group(1)) if m else 999
 
 
 async def _reserve_for_sale(sale: dict, user: dict) -> None:
@@ -4356,7 +4736,7 @@ async def normalize_invoice(doc: dict, existing: dict | None, user: dict) -> Non
         doc.update(lc.invoice_totals(lines, bool(is_igst)))
     doc.pop("paid", None)
     doc.pop("balance", None)
-    for f in ("stock_posted", "stock_warnings", "source", "tally_guid"):   # server-owned
+    for f in ("stock_posted", "stock_warnings", "source", "tally_guid", "tally_push"):   # server-owned
         doc.pop(f, None)
     if prev.get("source") == "tally":
         raise HTTPException(status_code=400, detail="This invoice comes from Tally; change it in Tally and it will refresh here.")
@@ -4471,7 +4851,18 @@ async def normalize_meet(doc: dict, existing: dict | None, user: dict) -> None:
     """A meeting with an architect is tied to their Architects record: the
     name fills the reference (and "with", when that's blank). The customer /
     project a meeting is about stays separate (relations.py), so an
-    architect meeting can still be about a client's project."""
+    architect meeting can still be about a client's project. A meeting must end after it starts."""
+    # Judged only when the times change, so an older meeting saved with odd times can still be edited.
+    if existing is None or any(k in doc and doc[k] != existing.get(k) for k in ("start_time", "end_time")):
+        merged = {**(existing or {}), **doc}
+        times = {}
+        for label, key in (("Start", "start_time"), ("End", "end_time")):
+            raw = str(merged.get(key) or "").strip()
+            times[key] = _hhmm(raw)                           # "14:30", "2:30 pm" and "09.15" all read
+            if raw and not times[key]:
+                raise HTTPException(status_code=400, detail=f"{label} time isn't a time of day")
+        if times["start_time"] and times["end_time"] and times["end_time"] <= times["start_time"]:
+            raise HTTPException(status_code=400, detail="The meeting must end after it starts")
     if "architect_id" not in doc or doc.get("architect_id") == (existing or {}).get("architect_id"):
         return
     aid = str(doc.get("architect_id") or "").strip()
@@ -5556,13 +5947,7 @@ async def tally_imports_list(limit: int = 100, user: dict = Depends(get_current_
 async def tally_ingest(payload: dict, x_tally_key: str = Header(default="")):
     """Where the connector posts {kind, items, company}. Authenticated by the
     connector key only; acts inside that key's company."""
-    if not x_tally_key.startswith("mtc_"):
-        raise HTTPException(status_code=401, detail="Connector key missing")
-    rec = await db.tally_connector_keys.find_one({"key_hash": _connector_key_hash(x_tally_key), "revoked": False},
-                                                 {"_id": 0})
-    if not rec or not rec.get("tenant_id"):
-        raise HTTPException(status_code=401, detail="Connector key not recognised or revoked")
-    user = _tally_connector_user(rec["tenant_id"])
+    rec, user = await _tally_connector_from_key(x_tally_key)
     kind = str((payload or {}).get("kind") or "")
     try:
         records, errors = ti.validate_batch(kind, (payload or {}).get("items"))
@@ -5663,6 +6048,29 @@ async def _ingest_ledgers(records: list, user: dict, counts: dict, errors: list)
             counts["skipped"] += 1
 
 
+async def _is_own_voucher(rec: dict, kind: str, user: dict) -> bool:
+    """A voucher the CRM itself put into Tally (CRM → Tally outbox). Recognised by Tally's REMOTEID, or, from a connector
+    too old to send it, by the voucher number of a CRM record that the outbox marked as sent. Records its Tally GUID."""
+    coll = "invoices" if kind == "invoice" else "payments"
+    own = tally.parse_remote_id(rec.get("remote_id", ""))
+    doc = None
+    if own and own[0] == kind:
+        doc = await db[coll].find_one(tenancy.scope({"id": own[1]}, coll, user), {"_id": 0, "id": 1})
+        if not doc:
+            return True                       # ours, but the CRM record is gone: still never import it as new money
+    else:
+        number = rec.get("invoice_no") if kind == "invoice" else rec.get("voucher_no")
+        field = "invoice_no" if kind == "invoice" else "payment_id"
+        if number:
+            doc = await db[coll].find_one(tenancy.scope({field: number, "tally_push.status": "sent",
+                                                         "source": {"$ne": "tally"}}, coll, user), {"_id": 0, "id": 1})
+    if not doc:
+        return False
+    await db[coll].update_one(tenancy.scope({"id": doc["id"]}, coll, user),
+                              {"$set": {"tally_push.confirmed_guid": rec.get("guid", ""), "tally_push.confirmed_at": now_iso()}})
+    return True
+
+
 async def _ingest_sales_vouchers(records: list, user: dict, counts: dict, errors: list) -> None:
     by_name, by_gstin = await _customer_index(user)
     items = await db.inventory.find(tenancy.scope({}, "inventory", user),
@@ -5674,6 +6082,9 @@ async def _ingest_sales_vouchers(records: list, user: dict, counts: dict, errors
                 item_by_name.setdefault(ti.name_key(n), i.get("sku", ""))
     for rec in records:
         try:
+            if await _is_own_voucher(rec, "invoice", user):
+                counts["skipped"] += 1         # a CRM invoice the connector posted to Tally: already here
+                continue
             owned_guid = tenancy.scope({"tally_guid": rec["guid"]}, "invoices", user)
             existing = await db.invoices.find_one(owned_guid, {"_id": 0})
             if not existing:
@@ -5721,6 +6132,9 @@ async def _ingest_receipts(records: list, user: dict, counts: dict, errors: list
                                           {"payment_id": 1, "_id": 0}).to_list(50000)
     for rec in records:
         try:
+            if await _is_own_voucher(rec, "receipt", user):
+                counts["skipped"] += 1         # a CRM receipt posted to Tally: importing it would count the money twice
+                continue
             owned = tenancy.scope({"tally_row_key": rec["row_key"]}, "payments", user)
             prior = await db.payments.find_one(owned, {"_id": 0})
             if rec["cancelled"]:
@@ -6106,6 +6520,31 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
     record = await coll.find_one(owned, {"_id": 0})
     if not record:
         raise HTTPException(status_code=404, detail="Not found")
+    if entity == "lead":
+        # The lead timeline writes to the lead: the same view / edit rights and own-or-team scope as the lead itself.
+        roles = await _require_permission("leads", "view", user)
+        owners = await _scope_owners(user, roles, "leads")
+        if owners is not None and record.get("assigned_to") not in owners:
+            raise HTTPException(status_code=404, detail="Not found")
+        if payload.get("next_follow_up"):
+            await _require_permission("leads", "edit", user)
+    elif entity == "quote":
+        # Same rights and own/team scope as the quote itself; changing its follow-up date or confidence is an edit.
+        roles = await _require_permission("quotes", "view", user)
+        owners = await _scope_owners(user, roles, "quotes")
+        if owners is not None and record.get("by_user") not in owners:
+            raise HTTPException(status_code=404, detail="Not found")
+        if "next_follow_up" in payload or payload.get("confidence_level") not in (None, ""):
+            await _require_permission("quotes", "edit", user)
+    elif entity == "project":
+        # Only someone who may open this project (F22 participant scope) writes to its timeline.
+        roles = await _require_permission("projects", "view", user)
+        if not await coll.find_one(await _projects_scoped(owned, user, roles), {"_id": 1}):
+            raise HTTPException(status_code=404, detail="Not found")
+    rid = str(payload.get("request_id") or "").strip()[:64]
+    if rid and any(e.get("rid") == rid for e in record.get("log") or []):
+        # the same submission arriving again (a retry): already saved, nothing more to do
+        return _shape_project(record, user, await _may_see_project_financials(user)) if entity == "project" else record
     # Snapped to a star bucket here too: a log entry's confidence is
     # denormalized onto the quote itself below, so an unsnapped value would
     # land on the record and defeat the validator on QuoteCreate.
@@ -6118,6 +6557,8 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
         "text": text, "confidence_level": confidence,
         "kind": str(payload.get("kind") or "note"),
     }
+    if rid:
+        entry["rid"] = rid
     update = {"$push": {"log": entry}}
     # Denormalized onto the quote itself (not just the log entry) so the
     # follow-up dashboard can bucket by date without scanning every quote's
@@ -6133,16 +6574,319 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
     if entity == "lead" and payload.get("next_follow_up"):
         # A follow-up scheduled from the lead's timeline IS the lead's follow-up date: the Follow-ups screen,
         # the Follow-up task and the pipeline all read follow_up_date.
-        due = str(payload["next_follow_up"]).strip()
-        if not lc.parse_date(due):
-            raise HTTPException(status_code=400, detail="next_follow_up must be a valid date (YYYY-MM-DD)")
+        due = _canon_date(str(payload["next_follow_up"]).strip(), "next_follow_up")
         update["$set"] = {"follow_up_date": due, "updated_at": now_iso()}
     await coll.update_one(owned, update)
     record["log"] = record.get("log", []) + [entry]
     record.update(update.get("$set", {}))
     if entity == "lead" and "follow_up_date" in update.get("$set", {}):
         await _sync_lead_followup_task(record, user)
+    if entity == "project":
+        return _shape_project(record, user, await _may_see_project_financials(user))
     return record
+
+
+# ---------- CRM → Tally outbox (sales invoices, customer receipts) ----------
+# Tally runs on the office computer, which the cloud CRM cannot reach, so CRM → Tally works like the pull: the CRM
+# queues ready-made Tally vouchers here and the office connector collects them (GET /tally/outbox), posts each to its
+# local Tally and reports back (POST /tally/outbox/{id}/result). Nothing is sent until a finance user queues it, and
+# nothing is marked "in Tally" until Tally itself has answered. Livekeeping reads Tally, so whatever reaches Tally this
+# way also shows in Livekeeping; there is no separate Livekeeping link (it publishes no API to post to).
+TALLY_OUTBOX_ORDER = {"ledger": 0, "invoice": 1, "receipt": 2}
+TALLY_OUTBOX_LEASE_SECONDS = 600
+
+
+async def _tally_connector_from_key(x_tally_key: str) -> tuple[dict, dict]:
+    if not str(x_tally_key or "").startswith("mtc_"):
+        raise HTTPException(status_code=401, detail="Connector key missing")
+    rec = await db.tally_connector_keys.find_one({"key_hash": _connector_key_hash(x_tally_key), "revoked": False},
+                                                 {"_id": 0})
+    if not rec or not rec.get("tenant_id"):
+        raise HTTPException(status_code=401, detail="Connector key not recognised or revoked")
+    return rec, _tally_connector_user(rec["tenant_id"])
+
+
+async def _tally_mapping(user: dict) -> dict | None:
+    conn = await db.tally_connections.find_one(tenancy.scope({}, "tally_connections", user), {"_id": 0, "mapping": 1})
+    return (conn or {}).get("mapping") or None
+
+
+@api.get("/finance/tally/mapping")
+async def get_tally_mapping(user: dict = Depends(get_current_user)):
+    await _require_permission("cashbook", "view", user)
+    return {"mapping": await _tally_mapping(user), "receipt_modes": list(tally.RECEIPT_MODES)}
+
+
+@api.put("/finance/tally/mapping")
+async def set_tally_mapping(payload: dict, user: dict = Depends(get_current_user)):
+    await _require_permission("cashbook", "approve", user)
+    try:
+        mapping = tally.validate_mapping((payload or {}).get("mapping"))
+    except tally.MappingError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    owned = tenancy.scope({}, "tally_connections", user)
+    if await db.tally_connections.find_one(owned, {"_id": 1}):
+        await db.tally_connections.update_one(owned, {"$set": {"mapping": mapping, "updated_at": now_iso()}})
+    else:
+        doc = {"id": new_id(), "created_at": now_iso(), "updated_at": now_iso(), "company": TALLY_COMPANY,
+               "endpoint_url": TALLY_URL, "mapping": mapping}
+        tenancy.stamp(doc, "tally_connections", user)
+        await db.tally_connections.insert_one(dict(doc))
+    await _audit("tally.mapping_saved", user, "Tally ledger mapping updated")
+    return {"mapping": mapping}
+
+
+def _invoice_push_payload(inv: dict) -> dict:
+    keys = ("invoice_no", "date", "customer", "gstin", "place_of_supply", "subtotal", "cgst", "sgst", "igst",
+            "round_off", "total", "line_items", "notes")
+    return {k: inv.get(k) for k in keys}
+
+
+async def _outbox_last(user: dict, kind: str, source_id: str, status) -> dict | None:
+    q = {"kind": kind, "source_id": source_id, "status": status}
+    return await db.tally_outbox.find_one(tenancy.scope(q, "tally_outbox", user), {"_id": 0}, sort=[("queued_at", -1)])
+
+
+async def _outbox_put(user: dict, *, kind: str, source_id: str, ref: str, xml: str, payload: dict) -> str:
+    """Queue one voucher/master unless the same content already reached Tally. A still-pending item for the same record
+    is replaced (only the latest version is ever sent). Returns queued / unchanged / replaced."""
+    chash = tally.content_hash(payload)
+    sent = await _outbox_last(user, kind, source_id, "sent")
+    if sent and sent.get("content_hash") == chash:
+        return "unchanged"
+    pending = await _outbox_last(user, kind, source_id, {"$in": ["pending", "failed"]})
+    now = now_iso()
+    fields = {"xml": xml, "content_hash": chash, "ref": ref, "status": "pending", "queued_at": now,
+              "queued_by": user.get("name", ""), "message": "", "leased_until": ""}
+    if pending:
+        await db.tally_outbox.update_one(tenancy.scope({"id": pending["id"]}, "tally_outbox", user), {"$set": fields})
+        return "replaced"
+    doc = {"id": new_id(), "kind": kind, "source_id": source_id, "attempts": 0, "created_at": now, **fields}
+    tenancy.stamp(doc, "tally_outbox", user)
+    await db.tally_outbox.insert_one(dict(doc))
+    return "queued"
+
+
+async def _party_for(user: dict, *, customer_id: str = "", name: str = "") -> tuple[str, dict]:
+    """The customer's Tally ledger name (the name Tally already knows them by, when the pull matched one) and details."""
+    cust = None
+    if customer_id:
+        cust = await db.customers.find_one(tenancy.scope({"id": customer_id}, "customers", user), {"_id": 0})
+    ledger = ((cust or {}).get("tally_ledger_name") or (cust or {}).get("name") or name or "").strip()
+    return ledger, cust or {}
+
+
+async def _queue_party_ledger(user: dict, ledger: str, cust: dict, mapping: dict, company: str) -> None:
+    if (cust or {}).get("tally_ledger_name"):
+        return                                    # the pull found this ledger in Tally already
+    details = {"gstin": cust.get("gstin", ""), "phone": cust.get("phone", ""), "address": cust.get("address", "")}
+    xml = tally.build_party_ledger_xml(ledger, details, mapping["debtor_group"], company)
+    await _outbox_put(user, kind="ledger", source_id=ti.name_key(ledger), ref=ledger, xml=xml,
+                      payload={"name": ledger, **details})
+
+
+async def _queue_invoice(inv: dict, user: dict, mapping: dict, company: str) -> dict:
+    ref = inv.get("invoice_no", "")
+    if inv.get("source") == "tally":
+        return {"ref": ref, "status": "skipped", "message": "came from Tally"}
+    if inv.get("status") == "Cancelled":
+        sent = await _outbox_last(user, "invoice", inv["id"], "sent")
+        return {"ref": ref, "status": "manual" if sent else "skipped",
+                "message": "already in Tally: cancel it in Tally by hand" if sent else "cancelled before it reached Tally"}
+    if inv.get("status") not in ("Sent", "Paid"):
+        return {"ref": ref, "status": "skipped", "message": f"status {inv.get('status') or 'Draft'}: issue it first"}
+    party, cust = await _party_for(user, customer_id=inv.get("customer_id", ""), name=inv.get("customer", ""))
+    try:
+        alter = bool(await _outbox_last(user, "invoice", inv["id"], "sent"))
+        xml = tally.build_sales_invoice_xml({**inv, "customer": party}, mapping, company, alter=alter)
+    except ValueError as e:
+        return {"ref": ref, "status": "error", "message": str(e)}
+    await _queue_party_ledger(user, party, cust or {"name": party, "gstin": inv.get("gstin", ""),
+                                                    "phone": inv.get("phone", ""), "address": inv.get("billing_address", "")},
+                              mapping, company)
+    status = await _outbox_put(user, kind="invoice", source_id=inv["id"], ref=ref, xml=xml,
+                               payload={**_invoice_push_payload(inv), "party": party})
+    return {"ref": ref, "status": status, "message": ""}
+
+
+async def _queue_receipt(pay: dict, user: dict, mapping: dict, company: str) -> dict:
+    ref = pay.get("payment_id") or pay.get("id")
+    if pay.get("source") == "tally":
+        return {"ref": ref, "status": "skipped", "message": "came from Tally"}
+    if (pay.get("direction") or "In") != "In":
+        return {"ref": ref, "status": "skipped", "message": "only money received goes to Tally"}
+    inv = None
+    if pay.get("against_invoice_id"):
+        inv = await db.invoices.find_one(tenancy.scope({"id": pay["against_invoice_id"]}, "invoices", user), {"_id": 0})
+    elif pay.get("against_sale_id"):
+        inv = await db.invoices.find_one(tenancy.scope({"sale_id": pay["against_sale_id"], "status": {"$ne": "Cancelled"}},
+                                                       "invoices", user), {"_id": 0})
+    party, cust = await _party_for(user, customer_id=pay.get("customer_id") or (inv or {}).get("customer_id", ""),
+                                   name=(inv or {}).get("customer") or pay.get("party", ""))
+    try:
+        alter = bool(await _outbox_last(user, "receipt", pay["id"], "sent"))
+        xml = tally.build_receipt_xml(pay, party, mapping, company, invoice_no=(inv or {}).get("invoice_no", ""), alter=alter)
+    except ValueError as e:
+        return {"ref": ref, "status": "error", "message": str(e)}
+    await _queue_party_ledger(user, party, cust or {"name": party}, mapping, company)
+    payload = {k: pay.get(k) for k in ("date", "amount", "mode", "direction", "remarks")}
+    status = await _outbox_put(user, kind="receipt", source_id=pay["id"], ref=ref, xml=xml,
+                               payload={**payload, "party": party, "invoice_no": (inv or {}).get("invoice_no", "")})
+    return {"ref": ref, "status": status, "message": ""}
+
+
+@api.post("/finance/tally/outbox/queue")
+async def tally_outbox_queue(payload: dict, user: dict = Depends(get_current_user)):
+    """Queue invoices or receipts for the connector. {kind: invoice|receipt, ids: [...]} or {kind, from: YYYY-MM-DD}.
+    Each record is reported: queued / replaced / unchanged / skipped (why) / error (why) / manual."""
+    await _require_permission("cashbook", "approve", user)
+    kind = str((payload or {}).get("kind") or "")
+    if kind not in ("invoice", "receipt"):
+        raise HTTPException(status_code=400, detail="kind must be invoice or receipt")
+    mapping = await _tally_mapping(user)
+    if not mapping:
+        raise HTTPException(status_code=409, detail="Set the Tally ledger names first (Finance → Tally → Ledger mapping).")
+    company = (await _tally_connection(user))["company"]
+    ids = [str(i) for i in ((payload or {}).get("ids") or [])][:500]
+    since = _canon_date((payload or {}).get("from") or "", "from")
+    coll = "invoices" if kind == "invoice" else "payments"
+    q = {"id": {"$in": ids}} if ids else ({"date": {"$gte": since}} if since else None)
+    if q is None:
+        raise HTTPException(status_code=400, detail="Give ids or a from date")
+    rows = await db[coll].find(tenancy.scope(q, coll, user), {"_id": 0}).sort("date", 1).to_list(500)
+    fn = _queue_invoice if kind == "invoice" else _queue_receipt
+    results = [{"id": r["id"], **(await fn(r, user, mapping, company))} for r in rows]
+    counts = {}
+    for r in results:
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+    await _audit("tally.outbox_queued", user, f"{kind}: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+    return {"results": results, "counts": counts}
+
+
+@api.get("/finance/tally/outbox")
+async def tally_outbox_list(status: str = "", user: dict = Depends(get_current_user)):
+    await _require_permission("cashbook", "view", user)
+    q = {"status": status} if status else {}
+    rows = await db.tally_outbox.find(tenancy.scope(q, "tally_outbox", user), {"_id": 0, "xml": 0}) \
+        .sort("queued_at", -1).to_list(500)
+    counts = {}
+    for r in await db.tally_outbox.find(tenancy.scope({}, "tally_outbox", user), {"_id": 0, "status": 1}).to_list(20000):
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+    return {"items": rows, "counts": counts}
+
+
+@api.post("/finance/tally/outbox/{item_id}/retry")
+async def tally_outbox_retry(item_id: str, user: dict = Depends(get_current_user)):
+    await _require_permission("cashbook", "approve", user)
+    owned = tenancy.scope({"id": item_id, "status": "failed"}, "tally_outbox", user)
+    res = await db.tally_outbox.update_one(owned, {"$set": {"status": "pending", "leased_until": "", "message": ""}})
+    if not res.matched_count:
+        raise HTTPException(status_code=404, detail="No failed item with that id")
+    await _audit("tally.outbox_retry", user, item_id)
+    return {"ok": True}
+
+
+@api.get("/tally/outbox")
+async def tally_outbox_collect(limit: int = 50, x_tally_key: str = Header(default="")):
+    """For the office connector: the next vouchers to post to Tally, ledgers first. Each is leased for ten minutes so a
+    connector that stops half-way does not lose them, and two connectors do not post the same one."""
+    from datetime import datetime, timedelta, timezone
+    rec, user = await _tally_connector_from_key(x_tally_key)
+    now = datetime.now(timezone.utc)
+    lease = (now + timedelta(seconds=TALLY_OUTBOX_LEASE_SECONDS)).isoformat()
+    q = {"status": "pending", "$or": [{"leased_until": ""}, {"leased_until": {"$lt": now.isoformat()}}]}
+    rows = await db.tally_outbox.find(tenancy.scope(q, "tally_outbox", user), {"_id": 0}).to_list(2000)
+    rows.sort(key=lambda r: (TALLY_OUTBOX_ORDER.get(r["kind"], 9), r.get("queued_at", "")))
+    out = []
+    for r in rows[:max(1, min(limit, 200))]:
+        await db.tally_outbox.update_one(tenancy.scope({"id": r["id"]}, "tally_outbox", user), {"$set": {"leased_until": lease}})
+        out.append({"id": r["id"], "kind": r["kind"], "ref": r.get("ref", ""), "xml": r["xml"]})
+    await db.tally_connector_keys.update_one({"id": rec["id"], "tenant_id": rec["tenant_id"]},
+                                             {"$set": {"last_used_at": now_iso()}})
+    return {"items": out}
+
+
+@api.post("/tally/outbox/{item_id}/result")
+async def tally_outbox_result(item_id: str, payload: dict, x_tally_key: str = Header(default="")):
+    """The connector reports what Tally said. Reporting twice is harmless; a sent item stays sent."""
+    _, user = await _tally_connector_from_key(x_tally_key)
+    owned = tenancy.scope({"id": item_id}, "tally_outbox", user)
+    item = await db.tally_outbox.find_one(owned, {"_id": 0, "xml": 0})
+    if not item:
+        raise HTTPException(status_code=404, detail="Unknown outbox item")
+    if item["status"] == "sent":
+        return {"status": "sent"}
+    message = str((payload or {}).get("message") or "")[:500]
+    accepted = bool((payload or {}).get("accepted")) or (item["kind"] == "ledger" and tally.is_already_exists(message))
+    now = now_iso()
+    status = "sent" if accepted else "failed"
+    await db.tally_outbox.update_one(owned, {"$set": {"status": status, "message": message, "leased_until": "",
+                                                       "sent_at": now if accepted else ""}, "$inc": {"attempts": 1}})
+    coll = {"invoice": "invoices", "receipt": "payments"}.get(item["kind"])
+    if coll:
+        await db[coll].update_one(tenancy.scope({"id": item["source_id"]}, coll, user), {"$set": {"tally_push": {
+            "status": status, "at": now, "message": message, "outbox_id": item_id}}})
+    return {"status": status}
+
+
+# ---------- Receivables ageing ----------
+AGEING_BUCKETS = (("current", "Not yet due"), ("d1_30", "1–30 days"), ("d31_60", "31–60 days"),
+                  ("d61_90", "61–90 days"), ("d90_plus", "Over 90 days"))
+
+
+def _ageing_bucket(days_overdue: int) -> str:
+    if days_overdue <= 0:
+        return "current"
+    if days_overdue <= 30:
+        return "d1_30"
+    if days_overdue <= 60:
+        return "d31_60"
+    if days_overdue <= 90:
+        return "d61_90"
+    return "d90_plus"
+
+
+@api.get("/finance/receivables")
+async def receivables_ageing(basis: str = "due", as_of: str = "", user: dict = Depends(get_current_user)):
+    """Who owes what, by age. Source: issued invoices (Sent / Paid; Draft and Cancelled are not receivables) with a balance
+    left, CRM and Tally alike. basis=due ages from the due date (an invoice without one is aged from its date and flagged);
+    basis=invoice ages from the invoice date. Sums are in paise, so the buckets add up exactly to the total."""
+    from datetime import date
+    await _require_any_permission(RECEIPT_MODULES, "view", user, company_wide=True)
+    if basis not in ("due", "invoice"):
+        raise HTTPException(status_code=400, detail="basis must be due or invoice")
+    day = lc.parse_date(_canon_date(as_of, "as_of")) if as_of else date.today()
+    rows = await db.invoices.find(tenancy.scope({"status": {"$in": ["Sent", "Paid"]}}, "invoices", user),
+                                  {"_id": 0, "id": 1, "invoice_no": 1, "date": 1, "due_date": 1, "customer": 1,
+                                   "customer_id": 1, "total": 1, "paid": 1, "balance": 1, "source": 1}).to_list(50000)
+    totals = {k: 0 for k, _ in AGEING_BUCKETS}
+    by_customer: dict = {}
+    items = []
+    for inv in rows:
+        bal = tally.paise(inv.get("balance"))
+        if bal <= 0:
+            continue
+        no_due = basis == "due" and not inv.get("due_date")
+        start = lc.parse_date(inv.get("date") if (basis == "invoice" or no_due) else inv.get("due_date"))
+        overdue = (day - start).days if start else 0
+        bucket = _ageing_bucket(overdue)
+        totals[bucket] += bal
+        key = inv.get("customer_id") or ti.name_key(inv.get("customer", ""))
+        c = by_customer.setdefault(key, {"customer": inv.get("customer", ""), "customer_id": inv.get("customer_id", ""),
+                                         **{k: 0 for k, _ in AGEING_BUCKETS}, "total": 0, "invoices": 0})
+        c[bucket] += bal
+        c["total"] += bal
+        c["invoices"] += 1
+        items.append({**{k: inv.get(k) for k in ("id", "invoice_no", "date", "due_date", "customer", "customer_id", "source")},
+                      "balance": tally.rupees(bal), "days_overdue": max(0, overdue), "bucket": bucket,
+                      "no_due_date": no_due})
+    as_r = lambda d: {k: tally.rupees(v) if isinstance(v, int) and k not in ("invoices",) else v for k, v in d.items()}  # noqa: E731
+    customers = sorted(by_customer.values(), key=lambda c: -c["total"])
+    return {"as_of": day.isoformat(), "basis": basis, "currency": "INR", "buckets": [{"id": k, "label": l} for k, l in AGEING_BUCKETS],
+            "totals": {**{k: tally.rupees(v) for k, v in totals.items()}, "total": tally.rupees(sum(totals.values()))},
+            "customers": [as_r(c) for c in customers], "invoices": sorted(items, key=lambda i: -i["days_overdue"]),
+            "definition": "Issued invoices (Sent or Paid) with a balance; Draft and Cancelled excluded. Amounts are actuals "
+                          "from recorded payments, not estimates."}
 
 
 # ---------- Outstanding report ----------
@@ -6335,6 +7079,36 @@ async def put_picklist(key: str, payload: dict, user: dict = Depends(require_adm
     return (await _picklists(user))[key]
 
 
+async def _feature_flags(user: dict) -> dict[str, bool]:
+    saved = await db.settings.find_one(tenancy.scope({"key": "feature_flags"}, "settings", user), {"_id": 0}) or {}
+    return ff.resolve_flags(saved.get("flags"))
+
+
+@api.get("/feature-flags")
+async def get_feature_flags(user: dict = Depends(get_current_user)):
+    """Every registered flag, resolved for this tenant. Any authenticated
+    user can read this — the frontend gates UI on it, same as picklists."""
+    flags = await _feature_flags(user)
+    return {
+        key: {"label": label, "description": desc, "enabled": flags[key]}
+        for key, (label, _default, desc) in ff.FEATURE_FLAGS.items()
+    }
+
+
+@api.put("/feature-flags/{key}")
+async def put_feature_flag(key: str, payload: dict, user: dict = Depends(require_admin)):
+    if key not in ff.FEATURE_FLAGS:
+        raise HTTPException(status_code=404, detail="No such feature flag")
+    enabled = bool((payload or {}).get("enabled"))
+    saved = await db.settings.find_one(tenancy.scope({"key": "feature_flags"}, "settings", user), {"_id": 0}) or {}
+    flags = {**(saved.get("flags") or {}), key: enabled}
+    await db.settings.update_one(tenancy.scope({"key": "feature_flags"}, "settings", user),
+                                  {"$set": tenancy.stamp({"key": "feature_flags", "flags": flags}, "settings", user)},
+                                  upsert=True)
+    await _audit("feature_flag_changed", user, f"{ff.FEATURE_FLAGS[key][0]}: {'on' if enabled else 'off'}")
+    return (await get_feature_flags(user))[key]
+
+
 async def _get_settings(user: dict) -> dict:
     """
     This company's office record: name, address, GSTIN and home state on
@@ -6415,6 +7189,7 @@ async def get_business_profile(user: dict = Depends(get_current_user)):
 async def update_business_profile(payload: TenantBusinessProfileUpdate,
                                    user: dict = Depends(require_admin)):
     data = payload.model_dump(exclude_none=True)
+    data["division_label"] = re.sub(r"\s+", " ", str(data.get("division_label") or "")).strip()[:40] or "Division"
     owned = tenancy.scope({}, "business_profiles", user)
     await db.business_profiles.update_one(owned, {"$set": data}, upsert=True)
     return await _get_business_profile(user)
@@ -7417,6 +8192,9 @@ async def create_project(data: ProjectCreate, user=Depends(get_current_user)):
         existing_nos = await db.projects.find(
             tenancy.scope({}, "projects", user), {"project_no": 1, "_id": 0}).to_list(5000)
         doc["project_no"] = lc.next_project_no(existing_nos)
+    if await db.projects.find_one(tenancy.scope({"project_no": doc["project_no"]}, "projects", user), {"_id": 1}):
+        # A double click or a retry must not make a second project with the same number.
+        raise HTTPException(status_code=409, detail=f"Project number {doc['project_no']} already exists")
     await validate_stage("projects", doc, user)
     stamp_fy(doc, "projects")
     tenancy.stamp(doc, "projects", user)
@@ -7439,6 +8217,13 @@ async def update_project(project_id: str, data: ProjectUpdate, user=Depends(get_
     if not existing:
         raise HTTPException(404, "Project not found")
     await apply_form_rules("project", patch, existing, user)    # judge only what this edit changes
+    if not await _may_see_project_financials(user, roles):
+        # Contract value and amount paid are money of record: site staff with project edit rights may update
+        # the work, not the figures. Unchanged values (a whole-form save) pass.
+        moved = [f for f in PROJECT_MONEY_FIELDS
+                 if f in patch and lc.money(patch[f] or 0) != lc.money(existing.get(f) or 0)]
+        if moved:
+            raise HTTPException(403, f"Changing {', '.join(moved)} needs finance rights (cost prices or Cashbook view)")
     await _link("projects", patch, user, existing)
     await _check_picklists("projects", patch, existing, user)
     await _check_project_integrity(patch, existing, user)
@@ -7485,8 +8270,9 @@ async def _check_project_integrity(doc: dict, existing: dict | None, user: dict)
         if not await db.customers.find_one(tenancy.scope({"id": doc["customer_id"]}, "customers", user), {"_id": 1}):
             raise HTTPException(400, "customer_id does not match a customer")
     for f in ("start_date", "target_date", "completion_date", "next_payment_due"):
-        if doc.get(f) and not lc.parse_date(doc[f]):
-            raise HTTPException(400, f"{f} must be a valid date (YYYY-MM-DD)")
+        if doc.get(f):
+            doc[f] = _canon_date(doc[f], f)
+            merged[f] = doc[f]
     start = lc.parse_date(merged.get("start_date")) if merged.get("start_date") else None
     for f, label in (("target_date", "Expected completion"), ("completion_date", "Completion date")):
         d = lc.parse_date(merged.get(f)) if merged.get(f) else None
@@ -7573,6 +8359,7 @@ from models import (  # noqa: E402
 # people about to be given it). A project assigned to others is not theirs. Administrators and Roles with
 # scope "all" see everything. Names are display names, as everywhere else in this system.
 PROJECT_FINANCIAL_FIELDS = ("costing", "incentive_total", "budgeted_petty_cash")
+PROJECT_MONEY_FIELDS = ("value", "estimated_value", "paid")       # visible to the team, changed only with finance rights
 PROJECT_ASSIGNMENT_FIELDS = ("assigned_engineer", "project_manager", "sales_rep_id")      # who is given the work
 PROJECT_PARTICIPANT_FIELDS = PROJECT_ASSIGNMENT_FIELDS + ("created_by",)                 # ...plus whoever made the record
 
@@ -7964,7 +8751,7 @@ def _survey_division(project: dict) -> str:
     division = ops.normalize_division(project.get("division"))
     if ops.survey_kind(division) == "openings":
         raise HTTPException(status_code=400, detail=(
-            "This division uses the openings survey (openings + BOQ) — open it from D&W Survey."))
+            "This division uses the openings survey (openings + BOQ) — open it from Site Survey."))
     return division
 
 
@@ -8121,6 +8908,25 @@ async def followups_summary(assigned_to: str = "", division: str = "", inactive_
     }
 
 
+async def _resolve_customer(customer_id: str, user: dict) -> dict:
+    """The customer page is linked to by the customer's `public_id` (an opaque,
+    random id — see models.new_public_id), never the real database `id`, so the
+    URL gives nothing away. Older links and any caller still using the real id
+    keep working: try the real id first (cheap, exact), then public_id."""
+    customer = await db.customers.find_one(tenancy.scope({"id": customer_id}, "customers", user), {"_id": 0})
+    if not customer:
+        customer = await db.customers.find_one(tenancy.scope({"public_id": customer_id}, "customers", user), {"_id": 0})
+    if not customer:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    if not customer.get("public_id"):
+        # Legacy row from before this field existed — heal it in place so every
+        # link into it (this response included) can use the public id from now on.
+        await rel.assign_public_id(db, customer)
+        await db.customers.update_one(tenancy.scope({"id": customer["id"]}, "customers", user),
+                                      {"$set": {"public_id": customer["public_id"]}})
+    return customer
+
+
 # --------------------------------------------------------- customer overview
 @api.get("/customers/{customer_id}/overview")
 async def customer_overview(customer_id: str, user: dict = Depends(get_current_user)):
@@ -8128,9 +8934,8 @@ async def customer_overview(customer_id: str, user: dict = Depends(get_current_u
     by customer_id OR phone (legacy rows predate customer_id)."""
     await _tenant_divisions(user)
     await _require_permission("customers", "view", user)
-    customer = await db.customers.find_one(tenancy.scope({"id": customer_id}, "customers", user), {"_id": 0})
-    if not customer:
-        raise HTTPException(status_code=404, detail="Customer not found")
+    customer = await _resolve_customer(customer_id, user)
+    customer_id = customer["id"]          # the real id, for every match below — see _resolve_customer
     match = [{"customer_id": customer_id}]
     if customer.get("phone"):
         match.append({"phone": customer["phone"]})
@@ -8297,9 +9102,8 @@ async def customer_context(customer_id: str, user: dict = Depends(get_current_us
     the timeline. Records not yet linked but on the same number are included
     (and flagged) so nothing is missed before they're linked."""
     await _require_permission("customers", "view", user)
-    customer = await db.customers.find_one(tenancy.scope({"id": customer_id}, "customers", user), {"_id": 0})
-    if not customer:
-        raise HTTPException(status_code=404, detail="Customer not found")
+    customer = await _resolve_customer(customer_id, user)
+    customer_id = customer["id"]          # the real id, for every match below — see _resolve_customer
     match = _customer_match(customer)
     records = await _context_records(match, user)
     for rows in records.values():
@@ -8328,8 +9132,8 @@ async def project_context(project_id: str, user: dict = Depends(get_current_user
     if project.get("customer_id"):
         customer = await db.customers.find_one(
             tenancy.scope({"id": project["customer_id"]}, "customers", user),
-            {"_id": 0, "id": 1, "code": 1, "name": 1, "phone": 1, "email": 1, "address": 1, "company": 1,
-             "stage": 1})
+            {"_id": 0, "id": 1, "code": 1, "public_id": 1, "name": 1, "phone": 1, "email": 1, "address": 1,
+             "company": 1, "stage": 1})
 
     def match(key):
         clauses = [{"project_id": project_id}]
@@ -8773,8 +9577,10 @@ make_crud(api, "commission-rules", "commission_rules", CommissionRuleCreate, Com
 async def normalize_customer(doc: dict, existing: dict | None, user: dict) -> None:
     if existing is None:
         await rel.assign_code(db, doc, user)
+        await rel.assign_public_id(db, doc)
     else:
         doc.pop("code", None)                 # a customer number never changes
+        doc.pop("public_id", None)             # ...and neither does its public id
     if "phone" in doc and (existing is None or rel.norm_phone(doc.get("phone")) != rel.norm_phone(existing.get("phone"))):
         doc["phone"] = _phone_or_400(doc.get("phone"))
         same = await rel.customer_by_phone(db, doc["phone"], user)
@@ -8796,6 +9602,141 @@ async def _customer_written(doc: dict, user: dict) -> None:
     # Live copies (leads, projects, meetings, calls…) follow the customer;
     # issued quotations, orders and invoices keep what they said.
     await rel.propagate_customer(db, doc, user)
+
+
+# ---------- People: birthdays, anniversaries, special dates, photos and links (customers, architects) ----------
+# people.py holds the rules. Everything rides the record's own module: view to read, edit to change.
+async def _people_record(kind: str, pid: str, user: dict, action: str = "view") -> dict:
+    if kind not in people.KINDS:
+        raise HTTPException(status_code=404, detail="Not found")
+    coll, module = people.KINDS[kind]
+    await _require_permission(module, action, user)
+    rec = await db[coll].find_one(tenancy.scope({"id": pid}, coll, user), {"_id": 0})
+    if not rec:
+        raise HTTPException(status_code=404, detail="Not found")
+    return rec
+
+
+async def _may_view_module(module: str, user: dict) -> bool:
+    try:
+        await _require_permission(module, "view", user)
+        return True
+    except HTTPException:
+        return False
+
+
+@api.get("/people/{kind}/{pid}/profile")
+async def people_profile(kind: str, pid: str, user: dict = Depends(get_current_user)):
+    rec = await _people_record(kind, pid, user)
+    links = []
+    q = {"$or": [{"a_kind": kind, "a_id": pid}, {"b_kind": kind, "b_id": pid}]}
+    async for ln in db.people_links.find(tenancy.scope(q, "people_links", user), {"_id": 0}):
+        mine_a = ln["a_kind"] == kind and ln["a_id"] == pid
+        okind, oid = (ln["b_kind"], ln["b_id"]) if mine_a else (ln["a_kind"], ln["a_id"])
+        coll, module = people.KINDS.get(okind, (None, None))
+        if not coll or not await _may_view_module(module, user):
+            continue                                          # the other person is in a module this Role can't open
+        other = await db[coll].find_one(tenancy.scope({"id": oid}, coll, user),
+                                        {"_id": 0, "id": 1, "public_id": 1, "name": 1, "phone": 1, "firm": 1})
+        if other:
+            links.append({"id": ln["id"], "relation": ln.get("relation", ""), "kind": okind, **other})
+    has_photo = bool(await db.profile_photos.find_one(
+        tenancy.scope({"owner_kind": kind, "owner_id": pid}, "profile_photos", user), {"_id": 1}))
+    return {"birth_date": rec.get("birth_date", ""), "anniversary": rec.get("anniversary", ""),
+            "special_dates": rec.get("special_dates") or [], "has_photo": has_photo, "links": links,
+            "relations": list(people.RELATIONS)}
+
+
+@api.put("/people/{kind}/{pid}/dates")
+async def people_set_dates(kind: str, pid: str, body: dict, user: dict = Depends(get_current_user)):
+    await _people_record(kind, pid, user, "edit")
+    try:
+        dates = people.clean_dates(body or {})
+    except people.PeopleError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    coll = people.KINDS[kind][0]
+    await db[coll].update_one(tenancy.scope({"id": pid}, coll, user), {"$set": {**dates, "updated_at": now_iso()}})
+    return dates
+
+
+@api.get("/people/{kind}/{pid}/photo")
+async def people_get_photo(kind: str, pid: str, user: dict = Depends(get_current_user)):
+    await _people_record(kind, pid, user)
+    row = await db.profile_photos.find_one(
+        tenancy.scope({"owner_kind": kind, "owner_id": pid}, "profile_photos", user), {"_id": 0, "data_url": 1})
+    if not row:
+        raise HTTPException(status_code=404, detail="No photo")
+    return row
+
+
+@api.put("/people/{kind}/{pid}/photo")
+async def people_set_photo(kind: str, pid: str, body: dict, user: dict = Depends(get_current_user)):
+    await _people_record(kind, pid, user, "edit")
+    try:
+        data_url = people.clean_photo((body or {}).get("data_url"))
+    except people.PeopleError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    q = tenancy.scope({"owner_kind": kind, "owner_id": pid}, "profile_photos", user)
+    doc = tenancy.stamp({"owner_kind": kind, "owner_id": pid, "data_url": data_url, "updated_at": now_iso(),
+                         "updated_by": user.get("name", "")}, "profile_photos", user)
+    await db.profile_photos.update_one(q, {"$set": doc, "$setOnInsert": {"id": new_id()}}, upsert=True)
+    return {"ok": True}
+
+
+@api.delete("/people/{kind}/{pid}/photo")
+async def people_delete_photo(kind: str, pid: str, user: dict = Depends(get_current_user)):
+    await _people_record(kind, pid, user, "edit")
+    await db.profile_photos.delete_one(
+        tenancy.scope({"owner_kind": kind, "owner_id": pid}, "profile_photos", user))
+    return {"ok": True}
+
+
+@api.post("/people/{kind}/{pid}/links")
+async def people_add_link(kind: str, pid: str, body: dict, user: dict = Depends(get_current_user)):
+    """Link this person to another customer / architect (family member, partner firm…); both sides see it."""
+    await _people_record(kind, pid, user, "edit")
+    okind, oid = str((body or {}).get("other_kind") or ""), str((body or {}).get("other_id") or "")
+    relation = str((body or {}).get("relation") or "").strip()[:40] or "Other"
+    if (okind, oid) == (kind, pid):
+        raise HTTPException(status_code=400, detail="A person can't be linked to themselves")
+    await _people_record(okind, oid, user)                        # must exist in this company and be viewable
+    pair = [{"a_kind": kind, "a_id": pid, "b_kind": okind, "b_id": oid},
+            {"a_kind": okind, "a_id": oid, "b_kind": kind, "b_id": pid}]
+    if await db.people_links.find_one(tenancy.scope({"$or": pair}, "people_links", user), {"_id": 1}):
+        raise HTTPException(status_code=409, detail="These two are already linked")
+    doc = tenancy.stamp({"id": new_id(), **pair[0], "relation": relation, "created_at": now_iso(),
+                         "created_by": user.get("name", "")}, "people_links", user)
+    await db.people_links.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+@api.delete("/people/links/{link_id}")
+async def people_remove_link(link_id: str, user: dict = Depends(get_current_user)):
+    ln = await db.people_links.find_one(tenancy.scope({"id": link_id}, "people_links", user), {"_id": 0})
+    if not ln:
+        raise HTTPException(status_code=404, detail="Not found")
+    await _people_record(ln["a_kind"], ln["a_id"], user, "edit")
+    await db.people_links.delete_one(tenancy.scope({"id": link_id}, "people_links", user))
+    return {"ok": True}
+
+
+@api.get("/people/upcoming-dates")
+async def people_upcoming_dates(start: str = "", days: int = 30, user: dict = Depends(get_current_user)):
+    """Birthdays, anniversaries and special dates from `start` (default today) for `days`, for the customers and
+    architects this Role may open: the dashboard calendar."""
+    first, last = people.window(start, days)
+    have = {"$or": [{"birth_date": {"$gt": ""}}, {"anniversary": {"$gt": ""}}, {"special_dates.0": {"$exists": True}}]}
+    out = []
+    for kind, (coll, module) in people.KINDS.items():
+        if not await _may_view_module(module, user):
+            continue
+        async for rec in db[coll].find(tenancy.scope(have, coll, user),
+                                       {"_id": 0, "id": 1, "public_id": 1, "name": 1, "phone": 1,
+                                        "birth_date": 1, "anniversary": 1, "special_dates": 1}):
+            out.extend(people.upcoming(rec, kind, first, last))
+    out.sort(key=lambda e: (e["date"], e["person"]["name"].lower()))
+    return {"start": first.isoformat(), "end": last.isoformat(), "events": out[:500]}
 
 
 make_crud(api, "customers", "customers", CustomerCreate, Customer, module="customers",
@@ -8974,6 +9915,47 @@ async def customer_resolver(q: str = "", user: dict = Depends(get_current_user))
         quotes = await db.quotes.count_documents(tenancy.scope(match, "quotes", user))
         out.append({**c, "project_count": projects, "quote_count": quotes})
     return out
+
+
+@api.get("/leads/phone-lookup")
+async def lead_phone_lookup(phone: str = "", country_code: str = "+91", exclude_id: str = "",
+                            user: dict = Depends(get_current_user)):
+    """
+    Live, pre-save check the Leads form calls as a phone number is typed:
+    "does this number already belong to someone under a different name
+    spelling?" Checked against both Leads and Customers — a repeat walk-in
+    is often still just a Lead, not yet converted to a Customer. This is the
+    same number that would otherwise only surface as a hard duplicate-phone
+    error at Save time (_reject_duplicate_phone); here it only ever
+    *suggests* — the frontend prompts the rep to pick, it never
+    auto-overwrites a name the rep already typed.
+    """
+    await _require_any_permission(CUSTOMER_LOOKUP_MODULES, "view", user)
+    try:
+        normalized = lc.normalize_phone_for_country(phone, country_code)
+    except ValueError:
+        return {"found": False}
+    if not normalized:
+        return {"found": False}
+    q = tenancy.scope({"phone": normalized}, "leads", user)
+    if exclude_id:
+        q["id"] = {"$ne": exclude_id}
+    lead = await db.leads.find_one(q, {"_id": 0, "id": 1, "name": 1})
+    if lead:
+        return {"found": True, "name": lead.get("name") or "", "source": "lead", "id": lead["id"]}
+    cust_q = tenancy.scope({"phone": normalized}, "customers", user)
+    if exclude_id:
+        # The lead being edited is normally already linked (relations.link)
+        # to a customer sharing this same phone — that's not "someone else",
+        # so exclude it rather than have editing a lead "discover" itself.
+        self_lead = await db.leads.find_one(
+            tenancy.scope({"id": exclude_id}, "leads", user), {"_id": 0, "customer_id": 1})
+        if self_lead and self_lead.get("customer_id"):
+            cust_q["id"] = {"$ne": self_lead["customer_id"]}
+    cust = await db.customers.find_one(cust_q, {"_id": 0, "id": 1, "name": 1})
+    if cust:
+        return {"found": True, "name": cust.get("name") or "", "source": "customer", "id": cust["id"]}
+    return {"found": False}
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -9688,8 +10670,13 @@ async def delete_dw_survey(item_id: str, user: dict = Depends(get_current_user))
 # request. Fixed for consistency; the live behaviour was already correct.
 @api.get("/leads")
 async def list_leads(user: dict = Depends(get_current_user)):
+    # Sort by the lead's own `date` field (what the Date column shows), not
+    # created_at — a lead entered late for an earlier date, or imported from
+    # a CSV with its own dates, would otherwise look shuffled against the
+    # visible column. created_at as the tiebreaker for same-date leads.
     rows = await db.leads.find(
-        tenancy.scope({}, "leads", user), {"_id": 0}).sort("created_at", -1).to_list(5000)
+        tenancy.scope({}, "leads", user), {"_id": 0}).sort(
+        [("date", -1), ("created_at", -1)]).to_list(5000)
     return [_lead_out(r, user) for r in rows]
 @api.get("/payments")
 async def list_payments(user: dict = Depends(get_current_user)):
@@ -9818,6 +10805,12 @@ async def create_payment(payload: PaymentCreate, user: dict = Depends(get_curren
     await _require_receipt_access("create", user, payload.against_sale_id or "")
     await _check_payment_links(payload.model_dump(), user)
     doc = payload.model_dump()
+    doc["request_id"] = str(doc.get("request_id") or "").strip()[:64]
+    if doc["request_id"]:
+        # A double click or a retry after a timeout: the payment is already saved, return it rather than record it twice.
+        again = await db.payments.find_one(tenancy.scope({"request_id": doc["request_id"]}, "payments", user), {"_id": 0})
+        if again:
+            return again
     doc["id"] = new_id()
     doc["created_at"] = now_iso()
     if not doc.get("date"):
@@ -10244,15 +11237,21 @@ async def global_search(q: str = "", user: dict = Depends(get_current_user)):
     def may(*modules: str) -> bool:
         return any(perm.can(user, roles, m, "view") for m in modules)
 
-    async def add(cursor, kind: str, title_field: str, subtitle_fn, limit=8):
+    async def add(cursor, kind: str, title_field: str, subtitle_fn, limit=8, extra_fn=None):
         async for r in cursor.limit(limit):
-            results.append({"type": kind, "id": r.get("id"), "title": r.get(title_field, ""),
-                             "subtitle": subtitle_fn(r)})
+            row = {"type": kind, "id": r.get("id"), "title": r.get(title_field, ""),
+                   "subtitle": subtitle_fn(r)}
+            if extra_fn:
+                row.update(extra_fn(r))
+            results.append(row)
 
     if may("customers"):
+        # extra_fn: the frontend opens a customer result by public_id (never the real id) when one is
+        # present — see Topbar.jsx / GlobalSearch.jsx RESULT_ROUTE.customer.
         await add(db.customers.find(tenancy.scope({"$or": [{"name": rx}, {"phone": rx}, {"alt_phone": rx}, {"email": rx},
                                                            {"code": rx}, {"company": rx}]}, "customers", user), {"_id": 0}),
-                  "customer", "name", lambda r: " · ".join(x for x in (r.get("code", ""), r.get("phone", ""), r.get("company", "")) if x))
+                  "customer", "name", lambda r: " · ".join(x for x in (r.get("code", ""), r.get("phone", ""), r.get("company", "")) if x),
+                  extra_fn=lambda r: {"public_id": r.get("public_id") or ""})
     if may("leads"):
         lead_q = tenancy.scope({"$or": [{"name": rx}, {"phone": rx}, {"reference": rx}, {"email": rx},
                                         {"whatsapp": rx}, {"id": q}]}, "leads", user)
@@ -12448,7 +13447,7 @@ async def storage_status(user: dict = Depends(require_admin)):
     return await asyncio.to_thread(storage.status)
 
 
-# ------- Discussion forum (Team Board) -------
+# ------- Discussion forum (Discussion Board) -------
 DEFAULT_DISCUSSION_CHANNEL = "General"
 
 
@@ -12563,6 +13562,65 @@ async def list_my_dm_conversations(user: dict = Depends(get_current_user)):
     ]
     convos.sort(key=lambda c: c["last_at"], reverse=True)
     return convos
+
+
+# ------- Presence: who is online / in a meeting / in the showroom / on site / away / offline -------
+# presence.py holds the rules. One row per person in `presence` (tenant-scoped), written by the
+# heartbeat each open CRM tab sends. Colleagues' status is open to any signed-in person of the same
+# company, like the staff directory; seeded shared role logins are left out.
+async def _presence_rows(user: dict) -> dict:
+    return {r["user_id"]: r async for r in db.presence.find(tenancy.scope({}, "presence", user), {"_id": 0})}
+
+
+async def _in_meeting_now(user: dict) -> set:
+    """Names / ids of people with a Meet Planner entry on right now."""
+    from datetime import date, datetime as _dt
+    today, now = date.today().isoformat(), _dt.now().strftime("%H:%M")          # IST wall clock
+    busy = set()
+    async for m in db.meets.find(tenancy.scope({"date": today}, "meets", user), {"_id": 0}):
+        if presence.meeting_now(m, today, now, _hhmm):
+            busy.update(x for x in [m.get("created_by_id"), m.get("created_by"), *(m.get("attendees") or [])] if x)
+    return busy
+
+
+@api.post("/presence/heartbeat")
+async def presence_heartbeat(user: dict = Depends(get_current_user)):
+    """Called by every open CRM tab about once a minute."""
+    q = tenancy.scope({"user_id": user["id"]}, "presence", user)
+    doc = tenancy.stamp({"user_id": user["id"], "last_seen": now_iso()}, "presence", user)
+    await db.presence.update_one(q, {"$set": doc, "$setOnInsert": {"id": new_id(), "status": ""}}, upsert=True)
+    return {"ok": True}
+
+
+@api.put("/presence/me")
+async def presence_set_mine(body: dict, user: dict = Depends(get_current_user)):
+    """Set your own status ("in_showroom", "in_meeting", "on_site", "away") or clear it ("" / "online")."""
+    try:
+        status = presence.clean_status((body or {}).get("status"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    q = tenancy.scope({"user_id": user["id"]}, "presence", user)
+    doc = tenancy.stamp({"user_id": user["id"], "status": status, "last_seen": now_iso()}, "presence", user)
+    await db.presence.update_one(q, {"$set": doc, "$setOnInsert": {"id": new_id()}}, upsert=True)
+    return {"status": status or "online"}
+
+
+@api.get("/presence")
+async def presence_list(user: dict = Depends(get_current_user)):
+    from datetime import datetime as _dt, timezone as _tz
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    rows, busy, now = await _presence_rows(user), await _in_meeting_now(user), _dt.now(_tz.utc)
+    out = []
+    async for u in db.users.find({"tenant_id": tid, "active": {"$ne": False}, "shared_login": {"$ne": True}},
+                                 {"_id": 0, "id": 1, "name": 1, "icon": 1, "color": 1}):
+        row = rows.get(u["id"])
+        st = presence.status_of(row, now, in_meeting=bool({u["id"], u.get("name")} & busy))
+        out.append({"user_id": u["id"], "name": u.get("name", ""), "icon": u.get("icon", ""), "color": u.get("color", ""),
+                    "status": st, "label": presence.LABELS[st], "last_seen": (row or {}).get("last_seen", ""),
+                    "manual": (row or {}).get("status", ""), "me": u["id"] == user["id"]})
+    order = {"online": 0, "in_meeting": 1, "in_showroom": 1, "on_site": 1, "away": 2, "offline": 3}
+    out.sort(key=lambda r: (order[r["status"]], r["name"].lower()))
+    return out
 
 
 # ------- WhatsApp Cloud API webhook (Phase 4, credential-gated) -------
@@ -14677,6 +15735,7 @@ async def startup():
                        "Assign Roles (Admin > Role migration) and remove this setting.")
     try:
         await db.users.create_index("username", unique=True)
+        await db.login_throttle.create_index("expires_at", expireAfterSeconds=0)
         # What a fresh database starts with (SEED_MODE):
         #   unset  — the role logins only (seed_users), never demo business data:
         #            a freshly emptied staging DB or a real onboarding must not be
@@ -14717,6 +15776,15 @@ async def startup():
             partialFilterExpression={"phone": {"$type": "string", "$gt": ""}})
     except Exception as e:
         logger.warning(f"Customer phone-uniqueness index not created: {e}")
+
+    # public_id is checked for uniqueness across all tenants (relations._unique_public_id),
+    # so this index is global too, not per-tenant like the one above.
+    try:
+        await db.customers.create_index(
+            "public_id", unique=True,
+            partialFilterExpression={"public_id": {"$type": "string", "$gt": ""}})
+    except Exception as e:
+        logger.warning(f"Customer public_id-uniqueness index not created: {e}")
 
     # Non-unique lookups behind /customers/search and /search — regex-prefix
     # queries can use these; phone/SKU/vendor_code are the ones people type

@@ -269,6 +269,27 @@ def test_the_division_pulse_hides_site_spend_from_the_unauthorised(world):
     assert spend("viewer")["Furniture"] is None
 
 
+@pytest.mark.parametrize("who,may", [("boss", True), ("fm", True), ("supervisor", False), ("rep1", False)])
+def test_contract_value_and_paid_change_only_with_finance_rights(world, who, may):
+    """Project edit lets site staff update the work; the contract value and the amount paid are money of record."""
+    client, db = world
+    for field, new in (("value", 1.0), ("paid", 99.0), ("estimated_value", 7.0)):
+        before = asyncio.run(db.projects.find_one({"id": "p1"}, {"_id": 0}))
+        r = _do(client, who, "PUT", "/api/projects/p1", {field: new})
+        assert r.status_code == (200 if may else 403), (who, field, r.status_code, r.text[:160])
+        after = asyncio.run(db.projects.find_one({"id": "p1"}, {"_id": 0}))
+        assert (after.get(field) == new) == may
+        if not may:
+            assert after == before, "a refused edit changes nothing"
+
+
+def test_a_whole_form_save_with_unchanged_money_still_works_for_site_staff(world):
+    client, db = world
+    r = _do(client, "supervisor", "PUT", "/api/projects/p1", {"value": 500000, "remarks": "Site cleared"})
+    assert r.status_code == 200, r.text[:200]
+    assert asyncio.run(db.projects.find_one({"id": "p1"}))["remarks"] == "Site cleared"
+
+
 def test_a_new_project_cannot_carry_money_typed_by_someone_not_authorised(world):
     client, db = world
     body = {"project_no": "P-N1", "customer": "New Co", "division": "Furniture",

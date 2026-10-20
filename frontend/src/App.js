@@ -56,6 +56,7 @@ const Discussions = lazy(() => import("@/pages/Discussions"));
 const DWSurvey = lazy(() => import("@/pages/DWSurvey"));
 const QuoteWorkspace = lazy(() => import("@/pages/QuoteWorkspace"));
 const QuoteBuilder = lazy(() => import("@/pages/QuoteBuilder"));
+const StoreWalk = lazy(() => import("@/pages/StoreWalk"));
 const StockLedger = lazy(() => import("@/pages/StockLedger"));
 const DataCentre = lazy(() => import("@/pages/DataCentre"));
 const DataHealth = lazy(() => import("@/pages/DataHealth"));
@@ -203,6 +204,7 @@ function App() {
           <Route path="/discussions" element={<ProtectedRoute page="discussions"><Layout><Discussions /></Layout></ProtectedRoute>} />
           <Route path="/dw-survey" element={<ProtectedRoute page="dwsurvey"><Layout><DWSurvey /></Layout></ProtectedRoute>} />
           <Route path="/quotes/ws/:id" element={<ProtectedRoute page="quotes"><Layout><QuoteWorkspace /></Layout></ProtectedRoute>} />
+          <Route path="/quotes/walk" element={<ProtectedRoute page="quotes"><Layout><StoreWalk /></Layout></ProtectedRoute>} />
           <Route path="/quotes/builder" element={<ProtectedRoute page="quote-builder"><Layout><QuoteBuilder /></Layout></ProtectedRoute>} />
           <Route path="/quotes/builder/:id" element={<ProtectedRoute page="quote-builder"><Layout><QuoteBuilder /></Layout></ProtectedRoute>} />
           <Route path="/stock-ledger" element={<ProtectedRoute page="stock-ledger"><Layout><StockLedger /></Layout></ProtectedRoute>} />

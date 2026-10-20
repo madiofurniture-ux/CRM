@@ -34,7 +34,7 @@ PROTECTED = set(wf._HIDDEN_FIELDS) | set(wf._UNSETTABLE_FIELDS) | {
     "customer_id", "project_id", "visitor_id", "architect_id", "architect_name", "team_id", "assigned_to_id", "attended_by",
     "log", "remarks_history", "shortlist", "custom_fields", "stage_history", "stage_entered_at", "created_by_id", "closed_at",
     "discount", "discount_pct", "tax_pct", "transport", "round_off", "priced_by_lines", "financial_summary", "sections",
-    "code", "customer_since", "first_sale_id", "lifetime_value", "balance", "lead_id", "lat", "lng",
+    "code", "public_id", "customer_since", "first_sale_id", "lifetime_value", "balance", "lead_id", "lat", "lng",
     "layout_config", "template_id", "line_items", "valid_until", "approval_note", "next_follow_up",
 }
 
@@ -206,7 +206,8 @@ def validate_config(module: str, raw: Any, custom_defs: list, role_ids: set) -> 
         default = _text(default, DEFAULT_MAX) if isinstance(default, str) else default
         if default is not None and not isinstance(default, (str, int, float, bool)):
             raise FormConfigError(f"“{label}”: the default must be plain text, a number or yes/no.")
-        if isinstance(default, str) and default.startswith("@") and default not in ("@today",) and not default.startswith("@field:"):
+        if (isinstance(default, str) and default.startswith("@") and default not in ("@today",)
+                and not default.startswith("@field:") and not default.startswith("@compose:")):
             raise FormConfigError(f"“{label}”: unknown default “{default}”.")
         if quick_create and required and enabled and not quick and default in (None, ""):
             raise FormConfigError(f"“{label}” is required, so it must be on the Quick Add form or have a default; "
@@ -285,12 +286,21 @@ DEFAULTS = {
     "lead": {
         "sections": [("contact", "Contact"), ("requirement", "Requirement"), ("followup", "Follow-up"), ("notes", "Notes")],
         "fields": [
-            ("name", "contact", True), ("phone", "contact", True), ("division", "requirement", True),
+            # first_name/surname/location are mandatory on Quick Add too, matching the full New Lead form — see
+            # models.LeadCreate for why they aren't hard-required at the model level (CSV import compatibility).
+            # `name` stays on the config (the model still requires it, see model_required/"locked" in validate_config)
+            # but hidden + auto-composed from first_name+surname, so the person never has to type it twice.
+            ("name", "contact", False, {"auto": True, "default": "@compose:first_name+surname"}),
+            ("first_name", "contact", True, {"required": True}), ("surname", "contact", True, {"required": True}),
+            ("phone", "contact", True), ("check_with_manager", "contact", False,
+                                         {"label": "Check with manager (phone not available yet)"}),
+            ("division", "requirement", True),
             ("source", "contact", True), ("requirement", "requirement", True, {"help": "A line or two on what they want."}),
             ("reference", "contact", False, {"auto": True, "default": "@field:source",
                                              "help": "Who or what referred them. Filled from the source until you complete it."}),
             ("date", "contact", False, {"auto": True, "default": "@today", "label": "Enquiry date"}),
-            ("email", "contact", False), ("whatsapp", "contact", False), ("location", "contact", False),
+            ("email", "contact", False), ("whatsapp", "contact", False),
+            ("location", "contact", True, {"required": True}),
             ("value", "requirement", False, {"label": "Budget"}), ("priority", "requirement", False),
             ("follow_up_date", "followup", False), ("next_action", "followup", False), ("confidence_level", "followup", False),
             ("remarks", "notes", False),

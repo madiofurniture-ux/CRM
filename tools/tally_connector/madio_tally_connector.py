@@ -1,12 +1,18 @@
 """MADIO Tally Connector: keeps the MADIO CRM refreshed from Tally.
 
 Runs on the office computer where Tally (TallyPrime or Tally.ERP 9) is open.
-It READS from Tally only, never writes to it:
+By default it READS from Tally only:
 
   1. asks Tally (its XML server, normally http://localhost:9000) for stock
      items, Sundry Debtor ledgers, and recent Sales and Receipt vouchers;
   2. turns Tally's XML into plain records;
   3. posts them to the CRM over HTTPS with the company's connector key.
+
+With push_to_tally = yes in the settings it also WRITES the vouchers a finance
+user queued in the CRM (sales invoices, customer receipts and the customers'
+ledgers): it collects them from the CRM, posts each to Tally, and tells the CRM
+what Tally answered. Each carries a REMOTEID, so re-sending alters the same
+voucher in Tally instead of adding a second one.
 
 Nothing in the office network is opened to the internet: the connector only
 makes outgoing calls. Standard library only (Python 3.9+), so the PC needs
@@ -56,6 +62,7 @@ def load_settings(path: Path) -> dict:
         "kinds": [k.strip() for k in str(s.get("kinds", "stock_items,ledgers,sales_vouchers,receipts")).split(",")
                   if k.strip()],
         "debtor_group": str(s.get("debtor_group", "Sundry Debtors")).strip(),
+        "push_to_tally": str(s.get("push_to_tally", "no")).strip().lower() in ("yes", "true", "1", "on"),
     }
     if not out["crm_url"].startswith("https://") and "localhost" not in out["crm_url"]:
         raise SystemExit("crm_url must be the CRM API address starting with https://")
@@ -237,6 +244,7 @@ def parse_vouchers(root: ET.Element, debtor_names: set | None = None) -> tuple[l
         vtype = (v.get("VCHTYPE") or _direct(v, "VOUCHERTYPENAME")).strip()
         party = _direct(v, "PARTYLEDGERNAME")
         base = {"guid": guid, "voucher_no": _direct(v, "VOUCHERNUMBER"), "date": _direct(v, "DATE"),
+                "remote_id": (v.get("REMOTEID") or _direct(v, "REMOTEID")).strip(),
                 "party": party, "cancelled": _tally_bool(_direct(v, "ISCANCELLED")),
                 "narration": _direct(v, "NARRATION")}
         # Exports carry ALL… lists, older ones the plain lists; never both, or taxes double.
@@ -299,9 +307,58 @@ def send(settings: dict, kind: str, items: list[dict]) -> list[dict]:
     return results
 
 
+def _crm(settings: dict, method: str, path: str, body: dict | None = None) -> dict:
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(f"{settings['crm_url']}/api{path}", data=data, method=method,
+                                 headers={"Content-Type": "application/json", "X-Tally-Key": settings["connector_key"],
+                                          "User-Agent": "MADIO-Tally-Connector/1.1"})
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        return json.loads(resp.read().decode("utf-8") or "{}")
+
+
+def tally_import_reply(body: str) -> tuple[bool, str]:
+    """(accepted, message) from Tally's answer to an import: CREATED or ALTERED above zero, and no LINEERROR."""
+    try:
+        root = ET.fromstring(clean_xml(body))
+    except ET.ParseError:
+        return False, f"Unreadable reply from Tally: {body[:200]}"
+    err = root.find(".//LINEERROR")
+    if err is not None and (err.text or "").strip():
+        return False, err.text.strip()
+    for tag in ("CREATED", "ALTERED"):
+        node = root.find(f".//{tag}")
+        try:
+            if node is not None and int((node.text or "0").strip()) > 0:
+                return True, tag.title()
+        except ValueError:
+            pass
+    return False, f"Tally imported nothing: {body[:200]}"
+
+
+def push_outbox(settings: dict) -> dict:
+    """Post the CRM's queued vouchers to Tally and report each result back. Ledgers come first (Tally cannot post an
+    invoice to a customer it does not know)."""
+    done = {"sent": 0, "failed": 0}
+    items = _crm(settings, "GET", "/tally/outbox?limit=100").get("items") or []
+    for it in items:
+        try:
+            req = urllib.request.Request(settings["tally_url"], data=it["xml"].encode("utf-8"), method="POST",
+                                         headers={"Content-Type": "text/xml; charset=utf-8"})
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                accepted, message = tally_import_reply(resp.read().decode("utf-8", "replace"))
+        except Exception as e:                      # Tally closed or busy: report it, the CRM keeps the item to retry
+            accepted, message = False, f"Could not reach Tally: {e}"
+        _crm(settings, "POST", f"/tally/outbox/{it['id']}/result", {"accepted": accepted, "message": message})
+        done["sent" if accepted else "failed"] += 1
+        log.info("%s %s %s: %s", "Sent" if accepted else "FAILED", it.get("kind"), it.get("ref"), message)
+    return done
+
+
 def refresh(settings: dict) -> dict:
     company, url = settings["company"], settings["tally_url"]
     summary: dict = {}
+    if settings.get("push_to_tally"):
+        summary["pushed"] = push_outbox(settings)   # before reading back, so this run's own vouchers are recognised
     kinds = settings["kinds"]
     if "stock_items" in kinds:
         items = parse_stock_items(ask_tally(url, stock_items_request(company)))
