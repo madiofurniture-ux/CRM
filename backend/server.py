@@ -500,12 +500,17 @@ async def users_directory(user: dict = Depends(get_current_user)):
                              "reports_to": 1, "active": 1, "shared_login": 1}).to_list(500)
 
 
+def _check_login_pin(pin: str) -> None:
+    """Sign-in PINs are 4–6 digits: the sign-in screen takes no more."""
+    if not re.fullmatch(r"\d{4,6}", str(pin or "")):
+        raise HTTPException(status_code=400, detail="PIN must be 4 to 6 digits")
+
+
 @api.post("/auth/users")
 async def create_user(payload: UserCreate, user: dict = Depends(require_admin)):
     if await db.users.find_one({"username": payload.username.lower().strip()}):
         raise HTTPException(status_code=400, detail="Username already exists")
-    if not payload.pin or len(payload.pin) < 4:
-        raise HTTPException(status_code=400, detail="PIN must be at least 4 digits")
+    _check_login_pin(payload.pin)
     tid = tenancy.tenant_of(user) or DEFAULT_TENANT
     left = plans.seats_left(await db.tenants.find_one({"id": tid}, {"_id": 0}),
                             await db.users.count_documents({"tenant_id": tid}))
@@ -573,6 +578,7 @@ async def update_user(user_id: str, payload: UserUpdate, user: dict = Depends(re
         raise HTTPException(status_code=404, detail="User not found")
     update = {k: v for k, v in payload.model_dump(exclude_none=True).items() if k != "pin"}
     if payload.pin:
+        _check_login_pin(payload.pin)
         update["pin_hash"] = hash_pin(payload.pin)
         update["pin_changed_at"] = int(time.time())          # ends their existing sessions (auth.get_current_user)
     if update.get("reports_to"):
@@ -1547,8 +1553,8 @@ async def tenant_create(payload: dict, user: dict = Depends(require_admin)):
     if await db.users.find_one({"username": admin_user}):
         raise HTTPException(status_code=400, detail=f"Username '{admin_user}' is taken")
     pin = str(payload.get("admin_pin") or "").strip()
-    if pin and (not pin.isdigit() or len(pin) < 4):
-        raise HTTPException(status_code=400, detail="PIN must be at least 4 digits")
+    if pin:
+        _check_login_pin(pin)
     if not pin:
         import secrets as _s
         pin = f"{_s.randbelow(9000) + 1000}"

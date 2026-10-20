@@ -289,3 +289,18 @@ def test_open_request_for_a_po_is_not_a_second_pending_cost():
     plain = {"id": "r1", "amount": 700, "status": "Pending review", "title": "x"}
     vendor = {"id": "r2", "amount": 900, "status": "Pending review", "title": "y", "purchase_order_id": "po1"}
     assert lineage([plain, vendor])["pnl"]["pending_expenses"] == lineage([plain])["pnl"]["pending_expenses"] == 700
+
+
+def test_payout_against_draft_or_cancelled_po_still_counts_as_cost():
+    # vendor_cost counts only Issued / Received POs, so a payout against a
+    # Draft or Cancelled one would vanish from the P&L if it were skipped.
+    pos = [{"id": "po-d", "status": "Draft"}, {"id": "po-x", "status": "Cancelled"},
+           {"id": "po-i", "status": "Issued"}]
+    unc = fl.uncommitted_ids(pos, [])
+    assert unc == {"po-d", "po-x"}
+    entries = [{"type": "CASH_OUT", "status": "Approved", "amount": 100, "purchase_order_id": "po-d"},
+               {"type": "CASH_OUT", "status": "Approved", "amount": 40, "purchase_order_id": "po-x"},
+               {"type": "CASH_OUT", "status": "Approved", "amount": 900, "purchase_order_id": "po-i"},
+               {"type": "CASH_OUT", "status": "Approved", "amount": 7, "pnl_exclude": True}]
+    assert fl.entry_cost(entries, unc) == (140, 0)
+    assert fl.entry_cost(entries) == (0, 0)     # nothing known about the POs: old behaviour

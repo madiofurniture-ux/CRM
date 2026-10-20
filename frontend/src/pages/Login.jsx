@@ -112,6 +112,9 @@ export default function Login() {
       nav(loc.state?.from || "/", { replace: true });
     } catch (e) {
       setError(formatApiError(e.response?.data?.detail) || "Login failed");
+      // The remembered length may be stale (PIN changed to a new length): forget it, so the
+      // pad stops auto-submitting and the Sign in button shows again.
+      if (autoLen) { try { localStorage.removeItem(pinLenKey(selected.username)); } catch { /* private mode */ } }
       setPin("");
     } finally {
       setSubmitting(false);

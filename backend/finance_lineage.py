@@ -42,17 +42,28 @@ def _m(v) -> float:
     return lc.money(v)
 
 
-def costed_elsewhere(e: dict) -> bool:
+def uncommitted_ids(pos: Iterable[dict], mos: Iterable[dict]) -> set:
+    """Ids of POs / vendor orders that vendor_cost does not count (draft,
+    cancelled): a payout against one of those is still a real cost."""
+    return ({p.get("id") for p in pos if p.get("status") not in PO_COMMITTED_STATUSES}
+            | {m.get("id") for m in mos if m.get("status") not in MO_COMMITTED_STATUSES}) - {None}
+
+
+def costed_elsewhere(e: dict, uncommitted: frozenset | set = frozenset()) -> bool:
     """A payout to a vendor against a PO or vendor order: that document is
-    already the cost, so the cash leaving the wallet is not counted again."""
-    return bool(e.get("manufacturer_order_id") or e.get("purchase_order_id") or e.get("pnl_exclude"))
+    already the cost, so the cash leaving the wallet is not counted again.
+    Unless the document is in `uncommitted` (not counted as vendor cost)."""
+    if e.get("pnl_exclude"):
+        return True
+    linked = [i for i in (e.get("manufacturer_order_id"), e.get("purchase_order_id")) if i]
+    return any(i not in uncommitted for i in linked)
 
 
-def entry_cost(entries: Iterable[dict]) -> tuple[float, float]:
+def entry_cost(entries: Iterable[dict], uncommitted: frozenset | set = frozenset()) -> tuple[float, float]:
     """(approved, pending) CASH_OUT spend, excluding vendor-order payouts."""
     approved = pending = 0.0
     for e in entries:
-        if e.get("type") != "CASH_OUT" or costed_elsewhere(e):
+        if e.get("type") != "CASH_OUT" or costed_elsewhere(e, uncommitted):
             continue
         if e.get("status") == "Approved":
             approved += _m(e.get("amount"))
@@ -108,11 +119,12 @@ def deal_lineage(*, visitor: Optional[dict], lead: Optional[dict], quotes: list,
         revenue, revenue_basis = 0.0, "none yet"
 
     v_cost = vendor_cost(pos, mos)
-    e_appr, e_pend = entry_cost(entries)
+    uncommitted = uncommitted_ids(pos, mos)
+    e_appr, e_pend = entry_cost(entries, uncommitted)
     p_appr, p_pend = petty_cost(petty)
     # An open request that settles a PO / vendor order is that document's cost, not a second one.
     open_requests = [r for r in requests if r.get("status") in OPEN_REQUEST_STATUSES
-                     and not (r.get("purchase_order_id") or r.get("manufacturer_order_id"))]
+                     and not costed_elsewhere(r, uncommitted)]
     expenses = round(e_appr + p_appr, 2)
     pending_expenses = round(e_pend + p_pend + sum(_m(r.get("amount")) for r in open_requests), 2)
     incentives = round(sum(_m(p.get("commission_amount")) for p in payouts
@@ -140,7 +152,7 @@ def deal_lineage(*, visitor: Optional[dict], lead: Optional[dict], quotes: list,
         [{"date": e.get("approved_at") or e.get("created_at"), "title": e.get("remark") or e.get("category"),
           "category": e.get("category", ""), "amount": _m(e.get("amount")), "status": e.get("status", ""),
           "source": "Money request" if e.get("money_request_id") else "Wallet"}
-         for e in entries if e.get("type") == "CASH_OUT" and not costed_elsewhere(e)]
+         for e in entries if e.get("type") == "CASH_OUT" and not costed_elsewhere(e, uncommitted)]
         + [{"date": v.get("date"), "title": v.get("description") or v.get("category"),
             "category": v.get("category", ""), "amount": _m(v.get("amount")),
             "status": v.get("status", "Approved"), "source": "Petty cash"}
@@ -277,8 +289,9 @@ def company_pnl(*, sales: list, pos: list, mos: list, entries: list, petty: list
             overhead_by_cat[category or "Other"] += amount
             add(d, "overheads", amount)
 
+    uncommitted = uncommitted_ids(pos, mos)
     for e in entries:
-        if (e.get("type") != "CASH_OUT" or e.get("status") != "Approved" or costed_elsewhere(e)):
+        if (e.get("type") != "CASH_OUT" or e.get("status") != "Approved" or costed_elsewhere(e, uncommitted)):
             continue
         d = lc.parse_date(e.get("approved_at") or e.get("created_at"))
         if e.get("category") == "Vendor payment":

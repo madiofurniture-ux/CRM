@@ -110,3 +110,13 @@ def test_login_tiles_can_be_switched_off(monkeypatch):
         monkeypatch.setenv("LOGIN_PROFILE_TILES", "false")
         assert await server.login_roles() == []
     run(go())
+
+
+def test_login_pin_is_four_to_six_digits():
+    # The sign-in pad takes at most 6 digits, so the server must not accept longer PINs.
+    for ok in ("1234", "12345", "123456"):
+        server._check_login_pin(ok)
+    for bad in ("", "123", "1234567", "12a4", None):
+        with pytest.raises(HTTPException) as err:
+            server._check_login_pin(bad)
+        assert err.value.status_code == 400
