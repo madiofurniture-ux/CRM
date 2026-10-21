@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 import ModernSidebar from "@/components/modern/ModernSidebar";
 import ModernTopbar from "@/components/modern/ModernTopbar";
+import SubscriptionBanner from "@/components/SubscriptionBanner";
 import { X } from "lucide-react";
 import useDialogFocus from "@/components/ui/useDialogFocus";
 
@@ -35,7 +36,7 @@ export default function ModernShell({ children }) {
             )} /></div>
           </div>
         )}
-        <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 outline-none overflow-x-hidden">{children}</main>
+        <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 outline-none overflow-x-hidden"><SubscriptionBanner />{children}</main>
       </div>
     </div>
   );

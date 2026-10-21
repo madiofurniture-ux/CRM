@@ -21,11 +21,11 @@ import EmptyState from "@/components/EmptyState";
 import ErrorState from "@/components/ErrorState";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/context/AuthContext";
+import { useTenantConfig } from "@/context/TenantConfigContext";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, todayIST, isoDateIST } from "@/lib/format";
 import { toast } from "sonner";
 import { PhoneOutgoing, UserPlus, Trash2, ArrowUpRight } from "lucide-react";
-import { useTenantConfig } from "@/context/TenantConfigContext";
 
 /**
  * Call log: reps record every cold call (and follow-up / inbound call) as they

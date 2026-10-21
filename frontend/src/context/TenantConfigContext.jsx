@@ -14,9 +14,11 @@ const FALLBACK_DIVISIONS = [
  * so a sister business entity's own divisions replace Madio's hardcoded
  * three. `reload` lets the Business Settings editor refresh the roster for
  * every other screen right after a save, instead of leaving them stale
- * until the next full page load. */
+ * until the next full page load. Lead sources are a Master Data picklist
+ * (hooks/usePicklists), not part of this roster. */
 export function TenantConfigProvider({ children }) {
   const [divisions, setDivisions] = useState(FALLBACK_DIVISIONS);
+  const [industry, setIndustry] = useState("");
   // What this tenant calls "Division" in its own UI — renamed once in
   // Business Settings (division_label on the business profile), picked up
   // everywhere the word is shown. Defaults to "Division".
@@ -29,8 +31,9 @@ export function TenantConfigProvider({ children }) {
     if (!localStorage.getItem("crm_token")) { setLoading(false); return null; }
     setLoading(true);
     try {
-      const { data } = await api.get("/settings/business-profile");
+      const { data } = await api.get("/settings/business-profile", { skipCache: true });
       if (data?.divisions?.length) setDivisions(data.divisions);
+      setIndustry(data?.industry || "");
       if (data?.division_label) setDivisionLabel(data.division_label);
       return data;
     } catch {
@@ -43,7 +46,7 @@ export function TenantConfigProvider({ children }) {
   useEffect(() => { reload(); }, [reload]);
 
   return (
-    <TenantConfigContext.Provider value={{ divisions, divisionLabel, loading, reload, setDivisions }}>
+    <TenantConfigContext.Provider value={{ divisions, industry, divisionLabel, loading, reload, setDivisions }}>
       {children}
     </TenantConfigContext.Provider>
   );
@@ -53,7 +56,7 @@ export function TenantConfigProvider({ children }) {
  * "Division" (divisionLabel) for the signed-in tenant. */
 export function useTenantConfig() {
   return useContext(TenantConfigContext) || {
-    divisions: FALLBACK_DIVISIONS, divisionLabel: "Division", loading: false,
+    divisions: FALLBACK_DIVISIONS, industry: "", divisionLabel: "Division", loading: false,
     reload: async () => null, setDivisions: () => {},
   };
 }

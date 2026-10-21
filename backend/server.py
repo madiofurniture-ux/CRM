@@ -41,6 +41,7 @@ import api_hr
 import api_wallets
 import api_budget
 import operations as ops
+import lead_scoring as ls
 import catalogues as catx
 import catalogue_pdf
 import studio
@@ -70,9 +71,12 @@ import flows as flowlib
 import analytics as an
 import expenses as ex
 import finance_lineage as fl
+import plans
+import india
+import industry_packs as packs
 from models import TallyConnectionUpdate
 import forms
-from auth import hash_pin, verify_pin, create_token, get_current_user, require_admin
+from auth import hash_pin, verify_pin, create_token, get_current_user, require_admin, check_secret_config
 from models import (
     VENDOR_TYPES,
     new_id, now_iso,
@@ -108,7 +112,7 @@ from models import (
     TenantBusinessProfile, TenantBusinessProfileUpdate, Division,
     Document, DiscussionCreate, Discussion, DirectMessageCreate,
 )
-from seed import seed_users
+from seed import seed_all, seed_clean, seed_users
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("madio")
@@ -334,6 +338,9 @@ async def login(payload: LoginRequest, request: Request):
     if not verify_pin(payload.pin, user["pin_hash"]):
         await _login_fail(key, username)
         raise HTTPException(status_code=401, detail="Invalid username or PIN")
+    tenant = await db.tenants.find_one({"id": user.get("tenant_id") or ""}, {"_id": 0}) if user.get("tenant_id") else None
+    if tenant and not plans.state(tenant)["can_read"]:
+        raise HTTPException(status_code=403, detail=plans.state(tenant)["reason"])
     await _login_clear(key, username)     # a good PIN clears both counters
     # Said only after the PIN is right, so a wrong guess learns nothing about the account.
     if user.get("active") is False:
@@ -452,6 +459,11 @@ async def login_roles():
     Display fields only — never pin_hash, and never `pages`, which would tell an
     unauthenticated caller exactly which screens are worth attacking.
     """
+    # A shared SaaS login page should not list one company's staff to
+    # everyone: LOGIN_PROFILE_TILES=false hides the tiles (sign in by
+    # username). On by default so the original install keeps its kiosk login.
+    if os.environ.get("LOGIN_PROFILE_TILES", "true").strip().lower() in ("0", "false", "no", "off"):
+        return []
     out = []
     async for u in db.users.find(
             {"tenant_id": DEFAULT_TENANT, "active": {"$ne": False}},
@@ -490,12 +502,24 @@ async def users_directory(user: dict = Depends(get_current_user)):
                              "reports_to": 1, "active": 1, "shared_login": 1}).to_list(500)
 
 
+def _check_login_pin(pin: str) -> None:
+    """Sign-in PINs are 4–6 digits: the sign-in screen takes no more."""
+    if not re.fullmatch(r"\d{4,6}", str(pin or "")):
+        raise HTTPException(status_code=400, detail="PIN must be 4 to 6 digits")
+
+
 @api.post("/auth/users")
 async def create_user(payload: UserCreate, user: dict = Depends(require_admin)):
     if await db.users.find_one({"username": payload.username.lower().strip()}):
         raise HTTPException(status_code=400, detail="Username already exists")
-    if not payload.pin or len(payload.pin) < 4:
-        raise HTTPException(status_code=400, detail="PIN must be at least 4 digits")
+    _check_login_pin(payload.pin)
+    tid = tenancy.tenant_of(user) or DEFAULT_TENANT
+    left = plans.seats_left(await db.tenants.find_one({"id": tid}, {"_id": 0}),
+                            await db.users.count_documents({"tenant_id": tid}))
+    if left == 0:
+        raise HTTPException(status_code=402, detail={
+            "message": "Your plan's user limit is reached. Upgrade the plan or remove a user first.",
+            "code": "seat_limit"})
     if payload.reports_to and not await db.users.find_one(
             {"id": payload.reports_to, "tenant_id": tenancy.tenant_of(user) or "__no_tenant__"}):
         raise HTTPException(status_code=400, detail="That manager isn't a user in your company.")
@@ -556,6 +580,7 @@ async def update_user(user_id: str, payload: UserUpdate, user: dict = Depends(re
         raise HTTPException(status_code=404, detail="User not found")
     update = {k: v for k, v in payload.model_dump(exclude_none=True).items() if k != "pin"}
     if payload.pin:
+        _check_login_pin(payload.pin)
         update["pin_hash"] = hash_pin(payload.pin)
         update["pin_changed_at"] = int(time.time())          # ends their existing sessions (auth.get_current_user)
     if update.get("reports_to"):
@@ -1056,7 +1081,11 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
               normalize=None, redact=None, mask=None, personal: bool = False,
               list_filters: tuple = (), entity: str = None, after_delete=None,
               admin_writes: bool = False, write_module: str = None, delete_guard=None):
-    """`after_write`, when given, runs after a successful create/update with the
+    """`after_delete(existing, user)`, when given, runs after a successful delete
+    (needs the record, so it reads it first) — for clearing the other side of a
+    1-1 link.
+
+    `after_write`, when given, runs after a successful create/update with the
     saved document and the acting user — for side effects that must stay in
     lockstep with this collection's own writes (e.g. leads syncing a
     Follow-up Task from follow_up_date). It never runs on delete or on a
@@ -1307,6 +1336,10 @@ ALL_MODULE_IDS = [
     # Routed pages that were never listed here, so every tenant (admins
     # included) got "No access" on them.
     "audit-trail", "data-health", "discussions", "record-chain",
+    # Business Setup wizard (industry packs, GST profile) — industry_packs.py.
+    "setup",
+    # Platform console (owner tenant only, server-enforced) — plans.py.
+    "platform",
 ]
 
 # Entity/branding config layered onto a tenant doc — additive fields, not a
@@ -1326,7 +1359,8 @@ RETIRED_MODULE_IDS = {"requirements", "configurator"}
 # switched ON for it rather than silently hidden (the payroll-menu defect).
 # Every module id added after seen_modules tracking began goes in this tuple.
 MODULES_ADDED_AFTER_TRACKING = ("calls", "analytics", "expenses", "pnl", "flows", "go-live",
-                                "audit-trail", "data-health", "discussions", "record-chain", "forms")
+                                "audit-trail", "data-health", "discussions", "record-chain", "forms",
+                                "setup", "platform")
 MODULES_BEFORE_SEEN_TRACKING = [m for m in ALL_MODULE_IDS if m not in MODULES_ADDED_AFTER_TRACKING]
 
 
@@ -1400,6 +1434,8 @@ async def tenant_me(user: dict = Depends(get_current_user)):
         t.setdefault(k, v)
     t["enabled_modules"] = effective_enabled_modules(t)
     t.pop("seen_modules", None)
+    t["subscription"] = plans.state(t)
+    t["is_platform_owner"] = tid == DEFAULT_TENANT
     return t
 
 
@@ -1439,8 +1475,66 @@ async def tenants_list(user: dict = Depends(require_admin)):
         t["users"] = await db.users.count_documents({"tenant_id": t["id"]})
         t["records"] = sum([await db[c].count_documents({"tenant_id": t["id"]})
                             for c in ("leads", "quotes", "sales", "inventory")])
+        t["subscription"] = plans.state(t)
+        t.pop("seen_modules", None)
+        t.pop("enabled_modules", None)
         out.append(t)
     return out
+
+
+@api.get("/platform/plans")
+async def platform_plans(user: dict = Depends(require_admin)):
+    if tenancy.tenant_of(user) != DEFAULT_TENANT:
+        raise HTTPException(status_code=403, detail="Not permitted")
+    return [{"id": k, **v} for k, v in plans.PLANS.items() if k != "owner"]
+
+
+@api.patch("/platform/tenants/{tid}")
+async def platform_update_tenant(tid: str, payload: dict, user: dict = Depends(require_admin)):
+    """The operator changes a customer's plan, status, trial end or seat cap."""
+    if tenancy.tenant_of(user) != DEFAULT_TENANT:
+        raise HTTPException(status_code=403, detail="Not permitted")
+    if tid == DEFAULT_TENANT:
+        raise HTTPException(status_code=400, detail="The platform owner's own account can't be changed here")
+    if not await db.tenants.find_one({"id": tid}):
+        raise HTTPException(status_code=404, detail="No such company")
+    update: dict = {}
+    if "plan" in payload:
+        plan = str(payload["plan"] or "")
+        if plan not in plans.PLANS or plan == "owner":
+            raise HTTPException(status_code=400, detail=f"Unknown plan '{plan}'")
+        update["plan"] = plan
+        if plan == "trial" and "trial_ends_at" not in payload:
+            update["trial_ends_at"] = plans.trial_end()
+    if "status" in payload:
+        if payload["status"] not in plans.STATUSES:
+            raise HTTPException(status_code=400, detail="status must be active or suspended")
+        update["status"] = payload["status"]
+    if "trial_ends_at" in payload:
+        v = str(payload["trial_ends_at"] or "")
+        if v and not lc.parse_date(v):
+            raise HTTPException(status_code=400, detail="trial_ends_at must be a date")
+        update["trial_ends_at"] = v[:10]
+    if "max_users" in payload:
+        v = payload["max_users"]
+        if v in (None, ""):
+            update["max_users"] = None
+        else:
+            try:
+                update["max_users"] = max(1, int(v))
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="max_users must be a whole number")
+    for k in ("notes", "contact_name", "contact_phone", "city"):
+        if k in payload:
+            update[k] = str(payload[k] or "")[:500]
+    if not update:
+        raise HTTPException(status_code=400, detail="Nothing to update")
+    update["updated_at"] = now_iso()
+    await db.tenants.update_one({"id": tid}, {"$set": update})
+    await _audit("tenant_plan_changed", user, f"{tid}: {update}")
+    t = await db.tenants.find_one({"id": tid}, {"_id": 0, "seen_modules": 0, "enabled_modules": 0})
+    t["subscription"] = plans.state(t)
+    return t
 
 
 @api.post("/tenants")
@@ -1465,16 +1559,22 @@ async def tenant_create(payload: dict, user: dict = Depends(require_admin)):
     if await db.users.find_one({"username": admin_user}):
         raise HTTPException(status_code=400, detail=f"Username '{admin_user}' is taken")
     pin = str(payload.get("admin_pin") or "").strip()
-    if pin and (not pin.isdigit() or len(pin) < 4):
-        raise HTTPException(status_code=400, detail="PIN must be at least 4 digits")
+    if pin:
+        _check_login_pin(pin)
     if not pin:
         import secrets as _s
         pin = f"{_s.randbelow(9000) + 1000}"
 
+    plan = str(payload.get("plan") or "trial")
+    if plan not in plans.PLANS or plan == "owner":
+        raise HTTPException(status_code=400, detail=f"Unknown plan '{plan}'")
     tenant_doc = {
-        "id": tid, "slug": tid, "name": name,
-        "plan": str(payload.get("plan") or "trial"),
-        "status": "active", "created_at": now_iso(),
+        "id": tid, "slug": tid, "name": name, "display_name": name,
+        "plan": plan, "status": "active", "created_at": now_iso(),
+        "trial_ends_at": plans.trial_end() if plan == "trial" else "",
+        "contact_name": str(payload.get("contact_name") or "").strip(),
+        "contact_phone": str(payload.get("contact_phone") or "").strip(),
+        "city": str(payload.get("city") or "").strip(),
     }
     # Optional starting branding (the company's admin can change it in Business Settings).
     for k in ("display_name", "short_name", "primary_color", "secondary_color"):
@@ -1494,10 +1594,169 @@ async def tenant_create(payload: dict, user: dict = Depends(require_admin)):
         "icon": "AD", "color": "#3A3F3A", "pages": None,
         "tenant_id": tid, "created_at": now_iso(),
     })
+    # An industry pack gives the new business its own divisions, lead stages,
+    # sources and modules on day one instead of a copy of MADIO's.
+    pack_report = None
+    pack_id = str(payload.get("industry") or "").strip()
+    if pack_id:
+        try:
+            pack_report = await packs.apply_pack(
+                db, {"tenant_id": tid, "role": "admin", "name": "Platform"}, pack_id,
+                all_module_ids=ALL_MODULE_IDS, now=now_iso())
+        except ValueError as e:
+            pack_report = {"error": str(e)}
     # PIN is returned once, at creation, so the operator can hand it over.
     return {"tenant": {"id": tid, "name": name},
-            "admin_username": admin_user, "admin_pin": pin,
+            "admin_username": admin_user, "admin_pin": pin, "industry_pack": pack_report,
             "note": "Give this PIN to the customer and have them change it."}
+
+
+# ══════════════════════════════════════════════════════════════════
+# BUSINESS SETUP — industry starter packs, GST/company profile and the
+# go-live checklist (Admin → Business Setup, frontend/src/pages/Setup.jsx).
+# Indian rules (GSTIN checksum, states, amounts in words) live in india.py.
+# ══════════════════════════════════════════════════════════════════
+@api.get("/india/states")
+async def india_states(user: dict = Depends(get_current_user)):
+    return [{"code": c, "name": n} for c, n in india.GST_STATES.items()]
+
+
+@api.get("/india/gstin/{gstin}")
+async def india_gstin(gstin: str, user: dict = Depends(get_current_user)):
+    """Offline GSTIN check: format, state code and check digit."""
+    return india.validate_gstin(gstin)
+
+
+@api.get("/india/amount-in-words")
+async def india_amount_words(amount: float, user: dict = Depends(get_current_user)):
+    return {"amount": amount, "words": india.amount_in_words(amount),
+            "formatted": india.format_inr(amount, 2)}
+
+
+@api.get("/setup/packs")
+async def setup_packs(user: dict = Depends(get_current_user)):
+    return {"packs": packs.list_packs(ALL_MODULE_IDS),
+            "bundles": [{"id": k, **v} for k, v in packs.BUNDLES.items()],
+            "core_modules": [m for m in packs.CORE_MODULES if m in ALL_MODULE_IDS]}
+
+
+@api.post("/setup/apply-pack")
+async def setup_apply_pack(payload: dict, user: dict = Depends(require_admin)):
+    """Apply an industry pack to the caller's own company. Additive and safe
+    on live data: see industry_packs.apply_pack."""
+    pack_id = str((payload or {}).get("pack") or "").strip()
+    try:
+        report = await packs.apply_pack(
+            db, user, pack_id, all_module_ids=ALL_MODULE_IDS,
+            replace_divisions=bool(payload.get("replace_divisions", True)),
+            replace_lead_workflow=bool(payload.get("replace_lead_workflow", True)),
+            set_modules=bool(payload.get("set_modules", True)), now=now_iso())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await _audit("industry_pack_applied", user, pack_id)
+    return report
+
+
+@api.put("/setup/company")
+async def setup_company(payload: dict, user: dict = Depends(require_admin)):
+    """The company's statutory profile: legal name, GSTIN (state and PAN are
+    read from it), address, PIN, contact and bank details. Writes the same
+    office record invoices and quotations print from."""
+    if not tenancy.tenant_of(user):
+        raise HTTPException(status_code=403, detail="No company on this account")
+    current = await _get_settings(user)
+    data = {k: v for k, v in current.items() if k in OfficeSettings.model_fields}
+    text_fields = ("name", "legal_name", "trade_name", "address", "pincode", "phone", "email",
+                   "website", "bank_name", "bank_account_no", "bank_ifsc", "upi_id",
+                   "invoice_prefix", "home_state", "pan", "gstin")
+    for k in text_fields:
+        if k in payload:
+            data[k] = str(payload[k] or "").strip()
+    errors = {}
+    if data.get("gstin"):
+        g = india.validate_gstin(data["gstin"])
+        if not g["valid"]:
+            errors["gstin"] = g["error"]
+        else:
+            data["gstin"] = g["gstin"]
+            data["home_state"] = g["state"]
+            data["pan"] = g["pan"]
+    if data.get("home_state"):
+        st = india.state_name(data["home_state"])
+        if not st:
+            errors["home_state"] = "Pick a state from the GST list"
+        else:
+            data["home_state"] = st
+    if data.get("pan"):
+        data["pan"] = data["pan"].upper()
+        if not india.validate_pan(data["pan"]):
+            errors["pan"] = "A PAN looks like ABCDE1234F"
+    if data.get("pincode") and not india.validate_pincode(data["pincode"]):
+        errors["pincode"] = "A PIN code has 6 digits and does not start with 0"
+    if data.get("bank_ifsc"):
+        data["bank_ifsc"] = data["bank_ifsc"].upper()
+        if not india.validate_ifsc(data["bank_ifsc"]):
+            errors["bank_ifsc"] = "An IFSC looks like HDFC0001234"
+    if data.get("phone"):
+        mobile = india.normalize_mobile(data["phone"])
+        if mobile:
+            data["phone"] = mobile
+    if data.get("email") and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", data["email"]):
+        errors["email"] = "Not an email address"
+    if errors:
+        raise HTTPException(status_code=400, detail={"message": "Please fix the highlighted fields",
+                                                     "fields": errors})
+    data = OfficeSettings(**data).model_dump()
+    await db.settings.update_one(tenancy.scope({"key": "office"}, "settings", user),
+                                 {"$set": tenancy.stamp({"key": "office", **data}, "settings", user)},
+                                 upsert=True)
+    if data.get("name"):
+        await db.tenants.update_one({"id": tenancy.tenant_of(user)},
+                                    {"$set": {"display_name": data.get("trade_name") or data["name"]}})
+    await _audit("company_profile_updated", user, data.get("gstin") or data.get("name") or "")
+    return data
+
+
+@api.get("/setup/status")
+async def setup_status(user: dict = Depends(get_current_user)):
+    """The go-live checklist: what this company has set up and what's left,
+    each with the screen that fixes it."""
+    office = await _get_settings(user)
+    profile = await _get_business_profile(user)
+    tid = tenancy.tenant_of(user)
+    tenant = await db.tenants.find_one({"id": tid}, {"_id": 0}) or {}
+
+    async def has(coll: str, q: dict | None = None) -> bool:
+        return bool(await db[coll].find_one(tenancy.scope(dict(q or {}), coll, user), {"_id": 1}))
+
+    users = await db.users.count_documents({"tenant_id": tid}) if tid else 0
+    steps = [
+        {"key": "company", "label": "Company & GST details", "to": "/admin/setup",
+         "done": bool(office.get("gstin") and office.get("address") and office.get("home_state")),
+         "hint": "Legal name, GSTIN, address and state — printed on every invoice."},
+        {"key": "industry", "label": "Choose your industry", "to": "/admin/setup",
+         "done": bool(profile.get("industry") or tenant.get("industry")),
+         "hint": "Sets divisions, lead stages, sources and modules for your trade."},
+        {"key": "divisions", "label": "Divisions & branding", "to": "/admin/business",
+         "done": bool(profile.get("divisions")), "hint": "Your business lines, colours and quote terms."},
+        {"key": "workflow", "label": "Lead stages", "to": "/admin/workflows",
+         "done": await has("workflows", {"entity": "lead"}), "hint": "Match the pipeline to how you sell."},
+        {"key": "team", "label": "Invite your team", "to": "/admin/teams",
+         "done": users > 1, "hint": "Give each salesperson their own login and role."},
+        {"key": "first_lead", "label": "Add your first lead", "to": "/leads",
+         "done": await has("leads"), "hint": "Or import a spreadsheet from Data Centre."},
+        {"key": "first_quote", "label": "Send your first quotation", "to": "/quotes",
+         "done": await has("quotes"), "hint": "GST-ready, branded, shareable on WhatsApp."},
+    ]
+    done = sum(1 for s in steps if s["done"])
+    return {"steps": steps, "done": done, "total": len(steps),
+            "percent": round(100 * done / len(steps)),
+            "industry": profile.get("industry") or tenant.get("industry") or "",
+            "company": {k: office.get(k, "") for k in ("name", "legal_name", "trade_name", "gstin",
+                                                      "home_state", "pan", "address", "pincode",
+                                                      "phone", "email", "website", "bank_name",
+                                                      "bank_account_no", "bank_ifsc", "upi_id",
+                                                      "invoice_prefix")}}
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -2380,6 +2639,8 @@ async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
     if "remarks_history" in doc:
         doc["remarks_history"] = _shape_remark_history(doc["remarks_history"], user)
     # Go-live lead fields — validated server-side, never trusted from the UI.
+    if doc.get("division"):
+        await _tenant_divisions(user)
     try:
         if doc.get("email"):
             doc["email"] = ops.validate_email(doc["email"])
@@ -5605,7 +5866,8 @@ async def company_pnl(start: str = "", end: str = "", division: str = "", mask_o
         s_, e_ = an.parse_range(start, end, today=_ist_today())
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
-    if division and division not in lc.DIVISIONS + ["Other"]:
+    await _tenant_divisions(user)
+    if division and division not in lc.divisions() + ["Other"]:
         raise HTTPException(status_code=400, detail=f"Unknown division '{division}'")
     data = await _lineage_data(user)
     out = fl.company_pnl(
@@ -6973,6 +7235,19 @@ async def _get_business_profile(user: dict):
     return doc
 
 
+async def _tenant_divisions(user: dict) -> list:
+    """Scope this request's division rules to the caller's own division
+    roster: rollups (lifecycle.divisions) and validation, project checklists
+    and survey kind (operations.use_roster). Call it before any division rule
+    runs; without it both modules fall back to MADIO's three divisions."""
+    if not tenancy.tenant_of(user):
+        return lc.use_divisions(None)
+    profile = await _get_business_profile(user)
+    divisions = profile.get("divisions") or []
+    ops.use_roster(divisions)
+    return lc.use_divisions([d.get("slug") for d in divisions])
+
+
 @api.get("/settings/business-profile")
 async def get_business_profile(user: dict = Depends(get_current_user)):
     return await _get_business_profile(user)
@@ -6981,7 +7256,7 @@ async def get_business_profile(user: dict = Depends(get_current_user)):
 @api.put("/settings/business-profile")
 async def update_business_profile(payload: TenantBusinessProfileUpdate,
                                    user: dict = Depends(require_admin)):
-    data = payload.model_dump()
+    data = payload.model_dump(exclude_none=True)
     data["division_label"] = re.sub(r"\s+", " ", str(data.get("division_label") or "")).strip()[:40] or "Division"
     owned = tenancy.scope({}, "business_profiles", user)
     await db.business_profiles.update_one(owned, {"$set": data}, upsert=True)
@@ -7714,7 +7989,8 @@ async def analytics_hub(tab: str, start: str = "", end: str = "", division: str 
         s, e = an.parse_range(start, end, today=today)
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
-    if division and division not in lc.DIVISIONS + ["Other"]:
+    await _tenant_divisions(user)
+    if division and division not in lc.divisions() + ["Other"]:
         raise HTTPException(status_code=400, detail=f"Unknown division '{division}'")
     admin = user.get("role") == "admin"
 
@@ -7770,7 +8046,8 @@ async def analytics_tracker(division: str = "MAP", start: str = "", end: str = "
         s, e = an.parse_range(start, end, today=today)
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
-    if division and division not in lc.DIVISIONS:
+    await _tenant_divisions(user)
+    if division and division not in lc.divisions():
         raise HTTPException(status_code=400, detail=f"Unknown division '{division}'")
     owners = await _scope_owners(user, roles, "analytics")
     mine = None if owners is None else {"by_user": {"$in": owners}}
@@ -8019,6 +8296,7 @@ async def update_project(project_id: str, data: ProjectUpdate, user=Depends(get_
     await _check_picklists("projects", patch, existing, user)
     await _check_project_integrity(patch, existing, user)
     await _resolve_partner(patch, existing, user)
+    await _tenant_divisions(user)
     if "division" in patch and patch["division"] != ops.normalize_division(existing.get("division")):
         # Carry recorded progress over to the new division's checklist.
         patch["milestones"] = ops.merge_milestones(existing.get("milestones"), patch["division"])
@@ -8049,18 +8327,13 @@ async def _check_project_integrity(doc: dict, existing: dict | None, user: dict)
         if "customer" in doc:
             doc["customer"] = doc_customer
     if existing is None or "division" in doc:
-        raw_div = merged.get("division") or "Furniture"
+        # The company's own divisions (Business Settings / industry pack).
+        await _tenant_divisions(user)
+        raw_div = merged.get("division") or ops.division_names()[0]
         try:
             doc["division"] = ops.validate_division(raw_div)
         except ValueError as e:
-            # A tenant may have renamed/added divisions in Business Settings —
-            # its own configured slugs are valid too (they run the Furniture
-            # checklist until a workflow is defined for them).
-            profile = await _get_business_profile(user)
-            slugs = {str(d.get("slug") or "") for d in profile.get("divisions") or []}
-            if str(raw_div) not in slugs:
-                raise HTTPException(400, str(e))
-            doc["division"] = str(raw_div)
+            raise HTTPException(400, str(e))
     if doc.get("customer_id"):
         if not await db.customers.find_one(tenancy.scope({"id": doc["customer_id"]}, "customers", user), {"_id": 1}):
             raise HTTPException(400, "customer_id does not match a customer")
@@ -8190,6 +8463,7 @@ async def _projects_scoped(query: dict, user: dict, roles: Optional[list] = None
 
 
 async def _project_or_404(project_id: str, user: dict) -> dict:
+    await _tenant_divisions(user)      # checklists and survey kind are per company
     query = await _projects_scoped(tenancy.scope({"id": project_id}, "projects", user), user)
     project = await db.projects.find_one(query, {"_id": 0})
     if not project:
@@ -8263,6 +8537,7 @@ def _project_workflow_view(project: dict) -> dict:
     milestones = ops.merge_milestones(project.get("milestones"), project.get("division"))
     return {"project_id": project.get("id"), "division": ops.normalize_division(project.get("division")),
             "stages": ops.division_workflow(project.get("division")),
+            "survey_kind": ops.survey_kind(project.get("division")),
             "milestones": milestones, "progress": ops.workflow_progress(milestones)}
 
 
@@ -8453,6 +8728,7 @@ async def get_service_ticket(ticket_id: str, user: dict = Depends(get_current_us
 
 @api.post("/service-tickets")
 async def create_service_ticket(payload: ServiceTicketCreate, user: dict = Depends(get_current_user)):
+    await _tenant_divisions(user)
     await _require_permission("projects", "create", user)
     project = await _project_or_404(payload.project_id, user)
     doc = payload.model_dump()
@@ -8541,15 +8817,16 @@ async def update_service_ticket(ticket_id: str, payload: ServiceTicketUpdate,
 # ------------------------------------------------ Furniture / MAP site survey
 def _survey_division(project: dict) -> str:
     division = ops.normalize_division(project.get("division"))
-    if division not in ops.SURVEY_DIVISIONS:
+    if ops.survey_kind(division) == "openings":
         raise HTTPException(status_code=400, detail=(
-            "Doors & Windows projects use the Site Survey (openings + BOQ) — open it from Site Survey."))
+            "This division uses the openings survey (openings + BOQ) — open it from Site Survey."))
     return division
 
 
 @api.get("/site-surveys")
 async def list_site_surveys(project_id: str = "", division: str = "",
                             user: dict = Depends(get_current_user)):
+    await _tenant_divisions(user)
     await _require_permission("projects", "view", user)
     q: dict = {}
     if project_id:
@@ -8650,6 +8927,7 @@ async def followups_summary(assigned_to: str = "", division: str = "", inactive_
     no follow-up date, no next action, untouched for `inactive_days`. Also
     overdue customer payments and open service tickets, so one screen answers
     "who do I need to chase today?". Respects the caller's lead scope."""
+    await _tenant_divisions(user)
     roles = await _require_permission("leads", "view", user)
     q: dict = {"stage": {"$nin": sorted(ops.CLOSED_LEAD_STAGES)}}
     owners = await _scope_owners(user, roles, "leads")
@@ -8718,10 +8996,111 @@ async def _resolve_customer(customer_id: str, user: dict) -> dict:
 
 
 # --------------------------------------------------------- customer overview
+# ---------- Lead scoring (rule-based, no AI) ----------
+async def _lead_score_rules(user: dict) -> dict:
+    saved = await db.settings.find_one(tenancy.scope({"key": "lead_scoring"}, "settings", user), {"_id": 0}) or {}
+    return ls.rules(saved.get("rules"))
+
+
+def _phone10(v) -> str:
+    d = re.sub(r"\D", "", str(v or ""))
+    return d[-10:] if len(d) >= 10 else ""
+
+
+async def _score_leads(leads: list, user: dict) -> dict:
+    """{lead id: score} for these (already scoped) leads. Quotes and calls are
+    read once for the lot; calls match by lead_id or by phone."""
+    r = await _lead_score_rules(user)
+    ids = [l["id"] for l in leads if l.get("id")]
+    phones = {p for p in (_phone10(l.get("phone")) for l in leads) if p}
+    quotes = await db.quotes.find(tenancy.scope({"lead_id": {"$in": ids}}, "quotes", user),
+                                  {"_id": 0, "lead_id": 1, "quote_no": 1, "date": 1, "created_at": 1,
+                                   "status": 1, "grand_total": 1, "value": 1}).to_list(20000)
+    calls = await db.calls.find(tenancy.scope({}, "calls", user),
+                                {"_id": 0, "lead_id": 1, "phone": 1, "date": 1, "created_at": 1,
+                                 "outcome": 1, "callback_date": 1}).to_list(50000)
+    q_by, c_by_lead, c_by_phone = {}, {}, {}
+    for q in quotes:
+        q_by.setdefault(q.get("lead_id"), []).append(q)
+    for c in calls:
+        if c.get("lead_id") in ids:
+            c_by_lead.setdefault(c["lead_id"], []).append(c)
+        elif _phone10(c.get("phone")) in phones:
+            c_by_phone.setdefault(_phone10(c.get("phone")), []).append(c)
+    today = _ist_today()
+    return {l["id"]: ls.score_lead(l, quotes=q_by.get(l["id"], []),
+                                   calls=c_by_lead.get(l["id"], []) + c_by_phone.get(_phone10(l.get("phone")), []),
+                                   rule_set=r, today=today)
+            for l in leads if l.get("id")}
+
+
+async def _scoped_leads_query(user: dict, roles) -> dict:
+    q: dict = {}
+    owners = await _scope_owners(user, roles, "leads")
+    if owners is not None:
+        q["assigned_to"] = {"$in": owners}
+    return q
+
+
+@api.get("/leads/scores")
+async def lead_scores(division: str = "", user: dict = Depends(get_current_user)):
+    """Score, grade and next-best action for every open lead the caller may see,
+    plus counts per grade and the hottest leads to work first."""
+    await _tenant_divisions(user)
+    roles = await _require_permission("leads", "view", user)
+    q = await _scoped_leads_query(user, roles)
+    q["stage"] = {"$nin": sorted(ops.CLOSED_LEAD_STAGES)}
+    if division:
+        q["division"] = ops.normalize_division(division)
+    leads = await db.leads.find(tenancy.scope(q, "leads", user),
+                                {"_id": 0, "custom_fields": 0}).to_list(5000)
+    scores = await _score_leads(leads, user)
+    by_id = {l["id"]: l for l in leads if l.get("id")}
+    top = sorted(scores.items(), key=lambda kv: -kv[1]["score"])[:10]
+    return {"scores": {k: {kk: v[kk] for kk in ("score", "grade", "next_action", "last_touch")}
+                       for k, v in scores.items()},
+            "counts": ls.summary(scores.values()),
+            "top": [{"id": k, "name": by_id[k].get("name", ""), "phone": by_id[k].get("phone", ""),
+                     "stage": by_id[k].get("stage", ""), "assigned_to": by_id[k].get("assigned_to", ""),
+                     **{kk: v[kk] for kk in ("score", "grade", "next_action")}} for k, v in top]}
+
+
+@api.get("/leads/{lead_id}/score")
+async def lead_score(lead_id: str, user: dict = Depends(get_current_user)):
+    """One lead's score with every reason behind it."""
+    await _tenant_divisions(user)
+    roles = await _require_permission("leads", "view", user)
+    q = await _scoped_leads_query(user, roles)
+    lead = await db.leads.find_one(tenancy.scope({**q, "id": lead_id}, "leads", user), {"_id": 0})
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    return (await _score_leads([lead], user))[lead_id]
+
+
+@api.get("/lead-scoring/rules")
+async def get_lead_scoring_rules(user: dict = Depends(get_current_user)):
+    await _require_permission("leads", "view", user)
+    return {"rules": await _lead_score_rules(user), "defaults": ls.rules(None)}
+
+
+@api.put("/lead-scoring/rules")
+async def put_lead_scoring_rules(payload: dict, user: dict = Depends(require_admin)):
+    try:
+        cleaned = ls.clean_rules((payload or {}).get("rules") or {})
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    await db.settings.update_one(tenancy.scope({"key": "lead_scoring"}, "settings", user),
+                                 {"$set": tenancy.stamp({"key": "lead_scoring", "rules": cleaned}, "settings", user)},
+                                 upsert=True)
+    await _audit("lead_scoring_changed", user, f"{len(cleaned)} rule(s) set")
+    return {"rules": ls.rules(cleaned), "defaults": ls.rules(None)}
+
+
 @api.get("/customers/{customer_id}/overview")
 async def customer_overview(customer_id: str, user: dict = Depends(get_current_user)):
     """Customer 360: every project, quote, payment and service ticket, matched
     by customer_id OR phone (legacy rows predate customer_id)."""
+    await _tenant_divisions(user)
     await _require_permission("customers", "view", user)
     customer = await _resolve_customer(customer_id, user)
     customer_id = customer["id"]          # the real id, for every match below — see _resolve_customer
@@ -9243,7 +9622,24 @@ async def _quote_settings(user: dict) -> dict:
 
 async def _quote_preset_for(q: dict, user: dict, settings: dict | None = None) -> dict:
     settings = settings if settings is not None else await _quote_settings(user)
-    return quotation_templates.division_preset(tenancy.tenant_of(user), q.get("division") or "Furniture", settings)
+    tid = tenancy.tenant_of(user)
+    division = q.get("division") or "Furniture"
+    preset = quotation_templates.division_preset(tid, division, settings)
+    # A company without a hand-built preset in quotation_templates gets its own
+    # standard terms from the business profile: the division's
+    # terms_and_conditions, else its industry pack's default_terms (Business Setup).
+    if tid in quotation_templates.COMPANY_PRESETS or preset.get("terms"):
+        return preset
+    profile = await _get_business_profile(user)
+    div = next((d for d in profile.get("divisions") or []
+                if str(d.get("slug") or "").strip().lower() == str(division).strip().lower()), {})
+    terms = [t.strip() for t in str(div.get("terms_and_conditions") or profile.get("default_terms") or "").splitlines()
+             if t.strip()]
+    if terms:
+        preset["terms"] = terms
+    if div.get("name") and not preset.get("name"):
+        preset["name"] = div["name"]
+    return preset
 
 
 def _redact_quote_line(item: dict, user: dict) -> dict:
@@ -10161,6 +10557,7 @@ async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict
     Idempotent by quote_id: re-approving (or a race between two approve
     calls) must never mint a second order for the same quote.
     """
+    await _tenant_divisions(user)
     quote_id = quote["id"]
     existing_sale = await db.sales.find_one(
         tenancy.scope({"quote_id": quote_id}, "sales", user), {"_id": 0})
@@ -10286,6 +10683,7 @@ async def _ensure_project_artifacts(project: dict, user: dict) -> dict:
     retry after a partial failure can still finish what's missing instead of
     leaving a converted quote with no installation task forever.
     """
+    await _tenant_divisions(user)
     owned = tenancy.scope({"id": project["id"]}, "projects", user)
     if not project.get("milestones"):
         await db.projects.update_one(owned, {"$set": {"milestones": ops.division_milestones(project.get("division"))}})
@@ -11062,8 +11460,12 @@ async def reports(period: str = "thisweek", user: dict = Depends(get_current_use
     quotes = await db.quotes.find(tenancy.scope({}, "quotes", user), {"_id": 0}).to_list(5000)
     sales = await db.sales.find(tenancy.scope({}, "sales", user), {"_id": 0}).to_list(5000)
     payments = await db.payments.find(tenancy.scope({}, "payments", user), {"_id": 0}).to_list(5000)
+    await _tenant_divisions(user)
     report = lc.build_report(period, leads, quotes, sales, payments)
-    report["whatsapp"] = lc.whatsapp_summary(report)
+    tenant = await db.tenants.find_one({"id": tenancy.tenant_of(user)}, {"_id": 0}) or {}
+    report["whatsapp"] = lc.whatsapp_summary(
+        report, tenant.get("short_name") or ("MADIO" if tenancy.tenant_of(user) == DEFAULT_TENANT else "")
+        or tenant.get("display_name") or tenant.get("name") or "Weekly")
     return report
 
 
@@ -11539,6 +11941,7 @@ async def start_project(lead_id: str, user: dict = Depends(get_current_user)):
     later adopts this same project by lead_id instead of creating a second
     one once the deal reaches a sale.
     """
+    await _tenant_divisions(user)
     roles = await _require_permission("leads", "edit", user)     # the lead gets its project_id
     await _require_permission("projects", "create", user)
     lead = await db.leads.find_one(
@@ -13840,6 +14243,7 @@ async def _projects_for_open_sales(user: dict) -> int:
     converting a quote creates — so loaded orders can be tracked through
     production and installation. Delivered orders start at Review, the rest
     at Execution. Stage automations are not run: these orders are not new."""
+    await _tenant_divisions(user)
     sales = await db.sales.find(tenancy.scope({"stage": {"$in": list(OPEN_SALE_STAGES)}}, "sales", user),
                                 {"_id": 0}).to_list(20000)
     if not sales:
@@ -15608,6 +16012,7 @@ async def _agent_task_dispatch_loop():
 
 @app.on_event("startup")
 async def startup():
+    check_secret_config()
     global _dispatch_task
     _dispatch_task = asyncio.create_task(_agent_task_dispatch_loop())
     problem = storage.persistence_problem()
@@ -15619,14 +16024,21 @@ async def startup():
     try:
         await db.users.create_index("username", unique=True)
         await db.login_throttle.create_index("expires_at", expireAfterSeconds=0)
-        # Only the role logins auto-seed on a fresh/empty tenant database — not
-        # demo business data (visitors, leads, quotes, inventory, etc. — see
-        # seed.seed_all). A brand-new environment (a freshly emptied staging
-        # DB, or a real tenant onboarding) should start with working logins
-        # and nothing else, not MADIO's canned sample records. seed_all()
-        # itself is untouched and still used by tests/run_local_server.py to
-        # furnish a fully populated local dev environment on demand.
-        await seed_users(db)
+        # What a fresh database starts with (SEED_MODE):
+        #   unset  — the role logins only (seed_users), never demo business data:
+        #            a freshly emptied staging DB or a real onboarding must not be
+        #            refilled with MADIO's canned visitors/leads/quotes on restart;
+        #   clean  — a new customer's own install: just the owner company's first
+        #            admin, no MADIO role logins (seed.seed_clean, deploy/install.sh);
+        #   demo   — the full sample dataset (seed_all), for demos only; also
+        #            used by tests/run_local_server.py.
+        seed_mode = os.environ.get("SEED_MODE", "").strip().lower()
+        if seed_mode == "clean":
+            await seed_clean(db, DEFAULT_TENANT)
+        elif seed_mode == "demo":
+            await seed_all(db)
+        else:
+            await seed_users(db)
         # Seeded/imported rows bypass the API's stamp_fy(), so make sure every
         # dated record carries its financial year before anyone filters by it.
         # Tenant first: scoping is fail-closed, so an untagged user sees nothing.

@@ -7,6 +7,7 @@ import {
   SHOW_DELIVERY, SHOW_INVENTORY, SHOW_FINANCE, SHOW_REPORTS, SHOW_RECORD_CHAIN, SHOW_INCENTIVES,
 } from "@/lib/featureFlags";
 import GlobalSearch from "@/components/lightning/GlobalSearch";
+import SubscriptionBanner from "@/components/SubscriptionBanner";
 import ReminderCenter from "@/components/lightning/ReminderCenter";
 import TeamPanel from "@/components/team/TeamPanel";
 import OrgSwitcher from "@/components/OrgSwitcher";
@@ -48,11 +49,12 @@ export default function LightningShell({ children }) {
     if (!item) return false;
     if (id in ITEM_FLAG && !ITEM_FLAG[id]) return false;
     if (item.adminOnly && user?.role !== "admin") return false;
+    if (item.ownerOnly && !tenant?.is_platform_owner) return false;
     if (item.costOnly && !canSeeCost) return false;
     return canAccess(item.perm || item.id);
   };
   const apps = useMemo(() => APPS.map((a) => ({ ...a, items: a.tabs.filter(visible).map((id) => NAV_BY_ID[id]) }))
-    .filter((a) => a.items.length), [user]); // eslint-disable-line react-hooks/exhaustive-deps
+    .filter((a) => a.items.length), [user, tenant]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const current = navItemForPath(pathname);
   // The app stays what the person chose while its tabs cover this page;
@@ -132,6 +134,7 @@ export default function LightningShell({ children }) {
         </nav>
       </header>
 
+      <SubscriptionBanner />
       <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 outline-none overflow-x-hidden">
         {children}
       </main>

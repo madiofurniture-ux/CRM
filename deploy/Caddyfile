@@ -1,0 +1,12 @@
+# HTTPS in front of the CRM (the "https" profile in docker-compose.yml, see
+# docs/DEPLOY.md). Caddy gets and renews a free Let's Encrypt certificate for
+# $DOMAIN by itself: point the domain's DNS A record at this server and open
+# ports 80 and 443.
+{$DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+	reverse_proxy web:80
+}

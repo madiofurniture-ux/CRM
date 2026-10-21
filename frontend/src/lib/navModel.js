@@ -38,7 +38,7 @@ export const SECTIONS = [
     "project-pnl", "incentives", "payroll"] },
   { id: "insights", label: "Insights & Reports", ids: ["analytics", "reports", "executive", "record-chain"] },
   { id: "people", label: "People & Administration", ids: ["roles", "attendance", "discussions", "audit-trail"] },
-  { id: "setup", label: "Setup", ids: ["forms", "workflows", "flows", "data-centre", "go-live"] },
+  { id: "setup", label: "Setup", ids: ["setup", "platform", "forms", "workflows", "flows", "data-centre", "go-live"] },
 ];
 
 // nav.js `app` group -> section, for a page that is not listed above.
@@ -68,10 +68,12 @@ export function buildSections(isVisible, nav = NAV) {
 }
 
 /** The visibility rule shared with the other shells. */
-export function makeVisible({ user, canAccess, canSeeCost }) {
+export function makeVisible({ user, tenant, canAccess, canSeeCost }) {
   return (item) => {
     if (item.id in ITEM_FLAG && !ITEM_FLAG[item.id]) return false;
     if (item.adminOnly && user?.role !== "admin") return false;
+    // Platform → Customers is the operator's own console (server-enforced too).
+    if (item.ownerOnly && !tenant?.is_platform_owner) return false;
     if (item.costOnly && !canSeeCost) return false;
     return Boolean(canAccess(item.perm || item.id));
   };

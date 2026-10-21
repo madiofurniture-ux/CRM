@@ -83,6 +83,31 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`_cash_books`; `pnl_exclude` marks transfers and PO-covered vendor
   payments). P&L is stated before GST (`lc.net_of_gst`, `po_net`, `mo_net`;
   sales carry `tax_total`). See `docs/FINANCE.md`.
+- Business Setup (`/admin/setup`): industry starter packs
+  (`backend/industry_packs.py`), the Indian company/GST profile and the go-live
+  checklist (`/api/setup/*`); Indian rules (GSTIN checksum, states, amounts in
+  words) in `backend/india.py` / `frontend/src/lib/india.js`. Lead divisions come
+  from the business profile; a pack writes its lead sources into the Master Data
+  picklist `lead_sources`. Platform → Customers (`/platform`,
+  owner tenant only) onboards companies; plans, trials, seats and suspension in
+  `backend/plans.py`, enforced in `auth.get_current_user`. Division rollups
+  (reports, analytics, P&L) use the tenant's roster via `lc.use_divisions`;
+  division validation, project checklists (`Division.milestones`) and survey
+  layout (`Division.survey_kind`) via `ops.use_roster` — call
+  `server._tenant_divisions(user)` before any division rule.
+  See `docs/BUSINESS_SETUP.md`.
+- Deploy anywhere: `deploy/install.sh "<Company>"` → `docker-compose.yml`
+  (mongo + api + web/nginx proxying /api; volumes for data and uploads),
+  settings documented in `.env.example`. `SEED_MODE=clean` (seed.seed_clean)
+  creates only the owner's first admin; unset seeds only MADIO's role logins
+  (`seed_users`, never demo data); `SEED_MODE=demo` loads the full sample
+  dataset (`seed_all`) for demos. `DOMAIN=<host>` adds the `https` profile
+  (Caddy, auto certificates, fixed address 172.30.247.10, the only proxy
+  nginx trusts for `X-Forwarded-For`). The api image runs as non-root, one worker;
+  compose sets `REQUIRE_JWT_SECRET=1` (`auth.check_secret_config`). Operations:
+  `deploy/doctor.sh`, `backup.sh` (into git-ignored `backups/`), `restore.sh`,
+  `update.sh`. See `docs/DEPLOY.md`; the branch map, target architecture and
+  roadmap are in `docs/PRODUCT_ARCHITECTURE.md`.
 - Store Walk (`/quotes/walk`, `pages/StoreWalk.jsx`): phone quoting in the showroom: floor filter
   (`lookup?floor=`, facets `floors` from item `location`), rooms → line `group`, one-save quote, PDF share;
   tabs In our store (`source=stock`) / Vendor catalogues (`source=virtual`), customer bar, products added by hand
@@ -161,6 +186,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   See `docs/VENDOR_CATALOGUES.md`.
 - "Save view" presets are off Leads and Customers (column filters cover
   them); `/saved-views` stays in the API, unused by the UI.
+- Lead scoring (rule-based, no AI): `backend/lead_scoring.py` scores open
+  leads 0–100 (fit / intent / freshness) with reasons and a next-best action;
+  `GET /leads/scores`, `GET /leads/{id}/score`, weights per company in
+  `settings.lead_scoring` (Master Data → Lead scoring). Computed on read, never
+  stored. See `docs/LEAD_SCORING.md`.
 - Reminders: tasks carry `due_time` + `remind_minutes`, meetings
   `remind_minutes` (default 15); `GET /reminders` lists the signed-in
   person's timed tasks/meetings (yesterday–tomorrow) and `ReminderCenter`

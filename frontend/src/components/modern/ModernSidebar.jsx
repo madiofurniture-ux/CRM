@@ -13,9 +13,10 @@ const writeClosed = (v) => { try { window.localStorage.setItem(OPEN_KEY, JSON.st
  * page you are on never stays folded. Only pages the person may open are listed (same rule as every other shell). */
 export default function ModernSidebar({ collapsed = false, onNavigate, brand }) {
   const { pathname } = useLocation();
-  const { user, canAccess, canDo, canSeeCost } = useAuth();
+  const { user, tenant, canAccess, canDo, canSeeCost } = useAuth();
   const [closed, setClosed] = useState(readClosed);
-  const sections = useMemo(() => buildSections(makeVisible({ user, canAccess, canSeeCost })), [user, canAccess, canSeeCost]);
+  const sections = useMemo(() => buildSections(makeVisible({ user, tenant, canAccess, canSeeCost })),
+    [user, tenant, canAccess, canSeeCost]);
   const current = navItemForPath(pathname);
   const currentSection = current ? sectionOf(current) : "";
 

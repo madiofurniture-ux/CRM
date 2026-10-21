@@ -9,6 +9,7 @@ import VendorsManager from "@/components/VendorsManager";
 import PicklistsManager from "@/components/PicklistsManager";
 import QuoteSettingsManager from "@/components/QuoteSettingsManager";
 import FeatureFlagsManager from "@/components/FeatureFlagsManager";
+import LeadScoringManager from "@/components/LeadScoringManager";
 
 // Single home for tenant-wide reference lists that get reused across
 // screens instead of each screen managing its own copy — Locations
@@ -42,6 +43,7 @@ export default function MasterData() {
         <DivisionsManager divisions={divisions} onChange={setDivisions} onSaved={reloadTenantConfig} />
         <PicklistsManager />
         <QuoteSettingsManager />
+        <LeadScoringManager />
         <VendorsManager />
         <FeatureFlagsManager />
       </div>

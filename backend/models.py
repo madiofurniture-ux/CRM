@@ -1478,6 +1478,19 @@ class OfficeSettings(BaseModel):
     invoice_prefix: Optional[str] = "MAD"
     # GST registration state: a place of supply outside it is interstate (IGST).
     home_state: Optional[str] = "Telangana"
+    # Statutory and contact details printed on invoices and quotations; set
+    # from Admin → Business Setup (india.py validates GSTIN / PAN / PIN / IFSC).
+    legal_name: Optional[str] = ""
+    trade_name: Optional[str] = ""
+    pan: Optional[str] = ""
+    pincode: Optional[str] = ""
+    phone: Optional[str] = ""
+    email: Optional[str] = ""
+    website: Optional[str] = ""
+    bank_name: Optional[str] = ""
+    bank_account_no: Optional[str] = ""
+    bank_ifsc: Optional[str] = ""
+    upi_id: Optional[str] = ""
 
 
 # ------- Tenant business profile: per-tenant division roster, so a sister
@@ -1500,6 +1513,36 @@ class Division(BaseModel):
     custom_sku_prefix: Optional[str] = ""
     terms_and_conditions: Optional[str] = ""
     stage_labels: Optional[dict] = None  # PROJECT_STAGE_KEYS entry -> this division's display label
+    # The project checklist this division runs (operations.division_workflow);
+    # empty = MADIO's built-in list for Furniture/D&W/MAP, else a generic one.
+    milestones: Optional[List[str]] = None
+    # Site survey layout: "rooms", "areas" or "openings" (operations.survey_kind);
+    # empty = rooms, except MADIO's MAP (areas) and D&W (openings).
+    survey_kind: Optional[str] = None
+
+    @field_validator("milestones")
+    @classmethod
+    def _clean_milestones(cls, v):
+        if v is None:
+            return None
+        out = []
+        for n in v:
+            n = " ".join(str(n or "").split())[:60]
+            if n and n.lower() not in {x.lower() for x in out}:
+                out.append(n)
+        if len(out) > 40:
+            raise ValueError("A division checklist can have at most 40 stages")
+        return out or None
+
+    @field_validator("survey_kind")
+    @classmethod
+    def _valid_survey_kind(cls, v):
+        v = str(v or "").strip().lower() or None
+        if v == "site":
+            v = "rooms"
+        if v and v not in ("rooms", "areas", "openings"):
+            raise ValueError("survey_kind must be rooms, areas or openings")
+        return v
 
 
 DEFAULT_DIVISIONS = [
@@ -1521,6 +1564,9 @@ DEFAULT_DIVISIONS = [
 class TenantBusinessProfile(BaseModel):
     model_config = ConfigDict(extra="ignore")
     divisions: List[Division] = Field(default_factory=lambda: [d.model_copy() for d in DEFAULT_DIVISIONS])
+    industry: Optional[str] = ""          # industry_packs.PACKS id this tenant started from
+    default_terms: Optional[str] = ""     # quotation terms a new quote starts with
+    # Lead sources are not here: they are the Master Data picklist "lead_sources".
     # What this tenant calls a Division in its own UI — "Division" by default.
     # A sister entity whose trade doesn't think in "divisions" (e.g. "Product
     # line", "Brand") renames it here once, in Business Settings, and every
@@ -1533,6 +1579,7 @@ class TenantBusinessProfile(BaseModel):
 class TenantBusinessProfileUpdate(BaseModel):
     model_config = ConfigDict(extra="ignore")
     divisions: List[Division]
+    default_terms: Optional[str] = None
     division_label: str = "Division"
 
 
