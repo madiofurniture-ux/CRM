@@ -5,14 +5,25 @@
 #
 # Three containers: MongoDB (data on a named volume), the FastAPI backend, and
 # nginx serving the web app on http://<host>:${HTTP_PORT:-8080} with /api
-# proxied to the backend. Put a TLS proxy (Caddy, nginx, Cloudflare Tunnel) in
-# front for a public domain — see docs/DEPLOY.md.
+# proxied to the backend. For a public domain with HTTPS, set DOMAIN in .env
+# and add the "https" profile (deploy/install.sh does this for you):
+#
+#   docker compose --profile https up -d --build
+#
+# See docs/DEPLOY.md.
 name: crm
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
 
 services:
   mongo:
     image: mongo:7
     restart: unless-stopped
+    logging: *logging
     volumes:
       - mongo-data:/data/db
     healthcheck:
@@ -25,10 +36,13 @@ services:
   api:
     build: ./backend
     restart: unless-stopped
+    logging: *logging
     env_file: .env
     environment:
       MONGO_URL: mongodb://mongo:27017
       PORT: "8080"
+      # Refuse to start without a strong JWT_SECRET (deploy/install.sh writes one).
+      REQUIRE_JWT_SECRET: "1"
       # Uploads live on the "uploads" volume below, so local storage survives
       # restarts and upgrades (storage.py refuses uploads otherwise).
       STORAGE_LOCAL_IS_PERSISTENT: "1"
@@ -56,12 +70,52 @@ services:
         REACT_APP_HERO_IMAGE: ${HERO_IMAGE:-none}
         REACT_APP_UI_SHELL: ${UI_SHELL:-}
     restart: unless-stopped
+    logging: *logging
     ports:
       - "${HTTP_PORT:-8080}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
     depends_on:
       api:
         condition: service_healthy
 
+  # HTTPS for a public domain: automatic Let's Encrypt certificates.
+  # Only runs with --profile https; needs DOMAIN in .env,
+  # the domain's DNS pointing here, and ports 80 and 443 open.
+  https:
+    image: caddy:2.8-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      DOMAIN: ${DOMAIN:-}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    networks:
+      default:
+        # nginx (frontend/nginx.conf) trusts X-Forwarded-For from this address only.
+        ipv4_address: 172.30.247.10
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - web
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.247.0/24
+
 volumes:
   mongo-data:
   uploads:
+  caddy-data:
+  caddy-config:

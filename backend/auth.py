@@ -34,6 +34,18 @@ def _secret() -> str:
     return _EPHEMERAL_SECRET
 
 
+def check_secret_config() -> None:
+    """With REQUIRE_JWT_SECRET=1 (set by docker-compose.yml) refuse to start
+    without a real signing key, rather than run on a per-process one that
+    signs everyone out on every restart."""
+    if os.environ.get("REQUIRE_JWT_SECRET", "").strip().lower() not in ("1", "true", "yes"):
+        return
+    env = os.environ.get("JWT_SECRET", "").strip()
+    if len(env) < 32:
+        raise RuntimeError("JWT_SECRET must be set to a random value of at least 32 characters "
+                           "(python3 -c \"import secrets; print(secrets.token_urlsafe(48))\").")
+
+
 
 def hash_pin(pin: str) -> str:
     salt = bcrypt.gensalt()

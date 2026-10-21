@@ -3,6 +3,8 @@
 #
 #   ./deploy/install.sh "Sunrise Interiors"          # company name
 #   HTTP_PORT=80 ./deploy/install.sh "Sunrise Interiors"
+#   DOMAIN=crm.sunrise.in ./deploy/install.sh "Sunrise Interiors"
+#                                                     # public HTTPS (DNS must point here)
 #
 # Writes .env (random JWT secret, random 6-digit admin PIN, your company),
 # builds and starts MongoDB + API + web with docker compose, waits until the
@@ -17,6 +19,15 @@ docker compose version >/dev/null 2>&1 || { echo "Docker Compose v2 is required 
 
 COMPANY="${1:-${COMPANY:-My Company}}"
 PORT="${HTTP_PORT:-8080}"
+DOMAIN="${DOMAIN:-}"
+if [ -n "$DOMAIN" ]; then
+  case "$DOMAIN" in
+    *[!A-Za-z0-9.-]*|.*|*.) echo "DOMAIN must be a plain host name like crm.example.com"; exit 1 ;;
+  esac
+  PROFILES=https
+else
+  PROFILES=
+fi
 
 rand() { python3 -c "import secrets,sys; print(secrets.token_urlsafe(int(sys.argv[1])))" "$1" 2>/dev/null \
          || head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "$1"; }
@@ -37,6 +48,8 @@ else
       -e "s|^HTTP_PORT=.*|HTTP_PORT=${PORT}|" \
       -e "s|^PRODUCT_NAME=.*|PRODUCT_NAME=${COMPANY} CRM|" \
       -e "s|^LOGO_LETTER=.*|LOGO_LETTER=$(printf '%s' "$COMPANY" | cut -c1 | tr '[:lower:]' '[:upper:]')|" \
+      -e "s|^DOMAIN=.*|DOMAIN=${DOMAIN}|" \
+      -e "s|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=${PROFILES}|" \
       .env.example > .env
   chmod 600 .env
   echo "Wrote .env for \"${COMPANY}\" (company id: ${SLUG})."
@@ -50,13 +63,19 @@ for _ in $(seq 1 90); do
   if curl -fsS "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
     echo " — ready."
     echo
-    echo "  Open:      http://localhost:${PORT}   (or http://<this-server's-IP>:${PORT})"
+    DOMAIN_SET="$(grep -E '^DOMAIN=' .env | cut -d= -f2-)"
+    if [ -n "$DOMAIN_SET" ]; then
+      echo "  Open:      https://${DOMAIN_SET}   (the certificate can take a minute on first start)"
+    else
+      echo "  Open:      http://localhost:${PORT}   (or http://<this-server's-IP>:${PORT})"
+    fi
     if [ -n "${NEW_PIN}" ]; then
       echo "  Sign in:   \"Sign in with your username\" → admin, PIN ${NEW_PIN}"
       echo "             (also saved in .env as OWNER_ADMIN_PIN — change it after signing in)"
     fi
     echo "  Then:      Admin → Business Setup to pick your industry and add your GST details."
-    echo "  Public domain with HTTPS: docs/DEPLOY.md"
+    echo "  Backups:   ./deploy/backup.sh (add it to cron — docs/DEPLOY.md)"
+    echo "  Health:    ./deploy/doctor.sh"
     exit 0
   fi
   echo -n "."; sleep 2

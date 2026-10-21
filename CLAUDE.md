@@ -101,9 +101,13 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   settings documented in `.env.example`. `SEED_MODE=clean` (seed.seed_clean)
   creates only the owner's first admin; unset seeds only MADIO's role logins
   (`seed_users`, never demo data); `SEED_MODE=demo` loads the full sample
-  dataset (`seed_all`) for demos. See `docs/DEPLOY.md`; the
-  branch map, target architecture and roadmap are in
-  `docs/PRODUCT_ARCHITECTURE.md`.
+  dataset (`seed_all`) for demos. `DOMAIN=<host>` adds the `https` profile
+  (Caddy, auto certificates, fixed address 172.30.247.10, the only proxy
+  nginx trusts for `X-Forwarded-For`). The api image runs as non-root, one worker;
+  compose sets `REQUIRE_JWT_SECRET=1` (`auth.check_secret_config`). Operations:
+  `deploy/doctor.sh`, `backup.sh` (into git-ignored `backups/`), `restore.sh`,
+  `update.sh`. See `docs/DEPLOY.md`; the branch map, target architecture and
+  roadmap are in `docs/PRODUCT_ARCHITECTURE.md`.
 - Store Walk (`/quotes/walk`, `pages/StoreWalk.jsx`): phone quoting in the showroom: floor filter
   (`lookup?floor=`, facets `floors` from item `location`), rooms → line `group`, one-save quote, PDF share;
   tabs In our store (`source=stock`) / Vendor catalogues (`source=virtual`), customer bar, products added by hand

@@ -18,45 +18,56 @@ Needs: a Linux machine (2 GB RAM is enough) with Docker and Docker Compose v2.
 
 ```bash
 git clone <this repo> crm && cd crm
-./deploy/install.sh "Sunrise Interiors"        # your company's name
+./deploy/install.sh "Sunrise Interiors"                          # office network, http://<server>:8080
+DOMAIN=crm.sunrise.in ./deploy/install.sh "Sunrise Interiors"    # public, https://crm.sunrise.in
 ```
+
+For a public domain, first point its DNS **A record** at the server and open
+ports **80 and 443**. The certificate is fetched and renewed automatically.
 
 The installer:
 
-1. writes `.env` from `.env.example` with a random `JWT_SECRET`, a random
-   6-digit admin PIN, your company id/name, and `SEED_MODE=clean` (one admin,
-   no sample data);
-2. runs `docker compose up -d --build` — three containers: **mongo** (data on
-   the `mongo-data` volume), **api** (FastAPI; uploads on the `uploads`
-   volume), **web** (nginx: the app, with `/api` proxied to the API);
-3. waits for `GET /api/health` and prints the address and first login.
+1. writes `.env` (mode 600) from `.env.example`:
+   - a random `JWT_SECRET` and a random 6-digit admin PIN;
+   - your company id and name;
+   - `SEED_MODE=clean` (one admin, no sample data);
+   - with `DOMAIN`, the `https` profile;
+2. runs `docker compose up -d --build`, which starts:
+   - **mongo**: data on the `mongo-data` volume, never published to the host;
+   - **api**: FastAPI, running as a non-root user, with uploads on the `uploads` volume;
+   - **web**: nginx serving the app, with `/api` proxied and security headers set;
+   - with `DOMAIN`, **https**: Caddy with automatic Let's Encrypt certificates and HSTS;
+3. waits for `GET /api/health` and prints the address and the first login.
 
 Then sign in ("Sign in with your username" → `admin` + the PIN) and open
-**Admin → Business Setup**: GSTIN and address, industry, modules.
+**Admin → Business Setup** to enter the GSTIN and address, the industry and the modules.
 
-**Settings** live in `.env` (every one is documented in `.env.example`).
+| Task | Command |
+|---|---|
+| Health and go-live check | `./deploy/doctor.sh` |
+| Back up (database + uploads, keeps 14) | `./deploy/backup.sh` |
+| Nightly backup (cron) | `30 2 * * * cd /opt/crm && ./deploy/backup.sh >> backups/backup.log 2>&1` |
+| Test a backup | `./deploy/restore.sh backups/db-….tar.gz restore_check` (a new database; live data untouched) |
+| Restore the live database | `./deploy/restore.sh backups/db-….tar.gz crm --replace` (asks you to type the name) |
+| Restore uploaded files | `./deploy/restore.sh backups/uploads-….tar.gz` |
+| Upgrade | `./deploy/update.sh` (backs up, pulls, rebuilds, checks) |
+| Logs | `docker compose logs -f api` (each container keeps 50 MB of logs at most) |
+
+`backups/` holds every customer record. It is git-ignored and private (700/600).
+Copy it to another machine or a cloud drive as well: a backup on the same disk
+won't survive a disk failure.
+
+**Settings** live in `.env`, and every one is documented in `.env.example`.
 Branding (`PRODUCT_NAME`, `LOGO_LETTER`, `HERO_*`) is baked into the web image,
 so after changing it run `docker compose up -d --build web`.
 
-**HTTPS on a domain.** Point a DNS record at the server, then put a TLS proxy
-in front of port `HTTP_PORT`. The least effort is Caddy:
+**No public IP** (an office PC): leave `DOMAIN` empty and use a Cloudflare
+Tunnel to `http://localhost:8080`.
 
-```
-crm.example.in {
-    reverse_proxy 127.0.0.1:8080
-}
-```
-
-(or a Cloudflare Tunnel, which also works on an office PC with no public IP).
-
-**Upgrades:** `git pull && docker compose up -d --build`. Data stays on the
-volumes.
-
-**Backups:** `docker compose exec mongo mongodump --archive --gzip > crm-$(date +%F).gz`
-nightly (cron), plus the `uploads` volume; restore with
-`mongorestore --archive --gzip`. See also `docs/BACKUP_RESTORE.md`.
-
-**Logs:** `docker compose logs -f api`.
+**Safety built in:**
+- The API refuses to start without a strong `JWT_SECRET` (`REQUIRE_JWT_SECRET=1` in compose).
+- nginx trusts `X-Forwarded-For` only from the bundled HTTPS proxy, so a forged header can't get round the sign-in lockout.
+- The API runs one worker on purpose: quote-to-order locks are in-process. Scale with a bigger machine, not more workers.
 
 ---
 
@@ -96,10 +107,14 @@ API's `CORS_ORIGINS` to the web origin.
 
 ## Checklist before real customer data
 
+`./deploy/doctor.sh` checks the first five on a Docker install.
+
 - [ ] `JWT_SECRET` is long and random (the installer does this)
+- [ ] `SEED_MODE=clean`, not `demo`
+- [ ] HTTPS in front of the app (`DOMAIN` set)
 - [ ] MongoDB is not reachable from the internet (Compose doesn't publish it;
       on Atlas, restrict Network Access)
-- [ ] HTTPS in front of the app
-- [ ] Nightly backups tested by restoring once
+- [ ] Nightly backups scheduled, copied off the server, and tested once with
+      `./deploy/restore.sh … restore_check`
 - [ ] The first admin PIN changed after first sign-in
 - [ ] `LOGIN_PROFILE_TILES=false` on a shared domain

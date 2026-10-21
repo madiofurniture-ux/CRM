@@ -75,7 +75,7 @@ import india
 import industry_packs as packs
 from models import TallyConnectionUpdate
 import forms
-from auth import hash_pin, verify_pin, create_token, get_current_user, require_admin
+from auth import hash_pin, verify_pin, create_token, get_current_user, require_admin, check_secret_config
 from models import (
     VENDOR_TYPES,
     new_id, now_iso,
@@ -15832,6 +15832,7 @@ async def _agent_task_dispatch_loop():
 
 @app.on_event("startup")
 async def startup():
+    check_secret_config()
     global _dispatch_task
     _dispatch_task = asyncio.create_task(_agent_task_dispatch_loop())
     problem = storage.persistence_problem()

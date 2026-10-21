@@ -101,3 +101,6 @@ backend/uploads/
 
 # Generated per target by .github/workflows/deploy.yml; a committed copy would change Cloudflare project settings
 frontend/wrangler.toml
+
+# deploy/backup.sh output: customer data, never commit
+backups/
