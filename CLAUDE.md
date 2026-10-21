@@ -111,6 +111,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`lc.tier_price`, server-side); a typed rate turns it off.
 - Starter flows switch on once at startup for a company with none
   (`go_live_auto_starter_flows`, run key `starter-flows-1`).
+- Branding: MADIO's logos ship in `frontend/public/brand/madio/` (app: `madio.png` wordmark in the top bar, menu drawer,
+  login and printed invoices; `furniture.png`, `map.png`, `dw.png` on Home, the quote workspace, Sales Tracker and
+  delivery challans) and `backend/assets/brand/madio/` (quotation, delivery challan, catalogue and PO PDFs via the
+  division preset `logo`; `madio.png` when a PO has no division). `lib/brand.js` + `components/BrandLogo.jsx`: another
+  company shows its own `logo_url` (Business Settings, also per division) or a letter mark, never MADIO's.
 - UI shell: the "modern" shell by default (`components/modern/*`: top bar with search + reminders over a grouped
   sidebar whose order is set by daily use, `lib/navModel.js` `SECTIONS`; below 1024px a drawer plus a bottom tab bar
   `MobileTabBar` with the person's four most-used pages, `QUICK_IDS`). See `docs/NAVIGATION.md`.

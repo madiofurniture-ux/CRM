@@ -3907,9 +3907,10 @@ make_crud(api, "purchase-orders", "purchase_orders", PurchaseOrderCreate, Purcha
           after_delete=_po_after_delete)
 
 
-def _render_po_pdf(po: dict, tenant: dict) -> bytes:
+def _render_po_pdf(po: dict, tenant: dict, logo=None) -> bytes:
     """A4 purchase order, same ReportLab platypus approach as the price tag
-    above (no new dependency, no outbound image fetch)."""
+    above (no new dependency, no outbound image fetch). `logo`: the division's
+    (or the company's) logo file, printed above the company name."""
     from io import BytesIO
     from reportlab.lib.units import mm
     from reportlab.lib.pagesizes import A4
@@ -3922,7 +3923,15 @@ def _render_po_pdf(po: dict, tenant: dict) -> bytes:
                             leftMargin=14 * mm, rightMargin=14 * mm,
                             title=f"Purchase Order {po.get('po_no', '')}")
     styles = getSampleStyleSheet()
-    story = [Paragraph(f"<b>{tenant.get('name') or 'Purchase Order'}</b>", styles["Title"]),
+    story = []
+    if logo:
+        from reportlab.platypus import Image as RLImage
+        from reportlab.lib.utils import ImageReader
+        iw, ih = ImageReader(str(logo)).getSize()
+        h = 14 * mm
+        w = min(iw * h / ih, 80 * mm)
+        story += [RLImage(str(logo), width=w, height=ih * w / iw), Spacer(1, 3 * mm)]
+    story += [Paragraph(f"<b>{tenant.get('name') or 'Purchase Order'}</b>", styles["Title"]),
              Paragraph(f"Purchase Order <b>{po.get('po_no', '')}</b> &nbsp;·&nbsp; {po.get('date', '')}",
                        styles["Normal"]),
              Spacer(1, 5 * mm)]
@@ -4006,8 +4015,11 @@ async def purchase_order_pdf(po_id: str, user: dict = Depends(get_current_user))
     if not po:
         raise HTTPException(status_code=404, detail="Purchase order not found")
     tenant = await db.tenants.find_one({"id": tenancy.tenant_of(user)}, {"_id": 0}) or {}
+    # The division's logo when the PO names one, else the company's own (MADIO's wordmark).
+    preset = await _quote_preset_for({"division": po.get("division")}, user) if po.get("division") else {"logo": "madio.png"}
+    logo = qpdf.logo_path(tenancy.tenant_of(user), preset)
     return Response(
-        content=_render_po_pdf(po, tenant), media_type="application/pdf",
+        content=_render_po_pdf(po, tenant, logo), media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="{po.get("po_no", po_id)}.pdf"'},
     )
 

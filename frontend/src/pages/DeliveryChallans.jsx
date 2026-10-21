@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { DivisionLogo } from "@/components/BrandLogo";
 import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { Ban, Camera, CheckCircle2, Download, FileText, MessageCircle, Pencil, Plus, Search, Truck, X } from "lucide-react";
@@ -96,7 +97,8 @@ export default function DeliveryChallans() {
             <div key={dc.id} className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-3 sm:p-4" data-testid={`dc-${dc.id}`}>
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="font-mono text-sm font-semibold">{dc.dc_no} <span className="ml-1 font-sans font-normal text-xs text-[var(--ink-3)]">{fmtDate(dc.date)}</span></div>
+                  <div className="flex items-center gap-2 font-mono text-sm font-semibold">{dc.dc_no} <span className="font-sans font-normal text-xs text-[var(--ink-3)]">{fmtDate(dc.date)}</span>
+                    <DivisionLogo division={dc.division} className="h-4" /></div>
                   <div className="text-sm font-medium truncate">
                     {dc.customer_id ? <Link to={`/customers/${dc.customer_id}`} className="hover:underline">{dc.customer}</Link> : dc.customer}
                     <span className="ml-2 text-xs font-normal text-[var(--ink-3)]">Order {dc.sale_no}</span>

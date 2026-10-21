@@ -3,6 +3,7 @@ import { useNavigate, useLocation } from "react-router-dom";
 import { Delete } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import api, { formatApiError } from "@/lib/api";
+import { loginLogo } from "@/lib/brand";
 import { toast, Toaster } from "sonner";
 
 // Login runs before auth, so it can't know which tenant to brand for yet
@@ -18,6 +19,9 @@ const HERO_COPY = process.env.REACT_APP_HERO_COPY ||
   "Built for showrooms that move fast. Track walk-ins, manage pipelines, quote on the floor, and watch your inventory in real time.";
 const HERO_IMAGE = process.env.REACT_APP_HERO_IMAGE ||
   "https://images.unsplash.com/photo-1682184805271-11671b7ecf4c?crop=entropy&cs=srgb&fm=jpg&q=85&w=1400";
+
+const LOGO = loginLogo();
+const LOGO_LIGHT = loginLogo(true);
 
 export default function Login() {
   const { user, login } = useAuth();
@@ -104,13 +108,20 @@ export default function Login() {
         />
         <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
         <div className="relative z-10 text-white max-w-md">
-          <div className="flex items-center gap-3 mb-6">
-            <div className="w-11 h-11 rounded-xl bg-[var(--brand)] flex items-center justify-center font-heading font-bold text-lg">{LOGO_LETTER}</div>
-            <div>
-              <div className="font-heading text-xl font-bold tracking-tight">{PRODUCT_NAME}</div>
-              <div className="text-[11px] uppercase tracking-[0.2em] text-white/70">{HERO_TAGLINE}</div>
+          {LOGO_LIGHT ? (
+            <div className="mb-6">
+              <img src={LOGO_LIGHT} alt="MADIO" className="h-9 w-auto" data-testid="login-logo-hero" />
+              <div className="mt-2 text-[11px] uppercase tracking-[0.2em] text-white/70">{HERO_TAGLINE}</div>
             </div>
-          </div>
+          ) : (
+            <div className="flex items-center gap-3 mb-6">
+              <div className="w-11 h-11 rounded-xl bg-[var(--brand)] flex items-center justify-center font-heading font-bold text-lg">{LOGO_LETTER}</div>
+              <div>
+                <div className="font-heading text-xl font-bold tracking-tight">{PRODUCT_NAME}</div>
+                <div className="text-[11px] uppercase tracking-[0.2em] text-white/70">{HERO_TAGLINE}</div>
+              </div>
+            </div>
+          )}
           <h2 className="font-heading text-4xl font-bold leading-tight mb-3">
             {HERO_HEADLINE.split("\n").map((line, i) => (
               <span key={i}>{line}{i < HERO_HEADLINE.split("\n").length - 1 && <br />}</span>
@@ -129,8 +140,10 @@ export default function Login() {
 
         <div className="w-full max-w-md relative z-10">
           <div className="lg:hidden mb-8 flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[var(--brand)] flex items-center justify-center text-white font-heading font-bold">{LOGO_LETTER}</div>
-            <div className="font-heading text-lg font-bold">{PRODUCT_NAME}</div>
+            {LOGO ? <img src={LOGO} alt="MADIO" className="h-7 w-auto" data-testid="login-logo" /> : (<>
+              <div className="w-10 h-10 rounded-xl bg-[var(--brand)] flex items-center justify-center text-white font-heading font-bold">{LOGO_LETTER}</div>
+              <div className="font-heading text-lg font-bold">{PRODUCT_NAME}</div>
+            </>)}
           </div>
 
           {!selected ? (

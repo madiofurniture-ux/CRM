@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from "react";
+import { DivisionLogo } from "@/components/BrandLogo";
 import { Link, useParams, useNavigate } from "react-router-dom";
 import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
@@ -240,6 +241,7 @@ export default function QuoteWorkspace() {
       <Topbar title={`${q.display_no || q.quote_no}${q.version > 1 ? ` · v${q.version}` : ""}`} subtitle={q.customer}
         actions={
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <span className="hidden md:inline-flex mr-1"><DivisionLogo division={q.division} className="h-7" /></span>
             <span className="hidden sm:inline-flex"><StageBadge stage={q.derived_status} /></span>
             <button onClick={getPdf} className="btn-ghost" data-testid="quote-pdf" aria-label="PDF"><FileDown size={14} /><span className="hidden sm:inline"> PDF</span></button>
             <button onClick={revise} disabled={busy} className="btn-ghost disabled:opacity-60" aria-label="Revise"><GitBranch size={14} /><span className="hidden sm:inline"> Revise</span></button>

@@ -5,6 +5,7 @@ import ModernTopbar from "@/components/modern/ModernTopbar";
 import MobileTabBar, { showsTabBar } from "@/components/modern/MobileTabBar";
 import { X } from "lucide-react";
 import useDialogFocus from "@/components/ui/useDialogFocus";
+import { CompanyLogo } from "@/components/BrandLogo";
 
 const KEY = "madio.nav.collapsed";
 const read = () => { try { return window.localStorage.getItem(KEY) === "1"; } catch { return false; } };
@@ -32,7 +33,7 @@ export default function ModernShell({ children }) {
             <button type="button" className="absolute inset-0 bg-black/40" aria-label="Close navigation" onClick={() => setDrawer(false)} tabIndex={-1} />
             <div ref={drawerRef} className="relative z-10 h-full max-w-[85vw] shadow-[var(--shadow-pop)]"><ModernSidebar onNavigate={() => setDrawer(false)} brand={(
               <div className="flex items-center justify-between px-4 h-14 border-b border-[var(--color-border)] shrink-0">
-                <span className="font-heading font-bold text-[var(--color-navy)]">Menu</span>
+                <span className="flex items-center gap-3"><CompanyLogo className="h-5" /><span className="sr-only">Menu</span></span>
                 <button type="button" onClick={() => setDrawer(false)} aria-label="Close navigation" className="inline-flex items-center justify-center w-10 h-10 -mr-2 rounded-[var(--radius-md)] hover:bg-[var(--color-surface-muted)]"><X size={19} /></button>
               </div>
             )} /></div>

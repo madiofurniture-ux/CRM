@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
+import { DivisionLogo } from "@/components/BrandLogo";
+import { useTenantConfig } from "@/context/TenantConfigContext";
 import { Link } from "react-router-dom";
 import { RefreshCw, ChevronRight } from "lucide-react";
 import api from "@/lib/api";
@@ -137,6 +139,7 @@ export default function CommandCentre() {
             </SecondaryButton>
           }
         />
+        <DivisionStrip />
 
         {error ? (
           <ErrorState
@@ -227,6 +230,20 @@ export default function CommandCentre() {
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+
+/** The company's division logos under the greeting (only divisions that have a logo show). */
+function DivisionStrip() {
+  const { divisions } = useTenantConfig();
+  if (!divisions?.length) return null;
+  return (
+    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-8 gap-y-3 px-4 py-3 rounded-[var(--radius-lg)] bg-[var(--color-surface)] border border-[var(--color-border)] empty:hidden"
+         data-testid="division-strip">
+      {/* The D&W mark carries a door icon and a rule, so it needs more height to read at the same size. */}
+      {divisions.map((d) => <DivisionLogo key={d.id || d.slug} division={d.slug} className={d.slug === "D&W" ? "h-10 sm:h-11" : "h-7 sm:h-8"} />)}
     </div>
   );
 }

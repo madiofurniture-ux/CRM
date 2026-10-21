@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useMemo } from "react";
+import { CompanyLogo } from "@/components/BrandLogo";
 import { newRequestId } from "@/lib/requestId";
 import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
@@ -453,7 +454,7 @@ function InvoicePrint({ invoice, office, onClose }) {
       <div className="max-w-4xl mx-auto p-8 print:p-0 max-h-[92vh] overflow-y-auto" id="print-area">
         <div className="flex justify-between items-start mb-8 print:mb-6">
           <div>
-            <div className="w-16 h-16 rounded-xl bg-[var(--brand)] flex items-center justify-center text-white font-heading font-bold text-2xl mb-3">M</div>
+            <div className="mb-3"><CompanyLogo className="h-12" /></div>
             <div className="font-heading font-bold text-2xl text-[var(--ink)]">{office.name}</div>
             <div className="text-sm text-[var(--ink-2)]">{office.address}</div>
             {office.gstin && <div className="text-xs font-mono text-[var(--ink-3)] mt-1">GSTIN: {office.gstin}</div>}

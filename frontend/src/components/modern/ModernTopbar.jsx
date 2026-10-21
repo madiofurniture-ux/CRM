@@ -6,6 +6,7 @@ import GlobalSearch from "@/components/lightning/GlobalSearch";
 import ReminderCenter from "@/components/lightning/ReminderCenter";
 import TeamPanel from "@/components/team/TeamPanel";
 import OrgSwitcher from "@/components/OrgSwitcher";
+import { CompanyLogo } from "@/components/BrandLogo";
 
 /** Global top bar: sidebar toggle, brand, search (Ctrl/⌘ K), reminders and the account menu. Page titles and actions belong to
  * each page's own header (components/Topbar.jsx). */
@@ -33,9 +34,9 @@ export default function ModernTopbar({ collapsed, onToggle, onOpenMobile }) {
               data-testid="modern-collapse">
         {collapsed ? <PanelLeftOpen size={19} /> : <PanelLeftClose size={19} />}
       </button>
+      {/* The company's logo on every screen (MADIO's wordmark for MADIO; a letter mark for a company without one). */}
       <Link to="/" className="flex items-center gap-2 shrink-0 rounded focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]" aria-label={`${tenant?.name || "MADIO"} home`}>
-        <span className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--color-navy)] text-white grid place-items-center font-bold text-sm" aria-hidden="true">{(tenant?.name || "M").slice(0, 1).toUpperCase()}</span>
-        <span className="hidden lg:block font-heading font-bold text-[15px] tracking-tight text-[var(--color-navy)]">{tenant?.name || "MADIO"}</span>
+        <CompanyLogo className="h-[18px] sm:h-[22px]" showName nameClass="hidden lg:block font-heading font-bold text-[15px] tracking-tight text-[var(--color-navy)]" />
       </Link>
       <OrgSwitcher />
       <div className="flex-1 hidden sm:flex justify-center min-w-0 px-2"><GlobalSearch /></div>

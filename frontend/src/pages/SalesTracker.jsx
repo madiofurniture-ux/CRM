@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { DivisionLogo } from "@/components/BrandLogo";
 import Topbar from "@/components/Topbar";
 import ErrorState from "@/components/ErrorState";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -157,7 +158,8 @@ export default function SalesTracker() {
   const t = data?.tables || {};
   return (
     <div className="flex flex-col min-h-full">
-      <Topbar title="Sales Tracker" subtitle="Pipeline, orders, collections and site schedule by division" />
+      <Topbar title="Sales Tracker" subtitle="Pipeline, orders, collections and site schedule by division"
+              actions={<DivisionLogo division={division} className="h-8" />} />
       <div className="p-4 md:p-6 w-full space-y-4" data-testid="sales-tracker">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex rounded-lg border border-[var(--border)] overflow-hidden" role="tablist">
