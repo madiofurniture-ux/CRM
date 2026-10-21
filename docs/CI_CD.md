@@ -47,6 +47,14 @@ Each deploy run:
 `frontend/wrangler.toml` is generated on the runner and is in `.gitignore`: never commit one (a committed file
 would also change the old Git-connected Cloudflare project's settings).
 
+## Render branches (Blueprint)
+
+`render.yaml` is a Render Blueprint. When it changes on `main`, Render applies it to both services, and a service
+with no `branch:` is put on the repository's default branch. That moved `madio-crm-api-staging` onto `main` on
+21 Oct 2026, so pushes to `preview` stopped deploying to staging. Each service now names its branch (`main`,
+`preview`). If staging ever stops following `preview`, set it back: Render → `madio-crm-api-staging` → Settings →
+Build & Deploy → Branch → `preview`.
+
 ## Rollback
 
 - Front end, fastest: Cloudflare → the project → Deployments → an older one → **Rollback**.
@@ -99,7 +107,7 @@ Nothing deploys until these are done; until then every run ends green with a not
 | `RENDER_API_KEY` | from step 2 |
 | `RENDER_STAGING_DEPLOY_HOOK` | `madio-crm-api-staging` deploy hook |
 | `RENDER_PRODUCTION_DEPLOY_HOOK` | `madio-crm-api` deploy hook |
-| `STAGING_E2E_ADMIN_PIN`, `STAGING_E2E_USER_PIN` | optional: staging PINs for the smoke test (never production's) |
+| `STAGING_E2E_ADMIN_PASSWORD`, `STAGING_E2E_USER_PASSWORD` | optional: staging passwords for the smoke test (never production's); `STAGING_E2E_*_PIN` only for accounts still on a PIN |
 | `STAGING_READY_TOKEN`, `PRODUCTION_READY_TOKEN` | optional: the service's `READY_TOKEN`, only needed without `RENDER_API_KEY` |
 
 | Variable | Value |

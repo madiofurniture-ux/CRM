@@ -4,6 +4,9 @@
 services:
   - type: web
     name: madio-crm-api
+    # Each service names its branch: without it a Blueprint sync puts the service on the repository's default
+    # branch, which once moved staging onto main (docs/CI_CD.md).
+    branch: main
     runtime: python
     rootDir: backend
     plan: free
@@ -52,6 +55,7 @@ services:
   # silently point at the production MONGO_URL above.
   - type: web
     name: madio-crm-api-staging
+    branch: preview
     runtime: python
     rootDir: backend
     plan: free
