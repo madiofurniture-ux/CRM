@@ -1,4 +1,5 @@
 import { useId } from "react";
+import SearchSelect from "@/components/SearchSelect";
 
 const base = "w-full px-3 py-2 rounded-lg border bg-[var(--color-surface)] text-sm disabled:opacity-60 disabled:cursor-not-allowed";
 
@@ -12,6 +13,15 @@ export default function FieldInput({ field, value, onChange, error }) {
   let control;
   if (field.type === "boolean") {
     control = <input type="checkbox" {...common} checked={!!value} onChange={(e) => onChange(e.target.checked)} className="h-4 w-4" />;
+  } else if (field.options_source && field.options?.length) {
+    // A Master Data list (lead sources, divisions…): type to filter it, then pick. A value an older record holds that
+    // is no longer on the list stays shown.
+    const opts = value && !field.options.includes(value) ? [...field.options, value] : field.options;
+    control = (
+      <SearchSelect id={id} disabled={disabled} ariaDescribedBy={describedBy} testId={common["data-testid"]}
+                    options={opts.map((o) => ({ id: o, label: o }))} value={value ?? ""} onChange={(v) => onChange(v || "")}
+                    placeholder="— Select —" emptyLabel="Not on the list. Add it in Master Data → Lists" />
+    );
   } else if (field.options?.length || field.type === "select") {
     // Choices come from the form or from Master Data (lead sources, divisions…); a value an older record holds that
     // is no longer on the list stays shown, so editing that record never silently blanks it.

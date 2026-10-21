@@ -13,8 +13,10 @@ import { ChevronDown, Plus, X } from "lucide-react";
  *                       the bottom of the list and hands back whatever was
  *                       typed, so the caller can prefill an inline sub-form.
  * createLabel           noun for that row when nothing has been typed yet.
+ * id / ariaLabel / ariaDescribedBy / disabled   passed to the button, so a <label htmlFor> and help text reach it.
  */
-export default function SearchSelect({ options, value, onChange, placeholder = "Search…", emptyLabel = "No matches", testId, onCreate, createLabel = "Entry" }) {
+export default function SearchSelect({ options, value, onChange, placeholder = "Search…", emptyLabel = "No matches", testId, onCreate, createLabel = "Entry",
+  id, ariaLabel, ariaDescribedBy, disabled = false }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const rootRef = useRef(null);
@@ -39,15 +41,21 @@ export default function SearchSelect({ options, value, onChange, placeholder = "
     <div className="relative" ref={rootRef}>
       <button
         type="button"
+        id={id}
+        disabled={disabled}
+        aria-label={ariaLabel}
+        aria-describedby={ariaDescribedBy}
+        aria-haspopup="listbox"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)] flex items-center justify-between gap-2 text-left"
+        className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)] flex items-center justify-between gap-2 text-left disabled:opacity-60 disabled:cursor-not-allowed"
         data-testid={testId}
       >
         <span className={selected ? "truncate" : "truncate text-[var(--ink-3)]"}>
           {selected ? selected.label : placeholder}
         </span>
         <span className="flex items-center gap-1 shrink-0">
-          {selected && (
+          {selected && !disabled && (
             <X
               size={13}
               className="text-[var(--ink-3)] hover:text-[var(--ink)]"

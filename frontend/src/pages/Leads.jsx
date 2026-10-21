@@ -695,22 +695,22 @@ export default function Leads() {
                 )}
               </div>
               <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Source</label>
-                <select
-                  aria-label="Source"
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Source *</label>
+                {/* Master Data → Lists → Lead sources: type to filter, then pick. */}
+                <SearchSelect
+                  ariaLabel="Source"
+                  options={pick("lead_sources", form.source).map((s) => ({ id: s, label: s }))}
                   value={form.source}
-                  onChange={(e) => {
-                    const source = e.target.value;
+                  onChange={(source) => {
+                    source = source || "";
                     setForm((f) => source === "Architect"
                       ? { ...f, source }
                       : { ...f, source, architect_id: "", architect_name: "" });
                   }}
-                  className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm"
-                  data-testid="lf-source"
-                >
-                  {!form.source && <option value="">— Select —</option>}
-                  {pick("lead_sources", form.source).map((s) => <option key={s}>{s}</option>)}
-                </select>
+                  placeholder="— Select —"
+                  emptyLabel="Not on the list. Add it in Master Data → Lists"
+                  testId="lf-source"
+                />
               </div>
               {form.source === "Architect" && (
                 <div className="col-span-2">

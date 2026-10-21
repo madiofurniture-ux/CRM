@@ -88,7 +88,8 @@ earlier version); deleting the collection returns every module to its built-in b
   becomes a dropdown from Master Data: a `PICKLIST_FIELDS` field (lead Source → Lead sources, project Project type) takes the
   company's list, the division field the company's divisions (Business Settings), and lead Priority Low/Medium/High/Hot. The
   response marks these `options_source`. Choices set in the Form Builder win, and an empty Master Data list leaves free text.
-  A value an older record holds that is no longer on the list stays shown in the dropdown.
+  A value an older record holds that is no longer on the list stays shown in the dropdown. These Master Data fields
+  render as a type-to-filter picker (`SearchSelect`), as does Source on the full New Lead form.
 
 **Limits (honest):** role "visible" is a presentation control. The Leads API still returns the whole lead to anyone allowed to view
 leads; confidential data (landing price, margins) is protected by the existing redaction, not by forms, and cannot be placed on a
