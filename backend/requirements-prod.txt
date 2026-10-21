@@ -9,6 +9,7 @@ pymongo==4.5.0
 python-dotenv>=1.0.1
 pydantic>=2.6.4
 pyjwt>=2.10.1
+cryptography>=42.0.8      # RS256 for PyJWT: Sign in with Google checks Google's signature (auth.verify_google_credential)
 bcrypt==4.1.3
 python-multipart>=0.0.9   # UploadFile/Form parsing — bulk CSV import routes
 reportlab>=4.2.0           # server-rendered quote PDFs — pure-Python, no native deps

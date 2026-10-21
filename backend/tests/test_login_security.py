@@ -298,3 +298,46 @@ def test_google_with_an_email_on_two_unlinked_accounts_is_refused(env, google):
 def test_real_verifier_rejects_garbage_without_network():
     with pytest.raises(ValueError):
         auth.verify_google_credential("not-a-jwt", "")
+
+
+# ── the real Google check, with a key made here instead of Google's ───────
+def _rsa_token(claims, key):
+    import jwt as _jwt
+    return _jwt.encode(claims, key, algorithm="RS256", headers={"kid": "test-key"})
+
+
+@pytest.fixture()
+def rsa(monkeypatch):
+    from cryptography.hazmat.primitives.asymmetric import rsa as _rsa
+    key = _rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    class FakeJWKS:
+        def get_signing_key_from_jwt(self, token):
+            return type("K", (), {"key": key.public_key()})()
+    monkeypatch.setattr(auth, "_google_jwks", FakeJWKS())
+    return key
+
+
+def test_google_credential_check_verifies_signature_audience_and_email(rsa):
+    import time as _t
+    now = int(_t.time())
+    good = {"iss": "https://accounts.google.com", "aud": "cid", "sub": "g-1", "email": "a@example.com",
+            "email_verified": True, "iat": now, "exp": now + 600}
+    assert auth.verify_google_credential(_rsa_token(good, rsa), "cid")["email"] == "a@example.com"
+    for bad in ({**good, "aud": "someone-else"}, {**good, "iss": "https://evil.example"},
+                {**good, "exp": now - 600}, {**good, "email_verified": False}):
+        with pytest.raises(ValueError):
+            auth.verify_google_credential(_rsa_token(bad, rsa), "cid")
+    from cryptography.hazmat.primitives.asymmetric import rsa as _rsa
+    other = _rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    with pytest.raises(ValueError):                                   # signed by someone other than Google
+        auth.verify_google_credential(_rsa_token(good, other), "cid")
+
+
+def test_the_production_install_has_what_google_sign_in_needs():
+    # Render installs requirements-prod.txt, not requirements.txt. Without `cryptography`, PyJWT cannot check
+    # RS256 and every Google sign-in failed on staging with MissingCryptographyError.
+    prod = (Path(__file__).resolve().parents[1] / "requirements-prod.txt").read_text().lower()
+    names = {line.split("#")[0].strip().split("[")[0].split(">")[0].split("=")[0].split("<")[0].strip()
+             for line in prod.splitlines()}
+    assert {"pyjwt", "cryptography", "bcrypt"} <= names
