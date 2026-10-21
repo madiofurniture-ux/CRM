@@ -7,10 +7,12 @@ import { downloadPdf } from "@/lib/pdf";
 import api from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import { shrinkImage } from "@/lib/image";
-import { Package, Grid3x3, List, X, Tag, Camera, History } from "lucide-react";
+import { Package, Grid3x3, List, X, Tag, Camera, History, Images } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import TallyStockCompare from "@/components/TallyStockCompare";
+import StockPictures from "@/components/stock/StockPictures";
+import BulkPicturesDialog from "@/components/stock/BulkPicturesDialog";
 import PicklistSelect from "@/components/PicklistSelect";
 import CurrencyInput from "@/components/CurrencyInput";
 
@@ -124,7 +126,9 @@ function EmptyNote({ total, filtersOn, onClear }) {
 }
 
 export default function Inventory() {
-  const { user: authUser } = useAuth();
+  const { user: authUser, canDo } = useAuth();
+  const canEditStock = canDo("inventory", "edit");
+  const [bulkPics, setBulkPics] = useState(false);
   const isAdmin = authUser?.role === "admin";
   const [rows, setRows] = useState([]);
   const [vendors, setVendors] = useState([]);
@@ -202,7 +206,8 @@ export default function Inventory() {
     try {
       // Shrunk on-device to a data URL — the same asset convention D&W survey
       // photos already use in this app. There is no blob store to upload to.
-      const dataUrl = await shrinkImage(file);
+      // Sent large: the server cleans it up (upright, border trimmed, even contrast, sharpened, ≤1000 px).
+      const dataUrl = await shrinkImage(file, 1800, 0.9);
       setForm((f) => ({ ...f, image_url: dataUrl }));
     } catch {
       toast.error("Could not read that image");
@@ -313,12 +318,20 @@ export default function Inventory() {
         onAdd={() => { setForm(empty); setEditingId(null); setShow(true); }}
         addLabel="Add Item"
         actions={
+          <div className="flex items-center gap-2">
+          {canEditStock && (
+            <button type="button" onClick={() => setBulkPics(true)} className="btn-ghost text-sm" data-testid="inv-bulk-pictures">
+              <Images size={15} /> <span className="hidden sm:inline">Upload pictures</span>
+            </button>
+          )}
           <div className="hidden md:flex items-center bg-[var(--surface-2)] border border-[var(--border)] rounded-lg p-0.5">
             <button onClick={() => setView("grid")} className={`p-1.5 rounded ${view === "grid" ? "bg-white shadow-sm" : ""}`} title="Grid"><Grid3x3 size={15} /></button>
             <button onClick={() => setView("list")} className={`p-1.5 rounded ${view === "list" ? "bg-white shadow-sm" : ""}`} title="List"><List size={15} /></button>
           </div>
+          </div>
         }
       />
+      {bulkPics && <BulkPicturesDialog onClose={() => setBulkPics(false)} onDone={load} />}
       <div className="p-6" data-testid="inventory-page">
         <TallyStockCompare onChanged={load} />
         <div className="flex flex-wrap gap-2 mb-4">
@@ -350,12 +363,17 @@ export default function Inventory() {
                 onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openEdit(i); } }}
                 className="flex flex-col bg-[var(--surface)] border border-blue-100/80 rounded-2xl overflow-hidden hover:shadow-md hover:border-[var(--brand)] transition cursor-pointer" data-testid={`item-${i.id}`}>
                 <div className="aspect-[4/3] bg-[var(--surface-2)] flex items-center justify-center relative shrink-0">
-                  {i.image_url ? (
-                    <img src={i.image_url} alt="" className="w-full h-full object-cover" />
+                  {(i.thumb || i.image_url) ? (
+                    <img src={i.thumb || i.image_url} alt="" className="w-full h-full object-cover" loading="lazy" />
                   ) : (
                     <Package size={40} className="text-[var(--ink-3)]" strokeWidth={1.2} />
                   )}
                   <span className="absolute top-2 right-2"><StageBadge stage={i.status} /></span>
+                  {i.picture_count > 1 && (
+                    <span className="absolute bottom-2 left-2 text-[10px] font-semibold bg-black/60 text-white px-1.5 py-0.5 rounded flex items-center gap-1">
+                      <Images size={11} /> {i.picture_count}
+                    </span>
+                  )}
                 </div>
                 <div className="p-4 flex flex-col flex-1">
                   <div className="font-mono text-[10px] text-[var(--ink-3)] mb-1">{i.sku}</div>
@@ -537,6 +555,13 @@ export default function Inventory() {
               </div>
               <F l="Material / Finish" v={form.material_finish} oc={(v) => setForm({ ...form, material_finish: v })} cls="col-span-2" placeholder="e.g. Walnut veneer, matte" />
 
+              {editingId ? (
+                <div className="col-span-2">
+                  <StockPictures itemId={editingId} canEdit={canEditStock}
+                    onChange={(d) => setRows((rs) => rs.map((r) => (r.id === editingId
+                      ? { ...r, thumb: d.thumb, picture_count: d.picture_count, has_picture: d.picture_count > 0 } : r)))} />
+                </div>
+              ) : (
               <div className="col-span-2">
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Product picture</label>
                 <div className="flex items-center gap-3">
@@ -557,6 +582,7 @@ export default function Inventory() {
                    oc={(v) => setForm({ ...form, image_url: v })} cls="mt-2"
                    placeholder="…or paste an image URL" />
               </div>
+              )}
               {editingId && isAdmin && (
                 <div className="col-span-2 border-t pt-3">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] mb-2 flex items-center gap-1">

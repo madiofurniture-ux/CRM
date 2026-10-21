@@ -186,19 +186,23 @@ export default function GoLiveData() {
 
   // Pictures only: fills in product pictures on the stock already loaded,
   // from the Stock list in the chosen workbooks. Nothing is archived or replaced.
-  const addPictures = async () => {
-    setBusy("pictures");
+  // `sharpen`: "Reload sharper" re-reads the sheet's pictures at full quality and replaces only the old
+  // low-resolution copies (under 400 px); pictures added by hand are never touched.
+  const addPictures = async (sharpen = false) => {
+    setBusy(sharpen ? "sharpen" : "pictures");
     try {
       let data;
       if (source === "upload") {
         const fd = new FormData();
         files.forEach((f) => fd.append("files", f));
+        if (sharpen) fd.append("sharpen", "true");
         ({ data } = await api.post("/admin/go-live/pictures", fd, { timeout: 300000 }));
       } else {
-        ({ data } = await api.post("/admin/go-live/sharepoint/pictures", {}, { timeout: 300000 }));
+        ({ data } = await api.post("/admin/go-live/sharepoint/pictures", { sharpen }, { timeout: 300000 }));
       }
       if (!data.pictures) toast.warning("No product pictures found in the Stock list");
-      else toast.success(`${data.added} pictures added` + (data.kept ? `, ${data.kept} items already had one` : "")
+      else toast.success(`${data.added} pictures added` + (data.sharpened ? `, ${data.sharpened} made sharper` : "")
+        + (data.kept ? `, ${data.kept} kept as they are` : "")
         + (data.unmatched ? `, ${data.unmatched} didn't match an item` : ""));
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't add the pictures"); }
     finally { setBusy(""); }
@@ -318,10 +322,17 @@ export default function GoLiveData() {
           <p className="text-sm text-[var(--ink-3)]">
             Copies the pictures from the Stock list (the PICTURE column of the Receipts &amp; Payments book) onto the stock already
             loaded, using the source chosen in step 1. Nothing else changes, and items that already have a picture keep it.
+            <b> Reload sharper pictures</b> re-reads them at full quality (cleaned up, up to 1000 px) and replaces only the
+            old blurry copies (under 400 px); pictures added on the Stock screen are kept.
           </p>
-          <button type="button" className="btn-ghost text-sm disabled:opacity-60" onClick={addPictures}
+          <button type="button" className="btn-ghost text-sm disabled:opacity-60" onClick={() => addPictures(false)}
                   disabled={!ready || !!busy} data-testid="golive-pictures">
             {busy === "pictures" ? <Loader2 size={14} className="animate-spin" /> : <ImageIcon size={14} />} Add product pictures
+          </button>
+          <button type="button" className="btn-ghost text-sm disabled:opacity-60 ml-2" onClick={() => addPictures(true)}
+                  disabled={!ready || !!busy} data-testid="golive-pictures-sharpen"
+                  title="Re-read the Stock list's pictures at full quality and replace only the old blurry copies">
+            {busy === "sharpen" ? <Loader2 size={14} className="animate-spin" /> : <ImageIcon size={14} />} Reload sharper pictures
           </button>
         </section>
 

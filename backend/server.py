@@ -47,6 +47,7 @@ import studio
 import studio_catalogue as sc
 import mockups
 import vendor_catalogue as vcat
+import pictures as picmod
 import safe_fetch
 import relations as rel
 import lifecycle as lc
@@ -2763,8 +2764,19 @@ def redact_cost(item: dict, user: dict) -> dict:
 def redact_inventory(item: dict, user: dict) -> dict:
     """The single outbound shaper for an inventory row: vendor name and cost
     price are independently gated, so one item can lose either, both, or
-    neither. Wired into make_crud(redact=) so list/create/update all get it."""
-    return redact_cost(redact_vendor_field(item, user), user)
+    neither. Wired into make_crud(redact=) so list/create/update all get it.
+
+    Pictures travel as the small `thumb` plus `picture_count`: the full pictures
+    (up to 8 of up to 1000 px each) are read with GET /inventory/{id}/pictures,
+    so the Stock list stays light. docs/STOCK_PICTURES.md."""
+    out = redact_cost(redact_vendor_field(item, user), user)
+    if "images" in out or str(out.get("image_url") or "").startswith("data:"):
+        out = {**out, "picture_count": len(picmod.item_images(out))}
+        out.pop("images", None)
+        if str(out.get("image_url") or "").startswith("data:"):
+            out["has_picture"] = True
+            out.pop("image_url", None)
+    return out
 
 
 async def normalize_vendor(doc: dict, existing: dict | None, user: dict) -> None:
@@ -2824,6 +2836,31 @@ def _inv_num(doc: dict, field: str, label: str, minimum: float = 0.0):
         raise HTTPException(status_code=400, detail=f"{label} cannot be negative")
 
 
+async def _normalize_inventory_picture(doc: dict, existing: dict | None) -> None:
+    """The Stock form's single picture: on a new item it becomes the first picture, cleaned up (pictures.prepare); on
+    an existing item a NEW stored picture replaces the main one. An empty or unchanged `image_url` on an edit never
+    deletes a picture (the list sends thumbnails, not pictures): pictures are removed in the item's gallery."""
+    for f in ("images", "thumb", "thumb_key"):
+        doc.pop(f, None)                      # server-owned (gallery routes, _inventory_after_write)
+    if "image_url" not in doc:
+        return
+    src = str(doc.get("image_url") or "")
+    have = picmod.item_images(existing or {})
+    if existing is not None and (not src or src == (existing or {}).get("image_url") or src in have):
+        doc.pop("image_url", None)
+        return
+    if not src.startswith("data:"):
+        if existing is not None and have:
+            doc.pop("image_url", None)        # a typed link never replaces stored pictures
+        return                                # a web link on an item without stored pictures: kept as typed
+    try:
+        pic = await asyncio.to_thread(picmod.prepare, picmod.data_url_bytes(src))
+    except picmod.PictureError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    doc["image_url"] = pic["url"]
+    doc["images"] = [pic["url"]] + have[1:]
+
+
 async def normalize_inventory(doc: dict, existing: dict | None, user: dict) -> None:
     """Server-side guard for every inventory write (create AND update).
 
@@ -2841,6 +2878,7 @@ async def normalize_inventory(doc: dict, existing: dict | None, user: dict) -> N
       against the known list and SKU is unique within the tenant."""
     if "price_tiers" in doc:
         doc["price_tiers"] = lc.clean_price_tiers(doc.get("price_tiers"))
+    await _normalize_inventory_picture(doc, existing)
     for f in TALLY_INVENTORY_FIELDS:      # only the Tally import writes these
         doc.pop(f, None)
     if not _can_see_cost_prices(user):
@@ -3895,6 +3933,107 @@ async def _inventory_after_write(doc: dict, user: dict) -> None:
 make_crud(api, "inventory", "inventory", InventoryCreate, InventoryItem, module="inventory",
           normalize=normalize_inventory, redact=redact_inventory, entity="inventory",
           after_write=_inventory_after_write)
+
+
+# ── Stock pictures: up to 8 per item, the first is the main one (pictures.py, docs/STOCK_PICTURES.md) ──
+async def _stock_item_or_404(item_id: str, user: dict, action: str) -> dict:
+    await _require_permission("inventory", action, user)
+    item = await db.inventory.find_one(tenancy.scope({"id": item_id}, "inventory", user), {"_id": 0})
+    if not item:
+        raise HTTPException(status_code=404, detail="Stock item not found")
+    return item
+
+
+async def _set_item_pictures(item: dict, images: list, user: dict) -> dict:
+    """Store an item's pictures: `images`, the main one mirrored in `image_url`, and a fresh list thumbnail."""
+    images = images[:picmod.MAX_PICTURES]
+    main = images[0] if images else ""
+    thumb = await asyncio.to_thread(_inventory_thumb, main) if main else ""
+    await db.inventory.update_one(tenancy.scope({"id": item["id"]}, "inventory", user), {"$set": {
+        "images": images, "image_url": main, "thumb": thumb,
+        "thumb_key": hashlib.sha1(main.encode()).hexdigest() if main else "", "updated_at": now_iso()}})
+    return {"id": item["id"], "images": images, "image_url": main, "thumb": thumb, "picture_count": len(images)}
+
+
+@api.get("/inventory/{item_id}/pictures")
+async def stock_pictures(item_id: str, user: dict = Depends(get_current_user)):
+    item = await _stock_item_or_404(item_id, user, "view")
+    images = picmod.item_images(item)
+    return {"id": item_id, "images": images, "image_url": images[0] if images else "", "max": picmod.MAX_PICTURES,
+            "sizes": [picmod.pixel_size(u) for u in images]}
+
+
+@api.post("/inventory/{item_id}/pictures")
+async def add_stock_pictures(item_id: str, files: List[UploadFile] = File(...), clean: bool = Form(True),
+                             main: bool = Form(False), user: dict = Depends(get_current_user)):
+    """Add pictures (cleaned up unless `clean` is off). `main` puts the first new one in front."""
+    item = await _stock_item_or_404(item_id, user, "edit")
+    images = picmod.item_images(item)
+    room = picmod.MAX_PICTURES - len(images)
+    if room <= 0:
+        raise HTTPException(status_code=400, detail=f"An item can have {picmod.MAX_PICTURES} pictures. Delete one first.")
+    added, small, same = [], 0, 0
+    for f in files[:room]:
+        raw = await f.read(picmod.MAX_BYTES + 1)
+        try:
+            pic = await asyncio.to_thread(picmod.prepare, raw, clean=clean)
+        except picmod.PictureError as e:
+            raise HTTPException(status_code=400, detail=f"{f.filename}: {e}")
+        if pic["url"] in images or pic["url"] in added:
+            same += 1                                 # the same picture twice
+            continue
+        added.append(pic["url"])
+        small += 1 if pic["small"] else 0
+    images = (added + images) if main else (images + added)
+    out = await _set_item_pictures(item, images, user)
+    await record_activity("inventory", item_id, "update", user, note=f"{len(added)} picture(s) added")
+    return {**out, "added": len(added), "small": small, "duplicates": same, "skipped": max(len(files) - room, 0)}
+
+
+class PictureOrder(BaseModel):
+    order: List[int]                     # the current picture positions in their new order (first = main)
+
+
+@api.put("/inventory/{item_id}/pictures")
+async def order_stock_pictures(item_id: str, payload: PictureOrder, user: dict = Depends(get_current_user)):
+    item = await _stock_item_or_404(item_id, user, "edit")
+    images = picmod.item_images(item)
+    if sorted(payload.order) != list(range(len(images))):
+        raise HTTPException(status_code=409, detail="The pictures changed meanwhile. Reload and try again.")
+    return await _set_item_pictures(item, [images[i] for i in payload.order], user)
+
+
+@api.delete("/inventory/{item_id}/pictures/{index}")
+async def delete_stock_picture(item_id: str, index: int, user: dict = Depends(get_current_user)):
+    item = await _stock_item_or_404(item_id, user, "edit")
+    images = picmod.item_images(item)
+    if not 0 <= index < len(images):
+        raise HTTPException(status_code=404, detail="Picture not found")
+    del images[index]
+    out = await _set_item_pictures(item, images, user)
+    await record_activity("inventory", item_id, "update", user, note="picture deleted")
+    return out
+
+
+class PictureNames(BaseModel):
+    names: List[str]
+
+
+@api.post("/inventory-pictures/match")
+async def match_stock_pictures(payload: PictureNames, user: dict = Depends(get_current_user)):
+    """Bulk upload, step 1: which stock item each picture file names (SKU, else model number). Nothing is saved."""
+    await _require_permission("inventory", "edit", user)
+    items = await db.inventory.find(tenancy.scope({}, "inventory", user),
+                                    {"_id": 0, "id": 1, "sku": 1, "name": 1, "model_no": 1, "images": 1,
+                                     "image_url": 1}).to_list(20000)
+    rows = picmod.match_files([n[:200] for n in payload.names[:500]], items)
+    out = []
+    for r in rows:
+        it = r["item"]
+        out.append({"file": r["file"], "by": r["by"],
+                    "item": None if not it else {"id": it["id"], "sku": it.get("sku", ""), "name": it.get("name", ""),
+                                                 "pictures": len(picmod.item_images(it))}})
+    return out
 
 
 def _render_price_tag_pdf(item: dict, division: Optional[dict]) -> bytes:
@@ -14443,11 +14582,14 @@ async def go_live_sharepoint_load(payload: dict, user: dict = Depends(require_ad
                                 source="sharepoint")
 
 
-async def _go_live_pictures(named_files: list, user: dict, *, replace: bool = False) -> dict:
+async def _go_live_pictures(named_files: list, user: dict, *, replace: bool = False, sharpen: bool = False) -> dict:
     """Give already-loaded stock its pictures from the Stock list, without
     reloading anything. An item is matched by its loaded SKU and name (or,
     failing that, name + model no.); items that already have a picture keep
-    it unless `replace`."""
+    it unless `replace`. `sharpen` ("Reload sharper") replaces only a main picture
+    that is an old low-resolution copy (under pictures.SMALL_PX) with the
+    sheet's, read at full quality; pictures added by hand are never touched.
+    Only the main picture changes: an item's other pictures stay."""
     try:
         sheets = await asyncio.to_thread(gl.load_workbooks, named_files)
         result = await asyncio.to_thread(gl.build, sheets)
@@ -14455,39 +14597,49 @@ async def _go_live_pictures(named_files: list, user: dict, *, replace: bool = Fa
         raise HTTPException(status_code=400, detail=str(e))
     found = [i for i in result["records"]["inventory"] if i.get("image_url")]
     have = await db.inventory.find(tenancy.scope({}, "inventory", user),
-                                   {"_id": 0, "id": 1, "sku": 1, "name": 1, "model_no": 1, "image_url": 1}) \
+                                   {"_id": 0, "id": 1, "sku": 1, "name": 1, "model_no": 1, "image_url": 1, "images": 1}) \
         .to_list(20000)
     by_sku = {(h.get("sku"), h.get("name")): h for h in have}
     by_name = {}
     for h in have:
         by_name.setdefault((h.get("name"), h.get("model_no") or ""), h)
-    added = kept = unmatched = 0
+    added = kept = unmatched = sharpened = 0
     for item in found:
         h = by_sku.get((item.get("sku"), item.get("name"))) or by_name.get((item.get("name"), item.get("model_no") or ""))
         if not h:
             unmatched += 1
             continue
-        if h.get("image_url") and not replace:
+        current = picmod.item_images(h)
+        had = bool(current or h.get("image_url"))
+        if had and not replace and not (sharpen and current and await asyncio.to_thread(picmod.is_small, current[0])):
             kept += 1
             continue
-        await db.inventory.update_one(tenancy.scope({"id": h["id"]}, "inventory", user),
-                                      {"$set": {"image_url": item["image_url"], "updated_at": now_iso()}})
-        h["image_url"] = item["image_url"]
-        added += 1
-    await _audit("go_live_pictures", user, f"Product pictures: {added} added, {kept} kept, {unmatched} unmatched")
-    return {"pictures": len(found), "added": added, "kept": kept, "unmatched": unmatched}
+        if not replace and had and current and picmod.pixel_size(item["image_url"]) <= picmod.pixel_size(current[0]):
+            kept += 1                       # the sheet's picture is no sharper than what the item has
+            continue
+        images = [item["image_url"]] + current[1:]
+        out = await _set_item_pictures(h, images, user)
+        h["image_url"], h["images"] = out["image_url"], out["images"]
+        if had:
+            sharpened += 1
+        else:
+            added += 1
+    await _audit("go_live_pictures", user, f"Product pictures: {added} added, {sharpened} made sharper, {kept} kept, "
+                                           f"{unmatched} unmatched")
+    return {"pictures": len(found), "added": added, "sharpened": sharpened, "kept": kept, "unmatched": unmatched}
 
 
 @api.post("/admin/go-live/pictures")
 async def go_live_pictures(files: List[UploadFile] = File(...), replace: bool = Form(False),
-                           user: dict = Depends(require_admin)):
-    return await _go_live_pictures(await _go_live_files(files), user, replace=replace)
+                           sharpen: bool = Form(False), user: dict = Depends(require_admin)):
+    return await _go_live_pictures(await _go_live_files(files), user, replace=replace, sharpen=sharpen)
 
 
 @api.post("/admin/go-live/sharepoint/pictures")
 async def go_live_sharepoint_pictures(payload: dict = None, user: dict = Depends(require_admin)):
     return await _go_live_pictures(await _go_live_sharepoint_files(), user,
-                                   replace=bool((payload or {}).get("replace")))
+                                   replace=bool((payload or {}).get("replace")),
+                                   sharpen=bool((payload or {}).get("sharpen")))
 
 
 OPEN_SALE_STAGES = ("Confirmed", "In Progress", "Delivered")

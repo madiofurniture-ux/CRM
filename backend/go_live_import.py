@@ -403,24 +403,13 @@ def sheet_images(data: bytes) -> dict:
     return out
 
 
-def picture_url(raw: bytes, max_px: int = 320) -> str:
-    """Picture bytes -> a small JPEG data URL, as the Stock screen stores them."""
-    import base64
+def picture_url(raw: bytes, max_px: int = 1000) -> str:
+    """Picture bytes -> a cleaned-up JPEG data URL (pictures.prepare: right way up, plain border trimmed, even
+    contrast, light sharpen, at most 1000 px), as the Stock screen stores them. Sheet pictures used to be kept at
+    320 px, which printed blurred on quotations; "Reload sharper" (Go-live Data) re-reads them."""
+    import pictures
 
-    from PIL import Image
-
-    img = Image.open(io.BytesIO(raw))
-    img.thumbnail((max_px, max_px))
-    if img.mode in ("RGBA", "LA", "P"):
-        img = img.convert("RGBA")
-        bg = Image.new("RGB", img.size, (255, 255, 255))
-        bg.paste(img, mask=img.split()[-1])
-        img = bg
-    elif img.mode != "RGB":
-        img = img.convert("RGB")
-    buf = io.BytesIO()
-    img.save(buf, "JPEG", quality=68, optimize=True)
-    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+    return pictures.prepare(raw, max_px=max_px)["url"]
 
 
 def pack_sheets(sheets: dict) -> str:

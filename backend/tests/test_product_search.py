@@ -109,7 +109,13 @@ def test_gallery_thumbnails_are_small_and_follow_the_picture(db):
     got = run(lookup(q="accent", thumbs=True, user=FLOOR))[0]
     assert got["thumb"] == row["thumb"] and "image_url" not in got
     assert "thumb" not in run(lookup(q="accent", user=FLOOR))[0]                 # the text picker stays light
+    # An edit that sends no picture (the Stock list carries thumbnails, not pictures) keeps it.
     run(update(item["id"], {**{k: v for k, v in row.items() if k != "_id"}, "image_url": ""}, user=ADMIN))
+    assert run(db.inventory.find_one({"id": item["id"]}))["thumb"] == row["thumb"]
+    # Deleting the picture in the item's gallery clears the thumbnail with it.
+    delete_pic = next(r.endpoint for r in server.api.routes
+                      if getattr(r, "path", "") == "/api/inventory/{item_id}/pictures/{index}" and "DELETE" in r.methods)
+    run(delete_pic(item["id"], 0, user=ADMIN))
     assert run(db.inventory.find_one({"id": item["id"]}))["thumb"] == ""
 
 

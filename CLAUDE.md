@@ -201,6 +201,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   opens it for money-only logins. Menu items also need the Role grant for the module their data uses
   (`PAGE_MODULES` in `AuthContext`); `canCompanyWide` mirrors the server's `company_wide`.
 - Quote lines with an `sku` keep a copy of the product picture (`_fill_line_picture`, ≤600 px); the PDF prints it.
+- Stock pictures (`docs/STOCK_PICTURES.md`): every picture goes through `pictures.prepare` (rotate, flatten, optional
+  auto clean-up: trim border / contrast / sharpen; JPEG ≤1000 px, never enlarged). Up to 8 per item in `images`, first
+  mirrored in `image_url`; gallery routes `/inventory/{id}/pictures`; bulk upload matched by file name
+  (`/inventory-pictures/match`); an empty `image_url` on edit keeps the pictures. Go-live "Reload sharper" replaces
+  only small (<400 px) main pictures.
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 
