@@ -3,10 +3,16 @@ import { Link, useLocation } from "react-router-dom";
 import { ChevronDown, LayoutDashboard, Plus } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { navItemForPath } from "@/lib/apps";
-import { buildSections, makeVisible, sectionOf } from "@/lib/navModel";
+import { FOLDED_BY_DEFAULT, buildSections, makeVisible, sectionOf } from "@/lib/navModel";
 
-const OPEN_KEY = "madio.nav.closed";
-const readClosed = () => { try { return JSON.parse(window.localStorage.getItem(OPEN_KEY) || "[]"); } catch { return []; } };
+// v2: the sections were reordered by daily use; weekly ones (reports, people, setup) start folded.
+const OPEN_KEY = "madio.nav.closed.v2";
+const readClosed = () => {
+  try {
+    const saved = window.localStorage.getItem(OPEN_KEY);
+    return saved === null ? [...FOLDED_BY_DEFAULT] : JSON.parse(saved);
+  } catch { return [...FOLDED_BY_DEFAULT]; }
+};
 const writeClosed = (v) => { try { window.localStorage.setItem(OPEN_KEY, JSON.stringify(v)); } catch { /* a per-browser convenience only */ } };
 
 /** Grouped left navigation. `collapsed` shows icons only (labels become tooltips); a group can be folded, the group of the
@@ -43,7 +49,7 @@ export default function ModernSidebar({ collapsed = false, onNavigate, brand }) 
             <div key={section.id} className="pb-1">
               {collapsed ? <div className="mx-3 my-2 border-t border-[var(--color-border)] first:hidden" role="presentation" /> : (
                 <button type="button" onClick={() => toggle(section.id)} aria-expanded={!folded} aria-controls={panel}
-                        className="w-full flex items-center gap-2 justify-between px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] hover:text-[var(--color-text)] rounded text-left">
+                        className="touch-target w-full flex items-center gap-2 justify-between px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] hover:text-[var(--color-text)] rounded text-left">
                   {/* flex-1 min-w-0 + text-left: a label long enough to wrap (e.g. "Architect Studio &
                       Catalogue") otherwise inherits the browser's default centered button text-align,
                       which is invisible on every one-line label and only shows up as mis-centered wrapped
@@ -60,7 +66,7 @@ export default function ModernSidebar({ collapsed = false, onNavigate, brand }) 
                     <li key={item.id}>
                       <Link to={item.to} onClick={onNavigate} title={collapsed ? item.label : undefined} aria-current={active ? "page" : undefined}
                             aria-label={collapsed ? item.label : undefined} data-testid={`modern-nav-${item.id}`}
-                            className={`group relative flex items-center gap-3 rounded-[var(--radius-md)] px-3 min-h-[40px] text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--color-primary)] ${collapsed ? "justify-center" : ""} ${
+                            className={`touch-target group relative flex items-center gap-3 rounded-[var(--radius-md)] px-3 min-h-[40px] text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--color-primary)] ${collapsed ? "justify-center" : ""} ${
                               active ? "bg-[var(--color-primary-soft)] text-[var(--color-primary-hover)]"
                                 : "text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-text)]"}`}>
                         {active && <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r bg-[var(--color-primary)]" aria-hidden="true" />}

@@ -28,8 +28,8 @@ export default function ModernTopbar({ collapsed, onToggle, onOpenMobile }) {
 
   return (
     <header className="sticky top-0 z-40 h-14 shrink-0 flex items-center gap-2 px-3 sm:px-4 bg-[var(--color-surface)] border-b border-[var(--color-border)]" data-testid="modern-topbar">
-      <button type="button" onClick={onOpenMobile} className={`md:hidden ${iconBtn}`} aria-label="Open navigation" data-testid="modern-open-nav"><Menu size={19} /></button>
-      <button type="button" onClick={onToggle} className={`hidden md:inline-flex ${iconBtn}`} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} aria-pressed={collapsed}
+      <button type="button" onClick={onOpenMobile} className={`lg:hidden ${iconBtn}`} aria-label="Open navigation" data-testid="modern-open-nav"><Menu size={19} /></button>
+      <button type="button" onClick={onToggle} className={`hidden lg:inline-flex ${iconBtn}`} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} aria-pressed={collapsed}
               data-testid="modern-collapse">
         {collapsed ? <PanelLeftOpen size={19} /> : <PanelLeftClose size={19} />}
       </button>

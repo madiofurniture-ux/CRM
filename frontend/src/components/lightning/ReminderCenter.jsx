@@ -134,7 +134,7 @@ export default function ReminderCenter() {
       </div>
 
       {/* Pop-up reminders, bottom right, on every screen */}
-      <div className="fixed bottom-4 right-4 z-[80] flex flex-col gap-2 w-[22rem] max-w-[calc(100vw-2rem)]" aria-live="assertive">
+      <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] lg:bottom-4 right-4 z-[80] flex flex-col gap-2 w-[22rem] max-w-[calc(100vw-2rem)]" aria-live="assertive">
         {due.slice(0, 3).map((r) => {
           const start = toDate(r.at).getTime();
           return (

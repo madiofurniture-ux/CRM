@@ -18,32 +18,49 @@ export const ITEM_FLAG = {
   incentives: SHOW_INCENTIVES, reports: SHOW_REPORTS, executive: SHOW_REPORTS, "record-chain": SHOW_RECORD_CHAIN,
 };
 
-// Sections in display order: the order a customer opportunity travels and the sales team's data is made and used
-//   lead captured -> follow-up -> customer -> opportunity -> quotation -> order -> project -> delivery -> after-sales,
-// with stock, finance, insight, people and setup supporting it (and kept lower, so daily sales work is nearest the top).
-// `ids` fixes the order inside a section. Only existing pages are listed; each page is in exactly one section.
-// Purchase orders live under Stock & Procurement, manufacturer orders under Projects & Orders (one primary place each).
-// This is a workflow-based recommendation, not a measured usage ranking.
+// Sections in display order, set from how the sales and accounts teams actually use the CRM (production request
+// logs, Oct 2026: Home / follow-ups, leads, Store Walk stock search, quotations, tasks and the daily planner for sales;
+// outstanding, tax invoices, payments, money requests and cashbooks for accounts). "My Day" comes first for everyone,
+// then selling, then orders and delivery, then the accounts desk; occasional tools (catalogues, stock, reports, people,
+// setup) come after. A person only sees the sections they can open, so an accounts login gets My Day → Accounts.
+// `ids` fixes the order inside a section (most used first). Every page is in exactly one section.
 export const SECTIONS = [
-  { id: "dashboard", label: "Dashboard", ids: ["dashboard", "daily-planner", "alerts", "sales-tracker"] },
-  { id: "leads", label: "Lead Management", ids: ["leads", "followups", "calls", "tasks", "visitors"] },
-  { id: "customers", label: "Customers", ids: ["customers", "architects", "meetplan"] },
-  { id: "opportunities", label: "Sales Opportunities", ids: ["pipeline"] },
-  { id: "quotations", label: "Quotations", ids: ["quotes", "quote-builder", "quote-followups", "sales"] },
-  { id: "catalogue", label: "Architect Studio & Catalogue", ids: ["architect-studio", "virtual-catalogue", "catalogues", "vendor-brochures"] },
-  { id: "projects", label: "Projects & Orders", ids: ["projects", "dwsurvey", "manufacturer-orders"] },
-  { id: "aftersales", label: "After-Sales Service", ids: ["service"] },
-  { id: "stock", label: "Stock & Procurement", ids: ["inventory", "stock-ledger", "purchase-orders", "inv-analytics"] },
-  { id: "finance", label: "Finance", ids: ["invoice-gen", "finance-payments", "outstanding", "petty", "expenses", "cashbook", "pnl",
-    "project-pnl", "incentives", "payroll"] },
-  { id: "insights", label: "Insights & Reports", ids: ["analytics", "reports", "executive", "record-chain"] },
-  { id: "people", label: "People & Administration", ids: ["roles", "attendance", "discussions", "audit-trail"] },
+  { id: "today", label: "My Day", ids: ["dashboard", "daily-planner", "tasks", "followups", "meetplan", "alerts"] },
+  { id: "sell", label: "Sales", ids: ["leads", "store-walk", "quotes", "quote-followups", "visitors", "calls", "customers",
+    "architects", "pipeline", "quote-builder"] },
+  { id: "orders", label: "Orders & Delivery", ids: ["sales", "delivery-challans", "projects", "dwsurvey", "service",
+    "manufacturer-orders"] },
+  { id: "accounts", label: "Accounts", ids: ["outstanding", "invoice-gen", "finance-payments", "expenses", "cashbook", "pnl",
+    "project-pnl", "incentives", "payroll", "petty"] },
+  { id: "catalogue", label: "Catalogues & Studio", ids: ["catalogues", "virtual-catalogue", "architect-studio", "vendor-brochures"] },
+  { id: "stock", label: "Stock & Purchasing", ids: ["inventory", "stock-ledger", "purchase-orders", "inv-analytics"] },
+  { id: "insights", label: "Reports", ids: ["sales-tracker", "analytics", "reports", "executive", "record-chain"] },
+  { id: "people", label: "People & Admin", ids: ["attendance", "discussions", "roles", "audit-trail"] },
   { id: "setup", label: "Setup", ids: ["forms", "workflows", "flows", "data-centre", "go-live"] },
 ];
 
+// Sections folded until the person opens them (their choice is remembered): used weekly, not daily.
+export const FOLDED_BY_DEFAULT = ["insights", "people", "setup"];
+
+// The phone / tablet bottom bar: the first four pages here that the person can open, most used first. A sales login
+// gets Home, Leads, Store Walk, Quotes; an accounts login Home, Outstanding, Invoices, Payments.
+export const QUICK_IDS = ["dashboard", "leads", "store-walk", "quotes", "outstanding", "invoice-gen", "finance-payments",
+  "expenses", "tasks", "projects", "daily-planner"];
+export const QUICK_LABELS = {
+  dashboard: "Home", "store-walk": "Store walk", "invoice-gen": "Invoices", "finance-payments": "Payments",
+  expenses: "Requests", "daily-planner": "My day", quotes: "Quotes",
+};
+
+/** Up to `n` bottom-bar pages for this person, in QUICK_IDS order. */
+export function quickItems(isVisible, n = 4, nav = NAV) {
+  const byId = Object.fromEntries(nav.map((i) => [i.id, i]));
+  return QUICK_IDS.map((id) => byId[id]).filter((i) => i && isVisible(i)).slice(0, n)
+    .map((i) => ({ ...i, short: QUICK_LABELS[i.id] || i.label }));
+}
+
 // nav.js `app` group -> section, for a page that is not listed above.
-const APP_SECTION = { overview: "dashboard", sell: "leads", deliver: "projects", stock: "stock", money: "finance",
-  relations: "customers", command: "setup" };
+const APP_SECTION = { overview: "today", sell: "sell", deliver: "orders", stock: "stock", money: "accounts",
+  relations: "sell", command: "setup" };
 
 const BY_ID = {};
 SECTIONS.forEach((s) => s.ids.forEach((id) => { BY_ID[id] = s.id; }));

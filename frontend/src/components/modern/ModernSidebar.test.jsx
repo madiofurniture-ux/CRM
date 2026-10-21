@@ -26,7 +26,7 @@ test("lists only the pages the person has a grant for, grouped under their secti
   expect(links()).not.toContain("modern-nav-inventory");
   expect(links()).not.toContain("modern-nav-roles");                       // admin-only
   const headings = [...host.querySelectorAll("button[aria-expanded]")].map((b) => b.textContent);
-  expect(headings).toEqual(["Dashboard", "Lead Management", "Quotations", "Architect Studio & Catalogue"]);                 // Catalogue rides the quotes grant; sections with nothing to show are not drawn
+  expect(headings).toEqual(["My Day", "Sales", "Catalogues & Studio"]);                 // Catalogue rides the quotes grant; sections with nothing to show are not drawn
 });
 
 test("marks the page you are on, including a sub-route of it", async () => {
@@ -51,15 +51,25 @@ test("a group can be folded and the choice is remembered, but the group of the c
   await mount();
   const heading = (name) => [...host.querySelectorAll("button[aria-expanded]")].find((b) => b.textContent === name);
   const hidden = (id) => host.querySelector(`#nav-${id}`).hidden;
-  await click(heading("Dashboard"));
-  expect(heading("Dashboard").getAttribute("aria-expanded")).toBe("false");
-  expect(hidden("dashboard")).toBe(true);
-  expect(JSON.parse(window.localStorage.getItem("madio.nav.closed"))).toEqual(["dashboard"]);
-  await click(heading("Lead Management"));                                            // the page you are on
-  expect(hidden("leads")).toBe(false);
+  await click(heading("My Day"));
+  expect(heading("My Day").getAttribute("aria-expanded")).toBe("false");
+  expect(hidden("today")).toBe(true);
+  expect(JSON.parse(window.localStorage.getItem("madio.nav.closed.v2"))).toEqual(expect.arrayContaining(["today"]));
+  await click(heading("Sales"));                                            // the page you are on
+  expect(hidden("sell")).toBe(false);
   act(() => root.unmount()); host.remove();
   await mount();                                                            // reloaded
-  expect(hidden("dashboard")).toBe(true);
+  expect(hidden("today")).toBe(true);
+});
+
+test("weekly sections (reports, people, setup) start folded; daily ones start open", async () => {
+  mockUser = { role: "admin" };
+  await mount();
+  const hidden = (id) => host.querySelector(`#nav-${id}`)?.hidden;
+  expect(hidden("setup")).toBe(true);
+  expect(hidden("people")).toBe(true);
+  expect(hidden("today")).toBe(false);
+  expect(hidden("accounts")).toBe(false);
 });
 
 test("choosing a link tells the shell (so a phone drawer can close)", async () => {
@@ -100,7 +110,7 @@ test("a deep link marks both the page and its section", async () => {
   mockPath = "/quotes/ws/abc123";
   await mount();
   expect(host.querySelector('[aria-current="page"]').getAttribute("data-testid")).toBe("modern-nav-quotes");
-  expect(host.querySelector("[data-current-section]").getAttribute("data-current-section")).toBe("quotations");
+  expect(host.querySelector("[data-current-section]").getAttribute("data-current-section")).toBe("sell");
   mockPath = "/customers/xyz";
   act(() => root.unmount()); host.remove();
   await mount();

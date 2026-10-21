@@ -5,17 +5,17 @@ import { NAV } from "@/lib/nav";
 
 export const APPS = [
   { id: "sales", label: "Sales", blurb: "Leads, deals and orders", color: "#0B827C",
-    // Day-to-day pages first, so on a narrow screen it's the occasional ones
-    // (catalogues, the builder) that go under "More".
-    tabs: ["dashboard", "leads", "followups", "pipeline", "quotes", "quote-followups", "sales", "customers", "calls",
-           "meetplan", "tasks", "visitors", "architects", "catalogues", "architect-studio", "virtual-catalogue", "vendor-brochures",
-           "quote-builder"] },
+    // Most-used pages first (production usage, Oct 2026), so on a narrow screen it's the occasional ones
+    // (catalogues, the builder) that go under "More". Same order as the sidebar (lib/navModel.js).
+    tabs: ["dashboard", "leads", "followups", "store-walk", "quotes", "quote-followups", "tasks", "meetplan", "customers",
+           "sales", "visitors", "calls", "pipeline", "architects", "catalogues", "virtual-catalogue", "architect-studio",
+           "vendor-brochures", "quote-builder"] },
+  { id: "finance", label: "Finance", blurb: "Money, invoices and P&L", color: "#2E6E73",
+    tabs: ["outstanding", "invoice-gen", "finance-payments", "expenses", "cashbook", "pnl", "project-pnl", "incentives", "petty"] },
   { id: "service", label: "Delivery", blurb: "Projects, surveys and service", color: "#3BA755",
-    tabs: ["projects", "delivery-challans", "dwsurvey", "service", "outstanding", "tasks", "meetplan", "customers"] },
+    tabs: ["sales", "delivery-challans", "projects", "dwsurvey", "service", "outstanding", "tasks", "meetplan", "customers"] },
   { id: "stock", label: "Stock", blurb: "Inventory and purchasing", color: "#8A5A3B",
     tabs: ["inventory", "stock-ledger", "purchase-orders", "manufacturer-orders", "inv-analytics"] },
-  { id: "finance", label: "Finance", blurb: "Money, invoices and P&L", color: "#2E6E73",
-    tabs: ["invoice-gen", "finance-payments", "expenses", "cashbook", "pnl", "project-pnl", "outstanding", "incentives", "petty"] },
   { id: "people", label: "People", blurb: "Your day, attendance and payroll", color: "#C98A1B",
     tabs: ["daily-planner", "tasks", "meetplan", "attendance", "payroll", "discussions"] },
   { id: "insights", label: "Insights", blurb: "Analytics and reports", color: "#5867E8",
@@ -29,7 +29,7 @@ export const OBJECT_COLOR = {
   dashboard: "#5867E8", analytics: "#5867E8", "sales-tracker": "#5867E8", alerts: "#E4A201", reports: "#5867E8",
   executive: "#5867E8", "record-chain": "#5867E8",
   leads: "#F88962", followups: "#E4A201", calls: "#4BC076", pipeline: "#FCB95B", quotes: "#FCB95B",
-  "quote-builder": "#FCB95B", catalogues: "#9050E9", "virtual-catalogue": "#9050E9", "architect-studio": "#9050E9", "vendor-brochures": "#A86B32", "quote-followups": "#E4A201", sales: "#3BA755", "delivery-challans": "#3BA755", visitors: "#F88962",
+  "quote-builder": "#FCB95B", catalogues: "#9050E9", "virtual-catalogue": "#9050E9", "architect-studio": "#9050E9", "vendor-brochures": "#A86B32", "quote-followups": "#E4A201", "store-walk": "#FCB95B", sales: "#3BA755", "delivery-challans": "#3BA755", visitors: "#F88962",
   customers: "#7F8DE1", architects: "#7F8DE1", meetplan: "#EB7092", tasks: "#4BC076", "daily-planner": "#4BC076",
   projects: "#3BA755", dwsurvey: "#2E6E73", service: "#F2CF5B", outstanding: "#BA0517",
   inventory: "#8A5A3B", "stock-ledger": "#8A5A3B", "purchase-orders": "#A86B32", "manufacturer-orders": "#A86B32",

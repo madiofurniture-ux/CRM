@@ -594,3 +594,8 @@ body {
 [data-ui-shell="modern"] .bg-blue-100 { background-color: var(--color-primary-soft); }
 [data-ui-shell="modern"] .bg-blue-500, [data-ui-shell="modern"] .bg-blue-600 { background-color: var(--color-primary); }
 [data-ui-shell="modern"] .text-blue-600, [data-ui-shell="modern"] .text-blue-700, [data-ui-shell="modern"] .text-indigo-700 { color: var(--color-primary-hover); }
+
+/* Touch screens (phones, tablets): menu rows and bottom-bar buttons are at least 44px tall. */
+@media (pointer: coarse) {
+  .touch-target { min-height: 44px; }
+}

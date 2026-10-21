@@ -1,5 +1,5 @@
 import { NAV } from "@/lib/nav";
-import { SECTIONS, buildSections, makeVisible, sectionLabel, sectionOf } from "@/lib/navModel";
+import { FOLDED_BY_DEFAULT, SECTIONS, buildSections, makeVisible, quickItems, sectionLabel, sectionOf } from "@/lib/navModel";
 
 const all = () => true;
 const ids = (sections) => sections.flatMap((s) => s.items.map((i) => i.id));
@@ -10,25 +10,27 @@ test("every page in nav.js is in exactly one sidebar section, so none can go mis
   expect(new Set(shown).size).toBe(shown.length);
 });
 
-test("the sections come in the designed order, and the section lists only name real pages", () => {
-  expect(SECTIONS.map((s) => s.label)).toEqual(["Dashboard", "Lead Management", "Customers", "Sales Opportunities", "Quotations", "Architect Studio & Catalogue", "Projects & Orders",
-    "After-Sales Service", "Stock & Procurement", "Finance", "Insights & Reports", "People & Administration", "Setup"]);
+test("the sections come in daily-use order, and the section lists only name real pages", () => {
+  expect(SECTIONS.map((s) => s.label)).toEqual(["My Day", "Sales", "Orders & Delivery", "Accounts", "Catalogues & Studio",
+    "Stock & Purchasing", "Reports", "People & Admin", "Setup"]);
   const known = new Set(NAV.map((n) => n.id));
   SECTIONS.forEach((s) => s.ids.forEach((id) => expect(known.has(id)).toBe(true)));
   expect(sectionOf(NAV.find((n) => n.id === "architect-studio"))).toBe("catalogue");
-  expect(sectionLabel("finance")).toBe("Finance");
+  expect(sectionOf(NAV.find((n) => n.id === "store-walk"))).toBe("sell");
+  expect(sectionLabel("accounts")).toBe("Accounts");
+  expect(FOLDED_BY_DEFAULT.every((id) => SECTIONS.some((s) => s.id === id))).toBe(true);
 });
 
 test("a page nobody listed still appears, in its app group's section", () => {
   const extra = { id: "brand-new", app: "deliver", to: "/new", label: "New page" };
   const sections = buildSections(all, [...NAV, extra]);
-  expect(sections.find((s) => s.id === "projects").items.map((i) => i.id)).toContain("brand-new");
+  expect(sections.find((s) => s.id === "orders").items.map((i) => i.id)).toContain("brand-new");
   expect(sectionOf({ id: "zzz", app: "nonsense" })).toBe("setup");
 });
 
 test("empty sections are left out and only visible pages are listed", () => {
   const onlyLeads = buildSections((i) => i.id === "leads");
-  expect(onlyLeads.map((s) => s.id)).toEqual(["leads"]);
+  expect(onlyLeads.map((s) => s.id)).toEqual(["sell"]);
   expect(ids(onlyLeads)).toEqual(["leads"]);
 });
 
@@ -57,27 +59,49 @@ describe("makeVisible: the same rule the other shells use (the server checks aga
   });
 });
 
-describe("the sidebar follows the sales journey", () => {
+describe("the sidebar puts the daily work first", () => {
   const order = () => buildSections(all).flatMap((s) => s.items.map((i) => i.id));
   const at = (id) => order().indexOf(id);
-  test("lead -> follow-up -> customer -> opportunity -> quotation -> project -> service come in that order", () => {
-    const journey = ["leads", "followups", "customers", "pipeline", "quotes", "projects", "service"];
-    journey.reduce((prev, id) => { expect(at(id)).toBeGreaterThan(prev); return at(id); }, -1);
+  test("My Day opens the menu: Home, the daily planner and tasks", () => {
+    expect(order().slice(0, 3)).toEqual(["dashboard", "daily-planner", "tasks"]);
   });
-  test("daily sales work is nearer the top than administration", () => {
-    ["leads", "quotes", "projects"].forEach((id) => {
-      ["roles", "forms", "data-centre", "go-live", "audit-trail"].forEach((admin) => expect(at(id)).toBeLessThan(at(admin)));
+  test("selling comes before orders, orders before the accounts desk", () => {
+    ["leads", "store-walk", "quotes"].forEach((id) => expect(at(id)).toBeLessThan(at("sales")));
+    expect(at("sales")).toBeLessThan(at("delivery-challans"));
+    expect(at("delivery-challans")).toBeLessThan(at("outstanding"));
+    expect(at("outstanding")).toBeLessThan(at("invoice-gen"));
+  });
+  test("daily work is nearer the top than catalogues, stock, reports and administration", () => {
+    ["leads", "quotes", "outstanding", "invoice-gen", "expenses"].forEach((id) => {
+      ["catalogues", "inventory", "analytics", "roles", "forms", "data-centre", "go-live", "audit-trail"].forEach((later) =>
+        expect(at(id)).toBeLessThan(at(later)));
     });
     expect(buildSections(all).slice(-2).map((s) => s.id)).toEqual(["people", "setup"]);
   });
-  test("purchase orders have one primary place (Stock & Procurement), manufacturer orders another (Projects & Orders)", () => {
+  test("purchase orders have one primary place (Stock), manufacturer orders another (Orders & Delivery)", () => {
     const where = (id) => buildSections(all).find((s) => s.items.some((i) => i.id === id)).id;
     expect(where("purchase-orders")).toBe("stock");
-    expect(where("manufacturer-orders")).toBe("projects");
+    expect(where("manufacturer-orders")).toBe("orders");
   });
-  test("a sales user with only sales grants sees no stock, finance, insight or setup headings", () => {
-    const sales = new Set(["dashboard", "leads", "customers", "quotes", "projects"]);
-    const sections = buildSections((i) => [].concat(i.perm || i.id).some((p) => sales.has(p)) && !i.adminOnly);
-    expect(sections.map((s) => s.id)).toEqual(["dashboard", "leads", "customers", "quotations", "catalogue", "projects", "aftersales"]);
+  test("an accounts login sees My Day then Accounts, with no selling headings", () => {
+    const acct = new Set(["dashboard", "tasks", "invoice-gen", "finance-payments", "outstanding", "expenses", "cashbook"]);
+    const sections = buildSections((i) => acct.has(i.id));
+    expect(sections.map((s) => s.id)).toEqual(["today", "accounts"]);
+  });
+});
+
+describe("the phone and tablet tab bar", () => {
+  const can = (ids) => (i) => [].concat(i.perm || i.id).some((p) => ids.includes(p));
+  test("a sales login gets Home, Leads, Store walk and Quotes", () => {
+    const items = quickItems(can(["dashboard", "leads", "quotes", "tasks", "customers"]));
+    expect(items.map((i) => i.short)).toEqual(["Home", "Leads", "Store walk", "Quotes"]);
+  });
+  test("an accounts login gets Home, Outstanding, Invoices and Payments", () => {
+    const items = quickItems(can(["dashboard", "outstanding", "invoice-gen", "finance-payments", "expenses", "tasks"]));
+    expect(items.map((i) => i.short)).toEqual(["Home", "Outstanding", "Invoices", "Payments"]);
+  });
+  test("pages the person can't open never appear, and there are at most four", () => {
+    expect(quickItems(() => false)).toEqual([]);
+    expect(quickItems(all)).toHaveLength(4);
   });
 });

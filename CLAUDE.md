@@ -111,10 +111,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`lc.tier_price`, server-side); a typed rate turns it off.
 - Starter flows switch on once at startup for a company with none
   (`go_live_auto_starter_flows`, run key `starter-flows-1`).
-- UI shell: Salesforce Lightning-style by default (`components/lightning/*`:
-  global header with search + reminders, App Launcher, app tabs from
-  `lib/apps.js`; `Topbar` renders a page header with the object's icon
-  tile). `REACT_APP_UI_SHELL=sidebar` restores the left-sidebar shell.
+- UI shell: the "modern" shell by default (`components/modern/*`: top bar with search + reminders over a grouped
+  sidebar whose order is set by daily use, `lib/navModel.js` `SECTIONS`; below 1024px a drawer plus a bottom tab bar
+  `MobileTabBar` with the person's four most-used pages, `QUICK_IDS`). See `docs/NAVIGATION.md`.
+  `REACT_APP_UI_SHELL=lightning` gives the Lightning-style shell (`components/lightning/*`, tabs from `lib/apps.js`),
+  `=sidebar` the older one. `Topbar` renders each page's header.
 - Master data lists: `PICKLISTS` in server.py (lead sources, project types,
   task categories, service types, architect types, D&W opening types /
   frames / glass / hardware finishes, stock categories, units), stored per
