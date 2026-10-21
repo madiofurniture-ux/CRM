@@ -1,0 +1,243 @@
+"""Purchase Orders → Read vendor document (docs/PO_READER.md): a vendor's PDF with text is read on the server, a photo
+or scan goes to Claude only when ANTHROPIC_API_KEY is set, the vendor is matched from this company's Vendors only,
+and nothing is saved. Synthetic documents; the Anthropic client is faked."""
+import asyncio
+import io
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from mongomock_motor import AsyncMongoMockClient
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import auth  # noqa: E402
+import po_reader  # noqa: E402
+import server  # noqa: E402
+
+T = server.DEFAULT_TENANT
+ADMIN = {"Authorization": "Bearer " + auth.create_token("a1", "boss", "admin")}
+OUR_GSTIN = "36AAAAA1111A1Z5"
+VENDOR_GSTIN = "36BBBBB2222B1Z3"
+
+PROFORMA = [
+    "Sunrise Woodcraft Pvt Ltd",
+    f"GSTIN: {VENDOR_GSTIN}",
+    "PROFORMA INVOICE",
+    "PI No: SW/PI/2026-117        Date: 14/10/2026",
+    f"Bill to: MADIO Group, Kondapur  GSTIN: {OUR_GSTIN}",
+    "Sl  Description                    HSN    Qty        Rate        Amount",
+    "1   Oslo Dining Chair Walnut       9403   4 Nos      12,500.00   50,000.00",
+    "2   Teak Side Table 600x600mm      9403   2 Nos      8,000.00    16,000.00",
+    "Taxable Value                                                    66,000.00",
+    "CGST 9%                                                          5,940.00",
+    "SGST 9%                                                          5,940.00",
+    "Grand Total                                                      77,880.00",
+]
+
+
+def text_pdf(rows):
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    y = 800
+    for row in rows:
+        c.drawString(40, y, row)
+        y -= 18
+    c.save()
+    return buf.getvalue()
+
+
+def photo():
+    buf = io.BytesIO()
+    Image.new("RGB", (800, 600), (240, 240, 240)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+@pytest.fixture()
+def api(monkeypatch):
+    db = AsyncMongoMockClient()["po_reader"]
+    monkeypatch.setattr(server, "db", db)
+    monkeypatch.setattr(server.app.state, "db", db)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    async def seed():
+        await db.users.insert_one({"id": "a1", "tenant_id": T, "username": "boss", "name": "Boss", "role": "admin"})
+        await db.settings.insert_one({"key": "office", "tenant_id": T, "name": "MADIO", "gstin": OUR_GSTIN})
+        await db.vendors.insert_many([
+            {"id": "v1", "tenant_id": T, "name": "Sunrise Woodcraft", "code": "V-01"},
+            {"id": "v2", "tenant_id": T, "name": "Sunrise", "code": "V-02"},
+            {"id": "vx", "tenant_id": "othercorp", "name": "Sunrise Woodcraft Pvt Ltd", "code": "X-1"}])
+    asyncio.run(seed())
+    return TestClient(server.app), db
+
+
+def read(client, raw, name="pi.pdf", ctype="application/pdf"):
+    return client.post("/api/purchase-orders/read", headers=ADMIN, files={"file": (name, raw, ctype)})
+
+
+# ── the text reader ───────────────────────────────────────────────────────
+def test_read_text_finds_number_date_rows_and_totals():
+    d = po_reader.read_text("\n".join(PROFORMA))
+    assert d["document_type"] == "proforma invoice"
+    assert d["document_no"] == "SW/PI/2026-117" and d["date"] == "2026-10-14"
+    assert [(ln["description"], ln["hsn"], ln["qty"], ln["unit"], ln["rate"], ln["amount"]) for ln in d["lines"]] == [
+        ("Oslo Dining Chair Walnut", "9403", 4, "Nos", 12500, 50000),
+        ("Teak Side Table 600x600mm", "9403", 2, "Nos", 8000, 16000)]
+    assert (d["subtotal"], d["tax_total"], d["grand_total"]) == (66000, 11880, 77880)
+    assert [ln["gst_pct"] for ln in d["lines"]] == [18, 18]                # the document's CGST 9% + SGST 9%
+    assert d["notes"] == []
+
+
+def test_read_text_discount_rows_indian_digits_and_gaps():
+    d = po_reader.read_text("Quotation\n1. Acrylic emulsion 20L 3209 3 1,20,000.00 10 3,24,000.00\nTotal 3,24,000.00")
+    ln = d["lines"][0]
+    assert (ln["qty"], ln["rate"], ln["discount_pct"], ln["amount"]) == (3, 120000, 10, 324000)
+    assert "No document number found." in d["notes"] and "No date found." in d["notes"]
+    assert po_reader.read_text("Nothing useful here")["notes"][0].startswith("No item rows")
+
+
+def test_dates_are_day_first():
+    assert po_reader.iso_date("03/04/26") == "2026-04-03"
+    assert po_reader.iso_date("5 Oct 2026") == "2026-10-05"
+    assert po_reader.iso_date("31/02/2026") == ""
+
+
+# ── the route ─────────────────────────────────────────────────────────────
+def test_text_pdf_becomes_a_draft_po_and_nothing_is_saved(api):
+    client, db = api
+    r = read(client, text_pdf(PROFORMA))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["source"] == "text"
+    assert body["vendor"] == {"id": "v1", "name": "Sunrise Woodcraft"}      # the longest name, this company's only
+    assert body["draft"]["vendor_gstin"] == VENDOR_GSTIN                    # not our own GSTIN on the bill-to
+    po = body["po"]
+    assert po["vendor_id"] == "v1" and po["date"] == "2026-10-14" and po["status"] == "Draft"
+    assert po["remarks"] == "From Proforma Invoice SW/PI/2026-117 dated 2026-10-14"
+    assert po["line_items"][0] == {"sku": "", "description": "Oslo Dining Chair Walnut", "hsn": "9403", "qty": 4,
+                                   "rate": 12500, "unit": "Nos", "discount_pct": 0, "tax_pct": 18}
+    assert asyncio.run(db.purchase_orders.count_documents({})) == 0
+    # The draft saves through the normal create route.
+    saved = client.post("/api/purchase-orders", headers=ADMIN, json=po)
+    assert saved.status_code == 200, saved.text
+    assert (saved.json()["subtotal"], saved.json()["grand_total"]) == (66000, 77880)
+
+
+def test_vendor_matched_by_gstin_first(api):
+    client, db = api
+    asyncio.run(db.vendors.update_one({"id": "v2"}, {"$set": {"gstin": VENDOR_GSTIN}}))
+    assert read(client, text_pdf(PROFORMA)).json()["vendor"]["id"] == "v2"
+
+
+def test_unknown_vendor_is_left_to_pick(api):
+    client, db = api
+    asyncio.run(db.vendors.delete_many({"tenant_id": T}))
+    body = read(client, text_pdf(PROFORMA)).json()
+    assert body["vendor"] is None and body["po"]["vendor_id"] == ""         # othercorp's vendor is never offered
+    assert any("pick one" in n for n in body["draft"]["notes"])
+
+
+def test_photo_without_api_key_is_refused_clearly(api):
+    client, _ = api
+    r = read(client, photo(), "pi.jpg", "image/jpeg")
+    assert r.status_code == 422 and "ANTHROPIC_API_KEY" in r.json()["detail"]
+    scan = text_pdf([])                                                     # a PDF with no text layer
+    r = read(client, scan)
+    assert r.status_code == 422 and "scan" in r.json()["detail"]
+    assert client.get("/api/purchase-orders/read/status", headers=ADMIN).json() == {"ai_available": False}
+
+
+def test_wrong_type_empty_and_oversized_files(api, monkeypatch):
+    client, _ = api
+    assert read(client, b"name,qty\nchair,4", "pi.csv", "text/csv").status_code == 415
+    assert read(client, b"%PDF-1.4 fake", "pi.jpg", "image/jpeg").status_code == 422   # sniffed as PDF, unreadable
+    assert read(client, b"").status_code == 400
+    monkeypatch.setattr(po_reader, "MAX_BYTES", 100)
+    assert read(client, text_pdf(PROFORMA)).status_code == 413
+
+
+def test_needs_purchase_order_create_rights(api):
+    client, db = api
+    asyncio.run(db.users.insert_one({"id": "u5", "tenant_id": T, "username": "viewer", "name": "V", "role": "user",
+                                     "role_id": "r-none"}))
+    asyncio.run(db.roles.insert_one({"id": "r-none", "tenant_id": T, "name": "Nothing", "permissions": {}}))
+    who = {"Authorization": "Bearer " + auth.create_token("u5", "viewer", "user")}
+    r = client.post("/api/purchase-orders/read", headers=who, files={"file": ("pi.pdf", text_pdf(PROFORMA), "application/pdf")})
+    assert r.status_code == 403
+
+
+# ── the Claude reader (client faked) ──────────────────────────────────────
+AI_DRAFT = {"vendor_name": "Sunrise Woodcraft Pvt Ltd", "vendor_gstin": VENDOR_GSTIN, "document_type": "tax invoice",
+            "document_no": "INV-88", "date": "2026-10-02",
+            "lines": [{"description": "Bar stool", "hsn": "9401", "qty": 6, "unit": "pcs", "rate": 4500,
+                       "discount_pct": 0, "gst_pct": 18, "amount": 27000}],
+            "subtotal": 27000, "tax_total": 4860, "grand_total": 31860, "notes": []}
+
+
+class FakeClient:
+    calls = []
+    reply = SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text=json.dumps(AI_DRAFT))])
+
+    def __init__(self, **kw):
+        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._create))
+
+    async def _create(self, **kw):
+        FakeClient.calls.append(kw)
+        return FakeClient.reply
+
+
+@pytest.fixture()
+def fake_claude(monkeypatch):
+    import anthropic
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    monkeypatch.setattr(anthropic, "AsyncAnthropic", FakeClient)
+    FakeClient.calls = []
+    return FakeClient
+
+
+def test_photo_is_read_by_claude_with_the_schema(api, fake_claude):
+    client, _ = api
+    r = read(client, photo(), "pi.jpg", "application/octet-stream")          # the type comes from the bytes
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["source"] == "ai" and body["vendor"]["id"] == "v1"
+    assert body["po"]["line_items"][0]["tax_pct"] == 18 and body["po"]["remarks"] == "From Tax Invoice INV-88 dated 2026-10-02"
+    call = fake_claude.calls[0]
+    assert call["model"] == po_reader.AI_MODEL
+    assert call["output_config"]["format"]["schema"] is po_reader.DRAFT_SCHEMA
+    assert call["messages"][0]["content"][0]["source"]["media_type"] == "image/jpeg"
+
+
+def test_a_big_phone_photo_is_shrunk_before_sending(api, fake_claude):
+    import base64
+    client, _ = api
+    buf = io.BytesIO()
+    Image.new("RGB", (4000, 3000), (200, 200, 200)).save(buf, "PNG")
+    assert read(client, buf.getvalue(), "pi.png", "image/png").status_code == 200
+    sent = base64.b64decode(fake_claude.calls[0]["messages"][0]["content"][0]["source"]["data"])
+    assert Image.open(io.BytesIO(sent)).size == (2000, 1500)
+    assert client.get("/api/purchase-orders/read/status", headers=ADMIN).json() == {"ai_available": True}
+
+
+def test_scanned_pdf_goes_to_claude_as_a_document(api, fake_claude):
+    client, _ = api
+    assert read(client, text_pdf([])).json()["source"] == "ai"
+    assert fake_claude.calls[0]["messages"][0]["content"][0]["type"] == "document"
+
+
+def test_claude_refusal_and_cut_off_are_explained(api, fake_claude, monkeypatch):
+    client, _ = api
+    monkeypatch.setattr(FakeClient, "reply", SimpleNamespace(stop_reason="refusal", content=[]))
+    assert "declined" in read(client, photo(), "a.jpg", "image/jpeg").json()["detail"]
+    monkeypatch.setattr(FakeClient, "reply", SimpleNamespace(stop_reason="max_tokens", content=[]))
+    assert "too long" in read(client, photo(), "a.jpg", "image/jpeg").json()["detail"]
+    bad_date = {**AI_DRAFT, "date": "2nd Oct"}
+    monkeypatch.setattr(FakeClient, "reply", SimpleNamespace(
+        stop_reason="end_turn", content=[SimpleNamespace(type="text", text=json.dumps(bad_date))]))
+    assert read(client, photo(), "a.jpg", "image/jpeg").json()["draft"]["date"] == ""

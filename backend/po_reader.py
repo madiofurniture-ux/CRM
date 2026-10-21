@@ -1,0 +1,298 @@
+"""Read a vendor's purchase order, proforma or invoice (PDF or photo) into a draft purchase order for a person to
+check. Nothing is saved here: the Purchase Orders screen shows the draft in its normal form. docs/PO_READER.md.
+
+Two readers:
+- `read_text(text)`: a PDF with a text layer is read on the server (pypdf), with patterns for Indian vendor documents:
+  document number and date, GSTIN, line rows ending "qty rate amount" (checked qty × rate ≈ amount), HSN and GST %,
+  and the totals block (taxable value, CGST / SGST / IGST, grand total).
+- `read_with_claude(...)`: a photo, or a scanned PDF with no text, is read by Claude (Anthropic API) with a fixed JSON
+  schema. Off unless the company sets ANTHROPIC_API_KEY on the server; the document is then sent to Anthropic.
+
+Both return the same draft shape (DRAFT_SCHEMA), plus `notes` saying what could not be read."""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import re
+from datetime import date
+from typing import Optional
+
+MAX_BYTES = 15 * 1024 * 1024
+PDF_TYPES = ("application/pdf",)
+IMAGE_TYPES = ("image/jpeg", "image/png", "image/webp")
+AI_MODEL = "claude-opus-5-5"
+PHOTO_PX = 2000             # a photo is sent at most this size (the API refuses images over 5 MB)
+
+NUM = r"-?\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|-?\d+(?:\.\d+)?"   # 1,23,456.00 or 9403 or 12.5
+GSTIN_RE = re.compile(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b")
+DOCNO_RE = re.compile(
+    r"(?:P\.?\s?O\.?|Purchase\s+Order|Proforma(?:\s+Invoice)?|P\.?\s?I\.?|Invoice|Quotation|Order|Bill|Estimate)"
+    r"\s*(?:No\.?|Number|#)\s*[:.\-]?\s*([A-Z0-9][A-Z0-9/\-_.]{1,30})", re.I)
+DATE_RE = re.compile(
+    r"(?:Date|Dated|Dt\.?)\s*[:.\-]?\s*(\d{1,2}[\-/.]\d{1,2}[\-/.]\d{2,4}|\d{1,2}[\s\-]+[A-Za-z]{3,9}[\s\-,]+\d{2,4})", re.I)
+MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+
+DRAFT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "vendor_name": {"type": "string", "description": "The company that issued the document (seller), not the buyer"},
+        "vendor_gstin": {"type": "string"},
+        "document_type": {"type": "string", "enum": ["purchase order", "proforma invoice", "tax invoice", "quotation", "other"]},
+        "document_no": {"type": "string"},
+        "date": {"type": "string", "description": "YYYY-MM-DD, or empty"},
+        "lines": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "description": {"type": "string"},
+                    "hsn": {"type": "string"},
+                    "qty": {"type": "number"},
+                    "unit": {"type": "string"},
+                    "rate": {"type": "number", "description": "Unit price before GST"},
+                    "discount_pct": {"type": "number"},
+                    "gst_pct": {"type": "number"},
+                    "amount": {"type": "number", "description": "Line amount before GST"},
+                },
+                "required": ["description", "hsn", "qty", "unit", "rate", "discount_pct", "gst_pct", "amount"],
+                "additionalProperties": False,
+            },
+        },
+        "subtotal": {"type": "number", "description": "Taxable value before GST"},
+        "tax_total": {"type": "number", "description": "CGST + SGST + IGST"},
+        "grand_total": {"type": "number"},
+        "notes": {"type": "array", "items": {"type": "string"}, "description": "Anything unclear or unreadable"},
+    },
+    "required": ["vendor_name", "vendor_gstin", "document_type", "document_no", "date", "lines", "subtotal",
+                 "tax_total", "grand_total", "notes"],
+    "additionalProperties": False,
+}
+
+
+class ReadError(ValueError):
+    """The document could not be read (the message is shown to the person)."""
+
+
+def money(s) -> float:
+    try:
+        return round(float(str(s).replace(",", "").replace("₹", "").strip() or 0), 2)
+    except ValueError:
+        return 0.0
+
+
+def iso_date(text: str) -> str:
+    """dd/mm/yyyy, dd-mm-yy, 5 Oct 2026 → YYYY-MM-DD (Indian day-first order); "" when unreadable."""
+    s = str(text or "").strip()
+    m = re.match(r"(\d{1,2})[\-/.](\d{1,2})[\-/.](\d{2,4})$", s)
+    try:
+        if m:
+            d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        else:
+            m = re.match(r"(\d{1,2})[\s\-]+([A-Za-z]{3,9})[\s\-,]+(\d{2,4})$", s)
+            if not m or m.group(2)[:3].lower() not in MONTHS:
+                return ""
+            d, mo, y = int(m.group(1)), MONTHS[m.group(2)[:3].lower()], int(m.group(3))
+        y = y + 2000 if y < 100 else y
+        return date(y, mo, d).isoformat()
+    except ValueError:
+        return ""
+
+
+def pdf_text(raw: bytes) -> str:
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(io.BytesIO(raw))
+        if reader.is_encrypted:
+            try:
+                reader.decrypt("")
+            except Exception as e:
+                raise ReadError("This PDF is password-protected. Save an unprotected copy and try again.") from e
+        return "\n".join((p.extract_text() or "") for p in reader.pages[:20])
+    except ReadError:
+        raise
+    except Exception as e:
+        raise ReadError("This file is not a PDF the CRM can open.") from e
+
+
+def _total(text: str, *labels) -> float:
+    """The first amount after a label on its line, skipping a rate ("CGST @ 9%  5,940.00" → 5940)."""
+    for label in labels:
+        m = re.search(rf"(?:{label})[^\n\d₹-]{{0,40}}((?:\d+(?:\.\d+)?\s?%[^\n\d₹-]{{0,10}})?)₹?\s*({NUM})", text, re.I)
+        if m:
+            return money(m.group(2))
+    return 0.0
+
+
+def _rate(text: str, label: str) -> float:
+    """The % printed after a tax label ("CGST @ 9%" → 9), 0 when none."""
+    m = re.search(rf"(?:{label})\s*@?\s*(\d+(?:\.\d+)?)\s?%", text, re.I)
+    return float(m.group(1)) if m else 0.0
+
+
+def _line(row: str) -> Optional[dict]:
+    """A goods row: text, then at least qty, rate and amount, where qty × rate (less any discount) ≈ amount."""
+    nums = [(m.start(), m.group(0)) for m in re.finditer(NUM, row)
+            if not re.match(r"\s?%|(?:mm|cm|ft|x)\b|x\d|\"", row[m.end():m.end() + 3], re.I)]   # GST %, sizes
+    if len(nums) < 3:
+        return None
+    for k in range(len(nums) - 2, 0, -1):            # try the right-most qty/rate/amount triple first
+        q, r, a = (money(nums[k - 1][1]), money(nums[k][1]), money(nums[len(nums) - 1][1]))
+        if not (0 < q <= 100000 and r > 0 and a > 0):
+            continue
+        disc = round(100 * (1 - a / (q * r)), 2) if q * r else 0
+        if abs(q * r - a) <= max(1.0, 0.01 * a) or 0 < disc <= 60:
+            desc = row[:nums[k - 1][0]].strip(" -|:\t")
+            hsn = re.search(r"\b(\d{4}(?:\d{2}){0,2})\b", desc)
+            gst = re.search(r"\b(0|5|12|18|28)\s?%", row)
+            desc_clean = re.sub(r"^\s*\d{1,3}[.)]?\s+", "", desc)          # leading serial number
+            if hsn:
+                desc_clean = desc_clean.replace(hsn.group(1), "").strip(" -|")
+            if len(re.sub(r"[^A-Za-z]", "", desc_clean)) < 3:
+                return None
+            unit = re.search(r"\b(nos?|pcs?|sets?|sq\.?\s?ft|sft|rft|kgs?|ltrs?|mtrs?|box(?:es)?|each|units?)\b",
+                             row[nums[k - 1][0]:nums[k][0]], re.I)
+            return {"description": re.sub(r"\s{2,}", " ", desc_clean)[:200], "hsn": hsn.group(1) if hsn else "",
+                    "qty": q, "unit": unit.group(1) if unit else "", "rate": r, "discount_pct": max(disc, 0) if abs(q * r - a) > max(1.0, 0.01 * a) else 0,
+                    "gst_pct": float(gst.group(1)) if gst else 0.0, "amount": a}
+    return None
+
+
+def read_text(text: str) -> dict:
+    """The draft from a document's text (see module notes). Fields not found stay empty and are listed in notes."""
+    t = str(text or "")
+    notes = []
+    gstins = GSTIN_RE.findall(t)
+    no = DOCNO_RE.search(t)
+    dt = DATE_RE.search(t)
+    kind = "other"
+    low = t.lower()
+    for word, k in (("proforma", "proforma invoice"), ("purchase order", "purchase order"), ("tax invoice", "tax invoice"),
+                    ("quotation", "quotation")):
+        if word in low:
+            kind = k
+            break
+    lines = []
+    for row in t.splitlines():
+        if re.search(r"\b(sub\s*total|total|cgst|sgst|igst|round|taxable|amount in words|grand)\b", row, re.I):
+            continue
+        ln = _line(row)
+        if ln:
+            lines.append(ln)
+    sub = _total(t, r"Taxable\s+(?:Value|Amount)", r"Sub\s*-?\s*Total", r"Total\s+before\s+tax")
+    tax = round(_total(t, r"CGST") + _total(t, r"SGST|UTGST") + _total(t, r"IGST"), 2)
+    grand = _total(t, r"Grand\s+Total", r"Total\s+Amount", r"Net\s+Amount", r"Invoice\s+Total", r"Amount\s+Payable")
+    if not sub and lines:
+        sub = round(sum(ln["amount"] for ln in lines), 2)
+    if not grand and sub:
+        grand = round(sub + tax, 2)
+    # One GST rate for the whole document (CGST 9% + SGST 9%, or IGST 18%) goes on rows that show none, when it
+    # agrees with the tax charged.
+    doc_rate = round(_rate(t, "CGST") + _rate(t, "SGST|UTGST") or _rate(t, "IGST"), 2)
+    if doc_rate and sub and tax and abs(sub * doc_rate / 100 - tax) <= max(2.0, 0.01 * tax):
+        for ln in lines:
+            ln["gst_pct"] = ln["gst_pct"] or doc_rate
+    if not lines:
+        notes.append("No item rows could be read; add them by hand.")
+    elif sub and abs(sum(ln["amount"] for ln in lines) - sub) > max(2.0, 0.01 * sub):
+        notes.append("The item rows don't add up to the document's subtotal: check for a missed or split row.")
+    if not no:
+        notes.append("No document number found.")
+    if not dt:
+        notes.append("No date found.")
+    return {"vendor_name": "", "vendor_gstin": gstins[0] if gstins else "", "document_type": kind,
+            "document_no": no.group(1).strip(".-") if no else "", "date": iso_date(dt.group(1)) if dt else "",
+            "lines": lines, "subtotal": sub, "tax_total": tax, "grand_total": grand, "notes": notes}
+
+
+def shrink_photo(raw: bytes, max_px: int = PHOTO_PX) -> bytes:
+    """A photo as a JPEG of at most `max_px`, turned the right way up: small enough for the API's per-image limit and
+    still sharp enough to read print. Re-encoding drops the camera's location and other metadata."""
+    import pictures
+    from PIL import Image
+
+    try:
+        img = pictures._open(raw)
+    except pictures.PictureError as e:
+        raise ReadError(str(e)) from e
+    if max(img.size) > max_px:
+        img.thumbnail((max_px, max_px), Image.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=88)
+    return buf.getvalue()
+
+
+def ai_available() -> bool:
+    return bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
+
+
+PROMPT = ("This is a document from one of our suppliers (a purchase order, proforma invoice, tax invoice or quotation). "
+          "We are the buyer, MADIO (furniture, paints, doors and windows, Hyderabad). Extract the seller's details and "
+          "every item row exactly as printed. Amounts are in Indian rupees: read 1,23,456.00 as 123456. Rates and line "
+          "amounts are before GST. Leave a field empty (or 0) when it is not on the document; never guess. Put anything "
+          "unclear in notes.")
+
+
+async def read_with_claude(raw: bytes, media_type: str) -> dict:
+    """Read a photo or scanned PDF with Claude into DRAFT_SCHEMA. Raises ReadError (shown to the person)."""
+    import anthropic
+
+    if not ai_available():
+        raise ReadError("Reading photos and scanned PDFs is not set up. Upload the vendor's PDF (with text), or "
+                        "ask the administrator to set ANTHROPIC_API_KEY.")
+    data = base64.standard_b64encode(raw).decode("ascii")
+    block = ({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": data}}
+             if media_type in PDF_TYPES else
+             {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}})
+    client = anthropic.AsyncAnthropic(timeout=120.0, max_retries=2)
+    try:
+        resp = await client.beta.messages.create(
+            model=AI_MODEL, max_tokens=16000,
+            betas=["server-side-fallback-2026-07-01"], fallbacks="default",
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": DRAFT_SCHEMA}},
+            messages=[{"role": "user", "content": [block, {"type": "text", "text": PROMPT}]}],
+        )
+    except anthropic.AuthenticationError as e:
+        raise ReadError("The Anthropic API key on the server is not valid.") from e
+    except anthropic.RateLimitError as e:
+        raise ReadError("The document reader is busy. Try again in a minute.") from e
+    except anthropic.BadRequestError as e:
+        raise ReadError("The document reader could not open this file.") from e
+    except (anthropic.APIStatusError, anthropic.APIConnectionError) as e:
+        raise ReadError("The document reader is not reachable right now. Try again later.") from e
+    if resp.stop_reason == "refusal":
+        raise ReadError("The document reader declined this file.")
+    if resp.stop_reason == "max_tokens":
+        raise ReadError("The document is too long to read in one go; split it into smaller PDFs.")
+    text = next((b.text for b in resp.content if b.type == "text"), "")
+    try:
+        draft = json.loads(text)
+    except ValueError as e:
+        raise ReadError("The document reader returned something unreadable. Try again.") from e
+    draft["date"] = draft.get("date") if re.match(r"\d{4}-\d{2}-\d{2}$", str(draft.get("date") or "")) else ""
+    return draft
+
+
+def match_vendor(draft: dict, text: str, vendors: list) -> Optional[dict]:
+    """The vendor from the master list: the issuer's name printed in the document (or the name the reader found).
+    The longest name that appears wins, so "Asian Paints Ltd" beats "Asian"."""
+    hay = re.sub(r"[^a-z0-9]+", " ", f"{draft.get('vendor_name', '')} {text}".lower())
+    best = None
+    for v in vendors:
+        name = re.sub(r"[^a-z0-9]+", " ", str(v.get("name") or "").lower()).strip()
+        if len(name) >= 4 and f" {name} " in f" {hay} " and (best is None or len(name) > len(best[0])):
+            best = (name, v)
+    return best[1] if best else None
+
+
+def to_po_lines(draft: dict) -> list:
+    """Draft rows in the PO form's line shape (models.LineItem)."""
+    out = []
+    for ln in draft.get("lines") or []:
+        out.append({"sku": "", "description": str(ln.get("description") or "")[:300], "hsn": str(ln.get("hsn") or "")[:12],
+                    "qty": money(ln.get("qty")) or 1, "rate": money(ln.get("rate")), "unit": str(ln.get("unit") or "")[:12],
+                    "discount_pct": min(max(money(ln.get("discount_pct")), 0), 100),
+                    "tax_pct": money(ln.get("gst_pct"))})
+    return out

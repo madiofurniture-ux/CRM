@@ -48,6 +48,7 @@ import studio_catalogue as sc
 import mockups
 import vendor_catalogue as vcat
 import pictures as picmod
+import po_reader
 import safe_fetch
 import relations as rel
 import lifecycle as lc
@@ -4259,6 +4260,77 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
     await record_activity("purchase_order", po_id, "receive", user,
                           before={"received_qty": po.get("received_qty")}, after={"received_qty": received})
     return out
+
+
+def _sniff_document(raw: bytes) -> str:
+    """The file's real type from its first bytes (the browser's content type is not trusted)."""
+    if raw[:5] == b"%PDF-":
+        return "application/pdf"
+    if raw[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
+@api.get("/purchase-orders/read/status")
+async def purchase_order_reader_status(user: dict = Depends(get_current_user)):
+    """Whether photos and scanned PDFs can be read (ANTHROPIC_API_KEY set on the server)."""
+    await _require_permission("inventory", "create", user)
+    return {"ai_available": po_reader.ai_available()}
+
+
+@api.post("/purchase-orders/read")
+async def purchase_order_read(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    """A vendor's PO / proforma / invoice (PDF or photo) read into a draft purchase order for the person to check
+    in the normal PO form. Nothing is saved. docs/PO_READER.md"""
+    await _require_permission("inventory", "create", user)
+    raw = await file.read(po_reader.MAX_BYTES + 1)
+    if not raw:
+        raise HTTPException(status_code=400, detail="The file is empty.")
+    if len(raw) > po_reader.MAX_BYTES:
+        raise HTTPException(status_code=413, detail="That file is over 15 MB.")
+    kind = _sniff_document(raw)
+    if not kind:
+        raise HTTPException(status_code=415, detail="Upload a PDF or a photo (JPG, PNG or WebP).")
+    text, source = "", "text"
+    try:
+        if kind in po_reader.PDF_TYPES:
+            text = await asyncio.to_thread(po_reader.pdf_text, raw)
+            draft = po_reader.read_text(text)
+            if not draft["lines"]:
+                if po_reader.ai_available():
+                    draft, source = await po_reader.read_with_claude(raw, kind), "ai"
+                elif len(text.strip()) < 40:
+                    raise po_reader.ReadError(
+                        "This PDF is a scan with no text. Reading scans and photos is not set up on this server; "
+                        "ask the administrator to set ANTHROPIC_API_KEY, or enter the PO by hand.")
+        else:
+            photo = await asyncio.to_thread(po_reader.shrink_photo, raw)
+            draft, source = await po_reader.read_with_claude(photo, "image/jpeg"), "ai"
+    except po_reader.ReadError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    vendors = await db.vendors.find(tenancy.scope({}, "vendors", user),
+                                    {"_id": 0, "id": 1, "name": 1, "code": 1, "gstin": 1, "division": 1}).to_list(5000)
+    own = str((await _get_settings(user)).get("gstin") or "").upper()
+    gstin = str(draft.get("vendor_gstin") or "").upper()
+    if gstin and gstin == own:                          # the buyer's (our own) GSTIN, not the vendor's
+        others = [g for g in po_reader.GSTIN_RE.findall(text) if g.upper() != own]
+        gstin = others[0].upper() if others else ""
+        draft["vendor_gstin"] = gstin
+    vendor = next((v for v in vendors if gstin and str(v.get("gstin") or "").upper() == gstin), None) \
+        or po_reader.match_vendor(draft, text, vendors)
+    if not vendor:
+        draft.setdefault("notes", []).append("The vendor was not found in Vendors: pick one before saving.")
+    ref = " ".join(x for x in (str(draft.get("document_type") or "").title() if draft.get("document_type") != "other"
+                               else "Vendor document", draft.get("document_no") or "") if x)
+    return {"draft": draft, "source": source, "file_name": file.filename or "",
+            "vendor": {"id": vendor["id"], "name": vendor.get("name", "")} if vendor else None,
+            "po": {"vendor_id": vendor["id"] if vendor else "", "date": draft.get("date") or lc.today_iso(),
+                   "line_items": po_reader.to_po_lines(draft), "status": "Draft",
+                   "remarks": f"From {ref}" + (f" dated {draft['date']}" if draft.get("date") else "")}}
 
 
 # Gated on the existing "inventory" role module rather than a new one: role

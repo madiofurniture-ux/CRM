@@ -1,12 +1,12 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
 import SearchSelect from "@/components/SearchSelect";
 import { downloadPdf } from "@/lib/pdf";
-import api from "@/lib/api";
+import api, { formatApiError } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
-import { X, Plus, Trash2, FileText } from "lucide-react";
+import { X, Plus, Trash2, FileText, ScanText, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
@@ -53,7 +53,7 @@ async function openPoPdf(po) {
 }
 
 export default function PurchaseOrders() {
-  const { canAccess } = useAuth();
+  const { canAccess, canDo } = useAuth();
   const [rows, setRows] = useState([]);
   const [vendors, setVendors] = useState([]);
   const [projects, setProjects] = useState([]);
@@ -66,6 +66,9 @@ export default function PurchaseOrders() {
   const [saving, setSaving] = useState(false);
   const [vendorDraft, setVendorDraft] = useState(null);
   const [savingVendor, setSavingVendor] = useState(false);
+  const [reading, setReading] = useState(false);
+  const [readNote, setReadNote] = useState(null);     // what "Read vendor document" found, shown above the form
+  const fileRef = useRef(null);
 
   const empty = {
     date: todayIST(), vendor_id: "", project_id: "", sale_id: "",
@@ -104,7 +107,28 @@ export default function PurchaseOrders() {
 
   const totals = totalsOf(form.line_items || []);
 
-  const openNew = () => { setForm(empty); setEditingId(null); setShow(true); };
+  const openNew = () => { setForm(empty); setEditingId(null); setReadNote(null); setShow(true); };
+
+  // A vendor's PO / proforma / invoice (PDF or photo) → a new PO form filled for review; saved only by "Create".
+  // docs/PO_READER.md
+  const readDocument = async (file) => {
+    if (!file) return;
+    setReading(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const { data } = await api.post("/purchase-orders/read", fd, { timeout: 180000 });
+      const lines = data.po.line_items || [];
+      setForm({ ...empty, ...data.po, expected_date: empty.expected_date, line_items: lines.length ? lines : [emptyLine()] });
+      setEditingId(null);
+      setReadNote({ file: data.file_name || file.name, source: data.source, vendor: data.vendor, ...data.draft });
+      setShow(true);
+      toast.success(`${lines.length} line${lines.length === 1 ? "" : "s"} read. Check them before saving.`);
+    } catch (e) {
+      toast.error(formatApiError(e.response?.data?.detail) || "Couldn't read that document");
+    } finally { setReading(false); }
+  };
+
   const openEdit = (po) => {
     setForm({
       date: po.date || "", vendor_id: po.vendor_id || "", project_id: po.project_id || "", sale_id: po.sale_id || "",
@@ -114,6 +138,7 @@ export default function PurchaseOrders() {
       line_items: (po.line_items || []).length ? po.line_items : [emptyLine()],
     });
     setEditingId(po.id);
+    setReadNote(null);
     setPayInfo(null);
     // Paid / balance from the wallet entries that name this PO (needs cashbook access).
     api.get(`/purchase-orders/${po.id}/payments`, { skipCache: true }).then(({ data }) => setPayInfo(data)).catch(() => setPayInfo(null));
@@ -157,7 +182,7 @@ export default function PurchaseOrders() {
       if (editingId) await api.put(`/purchase-orders/${editingId}`, form);
       else await api.post("/purchase-orders", form);
       toast.success(editingId ? "Purchase order updated" : "Purchase order created");
-      setShow(false); setEditingId(null); setForm(empty); load();
+      setShow(false); setEditingId(null); setForm(empty); setReadNote(null); load();
     } catch (e) {
       toast.error(e?.response?.data?.detail?.toString?.() || "Save failed");
     } finally { setSaving(false); }
@@ -182,6 +207,18 @@ export default function PurchaseOrders() {
         subtitle={`${filtered.length} orders · ${inrFull(grandTotal)}`}
         onAdd={openNew}
         addLabel="New PO"
+        actions={canDo("inventory", "create") && (
+          <>
+            <button type="button" onClick={() => fileRef.current?.click()} disabled={reading}
+              className="btn-ghost text-sm disabled:opacity-60" data-testid="po-read-document"
+              title="Upload the vendor's PO, proforma or invoice (PDF or photo) to fill a new PO">
+              {reading ? <Loader2 size={15} className="animate-spin" /> : <ScanText size={15} />}
+              <span className="hidden sm:inline">{reading ? "Reading…" : "Read vendor document"}</span>
+            </button>
+            <input ref={fileRef} type="file" accept="application/pdf,image/jpeg,image/png,image/webp" className="hidden"
+              data-testid="po-read-input" onChange={(e) => { readDocument(e.target.files?.[0]); e.target.value = ""; }} />
+          </>
+        )}
       />
 
       <div className="p-6" data-testid="purchase-orders-page">
@@ -263,6 +300,26 @@ export default function PurchaseOrders() {
             </div>
 
             <div className="p-5 space-y-4">
+              {readNote && !editingId && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900" data-testid="po-read-note">
+                  <div className="font-semibold">
+                    Filled from {readNote.file}{readNote.source === "ai" ? " (read by Claude)" : ""}. Check every line before saving.
+                  </div>
+                  <div className="text-xs mt-1">
+                    {[readNote.document_no && `Document ${readNote.document_no}`,
+                      readNote.vendor_gstin && `GSTIN ${readNote.vendor_gstin}`,
+                      readNote.vendor ? `Vendor: ${readNote.vendor.name}` : readNote.vendor_name && `Printed vendor: ${readNote.vendor_name}`,
+                      readNote.grand_total > 0 && `Document total ${inrFull(readNote.grand_total)} · this form ${inrFull(totals.grand)}`]
+                      .filter(Boolean).join(" · ")}
+                  </div>
+                  {readNote.grand_total > 0 && Math.abs(readNote.grand_total - totals.grand) > Math.max(2, readNote.grand_total * 0.01) && (
+                    <div className="text-xs mt-1 font-semibold">The totals differ: check quantities, rates, discounts and GST %.</div>
+                  )}
+                  {(readNote.notes || []).length > 0 && (
+                    <ul className="text-xs mt-1 list-disc pl-4">{readNote.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>
+                  )}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Vendor *</label>
