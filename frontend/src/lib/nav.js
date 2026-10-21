@@ -7,7 +7,7 @@ import {
   Users, IndianRupee, AlertTriangle, FileSpreadsheet, PieChart, Fingerprint,
   Layers, Database, Contact, PhoneCall, TrendingUp, Wallet, LineChart, CalendarCheck2, HandCoins,
   LayoutTemplate, Footprints, Landmark, ShoppingCart, Factory, MessageSquare, PhoneOutgoing,
-  AlarmClock, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette,
+  AlarmClock, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette, Truck,
 } from "lucide-react";
 
 // app: the switcher group · id: unique key · to: route · label/icon: display
@@ -42,6 +42,7 @@ export const NAV = [
 
   // Deliver
   { app: "deliver", id: "projects", to: "/projects", label: "Projects", icon: Hammer },
+  { app: "deliver", id: "delivery-challans", perm: "sales", to: "/delivery-challans", label: "Delivery Challans", icon: Truck },
   { app: "deliver", id: "service", perm: "projects", to: "/service", label: "Service & Warranty", icon: LifeBuoy },
   { app: "deliver", id: "dwsurvey", to: "/dw-survey", label: "Site Survey", icon: DoorOpen },
   { app: "deliver", id: "outstanding", to: "/outstanding", label: "Outstanding", icon: AlertTriangle },

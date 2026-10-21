@@ -21,7 +21,7 @@ const COLUMNS = [
   { key: "quote_ref", label: "Quotation", type: "text" },
 ];
 import { toast } from "sonner";
-import { FileText, IndianRupee } from "lucide-react";
+import { FileText, IndianRupee, Truck } from "lucide-react";
 import RecordPaymentModal from "@/components/RecordPaymentModal";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
@@ -131,7 +131,8 @@ export default function Sales() {
                     </td>
                     <td className="px-4 py-3 text-[var(--ink-2)]">{s.division}</td>
                     <td className="px-4 py-3 text-[var(--ink-2)]">{s.by_user}</td>
-                    <td className="px-4 py-3"><StageBadge stage={s.stage} /></td>
+                    <td className="px-4 py-3"><StageBadge stage={s.stage} />
+                      {s.delivery_status && <div className="mt-1 text-[11px] text-[var(--ink-3)] whitespace-nowrap" data-testid={`sale-delivery-${s.id}`}>{s.delivery_status}</div>}</td>
                     <td className="px-4 py-3 text-right font-mono font-semibold">{inrFull(s.value)}</td>
                     <td className="px-4 py-3 text-right font-mono text-[var(--moss)]">{inrFull(s.paid)}</td>
                     <td className={`px-4 py-3 text-right font-mono ${s.balance > 0 ? "text-[var(--danger)] font-semibold" : "text-[var(--ink-3)]"}`}>{inrFull(s.balance)}</td>
@@ -149,6 +150,10 @@ export default function Sales() {
                                 title="Create tax invoice" aria-label={`Create tax invoice for ${s.sale_no}`}
                                 data-testid={`sale-invoice-${s.id}`}><FileText size={14} /></button>
                       )}
+                      <Link to={`/delivery-challans?sale=${s.id}`}
+                            className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--ink-2)]"
+                            title="Delivery challan" aria-label={`Delivery challan for ${s.sale_no}`}
+                            data-testid={`sale-dc-${s.id}`}><Truck size={14} /></Link>
                       <WhatsAppButton phone={phoneOf(s)} context={s.balance > 0 ? "payment-reminder" : "follow-up"}
                                       customerName={s.customer} ref={s.sale_no} refType="sale" refId={s.id}
                                       testId={`sale-wa-${s.id}`} />

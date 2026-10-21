@@ -501,6 +501,9 @@ class SaleBase(BaseModel):
     stage: str = "Delivered"
     remarks: Optional[str] = ""
     line_items: Optional[List[dict]] = []  # snapshot of quote lines at conversion time
+    # "" / Partly dispatched / Dispatched / Partly delivered / Delivered — follows the order's
+    # delivery challans (delivery_challans.py), never typed.
+    delivery_status: Optional[str] = ""
 
 
 class SaleCreate(SaleBase):

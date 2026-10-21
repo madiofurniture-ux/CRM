@@ -63,6 +63,7 @@ import tally
 import workflow_rules as wf
 import tally_import as ti
 import quote_pdf as qpdf
+import delivery_challans as dcx
 import hashlib
 import hmac
 import secrets
@@ -3582,6 +3583,7 @@ async def normalize_sale(doc: dict, existing: dict | None, user: dict) -> None:
     Nothing is recomputed unless the value or `paid` changes, so an unrelated edit leaves the
     stored figures alone."""
     prev = existing or {}
+    doc.pop("delivery_status", None)          # follows the order's delivery challans (server-owned)
     is_admin = (user or {}).get("role") == "admin"
     if existing is None:
         value = lc.money(doc.get("value"))
@@ -4661,6 +4663,317 @@ async def invoice_from_sale(sale_id: str, user: dict = Depends(get_current_user)
     await _sync_invoices(user, sale_id=sale_id)
     await record_activity("invoice", doc["id"], "create", user, note=f"From sale {sale.get('sale_no', sale_id)}")
     return await db.invoices.find_one(tenancy.scope({"id": doc["id"]}, "invoices", user), {"_id": 0})
+
+
+# ------- Delivery challans (delivery_challans.py; docs/DELIVERY_CHALLANS.md) -------
+# Raised against a sales order, quantities only. Draft → Dispatched (staff confirm: vehicle,
+# driver) → Delivered (customer confirms receipt, photo of the signed copy); Draft/Dispatched
+# can be cancelled. Rides the `sales` permission (view to see, create to raise, edit to
+# dispatch / deliver / cancel). Stock is not moved here: the tax invoice issues it.
+_DC_LOCKS: dict = {}          # company -> [lock, waiting]: numbering and "still to deliver" checks take turns
+DC_PROOF_TYPES = {"application/pdf", "image/jpeg", "image/png", "image/webp"}
+
+
+class _DCLock:
+    def __init__(self, user: dict):
+        self.key = tenancy.tenant_of(user) or "__none__"
+
+    async def __aenter__(self):
+        self.entry = _DC_LOCKS.setdefault(self.key, [asyncio.Lock(), 0])
+        self.entry[1] += 1
+        await self.entry[0].acquire()
+
+    async def __aexit__(self, *exc):
+        self.entry[0].release()
+        self.entry[1] -= 1
+        if self.entry[1] <= 0:
+            _DC_LOCKS.pop(self.key, None)
+
+
+async def _dc_sale_or_404(sale_id: str, user: dict, roles: list) -> dict:
+    sale = await db.sales.find_one(tenancy.scope({"id": sale_id}, "sales", user), {"_id": 0})
+    owners = await _scope_owners(user, roles, "sales")
+    if not sale or (owners is not None and sale.get("by_user") not in owners):
+        raise HTTPException(status_code=404, detail="Order not found")
+    return sale
+
+
+async def _dc_order_lines(sale: dict, user: dict) -> list:
+    lines = sale.get("line_items") or []
+    if not lines and sale.get("quote_id"):
+        quote = await db.quotes.find_one(tenancy.scope({"id": sale["quote_id"]}, "quotes", user),
+                                         {"_id": 0, "version": 1})
+        if quote:
+            version = int(quote.get("version") or 1)
+            lines = [lc.calc_line(dict(l)) for l in await _quote_lines(sale["quote_id"], user)
+                     if int(l.get("version") or 1) == version]
+    return dcx.order_lines(lines)
+
+
+async def _dc_of_sale(sale_id: str, user: dict) -> list:
+    return await db.delivery_challans.find(tenancy.scope({"sale_id": sale_id}, "delivery_challans", user),
+                                           {"_id": 0}).to_list(500)
+
+
+async def _dc_or_404(dc_id: str, user: dict, roles: list) -> dict:
+    dc = await db.delivery_challans.find_one(tenancy.scope({"id": dc_id}, "delivery_challans", user), {"_id": 0})
+    owners = await _scope_owners(user, roles, "sales")
+    if not dc or (owners is not None and dc.get("by_user") not in owners):
+        raise HTTPException(status_code=404, detail="Delivery challan not found")
+    return dc
+
+
+async def _dc_sync_order(sale: dict, user: dict) -> str:
+    """The order's delivery status follows its challans (server-owned)."""
+    status = dcx.order_delivery_status(await _dc_order_lines(sale, user), await _dc_of_sale(sale["id"], user))
+    await db.sales.update_one(tenancy.scope({"id": sale["id"]}, "sales", user), {"$set": {"delivery_status": status}})
+    return status
+
+
+def _dc_out(dc: dict) -> dict:
+    out = {k: v for k, v in dc.items() if k not in ("_id", "proof_url")}
+    out["has_proof"] = bool(dc.get("proof_url"))
+    return out
+
+
+def _dc_details(body: dict) -> dict:
+    t = dcx._text
+    return {"delivery_address": t(body.get("delivery_address"), 500), "contact_name": t(body.get("contact_name"), 80),
+            "phone": t(body.get("phone"), 20), "vehicle_no": t(body.get("vehicle_no"), 30).upper(),
+            "driver_name": t(body.get("driver_name"), 80), "driver_phone": t(body.get("driver_phone"), 20),
+            "transporter": t(body.get("transporter"), 120), "remarks": t(body.get("remarks"), 1000)}
+
+
+def _dc_date(value) -> str:
+    v = str(value or "").strip()[:10]
+    if not v:
+        return lc.today_iso()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+        raise HTTPException(status_code=400, detail="Date must be YYYY-MM-DD")
+    return v
+
+
+@api.get("/delivery-challans")
+async def list_delivery_challans(sale_id: str = "", status: str = "", user: dict = Depends(get_current_user)):
+    roles = await _require_permission("sales", "view", user)
+    q: dict = {}
+    if sale_id:
+        q["sale_id"] = sale_id
+    if status in dcx.STATUSES:
+        q["status"] = status
+    owners = await _scope_owners(user, roles, "sales")
+    if owners is not None:
+        q["by_user"] = {"$in": owners}
+    rows = await db.delivery_challans.find(tenancy.scope(q, "delivery_challans", user), {"_id": 0}) \
+        .sort("created_at", -1).to_list(2000)
+    return [_dc_out(r) for r in rows]
+
+
+@api.get("/delivery-challans/order/{sale_id}")
+async def delivery_challan_order(sale_id: str, user: dict = Depends(get_current_user)):
+    """What a new challan for this order starts from: the order's lines with
+    ordered / already on challans / still to deliver, and where it goes."""
+    roles = await _require_permission("sales", "view", user)
+    sale = await _dc_sale_or_404(sale_id, user, roles)
+    lines = await _dc_order_lines(sale, user)
+    challans = await _dc_of_sale(sale_id, user)
+    project = await db.projects.find_one(tenancy.scope({"id": sale.get("project_id") or "__none__"}, "projects", user),
+                                         {"_id": 0, "site_address": 1}) if sale.get("project_id") else None
+    customer = await _quote_customer({"customer_id": sale.get("customer_id"), "phone": sale.get("phone")}, user) or {}
+    return {"sale": {k: sale.get(k) for k in ("id", "sale_no", "customer", "phone", "division", "quote_ref",
+                                               "customer_id", "project_id", "delivery_status")},
+            "lines": dcx.pending(lines, challans), "has_lines": bool(lines),
+            "delivery_address": (project or {}).get("site_address") or customer.get("address") or "",
+            "phone": sale.get("phone") or customer.get("phone") or "",
+            "challans": [_dc_out(c) for c in sorted(challans, key=lambda c: c.get("created_at", ""))]}
+
+
+@api.post("/delivery-challans")
+async def create_delivery_challan(body: dict, user: dict = Depends(get_current_user)):
+    roles = await _require_permission("sales", "create", user)
+    sale = await _dc_sale_or_404(str(body.get("sale_id") or ""), user, roles)
+    async with _DCLock(user):
+        lines = await _dc_order_lines(sale, user)
+        rows = dcx.pending(lines, await _dc_of_sale(sale["id"], user))
+        try:
+            dc_lines = dcx.build_lines(body.get("lines"), rows, allow_manual=not lines)
+        except dcx.ChallanError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        date = _dc_date(body.get("date"))
+        office = await _get_settings(user)
+        existing = await db.delivery_challans.find(tenancy.scope({}, "delivery_challans", user),
+                                                   {"_id": 0, "dc_no": 1}).to_list(50000)
+        doc = {"id": new_id(), "created_at": now_iso(), "updated_at": now_iso(),
+               "dc_no": dcx.next_dc_no(existing, office.get("dc_prefix") or "DC", fy_of(date)), "date": date,
+               "fy": fy_of(date), "status": "Draft", "sale_id": sale["id"], "sale_no": sale.get("sale_no", ""),
+               "quote_id": sale.get("quote_id", ""), "quote_ref": sale.get("quote_ref", ""),
+               "customer_id": sale.get("customer_id", ""), "project_id": sale.get("project_id", ""),
+               "customer": sale.get("customer", ""), "division": sale.get("division") or "Furniture",
+               "by_user": sale.get("by_user", ""), "created_by": user.get("name", ""), "lines": dc_lines,
+               **_dc_details(body)}
+        if not doc["phone"]:
+            doc["phone"] = dcx._text(sale.get("phone"), 20)
+        tenancy.stamp(doc, "delivery_challans", user)
+        await db.delivery_challans.insert_one(dict(doc))
+    await record_activity("sale", sale["id"], "update", user, note=f"Delivery challan {doc['dc_no']} drafted")
+    if body.get("dispatch"):
+        return await dispatch_delivery_challan(doc["id"], body, user)
+    return _dc_out(doc)
+
+
+@api.put("/delivery-challans/{dc_id}")
+async def update_delivery_challan(dc_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """A draft can be changed (items, quantities, address, transport); once
+    dispatched only the transport details and remarks."""
+    roles = await _require_permission("sales", "edit", user)
+    async with _DCLock(user):
+        dc = await _dc_or_404(dc_id, user, roles)
+        if dc["status"] not in ("Draft", "Dispatched"):
+            raise HTTPException(status_code=400, detail=f"A {dc['status'].lower()} challan can't be changed")
+        patch = {k: v for k, v in _dc_details({**dc, **body}).items()}
+        if dc["status"] == "Draft":
+            if "date" in body:
+                patch["date"] = _dc_date(body.get("date"))
+            if "lines" in body:
+                sale = await _dc_sale_or_404(dc["sale_id"], user, roles)
+                lines = await _dc_order_lines(sale, user)
+                rows = dcx.pending(lines, await _dc_of_sale(sale["id"], user), exclude_id=dc_id)
+                try:
+                    patch["lines"] = dcx.build_lines(body.get("lines"), rows, allow_manual=not lines)
+                except dcx.ChallanError as e:
+                    raise HTTPException(status_code=400, detail=str(e))
+        else:
+            patch.pop("delivery_address", None)
+        patch["updated_at"] = now_iso()
+        await db.delivery_challans.update_one(tenancy.scope({"id": dc_id}, "delivery_challans", user), {"$set": patch})
+    return _dc_out({**dc, **patch})
+
+
+@api.post("/delivery-challans/{dc_id}/dispatch")
+async def dispatch_delivery_challan(dc_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """Staff confirm the challan as the goods leave: a vehicle number or a
+    driver is needed. Gives the challan its share link (WhatsApp)."""
+    roles = await _require_permission("sales", "edit", user)
+    async with _DCLock(user):
+        dc = await _dc_or_404(dc_id, user, roles)
+        if not dcx.can_move(dc["status"], "Dispatched"):
+            raise HTTPException(status_code=400, detail=f"A {dc['status'].lower()} challan can't be dispatched")
+        details = _dc_details({**dc, **{k: v for k, v in body.items() if k in (
+            "vehicle_no", "driver_name", "driver_phone", "transporter", "remarks")}})
+        if not (details["vehicle_no"] or details["driver_name"]):
+            raise HTTPException(status_code=400, detail="Add the vehicle number or the driver's name to dispatch")
+        sale = await _dc_sale_or_404(dc["sale_id"], user, roles)
+        lines = await _dc_order_lines(sale, user)
+        rows = {r["key"]: r for r in dcx.pending(lines, await _dc_of_sale(sale["id"], user), exclude_id=dc_id)}
+        for l in dc.get("lines") or []:      # the order may have changed since the draft was made
+            if l.get("key") and l["key"] in rows and l["qty"] > rows[l["key"]]["pending"] + 1e-9:
+                raise HTTPException(status_code=400, detail=(
+                    f"“{l['description']}”: only {dcx.fmt_qty(rows[l['key']]['pending'])} still to deliver. "
+                    "Edit the challan first."))
+        patch = {**{k: details[k] for k in ("vehicle_no", "driver_name", "driver_phone", "transporter", "remarks")},
+                 "status": "Dispatched", "dispatched_at": now_iso(), "dispatched_by": user.get("name", ""),
+                 "share_token": dc.get("share_token") or "dc_" + secrets.token_urlsafe(24), "updated_at": now_iso()}
+        await db.delivery_challans.update_one(tenancy.scope({"id": dc_id}, "delivery_challans", user), {"$set": patch})
+    await _dc_sync_order(sale, user)
+    await record_activity("sale", sale["id"], "update", user, note=f"Delivery challan {dc['dc_no']} dispatched")
+    return _dc_out({**dc, **patch})
+
+
+@api.post("/delivery-challans/{dc_id}/deliver")
+async def deliver_delivery_challan(dc_id: str, received_by: str = Form(...), received_phone: str = Form(""),
+                                   delivered_date: str = Form(""), receipt_remarks: str = Form(""),
+                                   file: UploadFile | None = File(None), user: dict = Depends(get_current_user)):
+    """The customer confirms receipt: who received it, when, remarks (damages,
+    shortages) and, optionally, a photo or scan of the signed challan."""
+    roles = await _require_permission("sales", "edit", user)
+    dc = await _dc_or_404(dc_id, user, roles)
+    if not dcx.can_move(dc["status"], "Delivered"):
+        raise HTTPException(status_code=400, detail="Only a dispatched challan can be marked delivered")
+    who = dcx._text(received_by, 80)
+    if not who:
+        raise HTTPException(status_code=400, detail="Who received the goods?")
+    patch = {"status": "Delivered", "received_by": who, "received_phone": dcx._text(received_phone, 20),
+             "delivered_date": _dc_date(delivered_date), "receipt_remarks": dcx._text(receipt_remarks, 1000),
+             "delivered_at": now_iso(), "delivered_marked_by": user.get("name", ""), "updated_at": now_iso()}
+    if file is not None and (file.filename or ""):
+        raw = await _read_capped(file, MAX_DOCUMENT_BYTES)
+        ctype = _upload_content_type(file.content_type, raw)
+        if ctype not in DC_PROOF_TYPES:
+            raise HTTPException(status_code=400, detail="The proof must be a photo (JPG, PNG, WebP) or a PDF")
+        name = storage.safe_filename(file.filename or "proof", new_id())
+        try:
+            url = await asyncio.to_thread(storage.save, tenancy.tenant_of(user) or "__no_tenant__",
+                                          "delivery_challan", name, raw)
+        except storage.SharePointError as e:
+            logger.warning(f"Delivery proof upload failed: {e}")
+            raise _storage_save_error(e)
+        patch.update(proof_url=url, proof_name=file.filename or name, proof_type=ctype)
+    res = await db.delivery_challans.update_one(
+        tenancy.scope({"id": dc_id, "status": "Dispatched"}, "delivery_challans", user), {"$set": patch})
+    if not res.matched_count:
+        raise HTTPException(status_code=409, detail="This challan changed meanwhile. Reload and try again.")
+    sale = await db.sales.find_one(tenancy.scope({"id": dc["sale_id"]}, "sales", user), {"_id": 0})
+    if sale:
+        await _dc_sync_order(sale, user)
+        await record_activity("sale", sale["id"], "update", user,
+                              note=f"Delivery challan {dc['dc_no']} delivered, received by {who}")
+    return _dc_out({**dc, **patch})
+
+
+@api.post("/delivery-challans/{dc_id}/cancel")
+async def cancel_delivery_challan(dc_id: str, body: dict, user: dict = Depends(get_current_user)):
+    roles = await _require_permission("sales", "edit", user)
+    dc = await _dc_or_404(dc_id, user, roles)
+    if not dcx.can_move(dc["status"], "Cancelled"):
+        raise HTTPException(status_code=400, detail="A delivered challan can't be cancelled")
+    patch = {"status": "Cancelled", "cancel_reason": dcx._text(body.get("reason"), 300),
+             "cancelled_at": now_iso(), "cancelled_by": user.get("name", ""), "updated_at": now_iso()}
+    await db.delivery_challans.update_one(tenancy.scope({"id": dc_id}, "delivery_challans", user), {"$set": patch})
+    sale = await db.sales.find_one(tenancy.scope({"id": dc["sale_id"]}, "sales", user), {"_id": 0})
+    if sale:
+        await _dc_sync_order(sale, user)
+        await record_activity("sale", sale["id"], "update", user, note=f"Delivery challan {dc['dc_no']} cancelled")
+    return _dc_out({**dc, **patch})
+
+
+async def _dc_pdf_bytes(dc: dict, user: dict) -> bytes:
+    preset = await _quote_preset_for({"division": dc.get("division")}, user)
+    office = await _get_settings(user)
+    customer = await _quote_customer({"customer_id": dc.get("customer_id"), "phone": dc.get("phone")}, user)
+    return await asyncio.to_thread(dcx.render_pdf, dc, preset, office, tenancy.tenant_of(user), customer)
+
+
+@api.get("/delivery-challans/{dc_id}/pdf")
+async def delivery_challan_pdf(dc_id: str, user: dict = Depends(get_current_user)):
+    roles = await _require_permission("sales", "view", user)
+    dc = await _dc_or_404(dc_id, user, roles)
+    return Response(content=await _dc_pdf_bytes(dc, user), media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="{re.sub(r"[^A-Za-z0-9-]+", "-", dc["dc_no"])}.pdf"'})
+
+
+@api.get("/delivery-challans/{dc_id}/proof")
+async def delivery_challan_proof(dc_id: str, user: dict = Depends(get_current_user)):
+    roles = await _require_permission("sales", "view", user)
+    dc = await _dc_or_404(dc_id, user, roles)
+    if not dc.get("proof_url"):
+        raise HTTPException(status_code=404, detail="No proof of delivery on this challan")
+    return await _stored_file_response(dc["proof_url"], dc.get("proof_name") or "proof", dc.get("proof_type") or "")
+
+
+@api.get("/public/delivery-challans/{token}")
+async def public_delivery_challan(token: str):
+    """The challan PDF for the link sent on WhatsApp. The token is the
+    credential; the company comes from the challan, every read is scoped to
+    it. A cancelled challan's link stops working."""
+    if not token.startswith("dc_") or len(token) > 80:
+        raise HTTPException(status_code=404, detail="This link isn't valid")
+    dc = await db.delivery_challans.find_one({"share_token": token}, {"_id": 0})  # tenant-safe: unguessable token
+    if not dc or not dc.get("tenant_id") or dc.get("status") not in ("Dispatched", "Delivered"):
+        raise HTTPException(status_code=404, detail="This link isn't valid")
+    viewer = {"id": "challan-link", "name": "Shared link", "tenant_id": dc["tenant_id"], "role": "viewer"}
+    return Response(content=await _dc_pdf_bytes(dc, viewer), media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="{re.sub(r"[^A-Za-z0-9-]+", "-", dc["dc_no"])}.pdf"',
+                             "Cache-Control": "private, no-store"})
 
 
 make_crud(api, "tasks", "tasks", TaskCreate, Task, module="tasks", owner_field="assigned_to",

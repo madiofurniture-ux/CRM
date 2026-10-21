@@ -21,6 +21,7 @@ const CommandCentre = lazy(() => import("@/pages/CommandCentre"));
 const Pipeline = lazy(() => import("@/pages/Pipeline"));
 const Quotes = lazy(() => import("@/pages/Quotes"));
 const Sales = lazy(() => import("@/pages/Sales"));
+const DeliveryChallans = lazy(() => import("@/pages/DeliveryChallans"));
 const Visitors = lazy(() => import("@/pages/Visitors"));
 const Calls = lazy(() => import("@/pages/Calls"));
 const Analytics = lazy(() => import("@/pages/Analytics"));
@@ -158,6 +159,7 @@ function App() {
           <Route path="/pipeline" element={<ProtectedRoute page="pipeline"><Layout><Pipeline /></Layout></ProtectedRoute>} />
           <Route path="/quotes" element={<ProtectedRoute page="quotes"><Layout><Quotes /></Layout></ProtectedRoute>} />
           <Route path="/sales" element={<ProtectedRoute page="sales"><Layout><Sales /></Layout></ProtectedRoute>} />
+          <Route path="/delivery-challans" element={<ProtectedRoute page="sales"><Layout><DeliveryChallans /></Layout></ProtectedRoute>} />
           <Route path="/visitors" element={<ProtectedRoute page="visitors"><Layout><Visitors /></Layout></ProtectedRoute>} />
           <Route path="/calls" element={<ProtectedRoute page="calls"><Layout><Calls /></Layout></ProtectedRoute>} />
           <Route path="/analytics" element={<ProtectedRoute page="analytics"><Layout><Analytics /></Layout></ProtectedRoute>} />

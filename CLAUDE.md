@@ -167,6 +167,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   pops them up on any screen (snooze/dismiss kept per browser; optional
   desktop notifications).
 
+- Delivery Challans (`docs/DELIVERY_CHALLANS.md`): against a sales order, quantities only, partial deliveries
+  (pending = ordered − on open challans); Draft → Dispatched (vehicle/driver, share link for WhatsApp,
+  `GET /api/public/delivery-challans/{token}`) → Delivered (received by, signed-copy photo); stock is NOT moved
+  (the invoice issues it). `delivery_challans.py`, `delivery_challans` collection, rides `sales`; order
+  `delivery_status` is server-owned.
 - Second company + switcher (`docs/LINKED_COMPANIES.md`): Lucente Kitchens is its own tenant (Add company in
   Business Settings, `POST /tenants` with branding/divisions). Platform owner links a person's accounts
   (`users.linked_user_ids`, mutual); `POST /auth/switch/{id}` signs in to the linked account (`OrgSwitcher`).
