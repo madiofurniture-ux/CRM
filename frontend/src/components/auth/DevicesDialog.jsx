@@ -18,7 +18,7 @@ export default function DevicesDialog({ onClose }) {
   const [busy, setBusy] = useState("");
 
   const load = useCallback(() => {
-    api.get("/auth/sessions", { skipCache: true }).then(({ data }) => setRows(data)).catch(() => setRows([]));
+    api.get("/auth/sessions", { skipCache: true }).then(({ data }) => setRows(data)).catch(() => setRows("error"));
   }, []);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
@@ -48,7 +48,8 @@ export default function DevicesDialog({ onClose }) {
     } finally { setBusy(""); }
   };
 
-  const others = (rows || []).filter((r) => !r.current).length;
+  const list = Array.isArray(rows) ? rows : [];
+  const others = list.filter((r) => !r.current).length;
   return (
     <div className="fixed inset-0 z-[60] bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-labelledby="devices-title" onClick={(e) => e.stopPropagation()}
@@ -60,8 +61,13 @@ export default function DevicesDialog({ onClose }) {
         <p className="px-5 text-xs text-[var(--ink-3)] mt-1">Lost a phone, or used someone else's computer? Sign that device out here.</p>
         <ul className="mt-4 px-5 overflow-y-auto divide-y divide-[var(--border)]" aria-busy={rows === null}>
           {rows === null && <li className="py-6 text-sm text-[var(--ink-3)]">Loading…</li>}
-          {rows?.length === 0 && <li className="py-6 text-sm text-[var(--ink-3)]">No sign-ins listed yet. Sign-ins from before this list existed don't show; "Sign out of all other devices" ends them too.</li>}
-          {rows?.map((r) => (
+          {rows === "error" && (
+            <li className="py-6 text-sm text-[var(--danger)]" role="alert" data-testid="devices-error">
+              Couldn't load your signed-in devices. Try again in a moment.
+            </li>
+          )}
+          {Array.isArray(rows) && rows.length === 0 && <li className="py-6 text-sm text-[var(--ink-3)]">No sign-ins listed yet. Sign-ins from before this list existed don't show; "Sign out of all other devices" ends them too.</li>}
+          {list.map((r) => (
             <li key={r.id} className="py-3 flex items-center gap-3" data-testid={`device-${r.id}`}>
               <span className="w-9 h-9 rounded-lg bg-[var(--surface-2)] grid place-items-center text-[var(--ink-2)] shrink-0">
                 {isPhone(r.device) ? <Smartphone size={17} /> : <Laptop size={17} />}
