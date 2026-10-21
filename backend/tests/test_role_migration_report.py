@@ -68,5 +68,6 @@ def test_fetch_signs_in_and_makes_only_the_read_only_preview_request(monkeypatch
 def test_fetch_refuses_without_credentials_in_the_environment(monkeypatch):
     import pytest
     monkeypatch.delenv("CRM_ADMIN_USER", raising=False); monkeypatch.delenv("CRM_ADMIN_PIN", raising=False)
+    monkeypatch.delenv("CRM_ADMIN_PASSWORD", raising=False)
     with pytest.raises(SystemExit):
         rr.main(["--fetch", "http://127.0.0.1:9"])

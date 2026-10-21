@@ -1,6 +1,7 @@
 import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { firstAccessiblePath, landingPagePath } from "@/lib/nav";
+import ChoosePassword from "@/components/auth/ChoosePassword";
 
 // `landing` marks the routes a signed-in user is sent to by default ("/" and
 // "/overview", both page="dashboard"). Dashboard isn't on every Role, and an
@@ -20,6 +21,8 @@ export default function ProtectedRoute({ children, page, landing }) {
     );
   }
   if (!user) return <Navigate to="/login" replace />;
+  // Signed in with an old PIN or a temporary password: nothing opens until they choose their own password.
+  if (user.must_set_password) return <ChoosePassword />;
   if (landing && !user.needs_role) {
     const chosen = landingPagePath(user.landing_page, canAccess);
     if (chosen && chosen !== location.pathname) return <Navigate to={chosen} replace />;

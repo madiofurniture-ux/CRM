@@ -74,10 +74,11 @@ import finance_lineage as fl
 from models import TallyConnectionUpdate
 import forms
 from auth import hash_pin, verify_pin, create_token, get_current_user, require_admin
+import auth as auth_mod
 from models import (
     VENDOR_TYPES,
     new_id, now_iso,
-    LoginRequest, LoginResponse, UserCreate, UserUpdate, UserPublic,
+    LoginRequest, LoginResponse, UserCreate, UserUpdate, UserPublic, PasswordSet, GoogleSignIn,
     VisitorCreate, Visitor,
     LeadCreate, Lead, CallCreate, Call,
     ArchitectCreate, Architect,
@@ -234,10 +235,10 @@ async def ready(request: Request):
 
 # ---------- Auth ----------
 # ── Login throttling ──────────────────────────────────────────────────────
-# The only credential is a 4-digit PIN — 10,000 possibilities against a handful
-# of known usernames (GET /auth/roles lists them all, by design, for the login
-# screen's profile tiles). Without a limit those guesses are free and an admin
-# PIN falls in minutes.
+# Staff now sign in with a password of 10+ letters and numbers (or Google), and the
+# login screen no longer lists the accounts. Until everyone has switched over, a
+# 4-digit PIN still opens a session that can only choose a password, and 10,000
+# PINs fall in minutes without a limit, so every failure counts here.
 #
 # The IP-keyed bucket is cheap and gives fast, precise throttling per source —
 # but "IP" here is read from a client-suppliable X-Forwarded-For header with no
@@ -323,26 +324,147 @@ async def _login_clear(key: str, username: str):
         logger.warning(f"login_throttle clear failed: {e}")
 
 
+async def _login_candidates(ident: str) -> list:
+    """The accounts a typed username or email could mean. An email can be on more than one account
+    (one person, linked accounts in two companies): the platform owner's company comes first."""
+    if "@" in ident:
+        rows = await db.users.find(  # tenant-safe: sign-in, before there is a tenant; the secret picks the account
+            {"email": {"$regex": f"^{re.escape(ident)}$", "$options": "i"}}).to_list(10)
+        if rows:
+            return sorted(rows, key=lambda u: (u.get("tenant_id") != DEFAULT_TENANT, u.get("username", "")))
+    u = await db.users.find_one({"username": ident})
+    return [u] if u else []
+
+
+def _login_response(user: dict, amr: str) -> dict:
+    public = auth_mod.public_user(user)
+    setup = auth_mod.password_setup_required(user, {"amr": amr})
+    public["must_set_password"] = setup
+    return {"token": create_token(user["id"], user["username"], user["role"], amr), "user": public,
+            "must_set_password": setup}
+
+
 @api.post("/auth/login", response_model=LoginResponse)
 async def login(payload: LoginRequest, request: Request):
-    username = payload.username.lower().strip()
-    key = _login_key(request, username)
-    await _login_check(key, username)
-    user = await db.users.find_one({"username": username})
+    """Username or email, plus the password. An account that has not chosen a password yet signs in
+    with its PIN once; that session may only choose a password (POST /auth/set-password)."""
+    ident = payload.username.lower().strip()
+    secret = payload.password or payload.pin or ""
+    candidates = await _login_candidates(ident) if ident else []
+    # Throttled per account (whichever way it was named) and per source.
+    bucket = candidates[0]["username"] if len(candidates) == 1 else ident
+    key = _login_key(request, bucket)
+    await _login_check(key, bucket)
+    user, amr = None, ""
+    for c in candidates:
+        if c.get("password_hash"):
+            if auth_mod.verify_password(secret, c["password_hash"]):
+                user, amr = c, "password"
+        elif c.get("pin_hash") and verify_pin(secret, c["pin_hash"]):
+            user, amr = c, "pin"
+        if user:
+            break
+    if not candidates:
+        auth_mod.burn_check(secret)          # an unknown name costs the same time as a wrong password
     if not user:
-        await _login_fail(key, username)
-        raise HTTPException(status_code=401, detail="Invalid username or PIN")
-    if not verify_pin(payload.pin, user["pin_hash"]):
-        await _login_fail(key, username)
-        raise HTTPException(status_code=401, detail="Invalid username or PIN")
-    await _login_clear(key, username)     # a good PIN clears both counters
-    # Said only after the PIN is right, so a wrong guess learns nothing about the account.
+        await _login_fail(key, bucket)
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+    await _login_clear(key, bucket)       # a good secret clears both counters
+    if bucket != user["username"]:
+        await _login_clear(_login_key(request, user["username"]), user["username"])
+    # Said only after the secret is right, so a wrong guess learns nothing about the account.
     if user.get("active") is False:
         raise HTTPException(status_code=403, detail="This account has been deactivated. Ask an administrator.")
-    token = create_token(user["id"], user["username"], user["role"])
-    public = {k: v for k, v in user.items() if k not in ("_id", "pin_hash")}
-    public["needs_role"] = await _needs_role(public)
-    return {"token": token, "user": public}
+    out = _login_response(user, amr)
+    out["user"]["needs_role"] = await _needs_role(out["user"])
+    if amr == "pin":
+        await _audit("login.pin_switchover", user, "signed in with PIN; must choose a password")
+    return out
+
+
+@api.get("/auth/config")
+async def auth_config():
+    """Public: what the login screen offers. The Google client id is public by design (it is in the page)."""
+    return {"google_client_id": os.environ.get("GOOGLE_CLIENT_ID", "").strip(),
+            "password_min_length": auth_mod.PASSWORD_MIN}
+
+
+@api.post("/auth/set-password")
+async def set_password(payload: PasswordSet, request: Request, user: dict = Depends(get_current_user)):
+    """Choose a new password: with the current PIN or password. Ends every other session of the account,
+    deletes the PIN, and returns a fresh session."""
+    full = await db.users.find_one({"id": user["id"]}, {"_id": 0})
+    if not full:
+        raise HTTPException(status_code=401, detail="User not found")
+    stored = full.get("password_hash") or full.get("pin_hash")
+    key = _login_key(request, full["username"])
+    await _login_check(key, full["username"])
+    if stored and not verify_pin(payload.current or "", stored):
+        await _login_fail(key, full["username"])
+        raise HTTPException(status_code=400, detail="Your current PIN or password is not right.")
+    problem = auth_mod.password_problem(payload.new_password, full.get("username", ""), full.get("name", ""))
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
+    if full.get("password_hash") and auth_mod.verify_password(payload.new_password, full["password_hash"]):
+        raise HTTPException(status_code=400, detail="Choose a password different from the one you have now.")
+    await _login_clear(key, full["username"])
+    changed = int(time.time())
+    await db.users.update_one({"id": full["id"]}, {
+        "$set": {"password_hash": auth_mod.hash_password(payload.new_password), "password_changed_at": changed},
+        "$unset": {"pin_hash": "", "must_change_password": ""}})
+    await _audit("password.set", full, "chose a new password" if full.get("password_hash") else "switched from PIN to password")
+    fresh = await db.users.find_one({"id": full["id"]}, {"_id": 0})
+    out = _login_response(fresh, "password")
+    out["user"]["needs_role"] = await _needs_role(out["user"])
+    return out
+
+
+@api.post("/auth/google")
+async def google_sign_in(payload: GoogleSignIn, request: Request):
+    """Sign in with Google: the verified Google email must be the email on an active staff account.
+    The first sign-in binds that Google account; afterwards only the same Google account opens it."""
+    import asyncio as _aio
+    client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+    if not client_id:
+        raise HTTPException(status_code=404, detail="Sign in with Google is not set up")
+    key = _login_key(request, "google")
+    _check_bucket(_login_fails, key)
+    try:
+        claims = await _aio.to_thread(auth_mod.verify_google_credential, payload.credential, client_id)
+    except ValueError as e:
+        logger.info(f"google sign-in refused: {e}")
+        _fail_bucket(_login_fails, key)
+        raise HTTPException(status_code=401, detail="Google sign-in failed. Try again.")
+    email, sub = str(claims["email"]).lower().strip(), str(claims["sub"])
+    not_registered = HTTPException(status_code=403, detail=(
+        f"{email} isn't on a staff account. Ask an administrator to add it to your account in Role Manager."))
+    rows = await db.users.find(  # tenant-safe: sign-in, before there is a tenant; Google verified the email
+        {"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}}, {"_id": 0}).to_list(10)
+    rows = [u for u in rows if u.get("google_sub") in (None, "", sub)]
+    if not rows:
+        _fail_bucket(_login_fails, key)
+        raise not_registered
+    bound = [u for u in rows if u.get("google_sub") == sub]
+    pool = bound or rows
+    if len(pool) > 1:
+        ids = {u["id"] for u in pool}
+        linked = all(ids - {u["id"]} <= set(u.get("linked_user_ids") or []) for u in pool)
+        if not linked:
+            raise HTTPException(status_code=409, detail=(
+                "More than one account uses this email. Sign in with your username and password, "
+                "or ask an administrator to keep the email on your own account only."))
+        pool.sort(key=lambda u: (u.get("tenant_id") != DEFAULT_TENANT, u.get("username", "")))
+    user = pool[0]
+    if user.get("active") is False:
+        raise HTTPException(status_code=403, detail="This account has been deactivated. Ask an administrator.")
+    _login_fails.pop(key, None)
+    if not user.get("google_sub"):
+        await db.users.update_one({"id": user["id"], "google_sub": {"$in": [None, ""]}}, {"$set": {"google_sub": sub}})
+        user["google_sub"] = sub
+        await _audit("login.google_linked", user, f"Google account {email} linked")
+    out = _login_response(user, "google")
+    out["user"]["needs_role"] = await _needs_role(out["user"])
+    return out
 
 
 # ── Linked accounts: one person, two companies (e.g. MADIO and Lucente Kitchens) ──
@@ -385,10 +507,9 @@ async def switch_account(target_user_id: str, user: dict = Depends(get_current_u
         raise HTTPException(status_code=403, detail="That account isn't available")
     await _audit("account.switched_out", user, f"to {target.get('username')} ({target.get('tenant_id')})")
     await _audit("account.switched_in", target, f"from {user.get('username')} ({user.get('tenant_id')})")
-    token = create_token(target["id"], target["username"], target["role"])
-    public = {k: v for k, v in target.items() if k not in ("_id", "pin_hash")}
-    public["needs_role"] = await _needs_role(public)
-    return {"token": token, "user": public}
+    out = _login_response(target, "switch")
+    out["user"]["needs_role"] = await _needs_role(out["user"])
+    return out
 
 
 def _require_platform_owner(user: dict) -> None:
@@ -443,28 +564,10 @@ async def platform_unlink_accounts(user_a: str, user_b: str, user: dict = Depend
 
 @api.get("/auth/roles")
 async def login_roles():
-    """
-    The profiles the login screen offers, before anyone has authenticated.
-
-    The tiles used to be hardcoded in the frontend, so renaming or adding a role
-    silently left people with no way to sign in. Reading them from the database
-    keeps the screen honest for any business, not just the one it was built for.
-
-    Display fields only — never pin_hash, and never `pages`, which would tell an
-    unauthenticated caller exactly which screens are worth attacking.
-    """
-    out = []
-    async for u in db.users.find(
-            {"tenant_id": DEFAULT_TENANT, "active": {"$ne": False}},
-            {"_id": 0, "username": 1, "name": 1, "icon": 1, "color": 1, "role": 1}):
-        out.append({
-            "username": u.get("username", ""),
-            "name": u.get("name") or u.get("username", ""),
-            "icon": u.get("icon") or (u.get("name") or "?")[:2].upper(),
-            "color": u.get("color") or "#3A3F3A",
-            "subtitle": "Full access" if u.get("role") == "admin" else "Team",
-        })
-    return out
+    """Retired: the login screen used to show every account as a tile, which told anyone who opened it
+    the usernames to guess at. Staff now type their username or email. Kept (empty) so an older copy of
+    the app still loads its login screen."""
+    return []
 
 
 @api.get("/auth/me")
@@ -472,12 +575,22 @@ async def me(user: dict = Depends(get_current_user)):
     return {**user, "needs_role": await _needs_role(user)}
 
 
+def _temporary_password(password: str, username: str, name: str) -> dict:
+    """The fields an administrator's temporary password sets: the person must change it at next sign-in,
+    and every session they have now ends."""
+    problem = auth_mod.password_problem(password, username, name)
+    if problem:
+        raise HTTPException(status_code=400, detail=f"Temporary password: {problem}")
+    return {"password_hash": auth_mod.hash_password(password), "must_change_password": True,
+            "password_changed_at": int(time.time())}
+
+
 @api.get("/auth/users")
 async def list_users(user: dict = Depends(require_admin)):
     tid = tenancy.tenant_of(user) or "__no_tenant__"
     users = await db.users.find(
-        {"tenant_id": tid}, {"_id": 0, "pin_hash": 0}).to_list(200)
-    return users
+        {"tenant_id": tid}, {"_id": 0, "finance_privacy_pin_hash": 0}).to_list(200)
+    return [auth_mod.public_user(u) for u in users]
 
 
 @api.get("/users/directory")
@@ -495,8 +608,12 @@ async def users_directory(user: dict = Depends(get_current_user)):
 async def create_user(payload: UserCreate, user: dict = Depends(require_admin)):
     if await db.users.find_one({"username": payload.username.lower().strip()}):
         raise HTTPException(status_code=400, detail="Username already exists")
-    if not payload.pin or len(payload.pin) < 4:
-        raise HTTPException(status_code=400, detail="PIN must be at least 4 digits")
+    if payload.password:
+        secret = _temporary_password(payload.password, payload.username.lower().strip(), payload.name)
+    elif payload.pin and re.fullmatch(r"\d{4,}", payload.pin):
+        secret = {"pin_hash": hash_pin(payload.pin)}     # older way: they choose a password at first sign-in
+    else:
+        raise HTTPException(status_code=400, detail="Give a temporary password (10+ letters and numbers).")
     if payload.reports_to and not await db.users.find_one(
             {"id": payload.reports_to, "tenant_id": tenancy.tenant_of(user) or "__no_tenant__"}):
         raise HTTPException(status_code=400, detail="That manager isn't a user in your company.")
@@ -508,7 +625,7 @@ async def create_user(payload: UserCreate, user: dict = Depends(require_admin)):
         "id": new_id(),
         "username": payload.username.lower().strip(),
         "name": payload.name,
-        "pin_hash": hash_pin(payload.pin),
+        **secret,
         "role": payload.role,
         "icon": payload.icon,
         "color": payload.color,
@@ -528,7 +645,7 @@ async def create_user(payload: UserCreate, user: dict = Depends(require_admin)):
     # entirely empty application — a login that appears to work but has no data.
     doc["tenant_id"] = tenancy.tenant_of(user) or DEFAULT_TENANT
     await db.users.insert_one(doc)
-    return {k: v for k, v in doc.items() if k not in ("pin_hash", "_id")}
+    return auth_mod.public_user(doc)
 
 
 async def _check_reports_to(user_id: str, manager_id: str, tid: str) -> None:
@@ -555,10 +672,22 @@ async def update_user(user_id: str, payload: UserUpdate, user: dict = Depends(re
     existing = await db.users.find_one({"id": user_id, "tenant_id": tid})
     if not existing:
         raise HTTPException(status_code=404, detail="User not found")
-    update = {k: v for k, v in payload.model_dump(exclude_none=True).items() if k != "pin"}
-    if payload.pin:
+    update = {k: v for k, v in payload.model_dump(exclude_none=True).items() if k not in ("pin", "password")}
+    unset = {}
+    if payload.password:
+        update.update(_temporary_password(payload.password, existing.get("username", ""),
+                                          update.get("name") or existing.get("name", "")))
+        unset["pin_hash"] = ""
+    elif payload.pin:
+        if existing.get("password_hash"):
+            raise HTTPException(status_code=400, detail="This account uses a password now: set a temporary password instead of a PIN.")
+        if not re.fullmatch(r"\d{4,}", payload.pin):
+            raise HTTPException(status_code=400, detail="PIN must be at least 4 digits")
         update["pin_hash"] = hash_pin(payload.pin)
         update["pin_changed_at"] = int(time.time())          # ends their existing sessions (auth.get_current_user)
+    if "email" in update and (update["email"] or "").strip().lower() != (existing.get("email") or "").strip().lower():
+        update["email"] = (update["email"] or "").strip()
+        unset["google_sub"] = ""          # a different email is a different Google account
     if update.get("reports_to"):
         await _check_reports_to(user_id, update["reports_to"], tid)
     will_be_admin = update.get("role", existing.get("role")) == "admin"
@@ -575,8 +704,13 @@ async def update_user(user_id: str, payload: UserUpdate, user: dict = Depends(re
         if perm.is_last_active_admin(user_id, all_users):
             raise HTTPException(status_code=400,
                 detail="Cannot remove the last administrator — the entity would be unmanageable")
-    if update:
-        await db.users.update_one({"id": user_id, "tenant_id": tid}, {"$set": update})
+    if update or unset:
+        ops = {"$set": update} if update else {}
+        if unset:
+            ops["$unset"] = unset
+        await db.users.update_one({"id": user_id, "tenant_id": tid}, ops)
+        if payload.password:
+            await _audit("password.reset_by_admin", user, f"{existing.get('name')}: temporary password set")
         if "role_id" in update:
             await _audit("user_role_assigned", user, f"{existing.get('name')} -> role {update['role_id'] or '(none)'}")
         if "team_id" in update:
@@ -585,8 +719,8 @@ async def update_user(user_id: str, payload: UserUpdate, user: dict = Depends(re
             await _audit("user_deactivated", user, existing.get("name", ""))
         elif update.get("active") is True:
             await _audit("user_activated", user, existing.get("name", ""))
-    out = await db.users.find_one({"id": user_id, "tenant_id": tid}, {"_id": 0, "pin_hash": 0})
-    return out
+    out = await db.users.find_one({"id": user_id, "tenant_id": tid}, {"_id": 0, "finance_privacy_pin_hash": 0})
+    return auth_mod.public_user(out)
 
 
 @api.get("/admin/role-migration")
@@ -595,7 +729,7 @@ async def role_migration_preview(without_delete: bool = False, user: dict = Depe
     Read-only."""
     import role_migration as rm
     tid = tenancy.tenant_of(user) or "__no_tenant__"
-    users = await db.users.find({"tenant_id": tid}, {"_id": 0, "pin_hash": 0}).to_list(500)
+    users = await db.users.find({"tenant_id": tid}, auth_mod.NO_SECRETS).to_list(500)
     roles = await db.roles.find({"tenant_id": tid}, {"_id": 0}).to_list(500)
     return {"roleless_access": perm.ROLELESS_ACCESS, **rm.propose(users, roles, ROLE_MODULES, without_delete)}
 
@@ -1498,7 +1632,7 @@ async def tenant_create(payload: dict, user: dict = Depends(require_admin)):
     # PIN is returned once, at creation, so the operator can hand it over.
     return {"tenant": {"id": tid, "name": name},
             "admin_username": admin_user, "admin_pin": pin,
-            "note": "Give this PIN to the customer and have them change it."}
+            "note": "Give this PIN to the customer: it works once, and they then choose their own password."}
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -7571,7 +7705,7 @@ async def payroll_calculate(payload: PayrollRequest, user: dict = Depends(get_cu
     staff_q: dict = {"tenant_id": tenancy.tenant_of(user) or "__no_tenant__", "active": True}
     if payload.division:
         staff_q["division"] = payload.division
-    staff = await db.users.find(staff_q, {"_id": 0, "pin_hash": 0}).to_list(2000)
+    staff = await db.users.find(staff_q, auth_mod.NO_SECRETS).to_list(2000)
 
     items, total = [], 0.0
     for s in staff:

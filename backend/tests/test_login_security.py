@@ -1,0 +1,300 @@
+"""Stronger sign-in for go-live (docs/LOGIN_SECURITY.md).
+
+- Staff sign in with a username or the email on their account, plus a password of 10+ characters with
+  letters and numbers.
+- An account that still has a 4-digit PIN signs in with it once; that session can do nothing but choose a
+  password, and the PIN then stops working.
+- Sign in with Google matches a verified Google email to a staff account's email.
+- The login screen no longer lists the accounts.
+
+Runs with the production rule (STRICT_PASSWORDS): PIN sessions are limited. Synthetic users only."""
+import asyncio
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from mongomock_motor import AsyncMongoMockClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import auth  # noqa: E402
+import server  # noqa: E402
+
+STRICT_PASSWORDS = True
+TENANT = server.DEFAULT_TENANT
+PIN = "4321"
+GOOD = "Sofa2026Blue"
+
+
+def _user(uid, username, role="user", **extra):
+    return {"id": uid, "tenant_id": TENANT, "username": username, "name": username.title(), "role": role,
+            "pin_hash": auth.hash_pin(PIN), "icon": "XX", "color": "#333333", "pages": None,
+            "created_at": "2026-01-01T00:00:00+00:00", **extra}
+
+
+@pytest.fixture()
+def env(monkeypatch):
+    db = AsyncMongoMockClient()["login_security"]
+    monkeypatch.setattr(server, "db", db)
+    monkeypatch.setattr(server.app.state, "db", db)
+    server._login_fails.clear()
+    server._login_fails_by_user.clear()
+    asyncio.run(db.users.insert_many([
+        _user("a1", "boss", "admin", email="Boss@Example.com"),
+        _user("u1", "worker", email="worker@example.com"),
+        _user("u2", "gone", active=False, email="gone@example.com"),
+        _user("o1", "other-admin", "admin", tenant_id="othercorp"),
+    ]))
+    return TestClient(server.app), db
+
+
+def login(api, username, secret, field="password"):
+    return api.post("/api/auth/login", json={"username": username, field: secret})
+
+
+def bearer(token):
+    return {"Authorization": "Bearer " + token}
+
+
+def switch_over(api, username, new=GOOD):
+    """Sign in with the PIN and choose a password; returns the new session token."""
+    r = login(api, username, PIN, field="pin")
+    assert r.status_code == 200, r.text
+    r = api.post("/api/auth/set-password", json={"current": PIN, "new_password": new}, headers=bearer(r.json()["token"]))
+    assert r.status_code == 200, r.text
+    return r.json()["token"]
+
+
+# ── password rules ────────────────────────────────────────────────────────
+@pytest.mark.parametrize("pw, why", [
+    ("Short1", "at least 10"),
+    ("abcdefghijk", "letters and numbers"),
+    ("12345678901", "letters and numbers"),
+    ("Password123", "too easy"),
+    ("aaaa111aaaa1", "too easy"),
+    ("worker2026xyz", "name or username"),
+    ("x" * 70 + "1", "at most"),
+])
+def test_weak_passwords_are_refused(pw, why):
+    assert why in auth.password_problem(pw, "worker", "Worker Kumar")
+
+
+def test_a_good_password_passes():
+    assert auth.password_problem(GOOD, "worker", "Worker Kumar") == ""
+
+
+# ── PIN → password switch-over ───────────────────────────────────────────
+def test_a_pin_session_can_only_choose_a_password(env):
+    api, _ = env
+    r = login(api, "worker", PIN, field="pin")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["must_set_password"] is True and body["user"]["must_set_password"] is True
+    h = bearer(body["token"])
+    assert api.get("/api/auth/me", headers=h).json()["must_set_password"] is True
+    for path in ("/api/leads", "/api/customers", "/api/auth/users", "/api/tenants/me"):
+        r = api.get(path, headers=h)
+        assert r.status_code == 403 and "password" in r.json()["detail"].lower(), (path, r.status_code)
+
+
+def test_choosing_a_password_retires_the_pin_and_opens_the_app(env):
+    api, db = env
+    pin_token = login(api, "worker", PIN, field="pin").json()["token"]
+    r = api.post("/api/auth/set-password", json={"current": PIN, "new_password": GOOD}, headers=bearer(pin_token))
+    assert r.status_code == 200, r.text
+    assert r.json()["must_set_password"] is False
+    token = r.json()["token"]
+    assert api.get("/api/leads", headers=bearer(token)).status_code == 200
+    stored = asyncio.run(db.users.find_one({"id": "u1"}))
+    assert "pin_hash" not in stored and stored["password_hash"] != GOOD
+    # The PIN no longer works, the password does.
+    assert login(api, "worker", PIN, field="pin").status_code == 401
+    assert login(api, "worker", PIN).status_code == 401
+    assert login(api, "worker", GOOD).status_code == 200
+    # Older clients send the secret as "pin": the password still works there.
+    assert login(api, "worker", GOOD, field="pin").status_code == 200
+
+
+def test_set_password_needs_the_current_secret_and_a_strong_password(env):
+    api, _ = env
+    h = bearer(login(api, "worker", PIN, field="pin").json()["token"])
+    assert api.post("/api/auth/set-password", json={"current": "0000", "new_password": GOOD}, headers=h).status_code == 400
+    r = api.post("/api/auth/set-password", json={"current": PIN, "new_password": "abc"}, headers=h)
+    assert r.status_code == 400 and "10" in r.json()["detail"]
+    assert api.post("/api/auth/set-password", json={"new_password": GOOD}, headers=h).status_code == 400
+
+
+def test_an_old_session_of_a_pin_account_is_limited_too(env):
+    # A token from before passwords (no "amr" claim) for an account that still has only a PIN.
+    api, _ = env
+    old = bearer(auth.create_token("u1", "worker", "user"))
+    assert api.get("/api/leads", headers=old).status_code == 403
+    assert api.get("/api/auth/me", headers=old).status_code == 200
+
+
+def test_changing_the_password_ends_other_sessions(env):
+    api, _ = env
+    token = switch_over(api, "worker")
+    other = bearer(auth.create_token("u1", "worker", "user", "password"))
+    # Simulate a session issued before the next change.
+    import time as _t
+    _t.sleep(1.1)
+    r = api.post("/api/auth/set-password", json={"current": GOOD, "new_password": "Chair2027Red"}, headers=bearer(token))
+    assert r.status_code == 200
+    assert api.get("/api/leads", headers=other).status_code == 401
+    assert api.get("/api/leads", headers=bearer(r.json()["token"])).status_code == 200
+    assert api.post("/api/auth/set-password", json={"current": "Chair2027Red", "new_password": "Chair2027Red"},
+                    headers=bearer(r.json()["token"])).status_code == 400          # same password again
+
+
+# ── sign in by email ──────────────────────────────────────────────────────
+def test_sign_in_with_the_email_on_the_account(env):
+    api, _ = env
+    switch_over(api, "boss")
+    assert login(api, "boss@example.com", GOOD).status_code == 200
+    assert login(api, "BOSS@EXAMPLE.COM", GOOD).status_code == 200
+    r = login(api, "boss@example.com", "Wrong2026Pass")
+    assert (r.status_code, r.json()["detail"]) == (401, "Invalid username or password")
+    assert login(api, "nobody@example.com", GOOD).status_code == 401
+    assert login(api, "b.*@example.com", GOOD).status_code == 401          # typed text is never a pattern
+
+
+def test_the_same_answer_for_unknown_accounts_and_wrong_passwords(env):
+    api, _ = env
+    for who in ("worker", "nobody", "gone"):
+        r = login(api, who, "Wrong2026Pass")
+        assert (r.status_code, r.json()["detail"]) == (401, "Invalid username or password"), who
+    r = login(api, "gone", PIN, field="pin")
+    assert r.status_code == 403 and "token" not in r.text
+
+
+def test_failed_passwords_lock_the_account(env, monkeypatch):
+    api, _ = env
+    monkeypatch.setattr(server, "LOGIN_MAX_ATTEMPTS", 3)
+    for _ in range(3):
+        assert login(api, "worker", "Wrong2026Pass").status_code == 401
+    assert login(api, "worker", PIN, field="pin").status_code == 429
+
+
+# ── administrators ────────────────────────────────────────────────────────
+def test_admin_gives_a_temporary_password_that_must_be_changed(env):
+    api, db = env
+    admin = bearer(switch_over(api, "boss"))
+    r = api.put("/api/auth/users/u1", json={"password": "Temp2026Start"}, headers=admin)
+    assert r.status_code == 200, r.text
+    assert r.json()["has_password"] is True and "password_hash" not in r.text and "pin_hash" not in r.text
+    assert login(api, "worker", PIN, field="pin").status_code == 401           # the PIN is gone
+    r = login(api, "worker", "Temp2026Start")
+    assert r.status_code == 200 and r.json()["must_set_password"] is True
+    h = bearer(r.json()["token"])
+    assert api.get("/api/leads", headers=h).status_code == 403
+    r = api.post("/api/auth/set-password", json={"current": "Temp2026Start", "new_password": GOOD}, headers=h)
+    assert r.status_code == 200 and r.json()["must_set_password"] is False
+    assert not asyncio.run(db.users.find_one({"id": "u1"})).get("must_change_password")
+    # A weak temporary password and a PIN for a password account are refused.
+    assert api.put("/api/auth/users/u1", json={"password": "short"}, headers=admin).status_code == 400
+    assert api.put("/api/auth/users/u1", json={"pin": "1111"}, headers=admin).status_code == 400
+
+
+def test_admin_creates_people_with_a_temporary_password(env):
+    api, _ = env
+    admin = bearer(switch_over(api, "boss"))
+    r = api.post("/api/auth/users", json={"username": "newbie", "name": "New Person", "password": "Temp2026Start",
+                                          "role": "user"}, headers=admin)
+    assert r.status_code == 200, r.text
+    assert "password_hash" not in r.text and r.json()["has_password"] is True
+    assert login(api, "newbie", "Temp2026Start").json()["must_set_password"] is True
+    assert api.post("/api/auth/users", json={"username": "x2", "name": "X", "password": "weak", "role": "user"},
+                    headers=admin).status_code == 400
+    assert api.post("/api/auth/users", json={"username": "x3", "name": "X", "role": "user"},
+                    headers=admin).status_code == 400
+
+
+def test_user_listings_never_carry_secrets(env):
+    api, _ = env
+    admin = bearer(switch_over(api, "boss"))
+    rows = api.get("/api/auth/users", headers=admin).json()
+    text = str(rows)
+    assert "pin_hash" not in text and "password_hash" not in text and "google_sub" not in text
+    flags = {u["username"]: u["has_password"] for u in rows}
+    assert flags["boss"] is True and flags["worker"] is False
+    me = api.get("/api/auth/me", headers=admin).json()
+    assert not set(me) & set(auth.SECRET_FIELDS)
+
+
+def test_the_login_screen_lists_nobody(env):
+    api, _ = env
+    assert api.get("/api/auth/roles").json() == []
+
+
+# ── Sign in with Google ───────────────────────────────────────────────────
+@pytest.fixture()
+def google(monkeypatch):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "test-client.apps.googleusercontent.com")
+    tokens = {}
+
+    def fake_verify(credential, client_id):
+        assert client_id == "test-client.apps.googleusercontent.com"
+        if credential not in tokens:
+            raise ValueError("bad token")
+        return tokens[credential]
+    monkeypatch.setattr(auth, "verify_google_credential", fake_verify)
+    return tokens
+
+
+def test_config_offers_google_only_when_set_up(env, monkeypatch):
+    api, _ = env
+    monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
+    assert api.get("/api/auth/config").json()["google_client_id"] == ""
+    assert api.post("/api/auth/google", json={"credential": "x"}).status_code == 404
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "abc.apps.googleusercontent.com")
+    cfg = api.get("/api/auth/config").json()
+    assert cfg == {"google_client_id": "abc.apps.googleusercontent.com", "password_min_length": 10}
+
+
+def test_google_sign_in_matches_the_staff_email_and_binds_the_account(env, google):
+    api, db = env
+    google["tok-worker"] = {"email": "Worker@Example.com", "email_verified": True, "sub": "g-111"}
+    r = api.post("/api/auth/google", json={"credential": "tok-worker"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["user"]["username"] == "worker" and body["must_set_password"] is False
+    assert api.get("/api/leads", headers=bearer(body["token"])).status_code == 200    # no password needed
+    assert asyncio.run(db.users.find_one({"id": "u1"}))["google_sub"] == "g-111"
+    assert "google_sub" not in r.text
+    # Another Google account with the same email (e.g. re-created) can't take the bound account over.
+    google["tok-imposter"] = {"email": "worker@example.com", "email_verified": True, "sub": "g-999"}
+    assert api.post("/api/auth/google", json={"credential": "tok-imposter"}).status_code == 403
+
+
+def test_google_sign_in_refuses_unknown_unverified_inactive_and_bad_tokens(env, google):
+    api, _ = env
+    google["tok-stranger"] = {"email": "stranger@gmail.com", "email_verified": True, "sub": "g-2"}
+    r = api.post("/api/auth/google", json={"credential": "tok-stranger"})
+    assert r.status_code == 403 and "isn't on a staff account" in r.json()["detail"]
+    google["tok-gone"] = {"email": "gone@example.com", "email_verified": True, "sub": "g-3"}
+    assert api.post("/api/auth/google", json={"credential": "tok-gone"}).status_code == 403
+    assert api.post("/api/auth/google", json={"credential": "forged"}).status_code == 401
+
+
+def test_admin_changing_the_email_unbinds_google(env, google):
+    api, db = env
+    google["tok-worker"] = {"email": "worker@example.com", "email_verified": True, "sub": "g-111"}
+    assert api.post("/api/auth/google", json={"credential": "tok-worker"}).status_code == 200
+    admin = bearer(switch_over(api, "boss"))
+    assert api.put("/api/auth/users/u1", json={"email": "worker.new@example.com"}, headers=admin).status_code == 200
+    assert "google_sub" not in asyncio.run(db.users.find_one({"id": "u1"}))
+    assert api.post("/api/auth/google", json={"credential": "tok-worker"}).status_code == 403   # old email gone
+
+
+def test_google_with_an_email_on_two_unlinked_accounts_is_refused(env, google):
+    api, db = env
+    asyncio.run(db.users.update_one({"id": "a1"}, {"$set": {"email": "worker@example.com"}}))
+    google["tok"] = {"email": "worker@example.com", "email_verified": True, "sub": "g-5"}
+    assert api.post("/api/auth/google", json={"credential": "tok"}).status_code == 409
+
+
+def test_real_verifier_rejects_garbage_without_network():
+    with pytest.raises(ValueError):
+        auth.verify_google_credential("not-a-jwt", "")

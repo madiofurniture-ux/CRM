@@ -1,6 +1,7 @@
 """The staging smoke test: twenty numbered checks run against a server you point it at.
 
-    export E2E_ADMIN_PIN=...  E2E_USER_PIN=...           # the staging PINs (seeded from SEED_PINS), never production's
+    export E2E_ADMIN_PASSWORD=...  E2E_USER_PASSWORD=...  # staging's passwords, never production's
+    # (or E2E_ADMIN_PIN / E2E_USER_PIN for accounts still on a PIN: the script then chooses the password)
     python tests/staging_smoke.py --base https://<your-staging-api>
 
 It writes only SYNTHETIC records (everything it creates is named "ZZ Smoke ..."), so run it against staging or a
@@ -12,7 +13,7 @@ Steps: 1 health, 2 admin sign-in, 3 Role-less account closed, 4 migration previe
 applied to one account, 6 a narrow Role, 7 catalogue import and pricing, 8 quote with a catalogue item and a
 discount needing approval, 9 conversion (once, however pressed), 10 payments, 11 inventory, 12 project scope,
 13 project money, 14 project workflow, 15 documents, 16 customer communication, 17 payroll and own records,
-18 sessions end on a PIN change, 19 backup/restore drill (manual), 20 e2e + isolation scripts (manual).
+18 sessions end when an administrator sets a temporary password, 19 backup/restore drill (manual), 20 e2e + isolation scripts (manual).
 """
 import argparse
 import json
@@ -24,11 +25,14 @@ import urllib.request
 import uuid
 
 PRODUCTION_HOSTS = ("madio-crm-api.onrender.com", "crm.madio.in", "crm-9p8.pages.dev", "madio.in")
-ADMIN = {"username": os.environ.get("E2E_ADMIN_USER", "admin"), "pin": os.environ.get("E2E_ADMIN_PIN", "")}
+ADMIN = {"username": os.environ.get("E2E_ADMIN_USER", "admin"), "pin": os.environ.get("E2E_ADMIN_PIN", ""),
+         "password": os.environ.get("E2E_ADMIN_PASSWORD", "")}
 # storage/roleless_access/commit on /api/ready need this (optional; set READY_TOKEN the same
 # on the staging service and here, or those three checks below are skipped rather than failed).
 READY_TOKEN = os.environ.get("READY_TOKEN", "")
-USER = {"username": os.environ.get("E2E_USER_USER", "mf"), "pin": os.environ.get("E2E_USER_PIN", "")}
+USER = {"username": os.environ.get("E2E_USER_USER", "mf"), "pin": os.environ.get("E2E_USER_PIN", ""),
+        "password": os.environ.get("E2E_USER_PASSWORD", "")}
+_passwords = {}
 RUN = uuid.uuid4().hex[:6]
 BASE = ""
 results = []          # (step, name, ok, detail)
@@ -69,7 +73,9 @@ def check(name, cond, detail=""):
 
 
 def login(creds):
-    s, d, _ = call("POST", "/api/auth/login", creds)
+    """Password, or the PIN once and then a new password, as a person signs in now (e2e_signin.py)."""
+    import e2e_signin
+    s, d = e2e_signin.signin(lambda path, body, token: call("POST", path, body, token)[:2], creds, _passwords)
     return (d.get("token"), d.get("user", {})) if s == 200 and isinstance(d, dict) else (None, {})
 
 
@@ -112,8 +118,8 @@ def main():
     if ready.get("environment") == "production" and not (is_local and args.local_test):
         print("REFUSED: the server says it is the production environment. Run against staging (APP_ENV=staging).")
         return 2
-    if not ADMIN["pin"]:
-        print("Set E2E_ADMIN_PIN (and E2E_USER_PIN for the seeded role login) to the staging PINs.")
+    if not (ADMIN["pin"] or ADMIN["password"]):
+        print("Set E2E_ADMIN_PASSWORD (and E2E_USER_PASSWORD for the seeded role login), or the PINs of accounts still on one.")
         return 2
     print(f"Staging smoke test against {BASE}   run id {RUN}")
 
@@ -131,15 +137,17 @@ def main():
     # 2 ---------------------------------------------------------------------------------------------------------
     step(2, "Administrator signs in")
     admin, au = login(ADMIN)
-    if not check("admin can sign in", bool(admin), "check E2E_ADMIN_PIN / SEED_PINS"):
+    if not check("admin can sign in", bool(admin), "check E2E_ADMIN_PASSWORD / E2E_ADMIN_PIN / SEED_PINS"):
         return finish()
     check("an administrator needs no Role", au.get("needs_role") is False, str(au.get("needs_role")))
-    s, _, _ = call("POST", "/api/auth/login", {"username": ADMIN["username"], "pin": "0000"})
-    check("a wrong PIN is refused", s in (400, 401, 403), f"{s}")
+    s, _, _ = call("POST", "/api/auth/login", {"username": ADMIN["username"], "password": "Wrong0000pass"})
+    check("a wrong password is refused", s in (400, 401, 403), f"{s}")
+    s, roles, _ = call("GET", "/api/auth/roles")
+    check("the login screen lists no accounts", s == 200 and roles == [], f"{s} {str(roles)[:60]}")
 
     # 3 ---------------------------------------------------------------------------------------------------------
     step(3, "A seeded login with no Role is closed")
-    mf, mfu = login(USER) if USER["pin"] else (None, {})
+    mf, mfu = login(USER) if (USER["pin"] or USER["password"]) else (None, {})
     have_mf = bool(mf)
     if have_mf:
         check("sign-in says the account has no Role", mfu.get("needs_role") is True, str(mfu.get("needs_role")))
@@ -397,14 +405,17 @@ def main():
     check("company-wide record counts are administrator-only", s == 403, f"{s}")
 
     # 18 --------------------------------------------------------------------------------------------------------
-    step(18, "A PIN change ends that person's sessions")
+    step(18, "A temporary password from the administrator ends that person's sessions")
     if narrow:
-        s, _, _ = call("PUT", f"/api/auth/users/{nu['_id']}", {"pin": "7391"}, admin)
-        check("the administrator resets the PIN", s == 200, f"{s}")
+        temp = f"Tq{uuid.uuid4().hex[:8]}x7q"     # not the run id: that is in the person's name, which a password may not contain
+        s, _, _ = call("PUT", f"/api/auth/users/{nu['_id']}", {"password": temp}, admin)
+        check("the administrator sets a temporary password", s == 200, f"{s}")
         s, _, _ = call("GET", "/api/auth/me", token=narrow)
         check("the old session stops working (401)", s == 401, f"{s}")
-        t2, _ = login({"username": nu["username"], "pin": "7391"})
-        check("the new PIN signs in", bool(t2), "")
+        s, d, _ = call("POST", "/api/auth/login", {"username": nu["username"], "password": temp})
+        check("the temporary password must be changed first", s == 200 and d.get("must_set_password") is True, f"{s}")
+        t2, _ = login({"username": nu["username"], "password": temp})
+        check("after choosing a new password the person is in", bool(t2), "")
 
     # 19, 20 ----------------------------------------------------------------------------------------------------
     step(19, "Backup and restore drill (manual)")

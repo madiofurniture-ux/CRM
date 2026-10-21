@@ -8,9 +8,14 @@ same switch an administrator would set on Render (ALLOW_ROLELESS_ACCOUNTS=1) dur
 A test module opts in to the real default by setting `STRICT_ROLES = True` at module level, or
 a single test by marking it `@pytest.mark.strict_roles`. The files that test access control
 itself do (test_role_gates, test_reference_writes, test_role_required, test_project_*).
+
+Likewise most tests sign in accounts that have only a PIN. In production a PIN session may do nothing
+but choose a password (auth.password_setup_required); the suite runs with ALLOW_PIN_SESSIONS on unless a
+module sets `STRICT_PASSWORDS = True` (test_login_security does).
 """
 import pytest
 
+import auth
 import permissions
 
 
@@ -25,3 +30,11 @@ def _roleless_switch(request):
     permissions.ROLELESS_ACCESS = not strict
     yield
     permissions.ROLELESS_ACCESS = before
+
+
+@pytest.fixture(autouse=True)
+def _pin_session_switch(request):
+    before = auth.PIN_SESSIONS_ALLOWED
+    auth.PIN_SESSIONS_ALLOWED = not getattr(request.module, "STRICT_PASSWORDS", False)
+    yield
+    auth.PIN_SESSIONS_ALLOWED = before

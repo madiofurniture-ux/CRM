@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import Topbar from "@/components/Topbar";
-import api from "@/lib/api";
+import api, { formatApiError } from "@/lib/api";
+import { passwordProblem } from "@/lib/password";
 import { useAuth } from "@/context/AuthContext";
 import { ALL_PAGES } from "@/lib/nav";
 import { toast } from "sonner";
@@ -17,7 +18,7 @@ export default function RoleManager() {
   const pages = tenant?.enabled_modules
     ? ALL_PAGES.filter((p) => tenant.enabled_modules.includes(p.id))
     : ALL_PAGES;
-  const empty = { username: "", name: "", pin: "", role: "user", icon: "U", color: "#C85A32", pages: pages.map((p) => p.id), team_id: "", role_id: "", reports_to: "", active: true, shared_login: false, can_view_cost: false, landing_page: "" };
+  const empty = { username: "", name: "", email: "", password: "", role: "user", icon: "U", color: "#C85A32", pages: pages.map((p) => p.id), team_id: "", role_id: "", reports_to: "", active: true, shared_login: false, can_view_cost: false, landing_page: "" };
   const [form, setForm] = useState(empty);
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -37,7 +38,7 @@ export default function RoleManager() {
   const openEdit = (u) => {
     setEditing(u);
     setForm({
-      username: u.username, name: u.name, pin: "", role: u.role, icon: u.icon, color: u.color,
+      username: u.username, name: u.name, email: u.email || "", password: "", role: u.role, icon: u.icon, color: u.color,
       pages: u.pages ?? pages.map((p) => p.id), team_id: u.team_id || "", role_id: u.role_id || "",
       reports_to: u.reports_to || "", active: u.active !== false, shared_login: !!u.shared_login, can_view_cost: !!u.can_view_cost,
       landing_page: u.landing_page || "",
@@ -59,19 +60,25 @@ export default function RoleManager() {
           pages: form.role === "admin" ? null : form.pages,
           team_id: form.team_id, role_id: form.role_id, reports_to: form.reports_to, active: form.active,
           shared_login: form.shared_login, can_view_cost: form.can_view_cost, landing_page: form.landing_page,
+          email: form.email.trim(),
         };
-        if (form.pin) payload.pin = form.pin;
+        if (form.password) {
+          const problem = passwordProblem(form.password);
+          if (problem) { toast.error(`Temporary password: ${problem}`); return; }
+          payload.password = form.password;
+        }
         await api.put(`/auth/users/${editing.id}`, payload);
         toast.success("User updated");
       } else {
-        if (!/^\d{4,}$/.test(form.pin)) { toast.error("PIN must be 4+ digits"); return; }
-        await api.post("/auth/users", { ...form, pages: form.role === "admin" ? null : form.pages });
+        const problem = passwordProblem(form.password);
+        if (problem) { toast.error(`Temporary password: ${problem}`); return; }
+        await api.post("/auth/users", { ...form, email: form.email.trim(), pages: form.role === "admin" ? null : form.pages });
         toast.success("User created");
       }
       setShow(false);
       load();
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Save failed");
+      toast.error(formatApiError(e.response?.data?.detail) || "Save failed");
     } finally {
       setSaving(false);
     }
@@ -117,6 +124,12 @@ export default function RoleManager() {
                   {u.can_view_cost && u.role !== "admin" && u.role !== "accountant" && (
                     <span className="text-[10px] uppercase tracking-wider font-bold text-[var(--moss)]">Landing price</span>
                   )}
+                  {u.has_password === false && u.active !== false && (
+                    <span className="text-[10px] uppercase tracking-wider font-bold text-[var(--warn)]" title="Still on a PIN: they choose a password at their next sign-in" data-testid={`pin-only-${u.id}`}>PIN only</span>
+                  )}
+                  {u.google_linked && (
+                    <span className="text-[10px] uppercase tracking-wider font-bold text-[var(--moss)]" title="Has signed in with Google">Google</span>
+                  )}
                   {u.shared_login && (
                     <span className="text-[10px] uppercase tracking-wider font-bold text-[var(--warn)]" title="A role login shared by several people — not listed as a staff member">Shared login</span>
                   )}
@@ -157,7 +170,15 @@ export default function RoleManager() {
             <div className="p-5 grid grid-cols-2 gap-4 overflow-y-auto">
               <F l="Username" v={form.username} oc={(v) => setForm({ ...form, username: v })} disabled={!!editing} t2="ru-username" />
               <F l="Full name" v={form.name} oc={(v) => setForm({ ...form, name: v })} t2="ru-name" />
-              <F l={editing ? "New PIN (leave blank to keep)" : "PIN (4 digits)"} v={form.pin} oc={(v) => setForm({ ...form, pin: v })} t="password" t2="ru-pin" />
+              <div>
+                <F l={editing ? "Temporary password (blank = keep)" : "Temporary password"} v={form.password}
+                   oc={(v) => setForm({ ...form, password: v })} t="text" t2="ru-password" />
+                <p className="text-[11px] text-[var(--ink-3)] mt-1">10+ letters and numbers. They choose their own at the next sign-in.</p>
+              </div>
+              <div>
+                <F l="Email (for Sign in with Google)" v={form.email} oc={(v) => setForm({ ...form, email: v })} t="email" t2="ru-email" />
+                <p className="text-[11px] text-[var(--ink-3)] mt-1">Their Gmail address; they can also type it to sign in.</p>
+              </div>
               <F l="Avatar label (2 chars)" v={form.icon} oc={(v) => setForm({ ...form, icon: v.slice(0, 2).toUpperCase() })} />
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Role</label>

@@ -42,6 +42,10 @@ services:
         value: https://madiofurniture.sharepoint.com/sites/MadioFurniture
       - key: SHAREPOINT_FOLDER  # inside the Documents library; kept apart from the older "CRM" folder
         value: CRM Images and content
+      # Sign in with Google (docs/LOGIN_SECURITY.md): the OAuth "Web application" client id from Google Cloud
+      # (public by design; no client secret is used). Unset, the login screen offers only username + password.
+      - key: GOOGLE_CLIENT_ID
+        sync: false
 
   # Separate service, separate database — server.py refuses to boot if
   # APP_ENV=staging but DB_NAME doesn't contain "staging", so this can never
@@ -64,4 +68,6 @@ services:
       - key: JWT_SECRET
         generateValue: true
       - key: CORS_ORIGINS       # the staging frontend's URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID   # the same client id works if staging.madio.in is an authorised origin
         sync: false

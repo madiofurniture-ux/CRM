@@ -53,7 +53,7 @@ Assign a different Role in Role Manager, or set `ALLOW_ROLELESS_ACCOUNTS=1` whil
 Only an administrator you approve can do this; I do not hold production credentials. On your machine:
 ```bash
 cd backend
-export CRM_ADMIN_USER=...  CRM_ADMIN_PIN=...        # in your shell only; never in a file, the repository or chat
+export CRM_ADMIN_USER=...  CRM_ADMIN_PASSWORD=...   # in your shell only; never in a file, the repository or chat
 python tools/role_migration_report.py --fetch https://<production-api> --without-delete > role-migration-live.md
 ```
 It signs in, makes one `GET /api/admin/role-migration` request and prints the report. It applies nothing and changes no data. The report

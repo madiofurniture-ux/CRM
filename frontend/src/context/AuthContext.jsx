@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import api from "@/lib/api";
 import { applyTenantTheme } from "@/lib/theme";
 
@@ -30,6 +30,9 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
   const [tenant, setTenant] = useState(null); // entity config: branding + enabled_modules
   const [roles, setRoles] = useState([]);
+  // The PIN or temporary password just typed, kept in memory only until the person has chosen their own password,
+  // so the "Choose your password" screen does not ask for it a second time.
+  const pendingSecret = useRef("");
 
   const loadTenant = () => api.get("/tenants/me").then((r) => setTenant(r.data)).catch(() => setTenant(null));
 
@@ -46,22 +49,44 @@ export function AuthProvider({ children }) {
     }
     api
       .get("/auth/me")
-      .then((r) => { setUser(r.data); loadTenant(); loadRoles(); })
+      .then((r) => { setUser(r.data); if (!r.data.must_set_password) { loadTenant(); loadRoles(); } })
       .catch(() => setUser(false))
       .finally(() => setLoading(false));
   }, []);
 
-  const login = async (username, pin) => {
-    const { data } = await api.post("/auth/login", { username, pin });
+  // A session from /auth/login, /auth/google or /auth/set-password. Until the person has chosen a password
+  // (must_set_password) the server opens nothing else, so the company and Roles are loaded after that.
+  const adopt = (data) => {
     localStorage.setItem("crm_token", data.token);
     localStorage.setItem("crm_user", JSON.stringify(data.user));
     setUser(data.user);
-    loadTenant();
-    loadRoles();
+    if (!data.user.must_set_password) { loadTenant(); loadRoles(); }
     return data.user;
   };
 
+  // `identifier` is the username or the email on the account.
+  const login = async (identifier, password) => {
+    const { data } = await api.post("/auth/login", { username: identifier, password });
+    pendingSecret.current = data.user.must_set_password ? password : "";
+    return adopt(data);
+  };
+
+  const loginWithGoogle = async (credential) => {
+    const { data } = await api.post("/auth/google", { credential });
+    pendingSecret.current = "";
+    return adopt(data);
+  };
+
+  /** Choose a new password; `current` defaults to the PIN / temporary password typed at this sign-in. */
+  const setPassword = async (newPassword, current) => {
+    const { data } = await api.post("/auth/set-password", { current: current ?? pendingSecret.current, new_password: newPassword });
+    pendingSecret.current = "";
+    return adopt(data);
+  };
+  const hasPendingSecret = () => Boolean(pendingSecret.current);
+
   const logout = () => {
+    pendingSecret.current = "";
     localStorage.removeItem("crm_token");
     localStorage.removeItem("crm_user");
     setUser(false);
@@ -112,7 +137,7 @@ export function AuthProvider({ children }) {
   const canSeeCost = !!user && (user.role === "admin" || user.role === "accountant" || !!user.can_view_cost);
 
   return (
-    <AuthContext.Provider value={{ user, loading, tenant, roles, refreshTenant: loadTenant, refreshRoles: loadRoles, login, logout, canAccess, canDo, canSeeCost }}>
+    <AuthContext.Provider value={{ user, loading, tenant, roles, refreshTenant: loadTenant, refreshRoles: loadRoles, login, loginWithGoogle, setPassword, hasPendingSecret, logout, canAccess, canDo, canSeeCost }}>
       {children}
     </AuthContext.Provider>
   );

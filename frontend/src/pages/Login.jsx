@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
-import { Delete } from "lucide-react";
+import { Eye, EyeOff } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import api, { formatApiError } from "@/lib/api";
 import { loginLogo } from "@/lib/brand";
@@ -23,77 +23,96 @@ const HERO_IMAGE = process.env.REACT_APP_HERO_IMAGE ||
 const LOGO = loginLogo();
 const LOGO_LIGHT = loginLogo(true);
 
+const GSI_SRC = "https://accounts.google.com/gsi/client";
+
+/** Google's sign-in script, loaded only when the server has a Google client id (Business setup, docs/LOGIN_SECURITY.md). */
+function loadGoogleScript() {
+  if (window.google?.accounts?.id) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    let s = document.querySelector(`script[src="${GSI_SRC}"]`);
+    if (!s) {
+      s = document.createElement("script");
+      s.src = GSI_SRC;
+      s.async = true;
+      s.defer = true;
+      document.head.appendChild(s);
+    }
+    s.addEventListener("load", () => resolve());
+    s.addEventListener("error", () => reject(new Error("Google sign-in could not load")));
+  });
+}
+
 export default function Login() {
-  const { user, login } = useAuth();
+  const { user, login, loginWithGoogle } = useAuth();
   const nav = useNavigate();
   const loc = useLocation();
-  const [selected, setSelected] = useState(null);
-  const [pin, setPin] = useState("");
+  const [identifier, setIdentifier] = useState("");
+  const [password, setPassword] = useState("");
+  const [show, setShow] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-
-  // Profiles come from the server. They used to be a hardcoded list, which meant
-  // renaming a role left real people unable to sign in at all.
-  const [cards, setCards] = useState([]);
-  const [loadingCards, setLoadingCards] = useState(true);
-  const [typedUser, setTypedUser] = useState("");
+  const [googleId, setGoogleId] = useState("");
+  const googleBox = useRef(null);
 
   useEffect(() => {
-    if (user) nav("/", { replace: true });
-  }, [user, nav]);
+    if (user) nav(user.must_set_password ? "/" : (loc.state?.from || "/"), { replace: true });
+  }, [user, nav, loc.state]);
 
+  // Sign in with Google appears once the company has set up a Google client id (GET /auth/config).
   useEffect(() => {
     let alive = true;
-    api.get("/auth/roles")
-      .then(({ data }) => { if (alive) setCards(Array.isArray(data) ? data : []); })
-      .catch(() => { if (alive) setCards([]); })
-      .finally(() => { if (alive) setLoadingCards(false); });
+    api.get("/auth/config", { skipCache: true })
+      .then(({ data }) => { if (alive) setGoogleId(data?.google_client_id || ""); })
+      .catch(() => {});
     return () => { alive = false; };
   }, []);
 
   useEffect(() => {
-    if (selected && pin.length === 4) {
-      doLogin();
-    }
+    if (!googleId || !googleBox.current) return;
+    let cancelled = false;
+    loadGoogleScript().then(() => {
+      if (cancelled || !googleBox.current) return;
+      window.google.accounts.id.initialize({
+        client_id: googleId,
+        callback: async ({ credential }) => {
+          setSubmitting(true);
+          setError("");
+          try {
+            const u = await loginWithGoogle(credential);
+            toast.success(`Welcome back, ${u.name}`);
+          } catch (e) {
+            setError(formatApiError(e.response?.data?.detail) || "Google sign-in failed");
+          } finally {
+            setSubmitting(false);
+          }
+        },
+      });
+      window.google.accounts.id.renderButton(googleBox.current, {
+        theme: "outline", size: "large", text: "signin_with", shape: "rectangular",
+        width: Math.min(googleBox.current.offsetWidth || 360, 400),
+      });
+    }).catch(() => { if (!cancelled) setGoogleId(""); });
+    return () => { cancelled = true; };
     // eslint-disable-next-line
-  }, [pin]);
+  }, [googleId]);
 
-  const doLogin = async () => {
-    if (!selected) return;
+  const submit = async (e) => {
+    e.preventDefault();
+    if (submitting) return;
+    const who = identifier.trim();
+    if (!who || !password) { setError("Enter your username (or email) and password."); return; }
     setSubmitting(true);
     setError("");
     try {
-      await login(selected.username, pin);
-      toast.success(`Welcome back, ${selected.name}`);
-      nav(loc.state?.from || "/", { replace: true });
-    } catch (e) {
-      setError(formatApiError(e.response?.data?.detail) || "Login failed");
-      setPin("");
+      const u = await login(who, password);
+      if (!u.must_set_password) toast.success(`Welcome back, ${u.name}`);
+    } catch (err) {
+      setError(formatApiError(err.response?.data?.detail) || "Sign-in failed");
+      setPassword("");
     } finally {
       setSubmitting(false);
     }
   };
-
-  const press = (k) => {
-    if (submitting) return;
-    setError("");
-    if (k === "del") setPin((p) => p.slice(0, -1));
-    else if (pin.length < 4) setPin((p) => p + k);
-  };
-
-  // The PIN pad is on-screen buttons, not a text input, so a physical keyboard
-  // did nothing unless a button happened to have mouse focus. Digits and
-  // Backspace/Delete now drive the same press() a click would.
-  useEffect(() => {
-    if (!selected) return;
-    const onKey = (e) => {
-      if (e.key >= "0" && e.key <= "9") press(e.key);
-      else if (e.key === "Backspace" || e.key === "Delete") press("del");
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line
-  }, [selected, submitting, pin]);
 
   return (
     <div className="min-h-screen flex bg-[var(--bg)] relative overflow-hidden">
@@ -146,135 +165,58 @@ export default function Login() {
             </>)}
           </div>
 
-          {!selected ? (
-            <div className="fadeup">
-              <h1 className="font-heading text-3xl font-bold tracking-tight text-[var(--ink)] mb-1">Welcome back</h1>
-              <p className="text-[var(--ink-2)] text-sm mb-8">Select your profile to continue</p>
-              {loadingCards ? (
-                <div className="text-sm text-[var(--ink-3)]">Loading profiles…</div>
-              ) : cards.length ? (
-                <div className="grid grid-cols-2 gap-3" data-testid="role-cards">
-                  {cards.map((r) => (
-                    <button
-                      key={r.username}
-                      onClick={() => { setSelected(r); setPin(""); setError(""); }}
-                      className="text-left p-4 rounded-xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--brand)] hover:-translate-y-0.5 transition-all duration-150 group"
-                      data-testid={`role-${r.username}`}
-                    >
-                      <div
-                        className="w-10 h-10 rounded-lg flex items-center justify-center text-white font-heading font-bold text-sm mb-3"
-                        style={{ background: r.color }}
-                      >
-                        {r.icon}
-                      </div>
-                      <div className="font-heading font-semibold text-[var(--ink)] text-[15px] leading-tight">{r.name}</div>
-                      <div className="text-[11px] text-[var(--ink-3)] uppercase tracking-wider mt-0.5">{r.subtitle}</div>
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                /* Server unreachable or no profiles yet — never strand the user
-                   on a screen with nothing to click. */
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const u = typedUser.trim().toLowerCase();
-                    if (u) { setSelected({ username: u, name: u, icon: u.slice(0, 2).toUpperCase(), color: "#3A3F3A", subtitle: "Sign in" }); setPin(""); }
-                  }}
-                  data-testid="username-fallback"
-                >
-                  <label className="block text-xs uppercase tracking-[0.16em] text-[var(--ink-3)] font-semibold mb-2">
-                    Username
-                  </label>
-                  <input
-                    value={typedUser}
-                    onChange={(e) => setTypedUser(e.target.value)}
-                    placeholder="e.g. admin"
-                    autoFocus
-                    className="w-full px-3 py-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-sm outline-none focus:border-[var(--brand)]"
-                    data-testid="username-input"
-                  />
-                  <button
-                    type="submit"
-                    className="mt-3 w-full py-2.5 rounded-lg bg-[var(--brand)] text-white text-sm font-semibold"
-                  >
-                    Continue
+          <div className="fadeup">
+            <h1 className="font-heading text-3xl font-bold tracking-tight text-[var(--ink)] mb-1">Welcome back</h1>
+            <p className="text-[var(--ink-2)] text-sm mb-8">Sign in with your username or email and your password.</p>
+            <form onSubmit={submit} className="space-y-4" data-testid="login-form" noValidate>
+              <div>
+                <label htmlFor="login-id" className="block text-xs uppercase tracking-[0.16em] text-[var(--ink-3)] font-semibold mb-2">
+                  Username or email
+                </label>
+                <input id="login-id" value={identifier} onChange={(e) => { setIdentifier(e.target.value); setError(""); }}
+                       autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoFocus
+                       className="w-full px-3 py-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-base sm:text-sm outline-none focus:border-[var(--brand)]"
+                       data-testid="username-input" />
+              </div>
+              <div>
+                <label htmlFor="login-password" className="block text-xs uppercase tracking-[0.16em] text-[var(--ink-3)] font-semibold mb-2">
+                  Password
+                </label>
+                <div className="relative">
+                  <input id="login-password" type={show ? "text" : "password"} value={password}
+                         onChange={(e) => { setPassword(e.target.value); setError(""); }} autoComplete="current-password"
+                         className="w-full px-3 py-3 pr-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-base sm:text-sm outline-none focus:border-[var(--brand)]"
+                         data-testid="password-input" />
+                  <button type="button" onClick={() => setShow((v) => !v)} aria-label={show ? "Hide password" : "Show password"}
+                          className="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 grid place-items-center text-[var(--ink-3)] hover:text-[var(--ink)]">
+                    {show ? <EyeOff size={17} /> : <Eye size={17} />}
                   </button>
-                </form>
-              )}
-              <div className="mt-8 text-xs text-[var(--ink-3)] text-center">
-                Ask your administrator for your PIN.
-              </div>
-            </div>
-          ) : (
-            <div className="fadeup">
-              <button
-                onClick={() => { setSelected(null); setPin(""); setError(""); }}
-                className="text-xs text-[var(--ink-3)] hover:text-[var(--ink)] mb-6"
-                data-testid="back-to-roles"
-              >
-                ← Switch profile
-              </button>
-              <div className="flex items-center gap-3 mb-6">
-                <div
-                  className="w-12 h-12 rounded-xl flex items-center justify-center text-white font-heading font-bold"
-                  style={{ background: selected.color }}
-                >
-                  {selected.icon}
                 </div>
-                <div>
-                  <div className="font-heading text-xl font-bold text-[var(--ink)] tracking-tight">{selected.name}</div>
-                  <div className="text-xs text-[var(--ink-3)]">{selected.subtitle}</div>
-                </div>
+                <p className="mt-2 text-xs text-[var(--ink-3)]">Still have a 4-digit PIN? Enter it here once and you will be asked to choose a password.</p>
               </div>
-
-              <div className="mb-2 text-xs uppercase tracking-[0.16em] text-[var(--ink-3)] font-semibold">Enter 4-digit PIN</div>
-              <div className="flex gap-3 mb-6" data-testid="pin-dots">
-                {[0, 1, 2, 3].map((i) => (
-                  <div
-                    key={i}
-                    className={`flex-1 h-14 rounded-lg border-2 flex items-center justify-center font-heading font-bold text-2xl ${
-                      pin.length > i
-                        ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand)] pin-dot-active"
-                        : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-3)]"
-                    }`}
-                  >
-                    {pin.length > i ? "●" : ""}
-                  </div>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                {["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "del"].map((k, idx) => (
-                  <button
-                    key={k || `pin-key-spacer-${idx}`}
-                    onClick={() => k && press(k)}
-
-                    disabled={!k || submitting}
-                    className={`h-14 rounded-lg font-heading font-semibold text-xl transition-all ${
-                      k === ""
-                        ? "invisible"
-                        : k === "del"
-                        ? "bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-[var(--ink-2)] border border-[var(--border)] flex items-center justify-center"
-                        : "bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--ink)] border border-[var(--border)] hover:border-[var(--brand)] active:scale-95"
-                    }`}
-                    data-testid={`pin-key-${k || "spacer"}`}
-                  >
-                    {k === "del" ? <Delete size={18} /> : k}
-                  </button>
-                ))}
-              </div>
-
               {error && (
-                <div className="mt-6 p-3 rounded-lg bg-[var(--danger-soft)] border border-[var(--danger)]/20 text-[var(--danger)] text-sm" data-testid="login-error">
+                <div role="alert" className="p-3 rounded-lg bg-[var(--danger-soft)] border border-[var(--danger)]/20 text-[var(--danger)] text-sm" data-testid="login-error">
                   {error}
                 </div>
               )}
-              {submitting && (
-                <div className="mt-4 text-center text-sm text-[var(--ink-3)]">Signing in…</div>
-              )}
+              <button type="submit" disabled={submitting}
+                      className="w-full py-3 rounded-lg bg-[var(--brand)] text-white text-sm font-semibold disabled:opacity-60" data-testid="login-submit">
+                {submitting ? "Signing in…" : "Sign in"}
+              </button>
+            </form>
+            {googleId && (
+              <div className="mt-6" data-testid="google-signin">
+                <div className="flex items-center gap-3 text-xs text-[var(--ink-3)] mb-4">
+                  <span className="flex-1 h-px bg-[var(--border)]" /> or <span className="flex-1 h-px bg-[var(--border)]" />
+                </div>
+                <div ref={googleBox} className="flex justify-center min-h-[44px]" />
+                <p className="mt-2 text-[11px] text-center text-[var(--ink-3)]">Works with the Gmail address on your staff account.</p>
+              </div>
+            )}
+            <div className="mt-8 text-xs text-[var(--ink-3)] text-center">
+              Forgot your password? Ask your administrator for a temporary one.
             </div>
-          )}
+          </div>
         </div>
       </div>
     </div>

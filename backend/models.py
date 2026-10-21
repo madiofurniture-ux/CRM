@@ -83,7 +83,10 @@ class UserBase(BaseModel):
 
 
 class UserCreate(UserBase):
-    pin: str  # 4-digit PIN
+    # A temporary password (the person chooses their own at first sign-in). `pin` is the older way and
+    # still accepted: a PIN account also chooses a password at first sign-in.
+    password: Optional[str] = Field(default=None, max_length=128)
+    pin: Optional[str] = Field(default=None, max_length=64)
 
 
 class UserUpdate(BaseModel):
@@ -93,6 +96,7 @@ class UserUpdate(BaseModel):
     color: Optional[str] = None
     pages: Optional[List[str]] = None
     pin: Optional[str] = None
+    password: Optional[str] = Field(default=None, max_length=128)   # temporary: must be changed at next sign-in
     team_id: Optional[str] = None
     role_id: Optional[str] = None
     phone: Optional[str] = None
@@ -115,16 +119,29 @@ class UserPublic(UserBase):
     created_at: str
     # Computed at sign-in: true when this person has no valid Role, so every module is closed to them.
     needs_role: bool = False
+    # True while this session must choose a password before anything else (auth.password_setup_required).
+    must_set_password: bool = False
 
 
 class LoginRequest(BaseModel):
-    username: str = Field(max_length=64)
-    pin: str = Field(max_length=64)
+    username: str = Field(max_length=120)        # username, or the email on the staff account
+    password: Optional[str] = Field(default=None, max_length=128)
+    pin: Optional[str] = Field(default=None, max_length=64)   # an account that has not chosen a password yet
 
 
 class LoginResponse(BaseModel):
     token: str
     user: UserPublic
+    must_set_password: bool = False
+
+
+class PasswordSet(BaseModel):
+    current: str = Field(default="", max_length=128)        # the PIN or password the account has now
+    new_password: str = Field(max_length=128)
+
+
+class GoogleSignIn(BaseModel):
+    credential: str = Field(max_length=8192)                 # the ID token from Google Identity Services
 
 
 # ------- Visitors -------

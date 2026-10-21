@@ -36,7 +36,15 @@ import uuid
 
 # Same overrides as test_api_e2e.py: the CI job seeds throwaway PINs (seed.py never
 # hardcodes one) and passes them in; run by hand, SEED_PINS=Admin:1234 matches the default.
-ADMIN = {"username": os.environ.get("E2E_ADMIN_USER", "admin"), "pin": os.environ.get("E2E_ADMIN_PIN", "1234")}
+ADMIN = {"username": os.environ.get("E2E_ADMIN_USER", "admin"), "pin": os.environ.get("E2E_ADMIN_PIN", "1234"),
+         "password": os.environ.get("E2E_ADMIN_PASSWORD", "")}
+_passwords = {}
+
+
+def signin(base, creds):
+    """Password, or the PIN once and then a new password, as a person signs in now (e2e_signin.py)."""
+    import e2e_signin
+    return e2e_signin.signin(lambda path, body, token: call(base, "POST", path, body, token), creds, _passwords)
 TODAY = datetime.date.today().isoformat()
 
 # endpoint -> key holding the list, or None when the body is itself a list
@@ -236,8 +244,7 @@ def create_tenant(base, root_token, label):
     s, t = call(base, "POST", "/api/tenants", {"name": name}, root_token)
     if s != 200 or not t or "admin_username" not in t:
         return None, f"could not create tenant '{name}' ({s})"
-    s, lg = call(base, "POST", "/api/auth/login",
-                 {"username": t["admin_username"], "pin": str(t["admin_pin"])})
+    s, lg = signin(base, {"username": t["admin_username"], "pin": str(t["admin_pin"])})
     if s != 200:
         return None, f"tenant '{name}' admin cannot log in ({s})"
     return {"token": lg["token"], "id": t["tenant"]["id"], "name": name}, None
@@ -251,7 +258,7 @@ def main():
 
     print(f"Tenant isolation across the API\ntarget: {base}\n")
 
-    s, d = call(base, "POST", "/api/auth/login", ADMIN)
+    s, d = signin(base, ADMIN)
     if s != 200:
         print(f"  cannot authenticate as admin ({s}). Set SEED_PINS so admin/1234 exists.")
         return 1

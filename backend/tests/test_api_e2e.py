@@ -22,10 +22,15 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # backend/, for tenancy.WORKFLOW_ENTITIES
+sys.path.insert(0, str(Path(__file__).resolve().parent))       # tests/, for e2e_signin
+import e2e_signin  # noqa: E402
 
 BASE = "http://127.0.0.1:8000"
-ADMIN = {"username": os.environ.get("E2E_ADMIN_USER","admin"), "pin": os.environ.get("E2E_ADMIN_PIN","1234")}
-USER = {"username": os.environ.get("E2E_USER_USER","mf"), "pin": os.environ.get("E2E_USER_PIN","2222")}
+ADMIN = {"username": os.environ.get("E2E_ADMIN_USER","admin"), "pin": os.environ.get("E2E_ADMIN_PIN","1234"),
+         "password": os.environ.get("E2E_ADMIN_PASSWORD", "")}
+USER = {"username": os.environ.get("E2E_USER_USER","mf"), "pin": os.environ.get("E2E_USER_PIN","2222"),
+        "password": os.environ.get("E2E_USER_PASSWORD", "")}
+_passwords = {}   # username -> the password this run chose for it (the PIN works only once)
 PALETTE_KEYS = ["brand", "blue", "moss", "warn", "danger", "purple", "teal", "pink"]  # must match server.py
 
 _pass, _fail, _skip = 0, 0, 0
@@ -51,6 +56,11 @@ def call(method, path, body=None, token=None, timeout=60):
             return e.code, raw[:200]
     except Exception as e:                                   # noqa: BLE001
         return 0, f"{type(e).__name__}: {e}"
+
+
+def signin(creds):
+    """Sign in as a person does now: password, or the PIN once and then a new password (e2e_signin.py)."""
+    return e2e_signin.signin(lambda path, body, token: call("POST", path, body, token=token), creds, _passwords)
 
 
 def check(name, cond, detail=""):
@@ -84,7 +94,7 @@ def main():
         print("\nServer not reachable — aborting.")
         sys.exit(1)
 
-    s, d = call("POST", "/api/auth/login", ADMIN)
+    s, d = signin(ADMIN)
     got_tok = isinstance(d, dict) and bool(d.get("token"))
     check("admin can log in", s == 200 and got_tok, f"got {s} {str(d)[:90]}")
     if not got_tok:
@@ -95,7 +105,7 @@ def main():
     # F14: a non-admin needs a Role. The seeded role logins start without one, so until an administrator
     # runs the one-click migration they can sign in and open nothing; after it they have what their screens showed.
     section("Accounts need a Role (F14)")
-    s, d = call("POST", "/api/auth/login", USER)
+    s, d = signin(USER)
     pre_tok = d.get("token") if (s == 200 and isinstance(d, dict)) else None
     if pre_tok:
         check("the sign-in tells a Role-less account it has no Role", d["user"].get("needs_role") is True, str(d["user"].get("needs_role")))
@@ -109,7 +119,7 @@ def main():
         s, done = call("POST", "/api/admin/role-migration", {"apply": True, "include_review": True}, token=admin_tok)
         check("applying the migration assigns Roles", s == 200 and done.get("applied") is True and done.get("assigned"), str(done)[:120])
 
-    s, d = call("POST", "/api/auth/login", USER)
+    s, d = signin(USER)
     user_tok = d.get("token") if (s == 200 and isinstance(d, dict)) else None
     if user_tok:
         check("after the migration the account has a Role", d["user"].get("needs_role") is False and bool(d["user"].get("role_id")))
@@ -123,26 +133,15 @@ def main():
     s, _ = call("GET", "/api/inventory")
     check("unauthenticated request is rejected", s in (401, 403), f"got {s}")
 
-    # The login screen reads its profiles from here. When these were hardcoded in
-    # the frontend, renaming the roles left everyone unable to sign in.
+    # The login screen used to list every account (tiles); it no longer tells anyone which usernames exist.
     s, roles = call("GET", "/api/auth/roles")
-    check("login profiles are readable before sign-in", s == 200 and isinstance(roles, list),
-          f"got {s} {str(roles)[:70]}")
-    if isinstance(roles, list):
-        check("every seeded role has a login tile", len(roles) >= 7, f"got {len(roles)}")
-        names = {r.get("username") for r in roles}
-        check("the seven role logins are offered",
-              {"promoter", "admin", "mf", "map", "mdw", "accounting", "reception"} <= names,
-              f"missing {sorted({'promoter','admin','mf','map','mdw','accounting','reception'} - names)}")
-        # Logins are roles, not people — no personal names may reappear here.
-        check("no personal-name logins remain",
-              not (names & {"raghu", "nenmu", "gowtham"}),
-              f"found {sorted(names & {'raghu', 'nenmu', 'gowtham'})}")
-        leaked = {k for r in roles for k in r if k in ("pin", "pin_hash", "pages", "id", "tenant_id")}
-        check("the public profile list leaks nothing sensitive", not leaked, f"exposed {sorted(leaked)}")
-        check("every tile can be rendered",
-              all(r.get("username") and r.get("name") and r.get("icon") for r in roles),
-              "a tile is missing username/name/icon")
+    check("the login screen lists no accounts", s == 200 and roles == [], f"got {s} {str(roles)[:70]}")
+    s, cfg = call("GET", "/api/auth/config")
+    check("the login screen's settings are readable before sign-in",
+          s == 200 and isinstance(cfg, dict) and cfg.get("password_min_length") == 10, f"got {s} {str(cfg)[:70]}")
+    if ADMIN["username"] in _passwords and ADMIN.get("pin"):
+        s, _ = call("POST", "/api/auth/login", {"username": ADMIN["username"], "pin": ADMIN["pin"]})
+        check("a PIN stops working once the password is chosen", s == 401, f"got {s}")
 
     # ── every route returns 200 ────────────────────────────────────────
     section("All endpoints respond")
@@ -522,8 +521,7 @@ def main():
         try:
             check("a new colleague joins the admin's tenant", bool(nu.get("tenant_id")),
                   "tenant_id missing — this user would see a blank app")
-            s2, lg = call("POST", "/api/auth/login",
-                          {"username": "zze2eprobe", "pin": "4321"})
+            s2, lg = signin({"username": "zze2eprobe", "pin": "4321"})
             check("the new colleague can sign in", s2 == 200 and bool((lg or {}).get("token")),
                   f"got {s2}")
             if (lg or {}).get("token"):
@@ -531,10 +529,6 @@ def main():
                 check("the new colleague actually sees data",
                       s3 == 200 and isinstance(inv, list) and len(inv) > 0,
                       f"got {s3} with {len(inv) if isinstance(inv, list) else '?'} rows")
-            s4, rl = call("GET", "/api/auth/roles")
-            check("the new colleague appears on the login screen",
-                  any(r.get("username") == "zze2eprobe" for r in (rl or [])),
-                  "missing from /auth/roles")
         finally:
             call("DELETE", f"/api/auth/users/{nu['id']}", token=admin_tok)
     else:

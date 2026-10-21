@@ -65,10 +65,10 @@ def test_a_deactivated_account_cannot_sign_in(api):
         assert "deactivated" in r.json()["detail"].lower()
         assert "token" not in r.text
     # The wrong PIN still gets the same generic answer for everyone: a deactivated
-    # account is only revealed to someone who knows its PIN.
+    # account is only revealed to someone who knows its PIN (or password).
     for who in ("gone-worker", "worker", "nobody"):
         r = login(api, who, "0000")
-        assert (r.status_code, r.json()["detail"]) == (401, "Invalid username or PIN"), who
+        assert (r.status_code, r.json()["detail"]) == (401, "Invalid username or password"), who
 
 
 def test_active_and_legacy_accounts_still_sign_in(api):
@@ -108,10 +108,11 @@ def test_a_deactivated_admin_is_denied_by_the_permission_engine_too():
     assert perm.can({"role": "admin"}, [], "leads", "view") is True        # legacy admin without the key
 
 
-def test_the_login_screen_does_not_offer_deactivated_people(api):
-    names = {r["username"] for r in api.get("/api/auth/roles").json()}
-    assert {"boss", "worker", "legacy"} <= names
-    assert not names & {"gone-admin", "gone-worker"}
+def test_the_login_screen_lists_nobody(api):
+    # The profile tiles told anyone who opened the login screen which usernames to guess at; staff now
+    # type their username or email (test_login_security). The route stays, empty, for older app copies.
+    r = api.get("/api/auth/roles")
+    assert r.status_code == 200 and r.json() == []
 
 
 def test_authority_comes_from_the_database_not_the_token(api):

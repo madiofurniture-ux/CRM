@@ -5,7 +5,7 @@
     python tools/role_migration_report.py preview.json > report.md
 
     # or in one step, straight from a running server (signs in, then makes ONE read-only GET; applies nothing)
-    export CRM_ADMIN_USER=...  CRM_ADMIN_PIN=...        # an administrator you approve for this; never put them in a file or in chat
+    export CRM_ADMIN_USER=...  CRM_ADMIN_PASSWORD=...   # an administrator you approve for this; never put them in a file or in chat
     python tools/role_migration_report.py --fetch https://<api> --without-delete > report.md
 
     # the accounts the code itself seeds (mf, map, mdw, accounting, reception), as a stand-in
@@ -66,9 +66,10 @@ def fetch_plan(base: str, without_delete: bool) -> dict:
     requests are POST /api/auth/login and GET /api/admin/role-migration."""
     import os
     import urllib.request
-    user, pin = os.environ.get("CRM_ADMIN_USER", ""), os.environ.get("CRM_ADMIN_PIN", "")
-    if not user or not pin:
-        raise SystemExit("Set CRM_ADMIN_USER and CRM_ADMIN_PIN in the environment (not on the command line).")
+    user = os.environ.get("CRM_ADMIN_USER", "")
+    secret = os.environ.get("CRM_ADMIN_PASSWORD", "") or os.environ.get("CRM_ADMIN_PIN", "")
+    if not user or not secret:
+        raise SystemExit("Set CRM_ADMIN_USER and CRM_ADMIN_PASSWORD in the environment (not on the command line).")
     base = base.rstrip("/")
 
     def call(method, path, body=None, token=None):
@@ -77,7 +78,10 @@ def fetch_plan(base: str, without_delete: bool) -> dict:
         with urllib.request.urlopen(req, timeout=60) as r:
             return json.loads(r.read().decode())
 
-    token = call("POST", "/api/auth/login", {"username": user, "pin": pin})["token"]
+    signed = call("POST", "/api/auth/login", {"username": user, "password": secret})
+    if signed.get("must_set_password"):
+        raise SystemExit("That account must choose its password first: sign in to the CRM once, then rerun.")
+    token = signed["token"]
     return call("GET", "/api/admin/role-migration" + ("?without_delete=true" if without_delete else ""), token=token)
 
 
@@ -95,7 +99,7 @@ def main(argv=None) -> int:
     ap.add_argument("preview", nargs="?", help="JSON saved from GET /api/admin/role-migration")
     ap.add_argument("--seeded", action="store_true", help="use the accounts the code seeds instead of a saved preview")
     ap.add_argument("--without-delete", action="store_true")
-    ap.add_argument("--fetch", metavar="BASE_URL", help="read the preview from a running server (needs CRM_ADMIN_USER / CRM_ADMIN_PIN)")
+    ap.add_argument("--fetch", metavar="BASE_URL", help="read the preview from a running server (needs CRM_ADMIN_USER / CRM_ADMIN_PASSWORD)")
     args = ap.parse_args(argv)
     if args.fetch:
         print(render(fetch_plan(args.fetch, args.without_delete), "Role migration preview: live accounts"))

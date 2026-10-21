@@ -22,7 +22,7 @@ from datetime import datetime, timedelta
 import tenancy
 import permissions as perm
 import lifecycle as lc
-from auth import get_current_user
+from auth import get_current_user, NO_SECRETS
 from models_hr import (
     new_id, now_iso, attendance_status, overlap_days, STANDARD_DAY_HOURS,
     AttendanceLogCreate, PayrollPeriodCreate, PayrollStatusUpdate,
@@ -320,7 +320,7 @@ async def _calculate_payroll(db, user: dict, payload: PayrollPeriodCreate, *, pe
     # does the same for the same collection.
     tid = tenancy.tenant_of(user) or "__no_tenant__"
     employee = await db.users.find_one(
-        {"id": payload.employee_id, "tenant_id": tid}, {"_id": 0, "pin_hash": 0})
+        {"id": payload.employee_id, "tenant_id": tid}, NO_SECRETS)
     if not employee:
         raise HTTPException(status_code=404, detail=f"Unknown employee_id: {payload.employee_id!r}")
 
@@ -520,7 +520,7 @@ async def payroll_import_attendance(period_id: str, payload: ImportAttendanceReq
 
     tid = tenancy.tenant_of(user) or "__no_tenant__"
     employee = await db.users.find_one(
-        {"id": period["employee_id"], "tenant_id": tid}, {"_id": 0, "pin_hash": 0})
+        {"id": period["employee_id"], "tenant_id": tid}, NO_SECRETS)
     working_days = period.get("working_days_in_period") or max(
         1, (datetime.fromisoformat(period["period_end"]).date()
             - datetime.fromisoformat(period["period_start"]).date()).days + 1)

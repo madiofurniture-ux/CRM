@@ -195,6 +195,10 @@ jobs:
     env:
       E2E_ADMIN_PIN: ${{ secrets.STAGING_E2E_ADMIN_PIN }}
       E2E_USER_PIN: ${{ secrets.STAGING_E2E_USER_PIN }}
+      # Staff sign in with passwords now (a PIN works once, to choose one): the smoke test signs in with these,
+      # or switches the PIN accounts over to them on its first run (docs/LOGIN_SECURITY.md).
+      E2E_ADMIN_PASSWORD: ${{ secrets.STAGING_E2E_ADMIN_PASSWORD }}
+      E2E_USER_PASSWORD: ${{ secrets.STAGING_E2E_USER_PASSWORD }}
       READY_TOKEN: ${{ secrets.STAGING_READY_TOKEN }}
     steps:
       - uses: actions/checkout@v4
@@ -203,7 +207,7 @@ jobs:
           sparse-checkout: backend/tests
       - name: Staging smoke test (synthetic data only)
         run: |
-          if [ -z "$E2E_ADMIN_PIN" ] || [ -z "$E2E_USER_PIN" ]; then
-            echo "::notice::STAGING_E2E_ADMIN_PIN / STAGING_E2E_USER_PIN not set: smoke test skipped."; exit 0
+          if [ -z "$E2E_ADMIN_PASSWORD" ] || [ -z "$E2E_USER_PASSWORD" ]; then
+            echo "::notice::STAGING_E2E_ADMIN_PASSWORD / STAGING_E2E_USER_PASSWORD not set: smoke test skipped."; exit 0
           fi
           python3 backend/tests/staging_smoke.py --base "${{ inputs.api_url }}"

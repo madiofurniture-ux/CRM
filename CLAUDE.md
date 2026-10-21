@@ -187,6 +187,12 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`birth_date`, `anniversary`, `special_dates`, deliberately outside the models so form saves never touch them),
   photos (`profile_photos`), links between people (`people_links`), dashboard calendar
   (`GET /people/upcoming-dates`). `backend/people.py`, `PersonProfilePanel`, `SpecialDatesWidget`.
+- Sign-in (`docs/LOGIN_SECURITY.md`): username or email + password (10+ letters and numbers, `auth.password_problem`), or
+  Sign in with Google (`GOOGLE_CLIENT_ID`, `POST /auth/google`, verified email = the staff account's email). A 4-digit
+  PIN works once: that session (`amr=pin`, or a temporary password `must_change_password`) may only
+  `POST /auth/set-password` (`auth.password_setup_required`), which deletes the PIN. The login screen lists no accounts
+  (`/auth/roles` = []). Never return a user without `auth.public_user` / `auth.NO_SECRETS`. Tests run with
+  `ALLOW_PIN_SESSIONS` on unless a module sets `STRICT_PASSWORDS = True`; HTTP scripts sign in via `tests/e2e_signin.py`.
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 

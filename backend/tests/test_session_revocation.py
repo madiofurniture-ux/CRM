@@ -70,7 +70,7 @@ def test_a_new_pin_ends_the_old_sessions(api):
     assert client.put("/api/auth/users/u1", json={"pin": "9876"}, headers=boss).status_code == 200
 
     gone = client.get("/api/auth/me", headers=_bearer(old))
-    assert gone.status_code == 401 and "PIN" in gone.json()["detail"]
+    assert gone.status_code == 401 and "sign in again" in gone.json()["detail"].lower()
     assert _login(client, "worker", PIN).status_code == 401                # the old PIN no longer works
     fresh = _login(client, "worker", "9876")
     assert fresh.status_code == 200

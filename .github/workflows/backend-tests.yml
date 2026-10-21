@@ -54,6 +54,10 @@ jobs:
           export E2E_ADMIN_PIN=$(python -c "import secrets; print(secrets.randbelow(9000) + 1000)")
           export E2E_USER_PIN=$(python -c "import secrets; print(secrets.randbelow(9000) + 1000)")
           export SEED_PINS="Admin:${E2E_ADMIN_PIN},MF:${E2E_USER_PIN}"
+          # A PIN works once: the first script signs in with it and chooses these passwords
+          # (docs/LOGIN_SECURITY.md), so the scripts after it sign in with the password.
+          export E2E_ADMIN_PASSWORD="Ci$(python -c "import secrets; print(secrets.token_hex(8))")a1"
+          export E2E_USER_PASSWORD="Ci$(python -c "import secrets; print(secrets.token_hex(8))")b2"
           python tests/run_local_server.py --port 8899 &
           for i in $(seq 1 30); do
             curl -sf http://127.0.0.1:8899/ >/dev/null 2>&1 && break
