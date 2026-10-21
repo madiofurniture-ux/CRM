@@ -1,19 +1,23 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useRef, useState, useMemo } from "react";
 import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
 import api from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
-import { Check, Calendar, User, Trash2, X, Pencil } from "lucide-react";
+import { Check, Calendar, User, Trash2, X, Pencil, FolderKanban, Search } from "lucide-react";
 import { toast } from "sonner";
 import { Link, useSearchParams } from "react-router-dom";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import StaffPicker from "@/components/StaffPicker";
 import PicklistSelect from "@/components/PicklistSelect";
+import SearchSelect from "@/components/SearchSelect";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 
 const REMIND = [["", "No reminder"], [0, "At the time"], [5, "5 minutes before"], [10, "10 minutes before"],
   [15, "15 minutes before"], [30, "30 minutes before"], [60, "1 hour before"], [120, "2 hours before"]];
 const PRIORITIES = ["Low", "Medium", "High"];
+// What a task is about: a customer (and optionally one of their projects), any project, or an architect.
+const LINK_MODES = [["customer", "Customer"], ["project", "Project"], ["architect", "Architect"]];
+const modeFor = (t) => (t.architect_id ? "architect" : t.project_id && !t.customer_id ? "project" : "customer");
 
 export default function Tasks() {
   const [rows, setRows] = useState([]);
@@ -24,8 +28,17 @@ export default function Tasks() {
   const [show, setShow] = useState(false);
   const [saving, setSaving] = useState(false);
   const empty = { title: "", priority: "Medium", due_date: todayIST(), due_time: "", remind_minutes: 15, assigned_to: "", category: "General", division: "", notes: "", done: false,
-                  customer_id: "", project_id: "", ref: "", ref_type: "", linked_entity_name: "" };
+                  customer_id: "", project_id: "", ref: "", ref_type: "", linked_entity_name: "", architect_id: "", architect_name: "" };
   const [form, setForm] = useState(empty);
+  const [linkMode, setLinkMode] = useState("customer");
+  const [architects, setArchitects] = useState(null);     // loaded the first time the Architect link is used
+  useEffect(() => {
+    if (!show || linkMode !== "architect" || architects) return;
+    api.get("/architects").then(({ data }) => setArchitects(data || [])).catch(() => setArchitects([]));
+  }, [show, linkMode, architects]);
+  const architectOptions = useMemo(() => (architects || []).map((a) => ({
+    id: a.id, label: (a.type === "Architect" ? "Ar. " : "") + a.name, sub: [a.firm, a.phone].filter(Boolean).join(" · "),
+  })), [architects]);
 
   const [searchParams, setSearchParams] = useSearchParams();
   const load = async () => { const { data } = await api.get("/tasks"); setRows(data); };
@@ -39,6 +52,7 @@ export default function Tasks() {
     ["new", "customer_id", "project_id"].forEach((k) => searchParams.delete(k));
     setSearchParams(searchParams, { replace: true });
     setForm({ ...empty, customer_id, project_id, ...(project_id ? { ref: project_id, ref_type: "project" } : {}) });
+    setLinkMode(project_id && !customer_id ? "project" : "customer");
     setShow(true);
     if (project_id && !customer_id) {
       api.get(`/projects/${project_id}/context`).then(({ data }) => setForm((f) => ({
@@ -50,7 +64,16 @@ export default function Tasks() {
   const onPick = ({ customer, project }) => setForm((f) => ({
     ...f, customer_id: customer?.id || "", project_id: project?.id || "",
     ref: project?.id || "", ref_type: project ? "project" : "",
-    linked_entity_name: customer?.name || "",
+    linked_entity_name: customer?.name || "", architect_id: "", architect_name: "",
+  }));
+  // Any project, whether or not it has a customer yet; the server fills the customer from the project.
+  const onPickProject = (p) => setForm((f) => ({
+    ...f, project_id: p?.id || "", customer_id: "", ref: p?.id || "", ref_type: p ? "project" : "",
+    linked_entity_name: p ? (p.customer || p.project_name || p.project_no || "") : "", architect_id: "", architect_name: "",
+  }));
+  const onPickArchitect = (id, opt) => setForm((f) => ({
+    ...f, architect_id: id || "", architect_name: opt?.label || "",
+    ...(id ? { customer_id: "", project_id: "", ref: "", ref_type: "", linked_entity_name: "" } : {}),
   }));
 
   const filtered = useMemo(() => {
@@ -86,6 +109,7 @@ export default function Tasks() {
   const openEdit = (t) => {
     setEditing(t);
     setForm({ ...empty, ...Object.fromEntries(Object.keys(empty).map((k) => [k, t[k] ?? empty[k]])) });
+    setLinkMode(modeFor(t));
     setShow(true);
   };
   const close = () => { setShow(false); setEditing(null); };
@@ -96,7 +120,7 @@ export default function Tasks() {
       <Topbar
         title="Tasks"
         subtitle={`${counts.open} open · ${counts.overdue} overdue · ${counts.today} due today`}
-        onAdd={() => { setEditing(null); setForm(empty); setShow(true); }}
+        onAdd={() => { setEditing(null); setForm(empty); setLinkMode("customer"); setShow(true); }}
         addLabel="New Task"
       />
       <div className="p-6" data-testid="tasks-page">
@@ -148,6 +172,7 @@ export default function Tasks() {
                     {t.division && <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--ink-2)]">{t.division}</span>}
                     {t.customer_id && <Link to={`/customers/${t.customer_id}`} className="text-[var(--brand)] hover:underline">{t.linked_entity_name || "Customer"}</Link>}
                     {(t.project_id || (t.ref_type === "project" && t.ref)) && <Link to={`/projects/${t.project_id || t.ref}`} className="text-[var(--brand)] hover:underline">Project</Link>}
+                    {t.architect_id && <Link to="/architects" className="text-[var(--brand)] hover:underline" data-testid={`task-architect-${t.id}`}>{t.architect_name || "Architect"}</Link>}
                   </div>
                 </div>
                 <StageBadge stage={t.priority} />
@@ -173,8 +198,27 @@ export default function Tasks() {
                 <input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)]" data-testid="task-title" />
               </div>
               <div className="col-span-2">
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Customer &amp; project (optional)</label>
-                <CustomerProjectPicker customerId={form.customer_id} projectId={form.project_id} onChange={onPick} testid="task-cpp" compact />
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)]">Linked to (optional)</span>
+                  <div role="tablist" aria-label="Link the task to" className="inline-flex rounded-lg bg-[var(--surface-2)] p-0.5">
+                    {LINK_MODES.map(([m, label]) => (
+                      <button key={m} type="button" role="tab" aria-selected={linkMode === m} onClick={() => setLinkMode(m)}
+                              className={`px-2.5 py-1 text-xs rounded-md font-medium ${linkMode === m ? "bg-white shadow-sm text-[var(--ink)]" : "text-[var(--ink-2)]"}`}
+                              data-testid={`task-link-${m}`}>{label}</button>
+                    ))}
+                  </div>
+                </div>
+                {linkMode === "customer" && (
+                  <CustomerProjectPicker customerId={form.customer_id} projectId={form.project_id} onChange={onPick} testid="task-cpp" compact
+                                         onProjectWithoutCustomer={(p) => { onPickProject(p); setLinkMode("project"); }} />
+                )}
+                {linkMode === "project" && <ProjectSearch projectId={form.project_id} onPick={onPickProject} />}
+                {linkMode === "architect" && (
+                  architects === null ? <div className="text-xs text-[var(--ink-3)] py-2">Loading architects…</div> : (
+                    <SearchSelect options={architectOptions} value={form.architect_id} onChange={onPickArchitect}
+                                  placeholder="Pick an architect" emptyLabel="No architect matches" testId="task-architect" />
+                  )
+                )}
               </div>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Priority</label>
@@ -206,7 +250,7 @@ export default function Tasks() {
                 <textarea rows={2} value={form.notes || ""} onChange={(e) => setForm({ ...form, notes: e.target.value })}
                           className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="task-notes" />
               </div>
-              <div>
+              <div className="col-span-2 sm:col-span-1">
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Due date</label>
                 <div className="flex gap-2">
                   <input type="date" value={form.due_date} onChange={(e) => setForm({ ...form, due_date: e.target.value })} className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" aria-label="Due date" />
@@ -235,5 +279,68 @@ export default function Tasks() {
         </div>
       )}
     </>
+  );
+}
+
+
+/** Find any project by name, number, customer, phone or site and link the task to it. */
+function ProjectSearch({ projectId, onPick }) {
+  const [q, setQ] = useState("");
+  const [rows, setRows] = useState([]);
+  const [open, setOpen] = useState(false);
+  const [picked, setPicked] = useState(null);
+  const timer = useRef(null);
+
+  useEffect(() => {                       // editing: show the linked project's name
+    if (!projectId) { setPicked(null); return; }
+    if (picked?.id === projectId) return;
+    api.get(`/projects/${projectId}/context`)
+      .then(({ data }) => setPicked({ id: projectId, ...(data.project || {}) }))
+      .catch(() => setPicked({ id: projectId, project_name: "Linked project" }));
+  }, [projectId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const search = (v) => {
+    setQ(v);
+    clearTimeout(timer.current);
+    if (!v.trim()) { setRows([]); setOpen(false); return; }
+    timer.current = setTimeout(() => {
+      api.get(`/projects/search?q=${encodeURIComponent(v.trim())}`)
+        .then(({ data }) => { setRows((data || []).slice(0, 12)); setOpen(true); })
+        .catch(() => { setRows([]); setOpen(true); });
+    }, 250);
+  };
+
+  if (picked && projectId) {
+    return (
+      <div className="rounded-lg border border-[var(--border)] px-3 py-2 flex items-center justify-between gap-2" data-testid="task-project-selected">
+        <div className="min-w-0">
+          <div className="text-sm font-medium truncate"><FolderKanban size={12} className="inline mr-1 -mt-0.5" />{picked.project_name || picked.project_no || "Project"}
+            {picked.project_no && <span className="ml-2 text-[11px] font-mono text-[var(--ink-3)]">{picked.project_no}</span>}</div>
+          <div className="text-xs text-[var(--ink-3)] truncate">{[picked.customer, picked.site_address].filter(Boolean).join(" · ") || "No customer linked yet"}</div>
+        </div>
+        <button type="button" onClick={() => { setPicked(null); onPick(null); }} aria-label="Remove project" className="text-[var(--ink-3)] hover:text-[var(--ink)]" data-testid="task-project-clear"><X size={14} /></button>
+      </div>
+    );
+  }
+  return (
+    <div className="relative">
+      <div className="rounded-lg border border-[var(--border)] flex items-center gap-2 px-3 py-2">
+        <Search size={14} className="text-[var(--ink-3)]" />
+        <input value={q} onChange={(e) => search(e.target.value)} placeholder="Project — name, number, customer, site…"
+               className="flex-1 bg-transparent outline-none text-sm min-w-0" aria-label="Search project" data-testid="task-project-search" />
+      </div>
+      {open && (
+        <div className="absolute z-30 mt-1 w-full max-h-64 overflow-y-auto rounded-lg border border-[var(--border)] bg-white shadow-lg">
+          {rows.length === 0 && <div className="p-3 text-xs text-[var(--ink-3)]">No project matches “{q}”.</div>}
+          {rows.map((p) => (
+            <button key={p.id} type="button" onClick={() => { setPicked(p); setOpen(false); setQ(""); onPick(p); }}
+                    className="w-full text-left px-3 py-2 hover:bg-[var(--surface-2)]" data-testid={`task-project-${p.id}`}>
+              <span className="block text-sm truncate"><FolderKanban size={12} className="inline mr-1 -mt-0.5" />{p.project_name || p.project_no} <span className="text-[11px] font-mono text-[var(--ink-3)]">{p.project_no}</span></span>
+              <span className="block text-xs text-[var(--ink-3)] truncate">{[p.customer, p.site_address, p.stage].filter(Boolean).join(" · ")}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }

@@ -2435,6 +2435,19 @@ async def normalize_task(doc: dict, existing: dict | None, user: dict) -> None:
     marked Rolled Over rather than resetting it to Pending."""
     if existing is None and not str(doc.get("assigned_to") or "").strip():
         doc["assigned_to"] = user.get("name", "")          # assigned on save: a new task is the creator's unless given
+    if "architect_id" in doc and doc.get("architect_id") != (existing or {}).get("architect_id"):
+        # A task about an architect: the id must be one of this company's architects; the name is taken from it.
+        aid = doc["architect_id"] = str(doc.get("architect_id") or "").strip()
+        doc["architect_name"] = ""
+        if aid:
+            arch = await db.architects.find_one(tenancy.scope({"id": aid}, "architects", user), {"_id": 0, "name": 1})
+            if not arch:
+                raise HTTPException(status_code=404, detail="That architect wasn't found")
+            doc["architect_name"] = arch.get("name", "")
+    elif existing is not None:
+        doc.pop("architect_name", None)                    # the stored name stays with the stored architect
+    else:
+        doc["architect_name"] = ""
     if doc.get("done"):
         doc["status"] = "Completed"
         # Editing a task that was already done keeps when it was done.

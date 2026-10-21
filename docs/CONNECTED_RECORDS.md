@@ -33,7 +33,9 @@ visitor → lead → quotation → order → project). It:
 
 On edit, a blank `customer_id` never unlinks a customer (forms resend every
 field); an explicit blank `project_id` ("No particular project") does clear
-the project.
+the project. Tasks are the exception (`CUSTOMER_CLEARABLE`): their form always
+sends the whole link, so a task can move between a customer, a project and an
+architect.
 
 ## Live data vs. snapshots
 
@@ -137,6 +139,11 @@ stay unlinked — name matching would guess; link them from the order.
   customer), the customer's projects as a dropdown, inline "+ New customer"
   (duplicate warning with "Use this one") and "+ New project" without
   leaving the form.
+- **Tasks** are linked to a Customer (with an optional project), any Project
+  (one with no customer yet included), or an Architect (`architect_id`; the
+  server checks it is this company's and fills `architect_name`). Picking a
+  customer-less project in the Customer search switches the form to Project
+  (`onProjectWithoutCustomer`).
 - `?new=1&customer_id=…&project_id=…` on Quotations, Meetings and Tasks opens
   a new record already for that customer / project; `/meets?new=1&architect_id=…`
   (the calendar button on an architect's card) opens a meeting with them.

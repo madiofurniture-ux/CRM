@@ -627,6 +627,8 @@ class TaskBase(BaseModel):
     ref: Optional[str] = ""
     ref_type: Optional[str] = ""  # "" / lead / quote / sale / project — what `ref` points at
     linked_entity_name: Optional[str] = ""  # display name for ref/ref_type, e.g. the project's customer name
+    architect_id: Optional[str] = ""    # Architect.id when the task is about an architect (name set server-side)
+    architect_name: Optional[str] = ""
     notes: Optional[str] = ""
     done: bool = False
     # Daily Planner fields — `date` is the day this task is planned for

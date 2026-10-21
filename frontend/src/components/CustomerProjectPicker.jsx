@@ -20,10 +20,14 @@ import { validateIndianPhone } from "@/lib/phone";
  *   email is shown as a warning with "Use this one" — never a hard block.
  * - onChange gets the full customer / project objects so the form can fill
  *   name, phone, site address etc. without another lookup.
+ * - onProjectWithoutCustomer(project), optional: a form that can be about a
+ *   project alone (Tasks) takes a project with no customer yet from here;
+ *   other forms still ask for the customer first.
  */
 export default function CustomerProjectPicker({
   customerId = "", projectId = "", onChange, withProject = true, allowNewProject = true,
   division = "Furniture", disabled = false, required = false, testid = "cpp", compact = false,
+  onProjectWithoutCustomer,
 }) {
   const [customer, setCustomer] = useState(null);
   const [missing, setMissing] = useState(false);
@@ -96,10 +100,12 @@ export default function CustomerProjectPicker({
 
   const pickProject = async (p) => {
     if (!p) { onChange?.({ customer, project: null }); return; }
+    if (!p.customer_id && !customer && onProjectWithoutCustomer) { setOpen(false); setQ(""); onProjectWithoutCustomer(p); return; }
     if (p.customer_id && p.customer_id !== customer?.id) {
       const { data } = await api.get(`/customers/search?q=${encodeURIComponent(p.customer_id)}`).catch(() => ({ data: [] }));
       const c = (data || []).find((x) => x.id === p.customer_id);
       if (c) { pickCustomer(c, p); return; }
+      if (onProjectWithoutCustomer) { setOpen(false); setQ(""); onProjectWithoutCustomer(p); return; }
       toast.error("This project isn't linked to a customer yet — pick the customer first.");
       return;
     }

@@ -64,6 +64,8 @@ LINKED = set(DISPLAY)
 CREATES_CUSTOMER = {"leads", "quotes", "projects"}
 # Collections whose records also carry project_id.
 VENDOR_DOCS = {"purchase_orders", "manufacturer_orders"}
+# Records whose form always sends the whole link, so a blank customer on edit means "not about a customer".
+CUSTOMER_CLEARABLE = {"tasks"}
 HAS_PROJECT = {"meets", "tasks", "quotes", "sales", "invoices", "payments", "dw_surveys",
                "site_surveys", "service_tickets", "manufacturer_orders", "purchase_orders", "leads", "calls"}
 
@@ -110,8 +112,12 @@ async def link(db, collection: str, doc: dict, user: dict, existing: Optional[di
     if collection not in LINKED:
         return doc
     if existing is not None and doc.get("customer_id") in (None, "") and existing.get("customer_id"):
-        # Edit forms resend every field; a blank one never unlinks the customer.
-        doc.pop("customer_id", None)
+        if collection in CUSTOMER_CLEARABLE and "customer_id" in doc:
+            # A task can be re-pointed (customer → project → architect): a blank customer sent by its form unlinks it.
+            existing = {k: v for k, v in existing.items() if k != "customer_id"}
+        else:
+            # Edit forms resend every field; a blank one never unlinks the customer.
+            doc.pop("customer_id", None)
     cur = {**(existing or {}), **{k: v for k, v in doc.items() if v not in (None, "")}}
     if "project_id" in doc and doc["project_id"] in (None, ""):
         cur.pop("project_id", None)          # "no particular project" unlinks it
