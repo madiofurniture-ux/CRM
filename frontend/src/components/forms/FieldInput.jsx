@@ -13,10 +13,14 @@ export default function FieldInput({ field, value, onChange, error }) {
   if (field.type === "boolean") {
     control = <input type="checkbox" {...common} checked={!!value} onChange={(e) => onChange(e.target.checked)} className="h-4 w-4" />;
   } else if (field.options?.length || field.type === "select") {
+    // Choices come from the form or from Master Data (lead sources, divisions…); a value an older record holds that
+    // is no longer on the list stays shown, so editing that record never silently blanks it.
+    const opts = field.options || [];
+    const choices = value && !opts.includes(value) ? [...opts, value] : opts;
     control = (
       <select {...common} value={value ?? ""} onChange={(e) => onChange(e.target.value)} className={`${base} ${border}`}>
         <option value="">— Select —</option>
-        {(field.options || []).map((o) => <option key={o} value={o}>{o}</option>)}
+        {choices.map((o) => <option key={o} value={o}>{o}</option>)}
       </select>
     );
   } else if (field.type === "textarea") {

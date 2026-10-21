@@ -227,6 +227,36 @@ def test_a_role_limit_hides_a_field_and_marks_another_read_only(world):
     assert jun["location"]["editable"] is False and rep["location"]["editable"] is True
 
 
+
+def test_quick_add_takes_source_division_and_priority_from_master_data(world):
+    client, _ = world
+    q = {f["key"]: f for f in _do(client, "rep", "GET", "/api/forms/lead/config?mode=quick").json()["fields"]}
+    assert q["source"]["type"] == "select" and q["source"]["options"] == server.PICKLISTS["lead_sources"][1]
+    assert q["source"]["options_source"] == "picklist:lead_sources"
+    assert q["division"]["type"] == "select" and q["division"]["options"] == ["Furniture", "MAP", "D&W"]
+    d = {f["key"]: f for f in _do(client, "rep", "GET", "/api/forms/lead/config?mode=detail").json()["fields"]}
+    assert d["priority"]["options"] == ["Low", "Medium", "High", "Hot"]
+
+
+def test_an_edited_master_data_list_shows_on_the_form_and_form_builder_choices_still_win(world):
+    client, _ = world
+    r = _do(client, "boss", "PUT", "/api/picklists/lead_sources", {"values": ["Walk-in", "Architect", "Expo"]})
+    assert r.status_code == 200, r.text
+    q = {f["key"]: f for f in _do(client, "rep", "GET", "/api/forms/lead/config?mode=quick").json()["fields"]}
+    assert q["source"]["options"] == ["Walk-in", "Architect", "Expo"]
+    c = cfg()
+    field(c, "source")["options"] = ["Walk-in", "Expo"]
+    publish(client, c)
+    q = {f["key"]: f for f in _do(client, "rep", "GET", "/api/forms/lead/config?mode=quick").json()["fields"]}
+    assert q["source"]["options"] == ["Walk-in", "Expo"] and "options_source" not in q["source"]
+
+
+def test_an_empty_master_data_list_leaves_the_field_free_text(world):
+    client, _ = world
+    assert _do(client, "boss", "PUT", "/api/picklists/lead_sources", {"values": []}).status_code == 200
+    q = {f["key"]: f for f in _do(client, "rep", "GET", "/api/forms/lead/config?mode=quick").json()["fields"]}
+    assert not q["source"].get("options") and q["source"]["type"] != "select"
+
 # ── the save path ─────────────────────────────────────────────────────────────
 
 def test_with_nothing_published_the_lead_save_is_unchanged(world):

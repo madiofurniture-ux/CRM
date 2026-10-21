@@ -84,6 +84,11 @@ earlier version); deleting the collection returns every module to its built-in b
 * Only administrators read the builder data or save/publish/restore/discard. Every change is written to `audit_log`
   (`form.draft_saved`, `form.published`, `form.restored`, `form.draft_discarded`).
 * Disabling or hiding a field never deletes stored values.
+* Master Data choices (`_form_master_data` in `GET /forms/{module}/config`): a built-in field with no Form Builder choices
+  becomes a dropdown from Master Data: a `PICKLIST_FIELDS` field (lead Source → Lead sources, project Project type) takes the
+  company's list, the division field the company's divisions (Business Settings), and lead Priority Low/Medium/High/Hot. The
+  response marks these `options_source`. Choices set in the Form Builder win, and an empty Master Data list leaves free text.
+  A value an older record holds that is no longer on the list stays shown in the dropdown.
 
 **Limits (honest):** role "visible" is a presentation control. The Leads API still returns the whole lead to anyone allowed to view
 leads; confidential data (landing price, margins) is protected by the existing redaction, not by forms, and cannot be placed on a

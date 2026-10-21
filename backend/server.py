@@ -2845,9 +2845,39 @@ async def forms_config(module: str, mode: str = "quick", division: str = "", use
     row = await _published_form(module, division, user)
     cdefs = await _forms_custom_defs(module, user)
     cfg = row["config"] if row else forms.default_config(module)
+    fields = forms.view_for(cfg, mode, user.get("role_id") or "", user.get("role") == "admin", cdefs)
+    await _form_master_data(module, spec, fields, user)
     return {"module": module, "mode": mode, "configured": bool(row), "version": row["version"] if row else 0,
-            "division": row["division"] if row else "", "sections": cfg["sections"],
-            "fields": forms.view_for(cfg, mode, user.get("role_id") or "", user.get("role") == "admin", cdefs)}
+            "division": row["division"] if row else "", "sections": cfg["sections"], "fields": fields}
+
+
+FORM_FIXED_CHOICES = {"lead": {"priority": lambda: list(ops.LEAD_PRIORITIES)}}
+
+
+async def _form_master_data(module: str, spec: dict, fields: list, user: dict) -> None:
+    """Built-in fields that come from Master Data are drop-downs on the configured forms, as on the full screens:
+    a picklist field (PICKLIST_FIELDS, e.g. a lead's Source → Lead sources) gets the company's list, the division
+    field the company's divisions, and fixed lists (a lead's Priority) their values. The form's own choices, set in
+    the Form Builder, win; an empty Master Data list leaves the field free text (saves accept anything then too)."""
+    picks, divisions = None, None
+    for f in fields:
+        if f.get("source") != "builtin" or f.get("options"):
+            continue
+        pick_key = PICKLIST_FIELDS.get(spec["permission"], {}).get(f["key"])
+        values, origin = [], ""
+        if pick_key:
+            picks = picks if picks is not None else await _picklists(user)
+            values, origin = list((picks.get(pick_key) or {}).get("values") or []), f"picklist:{pick_key}"
+        elif f["key"] == spec.get("division_field"):
+            if divisions is None:
+                profile = await _get_business_profile(user)
+                divisions = [d.get("slug") or d.get("name") for d in profile.get("divisions") or []
+                             if d.get("slug") or d.get("name")] or list(ops.DIVISIONS)
+            values, origin = divisions, "divisions"
+        elif f["key"] in FORM_FIXED_CHOICES.get(module, {}):
+            values, origin = FORM_FIXED_CHOICES[module][f["key"]](), "fixed"
+        if values:
+            f.update({"options": values, "type": "select", "options_source": origin})
 
 
 @api.get("/forms/{module}/admin")
