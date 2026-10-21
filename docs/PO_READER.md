@@ -60,6 +60,9 @@ The file's type is read from its first bytes. The browser's content type is not 
 A photo is sent as a JPEG of at most 2000 px, turned the right way up. The re-encoding drops the camera's location and
 other metadata.
 
+The product pictures beside each row come in with the PO (each line shows a small one). Receive goods then puts
+them on the stock item: see docs/PURCHASE_RECEIPT.md.
+
 ## Vendor match
 
 The vendor is matched against this company's Vendors only, in this order:

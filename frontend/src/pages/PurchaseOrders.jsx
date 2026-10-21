@@ -6,7 +6,8 @@ import { downloadPdf } from "@/lib/pdf";
 import api, { formatApiError } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
-import { X, Plus, Trash2, FileText, ScanText, Loader2 } from "lucide-react";
+import { X, Plus, Trash2, FileText, ScanText, Loader2, PackageCheck } from "lucide-react";
+import ReceiveGoodsDialog from "@/components/purchasing/ReceiveGoodsDialog";
 import { toast } from "sonner";
 import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
@@ -53,7 +54,7 @@ async function openPoPdf(po) {
 }
 
 export default function PurchaseOrders() {
-  const { canAccess, canDo } = useAuth();
+  const { canAccess, canDo, canSeeCost } = useAuth();
   const [rows, setRows] = useState([]);
   const [vendors, setVendors] = useState([]);
   const [projects, setProjects] = useState([]);
@@ -69,11 +70,13 @@ export default function PurchaseOrders() {
   const [reading, setReading] = useState(false);
   const [readNote, setReadNote] = useState(null);     // what "Read vendor document" found, shown above the form
   const fileRef = useRef(null);
+  const [receiveId, setReceiveId] = useState(null);
 
   const empty = {
     date: todayIST(), vendor_id: "", project_id: "", sale_id: "",
     payment_terms: "", delivery_address: "", expected_date: todayIST(), status: "Draft",
     remarks: "", line_items: [emptyLine()],
+    billing_pct: 50,          // half billing is the usual case (docs/PURCHASE_RECEIPT.md); 100 = fully billed
   };
   const [form, setForm] = useState(empty);
 
@@ -106,6 +109,10 @@ export default function PurchaseOrders() {
   }, [rows, fStatus, search, applyColumns]);
 
   const totals = totalsOf(form.line_items || []);
+  // Half billing: the vendor bills `billing_pct` %, the rest is paid in cash (server-computed on save, lc.po_cash_part).
+  const billing = +form.billing_pct || 100;
+  const cashPart = canSeeCost && billing > 0 && billing < 100 ? +(totals.subtotal * (100 / billing - 1)).toFixed(2) : 0;
+  const editingPo = editingId ? rows.find((r) => r.id === editingId) : null;
 
   const openNew = () => { setForm(empty); setEditingId(null); setReadNote(null); setShow(true); };
 
@@ -136,6 +143,7 @@ export default function PurchaseOrders() {
       expected_date: po.expected_date || "", status: po.status || "Draft",
       remarks: po.remarks || "",
       line_items: (po.line_items || []).length ? po.line_items : [emptyLine()],
+      billing_pct: po.billing_pct ?? 100,
     });
     setEditingId(po.id);
     setReadNote(null);
@@ -394,6 +402,26 @@ export default function PurchaseOrders() {
                 <PF l="Date" t="date" v={form.date} oc={(v) => setForm({ ...form, date: v })} />
                 <PF l="Expected delivery" t="date" v={form.expected_date} oc={(v) => setForm({ ...form, expected_date: v })} />
                 <PF l="Payment terms" v={form.payment_terms} oc={(v) => setForm({ ...form, payment_terms: v })} placeholder="e.g. 50% advance, balance on delivery" />
+                {canSeeCost && (
+                  <div>
+                    <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Billed share</label>
+                    <div className="flex items-center gap-2">
+                      <input type="number" min="1" max="100" value={form.billing_pct}
+                        onChange={(e) => setForm({ ...form, billing_pct: e.target.value })}
+                        className="w-24 px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm text-right font-mono" data-testid="po-billing-pct" />
+                      <span className="text-sm">%</span>
+                      {[50, 100].map((v) => (
+                        <button key={v} type="button" onClick={() => setForm({ ...form, billing_pct: v })}
+                          className={`px-2 py-1 rounded border text-xs ${+form.billing_pct === v ? "border-[var(--brand)] text-[var(--brand)]" : "border-[var(--border)]"}`}>
+                          {v === 50 ? "Half billing" : "Full bill"}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="text-[11px] text-[var(--ink-3)] mt-1">
+                      The vendor's bill (with GST) covers this share of the real price; the rest is paid in cash.
+                    </div>
+                  </div>
+                )}
                 <div>
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Status</label>
                   <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}
@@ -429,7 +457,12 @@ export default function PurchaseOrders() {
                     <tbody>
                       {form.line_items.map((l, i) => (
                         <tr key={i} className="border-t border-[var(--border-light)]">
-                          <td className="p-1"><LineInput v={l.description} oc={(v) => setLine(i, "description", v)} testId={`po-line-desc-${i}`} /></td>
+                          <td className="p-1">
+                            <div className="flex items-center gap-2">
+                              {l.thumb && <img src={l.thumb} alt="" className="w-9 h-9 rounded object-cover shrink-0" data-testid={`po-line-thumb-${i}`} />}
+                              <LineInput v={l.description} oc={(v) => setLine(i, "description", v)} testId={`po-line-desc-${i}`} />
+                            </div>
+                          </td>
                           <td className="p-1"><LineInput v={l.hsn} oc={(v) => setLine(i, "hsn", v)} testId={`po-line-hsn-${i}`} /></td>
                           <td className="p-1"><LineInput t="number" right v={l.qty} oc={(v) => setLine(i, "qty", parseFloat(v) || 0)} /></td>
                           <td className="p-1"><LineInput t="number" right v={l.rate} oc={(v) => setLine(i, "rate", parseFloat(v) || 0)} /></td>
@@ -463,9 +496,21 @@ export default function PurchaseOrders() {
                   <Row label="Subtotal" value={totals.subtotal} />
                   <Row label="GST" value={totals.tax} />
                   <div className="flex justify-between font-semibold border-t border-[var(--border)] pt-1">
-                    <span>Grand total</span>
+                    <span>{cashPart ? "Vendor's bill" : "Grand total"}</span>
                     <span className="font-mono" data-testid="po-grand-total">{inrFull(totals.grand)}</span>
                   </div>
+                  {cashPart > 0 && (
+                    <>
+                      <Row label={`Cash part (billed at ${billing}%)`} value={cashPart} />
+                      <div className="flex justify-between font-semibold border-t border-[var(--border)] pt-1">
+                        <span>Total to pay</span>
+                        <span className="font-mono" data-testid="po-payable-total">{inrFull(totals.grand + cashPart)}</span>
+                      </div>
+                      <div className="flex justify-between text-[var(--ink-3)] text-xs">
+                        <span>Real cost before GST</span><span className="font-mono" data-testid="po-landing-total">{inrFull(totals.subtotal + cashPart)}</span>
+                      </div>
+                    </>
+                  )}
                   <div className="text-[10px] text-[var(--ink-3)] pt-1">Recalculated server-side on save.</div>
                 </div>
               </div>
@@ -476,6 +521,11 @@ export default function PurchaseOrders() {
             <div className="px-5 py-4 border-t flex items-center gap-2 sticky bottom-0 bg-white">
               {editingId && <button className="btn-ghost text-red-600 hover:bg-red-50" onClick={remove} data-testid="po-delete">Delete</button>}
               <div className="flex-1" />
+              {editingPo && ["Issued", "Received"].includes(editingPo.status) && canDo("inventory", "edit") && (
+                <button type="button" className="btn-ghost" onClick={() => setReceiveId(editingId)} data-testid="po-receive">
+                  <PackageCheck size={15} /> Receive goods
+                </button>
+              )}
               <button className="btn-ghost" onClick={() => setShow(false)}>Cancel</button>
               <button className="btn-primary disabled:opacity-60" onClick={save} disabled={saving} data-testid="po-save">
                 {saving ? "Saving…" : editingId ? "Save Changes" : "Create PO"}
@@ -483,6 +533,10 @@ export default function PurchaseOrders() {
             </div>
           </div>
         </div>
+      )}
+      {receiveId && (
+        <ReceiveGoodsDialog poId={receiveId} onClose={() => setReceiveId(null)}
+          onDone={() => { setReceiveId(null); setShow(false); setEditingId(null); load(); }} />
       )}
     </>
   );

@@ -21,6 +21,7 @@ import json
 import copy
 import base64
 import io
+import math
 import logging
 import time
 import asyncio
@@ -4146,15 +4147,32 @@ async def normalize_purchase_order(doc: dict, existing: dict | None, user: dict)
 
     lines = doc.get("line_items", (existing or {}).get("line_items", [])) or []
     doc.update({k: v for k, v in lc.po_totals(lines).items() if k != "tax_breakup"})
+    for line in lines:                     # a line's picture is one this company stored
+        if isinstance(line, dict) and line.get("picture_id") and not await db.po_pictures.find_one(
+                tenancy.scope({"id": line["picture_id"]}, "po_pictures", user), {"_id": 0, "id": 1}):
+            line["picture_id"], line["thumb"] = "", ""
+    # Half billing: only people who may see landing prices set the billed share; anyone else's save keeps it.
+    for f in ("cash_part", "landing_total", "payable_total"):
+        doc.pop(f, None)
+    billing = doc.get("billing_pct") if _can_see_cost_prices(user) else None
+    if billing in (None, ""):
+        billing = (existing or {}).get("billing_pct") or 100
+    billing = lc.money(billing)
+    if not 1 <= billing <= 100:
+        raise HTTPException(status_code=400, detail="Billed share must be between 1% and 100%")
+    doc["billing_pct"] = billing
+    doc["cash_part"] = lc.po_cash_part(doc["subtotal"], billing)
+    doc["landing_total"] = round(doc["subtotal"] + doc["cash_part"], 2)
+    doc["payable_total"] = round(doc["grand_total"] + doc["cash_part"], 2)
 
     # Approval gate: same shape as normalize applied to quote discounts — an
     # existing approval only survives if the amount is unchanged, otherwise
     # raising the total after sign-off would quietly inherit the old approval.
-    prev_total = lc.money((existing or {}).get("grand_total"))
+    prev_total = lc.po_payable(existing or {})
     prev_approval = str((existing or {}).get("approval") or "")
-    if not lc.po_needs_approval(doc["grand_total"]):
+    if not lc.po_needs_approval(doc["payable_total"]):
         doc["approval"] = ""
-    elif prev_approval == "approved" and abs(doc["grand_total"] - prev_total) < 0.005:
+    elif prev_approval == "approved" and abs(doc["payable_total"] - prev_total) < 0.005:
         doc["approval"] = "approved"
     else:
         doc["approval"] = "pending"
@@ -4190,7 +4208,7 @@ async def purchase_order_approve(po_id: str, payload: dict, user: dict = Depends
         await api_budget.apply_budget_transaction(
             db, user, cost_center_id=po.get("project_id") or "", category="Material",
             source_type="PurchaseOrder", source_id=po_id,
-            amount_rupees=po.get("grand_total"), posted_at=po.get("date"),
+            amount_rupees=lc.po_payable(po), posted_at=po.get("date"),
         )
     upd = {"approval": "approved" if ok else "rejected",
            "approved_by": (user.get("username") or "") if ok else "",
@@ -4202,6 +4220,127 @@ async def purchase_order_approve(po_id: str, payload: dict, user: dict = Depends
     return out
 
 
+def _po_landing_unit(po: dict, line: dict) -> float:
+    """One unit's real cost before GST: the billed rate after discount, grossed up by the PO's billed share
+    (billed at 50% → × 2). docs/PURCHASE_RECEIPT.md"""
+    qty = lc.money(line.get("qty")) or 1
+    billed = lc.po_line_amount(line) / qty
+    share = lc.money(po.get("billing_pct")) or 100
+    return round(billed * 100 / share if 0 < share < 100 else billed, 2)
+
+
+async def _sku_series(user: dict) -> tuple[str, set]:
+    """(the company's most used code, every code in use): new items continue that series ("MF-0643" → "MF-0644")."""
+    rows = await db.inventory.find(tenancy.scope({}, "inventory", user), {"_id": 0, "sku": 1}).to_list(50000)
+    taken = {str(r.get("sku") or "") for r in rows if r.get("sku")}
+    vq = await db.virtual_items.find(tenancy.scope({}, "virtual_items", user), {"_id": 0, "sku": 1}).to_list(50000)
+    taken |= {str(r.get("sku") or "") for r in vq if r.get("sku")}
+    counts: dict = {}
+    for t in taken:
+        m = re.fullmatch(r"(.*?)(\d+)", t)
+        if m and m.group(1):
+            counts.setdefault(m.group(1), []).append(t)
+    if not counts:
+        return "ITEM-0000", taken
+    prefix = max(counts, key=lambda k: len(counts[k]))
+    return max(counts[prefix], key=lambda t: int(re.fullmatch(r".*?(\d+)", t).group(1))), taken
+
+
+@api.get("/purchase-orders/{po_id}/receive-plan")
+async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_current_user)):
+    """What the Receive goods dialog shows for each line: what is still to come, the stock item it goes to (already
+    linked, a likely match by model number or code, or a new item with suggested code, name, sizes, MRP and the
+    line's pictures). Landing cost only for people who may see it. Nothing is saved."""
+    await _require_permission("inventory", "edit", user)
+    po = await db.purchase_orders.find_one(tenancy.scope({"id": po_id}, "purchase_orders", user), {"_id": 0})
+    if not po:
+        raise HTTPException(status_code=404, detail="Not found")
+    lines = po.get("line_items") or []
+    received = list(po.get("received_qty") or []) + [0.0] * len(lines)
+    items = await db.inventory.find(tenancy.scope({}, "inventory", user),
+                                    {"_id": 0, "id": 1, "sku": 1, "name": 1, "model_no": 1, "qty": 1}).to_list(50000)
+    by_sku = {str(i.get("sku") or "").lower(): i for i in items}
+    by_model: dict = {}
+    for i in items:
+        if i.get("model_no"):
+            by_model.setdefault(picmod.name_key(i["model_no"]), []).append(i)
+    cats = (await _picklists(user)).get("inventory_categories", {}).get("values") or []
+    division = po.get("division") or "Furniture"
+    markup = await _catalogue_markup(division, user)
+    series, taken = await _sku_series(user)
+    see_cost = _can_see_cost_prices(user)
+    out = []
+    for idx, line in enumerate(lines):
+        remaining = round(lc.money(line.get("qty")) - lc.money(received[idx]), 3)
+        linked = by_sku.get(str(line.get("sku") or "").lower()) if line.get("sku") else None
+        sug = po_reader.item_from_line(line.get("description", ""))
+        hint = picmod.name_key(sug.pop("category_hint", ""))
+        cat = next((c for c in cats if picmod.name_key(c) == hint), "") or \
+            next((c for c in cats if hint and picmod.name_key(c) and (picmod.name_key(c) in hint or hint in picmod.name_key(c))), "")
+        landing = _po_landing_unit(po, line)
+        sku = ""
+        if not linked and remaining > 0:
+            sku = _next_free_sku(series, taken)
+            taken.add(sku)
+            series = sku
+        match = (by_model.get(picmod.name_key(sug.get("model_no"))) or [None])[0] if sug.get("model_no") else None
+        row = {"index": idx, "description": line.get("description", ""), "qty": lc.money(line.get("qty")),
+               "received": lc.money(received[idx]), "remaining": max(remaining, 0), "unit": line.get("unit") or "",
+               "thumb": line.get("thumb") or "", "picture_id": line.get("picture_id") or "",
+               "linked": {"id": linked["id"], "sku": linked["sku"], "name": linked.get("name", ""),
+                          "qty": linked.get("qty", 0)} if linked else None,
+               "match": {"id": match["id"], "sku": match["sku"], "name": match.get("name", "")} if match else None,
+               "new_item": {**sug, "sku": sku, "category": cat,
+                            "mrp": float(math.ceil(landing * markup / 100) * 100) if markup and landing else 0.0}}
+        if see_cost:
+            row["landing_cost"] = landing
+        out.append(row)
+    return {"po_id": po_id, "po_no": po.get("po_no", ""), "status": po.get("status", ""),
+            "billing_pct": po.get("billing_pct") or 100 if see_cost else None, "markup": markup,
+            "categories": cats, "lines": out}
+
+
+async def _stock_item_from_po(po: dict, line: dict, spec: dict, user: dict) -> dict:
+    """A new stock item for a received purchase order line: the person's code, name, model no, category and MRP
+    (checked like any Stock form save), the vendor and division from the PO, sizes and finish read from the line,
+    the line's pictures, and the landing cost (billed rate grossed up by the PO's billed share). Starts at qty 0:
+    the receipt movement adds the stock."""
+    await _require_permission("inventory", "create", user)
+    sug = po_reader.item_from_line(line.get("description", ""))
+    sug.pop("category_hint", None)
+    payload = {**sug, **{k: spec.get(k) for k in ("sku", "name", "model_no", "category", "mrp", "location")
+                         if spec.get(k) not in (None, "")}}
+    payload.update(vendor_id=po.get("vendor_id", ""), vendor_code=po.get("vendor_code") or "-", qty=0,
+                   division=po.get("division") or "Furniture", hsn=line.get("hsn") or "",
+                   gst_pct=lc.money(line.get("tax_pct")) or None, unit=line.get("unit") or "pcs", image_url="")
+    try:
+        doc = InventoryCreate(**payload).model_dump()
+    except PydanticValidationError as e:
+        raise HTTPException(status_code=400, detail=f"Line {line.get('description', '')[:40]}: "
+                                                    f"{e.errors()[0].get('msg', 'invalid')}")
+    doc.update(id=new_id(), created_at=now_iso())
+    doc["updated_at"] = doc["created_at"]
+    await normalize_inventory(doc, None, user)
+    await _check_picklists("inventory", doc, None, user)
+    doc["cost"] = _po_landing_unit(po, line)           # server-derived, never typed: set after the form rules
+    mrp = lc.money(doc.get("mrp"))
+    doc["margin"] = round((mrp - doc["cost"]) / doc["cost"] * 100, 2) if doc["cost"] > 0 and mrp else 0
+    tenancy.stamp(doc, "inventory", user)
+    try:
+        await db.inventory.insert_one(doc)
+    except DuplicateKeyError:
+        raise HTTPException(status_code=400, detail=f"SKU \"{doc['sku']}\" already exists in inventory")
+    doc.pop("_id", None)
+    pics = await db.po_pictures.find_one(tenancy.scope({"id": line.get("picture_id")}, "po_pictures", user),
+                                         {"_id": 0}) if line.get("picture_id") else None
+    if pics and pics.get("images"):
+        await _set_item_pictures(doc, list(pics["images"]), user)
+    else:
+        await _inventory_after_write(doc, user)
+    await record_activity("inventory", doc["id"], "create", user, note=f"from {po.get('po_no', '')}")
+    return doc
+
+
 @api.post("/purchase-orders/{po_id}/receive")
 async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends(get_current_user)):
     """Goods Receipt Note: records qty actually received against PO lines and
@@ -4209,6 +4348,10 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
     number via source_doc. Only flips status to Received once every line is
     fully received — a PO left partially received stays Issued so it keeps
     showing up as outstanding procurement.
+
+    A line not yet linked to a stock item goes to the item the person picked (`item_id`) or to a new one made from
+    the line (`new_item`: sku, name, model_no, category, mrp; see _stock_item_from_po); the line then keeps that
+    item's code, so later receipts go to it too. Every line is checked before anything is saved.
     """
     await _require_permission("inventory", "edit", user)
     owned = tenancy.scope({"id": po_id}, "purchase_orders", user)
@@ -4220,24 +4363,54 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
     if po.get("approval") == "pending":
         raise HTTPException(status_code=400, detail="This purchase order is still pending approval")
 
-    lines = po.get("line_items") or []
+    lines = [dict(ln) for ln in po.get("line_items") or []]
     received = list(po.get("received_qty") or [])
     received += [0.0] * (len(lines) - len(received))
 
     warehouse = str(payload.get("warehouse") or "Main")
     entries = payload.get("lines") or []
-    existing_moves = await db.stock_movements.find(
-        tenancy.scope({}, "stock_movements", user), {"movement_no": 1, "_id": 0}).to_list(5000)
-    for entry in entries:
+    plan, seen = [], set()
+    for entry in entries:                                   # check everything first: a bad line saves nothing
         idx = int(entry.get("index", -1))
         qty = lc.money(entry.get("qty"))
-        if idx < 0 or idx >= len(lines) or qty <= 0:
+        if idx < 0 or idx >= len(lines) or qty <= 0 or idx in seen:
             raise HTTPException(status_code=400, detail=f"Invalid receipt line: {entry}")
+        seen.add(idx)
         line = lines[idx]
         remaining = lc.money(line.get("qty")) - received[idx]
         if qty > remaining + 0.005:
             raise HTTPException(status_code=400,
                                 detail=f"Cannot receive {qty} on line {idx}: only {remaining} remaining")
+        target = None
+        if not line.get("sku") and entry.get("item_id"):
+            target = await db.inventory.find_one(tenancy.scope({"id": str(entry["item_id"])}, "inventory", user),
+                                                 {"_id": 0, "id": 1, "sku": 1})
+            if not target:
+                raise HTTPException(status_code=400, detail=f"Line {idx + 1}: stock item not found")
+        elif not line.get("sku") and isinstance(entry.get("new_item"), dict):
+            if not str(entry["new_item"].get("sku") or "").strip() or not str(entry["new_item"].get("name") or "").strip():
+                raise HTTPException(status_code=400, detail=f"Line {idx + 1}: a new item needs a code and a name")
+        plan.append((idx, qty, entry, target))
+    new_skus = [str(e["new_item"]["sku"]).strip().lower() for i, _q, e, t in plan
+                if not lines[i].get("sku") and not t and isinstance(e.get("new_item"), dict)]
+    if len(new_skus) != len(set(new_skus)):
+        raise HTTPException(status_code=400, detail="Two new items have the same code")
+
+    created = []
+    for idx, qty, entry, target in plan:
+        line = lines[idx]
+        if not line.get("sku"):
+            if target:
+                line["sku"] = target["sku"]
+            elif isinstance(entry.get("new_item"), dict):
+                item = await _stock_item_from_po(po, line, entry["new_item"], user)
+                line["sku"] = item["sku"]
+                created.append({"id": item["id"], "sku": item["sku"], "name": item.get("name", "")})
+
+    existing_moves = await db.stock_movements.find(
+        tenancy.scope({}, "stock_movements", user), {"movement_no": 1, "_id": 0}).to_list(5000)
+    for idx, qty, entry, target in plan:
+        line = lines[idx]
         move = {
             "id": new_id(), "created_at": now_iso(),
             "movement_no": lc.next_movement_id(existing_moves),
@@ -4254,12 +4427,13 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
         received[idx] += qty
 
     fully_received = all(received[i] >= lc.money(lines[i].get("qty")) - 0.005 for i in range(len(lines)))
-    upd = {"received_qty": received, "status": "Received" if fully_received else po.get("status")}
+    upd = {"received_qty": received, "status": "Received" if fully_received else po.get("status"),
+           "line_items": lines}
     await db.purchase_orders.update_one(owned, {"$set": upd})
     out = await db.purchase_orders.find_one(owned, {"_id": 0})
     await record_activity("purchase_order", po_id, "receive", user,
                           before={"received_qty": po.get("received_qty")}, after={"received_qty": received})
-    return out
+    return {**redact_purchase_order(out, user), "created_items": created}
 
 
 def _sniff_document(raw: bytes) -> str:
@@ -4273,6 +4447,40 @@ def _sniff_document(raw: bytes) -> str:
     if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
         return "image/webp"
     return ""
+
+
+async def _store_po_row_pictures(raw: bytes, lines: list, user: dict) -> None:
+    """The pictures printed beside each item row of a vendor's PDF, cleaned up like stock pictures and stored in
+    po_pictures; the row gets `picture_id` and a small `thumb`. Receiving the goods gives a new stock item these
+    pictures. A PDF whose pictures can't be placed simply reads without them."""
+    by_serial = await asyncio.to_thread(po_reader.pdf_row_pictures, raw)
+    for line in lines:
+        found = by_serial.get(line.get("serial")) if line.get("serial") else None
+        if not found:
+            continue
+        urls = []
+        for b in found:
+            try:
+                urls.append((await asyncio.to_thread(picmod.prepare, b))["url"])
+            except picmod.PictureError:
+                continue
+        if not urls:
+            continue
+        doc = tenancy.stamp({"id": new_id(), "images": urls[:picmod.MAX_PICTURES], "created_at": now_iso(),
+                             "created_by": user.get("name", "")}, "po_pictures", user)
+        await db.po_pictures.insert_one(doc)
+        line["picture_id"] = doc["id"]
+        line["thumb"] = await asyncio.to_thread(_inventory_thumb, urls[0])
+
+
+@api.get("/purchase-orders/pictures/{picture_id}")
+async def purchase_order_line_pictures(picture_id: str, user: dict = Depends(get_current_user)):
+    """A purchase order line's pictures (from the vendor's PDF), full size."""
+    await _require_permission("inventory", "view", user)
+    doc = await db.po_pictures.find_one(tenancy.scope({"id": picture_id}, "po_pictures", user), {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Pictures not found")
+    return {"id": picture_id, "images": doc.get("images") or []}
 
 
 @api.get("/purchase-orders/read/status")
@@ -4312,6 +4520,8 @@ async def purchase_order_read(file: UploadFile = File(...), user: dict = Depends
             draft, source = await po_reader.read_with_claude(photo, "image/jpeg"), "ai"
     except po_reader.ReadError as e:
         raise HTTPException(status_code=422, detail=str(e))
+    if source == "text" and draft.get("lines"):
+        await _store_po_row_pictures(raw, draft["lines"], user)
     vendors = await db.vendors.find(tenancy.scope({}, "vendors", user),
                                     {"_id": 0, "id": 1, "name": 1, "code": 1, "gstin": 1, "division": 1}).to_list(5000)
     own = str((await _get_settings(user)).get("gstin") or "").upper()
@@ -4344,9 +4554,19 @@ async def _po_after_delete(po: dict, user: dict) -> None:
                                              {"$set": {"po_id": ""}})
 
 
+PO_CASH_FIELDS = ("billing_pct", "cash_part", "landing_total", "payable_total")
+
+
+def redact_purchase_order(po: dict, user: dict) -> dict:
+    """The cash part of a purchase (and the real cost it makes) is for people who may see landing prices."""
+    if _can_see_cost_prices(user):
+        return po
+    return {k: v for k, v in po.items() if k not in PO_CASH_FIELDS}
+
+
 make_crud(api, "purchase-orders", "purchase_orders", PurchaseOrderCreate, PurchaseOrder,
           module="inventory", owner_field="by_user", normalize=normalize_purchase_order,
-          after_delete=_po_after_delete)
+          redact=redact_purchase_order, after_delete=_po_after_delete)
 
 
 def _render_po_pdf(po: dict, tenant: dict, logo=None) -> bytes:
@@ -4443,7 +4663,7 @@ async def purchase_order_payments(po_id: str, user: dict = Depends(get_current_u
          "created_at": 1, "manufacturer_order_id": 1}).sort("created_at", 1).to_list(500)
     paid = round(sum(lc.money(r.get("amount")) for r in rows if r.get("status") == "Approved"), 2)
     pending = round(sum(lc.money(r.get("amount")) for r in rows if r.get("status") == "Pending"), 2)
-    value = lc.money(po.get("grand_total"))
+    value = lc.po_payable(po)                # the vendor's bill with GST, plus the cash part
     return {"po_id": po_id, "po_no": po.get("po_no", ""), "value": value, "paid": paid, "pending": pending,
             "balance": round(value - paid, 2), "manufacturer_order_id": po.get("manufacturer_order_id", ""),
             "payments": rows}

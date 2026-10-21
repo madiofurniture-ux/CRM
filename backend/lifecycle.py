@@ -616,11 +616,26 @@ def net_of_gst(doc: dict, gross_field: str = "value", tax_field: str = "tax_tota
     return round(gross - tax, 2) if 0 < tax < gross else gross
 
 
+def po_cash_part(subtotal, billing_pct) -> float:
+    """The part of a purchase paid in cash, off the vendor's bill. A PO "billed at 50%" carries half the real cost
+    (plus GST on that half); the other half is the cash part: subtotal × (100 / billing % − 1). docs/PURCHASE_RECEIPT.md"""
+    b = money(billing_pct)
+    if not 0 < b < 100:
+        return 0.0
+    return round(money(subtotal) * (100 / b - 1), 2)
+
+
 def po_net(po: dict) -> float:
-    """A purchase order's cost before GST."""
+    """A purchase order's cost before GST: the billed value plus its cash part."""
+    cash = money(po.get("cash_part"))
     if po.get("subtotal") not in (None, "") and money(po.get("subtotal")) > 0:
-        return money(po.get("subtotal"))
-    return net_of_gst(po, "grand_total", "tax_total")
+        return round(money(po.get("subtotal")) + cash, 2)
+    return round(net_of_gst(po, "grand_total", "tax_total") + cash, 2)
+
+
+def po_payable(po: dict) -> float:
+    """What a purchase order costs to pay off: the vendor's bill with GST plus the cash part."""
+    return round(money(po.get("grand_total")) + money(po.get("cash_part")), 2)
 
 
 def mo_net(mo: dict) -> float:

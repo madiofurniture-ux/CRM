@@ -209,6 +209,12 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Read vendor document (`docs/PO_READER.md`): `POST /purchase-orders/read` turns a vendor's PDF/photo into a draft PO
   (nothing saved; `po_reader.py`). Text PDFs on the server (pypdf); photos/scans via Claude only when
   `ANTHROPIC_API_KEY` is set. Vendor matched within the tenant by GSTIN, then printed name.
+- Purchase receipt (`docs/PURCHASE_RECEIPT.md`): half billing: PO `billing_pct` (form default 50, saved default
+  100) → server-computed `cash_part`, `landing_total`, `payable_total` (cost-viewers only, `redact_purchase_order`);
+  `lc.po_net` includes the cash part (P&L), `lc.po_payable` is the PO balance / approval amount. Vendor PDF row
+  pictures → `po_pictures` + line `picture_id`/`thumb`. Receive goods (`/purchase-orders/{id}/receive-plan`, `/receive`
+  with `item_id` or `new_item`) puts each line into an existing or new stock item (pictures, landing cost, MRP =
+  landing × catalogue markup).
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 

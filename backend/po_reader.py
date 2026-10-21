@@ -201,7 +201,8 @@ def _record(rows: list, hsn_column: bool) -> Optional[dict]:
     if len(re.sub(r"[^A-Za-z]", "", desc)) < 3:
         return None
     gst = re.search(r"\b(0|5|12|18|28)\s?%", text)
-    return {"description": desc[:200], "hsn": hsn.group(1) if hsn else "", "qty": qty[2],
+    return {"serial": int(serial.group(1)) if serial else 0,
+            "description": desc[:200], "hsn": hsn.group(1) if hsn else "", "qty": qty[2],
             "unit": unit.group(1) if unit else "", "rate": rate, "discount_pct": 0,
             "gst_pct": float(gst.group(1)) if gst else 0.0, "amount": amount}
 
@@ -232,9 +233,65 @@ def _rows(text: str, hsn_column: bool) -> list:
                 continue
         single = _line(row, hsn_column)
         if single:
-            out.append(single)
+            serial = SERIAL_RE.match(row)
+            out.append({"serial": int(serial.group(1)) if serial else 0, **single})
         i += 1
     return out
+
+
+def pdf_row_pictures(raw: bytes, max_per_row: int = 4) -> dict:
+    """{serial number: [picture bytes, top first]}: the product pictures printed beside each numbered item row of a
+    vendor's PDF. A picture belongs to the row whose serial number (the left-most column) is nearest it vertically,
+    within three quarters of the usual row height; one further away (a letterhead logo) belongs to no row. Empty
+    when the PDF has no pictures or its layout can't be read."""
+    from pypdf import PdfReader
+    import vendor_catalogue as vc
+
+    try:
+        reader = PdfReader(io.BytesIO(raw))
+        pages = list(reader.pages[:20])
+    except Exception:
+        return {}
+    out: dict = {}
+    for page in pages:
+        try:
+            boxes = vc._image_boxes(page, reader)
+            lines = vc._text_lines(page)
+        except Exception:
+            continue
+        if not boxes:
+            continue
+        cands = [(ln["x"], ln["y"], int(m.group(1))) for ln in lines
+                 for m in [re.match(r"(\d{1,3})(?:[.)]|\s|$)", ln["text"])] if m]
+        if not cands:
+            continue
+        left = min(c[0] for c in cands)
+        rows = sorted(((y, n) for x, y, n in cands if x <= left + 15), reverse=True)
+        gaps = sorted(a[0] - b[0] for a, b in zip(rows, rows[1:]) if a[0] - b[0] > 5)
+        reach = 0.75 * (gaps[len(gaps) // 2] if gaps else 80)
+        try:
+            images = page.images
+        except Exception:
+            continue
+        for im in images:
+            ref = getattr(im, "indirect_reference", None)
+            box = boxes.get(getattr(ref, "idnum", None))
+            if not box:
+                continue
+            cy = (box[1] + box[3]) / 2
+            y, n = min(rows, key=lambda r: abs(r[0] - cy))
+            if abs(y - cy) > reach or len(out.get(n, [])) >= max_per_row:
+                continue
+            try:
+                pic = im.image
+                if min(pic.size) < 40:
+                    continue                           # an icon or a rule, not a product
+                buf = io.BytesIO()
+                pic.convert("RGB").save(buf, "PNG")
+            except Exception:
+                continue
+            out.setdefault(n, []).append((box[3], buf.getvalue()))
+    return {n: [b for _, b in sorted(v, key=lambda t: -t[0])] for n, v in out.items()}
 
 
 def _lone_numbers(text: str) -> list:
@@ -322,6 +379,42 @@ def shrink_photo(raw: bytes, max_px: int = PHOTO_PX) -> bytes:
     return buf.getvalue()
 
 
+SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*[\"”″]\s*[xX×]\s*(\d+(?:\.\d+)?)\s*[\"”″]?"
+                     r"(?:\s*[xX×]\s*(\d+(?:\.\d+)?)\s*[\"”″]?\s*H?)?")
+MODEL_RE = re.compile(r"^(?=[A-Z0-9/\-.]*\d)(?=.{3,})[A-Z0-9][A-Z0-9/\-.]*$", re.I)
+
+
+def item_from_line(description: str) -> dict:
+    """A new stock item's details from a purchase order line read off a vendor's quotation, for the person to check:
+    "SOFA 2516 3 STR : 132”X42” … TAN" → name "SOFA 2516", model no "2516", 132 × 42 in (as mm), the rest as finish.
+    The model number is the first code with a digit after the item's name; sizes are in inches (” or ")."""
+    text = re.sub(r"\s+", " ", str(description or "")).strip()
+    words = text.split(" ")
+    model, name_words, at = "", [], 0
+    for i, w in enumerate(words):
+        if i and MODEL_RE.match(w) and not re.search(r"[\"”″]", w) and not re.fullmatch(r"\d{1,2}", w):
+            model, at = w, i + 1
+            break
+        if re.search(r"\d|[:\"”″]", w):
+            at = i
+            break
+        name_words.append(w)
+    else:
+        at = len(words)
+    name = " ".join(name_words + ([model] if model else []))[:80] or text[:80]
+    rest = " ".join(words[at:])
+    out = {"name": name, "model_no": model, "category_hint": " ".join(name_words)}
+    size = SIZE_RE.search(rest)
+    if size:
+        w, d, h = (float(v) if v else None for v in size.groups())
+        out.update(width_mm=round(w * 25.4), depth_mm=round(d * 25.4), dimension_unit="in")
+        if h:
+            out["height_mm"] = round(h * 25.4)
+        rest = (rest[:size.start()] + " " + rest[size.end():])
+    out["material_finish"] = re.sub(r"\s{2,}", " ", re.sub(r"(^|\s)[:\-]+(?=\s|$)", " ", rest)).strip(" :-")[:120]
+    return out
+
+
 def ai_available() -> bool:
     return bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
 
@@ -392,5 +485,6 @@ def to_po_lines(draft: dict) -> list:
         out.append({"sku": "", "description": str(ln.get("description") or "")[:300], "hsn": str(ln.get("hsn") or "")[:12],
                     "qty": money(ln.get("qty")) or 1, "rate": money(ln.get("rate")), "unit": str(ln.get("unit") or "")[:12],
                     "discount_pct": min(max(money(ln.get("discount_pct")), 0), 100),
-                    "tax_pct": money(ln.get("gst_pct"))})
+                    "tax_pct": money(ln.get("gst_pct")),
+                    "picture_id": str(ln.get("picture_id") or ""), "thumb": str(ln.get("thumb") or "")})
     return out

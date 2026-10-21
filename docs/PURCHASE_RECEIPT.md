@@ -1,0 +1,75 @@
+# Purchase receipt: half billing, pictures from the vendor's PDF, receiving into stock
+
+**Code:**
+- `lifecycle.po_cash_part` / `po_net` / `po_payable`;
+- `normalize_purchase_order`, `redact_purchase_order`, the "receive" routes and `_stock_item_from_po` in `server.py`;
+- `po_reader.pdf_row_pictures` and `po_reader.item_from_line`;
+- `frontend/src/pages/PurchaseOrders.jsx` and `frontend/src/components/purchasing/ReceiveGoodsDialog.jsx`.
+
+**Tests:** `backend/tests/test_po_receipt.py`.
+
+## Half billing (the cash part of a purchase)
+
+Many vendors bill only part of the price, usually half, with GST on that part. The rest is paid in cash. A purchase
+order records this with its **billed share** (`billing_pct`):
+
+| Figure | Half billing example | Meaning |
+|---|---|---|
+| Subtotal, GST, grand total | ₹6,43,500 + ₹1,15,830 = ₹7,59,330 | the vendor's bill, as before |
+| Cash part (`cash_part`) | ₹6,43,500 | subtotal × (100 / billed share − 1) |
+| Real cost before GST (`landing_total`) | ₹12,87,000 | subtotal + cash part |
+| Total to pay (`payable_total`) | ₹14,02,830 | vendor's bill + cash part |
+
+- A new PO starts at 50% in the form ("Half billing" / "Full bill" buttons; any 1–100%). A PO saved without one, and
+  every older PO, is 100%: fully billed, no cash part.
+- Only people who may see landing prices (admin, accountant, "Can see landing price" in Role Manager) see or change
+  the billed share and the three figures. Anyone else's save keeps them.
+- The cash part counts everywhere a PO's cost is used, through `lc.po_net`: Company and Deal P&L, deal lineage, the
+  project material cost in the CSV reports. The PO's balance (`GET /purchase-orders/{id}/payments`), the approval
+  threshold and the project budget check use the total to pay (`lc.po_payable`). Cash paid from a wallet against the
+  PO reduces its balance like any other payment.
+- The PO PDF sent to the vendor shows the vendor's bill only.
+
+## Pictures from the vendor's PDF
+
+"Read vendor document" (docs/PO_READER.md) also takes the product pictures printed beside each numbered item row.
+A picture belongs to the row whose serial number (the left-most column) is nearest to it vertically, within three
+quarters of the usual row height; a letterhead logo belongs to no row.
+
+- Each row's pictures (up to 4) are cleaned up like stock pictures (`pictures.prepare`) and kept in `po_pictures`.
+- The PO line carries `picture_id` and a small `thumb`, shown beside the line.
+- `GET /purchase-orders/pictures/{id}` returns the full pictures.
+- A line can only point at this company's pictures.
+- Photos and scans read by Claude come without pictures.
+
+## Receiving goods into stock
+
+On an Issued (or part-received) PO, **Receive goods** lists what is still to come. For each line, enter the qty that
+arrived and where it goes:
+
+- **Already linked** (the line has a stock code): the qty is added to that item.
+- **Add to an existing item:** pick it. An item with the same model number is suggested.
+- **New stock item:** made from the line, with these details to check:
+  - code, continuing the company's most used series (MF-0643 → MF-0644, skipping codes in use);
+  - name and model no (e.g. "SOFA 2516" / "2516");
+  - category, matched to Master Data's stock categories;
+  - MRP = landing cost × the division's catalogue markup (Master Data → Quotations), rounded up to ₹100.
+
+  Taken from the line without asking: sizes (inches, stored in mm), colour / finish, HSN and GST %, unit; and from
+  the PO: the vendor and division. The item gets the line's pictures (the first is the main one). Its landing cost
+  is the billed rate after discount, grossed up by the billed share (billed at 50% → × 2). It is never typed.
+
+How receiving works:
+- Every line is checked before anything is saved. A code already in use, two new items with the same code, more
+  than is still to come, or another company's item refuses the whole receipt.
+- The line then keeps the item's code, so later receipts of the same line go to it without asking.
+- Stock moves as a Receipt movement against the PO number (`_post_stock_move`), as before.
+- The PO turns Received when every line is fully received.
+
+API:
+- `GET /purchase-orders/{id}/receive-plan` returns the dialog's suggestions. Landing cost is included only for those
+  allowed to see it. Nothing is saved.
+- `POST /purchase-orders/{id}/receive` takes `{lines: [{index, qty, item_id? | new_item?: {sku, name, model_no,
+  category, mrp}}]}` and returns the PO plus `created_items`.
+
+It needs Stock edit rights, plus Stock create rights to make new items.

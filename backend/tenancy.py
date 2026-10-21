@@ -93,6 +93,8 @@ TENANT_COLLECTIONS = {
     "profile_photos", "people_links",
     # Team status heartbeats (presence.py).
     "presence",
+    # Pictures of purchase order lines read from a vendor's PDF (po_reader.pdf_row_pictures).
+    "po_pictures",
     # Money requests (expenses.py / server.py "MONEY REQUESTS").
     "money_requests",
     "cashbooks", "cashbook_entries", "agent_tasks", "agent_conversations",

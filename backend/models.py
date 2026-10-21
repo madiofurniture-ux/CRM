@@ -694,6 +694,9 @@ class LineItem(BaseModel):
     unit: Optional[str] = ""
     discount_pct: Optional[float] = 0
     tax_pct: Optional[float] = GST_DOC_DEFAULT  # GST slab for this line (HSN/SAC dependent)
+    # Purchase order lines read from a vendor's PDF: the row's pictures (po_pictures) and a small preview.
+    picture_id: Optional[str] = ""
+    thumb: Optional[str] = ""
     price_auto: Optional[bool] = False   # rate follows the stock item's quantity price breaks
 
 
@@ -729,6 +732,13 @@ class PurchaseOrderBase(BaseModel):
     subtotal: float = 0
     tax_total: float = 0
     grand_total: float = 0
+    # Half billing (docs/PURCHASE_RECEIPT.md): the vendor bills `billing_pct` % of the real price, the rest is paid
+    # in cash. cash_part, landing_total (real cost before GST) and payable_total are server-computed; all four are
+    # seen only by people who may see landing prices.
+    billing_pct: Optional[float] = None
+    cash_part: float = 0
+    landing_total: float = 0
+    payable_total: float = 0
     payment_terms: Optional[str] = ""
     delivery_address: Optional[str] = ""
     expected_date: Optional[str] = ""
