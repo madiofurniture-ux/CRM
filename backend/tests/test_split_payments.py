@@ -15,6 +15,7 @@ from mongomock_motor import AsyncMongoMockClient
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import server  # noqa: E402
+from leaks import shows_amount  # noqa: E402
 from models import SplitPaymentCreate, BankTransferComponent, OtherComponent, PrivacyPinSet, PrivacyPinVerify  # noqa: E402
 from tenancy import stamp  # noqa: E402
 
@@ -141,7 +142,7 @@ def test_masked_total_collected_cannot_be_subtracted_back_to_the_other_amount():
         assert visible_bt == 11800                      # official figure untouched
         assert row["total_collected"] == 11800          # restated to bank-transfer only
         assert row["total_collected"] - visible_bt == 0  # no residual to recover 5000 from
-        assert "5000" not in str(row)
+        assert not shows_amount(row, 5000)
     asyncio.run(run())
 
 
@@ -157,7 +158,7 @@ def test_masked_other_only_payment_collapses_to_zero_not_the_hidden_amount():
         row = (await server.list_split_payments(mask_other=True, user=ADMIN))[0]
         assert row["bank_transfer_component"] is None
         assert row["total_collected"] == 0
-        assert "7777" not in str(row)
+        assert not shows_amount(row, 7777)
     asyncio.run(run())
 
 

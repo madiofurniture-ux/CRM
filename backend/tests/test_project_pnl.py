@@ -14,6 +14,7 @@ from mongomock_motor import AsyncMongoMockClient
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import server  # noqa: E402
+from leaks import shows_amount  # noqa: E402
 import csv_engine  # noqa: E402
 from models import CashbookExpense, CashbookEntryApproval, CashbookTopUp  # noqa: E402
 
@@ -218,7 +219,7 @@ def test_masked_pnl_leaves_no_arithmetic_path_back_to_the_spend_figure():
             assert row[leaky] is None, f"{leaky} still inverts to the masked spend"
         assert row["category_breakdown"] == []   # would have summed to 15000
         assert row["recent_entries"] == []       # would have itemised it
-        assert "15000" not in str(row)
+        assert not shows_amount(row, 15000)
 
         # Revenue stays visible and correct — it is not the masked quantity.
         assert row["contract_value"] == 100000

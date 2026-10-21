@@ -25,6 +25,7 @@ from mongomock_motor import AsyncMongoMockClient
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import server  # noqa: E402
+from leaks import shows_amount  # noqa: E402
 import csv_engine  # noqa: E402
 from models import (  # noqa: E402
     DEFAULT_DIVISIONS, PROJECT_STAGE_KEYS, BankTransferComponent, CustomFieldDefCreate,
@@ -290,7 +291,7 @@ def test_other_amounts_are_masked_server_side_until_the_pin_is_verified():
         assert masked[0]["other_component"] is None
         # Official, invoiceable figures stay visible while Other is masked.
         assert masked[0]["bank_transfer_component"]["total_bt_amount"] == 118000
-        assert "40000" not in str(masked[0])
+        assert not shows_amount(masked[0], 40000)
 
         unmasked = await server.list_split_payments(mask_other=False, user=ADMIN)
         assert unmasked[0]["other_component"]["other_amount"] == 40000
