@@ -193,6 +193,14 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `POST /auth/set-password` (`auth.password_setup_required`), which deletes the PIN. The login screen lists no accounts
   (`/auth/roles` = []). Never return a user without `auth.public_user` / `auth.NO_SECRETS`. Tests run with
   `ALLOW_PIN_SESSIONS` on unless a module sets `STRICT_PASSWORDS = True`; HTTP scripts sign in via `tests/e2e_signin.py`.
+- Signed-in devices (`backend/sessions.py`, `sessions` collection, token `sid`): account menu lists and ends
+  sessions, "sign out of all other devices" (`users.sessions_revoked_at`), admin "Sign out everywhere",
+  `POST /auth/logout` ends the session server-side; "This is a shared computer" at sign-in → idle sign-out after
+  `settings.security.idle_signout_hours` (Role Manager, default 4; browser `IdleSignOut` + server `sessions.check`).
+- Accounts Desk (`docs/ACCOUNTS_HOME.md`): `GET /accounts/desk` (`accounts_desk.py`), `pages/AccountsHome.jsx`; `/`
+  opens it for money-only logins. Menu items also need the Role grant for the module their data uses
+  (`PAGE_MODULES` in `AuthContext`); `canCompanyWide` mirrors the server's `company_wide`.
+- Quote lines with an `sku` keep a copy of the product picture (`_fill_line_picture`, ≤600 px); the PDF prints it.
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 

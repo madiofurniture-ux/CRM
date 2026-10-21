@@ -127,12 +127,14 @@ class LoginRequest(BaseModel):
     username: str = Field(max_length=120)        # username, or the email on the staff account
     password: Optional[str] = Field(default=None, max_length=128)
     pin: Optional[str] = Field(default=None, max_length=64)   # an account that has not chosen a password yet
+    shared_device: bool = False          # "This is a shared computer": signed out after the company's idle limit
 
 
 class LoginResponse(BaseModel):
     token: str
     user: UserPublic
     must_set_password: bool = False
+    session: Optional[dict] = None
 
 
 class PasswordSet(BaseModel):
@@ -142,6 +144,7 @@ class PasswordSet(BaseModel):
 
 class GoogleSignIn(BaseModel):
     credential: str = Field(max_length=8192)                 # the ID token from Google Identity Services
+    shared_device: bool = False
 
 
 # ------- Visitors -------

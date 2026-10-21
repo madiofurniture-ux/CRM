@@ -43,6 +43,34 @@ Role Manager marks accounts still on a PIN as **PIN only**. Those accounts can s
 
 **Emergency switch:** `ALLOW_PIN_SESSIONS=1` on the API lets PIN sessions work as before. Use it only if the switch-over itself breaks, and remove it afterwards. The test suite runs with it on (`tests/conftest.py`) except `test_login_security.py`.
 
+## Signed-in devices and shared computers
+
+**Code:** `backend/sessions.py`, the "Signed-in devices" block in `server.py`, `components/auth/DevicesDialog.jsx`
+and `IdleSignOut.jsx`. **Tests:** `test_login_security.py`, `IdleSignOut.test.jsx`.
+
+- **Every sign-in is a row in `sessions`** (password, PIN, Google or company switch).
+  - The token carries its id as `sid`.
+  - A row holds: device (from the browser's User-Agent, e.g. "Chrome on Android"), IP, when it signed in and when it
+    was last active (written at most every 5 minutes), and whether it is a shared computer.
+  - `auth.get_current_user` asks `sessions.check` on every request. The answer is cached for a minute, so this costs
+    no extra database read.
+- **Account menu → Signed-in devices** lists the person's live sessions. Each can be signed out.
+  **Sign out of all other devices** ends every other session. It also ends tokens from before this list existed
+  (`users.sessions_revoked_at`), and this device gets a fresh token.
+- **Log out** now ends the session on the server too (`POST /auth/logout`), so a copied token stops working.
+- **Administrators:** Role Manager → Edit user → **Sign out everywhere**
+  (`POST /auth/users/{id}/sign-out-everywhere`, same company only, audited). Use it for a lost phone or someone leaving.
+- **Shared computers:**
+  - Ticking **This is a shared computer** at sign-in marks the session shared. The browser remembers the tick.
+  - The session ends after the company's limit without use. Role Manager → Shared computers
+    (`/admin/security-settings`, 1–24 hours, default 4).
+  - The browser enforces it while a tab is open (`IdleSignOut`, activity shared across tabs). The server enforces it
+    on the session's next request, which covers a closed tab or a copied token.
+  - The sign-in screen then says why the person was signed out.
+  - Personal phones and laptops are never timed out.
+- `sessions` is sign-in state like `users` and `login_throttle`. Rows are read and written only by the signed-in
+  person's own id (or an administrator of the same company), and each row carries `tenant_id`.
+
 ## Setting up Sign in with Google (once, by the owner)
 
 1. Go to [Google Cloud console](https://console.cloud.google.com/) → APIs & Services → **OAuth consent screen**.

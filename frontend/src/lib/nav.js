@@ -55,6 +55,8 @@ export const NAV = [
   { app: "stock", id: "inv-analytics", to: "/inventory/analytics", label: "Inv. Analytics", icon: BarChart3 },
 
   // Money
+  // The accounts team's home (who owes us, receipts due, money requests, wallets); "/" opens it for an accounts login.
+  { app: "money", id: "accounts-home", perm: ["invoice-gen", "cashbook"], to: "/accounts", label: "Accounts Desk", icon: Landmark },
   { app: "money", id: "expenses", to: "/money-requests", label: "Money Requests", icon: HandCoins },
   { app: "money", id: "cashbook", to: "/cashbook", label: "Wallets & Cashbooks", icon: Wallet },
   { app: "money", id: "pnl", to: "/finance/pnl", label: "Profit & Loss", icon: TrendingUp },

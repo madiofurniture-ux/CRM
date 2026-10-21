@@ -60,7 +60,7 @@ COMMON_PASSWORDS = {
 # A PIN-only account, or one given a temporary password, may sign in, but until it chooses a password its
 # session opens only these. ALLOW_PIN_SESSIONS=1 is the emergency switch back to the old behaviour (PIN
 # sessions work as before); tests/conftest.py turns it on for the suite unless a module sets STRICT_PASSWORDS.
-PASSWORD_SETUP_PATHS = {"/api/auth/me", "/api/auth/set-password"}
+PASSWORD_SETUP_PATHS = {"/api/auth/me", "/api/auth/set-password", "/api/auth/logout"}
 PIN_SESSIONS_ALLOWED = os.environ.get("ALLOW_PIN_SESSIONS", "").strip().lower() in ("1", "true", "yes")
 
 
@@ -160,9 +160,9 @@ def verify_pin(pin: str, hashed: str) -> bool:
         return False
 
 
-def create_token(user_id: str, username: str, role: str, amr: str = "") -> str:
+def create_token(user_id: str, username: str, role: str, amr: str = "", sid: str = "") -> str:
     """`amr` is how the session was opened: "password", "pin" (may only choose a password), "google",
-    "switch" (linked-account switch)."""
+    "switch" (linked-account switch). `sid` is its row in `sessions` (signed-in devices, sessions.py)."""
     now = datetime.now(timezone.utc)
     payload = {
         "sub": user_id,
@@ -173,6 +173,8 @@ def create_token(user_id: str, username: str, role: str, amr: str = "") -> str:
     }
     if amr:
         payload["amr"] = amr
+    if sid:
+        payload["sid"] = sid
     return jwt.encode(payload, _secret(), algorithm=JWT_ALGORITHM)
 
 
@@ -208,6 +210,15 @@ async def get_current_user(request: Request) -> dict:
     changed = max(int(doc.get("pin_changed_at") or 0), int(doc.get("password_changed_at") or 0))
     if changed and int(payload.get("iat") or 0) < changed:
         raise HTTPException(status_code=401, detail="Your sign-in details were changed. Sign in again.")
+    # "Sign out everywhere" (the person, or an administrator for them): every token issued before it ends.
+    everywhere = int(doc.get("sessions_revoked_at") or 0)
+    if everywhere and int(payload.get("iat") or 0) < everywhere:
+        raise HTTPException(status_code=401, detail="You were signed out on all devices. Sign in again.")
+    if payload.get("sid"):
+        import sessions
+        why = await sessions.check(db, str(payload["sid"]), doc["id"])
+        if why:
+            raise HTTPException(status_code=401, detail=why)
     setup = password_setup_required(doc, payload)
     request.state.token_claims = payload
     if setup and request.url.path not in PASSWORD_SETUP_PATHS:

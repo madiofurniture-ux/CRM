@@ -10,7 +10,7 @@ const AuthContext = createContext(null);
 const GATED_MODULES = [
   "leads", "customers", "quotes", "sales", "inventory",
   "visitors", "architects", "tasks", "invoice-gen", "meetplan", "petty", "calls", "analytics",
-  "commissions", "cashbook", "record-contacts", "projects", "discussions",
+  "commissions", "cashbook", "record-contacts", "projects", "discussions", "documents",
   // api_hr.py's own permissions.py-backed modules (_can_hr/_require_hr) —
   // added so a role_id account's Payroll/Leave route+action access mirrors
   // its actual configured grant instead of falling through to the legacy
@@ -25,20 +25,42 @@ const GATED_MODULES = [
 // (or hides) an action the backend would answer differently for.
 const HR_ROLE_BYPASS_MODULES = ["payroll", "leave"];
 
+// Pages whose data comes from another module's routes (server.py checks that module): a Role must grant view on it
+// as well, or the menu would offer a page whose every request is refused (the accounts login opened Stock Ledger,
+// Purchase Orders and Site Survey this way). A list means any one of them.
+export const PAGE_MODULES = {
+  "stock-ledger": "inventory", "purchase-orders": "inventory", "manufacturer-orders": "inventory",
+  "inv-analytics": "inventory", dwsurvey: "quotes", "quote-followups": "quotes", "quote-builder": "quotes",
+  pipeline: "quotes", outstanding: ["sales", "invoice-gen", "cashbook"],
+};
+
+const SESSION_KEY = "crm_session";
+const readSession = () => {
+  try { return JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); } catch { return null; }
+};
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null); // null = checking; false = anon; obj = user
   const [loading, setLoading] = useState(true);
   const [tenant, setTenant] = useState(null); // entity config: branding + enabled_modules
   const [roles, setRoles] = useState([]);
+  const [rolesReady, setRolesReady] = useState(false);       // the Roles list has been read (canAccess depends on it)
   // The PIN or temporary password just typed, kept in memory only until the person has chosen their own password,
   // so the "Choose your password" screen does not ask for it a second time.
   const pendingSecret = useRef("");
+  // This device's sign-in (shared computer? its idle limit), from the sign-in or /auth/me.
+  const [session, setSession] = useState(readSession);
+  const keepSession = (value) => {
+    setSession(value || null);
+    try { value ? localStorage.setItem(SESSION_KEY, JSON.stringify(value)) : localStorage.removeItem(SESSION_KEY); } catch { /* storage off */ }
+  };
 
   const loadTenant = () => api.get("/tenants/me").then((r) => setTenant(r.data)).catch(() => setTenant(null));
 
   // Business Settings' brand colours drive the theme, not just the record.
   useEffect(() => { applyTenantTheme(tenant); }, [tenant]);
-  const loadRoles = () => api.get("/roles").then((r) => setRoles(r.data)).catch(() => setRoles([]));
+  const loadRoles = () => api.get("/roles").then((r) => setRoles(r.data)).catch(() => setRoles([]))
+    .finally(() => setRolesReady(true));
 
   useEffect(() => {
     const token = localStorage.getItem("crm_token");
@@ -49,7 +71,11 @@ export function AuthProvider({ children }) {
     }
     api
       .get("/auth/me")
-      .then((r) => { setUser(r.data); if (!r.data.must_set_password) { loadTenant(); loadRoles(); } })
+      .then((r) => {
+        setUser(r.data);
+        if (r.data.session !== undefined) keepSession(r.data.session);
+        if (!r.data.must_set_password) { loadTenant(); loadRoles(); }
+      })
       .catch(() => setUser(false))
       .finally(() => setLoading(false));
   }, []);
@@ -59,20 +85,22 @@ export function AuthProvider({ children }) {
   const adopt = (data) => {
     localStorage.setItem("crm_token", data.token);
     localStorage.setItem("crm_user", JSON.stringify(data.user));
+    if (data.session !== undefined) keepSession(data.session);
     setUser(data.user);
     if (!data.user.must_set_password) { loadTenant(); loadRoles(); }
     return data.user;
   };
 
   // `identifier` is the username or the email on the account.
-  const login = async (identifier, password) => {
-    const { data } = await api.post("/auth/login", { username: identifier, password });
+  // `shared`: "This is a shared computer" — the server signs this device out after the company's idle limit.
+  const login = async (identifier, password, shared = false) => {
+    const { data } = await api.post("/auth/login", { username: identifier, password, shared_device: shared });
     pendingSecret.current = data.user.must_set_password ? password : "";
     return adopt(data);
   };
 
-  const loginWithGoogle = async (credential) => {
-    const { data } = await api.post("/auth/google", { credential });
+  const loginWithGoogle = async (credential, shared = false) => {
+    const { data } = await api.post("/auth/google", { credential, shared_device: shared });
     pendingSecret.current = "";
     return adopt(data);
   };
@@ -85,13 +113,49 @@ export function AuthProvider({ children }) {
   };
   const hasPendingSecret = () => Boolean(pendingSecret.current);
 
-  const logout = () => {
+  /** Signed-in devices: end every other session; this device gets a fresh token. */
+  const signOutOtherDevices = async () => {
+    const { data } = await api.post("/auth/sessions/sign-out-others");
+    localStorage.setItem("crm_token", data.token);
+    return data.ended;
+  };
+
+  // `reason` (e.g. idle sign-out) is shown once on the sign-in screen.
+  const logout = (reason) => {
     pendingSecret.current = "";
+    const token = localStorage.getItem("crm_token");
+    if (token) {             // ends the session server-side too (the header is set here: the token is cleared below)
+      api.post("/auth/logout", null, { headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+    }
+    if (typeof reason === "string" && reason) {
+      try { sessionStorage.setItem("madio.signedOutReason", reason); } catch { /* storage off */ }
+    }
+    keepSession(null);
     localStorage.removeItem("crm_token");
     localStorage.removeItem("crm_user");
     setUser(false);
     setTenant(null);
     window.location.href = "/login";
+  };
+
+  // A Role's own grant for a module (no page fallback): admins always; legacy (no role_id) accounts as before.
+  const roleGrants = (moduleId, action = "view") => {
+    if (!user || user.role === "admin") return Boolean(user);
+    if (!user.role_id) return true;
+    const role = roles.find((r) => r.id === user.role_id);
+    return !!role?.permissions?.find((p) => p.module === moduleId)?.[action];
+  };
+
+  /** True when the Role covers ALL records of one of `modules` (the server's company_wide reports). */
+  const canCompanyWide = (modules) => {
+    if (!user || user.needs_role) return false;
+    if (user.role === "admin") return true;
+    if (!user.role_id) return true;
+    const role = roles.find((r) => r.id === user.role_id);
+    return [].concat(modules).some((m) => {
+      const p = role?.permissions?.find((x) => x.module === m);
+      return !!p?.view && (p.scope || "own") === "all";
+    });
   };
 
   // A list of page ids means any of them (a page several roles share).
@@ -109,6 +173,7 @@ export function AuthProvider({ children }) {
       const modPerm = role?.permissions?.find((p) => p.module === pageId);
       return !!modPerm?.view;
     }
+    if (user.role_id && PAGE_MODULES[pageId] && ![].concat(PAGE_MODULES[pageId]).some((m) => roleGrants(m))) return false;
     if (user.pages == null) return true;
     return Array.isArray(user.pages) && user.pages.includes(pageId);
   };
@@ -137,7 +202,8 @@ export function AuthProvider({ children }) {
   const canSeeCost = !!user && (user.role === "admin" || user.role === "accountant" || !!user.can_view_cost);
 
   return (
-    <AuthContext.Provider value={{ user, loading, tenant, roles, refreshTenant: loadTenant, refreshRoles: loadRoles, login, loginWithGoogle, setPassword, hasPendingSecret, logout, canAccess, canDo, canSeeCost }}>
+    <AuthContext.Provider value={{ user, loading, tenant, roles, refreshTenant: loadTenant, refreshRoles: loadRoles, login, loginWithGoogle, setPassword, hasPendingSecret, signOutOtherDevices, session, logout, canAccess, canDo,
+      canCompanyWide, canSeeCost, rolesReady }}>
       {children}
     </AuthContext.Provider>
   );

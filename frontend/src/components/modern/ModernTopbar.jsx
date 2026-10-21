@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { KeyRound, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Search, Settings2, X } from "lucide-react";
+import { KeyRound, LogOut, Menu, MonitorSmartphone, PanelLeftClose, PanelLeftOpen, Search, Settings2, X } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import GlobalSearch from "@/components/lightning/GlobalSearch";
 import ReminderCenter from "@/components/lightning/ReminderCenter";
@@ -8,6 +8,7 @@ import TeamPanel from "@/components/team/TeamPanel";
 import OrgSwitcher from "@/components/OrgSwitcher";
 import { CompanyLogo } from "@/components/BrandLogo";
 import ChangePasswordDialog from "@/components/auth/ChangePasswordDialog";
+import DevicesDialog from "@/components/auth/DevicesDialog";
 
 /** Global top bar: sidebar toggle, brand, search (Ctrl/⌘ K), reminders and the account menu. Page titles and actions belong to
  * each page's own header (components/Topbar.jsx). */
@@ -16,6 +17,7 @@ export default function ModernTopbar({ collapsed, onToggle, onOpenMobile }) {
   const [menu, setMenu] = useState(false);
   const [search, setSearch] = useState(false);
   const [changePw, setChangePw] = useState(false);
+  const [devices, setDevices] = useState(false);
   const ref = useRef(null);
 
   useEffect(() => {
@@ -62,11 +64,14 @@ export default function ModernTopbar({ collapsed, onToggle, onOpenMobile }) {
             )}
             <button role="menuitem" type="button" onClick={() => { setMenu(false); setChangePw(true); }}
                     className="w-full flex items-center gap-2 px-4 min-h-[40px] text-sm hover:bg-[var(--color-surface-muted)]" data-testid="change-password-btn"><KeyRound size={15} /> Change password</button>
+            <button role="menuitem" type="button" onClick={() => { setMenu(false); setDevices(true); }}
+                    className="w-full flex items-center gap-2 px-4 min-h-[40px] text-sm hover:bg-[var(--color-surface-muted)]" data-testid="devices-btn"><MonitorSmartphone size={15} /> Signed-in devices</button>
             <button role="menuitem" type="button" onClick={logout} className="w-full flex items-center gap-2 px-4 min-h-[40px] text-sm hover:bg-[var(--color-surface-muted)]" data-testid="light-logout"><LogOut size={15} /> Log out</button>
           </div>
         )}
       </div>
       {changePw && <ChangePasswordDialog onClose={() => setChangePw(false)} />}
+      {devices && <DevicesDialog onClose={() => setDevices(false)} />}
       {search && (
         <div className="sm:hidden absolute inset-x-0 top-0 z-50 bg-[var(--color-surface)] p-3 flex gap-2 shadow-lg border-b border-[var(--color-border)]">
           <div className="flex-1"><GlobalSearch /></div>

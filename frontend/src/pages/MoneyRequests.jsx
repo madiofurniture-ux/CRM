@@ -458,6 +458,7 @@ const Detail = ({ label, value }) => (
 
 // ── new / edit request ─────────────────────────────────────────────────────
 function RequestForm({ initial, policy, onClose, onSaved }) {
+  const { canAccess } = useAuth();
   const isEdit = !!initial.id;
   const linkType = initial.project_id ? "project_id" : initial.sale_id ? "sale_id" : initial.quote_id ? "quote_id" : "";
   const [form, setForm] = useState({
@@ -478,13 +479,16 @@ function RequestForm({ initial, policy, onClose, onSaved }) {
         setOptions((o) => ({ ...o, [key]: data.map(map) }));
       } catch { /* no access to that list: leave it empty */ }
     };
-    load("/projects", "project_id", (p) => ({ id: p.id, label: `${p.customer || "Project"} · ${p.project_no || ""}`, sub: p.stage }));
-    load("/sales", "sale_id", (s) => ({ id: s.id, label: `${s.customer || "Sale"} · ${s.sale_no || ""}`, sub: s.division }));
-    api.get("/purchase-orders").then(({ data }) => setPos(data.map((p) => ({
-      id: p.id, label: `${p.po_no || "PO"} · ${p.vendor_name || ""}`, sub: p.project_id ? "project" : "",
-    })))).catch(() => setPos([]));    // no access to purchase orders: the field stays empty
-    load("/quotes", "quote_id", (q) => ({ id: q.id, label: `${q.customer || "Quotation"} · ${q.quote_no || ""}`, sub: q.stage }));
-  }, []);
+    // Only the lists this Role may open: asking for the others is refused and leaves the field empty anyway.
+    if (canAccess("projects")) load("/projects", "project_id", (p) => ({ id: p.id, label: `${p.customer || "Project"} · ${p.project_no || ""}`, sub: p.stage }));
+    if (canAccess("sales")) load("/sales", "sale_id", (s) => ({ id: s.id, label: `${s.customer || "Sale"} · ${s.sale_no || ""}`, sub: s.division }));
+    if (canAccess("purchase-orders")) {
+      api.get("/purchase-orders").then(({ data }) => setPos(data.map((p) => ({
+        id: p.id, label: `${p.po_no || "PO"} · ${p.vendor_name || ""}`, sub: p.project_id ? "project" : "",
+      })))).catch(() => setPos([]));
+    }
+    if (canAccess("quotes")) load("/quotes", "quote_id", (q) => ({ id: q.id, label: `${q.customer || "Quotation"} · ${q.quote_no || ""}`, sub: q.stage }));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once, on opening
 
   const pickReceipt = async (file) => {
     if (!file) return;

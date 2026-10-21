@@ -29,7 +29,7 @@ So "My Day" comes first, then selling, orders and delivery, and the accounts des
 | My Day | Dashboard, Daily Planner, Tasks, Lead Follow-ups, Meet Planner, Follow-Up Alerts |
 | Sales | Leads, Store Walk Quote, Deals / Quotes, Quote Follow-ups, Visitors, Call Log, Customers, Architects, Pipeline, Quote Builder |
 | Orders & Delivery | Sales Register, Delivery Challans, Projects, Site Survey, Service & Warranty, Manufacturer Orders |
-| Accounts | Outstanding, Tax Invoices, Payments & Tax Invoices, Money Requests, Wallets & Cashbooks, Profit & Loss, Project P&L, Incentives, Payroll, Petty Cash (history) |
+| Accounts | Accounts Desk, Outstanding, Tax Invoices, Payments & Tax Invoices, Money Requests, Wallets & Cashbooks, Profit & Loss, Project P&L, Incentives, Payroll, Petty Cash (history) |
 | Catalogues & Studio | Catalogues, Virtual Catalogue, Architect Studio, Vendor Brochures |
 | Stock & Purchasing | Stock, Stock Ledger, Purchase Orders, Inv. Analytics |
 | Reports *(folded)* | Sales Tracker, Analytics, Reports, Executive Analytics, Record Chain |
@@ -54,6 +54,10 @@ The Lightning shell (`REACT_APP_UI_SHELL=lightning`, `lib/apps.js`) uses the sam
   - the bar steps aside on full-screen flows with their own bottom bar (Store Walk, Quote Builder, Virtual Catalogue);
   - pages leave room for it, and reminder pop-ups sit above it.
 - **Touch screens (`pointer: coarse`):** menu rows and tab-bar buttons are at least 44px tall (`.touch-target` in `index.css`).
+
+Pages whose data comes from another module also need that module in the person's Role (`PAGE_MODULES`,
+`docs/ACCOUNTS_HOME.md`), so the menu never offers a page whose requests would be refused. The accounts login opens
+on the Accounts Desk (`/`).
 
 ## Sub-pages and hubs (reached from their parent, highlighted under it)
 

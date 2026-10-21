@@ -240,3 +240,17 @@ Details and documents are placed last and shrink to the space left, so they can 
 * A quote is a snapshot: later attribute changes never alter an existing quote, and a board with a live quote still returns it untouched (asserted for an approved quote).
 
 **Not changed:** pricing, discount, tax, approval and numbering; the quote's picture (`image_url`) is still not set from a catalogue item's pictures; stock items have no attributes.
+
+## 13. Slice 6: catalogue pictures on quote lines
+
+- **Picking a product copies its picture.** A line picked from stock or the Virtual Catalogue (it has an `sku`) takes
+  a copy of the product's picture into its own `image_url` when it is made, or when its product changes
+  (`_fill_line_picture` in `normalize_quote_line`). That covers the workspace, the Quotations form, Store Walk and
+  Request Quotation from a board.
+  - The copy is a stored `data:` picture at most 600 px (`_quote_picture`). A picture held only as a link is not
+    fetched.
+- **The quotation is a snapshot.** A later picture change in the catalogue leaves it as it was made.
+- **The person's choice wins.** A picture given with the line, or removed in the workspace, is respected.
+- **Printing.** The PDF prints the line's own picture, so it now appears without depending on the catalogue at
+  print time. Lines made before this still fall back to the product's picture.
+- **Tests:** `tests/test_quote_line_pictures.py`.

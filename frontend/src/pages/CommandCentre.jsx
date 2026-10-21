@@ -66,7 +66,10 @@ function DivisionBars({ bars, loading, empty, label }) {
  * today. Everything here comes from GET /overview/command-centre (plus the
  * money-request summary when the Expenses module is on). */
 export default function CommandCentre() {
-  const { user, tenant, canAccess } = useAuth();
+  const { user, tenant, canAccess, canCompanyWide } = useAuth();
+  // GET /overview/command-centre totals the whole company: only for a Role with all-records access to a report
+  // module (server REPORT_MODULES). Anyone else is not sent there to be refused.
+  const overviewAllowed = canCompanyWide(["analytics", "sales", "invoice-gen", "cashbook"]);
   const [overview, setOverview] = useState(null);
   const [moneySummary, setMoneySummary] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -90,6 +93,11 @@ export default function CommandCentre() {
         .then((r) => setMoneySummary(r.data))
         .catch(() => setMoneySummary(null));
     }
+    if (!overviewAllowed) {
+      setError({ unauthorized: true });
+      setLoading(false);
+      return Promise.resolve();
+    }
     return api
       .get("/overview/command-centre", { skipCache: true })
       .then((r) => {
@@ -101,7 +109,7 @@ export default function CommandCentre() {
         setError({ unauthorized: status === 401 || status === 403 });
       })
       .finally(() => setLoading(false));
-  }, [showMoney, showFollowups]);
+  }, [showMoney, showFollowups, overviewAllowed]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -143,8 +151,8 @@ export default function CommandCentre() {
 
         {error ? (
           <ErrorState
-            title={error.unauthorized ? "You don't have access to this view" : "Couldn't load the home screen"}
-            hint={error.unauthorized ? undefined : "The server didn't respond. Check your connection and try again."}
+            title={error.unauthorized ? "The company dashboard isn't part of your Role" : "Couldn't load the home screen"}
+            hint={error.unauthorized ? "Your own work is in My Day: Daily Planner, Tasks and Follow-ups." : "The server didn't respond. Check your connection and try again."}
             onRetry={error.unauthorized ? undefined : load}
           />
         ) : (

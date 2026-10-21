@@ -4,6 +4,7 @@ import StageBadge from "@/components/StageBadge";
 import SearchSelect from "@/components/SearchSelect";
 import { downloadPdf } from "@/lib/pdf";
 import api from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
 import { X, Plus, Trash2, FileText } from "lucide-react";
 import { toast } from "sonner";
@@ -52,6 +53,7 @@ async function openPoPdf(po) {
 }
 
 export default function PurchaseOrders() {
+  const { canAccess } = useAuth();
   const [rows, setRows] = useState([]);
   const [vendors, setVendors] = useState([]);
   const [projects, setProjects] = useState([]);
@@ -76,9 +78,9 @@ export default function PurchaseOrders() {
   useEffect(() => {
     load();
     api.get("/vendors").then(({ data }) => setVendors(data)).catch(() => setVendors([]));
-    api.get("/projects").then(({ data }) => setProjects(data)).catch(() => setProjects([]));
-    api.get("/sales").then(({ data }) => setSales(data)).catch(() => setSales([]));
-  }, []);
+    if (canAccess("projects")) api.get("/projects").then(({ data }) => setProjects(data)).catch(() => setProjects([]));
+    if (canAccess("sales")) api.get("/sales").then(({ data }) => setSales(data)).catch(() => setSales([]));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once, on opening
 
   const vendorOptions = useMemo(() => vendors.map((v) => ({
     id: v.id, label: v.name ? `${v.code} — ${v.name}` : v.code, sub: v.code,

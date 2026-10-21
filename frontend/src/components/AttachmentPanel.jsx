@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useAuth } from "@/context/AuthContext";
 import api from "@/lib/api";
 import { fmtDate } from "@/lib/format";
 import { toast } from "sonner";
@@ -45,7 +46,16 @@ async function openDoc(doc) {
  * Drag-drop attachments/photos for a lead/quote/project/architect/sale record.
  * Mirrors LogTimeline's props: <AttachmentPanel entity="quote" itemId={q.id}/>.
  */
-export default function AttachmentPanel({ entity, itemId, defaultCategory = "Site Photo" }) {
+export default function AttachmentPanel(props) {
+  // Files ride the Role's `documents` grant (server.py): without it there is nothing to list or add.
+  const { canAccess } = useAuth();
+  if (!canAccess("documents")) {
+    return <p className="text-xs text-[var(--ink-3)]" data-testid="attachments-no-access">Files are not part of your Role.</p>;
+  }
+  return <AttachmentList {...props} />;
+}
+
+function AttachmentList({ entity, itemId, defaultCategory = "Site Photo" }) {
   const [docs, setDocs] = useState([]);
   const [busy, setBusy] = useState(false);
   const [dragOver, setDragOver] = useState(false);

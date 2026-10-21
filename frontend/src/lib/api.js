@@ -81,8 +81,14 @@ api.interceptors.response.use(
   (r) => r,
   (err) => {
     if (err.response?.status === 401) {
+      // Why the session ended (signed out on another device, idle on a shared computer…), shown on the sign-in screen.
+      const detail = err.response?.data?.detail;
+      if (typeof detail === "string" && localStorage.getItem("crm_token") && !/invalid username/i.test(detail)) {
+        try { sessionStorage.setItem("madio.signedOutReason", detail); } catch { /* storage off */ }
+      }
       localStorage.removeItem("crm_token");
       localStorage.removeItem("crm_user");
+      localStorage.removeItem("crm_session");
       // Public pages (a shared catalogue at /c/<token>) are opened by people
       // who never log in; a background 401 there must not bounce them.
       if (window.location.pathname !== "/login" && !window.location.pathname.startsWith("/c/")) {

@@ -3,11 +3,12 @@ import { Suspense, lazy, useEffect } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { Toaster } from "sonner";
 
-import { AuthProvider } from "@/context/AuthContext";
+import { AuthProvider, useAuth } from "@/context/AuthContext";
 import { PrivacyModeProvider } from "@/context/PrivacyModeContext";
 import { TenantConfigProvider } from "@/context/TenantConfigContext";
 import PrivacyPinModal from "@/components/PrivacyPinModal";
 import ProtectedRoute from "@/components/ProtectedRoute";
+import IdleSignOut from "@/components/auth/IdleSignOut";
 import Layout from "@/components/Layout";
 import GlobalLoader from "@/components/GlobalLoader";
 import { UI_THEME, UI_SHELL } from "@/lib/featureFlags";
@@ -18,6 +19,7 @@ import { UI_THEME, UI_SHELL } from "@/lib/featureFlags";
 // on, which is most of what made the very first load feel slow.
 import Login from "@/pages/Login";
 const CommandCentre = lazy(() => import("@/pages/CommandCentre"));
+const AccountsHome = lazy(() => import("@/pages/AccountsHome"));
 const Pipeline = lazy(() => import("@/pages/Pipeline"));
 const Quotes = lazy(() => import("@/pages/Quotes"));
 const Sales = lazy(() => import("@/pages/Sales"));
@@ -113,6 +115,17 @@ function PageLoader() {
   );
 }
 
+// Home: the company dashboard, or for the accounts desk (money grants, and no selling or no dashboard) the Accounts
+// Desk, so an accounts login opens on what it works on instead of sales numbers it cannot load.
+const HOME_PAGES = ["dashboard", "invoice-gen", "cashbook"];
+function Home() {
+  const { user, canAccess, rolesReady } = useAuth();
+  if (user?.role_id && user.role !== "admin" && !rolesReady) return <PageLoader />;
+  const money = canAccess(["invoice-gen", "cashbook"]);
+  const accountsDesk = money && (!canAccess("dashboard") || (!canAccess("leads") && !canAccess("quotes")));
+  return accountsDesk ? <AccountsHome /> : <CommandCentre />;
+}
+
 function App() {
   // Static per build (UI_THEME comes from a build-time env var, not runtime
   // state), so this only needs to run once — sets the attribute every CSS
@@ -124,6 +137,7 @@ function App() {
 
   return (
     <AuthProvider>
+      <IdleSignOut />
       <TenantConfigProvider>
       <PrivacyModeProvider>
       <a
@@ -143,11 +157,12 @@ function App() {
           <Route
             path="/"
             element={
-              <ProtectedRoute page="dashboard" landing>
-                <Layout><CommandCentre /></Layout>
+              <ProtectedRoute page={HOME_PAGES} landing>
+                <Layout><Home /></Layout>
               </ProtectedRoute>
             }
           />
+          <Route path="/accounts" element={<ProtectedRoute page={["invoice-gen", "cashbook"]}><Layout><AccountsHome /></Layout></ProtectedRoute>} />
           <Route
             path="/overview"
             element={

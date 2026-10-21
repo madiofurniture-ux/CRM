@@ -341,3 +341,112 @@ def test_the_production_install_has_what_google_sign_in_needs():
     names = {line.split("#")[0].strip().split("[")[0].split(">")[0].split("=")[0].split("<")[0].strip()
              for line in prod.splitlines()}
     assert {"pyjwt", "cryptography", "bcrypt"} <= names
+
+
+# ── signed-in devices and idle sign-out on shared computers (sessions.py) ──
+import sessions as sessions_mod  # noqa: E402
+
+PHONE = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36"
+COUNTER = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"
+
+
+def _signin(api, ua=PHONE, shared=False, who="worker"):
+    r = api.post("/api/auth/login", json={"username": who, "password": GOOD, "shared_device": shared},
+                 headers={"User-Agent": ua})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_each_sign_in_is_a_device_the_person_can_see_and_end(env):
+    api, _ = env
+    switch_over(api, "worker")
+    phone, pc = _signin(api, PHONE), _signin(api, COUNTER)
+    rows = api.get("/api/auth/sessions", headers=bearer(phone["token"])).json()
+    devices = {r["device"] for r in rows}
+    assert {"Chrome on Android", "Chrome on Windows"} <= devices
+    assert [r["current"] for r in rows if r["id"] == phone["session"]["id"]] == [True]
+    assert "user_agent" not in str(rows)
+    # Ending the computer's session signs it out; the phone carries on.
+    assert api.delete(f"/api/auth/sessions/{pc['session']['id']}", headers=bearer(phone["token"])).status_code == 200
+    r = api.get("/api/leads", headers=bearer(pc["token"]))
+    assert r.status_code == 401 and "signed out" in r.json()["detail"].lower()
+    assert api.get("/api/leads", headers=bearer(phone["token"])).status_code == 200
+
+
+def test_someone_else_cannot_end_my_session(env):
+    api, _ = env
+    switch_over(api, "worker")
+    switch_over(api, "boss")
+    mine = _signin(api, who="worker")
+    boss = _signin(api, who="boss")
+    assert api.delete(f"/api/auth/sessions/{mine['session']['id']}", headers=bearer(boss["token"])).status_code == 404
+    assert api.get("/api/leads", headers=bearer(mine["token"])).status_code == 200
+
+
+def test_sign_out_of_all_other_devices_keeps_this_one(env):
+    api, _ = env
+    switch_over(api, "worker")
+    a, b = _signin(api, PHONE), _signin(api, COUNTER)
+    old = bearer(auth.create_token("u1", "worker", "user", "password"))      # a token from before the device list
+    import time as _t
+    _t.sleep(1.1)
+    r = api.post("/api/auth/sessions/sign-out-others", headers=bearer(a["token"]))
+    assert r.status_code == 200 and r.json()["ended"] >= 1
+    fresh = bearer(r.json()["token"])
+    assert api.get("/api/leads", headers=fresh).status_code == 200
+    assert api.get("/api/leads", headers=bearer(b["token"])).status_code == 401
+    assert api.get("/api/leads", headers=old).status_code == 401
+
+
+def test_admin_signs_a_person_out_everywhere(env):
+    api, db = env
+    switch_over(api, "worker")
+    admin = bearer(switch_over(api, "boss"))
+    phone = _signin(api, PHONE)
+    import time as _t
+    _t.sleep(1.1)
+    r = api.post("/api/auth/users/u1/sign-out-everywhere", headers=admin)
+    assert r.status_code == 200 and r.json()["ended"] >= 1
+    assert api.get("/api/leads", headers=bearer(phone["token"])).status_code == 401
+    assert api.post("/api/auth/users/o1/sign-out-everywhere", headers=admin).status_code == 404     # another company
+    assert api.post("/api/auth/users/a1/sign-out-everywhere",
+                    headers=bearer(_signin(api, who="worker")["token"])).status_code == 403
+    assert _signin(api, PHONE)["token"]                                          # they can sign in again
+
+
+def test_logout_ends_the_session_on_the_server(env):
+    api, _ = env
+    switch_over(api, "worker")
+    s = _signin(api)
+    assert api.post("/api/auth/logout", headers=bearer(s["token"])).status_code == 200
+    assert api.get("/api/auth/me", headers=bearer(s["token"])).status_code == 401
+
+
+def test_a_shared_computer_is_signed_out_after_the_idle_limit(env):
+    api, db = env
+    switch_over(api, "worker")
+    admin = bearer(switch_over(api, "boss"))
+    assert api.put("/api/admin/security-settings", json={"idle_signout_hours": 2}, headers=admin).json() == \
+        {"idle_signout_hours": 2}
+    assert api.put("/api/admin/security-settings", json={"idle_signout_hours": 0}, headers=admin).status_code == 422
+    pc = _signin(api, COUNTER, shared=True)
+    assert pc["session"]["shared"] is True and pc["session"]["idle_hours"] == 2
+    phone = _signin(api, PHONE)
+    assert phone["session"]["shared"] is False
+    h = bearer(pc["token"])
+    assert api.get("/api/leads", headers=h).status_code == 200
+    # Three hours pass with nobody using the counter PC (and the server restarts: no cached answer).
+    asyncio.run(db.sessions.update_many({}, {"$inc": {"last_seen_ts": -3 * 3600}}))
+    sessions_mod._cache.clear()
+    r = api.get("/api/leads", headers=h)
+    assert r.status_code == 401 and "2 hours without use" in r.json()["detail"]
+    assert api.get("/api/leads", headers=bearer(phone["token"])).status_code == 200     # phones aren't shared
+    assert api.get("/api/auth/me", headers=bearer(phone["token"])).json()["session"]["shared"] is False
+
+
+def test_device_labels():
+    assert sessions_mod.device_label(PHONE) == "Chrome on Android"
+    assert sessions_mod.device_label("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit Version/17.0 "
+                                     "Mobile/15E148 Safari/604.1") == "Safari on iPhone"
+    assert sessions_mod.device_label("") == "Unknown device"
+    assert sessions_mod.idle_hours(99) == 24 and sessions_mod.idle_hours("x") == sessions_mod.DEFAULT_IDLE_HOURS

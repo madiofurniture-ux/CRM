@@ -84,6 +84,16 @@ export default function RoleManager() {
     }
   };
 
+  const signOutEverywhere = async (u) => {
+    if (!window.confirm(`Sign ${u.name} out on every phone and computer now?`)) return;
+    try {
+      const { data } = await api.post(`/auth/users/${u.id}/sign-out-everywhere`);
+      toast.success(`${u.name} signed out${data.ended ? ` on ${data.ended} device${data.ended === 1 ? "" : "s"}` : ""}`);
+    } catch (e) {
+      toast.error(formatApiError(e.response?.data?.detail) || "Couldn't sign them out");
+    }
+  };
+
   const remove = async (u) => {
     if (u.id === me.id) { toast.error("Can't delete yourself"); return; }
     if (!window.confirm(`Delete user "${u.name}"?`)) return;
@@ -96,6 +106,7 @@ export default function RoleManager() {
     <>
       <Topbar title="Role Manager" subtitle="Manage who can access what" onAdd={openNew} addLabel="Add User" />
       <div className="p-6" data-testid="roles-page">
+        <SignInSecurity />
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {users.map((u) => (
             <div key={u.id} className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-5" data-testid={`user-${u.id}`}>
@@ -271,7 +282,14 @@ export default function RoleManager() {
                 </div>
               )}
             </div>
-            <div className="px-5 py-4 border-t flex justify-end gap-2">
+            <div className="px-5 py-4 border-t flex flex-wrap justify-end gap-2">
+              {editing && (
+                <button type="button" className="mr-auto text-xs px-3 min-h-[36px] rounded-lg border border-[var(--danger)]/40 text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                        onClick={() => signOutEverywhere(editing)} data-testid="ru-signout-everywhere"
+                        title="For a lost phone or someone leaving: ends every sign-in of this person now">
+                  Sign out everywhere
+                </button>
+              )}
               <button className="btn-ghost" onClick={() => setShow(false)}>Cancel</button>
               <button className="btn-primary disabled:opacity-60" onClick={save} disabled={saving} data-testid="ru-save">{saving ? "Saving…" : editing ? "Save" : "Create"}</button>
             </div>
@@ -281,6 +299,46 @@ export default function RoleManager() {
     </>
   );
 }
+/** Company sign-in settings: how long a shared computer (ticked at sign-in) may sit unused before it signs out. */
+function SignInSecurity() {
+  const [hours, setHours] = useState("");
+  const [saved, setSaved] = useState("");
+  useEffect(() => {
+    api.get("/admin/security-settings", { skipCache: true })
+      .then(({ data }) => { setHours(String(data.idle_signout_hours)); setSaved(String(data.idle_signout_hours)); })
+      .catch(() => {});
+  }, []);
+  const save = async () => {
+    try {
+      const { data } = await api.put("/admin/security-settings", { idle_signout_hours: Number(hours) });
+      setSaved(String(data.idle_signout_hours));
+      setHours(String(data.idle_signout_hours));
+      toast.success("Saved");
+    } catch (e) {
+      toast.error(formatApiError(e.response?.data?.detail) || "Use a number of hours from 1 to 24");
+    }
+  };
+  if (!saved) return null;
+  return (
+    <div className="mb-5 bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-4 flex flex-wrap items-end gap-3" data-testid="signin-security">
+      <div className="min-w-0 flex-1">
+        <div className="font-heading font-semibold text-sm">Shared computers</div>
+        <p className="text-xs text-[var(--ink-3)] mt-0.5">
+          When someone ticks "This is a shared computer" at sign-in (the showroom counter PC), they are signed out after this
+          long without use. Each person can see and sign out their devices from the account menu.
+        </p>
+      </div>
+      <label className="text-xs text-[var(--ink-2)] flex items-center gap-2">
+        Sign out after
+        <input type="number" min={1} max={24} value={hours} onChange={(e) => setHours(e.target.value)}
+               className="w-16 px-2 py-1.5 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="idle-hours" />
+        hours
+      </label>
+      <button type="button" className="btn-primary text-sm disabled:opacity-50" disabled={hours === saved} onClick={save}>Save</button>
+    </div>
+  );
+}
+
 function F({ l, v, oc, t = "text", disabled, t2 }) {
   return (
     <div>

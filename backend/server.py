@@ -28,7 +28,7 @@ from typing import List, Optional
 
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, UploadFile, File, Form, Header
 from fastapi.responses import JSONResponse, StreamingResponse, Response, FileResponse
-from pydantic import BaseModel, ValidationError as PydanticValidationError
+from pydantic import BaseModel, Field, ValidationError as PydanticValidationError
 from pymongo.errors import DuplicateKeyError
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
@@ -75,6 +75,7 @@ from models import TallyConnectionUpdate
 import forms
 from auth import hash_pin, verify_pin, create_token, get_current_user, require_admin
 import auth as auth_mod
+import sessions as sessions_mod
 from models import (
     VENDOR_TYPES,
     new_id, now_iso,
@@ -336,12 +337,35 @@ async def _login_candidates(ident: str) -> list:
     return [u] if u else []
 
 
-def _login_response(user: dict, amr: str) -> dict:
+async def _security_settings(user: dict) -> dict:
+    """Company sign-in settings (Role Manager → Sign-in security): how long a shared computer may sit unused."""
+    doc = await db.settings.find_one(tenancy.scope({"key": "security"}, "settings", user), {"_id": 0}) or {}
+    return {"idle_signout_hours": sessions_mod.idle_hours(doc.get("idle_signout_hours", sessions_mod.DEFAULT_IDLE_HOURS))}
+
+
+def _client_ip(request: Request) -> str:
+    return (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+            or (request.client.host if request.client else ""))
+
+
+async def _login_response(user: dict, amr: str, request: Request, shared: bool = False) -> dict:
+    """A new session (a row in `sessions`, see sessions.py) and its token, for a sign-in that has succeeded."""
     public = auth_mod.public_user(user)
     setup = auth_mod.password_setup_required(user, {"amr": amr})
     public["must_set_password"] = setup
-    return {"token": create_token(user["id"], user["username"], user["role"], amr), "user": public,
-            "must_set_password": setup}
+    hours = (await _security_settings(user))["idle_signout_hours"] if shared else 0
+    row = await sessions_mod.open_session(db, user, ip=_client_ip(request), user_agent=request.headers.get("user-agent", ""),
+                                          amr=amr, shared=shared, hours=hours)
+    public["needs_role"] = await _needs_role(public)
+    return {"token": create_token(user["id"], user["username"], user["role"], amr, row["id"]), "user": public,
+            "must_set_password": setup, "session": sessions_mod.public(row, row["id"])}
+
+
+async def _current_session(request: Request, user: dict) -> dict:
+    sid = str((getattr(request.state, "token_claims", None) or {}).get("sid") or "")
+    if not sid:
+        return {}
+    return await db.sessions.find_one({"id": sid, "user_id": user["id"]}, {"_id": 0}) or {}   # the caller's own row
 
 
 @api.post("/auth/login", response_model=LoginResponse)
@@ -375,8 +399,7 @@ async def login(payload: LoginRequest, request: Request):
     # Said only after the secret is right, so a wrong guess learns nothing about the account.
     if user.get("active") is False:
         raise HTTPException(status_code=403, detail="This account has been deactivated. Ask an administrator.")
-    out = _login_response(user, amr)
-    out["user"]["needs_role"] = await _needs_role(out["user"])
+    out = await _login_response(user, amr, request, shared=payload.shared_device)
     if amr == "pin":
         await _audit("login.pin_switchover", user, "signed in with PIN; must choose a password")
     return out
@@ -414,9 +437,10 @@ async def set_password(payload: PasswordSet, request: Request, user: dict = Depe
         "$unset": {"pin_hash": "", "must_change_password": ""}})
     await _audit("password.set", full, "chose a new password" if full.get("password_hash") else "switched from PIN to password")
     fresh = await db.users.find_one({"id": full["id"]}, {"_id": 0})
-    out = _login_response(fresh, "password")
-    out["user"]["needs_role"] = await _needs_role(out["user"])
-    return out
+    current = await _current_session(request, user)
+    # Every other session ended with the change (password_changed_at); their rows say so too.
+    await sessions_mod.revoke(db, {"user_id": full["id"]}, why="password_changed")
+    return await _login_response(fresh, "password", request, shared=bool(current.get("shared")))
 
 
 @api.post("/auth/google")
@@ -462,9 +486,7 @@ async def google_sign_in(payload: GoogleSignIn, request: Request):
         await db.users.update_one({"id": user["id"], "google_sub": {"$in": [None, ""]}}, {"$set": {"google_sub": sub}})
         user["google_sub"] = sub
         await _audit("login.google_linked", user, f"Google account {email} linked")
-    out = _login_response(user, "google")
-    out["user"]["needs_role"] = await _needs_role(out["user"])
-    return out
+    return await _login_response(user, "google", request, shared=payload.shared_device)
 
 
 # ── Linked accounts: one person, two companies (e.g. MADIO and Lucente Kitchens) ──
@@ -497,7 +519,7 @@ async def linked_accounts(user: dict = Depends(get_current_user)):
 
 
 @api.post("/auth/switch/{target_user_id}")
-async def switch_account(target_user_id: str, user: dict = Depends(get_current_user)):
+async def switch_account(target_user_id: str, request: Request, user: dict = Depends(get_current_user)):
     """Sign in to a linked account in another company. Allowed only when the platform owner linked the two accounts
     both ways and the target account is active."""
     if target_user_id not in {a["user_id"] for a in await _linked_accounts(user)}:
@@ -507,9 +529,8 @@ async def switch_account(target_user_id: str, user: dict = Depends(get_current_u
         raise HTTPException(status_code=403, detail="That account isn't available")
     await _audit("account.switched_out", user, f"to {target.get('username')} ({target.get('tenant_id')})")
     await _audit("account.switched_in", target, f"from {user.get('username')} ({user.get('tenant_id')})")
-    out = _login_response(target, "switch")
-    out["user"]["needs_role"] = await _needs_role(out["user"])
-    return out
+    current = await _current_session(request, user)
+    return await _login_response(target, "switch", request, shared=bool(current.get("shared")))
 
 
 def _require_platform_owner(user: dict) -> None:
@@ -571,8 +592,84 @@ async def login_roles():
 
 
 @api.get("/auth/me")
-async def me(user: dict = Depends(get_current_user)):
-    return {**user, "needs_role": await _needs_role(user)}
+async def me(request: Request, user: dict = Depends(get_current_user)):
+    current = await _current_session(request, user)
+    return {**user, "needs_role": await _needs_role(user),
+            "session": sessions_mod.public(current, current["id"]) if current else None}
+
+
+# ── Signed-in devices (sessions.py) ───────────────────────────────────────────
+@api.get("/auth/sessions")
+async def my_sessions(request: Request, user: dict = Depends(get_current_user)):
+    """Where this person is signed in. Sessions from before this list existed are not shown; "Sign out of all
+    other devices" ends them too."""
+    current = str((request.state.token_claims or {}).get("sid") or "")
+    return [sessions_mod.public(r, current) for r in await sessions_mod.list_for(db, user["id"])]
+
+
+@api.delete("/auth/sessions/{sid}")
+async def end_my_session(sid: str, user: dict = Depends(get_current_user)):
+    if not await sessions_mod.revoke(db, {"id": sid, "user_id": user["id"]}):
+        raise HTTPException(status_code=404, detail="That sign-in has already ended")
+    await _audit("session.signed_out", user, "one device")
+    return {"ok": True}
+
+
+@api.post("/auth/sessions/sign-out-others")
+async def sign_out_other_devices(request: Request, user: dict = Depends(get_current_user)):
+    """End every other session of this person, including tokens from before the device list. This device stays
+    signed in with a fresh token."""
+    current = str((request.state.token_claims or {}).get("sid") or "")
+    ended = await sessions_mod.revoke(db, {"user_id": user["id"], "id": {"$ne": current}}, why="signed_out_everywhere")
+    await db.users.update_one({"id": user["id"]}, {"$set": {"sessions_revoked_at": int(time.time())}})
+    claims = request.state.token_claims or {}
+    row = await _current_session(request, user)
+    if not row:                            # an older session with no row: give this device one
+        row = await sessions_mod.open_session(db, user, ip=_client_ip(request),
+                                              user_agent=request.headers.get("user-agent", ""),
+                                              amr=claims.get("amr", ""), shared=False, hours=0)
+    await _audit("session.signed_out_everywhere", user, f"{ended} other device(s)")
+    return {"ended": ended, "token": create_token(user["id"], user["username"], user["role"], claims.get("amr", ""), row["id"])}
+
+
+@api.post("/auth/logout")
+async def logout(request: Request, user: dict = Depends(get_current_user)):
+    """Ends this device's session on the server too, so a copied token stops working."""
+    sid = str((request.state.token_claims or {}).get("sid") or "")
+    if sid:
+        await sessions_mod.revoke(db, {"id": sid, "user_id": user["id"]}, why="logged_out")
+    return {"ok": True}
+
+
+@api.post("/auth/users/{user_id}/sign-out-everywhere")
+async def admin_sign_out_everywhere(user_id: str, user: dict = Depends(require_admin)):
+    """For a lost phone or someone leaving: every session of that person ends now."""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    target = await db.users.find_one({"id": user_id, "tenant_id": tid}, {"_id": 0, "id": 1, "name": 1})
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    await db.users.update_one({"id": user_id, "tenant_id": tid}, {"$set": {"sessions_revoked_at": int(time.time())}})
+    ended = await sessions_mod.revoke(db, {"user_id": user_id}, why="signed_out_by_admin")
+    await _audit("session.signed_out_by_admin", user, f"{target.get('name', '')}: {ended} device(s)")
+    return {"ok": True, "ended": ended}
+
+
+class SecuritySettings(BaseModel):
+    idle_signout_hours: int = Field(ge=sessions_mod.IDLE_HOURS_MIN, le=sessions_mod.IDLE_HOURS_MAX)
+
+
+@api.get("/admin/security-settings")
+async def get_security_settings(user: dict = Depends(require_admin)):
+    return await _security_settings(user)
+
+
+@api.put("/admin/security-settings")
+async def put_security_settings(payload: SecuritySettings, user: dict = Depends(require_admin)):
+    doc = {"key": "security", "idle_signout_hours": payload.idle_signout_hours, "updated_at": now_iso()}
+    tenancy.stamp(doc, "settings", user)
+    await db.settings.update_one(tenancy.scope({"key": "security"}, "settings", user), {"$set": doc}, upsert=True)
+    await _audit("security.idle_signout", user, f"{payload.idle_signout_hours} h")
+    return await _security_settings(user)
 
 
 def _temporary_password(password: str, username: str, name: str) -> dict:
@@ -7210,6 +7307,58 @@ async def outstanding_report(user: dict = Depends(get_current_user)):
     }
 
 
+# ---------- Accounts desk (the accounts team's home screen) ----------
+@api.get("/accounts/desk")
+async def accounts_desk(mask_other: bool = True, user: dict = Depends(get_current_user)):
+    """Money owed, receipts due (overdue / today / this week), received today, money requests waiting and wallet
+    balances, in one call. Each section is filled only when the person may see it on its own screen (company-wide
+    receivables need an all-records grant, as on Outstanding; project payments need project financials; wallets
+    need the cashbook grant and follow privacy mode). A hidden section is null, never an error."""
+    import accounts_desk as desk
+    from datetime import date, timedelta
+    today = date.today()
+    roles = await _roles_if_needed(user)
+    out: dict = {"as_of": today.isoformat(), "receivables": None, "due": None, "received_today": None,
+                 "money_requests": None, "wallets": None}
+    try:
+        await _require_any_permission(RECEIPT_MODULES, "view", user, company_wide=True)
+        can_receipts = True
+    except HTTPException:
+        can_receipts = False
+    if can_receipts:
+        sales, invoices, pays = await asyncio.gather(
+            db.sales.find(tenancy.scope({"balance": {"$gt": 0}}, "sales", user),
+                          {"_id": 0, "id": 1, "sale_no": 1, "customer": 1, "customer_id": 1, "balance": 1, "date": 1,
+                           "stage": 1}).to_list(20000),
+            db.invoices.find(tenancy.scope({"balance": {"$gt": 0}}, "invoices", user),
+                             {"_id": 0, "id": 1, "invoice_no": 1, "customer": 1, "customer_id": 1, "phone": 1, "balance": 1,
+                              "date": 1, "due_date": 1, "sale_id": 1, "status": 1}).to_list(20000),
+            db.payments.find(tenancy.scope({"date": today.isoformat()}, "payments", user),
+                             {"_id": 0, "amount": 1, "direction": 1, "date": 1}).to_list(5000))
+        out["receivables"] = desk.receivables(sales, invoices, today)
+        out["received_today"] = desk.received_today(pays, today)
+        projects = []
+        if perm.can(user, roles, "projects", "view") and await _may_see_project_financials(user, roles):
+            horizon = (today + timedelta(days=desk.DUE_SOON_DAYS)).isoformat()
+            for p in await db.projects.find(
+                    tenancy.scope({"next_payment_due": {"$lte": horizon, "$nin": ["", None]}}, "projects", user),
+                    {"_id": 0}).to_list(2000):
+                view = ops.payment_status(p.get("value"), await _project_received(p, user), p.get("next_payment_due"))
+                projects.append({**{k: p.get(k, "") for k in ("id", "project_no", "customer", "customer_id", "phone")}, **view})
+        out["due"] = desk.due(invoices, projects, today)
+    is_fin = await _is_finance(user)
+    rows = await db.money_requests.find(
+        tenancy.scope(ex.visible_query(user, is_finance=is_fin), "money_requests", user),
+        {"_id": 0, "status": 1, "amount": 1, "approvals": 1, "raised_by_id": 1}).to_list(20000)
+    out["money_requests"] = {**ex.summarize(rows, user, is_finance=is_fin), "is_finance": is_fin}
+    if perm.can(user, roles, "cashbook", "view"):
+        books = await db.cashbooks.find(tenancy.scope({}, "cashbooks", user), {"_id": 0}).to_list(500)
+        if mask_other:
+            books = [csv_engine.mask_cashbook(b) for b in books]
+        out["wallets"] = desk.wallets(books)
+    return out
+
+
 # ---------- Office Settings ----------
 # ── Master data picklists ─────────────────────────────────────────────────
 # The choices behind every dropdown that isn't its own record type: an admin
@@ -9752,6 +9901,42 @@ async def _check_spec_lists(specs: dict, before: dict, preset: dict, user: dict)
     return out
 
 
+QUOTE_PICTURE_PX = 600          # a line's own copy of its product picture: sharp at the PDF's picture sizes
+QUOTE_PICTURE_KEEP = 160_000     # a stored picture this small is kept as it is
+
+
+def _quote_picture(src: str) -> str:
+    """The copy of a product's picture a quotation line keeps (a stored data: URL picture only; a link is not
+    fetched). Later picture changes in the catalogue leave the quotation as it was made."""
+    src = str(src or "")
+    raw = vcat.data_url_bytes(src)
+    if not raw:
+        return ""
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(raw)) as im:
+            small = max(im.size) <= QUOTE_PICTURE_PX
+        if small and len(src) <= QUOTE_PICTURE_KEEP:
+            return src
+        return vcat.to_data_url(raw, QUOTE_PICTURE_PX, 80)
+    except Exception:
+        return ""
+
+
+async def _fill_line_picture(doc: dict, existing: dict | None, user: dict) -> None:
+    """A line picked from stock or the Virtual Catalogue (it has an sku) takes the product's picture, unless it has
+    one already (a typed product's photo, or one chosen in the workspace). Changing the product changes the picture;
+    removing the picture in the workspace is respected."""
+    prev = existing or {}
+    sku = str(doc.get("sku", prev.get("sku")) or "").strip()
+    if not sku or doc.get("image_url"):
+        return                                         # no product, or a picture given with this save
+    if existing is not None and sku == str(prev.get("sku") or "").strip():
+        return                                         # same product: its picture (or its removal) stands
+    item = (await _products_by_sku([sku], user, ("image_url",))).get(sku) or {}
+    doc["image_url"] = await asyncio.to_thread(_quote_picture, item.get("image_url") or "")
+
+
 async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> None:
     """Lines picked from stock (price_auto) take the rate of their quantity's
     price break; the screen clears price_auto when someone types a rate.
@@ -9787,6 +9972,7 @@ async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> 
             merged["specs"] = doc["specs"]
     if isinstance(doc.get("specs"), dict):
         doc["specs"] = await _check_spec_lists(doc["specs"], (existing or {}).get("specs") or {}, preset, user)
+    await _fill_line_picture(doc, existing, user)
 
 
 async def _quote_line_after_write(doc: dict, user: dict) -> None:

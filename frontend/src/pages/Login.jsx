@@ -24,6 +24,16 @@ const LOGO = loginLogo();
 const LOGO_LIGHT = loginLogo(true);
 
 const GSI_SRC = "https://accounts.google.com/gsi/client";
+const SHARED_KEY = "madio.sharedDevice";       // this browser is a shared computer (remembered once ticked)
+
+const readFlag = (key) => { try { return localStorage.getItem(key) === "1"; } catch { return false; } };
+const takeReason = () => {
+  try {
+    const r = sessionStorage.getItem("madio.signedOutReason") || "";
+    sessionStorage.removeItem("madio.signedOutReason");
+    return r;
+  } catch { return ""; }
+};
 
 /** Google's sign-in script, loaded only when the server has a Google client id (Business setup, docs/LOGIN_SECURITY.md). */
 function loadGoogleScript() {
@@ -53,6 +63,14 @@ export default function Login() {
   const [error, setError] = useState("");
   const [googleId, setGoogleId] = useState("");
   const googleBox = useRef(null);
+  const [shared, setShared] = useState(() => readFlag(SHARED_KEY));
+  const sharedRef = useRef(shared);
+  const [notice] = useState(takeReason);
+  const rememberShared = (v) => {
+    setShared(v);
+    sharedRef.current = v;
+    try { v ? localStorage.setItem(SHARED_KEY, "1") : localStorage.removeItem(SHARED_KEY); } catch { /* storage off */ }
+  };
 
   useEffect(() => {
     if (user) nav(user.must_set_password ? "/" : (loc.state?.from || "/"), { replace: true });
@@ -78,7 +96,7 @@ export default function Login() {
           setSubmitting(true);
           setError("");
           try {
-            const u = await loginWithGoogle(credential);
+            const u = await loginWithGoogle(credential, sharedRef.current);
             toast.success(`Welcome back, ${u.name}`);
           } catch (e) {
             setError(formatApiError(e.response?.data?.detail) || "Google sign-in failed");
@@ -104,7 +122,7 @@ export default function Login() {
     setSubmitting(true);
     setError("");
     try {
-      const u = await login(who, password);
+      const u = await login(who, password, shared);
       if (!u.must_set_password) toast.success(`Welcome back, ${u.name}`);
     } catch (err) {
       setError(formatApiError(err.response?.data?.detail) || "Sign-in failed");
@@ -168,6 +186,11 @@ export default function Login() {
           <div className="fadeup">
             <h1 className="font-heading text-3xl font-bold tracking-tight text-[var(--ink)] mb-1">Welcome back</h1>
             <p className="text-[var(--ink-2)] text-sm mb-8">Sign in with your username or email and your password.</p>
+            {notice && (
+              <div role="status" className="mb-5 p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--border)] text-sm text-[var(--ink-2)]" data-testid="signed-out-notice">
+                {notice}
+              </div>
+            )}
             <form onSubmit={submit} className="space-y-4" data-testid="login-form" noValidate>
               <div>
                 <label htmlFor="login-id" className="block text-xs uppercase tracking-[0.16em] text-[var(--ink-3)] font-semibold mb-2">
@@ -194,6 +217,14 @@ export default function Login() {
                 </div>
                 <p className="mt-2 text-xs text-[var(--ink-3)]">Still have a 4-digit PIN? Enter it here once and you will be asked to choose a password.</p>
               </div>
+              <label className="flex items-start gap-2.5 text-sm text-[var(--ink-2)] cursor-pointer select-none">
+                <input type="checkbox" checked={shared} onChange={(e) => rememberShared(e.target.checked)}
+                       className="mt-0.5 w-4 h-4 accent-[var(--brand)]" data-testid="shared-device" />
+                <span>
+                  This is a shared computer
+                  <span className="block text-xs text-[var(--ink-3)]">Like the showroom counter PC: you are signed out after a few hours without use.</span>
+                </span>
+              </label>
               {error && (
                 <div role="alert" className="p-3 rounded-lg bg-[var(--danger-soft)] border border-[var(--danger)]/20 text-[var(--danger)] text-sm" data-testid="login-error">
                   {error}
