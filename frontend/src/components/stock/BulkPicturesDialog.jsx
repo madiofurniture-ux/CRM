@@ -31,6 +31,7 @@ export default function BulkPicturesDialog({ onClose, onDone }) {
     rows.forEach((r, i) => { if (r.match) (groups[r.match.id] ||= []).push(i); });
     setBusy(true);
     let ok = 0;
+    let same = 0;
     for (const [itemId, idxs] of Object.entries(groups)) {
       setRows((rs) => rs.map((r, i) => (idxs.includes(i) ? { ...r, state: "uploading" } : r)));
       try {
@@ -40,6 +41,7 @@ export default function BulkPicturesDialog({ onClose, onDone }) {
         fd.append("main", main ? "true" : "false");
         const { data } = await api.post(`/inventory/${itemId}/pictures`, fd, { timeout: 180000 });
         ok += data.added;
+        same += data.duplicates || 0;
         const note = data.skipped ? `${data.skipped} over the limit of 8`
           : data.duplicates ? "already on this item" : data.small ? "small picture" : "";
         setRows((rs) => rs.map((r, i) => (idxs.includes(i) ? { ...r, state: "done", note } : r)));
@@ -49,7 +51,7 @@ export default function BulkPicturesDialog({ onClose, onDone }) {
       }
     }
     setBusy(false);
-    toast.success(`${ok} picture${ok === 1 ? "" : "s"} added`);
+    toast.success(`${ok} picture${ok === 1 ? "" : "s"} added` + (same ? ` (${same} already there)` : ""));
     onDone?.();
   };
 

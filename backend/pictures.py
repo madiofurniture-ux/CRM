@@ -2,8 +2,8 @@
 Stock list), and the rules for an item's pictures. docs/STOCK_PICTURES.md.
 
 Clean-up (`prepare`): the picture is turned the right way up (camera rotation), flattened on white, trimmed of a
-plain border around the product, given even brightness and contrast, sharpened slightly, and saved as a JPEG of at
-most 1000 px. A picture is never enlarged: a small original stays small (and is reported as small). The original
+plain border around the product, given a little more contrast when it looks washed out (never enough to change the
+product's colour), sharpened slightly, and saved as a JPEG of at most 1000 px. A picture is never enlarged: a small original stays small (and is reported as small). The original
 file is not kept; nothing outside the picture (camera, place, author) survives the re-encoding.
 
 An item keeps up to MAX_PICTURES pictures in `images` (JPEG data: URLs, like every stored picture in this app); the
@@ -21,6 +21,7 @@ MAX_PICTURES = 8
 MAX_BYTES = 15 * 1024 * 1024
 MAX_PIXELS = 50_000_000      # refuse a decompression bomb before decoding it
 BORDER_TOLERANCE = 18        # how far from the border colour still counts as border (0-255)
+MAX_LEVEL_SHIFT = 24         # clean-up moves the black / white point by at most this much (0-255)
 
 
 class PictureError(ValueError):
@@ -79,15 +80,25 @@ def trim_border(img, tolerance: int = BORDER_TOLERANCE, pad_share: float = 0.03)
     return img.crop(box)
 
 
-def enhance(img):
-    """Even brightness and contrast (ignoring the extreme 0.5% at each end, so a white background stays white) and a
-    light sharpen after resizing."""
-    from PIL import ImageOps
-
-    try:
-        return ImageOps.autocontrast(img, cutoff=0.5, preserve_tone=True)
-    except TypeError:                            # Pillow without preserve_tone
-        return ImageOps.autocontrast(img, cutoff=0.5)
+def enhance(img, cutoff: float = 0.005, max_shift: int = MAX_LEVEL_SHIFT):
+    """Lift a hazy black point and a greyish white point, at most `max_shift` levels each, with one curve for all
+    three channels: a washed-out phone photo gets its contrast back, while a product's own colour (a beige sofa, a
+    brown veneer) is never stretched to black or white. The extreme 0.5% at each end is ignored."""
+    hist = img.convert("L").histogram()
+    total, skip = sum(hist), sum(hist) * cutoff
+    lo, run = 0, 0
+    while lo < 255 and run + hist[lo] <= skip:
+        run += hist[lo]
+        lo += 1
+    hi, run = 255, 0
+    while hi > 0 and run + hist[hi] <= skip:
+        run += hist[hi]
+        hi -= 1
+    lo, hi = min(lo, max_shift), max(hi, 255 - max_shift)
+    if (lo == 0 and hi == 255) or hi <= lo or not total:
+        return img
+    lut = [min(255, max(0, round((v - lo) * 255 / (hi - lo)))) for v in range(256)]
+    return img.point(lut * 3)
 
 
 def to_data_url(img, quality: int = QUALITY) -> str:

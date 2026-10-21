@@ -19,7 +19,8 @@ and the go-live Stock list.
 2. A transparent background is flattened on white.
 3. **Auto clean-up** (on by default; can be turned off per upload):
    - a plain border (the white of a catalogue page or sheet cell) is trimmed to a small margin;
-   - brightness and contrast are evened out, ignoring the extreme 0.5% so a white background stays white;
+   - a washed-out photo gets its contrast back: the black and white points move by at most 24 levels (of 255),
+     with one curve for all colours, so a product's own colour (a beige sofa, a walnut veneer) is kept;
    - the picture is sharpened slightly.
 4. It is saved as a JPEG of at most 1000 px on its longest side (it was 320 px before). A picture is never enlarged.
    One under 400 px is reported as **small**.

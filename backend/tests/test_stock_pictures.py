@@ -107,6 +107,22 @@ def test_match_route_reads_only_this_company(api):
     assert rows["SOFA-12.jpg"]["id"] == "i1" and rows["OTHER-1.jpg"] is None
 
 
+def test_clean_up_keeps_the_products_colour_and_lifts_a_washed_out_photo():
+    def centre(raw):
+        img = Image.open(io.BytesIO(pictures.data_url_bytes(pictures.prepare(raw)["url"])))
+        return img.getpixel((img.width // 2, img.height // 2))
+    for colour in ((150, 90, 40), (40, 90, 150), (210, 190, 160)):          # walnut, blue fabric, beige
+        assert all(abs(a - b) <= 25 for a, b in zip(centre(jpeg(colour=colour, border=200)), colour)), colour
+    hazy = Image.new("RGB", (1200, 900), (40, 40, 40))                        # blacks lifted to 40, whites at 215
+    hazy.paste(Image.new("RGB", (600, 900), (215, 215, 215)), (600, 0))
+    out = pictures.enhance(hazy)
+    assert out.getpixel((100, 450))[0] <= 25 and out.getpixel((1100, 450))[0] >= 230         # more contrast
+    flat = Image.new("RGB", (1200, 900), (120, 120, 120))                    # a flat grey product isn't stretched
+    flat.paste(Image.new("RGB", (600, 900), (140, 140, 140)), (600, 0))
+    out = pictures.enhance(flat)
+    assert abs(out.getpixel((100, 450))[0] - 120) <= 5 and abs(out.getpixel((1100, 450))[0] - 140) <= 5
+
+
 # ── gallery ───────────────────────────────────────────────────────────────
 def test_gallery_add_order_delete_keeps_main_picture_and_thumbnail(api):
     client, db = api
@@ -134,7 +150,7 @@ def test_gallery_limits_and_bad_files(api):
     bad = client.post("/api/inventory/i2/pictures", files=[("files", ("x.jpg", b"not a picture", "image/jpeg"))],
                       headers=ADMIN)
     assert bad.status_code == 400 and "x.jpg" in bad.json()["detail"]
-    nine = [("files", (f"{n}.jpg", jpeg(500, 400, (n * 20, 50, 90)), "image/jpeg")) for n in range(9)]
+    nine = [("files", (f"{n}.jpg", jpeg(500, 400, (40 + n * 20, 50, 90)), "image/jpeg")) for n in range(9)]
     r = client.post("/api/inventory/i2/pictures", files=nine, headers=ADMIN)
     assert r.json()["picture_count"] == 8 and r.json()["skipped"] == 1
     assert client.post("/api/inventory/i2/pictures", files=nine[:1], headers=ADMIN).status_code == 400
