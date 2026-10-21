@@ -23,6 +23,7 @@ MAX_BYTES = 15 * 1024 * 1024
 PDF_TYPES = ("application/pdf",)
 IMAGE_TYPES = ("image/jpeg", "image/png", "image/webp")
 AI_MODEL = "claude-opus-5-5"
+MAX_ROW_LINES = 8           # an item row printed over more lines than this is not read
 PHOTO_PX = 2000             # a photo is sent at most this size (the API refuses images over 5 MB)
 
 NUM = r"-?\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|-?\d+(?:\.\d+)?"   # 1,23,456.00 or 9403 or 12.5
@@ -31,7 +32,15 @@ DOCNO_RE = re.compile(
     r"(?:P\.?\s?O\.?|Purchase\s+Order|Proforma(?:\s+Invoice)?|P\.?\s?I\.?|Invoice|Quotation|Order|Bill|Estimate)"
     r"\s*(?:No\.?|Number|#)\s*[:.\-]?\s*([A-Z0-9][A-Z0-9/\-_.]{1,30})", re.I)
 DATE_RE = re.compile(
-    r"(?:Date|Dated|Dt\.?)\s*[:.\-]?\s*(\d{1,2}[\-/.]\d{1,2}[\-/.]\d{2,4}|\d{1,2}[\s\-]+[A-Za-z]{3,9}[\s\-,]+\d{2,4})", re.I)
+    r"(?:Date|Dated|Dt\.?)\s*[:.\-\s]*(\d{1,2}[\-/.]\d{1,2}[\-/.]\d{2,4}|\d{1,2}[\s\-]+[A-Za-z]{3,9}[\s\-,]+\d{2,4})", re.I)
+# A number standing on its own: not part of a code (C017, ES0500/EC279), not a size (132”X42”, 16"), not a rate (18%).
+TOKEN_RE = re.compile(rf"(?<![\w.,/”″\"'])(?:{NUM})(?![\w.,/”″\"'%]|\s?%|\s?(?:mm|cm|ft)\b)", re.I)
+SERIAL_RE = re.compile(r"^\s*(\d{1,3})[.)]?\s+(?=[A-Za-z])")
+TOTAL_WORDS = re.compile(r"\b(sub\s*total|total|cgst|sgst|igst|round|taxable|amount in words|grand)\b", re.I)
+UNIT_RE = re.compile(r"\b(nos?|pcs?|sets?|sq\.?\s?ft|sft|rft|kgs?|ltrs?|mtrs?|box(?:es)?|each|units?)\b", re.I)
+COMPANY_RE = re.compile(r"\b(pvt\.?\s*ltd|private\s+limited|limited|ltd\.?|llp|enterprises|industries|traders|"
+                        r"corporation|& co\.?)\s*$", re.I)
+BUYER_RE = re.compile(r"\b(customer|bill\s*to|billed\s*to|buyer|ship\s*to|consignee|m/s)\b", re.I)
 MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
 
 DRAFT_SCHEMA = {
@@ -132,10 +141,10 @@ def _rate(text: str, label: str) -> float:
     return float(m.group(1)) if m else 0.0
 
 
-def _line(row: str) -> Optional[dict]:
+def _line(row: str, hsn_column: bool = True) -> Optional[dict]:
     """A goods row: text, then at least qty, rate and amount, where qty × rate (less any discount) ≈ amount."""
-    nums = [(m.start(), m.group(0)) for m in re.finditer(NUM, row)
-            if not re.match(r"\s?%|(?:mm|cm|ft|x)\b|x\d|\"", row[m.end():m.end() + 3], re.I)]   # GST %, sizes
+    nums = [(m.start(), m.group(0)) for m in TOKEN_RE.finditer(row)
+            if not re.match(r"\s?%|(?:mm|cm|ft|x)\b|x\d|[\"”″]", row[m.end():m.end() + 3], re.I)]   # GST %, sizes
     if len(nums) < 3:
         return None
     for k in range(len(nums) - 2, 0, -1):            # try the right-most qty/rate/amount triple first
@@ -145,19 +154,106 @@ def _line(row: str) -> Optional[dict]:
         disc = round(100 * (1 - a / (q * r)), 2) if q * r else 0
         if abs(q * r - a) <= max(1.0, 0.01 * a) or 0 < disc <= 60:
             desc = row[:nums[k - 1][0]].strip(" -|:\t")
-            hsn = re.search(r"\b(\d{4}(?:\d{2}){0,2})\b", desc)
+            hsn = re.search(r"\b(\d{4}(?:\d{2}){0,2})\b", desc) if hsn_column else None
             gst = re.search(r"\b(0|5|12|18|28)\s?%", row)
             desc_clean = re.sub(r"^\s*\d{1,3}[.)]?\s+", "", desc)          # leading serial number
             if hsn:
                 desc_clean = desc_clean.replace(hsn.group(1), "").strip(" -|")
             if len(re.sub(r"[^A-Za-z]", "", desc_clean)) < 3:
                 return None
-            unit = re.search(r"\b(nos?|pcs?|sets?|sq\.?\s?ft|sft|rft|kgs?|ltrs?|mtrs?|box(?:es)?|each|units?)\b",
-                             row[nums[k - 1][0]:nums[k][0]], re.I)
+            unit = UNIT_RE.search(row[nums[k - 1][0]:nums[k][0]])
             return {"description": re.sub(r"\s{2,}", " ", desc_clean)[:200], "hsn": hsn.group(1) if hsn else "",
                     "qty": q, "unit": unit.group(1) if unit else "", "rate": r, "discount_pct": max(disc, 0) if abs(q * r - a) > max(1.0, 0.01 * a) else 0,
                     "gst_pct": float(gst.group(1)) if gst else 0.0, "amount": a}
     return None
+
+
+def _record(rows: list, hsn_column: bool) -> Optional[dict]:
+    """An item that may run over several lines, as on many vendor quotations:
+    "SR · item · model · QTY · size · remarks · RATE · AMOUNT". It is complete when it ends in rate and amount and an
+    earlier number on it (not the serial) is the qty: qty × rate = amount."""
+    text = " ".join(r.strip() for r in rows)
+    toks = [(m.start(), m.end(), money(m.group(0))) for m in TOKEN_RE.finditer(text)]
+    serial = SERIAL_RE.match(text)
+    if serial:
+        toks = [t for t in toks if t[0] >= serial.end()]
+    if len(toks) < 3:
+        return None
+    (rs, re_, rate), (as_, ae, amount) = toks[-2], toks[-1]
+    if not (amount >= rate > 0) or text[ae:].strip():
+        return None
+    qty = next((t for t in toks[:-2] if 0 < t[2] <= 100000 and abs(t[2] * rate - amount) <= max(1.0, 0.005 * amount)),
+               None)
+    if not qty:
+        return None
+    unit = UNIT_RE.match(text[qty[1]:].lstrip())          # "4 Nos": the unit stands right after the qty
+    qty_end = qty[1] + (len(text[qty[1]:]) - len(text[qty[1]:].lstrip()) + unit.end() if unit else 0)
+    cut = sorted([(qty[0], qty_end), (rs, re_), (as_, ae)] + ([(0, serial.end())] if serial else []))
+    desc, at = "", 0
+    for a, b in cut:
+        desc += text[at:a] + " "
+        at = b
+    desc += text[at:]
+    hsn = re.search(r"\b(\d{4}(?:\d{2}){0,2})\b", desc) if hsn_column else None
+    if hsn:
+        desc = desc.replace(hsn.group(1), " ", 1)
+    desc = re.sub(r"\s{2,}", " ", desc).strip(" -|:\t")
+    if len(re.sub(r"[^A-Za-z]", "", desc)) < 3:
+        return None
+    gst = re.search(r"\b(0|5|12|18|28)\s?%", text)
+    return {"description": desc[:200], "hsn": hsn.group(1) if hsn else "", "qty": qty[2],
+            "unit": unit.group(1) if unit else "", "rate": rate, "discount_pct": 0,
+            "gst_pct": float(gst.group(1)) if gst else 0.0, "amount": amount}
+
+
+def _rows(text: str, hsn_column: bool) -> list:
+    """Item rows: a row on one line ("… qty rate amount", with or without a discount), or a numbered item running
+    over up to MAX_ROW_LINES lines (`_record`). Lines that never complete an item are skipped."""
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    out, i = [], 0
+    while i < len(lines):
+        row = lines[i]
+        if TOTAL_WORDS.search(row):
+            i += 1
+            continue
+        if SERIAL_RE.match(row):
+            for n in range(1, MAX_ROW_LINES + 1):
+                chunk = lines[i:i + n]
+                if n > 1 and (TOTAL_WORDS.search(chunk[-1]) or SERIAL_RE.match(chunk[-1]) and _record([chunk[-1]], hsn_column)):
+                    break                               # the next item, or the totals: this one never completed
+                rec = _record(chunk, hsn_column)
+                if rec:
+                    out.append(rec)
+                    i += n
+                    break
+            else:
+                rec = None
+            if rec:
+                continue
+        single = _line(row, hsn_column)
+        if single:
+            out.append(single)
+        i += 1
+    return out
+
+
+def _lone_numbers(text: str) -> list:
+    """Amounts printed on a line of their own: totals whose labels the PDF keeps in a separate column."""
+    return [money(ln) for ln in text.splitlines() if re.fullmatch(rf"\s*₹?\s*(?:{NUM})\s*(?:/-)?\s*", ln)]
+
+
+def _near(values: list, target: float) -> float:
+    return next((v for v in values if target and abs(v - target) <= max(2.0, 0.005 * target)), 0.0)
+
+
+def _vendor_name(text: str) -> str:
+    """The seller's name as printed: the first company-like line (… Pvt Ltd, … Industries) that is not under a
+    "Customer / Bill to / Buyer" heading."""
+    rows = [ln.strip() for ln in text.splitlines()]
+    for i, ln in enumerate(rows):
+        if 3 <= len(ln) <= 80 and COMPANY_RE.search(ln) and not any(BUYER_RE.search(r) for r in rows[max(i - 2, 0):i + 1]):
+            return re.sub(r"\s{2,}", " ", ln)
+    return ""
 
 
 def read_text(text: str) -> dict:
@@ -174,23 +270,25 @@ def read_text(text: str) -> dict:
         if word in low:
             kind = k
             break
-    lines = []
-    for row in t.splitlines():
-        if re.search(r"\b(sub\s*total|total|cgst|sgst|igst|round|taxable|amount in words|grand)\b", row, re.I):
-            continue
-        ln = _line(row)
-        if ln:
-            lines.append(ln)
+    lines = _rows(t, hsn_column=bool(re.search(r"\bHSN|\bSAC\b", t, re.I)))
     sub = _total(t, r"Taxable\s+(?:Value|Amount)", r"Sub\s*-?\s*Total", r"Total\s+before\s+tax")
     tax = round(_total(t, r"CGST") + _total(t, r"SGST|UTGST") + _total(t, r"IGST"), 2)
     grand = _total(t, r"Grand\s+Total", r"Total\s+Amount", r"Net\s+Amount", r"Invoice\s+Total", r"Amount\s+Payable")
+    doc_rate = round(_rate(t, "CGST") + _rate(t, "SGST|UTGST") or _rate(t, "IGST") or _rate(t, r"(?<![CSIU])GST"), 2)
+    # Totals printed apart from their labels: accept an amount on its own line only when it is the rows' sum, the
+    # tax at the document's GST rate, or their total.
+    lone = _lone_numbers(t)
+    row_sum = round(sum(ln["amount"] for ln in lines), 2)
+    sub = sub or _near(lone, row_sum)
+    if not tax and sub and doc_rate:
+        tax = _near(lone, sub * doc_rate / 100)
+    grand = grand or _near(lone, sub + tax)
     if not sub and lines:
-        sub = round(sum(ln["amount"] for ln in lines), 2)
+        sub = row_sum
     if not grand and sub:
         grand = round(sub + tax, 2)
-    # One GST rate for the whole document (CGST 9% + SGST 9%, or IGST 18%) goes on rows that show none, when it
-    # agrees with the tax charged.
-    doc_rate = round(_rate(t, "CGST") + _rate(t, "SGST|UTGST") or _rate(t, "IGST"), 2)
+    # One GST rate for the whole document (CGST 9% + SGST 9%, IGST 18% or GST 18%) goes on rows that show none, when
+    # it agrees with the tax charged.
     if doc_rate and sub and tax and abs(sub * doc_rate / 100 - tax) <= max(2.0, 0.01 * tax):
         for ln in lines:
             ln["gst_pct"] = ln["gst_pct"] or doc_rate
@@ -202,7 +300,7 @@ def read_text(text: str) -> dict:
         notes.append("No document number found.")
     if not dt:
         notes.append("No date found.")
-    return {"vendor_name": "", "vendor_gstin": gstins[0] if gstins else "", "document_type": kind,
+    return {"vendor_name": _vendor_name(t), "vendor_gstin": gstins[0] if gstins else "", "document_type": kind,
             "document_no": no.group(1).strip(".-") if no else "", "date": iso_date(dt.group(1)) if dt else "",
             "lines": lines, "subtotal": sub, "tax_total": tax, "grand_total": grand, "notes": notes}
 

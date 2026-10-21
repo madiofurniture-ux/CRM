@@ -32,11 +32,20 @@ numbering, totals and the approval threshold all apply as usual. Reading needs t
 ## The two readers
 
 1. **A PDF with text** is read on the server with pypdf, and nothing leaves the server. It finds:
-   - the document number and date (day first: 03/04/26 is 3 April);
-   - the GSTINs;
-   - item rows that end in "qty … rate … amount", where qty × rate (less a discount) must come to the amount;
-   - HSN and GST % on the row, or the document's single CGST + SGST / IGST rate when it matches the tax charged;
-   - the totals block: taxable value, CGST / SGST / IGST, grand total.
+   - the document number and date (day first: 03/04/26 is 3 April; "DATE :- 28/09/2026" too);
+   - the GSTINs, and the seller's printed name (the first "… Pvt Ltd / Industries / Traders" line that is not under a
+     Customer / Bill to heading);
+   - item rows, in either layout:
+     - on one line ending in "qty … rate … amount", where qty × rate (less a discount) must come to the amount;
+     - numbered items laid out "SR · item · model · QTY · size · remark · RATE · AMOUNT", running over up to 8
+       lines (a sofa with its seat sizes on separate lines). The item ends at "rate amount"; the qty is the earlier
+       number for which qty × rate = amount. Model codes (C017, ES0500/EC279) and sizes (132”X42”, 16") are never
+       taken for numbers;
+   - HSN only when the document has an HSN / SAC column (otherwise a model number like 2516 would pass for one);
+   - GST % on the row, or the document's single CGST + SGST / IGST / GST rate when it matches the tax charged;
+   - the totals block: taxable value, CGST / SGST / IGST, grand total. When the PDF prints the amounts apart from
+     their labels, an amount on a line of its own is used only if it equals the rows' sum, the tax at the document's
+     rate, or their total.
 2. **A photo, or a scanned PDF with no item rows**, is read by Claude through the Anthropic API.
    - It uses model `claude-opus-5-5`, with server-side fallback to another model if that one is unavailable.
    - The answer must follow a fixed JSON schema (`DRAFT_SCHEMA`).
@@ -65,4 +74,5 @@ When neither matches, the vendor is left blank and the note asks the person to p
 
 - The first 20 pages of a PDF are read.
 - A password-protected PDF is refused.
-- Rows that wrap over two lines in a text PDF may be missed. The total check in the note shows this.
+- A numbered item longer than 8 lines, or a row whose qty × rate doesn't equal its amount (other than by a
+  discount on a one-line row), is missed. The total check in the note shows this.

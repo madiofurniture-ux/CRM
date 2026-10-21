@@ -241,3 +241,68 @@ def test_claude_refusal_and_cut_off_are_explained(api, fake_claude, monkeypatch)
     monkeypatch.setattr(FakeClient, "reply", SimpleNamespace(
         stop_reason="end_turn", content=[SimpleNamespace(type="text", text=json.dumps(bad_date))]))
     assert read(client, photo(), "a.jpg", "image/jpeg").json()["draft"]["date"] == ""
+
+
+# A vendor quotation laid out "SR · item · model · QTY · size · remark · RATE · AMOUNT": the qty stands far from the
+# rate, items run over several lines, model numbers look like HSN codes, and the totals print in a column apart from
+# their labels. (Synthetic; the layout of a real vendor quotation that first read only one row.)
+SPREAD = [
+    "SR",
+    "NO. CATEGORY IMAGE MODEL NO QTY SIZE REMARK RATE AMOUNT",
+    "1 SOFA 2516 1",
+    "3 STR : 132”X42”",
+    "AFTER OPEN SIZE",
+    ": 70”",
+    "TAN 1,27,000 1,27,000",
+    "2 SOFA SET ES0500/EC279 1",
+    "3 STR :- 92”X40”X17”H",
+    "3+1+1 93,000 93,000",
+    "3 CABINET BCBG258 1 79”X18”X31”H 39,500 39,500",
+    "9 POUF C017 2 16”X16”X16”H TAN 5,500 11,000",
+    "11 DINING CHAIR CH763 6 21”X25”X19”H GREY 13,500 81,000",
+    "12 ACCENT CHAIR F2276 2",
+    "CHAIR :- 37”X47”X17”H",
+    "41,000 82,000",
+    "QUOTATION",
+    "DEMO TIMBER WORKS PVT LTD",
+    f"GST IN/UIN : {VENDOR_GSTIN}",
+    " DATE :- 28/09/2026 ",
+    "CUSTOMER DETAILS:",
+    "SAMPLE FURNITURE STUDIO PVT LTD",
+    f"GST NO : {OUR_GSTIN}",
+    "17 SIDE TABLE CJ1138 B/C 1 A)24”X21”X22”H SET OF 2 20,000 20,000",
+    "4,53,500",
+    "81,630",
+    "5,35,130",
+    "Terms Of Payment",
+    "TAXABLE AMOUNT",
+    "GST 18%",
+    "GRAND TOTAL",
+]
+
+
+def test_rows_spread_over_lines_with_qty_apart_from_the_rate():
+    d = po_reader.read_text("\n".join(SPREAD))
+    got = [(ln["description"], ln["qty"], ln["rate"], ln["amount"]) for ln in d["lines"]]
+    assert got == [
+        ("SOFA 2516 3 STR : 132”X42” AFTER OPEN SIZE : 70” TAN", 1, 127000, 127000),
+        ("SOFA SET ES0500/EC279 3 STR :- 92”X40”X17”H 3+1+1", 1, 93000, 93000),
+        ("CABINET BCBG258 79”X18”X31”H", 1, 39500, 39500),
+        ("POUF C017 16”X16”X16”H TAN", 2, 5500, 11000),
+        ("DINING CHAIR CH763 21”X25”X19”H GREY", 6, 13500, 81000),
+        ("ACCENT CHAIR F2276 CHAIR :- 37”X47”X17”H", 2, 41000, 82000),
+        ("SIDE TABLE CJ1138 B/C A)24”X21”X22”H SET OF 2", 1, 20000, 20000),
+    ]
+    assert all(ln["hsn"] == "" and ln["unit"] == "" and ln["gst_pct"] == 18 for ln in d["lines"])  # no HSN column
+    assert (d["subtotal"], d["tax_total"], d["grand_total"]) == (453500, 81630, 535130)
+    assert d["date"] == "2026-09-28" and d["vendor_name"] == "DEMO TIMBER WORKS PVT LTD"   # not the customer's name
+    assert d["notes"] == ["No document number found."]
+
+
+def test_spread_layout_pdf_through_the_route(api):
+    client, db = api
+    asyncio.run(db.vendors.insert_one({"id": "v3", "tenant_id": T, "name": "Demo Timber Works", "code": "V-03"}))
+    body = read(client, text_pdf(SPREAD)).json()
+    assert len(body["po"]["line_items"]) == 7 and body["vendor"]["id"] == "v3"
+    saved = client.post("/api/purchase-orders", headers=ADMIN, json=body["po"]).json()
+    assert (saved["subtotal"], saved["grand_total"]) == (453500, 535130)
