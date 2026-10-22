@@ -179,6 +179,10 @@ class VisitorBase(BaseModel):
     attend_person_id: Optional[str] = ""  # Staff (users) id when linked via the picker
     site_visit: Optional[str] = ""
     customer_id: Optional[str] = ""       # Customer.id — set when resolved to (or created as) an existing customer
+    # What the walk-in wants, possibly from several divisions (MAP + Furniture …): `divisions` in the order picked,
+    # `division` = the first (main) one; server._shape_divisions keeps the two together.
+    division: Optional[str] = ""
+    divisions: List[str] = []
     # Accepts either the new list-of-entries shape or a legacy plain string;
     # normalize_visitor() upgrades a legacy string to a single entry on write.
     remarks: Optional[Any] = Field(default_factory=list)
@@ -269,7 +273,8 @@ class LeadBase(BaseModel):
     value: Optional[float] = 0
     # Go-live CRM fields. All optional so every existing row and client keeps
     # working; server.normalize_lead validates email/division/priority/whatsapp.
-    division: Optional[str] = ""          # Furniture / D&W / MAP
+    division: Optional[str] = ""          # Furniture / D&W / MAP — the main one of `divisions`
+    divisions: List[str] = []             # every division the customer wants (from the walk-in)
     email: Optional[str] = ""
     whatsapp: Optional[str] = ""          # blank = same as phone
     # Short locality word (e.g. "Miyapur", "Kukatpally") — mandatory on

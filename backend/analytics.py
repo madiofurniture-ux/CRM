@@ -119,7 +119,10 @@ def _name(v: Any, fallback: str) -> str:
 
 
 def _division_ok(doc: dict, division: str) -> bool:
-    return not division or lc.norm_division(doc.get("division")) == division
+    """A record counts for its division; a walk-in or lead wanting several (`divisions`) counts for each."""
+    if not division:
+        return True
+    return any(lc.norm_division(d) == division for d in [doc.get("division"), *(doc.get("divisions") or [])] if d)
 
 
 # ── sales ──────────────────────────────────────────────────────────────────

@@ -34,6 +34,7 @@ import WhatsAppButton from "@/components/WhatsAppButton";
 import FormDialog from "@/components/forms/FormDialog";
 import usePicklists from "@/hooks/usePicklists";
 import { useTenantConfig } from "@/context/TenantConfigContext";
+import DivisionPicker, { divisionsOf } from "@/components/DivisionPicker";
 import CurrencyInput from "@/components/CurrencyInput";
 
 // Fallback only: the live stage list is the tenant's lead workflow
@@ -273,7 +274,7 @@ export default function Leads() {
     return applyColumns(rows.filter((r) => {
       const stage = String(r.stage || "New").trim().toLowerCase();
       if (fStage !== "All" && stage !== fStage.toLowerCase()) return false;
-      if (fDivision !== "All" && (r.division || "") !== fDivision) return false;
+      if (fDivision !== "All" && !divisionsOf(r).includes(fDivision)) return false;
       // Search the legacy flat remark AND every entry in the history, so a
       // note added after this change is still findable.
       const remarkText = [r.remarks || "", ...(r.remarks_history || []).map((e) => e.text || "")].join(" ").toLowerCase();
@@ -543,7 +544,7 @@ export default function Leads() {
                       <td className="px-4 py-3">
                         <button type="button" onClick={() => setLogLead(l)} className="font-medium text-left hover:underline">{leadDisplayName(l)}</button>
                         <div className="flex flex-wrap items-center gap-1 mt-0.5">
-                          {l.division && <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-primary-soft)] text-[var(--color-primary)] font-semibold">{l.division}</span>}
+                          {divisionsOf(l).map((d, i) => <span key={d} className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${i === 0 ? "bg-[var(--color-primary-soft)] text-[var(--color-primary)]" : "bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"}`}>{d}</span>)}
                           {l.priority && PRIORITY_TONE[l.priority] && <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${PRIORITY_TONE[l.priority]}`}>{l.priority}</span>}
                           {l.customer_id && <Link to={`/customers/${l.customer_id}`} className="text-[10px] text-[var(--color-primary)] hover:underline" title="Open the customer">Customer →</Link>}
                           {(l.shortlist || []).length > 0 && (
@@ -758,12 +759,10 @@ export default function Leads() {
                 </div>
               )}
               <Fld l="Reference *" v={form.reference} oc={(v) => setForm({ ...form, reference: v })} />
-              <div>
+              <div className="sm:col-span-2">
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">{divisionLabel}</label>
-                <select aria-label={divisionLabel} value={form.division || ""} onChange={(e) => setForm({ ...form, division: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm" data-testid="lf-division">
-                  <option value="">— Select —</option>
-                  {divisions.map((d) => <option key={d.id} value={d.slug}>{d.slug}</option>)}
-                </select>
+                <DivisionPicker value={divisionsOf(form)} testId="lf-division"
+                  onChange={(list) => setForm({ ...form, divisions: list, division: list[0] || "" })} />
               </div>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">WhatsApp (if different)</label>

@@ -32,6 +32,10 @@ export default function useColumnFilters(page, columns) {
       const want = values[col.key];
       const have = read(col, row);
       if (col.type === "select") {
+        if (Array.isArray(have)) {                    // a record with several values (a walk-in's divisions) matches each
+          if (want === "(blank)") return !have.length;
+          return have.some((h) => String(h) === String(want));
+        }
         if (want === "(blank)") return have == null || String(have).trim() === "";
         return String(have ?? "") === String(want);
       }

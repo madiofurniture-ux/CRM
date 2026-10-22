@@ -18,6 +18,7 @@ export const TASKS = [
       "Tap “Log Visitor”.",
       "Type their mobile number first. If they came before, the CRM shows them: use that.",
       "Fill in name, area, what they are looking for and who referred them (architect).",
+      "Under “Interested in”, tap every division they want: MAP, Furniture, Doors & Windows (one or more).",
       "Tap Save. Their card is ready for a quotation later.",
     ],
   },

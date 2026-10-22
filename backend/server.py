@@ -2557,6 +2557,47 @@ def _lead_out(item: dict, user: dict) -> dict:
     return normalize_remarks_history(dict(item))
 
 
+async def _division_name(raw, user: dict) -> str:
+    """A division as the company spells it: MADIO's three (any known spelling, e.g. "MDW" -> "D&W") or one the
+    company configured in Business Settings; else 400."""
+    try:
+        return ops.validate_division(raw)
+    except ValueError as e:
+        profile = await _get_business_profile(user)
+        slugs = {str(d.get("slug") or "") for d in profile.get("divisions") or []}
+        if str(raw or "").strip() in slugs:
+            return str(raw).strip()
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+async def _shape_divisions(doc: dict, existing: dict | None, user: dict) -> None:
+    """Visitors and leads: `divisions` is everything the customer wants, in the order picked (no repeats);
+    `division` is the first, the main one every division filter and report already reads. Saving either keeps
+    the other in step. Values left as they were are not re-checked (older rows may hold free text)."""
+    ex = existing or {}
+    raw = doc.get("divisions") or []
+    raw = [raw] if isinstance(raw, str) else list(raw)
+    if any(str(v or "").strip() for v in raw):
+        before = list(ex.get("divisions") or [])
+        out = []
+        for v in raw:
+            if not str(v or "").strip():
+                continue
+            d = str(v).strip() if v in before else await _division_name(v, user)
+            if d not in out:
+                out.append(d)
+        doc["divisions"] = out[:10]
+        doc["division"] = out[0]
+    elif "division" in doc:                            # one division given (older forms, imports)
+        v = str(doc.get("division") or "").strip()
+        d = v if v == str(ex.get("division") or "") else (await _division_name(v, user) if v else "")
+        doc["division"] = d
+        rest = [x for x in ex.get("divisions") or [] if x != d]
+        doc["divisions"] = [d, *rest] if d else rest
+    elif "divisions" in doc:                           # the list was emptied
+        doc["divisions"], doc["division"] = [], ""
+
+
 async def normalize_visitor(doc: dict, existing: dict | None, user: dict) -> None:
     doc.pop("shortlist", None)          # server-owned: /shortlist routes only
     # First/Surname are the structured input; `name` stays composed from them whenever either
@@ -2583,6 +2624,7 @@ async def normalize_visitor(doc: dict, existing: dict | None, user: dict) -> Non
         doc["remarks"] = _shape_remarks(doc["remarks"])
     if "location" in doc and doc["location"] is not None:
         doc["location"] = str(doc["location"]).strip()[:500]
+    await _shape_divisions(doc, existing, user)
 
 
 def _canon_date(value, label: str) -> str:
@@ -2636,12 +2678,11 @@ async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
     try:
         if doc.get("email"):
             doc["email"] = ops.validate_email(doc["email"])
-        if doc.get("division"):
-            doc["division"] = ops.validate_division(doc["division"])
         if "priority" in doc:
             doc["priority"] = ops.normalize_priority(doc.get("priority"), ops.LEAD_PRIORITIES)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    await _shape_divisions(doc, existing, user)
     if doc.get("whatsapp") and not (existing is not None and doc["whatsapp"] == existing.get("whatsapp")):
         doc["whatsapp"] = _phone_or_400(doc["whatsapp"])
     if "follow_up_date" in doc:
@@ -13848,6 +13889,13 @@ async def journey(phone: str, user: dict = Depends(get_current_user)):
     return out
 
 
+def _visitor_divisions(visitor: dict) -> list:
+    out = [d for d in visitor.get("divisions") or [] if d]
+    if not out and visitor.get("division"):
+        out = [visitor["division"]]
+    return out
+
+
 @api.post("/convert/visitor-to-lead/{visitor_id}")
 async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user)):
     """Idempotent on visitor_id (a retry adopts the same Lead) and on phone
@@ -13867,6 +13915,14 @@ async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user
         await db.visitors.update_one(
             tenancy.scope({"id": visitor_id}, "visitors", user),
             {"$set": {"stage": "Qualified", "converted_lead_id": existing["id"]}})
+        # The walk-in may want divisions the existing lead doesn't have yet: add them (its main one stays).
+        wanted = _visitor_divisions(visitor)
+        current = list(existing.get("divisions") or ([existing["division"]] if existing.get("division") else []))
+        merged = current + [d for d in wanted if d not in current]
+        if merged != list(existing.get("divisions") or []):
+            existing["divisions"], existing["division"] = merged, merged[0]
+            await db.leads.update_one(tenancy.scope({"id": existing["id"]}, "leads", user),
+                                      {"$set": {"divisions": merged, "division": merged[0]}})
         have = {e.get("sku") for e in existing.get("shortlist") or []}
         more = [e for e in visitor.get("shortlist") or [] if e.get("sku") not in have]
         if more:
@@ -13888,6 +13944,9 @@ async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user
         "value": visitor.get("ticket_value", 0),
         "visitor_id": visitor_id, "customer_id": visitor.get("customer_id", ""),
         "shortlist": list(visitor.get("shortlist") or []),
+        # Every division the walk-in wants comes along; the first is the lead's main division.
+        "divisions": _visitor_divisions(visitor),
+        "division": (_visitor_divisions(visitor) or [""])[0],
     }
     await _link("leads", lead, user)
     stamp_fy(lead, "leads")

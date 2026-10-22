@@ -20,7 +20,10 @@ export default function ColumnFilters({ filters, rows = [], shown, testid = "col
       let blank = false;
       for (const r of rows) {
         const v = read(c, r);
-        if (v == null || String(v).trim() === "") blank = true;
+        if (Array.isArray(v)) {
+          if (!v.length) blank = true;
+          v.forEach((x) => seen.add(String(x)));
+        } else if (v == null || String(v).trim() === "") blank = true;
         else seen.add(String(v));
       }
       out[c.key] = [...[...seen].sort((a, b) => a.localeCompare(b)), ...(blank ? ["(blank)"] : [])];

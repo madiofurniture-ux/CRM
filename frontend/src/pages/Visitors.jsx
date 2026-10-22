@@ -11,6 +11,7 @@ import { validateIndianPhone } from "@/lib/phone";
 import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
 import ColumnFilters from "@/components/ColumnFilters";
+import DivisionPicker, { divisionsOf } from "@/components/DivisionPicker";
 import useColumnFilters from "@/hooks/useColumnFilters";
 
 const COLUMNS = [
@@ -20,7 +21,7 @@ const COLUMNS = [
   { key: "requirement", label: "Requirement", type: "text" },
   { key: "reference", label: "Reference", type: "select" },
   { key: "attend_person", label: "Attended by", type: "select" },
-  { key: "division", label: "Division", type: "select" },
+  { key: "division", label: "Division", type: "select", get: (r) => divisionsOf(r) },
   { key: "stage", label: "Stage", type: "select", get: (r) => r.stage || "New" },
   { key: "ticket_value", label: "Value", type: "number" },
 ];
@@ -61,7 +62,7 @@ export default function Visitors() {
     date: todayIST(), name: "", first_name: "", surname: "", customer_type: "Male", location: "",
     reference: "", reference_id: "", phone: "", requirement: "",
     attend_person: "", attend_person_id: "", remarks: [], status: "New", stage: "New", ticket_value: 0,
-    customer_id: "",
+    customer_id: "", divisions: [],
   };
   const [form, setForm] = useState(empty);
   // true once "None of these — create new customer" is chosen; cleared again
@@ -152,6 +153,7 @@ export default function Visitors() {
     setForm({
       ...empty, ...v, customer_type: v.customer_type || "Male",
       first_name: v.first_name || legacy.first_name, surname: v.surname || legacy.surname,
+      divisions: divisionsOf(v),
     });
     setCreateNewCustomer(false);
     setShow(true);
@@ -178,7 +180,8 @@ export default function Visitors() {
         });
         customer_id = customer.id;
       }
-      const payload = { ...form, name, customer_id, phone: phoneCheck.normalized, remarks: toRemarksArray(form.remarks) };
+      const payload = { ...form, name, customer_id, phone: phoneCheck.normalized, remarks: toRemarksArray(form.remarks),
+                        divisions: form.divisions || [], division: (form.divisions || [])[0] || "" };
       if (editing) {
         await api.put(`/visitors/${editing.id}`, payload);
         toast.success("Visitor updated");
@@ -254,6 +257,13 @@ export default function Visitors() {
                         <button type="button" onClick={() => setShortlistOf(v)} title="Products shortlisted from the Virtual Catalogue"
                                 className="ml-1.5 text-[10px] font-normal px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--ink-2)]"
                                 data-testid={`visitor-shortlist-${v.id}`}>{v.shortlist.length} shortlisted</button>
+                      )}
+                      {divisionsOf(v).length > 0 && (
+                        <span className="flex flex-wrap gap-1 mt-0.5" data-testid={`visitor-divisions-${v.id}`}>
+                          {divisionsOf(v).map((d, i) => (
+                            <span key={d} className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${i === 0 ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--surface-2)] text-[var(--ink-2)]"}`}>{d}</span>
+                          ))}
+                        </span>
                       )}
                     </td>
                     <td className="px-4 py-3 font-mono text-xs text-[var(--ink-2)]">
@@ -428,6 +438,10 @@ export default function Visitors() {
                 )}
               </div>
 
+              <div className="col-span-2">
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Interested in (pick one or more)</label>
+                <DivisionPicker value={form.divisions || []} onChange={(divisions) => setForm({ ...form, divisions })} testId="vf-divisions" />
+              </div>
               <Fld l="Requirement" v={form.requirement} oc={(v) => setForm({ ...form, requirement: v })} cls="col-span-2" t2="vf-req" />
 
               <div>

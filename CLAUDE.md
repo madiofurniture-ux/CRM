@@ -251,6 +251,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   entities `goods_receipt` / `delivery_challan`; starter rules `tenancy.DEFAULT_RULES` make a task per step (due from a
   record date: action `due_from`) that closes itself at the next step (`wf.STEP_TASK_ENTITIES`). Who handles stock:
   settings `stock_flow` (`receiver`, `delivery_person`). `backend/stock_flow.py`.
+- Walk-ins wanting several divisions (`docs/VISITOR_DIVISIONS.md`): visitors and leads carry `divisions` (all wanted,
+  in order) + `division` (= the first, main), kept together by `_shape_divisions`; `DivisionPicker` on both forms;
+  conversion makes one lead with all of them (an existing lead gains new ones); filters/analytics match any of them.
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 
