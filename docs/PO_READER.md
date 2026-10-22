@@ -79,6 +79,14 @@ A spreadsheet is read on the server; nothing leaves it. The busiest sheet of the
   qty × rate = amount).
 - Document number, date (a real Excel date too), GSTIN, the seller's name and the totals come from the cells as text,
   as for a PDF; "GST 18%  8,280" in one row counts as the tax.
+- A GST column formatted as a percent (Excel stores 18% as 0.18) reads as 18.
+- A letterhead in one merged cell (name, address, GSTIN on separate lines) gives the seller's name from its start;
+  a "FOR <company>" line beside the bank details counts too. Bank / IFSC lines never do.
+- **Rates that include GST.** When the document says so ("Sub Total (Tax Inclusive)", "inclusive of GST",
+  "incl. GST"), or its total equals the subtotal and its GST is that total's 18/118 share, each rate and amount is
+  taken back to before GST (5,750 → 4,872.88 at 18%) and a note says so. The PO then adds GST once and comes to the
+  vendor's total, give or take a few paise of rounding. A plain "Total" row is used as the grand total when it
+  agrees with the rest. (Applies to PDFs too: the same text reader.)
 - **Pictures** placed on an .xlsx (in an Image column or beside the items) go to the item whose rows they sit on; a
   picture above the first item (a letterhead logo) goes to none. .xls and .csv carry no pictures.
 - If nothing can be read and Claude is set up (ANTHROPIC_API_KEY), the sheet's cells are sent to it as text;

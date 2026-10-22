@@ -46,6 +46,12 @@ TOTAL_WORDS = re.compile(r"\b(sub\s*total|total|cgst|sgst|igst|round|taxable|amo
 UNIT_RE = re.compile(r"\b(nos?|pcs?|sets?|sq\.?\s?ft|sft|rft|kgs?|ltrs?|mtrs?|box(?:es)?|each|units?)\b", re.I)
 COMPANY_RE = re.compile(r"\b(pvt\.?\s*ltd|private\s+limited|limited|ltd\.?|llp|enterprises|industries|traders|"
                         r"corporation|& co\.?)\s*$", re.I)
+# "Sub Total (Tax Inclusive)", "rates inclusive of GST", "incl. GST": the rates and amounts already carry the GST.
+INCLUSIVE_RE = re.compile(r"tax\s*inclusive|inclusive\s+of\s+(?:all\s+)?(?:gst|tax(?:es)?)|incl(?:\.|usive)?\s+(?:of\s+)?"
+                          r"(?:gst|tax(?:es)?)\b|gst\s+inclusive|including\s+gst", re.I)
+COMPANY_NAME_RE = re.compile(r"(?:^|\bfor\s+)([A-Za-z][\w&.,'\- ]{1,60}?\b(?:pvt\.?\s*ltd\.?|private\s+limited|limited|"
+                             r"ltd\.?|llp|enterprises|industries|traders|corporation))(?=\W|$)", re.I)
+NOT_A_NAME_RE = re.compile(r"\b(ifsc|a/?c\b|acc(?:ount)?\b|bank|branch|gstin?\b|e-?mail|phone|mobile)", re.I)
 BUYER_RE = re.compile(r"\b(customer|bill\s*to|billed\s*to|buyer|ship\s*to|consignee|m/s)\b", re.I)
 MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
 
@@ -312,11 +318,17 @@ def _near(values: list, target: float) -> float:
 
 def _vendor_name(text: str) -> str:
     """The seller's name as printed: the first company-like line (… Pvt Ltd, … Industries) that is not under a
-    "Customer / Bill to / Buyer" heading."""
+    "Customer / Bill to / Buyer" heading. From a longer line (a spreadsheet letterhead in one cell: name, address,
+    GSTIN) or a signature line ("For ... Pvt Ltd" beside the bank details), the company name alone."""
     rows = [ln.strip() for ln in text.splitlines()]
     for i, ln in enumerate(rows):
-        if 3 <= len(ln) <= 80 and COMPANY_RE.search(ln) and not any(BUYER_RE.search(r) for r in rows[max(i - 2, 0):i + 1]):
+        if any(BUYER_RE.search(r) for r in rows[max(i - 2, 0):i + 1]):
+            continue
+        if 3 <= len(ln) <= 80 and COMPANY_RE.search(ln) and not NOT_A_NAME_RE.search(ln):
             return re.sub(r"\s{2,}", " ", ln)
+        m = COMPANY_NAME_RE.search(ln)
+        if m and not NOT_A_NAME_RE.search(m.group(1)):
+            return re.sub(r"\s{2,}", " ", m.group(1)).strip()
     return ""
 
 
@@ -339,9 +351,11 @@ def read_text(text: str, lines: Optional[list] = None) -> dict:
         lines = _rows(t, hsn_column=bool(re.search(r"\bHSN|\bSAC\b", t, re.I)))
     sub = _total(t, r"Taxable\s+(?:Value|Amount)", r"Sub\s*-?\s*Total", r"Total\s+before\s+tax")
     tax = round(_total(t, r"CGST") + _total(t, r"SGST|UTGST") + _total(t, r"IGST"), 2)
-    if not tax:                            # a single "GST 18%  22,860" line (not "GST IN / GST No: 36…")
-        tax = _total(t, r"(?<![CSIU])GST(?!\s*(?:IN\b|NO\b|N\b|/|UIN|REG|NUMBER|#|:))")
+    if not tax:                            # a single "GST 18%  22,860" line (not "GST IN / GST No: 36…", nor the
+        no_totals = "\n".join(ln for ln in t.splitlines() if not re.search(r"total", ln, re.I))   # "Sub Total (GST 18%)")
+        tax = _total(no_totals, r"(?<![CSIU])GST(?!\s*(?:IN\b|NO\b|N\b|/|UIN|REG|NUMBER|#|:))")
     grand = _total(t, r"Grand\s+Total", r"Total\s+Amount", r"Net\s+Amount", r"Invoice\s+Total", r"Amount\s+Payable")
+    plain_total = _total(t, r"(?m:^)\s*Total\b(?!\s*(?:qty|quantity|items?|pcs|nos)\b)")
     doc_rate = round(_rate(t, "CGST") + _rate(t, "SGST|UTGST") or _rate(t, "IGST") or _rate(t, r"(?<![CSIU])GST"), 2)
     # Totals printed apart from their labels: accept an amount on its own line only when it is the rows' sum, the
     # tax at the document's GST rate, or their total.
@@ -353,6 +367,31 @@ def read_text(text: str, lines: Optional[list] = None) -> dict:
     grand = grand or _near(lone, sub + tax)
     if not sub and lines:
         sub = row_sum
+    near = lambda a, b: bool(a and b) and abs(a - b) <= max(2.0, 0.005 * b)
+    if not grand and (near(plain_total, sub + tax) or near(plain_total, sub)):
+        grand = plain_total                # a plain "Total" line, when it agrees with the rest
+    # Rates that already include GST ("Sub Total (Tax Inclusive)", or a total equal to the subtotal with the GST
+    # being its 18/118 share): taken back to before-GST rates, so the PO's GST is not added a second time.
+    if lines and sub:
+        rate_of = lambda ln: ln.get("gst_pct") or doc_rate
+        share = doc_rate or (rate_of(lines[0]) if len({rate_of(ln) for ln in lines}) == 1 else 0)
+        inclusive = bool(INCLUSIVE_RE.search(t)) or bool(
+            share and tax and near(grand, sub) and near(tax, sub * share / (100 + share)))
+        if inclusive and all(rate_of(ln) for ln in lines):
+            example = None
+            for ln in lines:
+                g = rate_of(ln)
+                ex = round(ln["rate"] / (1 + g / 100), 2)
+                example = example or (ln["rate"], ex)
+                ln.update({"rate_incl_gst": ln["rate"], "rate": ex, "gst_pct": g,
+                           "amount": round(ln["amount"] / (1 + g / 100), 2)})
+            grand = grand if near(grand, row_sum) else row_sum
+            sub = round(sum(ln["amount"] for ln in lines), 2)
+            tax = round(grand - sub, 2)
+            notes.append(f"The vendor's rates include GST: they are taken before GST ({example[0]:,.2f} → "
+                         f"{example[1]:,.2f}), so the PO adds the GST once.")
+        elif inclusive:
+            notes.append("The vendor's rates include GST but no GST rate was found: set each line's GST and rate.")
     if not grand and sub:
         grand = round(sub + tax, 2)
     # One GST rate for the whole document (CGST 9% + SGST 9%, IGST 18% or GST 18%) goes on rows that show none, when
@@ -576,6 +615,8 @@ def read_sheet(rows: list, pictures: Optional[list] = None) -> tuple:
                     if not 0 < disc <= 60:                 # not a discount: the rate column holds something else
                         rate, disc = round(amount / qty, 2), 0
                 gst = money(got.get("gst"))
+                if 0 < gst < 1:                            # a percent cell (18% is stored as 0.18)
+                    gst = round(gst * 100, 2)
                 lines.append({"serial": int(money(got.get("serial"))) if money(got.get("serial")) else 0,
                               "description": words[:200], "hsn": _num_text(got.get("hsn") or "")[:12],
                               "qty": qty, "unit": str(got.get("unit") or "")[:12], "rate": rate,

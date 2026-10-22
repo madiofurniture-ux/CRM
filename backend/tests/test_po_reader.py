@@ -397,3 +397,68 @@ def test_csv_and_xls(api):
     bad_xls = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 600                # an .xls header, nothing behind it
     r = read(client, bad_xls, "po.xls", "application/vnd.ms-excel")
     assert r.status_code == 422 and ".xlsx" in r.json()["detail"]
+
+
+def _inclusive_proforma():
+    """A proforma laid out like a furniture importer's (synthetic): the letterhead (name, address, GSTIN) in one
+    merged cell, a two-row heading with GST "%" / "Amt." under it, GST as a percent cell (0.18), a picture per row,
+    rates that INCLUDE GST ("Sub Total (Tax Inclusive)"), and the bank details beside "FOR <company>"."""
+    import openpyxl
+    from openpyxl.drawing.image import Image as XI
+
+    def pic(c):
+        b = io.BytesIO()
+        Image.new("RGB", (120, 90), c).save(b, "PNG")
+        b.seek(0)
+        return XI(b)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append([f"DEMO MOBILIA PRIVATE LIMITED\nPlot 4, Industrial Estate, Thane\nGST: - {VENDOR_GSTIN}",
+               None, None, None, None, None, None, "Proforma \nInvoice"])
+    ws.merge_cells("A1:G1")
+    ws.append(["DATE : 17-10-2026"])
+    ws.append(["Bill To:", None, None, None, None, "Ship To:"])
+    ws.append(["ARMADIO FURNITURE"])
+    ws.append(["Sr.No", "Image", "Code", "CATEGORY", "Qty.", "Rate", "Amt.", "GST", None, "Amount"])
+    ws.append([None, None, None, None, None, None, None, "%", "Amt.", None])
+    ws.append([1, None, 10115021, "Dining Chair", 2, 5900, 11800, 0.18, 1800, 11800])
+    ws.add_image(pic((150, 90, 40)), "B7")
+    ws.append([2, None, "15211034/110", "Dining Table", 1, 11800, 11800, 0.18, 1800, 11800])
+    ws.add_image(pic((40, 90, 150)), "B8")
+    for r in (7, 8):
+        ws.cell(row=r, column=8).number_format = "0%"
+    ws.append(["Thank you for your business!", None, None, None, None, None, None,
+               "Sub Total\n(Tax Inclusive)\nGST 18 %)", None, 23600])
+    ws.append([None, None, None, None, None, None, None, "GST 18 %", None, 3600])
+    ws.append(["IFSC CODE : DEMO0000035", None, None, None, None, None, None, "Total", None, 23600])
+    ws.append(["BRANCH : THANE", None, None, None, None, None, None, "FOR DEMO MOBILIA PRIVATE LIMITED"])
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def test_proforma_with_gst_inclusive_rates_is_taken_before_gst(api):
+    client, db = api
+    asyncio.run(db.vendors.insert_one({"id": "v9", "tenant_id": T, "name": "Demo Mobilia", "code": "V-09",
+                                       "gstin": VENDOR_GSTIN}))
+    body = read(client, _inclusive_proforma(), "pi.xlsx", XLSX_TYPE).json()
+    d = body["draft"]
+    assert (d["vendor_name"], d["document_type"], d["date"]) == ("DEMO MOBILIA PRIVATE LIMITED", "proforma invoice",
+                                                               "2026-10-17")
+    assert (d["subtotal"], d["tax_total"], d["grand_total"]) == (20000, 3600, 23600)
+    assert any("include GST" in n for n in d["notes"])
+    lines = body["po"]["line_items"]
+    assert [(ln["description"], ln["qty"], ln["rate"], ln["tax_pct"]) for ln in lines] == [
+        ("10115021 Dining Chair", 2, 5000, 18), ("15211034/110 Dining Table", 1, 10000, 18)]
+    assert all(ln["picture_id"] for ln in lines) and body["vendor"]["id"] == "v9"
+    # Saved, the PO costs what the vendor asked: GST added once.
+    saved = client.post("/api/purchase-orders", headers=ADMIN, json=body["po"]).json()
+    assert (saved["subtotal"], saved["grand_total"]) == (20000, 23600)
+
+
+def test_gst_exclusive_rates_are_left_alone():
+    lines = [{"serial": 1, "description": "Sofa", "hsn": "", "qty": 2, "unit": "", "rate": 20000, "discount_pct": 0,
+              "gst_pct": 18, "amount": 40000}]
+    d = po_reader.read_text("PROFORMA INVOICE\nSub Total 40000\nGST 18% 7200\nTotal 47200", lines=lines)
+    assert (d["lines"][0]["rate"], d["subtotal"], d["tax_total"], d["grand_total"]) == (20000, 40000, 7200, 47200)
+    assert not any("include GST" in n for n in d["notes"])
