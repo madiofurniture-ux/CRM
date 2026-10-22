@@ -206,7 +206,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   mirrored in `image_url`; gallery routes `/inventory/{id}/pictures`; bulk upload matched by file name
   (`/inventory-pictures/match`); an empty `image_url` on edit keeps the pictures. Go-live "Reload sharper" replaces
   only small (<400 px) main pictures.
-- Read vendor document (`docs/PO_READER.md`): `POST /purchase-orders/read` turns a vendor's PDF/photo into a draft PO
+- Read vendor document (`docs/PO_READER.md`): `POST /purchase-orders/read` turns a vendor's PDF / Excel (.xlsx,
+  .xls, .csv: `po_reader.sheet_rows` + `read_sheet`, heading row or PDF-style text) / photo into a draft PO
   (nothing saved; `po_reader.py`). Text PDFs on the server (pypdf); photos/scans via Claude only when
   `ANTHROPIC_API_KEY` is set. Vendor matched within the tenant by GSTIN, then printed name.
 - Purchase receipt (`docs/PURCHASE_RECEIPT.md`): half billing: PO `billing_pct` (form default 50, saved default

@@ -22,6 +22,12 @@ from typing import Optional
 MAX_BYTES = 15 * 1024 * 1024
 PDF_TYPES = ("application/pdf",)
 IMAGE_TYPES = ("image/jpeg", "image/png", "image/webp")
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+XLS = "application/vnd.ms-excel"
+CSV = "text/csv"
+SHEET_TYPES = (XLSX, XLS, CSV)
+MAX_SHEET_ROWS, MAX_SHEET_COLS = 2000, 60
+MAX_UNZIPPED = 150 * 1024 * 1024             # an .xlsx that unpacks to more than this is refused (a zip bomb)
 AI_MODEL = "claude-opus-5-5"
 MAX_ROW_LINES = 8           # an item row printed over more lines than this is not read
 PHOTO_PX = 2000             # a photo is sent at most this size (the API refuses images over 5 MB)
@@ -129,7 +135,8 @@ def pdf_text(raw: bytes) -> str:
 def _total(text: str, *labels) -> float:
     """The first amount after a label on its line, skipping a rate ("CGST @ 9%  5,940.00" → 5940)."""
     for label in labels:
-        m = re.search(rf"(?:{label})[^\n\d₹-]{{0,40}}((?:\d+(?:\.\d+)?\s?%[^\n\d₹-]{{0,10}})?)₹?\s*({NUM})", text, re.I)
+        m = re.search(rf"(?:{label})[^\n\d₹-]{{0,40}}((?:\d+(?:\.\d+)?\s?%[^\n\d₹-]{{0,10}})?)₹?\s*({NUM})(?![\d.,]|\s?%)",
+                      text, re.I)
         if m:
             return money(m.group(2))
     return 0.0
@@ -313,8 +320,9 @@ def _vendor_name(text: str) -> str:
     return ""
 
 
-def read_text(text: str) -> dict:
-    """The draft from a document's text (see module notes). Fields not found stay empty and are listed in notes."""
+def read_text(text: str, lines: Optional[list] = None) -> dict:
+    """The draft from a document's text (see module notes). Fields not found stay empty and are listed in notes.
+    `lines`: item rows already read (from a spreadsheet's columns); otherwise they are read from the text."""
     t = str(text or "")
     notes = []
     gstins = GSTIN_RE.findall(t)
@@ -327,9 +335,12 @@ def read_text(text: str) -> dict:
         if word in low:
             kind = k
             break
-    lines = _rows(t, hsn_column=bool(re.search(r"\bHSN|\bSAC\b", t, re.I)))
+    if lines is None:
+        lines = _rows(t, hsn_column=bool(re.search(r"\bHSN|\bSAC\b", t, re.I)))
     sub = _total(t, r"Taxable\s+(?:Value|Amount)", r"Sub\s*-?\s*Total", r"Total\s+before\s+tax")
     tax = round(_total(t, r"CGST") + _total(t, r"SGST|UTGST") + _total(t, r"IGST"), 2)
+    if not tax:                            # a single "GST 18%  22,860" line (not "GST IN / GST No: 36…")
+        tax = _total(t, r"(?<![CSIU])GST(?!\s*(?:IN\b|NO\b|N\b|/|UIN|REG|NUMBER|#|:))")
     grand = _total(t, r"Grand\s+Total", r"Total\s+Amount", r"Net\s+Amount", r"Invoice\s+Total", r"Amount\s+Payable")
     doc_rate = round(_rate(t, "CGST") + _rate(t, "SGST|UTGST") or _rate(t, "IGST") or _rate(t, r"(?<![CSIU])GST"), 2)
     # Totals printed apart from their labels: accept an amount on its own line only when it is the rows' sum, the
@@ -360,6 +371,240 @@ def read_text(text: str) -> dict:
     return {"vendor_name": _vendor_name(t), "vendor_gstin": gstins[0] if gstins else "", "document_type": kind,
             "document_no": no.group(1).strip(".-") if no else "", "date": iso_date(dt.group(1)) if dt else "",
             "lines": lines, "subtotal": sub, "tax_total": tax, "grand_total": grand, "notes": notes}
+
+
+# ── spreadsheets (.xlsx, .xls, .csv) ──────────────────────────────────────
+def sniff_sheet(raw: bytes, filename: str = "") -> str:
+    """XLSX / XLS / CSV from the file's bytes ("" when it is none of them). CSV has no signature: a .csv name and
+    text that reads as rows."""
+    if raw[:4] == b"PK\x03\x04":
+        try:
+            import zipfile
+            with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                if "xl/workbook.xml" in z.namelist():
+                    return XLSX
+        except Exception:
+            return ""
+        return ""
+    if raw[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        return XLS
+    if str(filename or "").lower().endswith((".csv", ".txt")) and b"\x00" not in raw[:4096]:
+        return CSV
+    return ""
+
+
+def _cell(v):
+    """A cell as the reader sees it: numbers stay numbers, dates become dd/mm/yyyy, text is trimmed."""
+    from datetime import datetime, date as _date
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return str(v)
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, datetime):
+        return v.strftime("%d/%m/%Y")
+    if isinstance(v, _date):
+        return v.strftime("%d/%m/%Y")
+    return re.sub(r"\s+", " ", str(v)).strip()
+
+
+def sheet_rows(raw: bytes, kind: str) -> tuple:
+    """(rows, pictures): the busiest sheet's rows (lists of cells, see _cell) and the pictures placed on it as
+    [(0-based row, bytes)]. Only .xlsx carries pictures. Raises ReadError."""
+    if kind == XLSX:
+        import zipfile
+        import openpyxl
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                if sum(i.file_size for i in z.infolist()) > MAX_UNZIPPED:
+                    raise ReadError("That spreadsheet is too large to read.")
+            wb = openpyxl.load_workbook(io.BytesIO(raw), data_only=True)
+        except ReadError:
+            raise
+        except Exception as e:
+            raise ReadError("This Excel file can't be opened. Save it again as .xlsx and try once more.") from e
+        best = None
+        for ws in wb.worksheets:
+            rows = [[_cell(v) for v in r[:MAX_SHEET_COLS]]
+                    for r in ws.iter_rows(max_row=MAX_SHEET_ROWS, values_only=True)]
+            filled = sum(1 for r in rows for c in r if c != "")
+            if best is None or filled > best[0]:
+                best = (filled, rows, ws)
+        pics = []
+        for im in getattr(best[2], "_images", []) if best else []:
+            try:
+                pics.append((int(im.anchor._from.row), im._data()))
+            except Exception:
+                continue
+        return (best[1] if best else []), pics
+    if kind == XLS:
+        import xlrd
+        try:
+            book = xlrd.open_workbook(file_contents=raw)
+        except Exception as e:
+            raise ReadError("This .xls file can't be opened. Save it as .xlsx and try again.") from e
+        best = None
+        for sh in book.sheets():
+            rows = []
+            for r in range(min(sh.nrows, MAX_SHEET_ROWS)):
+                row = []
+                for c in range(min(sh.ncols, MAX_SHEET_COLS)):
+                    cell = sh.cell(r, c)
+                    if cell.ctype == xlrd.XL_CELL_DATE:
+                        try:
+                            row.append(_cell(xlrd.xldate.xldate_as_datetime(cell.value, book.datemode)))
+                            continue
+                        except Exception:
+                            pass
+                    row.append(_cell(cell.value))
+                rows.append(row)
+            filled = sum(1 for r in rows for c in r if c != "")
+            if best is None or filled > best[0]:
+                best = (filled, rows)
+        return (best[1] if best else []), []
+    import csv
+    for enc in ("utf-8-sig", "cp1252"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    try:
+        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|")
+    except csv.Error:
+        dialect = csv.excel
+    rows = []
+    for r in csv.reader(io.StringIO(text), dialect):
+        rows.append([_cell(money(c) if re.fullmatch(rf"\s*₹?\s*(?:{NUM})\s*", c or "") else c) for c in r[:MAX_SHEET_COLS]])
+        if len(rows) >= MAX_SHEET_ROWS:
+            break
+    return rows, []
+
+
+def _num_text(v) -> str:
+    if isinstance(v, float):
+        return str(int(v)) if v == int(v) else f"{v:.2f}"
+    return str(v)
+
+
+def sheet_text(rows: list) -> str:
+    """The sheet as text, one line per row, for the same reading as a PDF: document number, date, GSTIN, totals."""
+    return "\n".join(" ".join(_num_text(c) for c in r if c != "") for r in rows if any(c != "" for c in r))
+
+
+# Column headings on vendors' quotations and proformas, by what the column holds.
+_HEADINGS = [
+    ("serial", r"^(sr|s\.?\s*no|sl\.?\s*no|sno|#|no\.?)$|^s\.?r\.?\s*no"),
+    ("image", r"image|photo|picture|pic\b"),
+    ("hsn", r"hsn|sac"),
+    ("gst", r"gst|igst|tax\s*%|tax\s*rate"),
+    ("disc", r"disc"),
+    ("qty", r"^(qty|quantity|nos|pcs|units?)\b|qty|quantity"),
+    ("unit", r"^(unit|uom|u\.o\.m)$"),
+    ("rate", r"rate|unit\s*price|price|mrp"),
+    ("amount", r"amount|total|value|net"),
+    ("model", r"model|code|article|sku|design|ref"),
+    ("size", r"size|dimension|dim\b"),
+    ("remark", r"remark|colou?r|finish|spec|fabric|note"),
+    ("desc", r"desc|particular|item|product|name|category|details|material|goods"),
+]
+
+
+def _roles(labels: list) -> dict:
+    cols = {}
+    for c, label in enumerate(labels):
+        label = str(label or "").strip().lower()
+        if not label or len(label) > 40:
+            continue
+        for role, pat in _HEADINGS:
+            if role not in cols.values() and re.search(pat, label, re.I):
+                cols[c] = role
+                break
+    return cols
+
+
+def _header(rows: list) -> Optional[tuple]:
+    """(the last heading row, {column: role}) for the first row in the top 40 that, on its own, names a qty column,
+    a rate or amount column and something describing the item. A text-only row straight under it is the heading's
+    second line ("SR" / "NO.") and completes those labels."""
+    for i, row in enumerate(rows[:40]):
+        own = [v if isinstance(v, str) else "" for v in row]
+        roles = set(_roles(own).values())
+        if not ("qty" in roles and roles & {"rate", "amount"} and roles & {"desc", "model"}):
+            continue
+        nxt = rows[i + 1] if i + 1 < len(rows) else []
+        two_row = bool(nxt) and any(isinstance(v, str) and v for v in nxt) and not any(isinstance(v, float) for v in nxt)
+        if two_row:
+            own = [f"{v} {nxt[c] if c < len(nxt) and isinstance(nxt[c], str) else ''}".strip() if v else ""
+                   for c, v in enumerate(own)]
+        return (i + 1 if two_row else i), _roles(own)
+    return None
+
+
+def read_sheet(rows: list, pictures: Optional[list] = None) -> tuple:
+    """(draft, {line index: [picture bytes]}) from a vendor's spreadsheet. With a heading row, items are read
+    column by column: the qty / rate / amount cells, the description from the item, model, size and remark
+    columns in order, and text-only rows under an item (more sizes, a colour) added to it. Without one, the rows
+    are read as text like a PDF. A picture belongs to the item whose rows it is placed on; one above the first
+    item (a logo) to none."""
+    text = sheet_text(rows)
+    head = _header(rows)
+    lines, spans = [], []
+    if head:
+        h, cols = head
+        role_of = lambda r: {role: r[c] for c, role in cols.items() if c < len(r)}
+        text_cols = [c for c, role in sorted(cols.items()) if role in ("desc", "model", "size", "remark")]
+        for r_i in range(h + 1, len(rows)):
+            row = rows[r_i]
+            got = role_of(row)
+            words = " ".join(_num_text(row[c]) for c in text_cols if c < len(row) and row[c] != "")
+            loose = " ".join(str(v) for c, v in enumerate(row) if c not in cols and isinstance(v, str) and v)
+            if TOTAL_WORDS.search(f"{words} {loose}") and not money(got.get("qty")):
+                if lines:
+                    spans[-1][1] = r_i - 1
+                break
+            qty, rate, amount = money(got.get("qty")), money(got.get("rate")), money(got.get("amount"))
+            if qty > 0 and (rate > 0 or amount > 0):
+                if lines:
+                    spans[-1][1] = r_i - 1
+                rate = rate or round(amount / qty, 2)
+                amount = amount or round(qty * rate, 2)
+                disc = money(got.get("disc"))
+                if not disc and qty * rate and amount < qty * rate - max(1.0, 0.01 * amount):
+                    disc = round(100 * (1 - amount / (qty * rate)), 2)
+                    if not 0 < disc <= 60:                 # not a discount: the rate column holds something else
+                        rate, disc = round(amount / qty, 2), 0
+                gst = money(got.get("gst"))
+                lines.append({"serial": int(money(got.get("serial"))) if money(got.get("serial")) else 0,
+                              "description": words[:200], "hsn": _num_text(got.get("hsn") or "")[:12],
+                              "qty": qty, "unit": str(got.get("unit") or "")[:12], "rate": rate,
+                              "discount_pct": disc, "gst_pct": gst if 0 <= gst <= 28 else 0.0, "amount": amount})
+                spans.append([r_i, len(rows) - 1])
+            elif lines and words and r_i - spans[-1][0] < MAX_ROW_LINES:
+                lines[-1]["description"] = f"{lines[-1]['description']} {words}".strip()[:200]
+        lines = [ln for ln in lines if len(re.sub(r"[^A-Za-z]", "", ln["description"])) >= 2]
+        draft = read_text(text, lines=lines if lines else None)
+    else:
+        draft = read_text(text)
+    by_line: dict = {}
+    if pictures and draft["lines"]:
+        if not spans:                                     # read as text: items start at their serial number
+            starts = {}
+            for r_i, row in enumerate(rows):
+                first = next((c for c in row if c != ""), "")
+                if isinstance(first, float) and first == int(first) and 0 < first < 1000:
+                    starts.setdefault(int(first), r_i)
+            order = sorted((starts[ln["serial"]], k) for k, ln in enumerate(draft["lines"]) if ln.get("serial") in starts)
+            spans_by = {k: [r, (order[j + 1][0] - 1) if j + 1 < len(order) else r + MAX_ROW_LINES]
+                        for j, (r, k) in enumerate(order)}
+        else:
+            spans_by = {k: spans[k] for k in range(min(len(spans), len(draft["lines"])))}
+        for row_at, data in sorted(pictures, key=lambda p: p[0]):
+            k = next((k for k, (a, b) in spans_by.items() if a <= row_at <= b), None)
+            if k is not None and len(by_line.get(k, [])) < 4:
+                by_line.setdefault(k, []).append(data)
+    return draft, by_line
 
 
 def shrink_photo(raw: bytes, max_px: int = PHOTO_PX) -> bytes:
@@ -426,15 +671,17 @@ PROMPT = ("This is a document from one of our suppliers (a purchase order, profo
           "unclear in notes.")
 
 
-async def read_with_claude(raw: bytes, media_type: str) -> dict:
-    """Read a photo or scanned PDF with Claude into DRAFT_SCHEMA. Raises ReadError (shown to the person)."""
+async def read_with_claude(raw: bytes, media_type: str, text: str = "") -> dict:
+    """Read a photo or scanned PDF with Claude into DRAFT_SCHEMA. Raises ReadError (shown to the person).
+    `text`: a spreadsheet's cells, row by row, sent as text instead of a file."""
     import anthropic
 
     if not ai_available():
         raise ReadError("Reading photos and scanned PDFs is not set up. Upload the vendor's PDF (with text), or "
                         "ask the administrator to set ANTHROPIC_API_KEY.")
-    data = base64.standard_b64encode(raw).decode("ascii")
-    block = ({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": data}}
+    data = base64.standard_b64encode(raw).decode("ascii") if not text else ""
+    block = ({"type": "text", "text": "The document, a spreadsheet, row by row:\n" + text[:60000]} if text else
+             {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": data}}
              if media_type in PDF_TYPES else
              {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}})
     client = anthropic.AsyncAnthropic(timeout=120.0, max_retries=2)

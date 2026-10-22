@@ -19,3 +19,5 @@ pillow>=9.0                # go-live product pictures shrunk to JPEG (go_live_im
 numpy>=1.26.0              # mockups.py cuts products out of their white backdrop (imported only when a mockup is made)
 pypdf>=5.1.0               # vendor_catalogue.py reads vendors' PDF catalogues — pure-Python
 anthropic>=1.17.0,<2         # po_reader.py reads vendor photos / scanned PDFs (only when ANTHROPIC_API_KEY is set)
+xlrd>=2.0.1                # po_reader.py reads vendors' old .xls quotations
+defusedxml>=0.7.1          # openpyxl / xlrd use it to refuse XML bombs in uploaded spreadsheets

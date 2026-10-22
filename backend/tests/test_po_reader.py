@@ -2,6 +2,7 @@
 or scan goes to Claude only when ANTHROPIC_API_KEY is set, the vendor is matched from this company's Vendors only,
 and nothing is saved. Synthetic documents; the Anthropic client is faked."""
 import asyncio
+import base64
 import io
 import json
 import sys
@@ -156,7 +157,9 @@ def test_photo_without_api_key_is_refused_clearly(api):
 
 def test_wrong_type_empty_and_oversized_files(api, monkeypatch):
     client, _ = api
-    assert read(client, b"name,qty\nchair,4", "pi.csv", "text/csv").status_code == 415
+    assert read(client, b"PK\x03\x04 not a sheet", "pi.docx", "application/octet-stream").status_code == 415
+    r = read(client, b"name,qty\nchair,4", "pi.csv", "text/csv")                     # a sheet, but no item rows
+    assert r.status_code == 422 and "headings" in r.json()["detail"]
     assert read(client, b"%PDF-1.4 fake", "pi.jpg", "image/jpeg").status_code == 422   # sniffed as PDF, unreadable
     assert read(client, b"").status_code == 400
     monkeypatch.setattr(po_reader, "MAX_BYTES", 100)
@@ -307,3 +310,90 @@ def test_spread_layout_pdf_through_the_route(api):
     assert len(body["po"]["line_items"]) == 7 and body["vendor"]["id"] == "v3"
     saved = client.post("/api/purchase-orders", headers=ADMIN, json=body["po"]).json()
     assert (saved["subtotal"], saved["grand_total"]) == (453500, 535130)
+
+
+# ── spreadsheets ──────────────────────────────────────────────────────────
+def _xlsx(heading=True):
+    """A vendor quotation as an Excel sheet: letterhead with a logo, a two-line heading ("SR" / "NO."), an item over
+    two rows, a picture on each item's row, and totals with their labels in the same row."""
+    import openpyxl
+    from openpyxl.drawing.image import Image as XI
+
+    def pic(c):
+        b = io.BytesIO()
+        Image.new("RGB", (160, 120), c).save(b, "PNG")
+        b.seek(0)
+        return XI(b)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.add_image(pic((0, 0, 0)), "B1")
+    ws.append(["DEMO TIMBER WORKS PVT LTD"])
+    ws.append([f"GST IN/UIN : {VENDOR_GSTIN}"])
+    ws.append(["QUOTATION No: DT/Q/88", None, None, "DATE :-", "28/09/2026"])
+    if heading:
+        ws.append(["SR", "CATEGORY", "IMAGE", "MODEL NO", "QTY", "SIZE", "REMARK", "RATE", "AMOUNT"])
+        ws.append(["NO."])
+    else:
+        ws.append([])
+        ws.append([])
+    ws.append([1, "SOFA", None, "2516", 2, "3 STR : 132”X42”", "TAN", 20000, 40000])
+    ws.add_image(pic((150, 90, 40)), "C6")
+    ws.append([None, None, None, None, None, "AFTER OPEN SIZE : 70”"])
+    ws.append([2, "POUF", None, "C017", 3, "16”X16”X16”H", "BROWN", 2000, 6000])
+    ws.add_image(pic((40, 90, 150)), "C8")
+    ws.append([])
+    ws.append([None, None, None, None, None, None, "TAXABLE AMOUNT", None, 46000])
+    ws.append([None, None, None, None, None, None, "GST 18%", None, 8280])
+    ws.append([None, None, None, None, None, None, "GRAND TOTAL", None, 54280])
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def test_excel_quotation_with_a_heading_row(api):
+    client, db = api
+    asyncio.run(db.vendors.insert_one({"id": "v3", "tenant_id": T, "name": "Demo Timber Works", "code": "V-03"}))
+    r = read(client, _xlsx(), "quote.xlsx", XLSX_TYPE)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    lines = body["po"]["line_items"]
+    assert [(ln["description"], ln["qty"], ln["rate"], ln["tax_pct"]) for ln in lines] == [
+        ("SOFA 2516 3 STR : 132”X42” TAN AFTER OPEN SIZE : 70”", 2, 20000, 18),
+        ("POUF C017 16”X16”X16”H BROWN", 3, 2000, 18)]
+    d = body["draft"]
+    assert (d["subtotal"], d["tax_total"], d["grand_total"]) == (46000, 8280, 54280)
+    assert (d["document_no"], d["date"], d["vendor_gstin"]) == ("DT/Q/88", "2026-09-28", VENDOR_GSTIN)
+    assert body["vendor"]["id"] == "v3"
+    # Each item's own picture, not the letterhead logo.
+    pics = [client.get(f"/api/purchase-orders/pictures/{ln['picture_id']}", headers=ADMIN).json()["images"]
+            for ln in lines]
+    colours = [Image.open(io.BytesIO(base64.b64decode(p[0].split(",", 1)[1]))).convert("RGB").getpixel((40, 40))
+               for p in pics]
+    assert all(len(p) == 1 for p in pics)
+    assert abs(colours[0][0] - 150) < 30 and abs(colours[1][2] - 150) < 30
+
+
+def test_excel_without_headings_reads_like_a_pdf(api):
+    client, _ = api
+    body = read(client, _xlsx(heading=False), "quote.xlsx", XLSX_TYPE).json()
+    lines = body["po"]["line_items"]
+    assert [(ln["qty"], ln["rate"]) for ln in lines] == [(2, 20000), (3, 2000)]
+    assert all(ln["picture_id"] for ln in lines)                         # pictures follow the serial numbers
+
+
+def test_csv_and_xls(api):
+    client, _ = api
+    csv = ("Description,HSN,Qty,Unit,Rate,Disc %,GST %,Amount\n"
+           "Teak side table,9403,2,Nos,8000,10,18,14400\n"
+           "Oslo chair,9401,4,Nos,12500,,18,50000\n"
+           "Total,,,,,,,64400\n").encode()
+    body = read(client, csv, "po.csv", "text/csv").json()
+    got = [(ln["description"], ln["hsn"], ln["qty"], ln["unit"], ln["rate"], ln["discount_pct"], ln["tax_pct"])
+           for ln in body["po"]["line_items"]]
+    assert got == [("Teak side table", "9403", 2, "Nos", 8000, 10, 18), ("Oslo chair", "9401", 4, "Nos", 12500, 0, 18)]
+    bad_xls = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 600                # an .xls header, nothing behind it
+    r = read(client, bad_xls, "po.xls", "application/vnd.ms-excel")
+    assert r.status_code == 422 and ".xlsx" in r.json()["detail"]

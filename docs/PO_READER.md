@@ -11,7 +11,8 @@
 ## What it does
 
 On Purchase Orders, **Read vendor document** takes a vendor's purchase order, proforma invoice, tax invoice or
-quotation, either as a PDF or as a photo (JPG / PNG / WebP, up to 15 MB). The new-PO form opens already filled in:
+quotation as a PDF, an Excel sheet (.xlsx, .xls) or .csv, or a photo (JPG / PNG / WebP), up to 15 MB. The new-PO
+form opens already filled in:
 
 - the vendor;
 - the date;
@@ -62,6 +63,28 @@ other metadata.
 
 The product pictures beside each row come in with the PO (each line shows a small one). Receive goods then puts
 them on the stock item: see docs/PURCHASE_RECEIPT.md.
+
+## Excel and CSV
+
+A spreadsheet is read on the server; nothing leaves it. The busiest sheet of the workbook is used.
+
+- **With a row of headings** in the top 40 rows (one naming a qty column, a rate or amount column, and the item:
+  Description / Item / Particulars / Category / Model…), items are read column by column:
+  - description = the item, model, size and remark columns, in their order;
+  - qty, rate, amount, discount %, GST %, HSN and unit from their own columns. A missing rate is amount ÷ qty; a
+    missing amount is qty × rate; an amount below qty × rate is a discount (up to 60%);
+  - a row with text but no qty under an item (more sizes, a colour) is added to that item;
+  - a heading on two rows ("SR" / "NO.") reads as one; the items end at the first "Total / Taxable / GST" row.
+- **Without headings**, the sheet's rows are read as text exactly like a PDF (numbered items over several rows,
+  qty × rate = amount).
+- Document number, date (a real Excel date too), GSTIN, the seller's name and the totals come from the cells as text,
+  as for a PDF; "GST 18%  8,280" in one row counts as the tax.
+- **Pictures** placed on an .xlsx (in an Image column or beside the items) go to the item whose rows they sit on; a
+  picture above the first item (a letterhead logo) goes to none. .xls and .csv carry no pictures.
+- If nothing can be read and Claude is set up (ANTHROPIC_API_KEY), the sheet's cells are sent to it as text;
+  otherwise the person is told to check the headings.
+- Old .xls files are read with xlrd. Uploaded spreadsheets are opened with defusedxml protection, a 2000-row /
+  60-column limit and a 150 MB unpacked-size limit.
 
 ## Vendor match
 

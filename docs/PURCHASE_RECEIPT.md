@@ -32,7 +32,8 @@ order records this with its **billed share** (`billing_pct`):
 
 ## Pictures from the vendor's PDF
 
-"Read vendor document" (docs/PO_READER.md) also takes the product pictures printed beside each numbered item row.
+"Read vendor document" (docs/PO_READER.md) also takes the product pictures printed beside each numbered item row
+(and, in an Excel quotation, the pictures placed on each item's rows).
 A picture belongs to the row whose serial number (the left-most column) is nearest to it vertically, within three
 quarters of the usual row height; a letterhead logo belongs to no row.
 

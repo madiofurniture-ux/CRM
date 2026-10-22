@@ -219,11 +219,11 @@ export default function PurchaseOrders() {
           <>
             <button type="button" onClick={() => fileRef.current?.click()} disabled={reading}
               className="btn-ghost text-sm disabled:opacity-60" data-testid="po-read-document"
-              title="Upload the vendor's PO, proforma or invoice (PDF or photo) to fill a new PO">
+              title="Upload the vendor's PO, proforma or invoice (PDF, Excel or photo) to fill a new PO">
               {reading ? <Loader2 size={15} className="animate-spin" /> : <ScanText size={15} />}
               <span className="hidden sm:inline">{reading ? "Reading…" : "Read vendor document"}</span>
             </button>
-            <input ref={fileRef} type="file" accept="application/pdf,image/jpeg,image/png,image/webp" className="hidden"
+            <input ref={fileRef} type="file" accept="application/pdf,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,image/jpeg,image/png,image/webp" className="hidden"
               data-testid="po-read-input" onChange={(e) => { readDocument(e.target.files?.[0]); e.target.value = ""; }} />
           </>
         )}

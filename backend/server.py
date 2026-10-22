@@ -4449,13 +4449,13 @@ def _sniff_document(raw: bytes) -> str:
     return ""
 
 
-async def _store_po_row_pictures(raw: bytes, lines: list, user: dict) -> None:
-    """The pictures printed beside each item row of a vendor's PDF, cleaned up like stock pictures and stored in
-    po_pictures; the row gets `picture_id` and a small `thumb`. Receiving the goods gives a new stock item these
-    pictures. A PDF whose pictures can't be placed simply reads without them."""
-    by_serial = await asyncio.to_thread(po_reader.pdf_row_pictures, raw)
-    for line in lines:
-        found = by_serial.get(line.get("serial")) if line.get("serial") else None
+async def _store_po_row_pictures(lines: list, by_line: dict, user: dict) -> None:
+    """The pictures printed beside each item of a vendor's PDF or placed on its rows in a spreadsheet
+    ({line index: [bytes]}), cleaned up like stock pictures and stored in po_pictures; the line gets `picture_id`
+    and a small `thumb`. Receiving the goods gives a new stock item these pictures. A document whose pictures can't
+    be placed simply reads without them."""
+    for k, line in enumerate(lines):
+        found = by_line.get(k)
         if not found:
             continue
         urls = []
@@ -4500,12 +4500,23 @@ async def purchase_order_read(file: UploadFile = File(...), user: dict = Depends
         raise HTTPException(status_code=400, detail="The file is empty.")
     if len(raw) > po_reader.MAX_BYTES:
         raise HTTPException(status_code=413, detail="That file is over 15 MB.")
-    kind = _sniff_document(raw)
+    kind = _sniff_document(raw) or po_reader.sniff_sheet(raw, file.filename or "")
     if not kind:
-        raise HTTPException(status_code=415, detail="Upload a PDF or a photo (JPG, PNG or WebP).")
-    text, source = "", "text"
+        raise HTTPException(status_code=415, detail="Upload a PDF, an Excel sheet (.xlsx, .xls, .csv) or a photo "
+                                                    "(JPG, PNG or WebP).")
+    text, source, by_line = "", "text", {}
     try:
-        if kind in po_reader.PDF_TYPES:
+        if kind in po_reader.SHEET_TYPES:
+            rows, pics = await asyncio.to_thread(po_reader.sheet_rows, raw, kind)
+            draft, by_line = await asyncio.to_thread(po_reader.read_sheet, rows, pics)
+            text = po_reader.sheet_text(rows)
+            if not draft["lines"]:
+                if po_reader.ai_available() and text.strip():
+                    draft, source, by_line = await po_reader.read_with_claude(b"", kind, text=text), "ai", {}
+                else:
+                    raise po_reader.ReadError("No item rows could be read from this sheet. Check it has a row of "
+                                              "headings (Description, Qty, Rate, Amount) above the items.")
+        elif kind in po_reader.PDF_TYPES:
             text = await asyncio.to_thread(po_reader.pdf_text, raw)
             draft = po_reader.read_text(text)
             if not draft["lines"]:
@@ -4521,7 +4532,11 @@ async def purchase_order_read(file: UploadFile = File(...), user: dict = Depends
     except po_reader.ReadError as e:
         raise HTTPException(status_code=422, detail=str(e))
     if source == "text" and draft.get("lines"):
-        await _store_po_row_pictures(raw, draft["lines"], user)
+        if kind in po_reader.PDF_TYPES:
+            by_serial = await asyncio.to_thread(po_reader.pdf_row_pictures, raw)
+            by_line = {k: by_serial[ln["serial"]] for k, ln in enumerate(draft["lines"])
+                       if ln.get("serial") and ln["serial"] in by_serial}
+        await _store_po_row_pictures(draft["lines"], by_line, user)
     vendors = await db.vendors.find(tenancy.scope({}, "vendors", user),
                                     {"_id": 0, "id": 1, "name": 1, "code": 1, "gstin": 1, "division": 1}).to_list(5000)
     own = str((await _get_settings(user)).get("gstin") or "").upper()
