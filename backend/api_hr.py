@@ -138,7 +138,12 @@ async def create_leave_request(payload: LeaveRequestCreate, request: Request,
     db = _db(request)
     if payload.employee_id != (user or {}).get("id") and not await _can_hr(db, user, "leave", "approve"):
         raise HTTPException(status_code=403, detail="Can only request leave for yourself")
+    if payload.date_to < payload.date_from:
+        raise HTTPException(status_code=400, detail="The leave must end on or after its first day")
     doc = payload.model_dump()
+    if doc.get("category"):
+        doc["leave_type"] = "Unpaid" if doc["category"] == "LOP" else "Paid"
+    doc["employee_name"] = (user or {}).get("name", "") if payload.employee_id == (user or {}).get("id") else ""
     doc["id"] = new_id()
     doc["status"] = "Pending"
     doc["created_at"] = now_iso()

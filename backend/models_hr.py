@@ -105,6 +105,8 @@ class LeaveRequestCreate(BaseModel):
     date_from: str                     # YYYY-MM-DD, inclusive
     date_to: str                       # YYYY-MM-DD, inclusive
     leave_type: Literal["Paid", "Unpaid"] = "Unpaid"
+    # CL / SL / EL (paid, counted against the year's quota) or LOP (unpaid); when given it decides leave_type.
+    category: Optional[Literal["CL", "SL", "EL", "LOP"]] = None
     reason: Optional[str] = ""
 
 
@@ -115,6 +117,7 @@ class LeaveRequest(BaseModel):
     date_from: str
     date_to: str
     leave_type: Literal["Paid", "Unpaid"] = "Unpaid"
+    category: Optional[str] = None
     status: Literal["Pending", "Approved", "Rejected"] = "Pending"
     reason: Optional[str] = ""
     tenant_id: str

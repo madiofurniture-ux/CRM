@@ -221,6 +221,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   projects `architect_id`; unique matches only, empty links only); also run after every go-live load.
 - Navaki walk-ins: Analytics → Walk-ins (`analytics.walkins_summary`, tab `walkins`): visitor `referred_by`
   (set by the go-live load / Admin → Go-live Data → Tag Navaki walk-ins), Reference text, or phone on a Navaki lead.
+- Attendance (`docs/ATTENDANCE.md`): `attendance_rules.py` (shift / late / half day / overtime, muster codes, leave
+  balances, route summary); settings key `attendance`, `attendance_profiles` (per-person shift, work locations
+  `site_ids`, `tracking`), `holidays`, `attendance_tracks` (opt-in route points, only while checked in; audited;
+  purged with raw GPS). Leave = `/api/v1/leave` with `category` CL/SL/EL/LOP. Managers = admin / accountant / Role
+  attendance approve. Muster Excel `/attendance/muster.xlsx`; `RouteTracker` in App.js.
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 

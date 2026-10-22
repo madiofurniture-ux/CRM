@@ -9,6 +9,13 @@ import { useAuth } from "@/context/AuthContext";
 import MetricCard from "@/components/MetricCard";
 import ErrorState from "@/components/ErrorState";
 import EmptyState from "@/components/EmptyState";
+import SelfieInput from "@/components/attendance/SelfieInput";
+import MyMonth from "@/components/attendance/MyMonth";
+import TeamToday from "@/components/attendance/TeamToday";
+import Muster from "@/components/attendance/Muster";
+import LeavePanel from "@/components/attendance/LeavePanel";
+import AttendanceSettings from "@/components/attendance/AttendanceSettings";
+import { istTime } from "@/components/attendance/util";
 
 // Real, supported query params only — GET /attendance takes `date`,
 // `user_id`, `days`, nothing else (no true from/to range exists server-side,
@@ -81,6 +88,11 @@ export default function Attendance() {
   const [gpsStatus, setGpsStatus] = useState("Fetching GPS...");
   const [punching, setPunching] = useState(false);
   const [selectedRow, setSelectedRow] = useState(null);
+  const [tab, setTab] = useState("mine");
+  const [att, setAtt] = useState(null);            // GET /attendance/settings: rules, my shift, manager or not
+  const [monthKey, setMonthKey] = useState(0);
+  useEffect(() => { api.get("/attendance/settings", { skipCache: true }).then(({ data }) => setAtt(data)).catch(() => setAtt(null)); }, []);
+  const changed = () => { setMonthKey((k) => k + 1); window.dispatchEvent(new Event("attendance:changed")); };
 
   // Ask the server which fence this punch would be judged against, then
   // measure to that. The resolution rules (nearest assigned site, skip
@@ -191,6 +203,7 @@ export default function Attendance() {
       setPhotoUrl("");
       setNote("");
       loadLogs();
+      changed();
     } catch (err) {
       toast.error(err.response?.data?.detail || "Check-in failed");
     } finally {
@@ -214,6 +227,7 @@ export default function Attendance() {
       setPhotoUrl("");
       setNote("");
       loadLogs();
+      changed();
     } catch (err) {
       toast.error(err.response?.data?.detail || "Check-out failed");
     } finally {
@@ -261,6 +275,26 @@ export default function Attendance() {
       />
 
       <div className="p-6 space-y-6" data-testid="attendance-page">
+        <div role="tablist" aria-label="Attendance" className="flex gap-1 border-b border-[var(--color-border)] overflow-x-auto">
+          {[["mine", "My attendance", true], ["today", "Today", att?.manager], ["muster", "Muster", att?.manager],
+            ["leave", "Leave", true], ["settings", "Settings", isAdmin]].filter((t) => t[2]).map(([k, l]) => (
+            <button key={k} role="tab" type="button" aria-selected={tab === k} onClick={() => setTab(k)} data-testid={`att-tab-${k}`}
+              className={`px-3 py-2 text-sm whitespace-nowrap -mb-px border-b-2 ${tab === k ? "border-[var(--color-primary)] text-[var(--color-text)] font-semibold" : "border-transparent text-[var(--color-text-muted)]"}`}>
+              {l}
+            </button>
+          ))}
+        </div>
+        {tab === "today" && <TeamToday />}
+        {tab === "muster" && <Muster />}
+        {tab === "leave" && <LeavePanel manager={!!att?.manager} onChange={changed} />}
+        {tab === "settings" && <AttendanceSettings />}
+        {tab === "mine" && (<>
+        {att?.me && (
+          <p className="text-xs text-[var(--color-text-muted)]">
+            Your shift {att.me.shift_start}–{att.me.shift_end}
+            {att.me.tracking ? " · your route is recorded while you're checked in (set by your administrator)" : ""}
+          </p>
+        )}
         {/* Summary cards — real counts from the rows loaded for this range only */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <MetricCard label="Present" value={loading ? null : String(summary.present)} sub={`in the last ${range} days`} loading={loading} />
@@ -277,6 +311,7 @@ export default function Attendance() {
           />
         ) : (
         <>
+        <MyMonth refreshKey={monthKey} />
         {/* GPS Radar Card & Quick Check-in */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl p-6 shadow-sm flex flex-col justify-between">
@@ -334,19 +369,7 @@ export default function Attendance() {
             {/* Attendance Punch Box */}
             <div className="pt-4 border-t border-[var(--color-border)]">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">
-                    <Camera size={13} className="inline mr-1" />
-                    Photo Verification URL (Selfie / Site)
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="https://..."
-                    value={photoUrl}
-                    onChange={(e) => setPhotoUrl(e.target.value)}
-                    className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--color-border)] outline-none focus:border-[var(--color-primary)]"
-                  />
-                </div>
+                <SelfieInput value={photoUrl} onChange={setPhotoUrl} required={!!att?.settings?.selfie_required} />
                 <div>
                   <label className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">Check-in Note / Site remarks</label>
                   <input
@@ -372,7 +395,7 @@ export default function Attendance() {
                   }`}
                 >
                   <UserCheck size={16} />
-                  {todayRec?.check_in_at ? `Checked In at ${todayRec.check_in_at.slice(11, 16)}` : punching ? "Punching…" : "Punch Check-In"}
+                  {todayRec?.check_in_at ? `Checked In at ${istTime(todayRec.check_in_at)}` : punching ? "Punching…" : "Punch Check-In"}
                 </button>
 
                 <button
@@ -385,7 +408,7 @@ export default function Attendance() {
                   }`}
                 >
                   <Clock size={16} />
-                  {todayRec?.check_out_at ? `Checked Out at ${todayRec.check_out_at.slice(11, 16)}` : punching ? "Punching…" : "Punch Check-Out"}
+                  {todayRec?.check_out_at ? `Checked Out at ${istTime(todayRec.check_out_at)}` : punching ? "Punching…" : "Punch Check-Out"}
                 </button>
               </div>
             </div>
@@ -401,7 +424,7 @@ export default function Attendance() {
                 <div className="p-3 bg-[var(--color-surface-muted)] rounded-xl border border-[var(--color-border)]">
                   <div className="text-[10px] uppercase font-mono text-[var(--color-text-muted)] mb-0.5">Check-In Time</div>
                   <div className="font-mono text-sm font-bold text-[var(--color-text)]">
-                    {todayRec?.check_in_at ? todayRec.check_in_at.slice(11, 19) : "Not Recorded"}
+                    {todayRec?.check_in_at ? istTime(todayRec.check_in_at) : "Not Recorded"}
                   </div>
                   {todayRec?.distance_variance_m != null && (
                     <div className="text-[11px] text-[var(--color-text-muted)] mt-1">
@@ -414,7 +437,7 @@ export default function Attendance() {
                 <div className="p-3 bg-[var(--color-surface-muted)] rounded-xl border border-[var(--color-border)]">
                   <div className="text-[10px] uppercase font-mono text-[var(--color-text-muted)] mb-0.5">Check-Out Time</div>
                   <div className="font-mono text-sm font-bold text-[var(--color-text)]">
-                    {todayRec?.check_out_at ? todayRec.check_out_at.slice(11, 19) : "Not Recorded"}
+                    {todayRec?.check_out_at ? istTime(todayRec.check_out_at) : "Not Recorded"}
                   </div>
                   {todayRec?.duration_min != null && (
                     <div className="text-[11px] text-[var(--color-success)] font-medium mt-1">
@@ -472,10 +495,10 @@ export default function Attendance() {
                     <td className="px-4 py-3 font-semibold text-[var(--color-text)]">{r.name}</td>
                     <td className="px-4 py-3 font-mono text-xs text-[var(--color-text-muted)]">{r.date}</td>
                     <td className="px-4 py-3 font-mono text-xs">
-                      {r.check_in_at ? r.check_in_at.slice(11, 16) : "-"}
+                      {r.check_in_at ? istTime(r.check_in_at) : "-"}
                     </td>
                     <td className="px-4 py-3 font-mono text-xs">
-                      {r.check_out_at ? r.check_out_at.slice(11, 16) : "-"}
+                      {r.check_out_at ? istTime(r.check_out_at) : "-"}
                     </td>
                     <td className="px-4 py-3 text-right font-mono text-xs text-[var(--color-text-muted)]">
                       {r.duration_min ? `${Math.floor(r.duration_min / 60)}h ${r.duration_min % 60}m` : "-"}
@@ -537,6 +560,7 @@ export default function Attendance() {
         </div>
         </>
         )}
+        </>)}
       </div>
       <AttendanceExceptionDrawer record={selectedRow} onClose={() => setSelectedRow(null)} onChanged={loadLogs} />
     </>

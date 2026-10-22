@@ -95,6 +95,8 @@ TENANT_COLLECTIONS = {
     "presence",
     # Pictures of purchase order lines read from a vendor's PDF (po_reader.pdf_row_pictures).
     "po_pictures",
+    # Attendance: per-person timings / work locations / tracking, holidays, route points (attendance_rules.py).
+    "attendance_profiles", "holidays", "attendance_tracks",
     # Money requests (expenses.py / server.py "MONEY REQUESTS").
     "money_requests",
     "cashbooks", "cashbook_entries", "agent_tasks", "agent_conversations",

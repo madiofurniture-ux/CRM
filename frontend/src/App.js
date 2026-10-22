@@ -9,6 +9,7 @@ import { TenantConfigProvider } from "@/context/TenantConfigContext";
 import PrivacyPinModal from "@/components/PrivacyPinModal";
 import ProtectedRoute from "@/components/ProtectedRoute";
 import IdleSignOut from "@/components/auth/IdleSignOut";
+import RouteTracker from "@/components/attendance/RouteTracker";
 import Layout from "@/components/Layout";
 import GlobalLoader from "@/components/GlobalLoader";
 import { UI_THEME, UI_SHELL } from "@/lib/featureFlags";
@@ -139,6 +140,7 @@ function App() {
   return (
     <AuthProvider>
       <IdleSignOut />
+      <RouteTracker />
       <TenantConfigProvider>
       <PrivacyModeProvider>
       <a

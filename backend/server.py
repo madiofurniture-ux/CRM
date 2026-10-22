@@ -51,6 +51,7 @@ import vendor_catalogue as vcat
 import pictures as picmod
 import po_reader
 import data_check
+import attendance_rules as ar
 import safe_fetch
 import relations as rel
 import lifecycle as lc
@@ -1542,7 +1543,7 @@ ALL_MODULE_IDS = [
     "payroll", "calls", "analytics", "expenses", "pnl", "flows", "go-live", "forms",
     # Routed pages that were never listed here, so every tenant (admins
     # included) got "No access" on them.
-    "audit-trail", "data-health", "discussions", "record-chain",
+    "audit-trail", "data-health", "discussions", "record-chain", "data-check",
 ]
 
 # Entity/branding config layered onto a tenant doc — additive fields, not a
@@ -1562,7 +1563,8 @@ RETIRED_MODULE_IDS = {"requirements", "configurator"}
 # switched ON for it rather than silently hidden (the payroll-menu defect).
 # Every module id added after seen_modules tracking began goes in this tuple.
 MODULES_ADDED_AFTER_TRACKING = ("calls", "analytics", "expenses", "pnl", "flows", "go-live",
-                                "audit-trail", "data-health", "discussions", "record-chain", "forms")
+                                "audit-trail", "data-health", "discussions", "record-chain", "forms",
+                                "data-check")
 MODULES_BEFORE_SEEN_TRACKING = [m for m in ALL_MODULE_IDS if m not in MODULES_ADDED_AFTER_TRACKING]
 
 
@@ -5757,6 +5759,15 @@ async def my_reminders(user: dict = Depends(get_current_user)):
                     "overdue": False,
                     "subtitle": " · ".join(x for x in (m.get("with_person") or m.get("ref_name"), m.get("location")) if x),
                     "link": "/meets"})
+    rec = await db.attendance.find_one(tenancy.scope({"user_id": uid, "date": today.isoformat()}, "attendance", user),
+                                       {"_id": 0, "check_in_at": 1, "check_out_at": 1})
+    if rec and rec.get("check_in_at") and not rec.get("check_out_at"):
+        s = await _attendance_settings(user)
+        shift = ar.shift_for(s, (await _profiles(user)).get(uid))
+        at = ar.hhmm(min(shift["end_min"] + s["checkout_reminder_min"], 23 * 60 + 59))
+        out.append({"kind": "attendance", "id": f"checkout-{today.isoformat()}", "title": "Check out",
+                    "date": today.isoformat(), "time": at, "at": f"{today.isoformat()}T{at}", "remind_minutes": 0,
+                    "overdue": False, "subtitle": f"Shift ended at {shift['end']}", "link": "/attendance"})
     out.sort(key=lambda r: (r["date"] or "9999", r["time"] or "99:99"))
     return {"now": datetime.now().strftime("%Y-%m-%dT%H:%M"), "items": out}
 
@@ -8069,7 +8080,8 @@ def _haversine_m(lat1, lng1, lat2, lng2):
 
 
 def _today():
-    return now_iso()[:10]
+    """Today in India time (the server runs with TZ=Asia/Kolkata): a 07:00 punch is today's, not yesterday's UTC."""
+    return lc.today_iso()
 
 
 # Below which a day is not counted as worked at all. A stray check-in that is
@@ -8098,7 +8110,9 @@ async def _resolve_geofence(user: dict, lat: float, lng: float) -> dict:
     geofence in OfficeSettings, which is exactly how attendance behaved before
     sites existed, so no existing account changes behavior.
     """
-    site_ids = (user or {}).get("assigned_site_ids") or []
+    profile = await db.attendance_profiles.find_one(
+        tenancy.scope({"user_id": (user or {}).get("id")}, "attendance_profiles", user), {"_id": 0, "site_ids": 1})
+    site_ids = (profile or {}).get("site_ids") or (user or {}).get("assigned_site_ids") or []
     if site_ids:
         sites = await db.sites.find(
             tenancy.scope({"id": {"$in": site_ids}}, "sites", user), {"_id": 0}).to_list(50)
@@ -8423,8 +8437,11 @@ async def attendance_cleanup(days: int = ATTENDANCE_RAW_RETENTION_DAYS,
                       "attendance", user),
         {"$set": {f: None for f in ATTENDANCE_RAW_FIELDS} | {"raw_purged_at": now_iso()}},
     )
-    await _audit("attendance_raw_purged", user, f"{res.modified_count} records before {cutoff}")
-    return {"purged": res.modified_count, "cutoff_date": cutoff, "retention_days": days}
+    tracks = await db.attendance_tracks.delete_many(tenancy.scope({"date": {"$lt": cutoff}}, "attendance_tracks", user))
+    await _audit("attendance_raw_purged", user, f"{res.modified_count} records and {tracks.deleted_count} routes "
+                                                f"before {cutoff}")
+    return {"purged": res.modified_count, "routes_deleted": tracks.deleted_count, "cutoff_date": cutoff,
+            "retention_days": days}
 
 
 @api.get("/attendance/geofence")
@@ -8447,8 +8464,23 @@ async def attendance_geofence(lat: float, lng: float, user: dict = Depends(get_c
     return await _resolve_geofence(user, lat, lng)
 
 
+MAX_SELFIE_CHARS = 600_000        # a selfie arrives as a small JPEG data URL (the page shrinks it to 480 px)
+
+
+def _check_selfie(photo: str, required: bool) -> None:
+    photo = str(photo or "")
+    if required and not photo:
+        raise HTTPException(status_code=400, detail="Take a selfie to check in")
+    if len(photo) > MAX_SELFIE_CHARS:
+        raise HTTPException(status_code=413, detail="That selfie is too large; take it again")
+    if photo and not (photo.startswith("data:image/jpeg;base64,") or photo.startswith("data:image/png;base64,")
+                      or photo.startswith("https://")):
+        raise HTTPException(status_code=400, detail="The selfie must be a photo")
+
+
 @api.post("/attendance/check-in")
 async def check_in(payload: AttendanceCheckIn, user: dict = Depends(get_current_user)):
+    _check_selfie(payload.photo_url, (await _attendance_settings(user))["selfie_required"])
     fence = await _resolve_geofence(user, payload.lat, payload.lng)
     dist = _haversine_m(payload.lat, payload.lng, fence["lat"], fence["lng"])
     within = dist <= fence["radius_m"]
@@ -8492,6 +8524,7 @@ async def check_in(payload: AttendanceCheckIn, user: dict = Depends(get_current_
 
 @api.post("/attendance/check-out")
 async def check_out(payload: AttendanceCheckIn, user: dict = Depends(get_current_user)):
+    _check_selfie(payload.photo_url, False)
     fence = await _resolve_geofence(user, payload.lat, payload.lng)
     dist = _haversine_m(payload.lat, payload.lng, fence["lat"], fence["lng"])
     within = dist <= fence["radius_m"]
@@ -8565,6 +8598,392 @@ async def mark_attendance_absent(record_id: str, user: dict = Depends(require_ad
     await record_activity("attendance", record_id, "mark_absent", user,
                           before=before, after={"status": "absent"})
     return redact_attendance(await db.attendance.find_one({"_id": rec["_id"]}, {"_id": 0}))
+
+
+
+# ---------- Attendance: shifts, leave, holidays, muster, today board, route tracking (attendance_rules.py,
+# docs/ATTENDANCE.md). Company settings live in settings key "attendance"; per-person timings, work locations and
+# tracking in attendance_profiles; holidays in holidays; route points in attendance_tracks. ----------
+async def _attendance_settings(user: dict) -> dict:
+    saved = await db.settings.find_one(tenancy.scope({"key": "attendance"}, "settings", user), {"_id": 0})
+    return ar.merged_settings(saved)
+
+
+async def _attendance_manager(user: dict) -> bool:
+    """Sees everyone's attendance (board, muster, routes): admin, accountant, or a Role with attendance approve."""
+    if (user or {}).get("role") in ("admin", "accountant"):
+        return True
+    return perm.can(user, await _roles_for(user), "attendance", "approve")
+
+
+async def _require_attendance_manager(user: dict) -> None:
+    if not await _attendance_manager(user):
+        raise HTTPException(status_code=403, detail="Only managers can see the team's attendance")
+
+
+async def _attendance_staff(user: dict) -> list:
+    """Active staff of this company (shared division logins left out: they are not people)."""
+    tid = tenancy.tenant_of(user)
+    if not tid:
+        return []
+    rows = await db.users.find({"tenant_id": tid, "active": {"$ne": False}, "shared_login": {"$ne": True}},
+                               {"_id": 0, "id": 1, "name": 1, "username": 1, "role": 1, "created_at": 1}).to_list(2000)
+    return sorted(rows, key=lambda u: str(u.get("name") or u.get("username") or "").lower())
+
+
+async def _profiles(user: dict) -> dict:
+    rows = await db.attendance_profiles.find(tenancy.scope({}, "attendance_profiles", user), {"_id": 0}).to_list(2000)
+    return {r["user_id"]: r for r in rows}
+
+
+async def _holidays_between(user: dict, lo: str, hi: str) -> dict:
+    rows = await db.holidays.find(tenancy.scope({"date": {"$gte": lo, "$lte": hi}}, "holidays", user),
+                                  {"_id": 0}).to_list(500)
+    return {r["date"]: r.get("name", "Holiday") for r in rows}
+
+
+async def _leaves_between(user: dict, lo: str, hi: str, employee_id: str = "") -> list:
+    q = {"date_from": {"$lte": hi}, "date_to": {"$gte": lo}}
+    if employee_id:
+        q["employee_id"] = employee_id
+    return await db.leave_requests.find(tenancy.scope(q, "leave_requests", user), {"_id": 0}).to_list(5000)
+
+
+def _now_min_ist() -> int:
+    from datetime import datetime as _dt
+    n = _dt.now()                                       # IST: TZ=Asia/Kolkata
+    return n.hour * 60 + n.minute
+
+
+@api.get("/attendance/settings")
+async def attendance_settings_get(user: dict = Depends(get_current_user)):
+    """The company's rules, and this person's own shift, work locations and whether their route is tracked."""
+    s = await _attendance_settings(user)
+    prof = (await _profiles(user)).get(user.get("id")) or {}
+    shift = ar.shift_for(s, prof)
+    return {"settings": s, "me": {"shift_start": shift["start"], "shift_end": shift["end"],
+                                  "weekly_off": shift["weekly_off"], "tracking": bool(prof.get("tracking")),
+                                  "site_ids": prof.get("site_ids") or []},
+            "manager": await _attendance_manager(user), "leave_categories": ar.LEAVE_CATEGORIES}
+
+
+@api.put("/attendance/settings")
+async def attendance_settings_put(payload: dict, user: dict = Depends(require_admin)):
+    try:
+        clean = ar.clean_settings(payload or {})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await db.settings.update_one(tenancy.scope({"key": "attendance"}, "settings", user),
+                                 {"$set": tenancy.stamp({"key": "attendance", **clean}, "settings", user)}, upsert=True)
+    await _audit("attendance_settings", user, f"shift {clean['shift_start']}-{clean['shift_end']}, "
+                                              f"grace {clean['grace_min']} min")
+    return clean
+
+
+@api.get("/attendance/profiles")
+async def attendance_profiles_list(user: dict = Depends(get_current_user)):
+    """Every staff member with their timings, work locations and tracking (managers)."""
+    await _require_attendance_manager(user)
+    s = await _attendance_settings(user)
+    profs = await _profiles(user)
+    out = []
+    for u in await _attendance_staff(user):
+        p = profs.get(u["id"]) or {}
+        shift = ar.shift_for(s, p)
+        out.append({"user_id": u["id"], "name": u.get("name") or u.get("username"), "role": u.get("role", ""),
+                    "shift_start": p.get("shift_start") or "", "shift_end": p.get("shift_end") or "",
+                    "weekly_off": p.get("weekly_off"), "site_ids": p.get("site_ids") or [],
+                    "tracking": bool(p.get("tracking")), "joined_on": p.get("joined_on") or "",
+                    "counts_from": ar.counts_from(p, u.get("created_at") or ""),
+                    "effective": {"start": shift["start"], "end": shift["end"], "weekly_off": shift["weekly_off"]}})
+    return out
+
+
+class AttendanceProfileIn(BaseModel):
+    shift_start: Optional[str] = ""          # "" = the company's
+    shift_end: Optional[str] = ""
+    weekly_off: Optional[List[int]] = None   # None = the company's
+    site_ids: List[str] = []
+    tracking: bool = False
+    joined_on: Optional[str] = ""            # first day counted; "" = the day the login was made
+
+
+@api.put("/attendance/profiles/{user_id}")
+async def attendance_profile_put(user_id: str, payload: AttendanceProfileIn, user: dict = Depends(require_admin)):
+    staff = {u["id"] for u in await _attendance_staff(user)}
+    if user_id not in staff:
+        raise HTTPException(status_code=404, detail="Staff member not found")
+    for f in ("shift_start", "shift_end"):
+        v = getattr(payload, f) or ""
+        if v and ar.parse_hhmm(v) is None:
+            raise HTTPException(status_code=400, detail=f"{f.replace('_', ' ').capitalize()} must be a time like 10:00")
+    if payload.shift_start and payload.shift_end and ar.parse_hhmm(payload.shift_end) <= ar.parse_hhmm(payload.shift_start):
+        raise HTTPException(status_code=400, detail="Shift end must be after shift start")
+    if payload.joined_on and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", payload.joined_on):
+        raise HTTPException(status_code=400, detail="Joining date must be a date like 2026-04-01")
+    sites = await db.sites.find(tenancy.scope({"id": {"$in": payload.site_ids}}, "sites", user),
+                                {"_id": 0, "id": 1}).to_list(100)
+    if len(sites) != len(set(payload.site_ids)):
+        raise HTTPException(status_code=400, detail="A work location was not found")
+    doc = {"user_id": user_id, "shift_start": payload.shift_start or "", "shift_end": payload.shift_end or "",
+           "weekly_off": sorted({d for d in payload.weekly_off if 0 <= d <= 6}) if payload.weekly_off is not None else None,
+           "site_ids": list(dict.fromkeys(payload.site_ids)), "tracking": bool(payload.tracking),
+           "joined_on": payload.joined_on or "", "updated_at": now_iso(), "updated_by": user.get("name", "")}
+    await db.attendance_profiles.update_one(tenancy.scope({"user_id": user_id}, "attendance_profiles", user),
+                                            {"$set": tenancy.stamp(doc, "attendance_profiles", user)}, upsert=True)
+    await _audit("attendance_profile", user, f"{user_id}: tracking {'on' if doc['tracking'] else 'off'}, "
+                                             f"{len(doc['site_ids'])} location(s)")
+    return doc
+
+
+@api.get("/attendance/holidays")
+async def attendance_holidays(year: int = 0, user: dict = Depends(get_current_user)):
+    y = year or int(lc.today_iso()[:4])
+    rows = await db.holidays.find(tenancy.scope({"date": {"$gte": f"{y}-01-01", "$lte": f"{y}-12-31"}},
+                                                "holidays", user), {"_id": 0}).sort("date", 1).to_list(500)
+    return rows
+
+
+class HolidayIn(BaseModel):
+    date: str
+    name: str
+
+
+@api.post("/attendance/holidays")
+async def attendance_holiday_add(payload: HolidayIn, user: dict = Depends(require_admin)):
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", payload.date or "") or not lc.parse_date(payload.date):
+        raise HTTPException(status_code=400, detail="Pick a date")
+    name = re.sub(r"\s+", " ", payload.name or "").strip()[:60]
+    if not name:
+        raise HTTPException(status_code=400, detail="Give the holiday a name")
+    if await db.holidays.find_one(tenancy.scope({"date": payload.date}, "holidays", user)):
+        raise HTTPException(status_code=409, detail="There is already a holiday on that date")
+    doc = tenancy.stamp({"id": new_id(), "date": payload.date, "name": name, "created_at": now_iso()}, "holidays", user)
+    await db.holidays.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+@api.delete("/attendance/holidays/{holiday_id}")
+async def attendance_holiday_delete(holiday_id: str, user: dict = Depends(require_admin)):
+    r = await db.holidays.delete_one(tenancy.scope({"id": holiday_id}, "holidays", user))
+    if not r.deleted_count:
+        raise HTTPException(status_code=404, detail="Holiday not found")
+    return {"deleted": True}
+
+
+async def _month_grid(user: dict, month: str, people: list) -> dict:
+    """Day-by-day status for `people` ([{id, name}]) over a month, with totals (attendance_rules.day_status)."""
+    if not re.fullmatch(r"\d{4}-\d{2}", month or ""):
+        raise HTTPException(status_code=400, detail="month must be YYYY-MM")
+    days = ar.month_days(month)
+    lo, hi = days[0].isoformat(), days[-1].isoformat()
+    s = await _attendance_settings(user)
+    profs = await _profiles(user)
+    hol = await _holidays_between(user, lo, hi)
+    ids = [p["id"] for p in people]
+    made = {u["id"]: u.get("created_at") or "" for u in await db.users.find(
+        {"id": {"$in": ids}, "tenant_id": tenancy.tenant_of(user) or "__no_tenant__"},
+        {"_id": 0, "id": 1, "created_at": 1}).to_list(len(ids) + 1)}
+    recs = await db.attendance.find(tenancy.scope({"date": {"$gte": lo, "$lte": hi}, "user_id": {"$in": ids}},
+                                                  "attendance", user),
+                                    {"_id": 0, "user_id": 1, "date": 1, "status": 1, "check_in_at": 1,
+                                     "check_out_at": 1, "duration_min": 1}).to_list(50000)
+    by = {(r["user_id"], r["date"]): r for r in recs}
+    lv = ar.leave_by_day([l for l in await _leaves_between(user, lo, hi) if l.get("employee_id") in ids], days)
+    from datetime import date as _date
+    today = _date.today()
+    now_min = _now_min_ist()
+    rows = []
+    for p in people:
+        shift = ar.shift_for(s, profs.get(p["id"]))
+        start = ar.counts_from(profs.get(p["id"]), made.get(p["id"], ""))
+        cells = []
+        for d in days:
+            if d > today or (start and d.isoformat() < start and (p["id"], d.isoformat()) not in by):
+                cells.append({"date": d.isoformat(), "code": "", "label": "", "payable": 0.0})
+                continue
+            leave = lv.get((p["id"], d.isoformat()))
+            c = ar.day_status(d, by.get((p["id"], d.isoformat())), shift, today=today,
+                              holiday=hol.get(d.isoformat(), ""), leave=leave, now_min=now_min)
+            c["date"] = d.isoformat()
+            c["payable"] = ar.payable(c["code"], leave)
+            cells.append(c)
+        rows.append({"user_id": p["id"], "name": p["name"], "shift": f"{shift['start']}–{shift['end']}", "from": start,
+                     "days": cells, "totals": ar.muster_totals(cells)})
+    return {"month": month, "days": [d.isoformat() for d in days], "holidays": hol, "rows": rows,
+            "codes": ar.CODES}
+
+
+@api.get("/attendance/me")
+async def attendance_me(month: str = "", user: dict = Depends(get_current_user)):
+    """This person's month (status per day, totals) and leave balances."""
+    month = month or lc.today_iso()[:7]
+    grid = await _month_grid(user, month, [{"id": user["id"], "name": user.get("name", "")}])
+    s = await _attendance_settings(user)
+    year = int(month[:4])
+    leaves = await _leaves_between(user, f"{year}-01-01", f"{year}-12-31", employee_id=user["id"])
+    return {**grid["rows"][0], "month": month, "codes": grid["codes"],
+            "leave": ar.leave_balances(s["leave_quota"], leaves, year)}
+
+
+@api.get("/attendance/leave-balances")
+async def attendance_leave_balances(user_id: str = "", year: int = 0, user: dict = Depends(get_current_user)):
+    uid = user_id or user["id"]
+    if uid != user["id"]:
+        await _require_attendance_manager(user)
+    y = year or int(lc.today_iso()[:4])
+    s = await _attendance_settings(user)
+    leaves = await _leaves_between(user, f"{y}-01-01", f"{y}-12-31", employee_id=uid)
+    return {"user_id": uid, "year": y, "balances": ar.leave_balances(s["leave_quota"], leaves, y)}
+
+
+@api.get("/attendance/muster")
+async def attendance_muster(month: str = "", user: dict = Depends(get_current_user)):
+    """Everyone's month: P / L(ate) / HD / A / LV / H / WO per day, with totals and payable days (managers)."""
+    await _require_attendance_manager(user)
+    people = [{"id": u["id"], "name": u.get("name") or u.get("username")} for u in await _attendance_staff(user)]
+    return await _month_grid(user, month or lc.today_iso()[:7], people)
+
+
+@api.get("/attendance/muster.xlsx")
+async def attendance_muster_xlsx(month: str = "", user: dict = Depends(get_current_user)):
+    await _require_attendance_manager(user)
+    people = [{"id": u["id"], "name": u.get("name") or u.get("username")} for u in await _attendance_staff(user)]
+    grid = await _month_grid(user, month or lc.today_iso()[:7], people)
+    import openpyxl
+    from openpyxl.styles import Alignment, Font, PatternFill
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = f"Muster {grid['month']}"
+    head = ["Name", "Shift"] + [d[-2:] for d in grid["days"]] + ["Present", "Late", "Half day", "Absent", "Leave",
+                                                                   "Holiday", "Weekly off", "Missed out", "OT hours",
+                                                                   "Payable days"]
+    ws.append(head)
+    fills = {"A": "F8D7DA", "HD": "FFF3CD", "L": "FFE8CC", "LV": "D6E9FF", "H": "E2E3E5", "WO": "EEEEEE",
+             "MC": "FFF3CD"}
+    for r in grid["rows"]:
+        t = r["totals"]
+        ws.append([r["name"], r["shift"]] + [c["code"] for c in r["days"]]
+                  + [t["P"], t["late"], t["HD"], t["A"], t["LV"], t["H"], t["WO"], t["MC"],
+                     round(t["overtime_min"] / 60, 1), t["payable"]])
+        for j, c in enumerate(r["days"]):
+            if c["code"] in fills:
+                ws.cell(row=ws.max_row, column=3 + j).fill = PatternFill("solid", fgColor=fills[c["code"]])
+    for cell in ws[1]:
+        cell.font = Font(bold=True)
+        cell.alignment = Alignment(horizontal="center")
+    ws.column_dimensions["A"].width = 24
+    ws.freeze_panes = "C2"
+    ws.append([])
+    ws.append(["P present · L late · HD half day · A absent · LV leave · H holiday · WO weekly off · "
+               "MC missed check-out (half day)"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="Attendance {grid["month"]}.xlsx"'})
+
+
+@api.get("/attendance/board")
+async def attendance_board(user: dict = Depends(get_current_user)):
+    """Today, for managers: who is in, late, not in yet, out, on leave, off; with their work location and whether
+    their route is being tracked."""
+    await _require_attendance_manager(user)
+    today = lc.today_iso()
+    s = await _attendance_settings(user)
+    profs = await _profiles(user)
+    staff = await _attendance_staff(user)
+    recs = {r["user_id"]: r for r in await db.attendance.find(tenancy.scope({"date": today}, "attendance", user),
+                                                                {"_id": 0}).to_list(2000)}
+    hol = (await _holidays_between(user, today, today)).get(today, "")
+    lv = ar.leave_by_day(await _leaves_between(user, today, today), ar.month_days(today[:7]))
+    from datetime import date as _date
+    d = _date.today()
+    now_min = _now_min_ist()
+    rows, counts = [], {}
+    for u in staff:
+        p = profs.get(u["id"]) or {}
+        shift = ar.shift_for(s, p)
+        rec = recs.get(u["id"])
+        st = ar.day_status(d, rec, shift, today=d, holiday=hol, leave=lv.get((u["id"], today)), now_min=now_min)
+        if rec and rec.get("check_in_at") and rec.get("check_out_at"):
+            state = "Out"
+        elif rec and rec.get("check_in_at"):
+            state = "In"
+            if now_min > shift["end_min"] + s["checkout_reminder_min"]:
+                state = "Missed check-out"
+        elif st["code"] in ("LV", "H", "WO"):
+            state = st["label"]
+        elif now_min <= shift["start_min"] + shift["grace_min"]:
+            state = "Not in yet"
+        else:
+            state = "Absent" if now_min > shift["end_min"] else "Not in yet (late)"
+        counts[state] = counts.get(state, 0) + 1
+        rows.append({"user_id": u["id"], "name": u.get("name") or u.get("username"),
+                     "shift": f"{shift['start']}–{shift['end']}", "state": state, "late": st["late"],
+                     "in": st["in"], "out": st["out"], "site": (rec or {}).get("site_name", ""),
+                     "outside": (rec or {}).get("status") == "flagged_out_of_bounds",
+                     "selfie": bool((rec or {}).get("check_in_photo")), "tracking": bool(p.get("tracking")),
+                     "leave": st["note"] if st["code"] == "LV" else ""})
+    return {"date": today, "holiday": hol, "counts": counts, "rows": rows}
+
+
+class TrackPoint(BaseModel):
+    lat: float
+    lng: float
+    acc: Optional[float] = None
+
+
+@api.post("/attendance/track")
+async def attendance_track(payload: TrackPoint, user: dict = Depends(get_current_user)):
+    """A route point from someone whose route an admin has switched on, only while they are checked in today (the
+    page sends one every few minutes while it is open). Anything else is refused and nothing is kept."""
+    prof = (await _profiles(user)).get(user["id"]) or {}
+    if not prof.get("tracking"):
+        raise HTTPException(status_code=403, detail="Route tracking is not switched on for you")
+    today = _today()
+    rec = await db.attendance.find_one(tenancy.scope({"user_id": user["id"], "date": today}, "attendance", user),
+                                       {"_id": 0, "check_in_at": 1, "check_out_at": 1})
+    if not rec or not rec.get("check_in_at") or rec.get("check_out_at"):
+        return {"kept": False, "reason": "not checked in"}
+    if not (-90 <= payload.lat <= 90 and -180 <= payload.lng <= 180):
+        raise HTTPException(status_code=400, detail="Bad location")
+    s = await _attendance_settings(user)
+    owned = tenancy.scope({"user_id": user["id"], "date": today}, "attendance_tracks", user)
+    doc = await db.attendance_tracks.find_one(owned, {"_id": 0, "last_at": 1, "count": 1})
+    from datetime import datetime as _dt, timezone as _tz
+    now = _dt.now(_tz.utc)
+    if doc and doc.get("last_at"):
+        try:
+            gap = (now - _dt.fromisoformat(doc["last_at"])).total_seconds()
+        except ValueError:
+            gap = 1e9
+        if gap < s["track_interval_min"] * 30:              # half the interval: a duplicate send
+            return {"kept": False, "reason": "too soon"}
+    if (doc or {}).get("count", 0) >= 1500:
+        return {"kept": False, "reason": "day full"}
+    point = {"lat": round(payload.lat, 6), "lng": round(payload.lng, 6),
+             "acc": round(payload.acc, 1) if payload.acc is not None else None, "at": now.isoformat()}
+    await db.attendance_tracks.update_one(
+        owned, {"$push": {"points": point}, "$inc": {"count": 1},
+                "$set": {"last_at": point["at"], **tenancy.stamp({"user_id": user["id"], "date": today,
+                                                                 "name": user.get("name", "")},
+                                                                "attendance_tracks", user)}},
+        upsert=True)
+    return {"kept": True, "every_min": s["track_interval_min"]}
+
+
+@api.get("/attendance/track")
+async def attendance_track_view(user_id: str, date: str = "", user: dict = Depends(get_current_user)):
+    """A person's route for a day: distance, places stayed at, and the points (managers; every view is audited)."""
+    await _require_attendance_manager(user)
+    day = date or lc.today_iso()
+    doc = await db.attendance_tracks.find_one(tenancy.scope({"user_id": user_id, "date": day},
+                                                            "attendance_tracks", user), {"_id": 0})
+    pts = (doc or {}).get("points") or []
+    await _audit("attendance_route_viewed", user, f"{(doc or {}).get('name', user_id)} {day}")
+    return {"user_id": user_id, "date": day, "name": (doc or {}).get("name", ""), **ar.route_summary(pts),
+            "path": [{"lat": p["lat"], "lng": p["lng"], "at": p["at"]} for p in pts]}
 
 
 # ---------- Helper Calculators ----------
