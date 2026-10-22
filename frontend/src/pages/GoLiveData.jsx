@@ -3,7 +3,7 @@ import Topbar from "@/components/Topbar";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDateTime } from "@/lib/format";
 import { toast } from "sonner";
-import { Upload, FileSpreadsheet, AlertTriangle, CheckCircle2, Undo2, Zap, Loader2, Image as ImageIcon, PackageCheck } from "lucide-react";
+import { Upload, FileSpreadsheet, AlertTriangle, CheckCircle2, Undo2, Zap, Loader2, Image as ImageIcon, PackageCheck, Tag } from "lucide-react";
 
 /**
  * Admin screen: Go-live data. Upload the working spreadsheets (enquiry book,
@@ -208,6 +208,24 @@ export default function GoLiveData() {
     finally { setBusy(""); }
   };
 
+  // Walk-ins already in the CRM whose phone is on the Navaki sheet get "referred by Navaki" (Analytics → Walk-ins).
+  const tagNavaki = async () => {
+    setBusy("navaki");
+    try {
+      let data;
+      if (source === "upload") {
+        const fd = new FormData();
+        files.forEach((f) => fd.append("files", f));
+        ({ data } = await api.post("/admin/go-live/tag-navaki", fd, { timeout: 300000 }));
+      } else {
+        ({ data } = await api.post("/admin/go-live/sharepoint/tag-navaki", {}, { timeout: 300000 }));
+      }
+      toast.success(`${data.tagged} walk-in${data.tagged === 1 ? "" : "s"} tagged as referred by Navaki`
+        + (data.already ? `, ${data.already} already tagged` : ""));
+    } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't tag the Navaki walk-ins"); }
+    finally { setBusy(""); }
+  };
+
   const willClear = preview ? Object.entries(preview.will_clear || {}) : [];
   const clearTotal = willClear.reduce((a, [, n]) => a + n, 0);
 
@@ -333,6 +351,19 @@ export default function GoLiveData() {
                   disabled={!ready || !!busy} data-testid="golive-pictures-sharpen"
                   title="Re-read the Stock list's pictures at full quality and replace only the old blurry copies">
             {busy === "sharpen" ? <Loader2 size={14} className="animate-spin" /> : <ImageIcon size={14} />} Reload sharper pictures
+          </button>
+        </section>
+
+        <section className="bg-[var(--surface)] border border-[var(--border-light)] rounded-2xl p-4 space-y-2">
+          <h2 className="font-heading font-semibold">Navaki walk-ins</h2>
+          <p className="text-sm text-[var(--ink-3)]">
+            People on the Navaki referral sheet who were already in the visitor book are walk-ins, not new leads. This tags those
+            walk-ins as referred by Navaki so Analytics → Walk-ins counts them. It reads the Enquiry book chosen above and changes
+            nothing else.
+          </p>
+          <button type="button" className="btn-ghost text-sm disabled:opacity-60" onClick={tagNavaki}
+                  disabled={!ready || !!busy} data-testid="golive-tag-navaki">
+            {busy === "navaki" ? <Loader2 size={14} className="animate-spin" /> : <Tag size={14} />} Tag Navaki walk-ins
           </button>
         </section>
 

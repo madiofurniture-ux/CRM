@@ -219,6 +219,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Data check (`docs/DATA_CHECK.md`, Admin → Data check): `data_check.report` / `fix` tie leads and walk-ins to their
   customer (relations.backfill) and architect (reference text → leads `architect_id`, visitors `reference_id`,
   projects `architect_id`; unique matches only, empty links only); also run after every go-live load.
+- Navaki walk-ins: Analytics → Walk-ins (`analytics.walkins_summary`, tab `walkins`): visitor `referred_by`
+  (set by the go-live load / Admin → Go-live Data → Tag Navaki walk-ins), Reference text, or phone on a Navaki lead.
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 

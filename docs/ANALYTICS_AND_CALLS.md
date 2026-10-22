@@ -85,3 +85,31 @@ visibility (admins: everything; others: their own / team's records).
 | Monthly Summary / Quarterly Report | quoted vs confirmed, conversion, advance, balance, collection rate, sft by month and by FY quarter (Apr–Jun = Q1); top open prospects |
 
 Every table downloads as CSV.
+
+## Walk-ins tab (Navaki walk-ins)
+
+`GET /api/analytics/hub/walkins`, `analytics.walkins_summary`.
+- It covers the Visitors book in the chosen range, scoped like Leads: own or team by attend person, all for admins.
+- It can be filtered by division.
+
+A walk-in counts as **through Navaki** when any of these holds:
+1. it is tagged `referred_by: Navaki`;
+2. its Reference says Navaki;
+3. its phone is on a Navaki referral lead (source or reference Navaki), so a referral who walks in later counts
+   too.
+
+How visits are tagged:
+- The go-live load tags walk-ins who are on the Navaki sheet, instead of skipping them.
+- For data loaded earlier, Admin → Go-live Data → **Tag Navaki walk-ins** re-reads the Enquiry book and tags them,
+  changing nothing else. A walk-in already tagged with another referrer is left alone.
+
+The tab shows:
+- KPIs: walk-ins, through Navaki, Navaki share, Navaki → quoted, → ordered, order value.
+- Walk-ins and Navaki walk-ins by period.
+- Where walk-ins came from (Navaki, Architect, Direct walk-in, or the Reference text), each with quoted, ordered,
+  order rate and value.
+- The list of Navaki walk-ins.
+
+"Quoted" and "ordered" mean a quotation or order for the same customer card (or phone), dated from a week before
+the visit onwards. Cancelled orders don't count.
+

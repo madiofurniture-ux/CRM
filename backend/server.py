@@ -8758,17 +8758,25 @@ async def inventory_analytics(user: dict = Depends(get_current_user)):
 #   * attendance: admins see everyone, anyone else only themselves — the same
 #     rule as GET /attendance;
 #   * vendors & projects: admin only (vendor names are admin-only elsewhere).
-ANALYTICS_TABS = ("sales", "leads", "calls", "attendance", "vendors")
+ANALYTICS_TABS = ("sales", "leads", "walkins", "calls", "attendance", "vendors")
 _ATTENDANCE_ANALYTICS_FIELDS = {"_id": 0, "user_id": 1, "name": 1, "date": 1, "status": 1,
                                 "check_in_at": 1, "check_out_at": 1, "duration_min": 1,
                                 "check_in_within": 1}
-_ANALYTICS_OWNER_FIELD = {"sales": "by_user", "leads": "assigned_to", "calls": "by_user"}
+_ANALYTICS_OWNER_FIELD = {"sales": "by_user", "leads": "assigned_to", "calls": "by_user", "walkins": "attend_person"}
 
 
 def _ist_today():
     from datetime import datetime as _dt
     from zoneinfo import ZoneInfo
     return _dt.now(ZoneInfo("Asia/Kolkata")).date()
+
+
+async def _navaki_phones(user: dict) -> set:
+    """Phones on Navaki referral leads (the referral list, or any lead whose source / reference says Navaki)."""
+    rows = await db.leads.find(tenancy.scope({"$or": [{"reference": {"$regex": "navaki", "$options": "i"}},
+                                                       {"source": {"$regex": "navaki", "$options": "i"}}]},
+                                             "leads", user), {"_id": 0, "phone": 1}).to_list(50000)
+    return {p for p in (rel.norm_phone(r.get("phone")) for r in rows) if p}
 
 
 @api.get("/analytics/hub/{tab}")
@@ -8800,6 +8808,15 @@ async def analytics_hub(tab: str, start: str = "", end: str = "", division: str 
         elif tab == "leads":
             stages, _ = await workflow_for("lead", user)
             out = an.leads_summary(await fetch("leads", query), stages, s, e)
+        elif tab == "walkins":
+            out = an.walkins_summary(
+                await fetch("visitors", query, {"_id": 0, "date": 1, "name": 1, "phone": 1, "reference": 1,
+                                                "reference_id": 1, "referred_by": 1, "customer_id": 1,
+                                                "division": 1, "requirement": 1}),
+                await fetch("quotes", None, {"_id": 0, "date": 1, "phone": 1, "customer_id": 1}),
+                await fetch("sales", None, {"_id": 0, "date": 1, "phone": 1, "customer_id": 1, "value": 1,
+                                            "stage": 1, "status": 1}),
+                await _navaki_phones(user), s, e, division=division)
         else:
             out = an.calls_summary(await fetch("calls", query), s, e, division=division)
     elif tab == "attendance":
@@ -14956,6 +14973,43 @@ async def _go_live_pictures(named_files: list, user: dict, *, replace: bool = Fa
     await _audit("go_live_pictures", user, f"Product pictures: {added} added, {sharpened} made sharper, {kept} kept, "
                                            f"{unmatched} unmatched")
     return {"pictures": len(found), "added": added, "sharpened": sharpened, "kept": kept, "unmatched": unmatched}
+
+
+async def _go_live_tag_navaki(named_files: list, user: dict) -> dict:
+    """Tag walk-ins already in the CRM whose phone is on the Navaki referral sheet as `referred_by: Navaki`
+    (Analytics → Walk-ins). Reads the Enquiry book again; nothing is replaced, a walk-in already tagged with
+    another referrer is left alone. docs/GO_LIVE_DATA.md"""
+    try:
+        sheets = await asyncio.to_thread(gl.load_workbooks, named_files)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    phones = gl.navaki_phones(sheets)
+    if not phones:
+        raise HTTPException(status_code=400, detail="No Navaki sheet with phone numbers in these files.")
+    tagged = already = 0
+    rows = await db.visitors.find(tenancy.scope({}, "visitors", user),
+                                  {"_id": 0, "id": 1, "phone": 1, "referred_by": 1}).to_list(100000)
+    for v in rows:
+        if rel.norm_phone(v.get("phone")) not in phones:
+            continue
+        if v.get("referred_by"):
+            already += 1
+            continue
+        await db.visitors.update_one(tenancy.scope({"id": v["id"]}, "visitors", user),
+                                     {"$set": {"referred_by": "Navaki", "updated_at": now_iso()}})
+        tagged += 1
+    await _audit("go_live_tag_navaki", user, f"Navaki walk-ins: {tagged} tagged, {already} already tagged")
+    return {"navaki_phones": len(phones), "tagged": tagged, "already": already}
+
+
+@api.post("/admin/go-live/tag-navaki")
+async def go_live_tag_navaki(files: List[UploadFile] = File(...), user: dict = Depends(require_admin)):
+    return await _go_live_tag_navaki(await _go_live_files(files), user)
+
+
+@api.post("/admin/go-live/sharepoint/tag-navaki")
+async def go_live_sharepoint_tag_navaki(user: dict = Depends(require_admin)):
+    return await _go_live_tag_navaki(await _go_live_sharepoint_files(), user)
 
 
 @api.post("/admin/go-live/pictures")

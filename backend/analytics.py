@@ -254,6 +254,102 @@ def leads_summary(leads: list[dict], stages: list[dict], start: date, end: date)
             "tables": {"funnel": funnel, "by_source": rows(by_source), "by_owner": rows(by_owner)}}
 
 
+# ── walk-ins (visitors) and who referred them ─────────────────────────────
+NAVAKI = re.compile(r"navaki", re.I)
+
+
+def _phone(v: Any) -> str:
+    d = re.sub(r"\D", "", str(v or ""))
+    return d[-10:] if len(d) >= 10 else ""
+
+
+def is_navaki(visitor: dict, navaki_phones: set) -> bool:
+    """A Navaki walk-in: tagged as referred by Navaki, a Reference that says Navaki, or a phone on a Navaki
+    referral lead (they were sent by Navaki and came to the showroom)."""
+    return bool(NAVAKI.search(str(visitor.get("referred_by") or "")) or NAVAKI.search(str(visitor.get("reference") or ""))
+                or (_phone(visitor.get("phone")) and _phone(visitor.get("phone")) in navaki_phones))
+
+
+def walkin_channel(visitor: dict, navaki_phones: set) -> str:
+    if is_navaki(visitor, navaki_phones):
+        return "Navaki"
+    if visitor.get("reference_id"):
+        return "Architect"
+    ref = re.sub(r"\s+", " ", str(visitor.get("reference") or "")).strip()
+    if re.match(r"^\s*(ar\.?|arch\.?|architect)\b", ref, re.I):
+        return "Architect"
+    if not ref or re.fullmatch(r"(?i)walk\s*-?\s*in|walkin|direct|self|-+|na|n/a", ref):
+        return "Direct walk-in"
+    return ref[:40].title()
+
+
+def walkins_summary(visitors: list[dict], quotes: list[dict], sales: list[dict], navaki_phones: set,
+                    start: date, end: date, *, division: str = "") -> dict:
+    """Walk-ins in the range by where they came from, with Navaki on its own: how many, by period, and how many of
+    them went on to a quotation and an order (same customer card or phone, on or after the visit)."""
+    gran = granularity(start, end)
+    rows = [v for v in visitors if _division_ok(v, division)]
+    cur = within(rows, "date", start, end)
+    prev = within(rows, "date", *previous_range(start, end))
+
+    def person(doc):
+        return doc.get("customer_id") or "", _phone(doc.get("phone"))
+
+    def first_by(docs, date_f):
+        out_c, out_p = {}, {}
+        for d in docs:
+            dd = lc.parse_date(d.get(date_f))
+            cid, ph = person(d)
+            for key, store in ((cid, out_c), (ph, out_p)):
+                if key:
+                    store.setdefault(key, []).append((dd, d))
+        return out_c, out_p
+    q_c, q_p = first_by(quotes, "date")
+    s_c, s_p = first_by(sales, "date")
+
+    def later(store_c, store_p, v, vd):
+        cid, ph = person(v)
+        found = (store_c.get(cid) if cid else None) or (store_p.get(ph) if ph else None) or []
+        return [d for dd, d in found if not dd or not vd or dd >= vd - timedelta(days=7)]
+
+    def outcome(vd, v):
+        qs = later(q_c, q_p, v, vd)
+        ss = [s for s in later(s_c, s_p, v, vd) if str(s.get("stage") or s.get("status") or "") != "Cancelled"]
+        return bool(qs), bool(ss), round(sum(lc.money(s.get("value")) for s in ss), 2)
+
+    groups = defaultdict(lambda: {"walkins": 0, "quoted": 0, "ordered": 0, "value": 0.0})
+    navaki_rows = []
+    for vd, v in cur:
+        ch = walkin_channel(v, navaki_phones)
+        quoted, ordered, value = outcome(vd, v)
+        g = groups[ch]
+        g["walkins"] += 1
+        g["quoted"] += quoted
+        g["ordered"] += ordered
+        g["value"] = round(g["value"] + value, 2)
+        if ch == "Navaki":
+            navaki_rows.append({"date": vd.isoformat() if vd else "", "name": v.get("name", ""),
+                                "requirement": v.get("requirement", ""), "quoted": quoted, "ordered": ordered,
+                                "value": value})
+    nav = groups.get("Navaki", {"walkins": 0, "quoted": 0, "ordered": 0, "value": 0.0})
+    prev_nav = sum(1 for _, v in prev if is_navaki(v, navaki_phones))
+    kpis = [
+        kpi("walkins", "Walk-ins", len(cur), len(prev)),
+        kpi("navaki", "Through Navaki", nav["walkins"], prev_nav),
+        kpi("navaki_share", "Navaki share", pct(nav["walkins"], len(cur)), pct(prev_nav, len(prev)), "percent"),
+        kpi("navaki_quoted", "Navaki → quoted", nav["quoted"]),
+        kpi("navaki_ordered", "Navaki → ordered", nav["ordered"]),
+        kpi("navaki_value", "Navaki order value", round(nav["value"]), None, "money"),
+    ]
+    trend = _series(start, end, gran, ((d, {"walkins": 1, "navaki": 1 if is_navaki(v, navaki_phones) else 0})
+                                       for d, v in cur), ["walkins", "navaki"])
+    by_source = [{"name": k, **g, "conversion": pct(g["ordered"], g["walkins"])}
+                 for k, g in sorted(groups.items(), key=lambda kv: -kv[1]["walkins"])][:15]
+    navaki_rows.sort(key=lambda r: r["date"], reverse=True)
+    return {"granularity": gran, "kpis": kpis, "series": {"trend": trend},
+            "tables": {"by_source": by_source, "navaki": navaki_rows[:200]}}
+
+
 # ── calls ──────────────────────────────────────────────────────────────────
 CALL_OUTCOMES = ["Interested", "Callback", "Not interested", "No answer", "Busy", "Wrong number"]
 CALL_CONNECTED = {"Interested", "Callback", "Not interested"}

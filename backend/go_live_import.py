@@ -683,14 +683,18 @@ def today_iso() -> str:
 
 def _navaki(sheets, rep, out):
     """Referral list from Navaki → leads (source Referral, reference Navaki),
-    except people already in the visitor book."""
+    except people already in the visitor book: those walk-ins are tagged
+    `referred_by: Navaki` instead, so Analytics counts them as Navaki walk-ins."""
     name = _find(sheets, "Navaki")
     if not name:
         return
     headers, rows, h = _table(sheets[name], ["S.NO", "S NO", "Sl. No"])
     col = _getter(headers)
     cd, cn, cp, cr = col("DATE"), col("CLIENT NAMES/LOCATION", "CLIENT"), col("MOBILE NUMBER", "MOBILE"), col("REFERS")
-    known = {v["phone"] for v in out["visitors"] if v["phone"]}
+    known: dict = {}
+    for v in out["visitors"]:
+        if v["phone"]:
+            known.setdefault(v["phone"], []).append(v)
     seen = set()
     last_date = ""
     for i, r in enumerate(rows, h + 2):
@@ -703,7 +707,9 @@ def _navaki(sheets, rep, out):
             rep.skip(name, "no phone number", i)
             continue
         if tel in known:
-            rep.skip(name, "already in the visitor book", i)
+            for v in known[tel]:
+                v["referred_by"] = "Navaki"
+            rep.skip(name, "already in the visitor book (walk-in tagged as referred by Navaki)", i)
             continue
         if tel in seen:
             rep.skip(name, "duplicate phone", i)
@@ -719,6 +725,16 @@ def _navaki(sheets, rep, out):
             "follow_up_date": "", "custom_fields": {},
         }, d))
         rep.sheet(name)["loaded"] += 1
+
+
+def navaki_phones(sheets: dict) -> set:
+    """Phone numbers on the Navaki referral sheet (for tagging walk-ins without reloading anything)."""
+    name = _find(sheets, "Navaki")
+    if not name:
+        return set()
+    headers, rows, h = _table(sheets[name], ["S.NO", "S NO", "Sl. No"])
+    cp = _getter(headers)("MOBILE NUMBER", "MOBILE")
+    return {p for p in (phone(_cell(r, cp)) for r in rows) if p}
 
 
 def _quotes(sheets, rep, out) -> dict:

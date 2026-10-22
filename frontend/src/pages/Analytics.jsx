@@ -29,6 +29,7 @@ const GRID = "#e5e5e5";
 const TABS = [
   { key: "sales", label: "Sales", division: true },
   { key: "leads", label: "Leads", division: false },
+  { key: "walkins", label: "Walk-ins", division: true },
   { key: "calls", label: "Calls", division: true },
   { key: "attendance", label: "Attendance", division: false },
   { key: "vendors", label: "Vendors & Projects", division: true, adminOnly: true },
@@ -166,6 +167,7 @@ export default function Analytics() {
             <KpiRow kpis={data.kpis} span={span} showPrev={data.tab !== "vendors"} />
             {data.tab === "sales" && <SalesTab d={data} />}
             {data.tab === "leads" && <LeadsTab d={data} />}
+            {data.tab === "walkins" && <WalkinsTab d={data} />}
             {data.tab === "calls" && <CallsTab d={data} />}
             {data.tab === "attendance" && <AttendanceTab d={data} />}
             {data.tab === "vendors" && <VendorsTab d={data} />}
@@ -370,6 +372,29 @@ function LeadsTab({ d }) {
       </ChartCard>
       <ChartCard title="By owner" className="lg:col-span-2">
         <DataTable columns={leadCols} rows={t.by_owner} />
+      </ChartCard>
+    </div>
+  );
+}
+
+// Walk-ins by where they came from, with Navaki referrals on their own (analytics.walkins_summary).
+function WalkinsTab({ d }) {
+  const t = d.tables;
+  const yes = (v) => (v ? "Yes" : "—");
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <ChartCard title="Walk-ins and Navaki walk-ins" subtitle={`By ${d.granularity}`} className="lg:col-span-2"
+                 table={{ columns: [{ key: "label", label: "Period" }, { key: "walkins", label: "Walk-ins", num: true }, { key: "navaki", label: "Through Navaki", num: true }], rows: d.series.trend }}>
+        <TrendChart rows={d.series.trend.map((r) => ({ ...r, other: r.walkins - r.navaki }))}
+                    series={[{ key: "navaki", name: "Through Navaki" }, { key: "other", name: "Other walk-ins" }]} />
+      </ChartCard>
+      <ChartCard title="Where walk-ins came from" subtitle="Reference on the visitor book"
+                 table={{ columns: [{ key: "name", label: "Came through" }, { key: "walkins", label: "Walk-ins", num: true }, { key: "quoted", label: "Quoted", num: true }, { key: "ordered", label: "Ordered", num: true }, { key: "conversion", label: "Order rate", num: true, render: pctCell }, { key: "value", label: "Order value", num: true, render: (v) => inrFull(v) }], rows: t.by_source }}>
+        <RankChart rows={t.by_source} valueKey="walkins" name="Walk-ins" />
+      </ChartCard>
+      <ChartCard title={`Navaki walk-ins (${t.navaki.length})`} subtitle="Newest first; quoted / ordered on or after the visit">
+        <DataTable rows={t.navaki} empty="No Navaki walk-ins in this range."
+                   columns={[{ key: "date", label: "Date", render: (v) => fmtDate(v) }, { key: "name", label: "Name" }, { key: "requirement", label: "Requirement" }, { key: "quoted", label: "Quoted", render: yes }, { key: "ordered", label: "Ordered", render: yes }, { key: "value", label: "Order value", num: true, render: (v) => (v ? inrFull(v) : "—") }]} />
       </ChartCard>
     </div>
   );

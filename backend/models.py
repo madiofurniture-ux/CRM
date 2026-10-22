@@ -172,6 +172,7 @@ class VisitorBase(BaseModel):
     location: Optional[str] = ""
     reference: Optional[str] = ""       # display name, kept for legacy rows / CSV export
     reference_id: Optional[str] = ""    # Architect.id when linked via the picker
+    referred_by: Optional[str] = ""     # a referral partner (e.g. "Navaki"), for walk-ins counted by referrer
     phone: Optional[str] = ""
     requirement: Optional[str] = ""
     attend_person: Optional[str] = ""     # display name, kept for legacy rows / CSV export
