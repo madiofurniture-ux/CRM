@@ -6,7 +6,7 @@ import {
   Building2, CalendarDays, Hammer, DoorOpen, Package, BarChart3, ListTodo,
   Users, IndianRupee, AlertTriangle, FileSpreadsheet, PieChart, Fingerprint,
   Layers, Database, Contact, PhoneCall, TrendingUp, Wallet, LineChart, CalendarCheck2, HandCoins,
-  LayoutTemplate, Footprints, Landmark, ShoppingCart, Factory, MessageSquare, PhoneOutgoing,
+  LayoutTemplate, CalendarClock, Footprints, Landmark, ShoppingCart, Factory, MessageSquare, PhoneOutgoing,
   AlarmClock, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette, Truck, Link2, Compass,
 } from "lucide-react";
 
@@ -80,6 +80,8 @@ export const NAV = [
   { app: "command", id: "reports", to: "/reports", label: "Reports", icon: PieChart },
   { app: "command", id: "tasks", to: "/tasks", label: "Tasks", icon: ListTodo },
   { app: "command", id: "daily-planner", to: "/daily-planner", label: "Daily Planner", icon: CalendarCheck2 },
+  // Work Scheduler (docs/WORK_SCHEDULER.md): everyone's day by hour for admin / team managers; rides the tasks grant.
+  { app: "command", id: "work-schedule", perm: "tasks", to: "/work-schedule", label: "Work Scheduler", icon: CalendarClock },
   { app: "command", id: "attendance", to: "/attendance", label: "Attendance", icon: Fingerprint },
   { app: "command", id: "payroll", to: "/people/payroll", label: "Payroll", icon: IndianRupee },
   { app: "command", id: "data-centre", to: "/data-centre", label: "Data Centre", icon: Database },

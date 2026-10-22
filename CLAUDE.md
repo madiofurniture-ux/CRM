@@ -241,6 +241,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   a Help button in every page header (`Topbar` → `HelpButton`), "Show me" walkthroughs on the real screen, tips on
   empty lists (`EmptyState` `tip`/`tour`). All wording and walkthrough targets (`data-testid`s) in `lib/guides.js`;
   engine `components/guide/GuideProvider.jsx`; progress `GET/PUT /me/guide` (`users.guide`).
+- Work Scheduler (`docs/WORK_SCHEDULER.md`, `/work-schedule`): a day's tasks + meetings per person by hour; admin / Role
+  tasks scope all = everyone, team = their team, else own day (`_schedule_people`); drag to move person/time, add at an
+  hour, earlier open tasks; `GET/POST/PATCH /work-schedule[/tasks]`, `backend/work_schedule.py`, `pages/WorkScheduler.jsx`
+  (rides the tasks grant).
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 

@@ -52,6 +52,7 @@ import pictures as picmod
 import po_reader
 import data_check
 import attendance_rules as ar
+import work_schedule as ws
 import safe_fetch
 import relations as rel
 import lifecycle as lc
@@ -6091,6 +6092,173 @@ async def daily_planner_rollover(user: dict = Depends(get_current_user)):
         created.append(new_doc)
         await db.tasks.update_one({"id": t["id"]}, {"$set": {"status": "Rolled Over", "updated_at": now_iso()}})
     return {"rolled_over": len(created), "tasks": created}
+
+
+# ---------- Work Scheduler (docs/WORK_SCHEDULER.md): a day's tasks and meetings per person. Admin and Roles with
+# "all" task scope see everyone, "team" scope their team, anyone else only themselves. Rides the tasks grant. ----------
+async def _schedule_people(user: dict, roles: list) -> tuple[str, list]:
+    """("all" | "team" | "own", [{id, name}]) — the people this viewer plans for. An account with no Role is "own"
+    here even with the roleless bridge on: tasks are personal (PERSONAL_VISIBILITY_FIELDS) unless a Role says so."""
+    staff = await _attendance_staff(user)
+    if user.get("role") == "admin":
+        scope = "all"
+    elif not user.get("role_id"):
+        scope = "own"
+    else:
+        scope = perm.scope_for(user, roles, "tasks")
+    if scope == "all":
+        return scope, staff
+    names = await _team_member_names(user) if scope == "team" else [user.get("name", "")]
+    keys = {ws.key(n) for n in names}
+    people = [s for s in staff if ws.key(s.get("name")) in keys or s["id"] == user.get("id")]
+    if not any(p["id"] == user.get("id") for p in people):
+        people.append({"id": user.get("id", ""), "name": user.get("name", "")})   # a shared login still sees its own
+    return scope, people
+
+
+def _schedule_day(value: str) -> str:
+    day = str(value or "").strip() or lc.today_iso()
+    try:
+        from datetime import date as _date
+        return _date.fromisoformat(day).isoformat()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Pick a date like 2026-10-22")
+
+
+def _schedule_assignee(name: str, people: list) -> str:
+    """The person's name as stored on their account, or 400 when they are not someone this viewer plans for."""
+    k = ws.key(name)
+    if not k:
+        return ""
+    for p in people:
+        if ws.key(p.get("name")) == k:
+            return p.get("name", "")
+    raise HTTPException(status_code=400, detail="You can only give tasks to people on your schedule")
+
+
+@api.get("/work-schedule")
+async def work_schedule(date: str = "", user: dict = Depends(get_current_user)):
+    roles = await _require_permission("tasks", "view", user)
+    scope, people = await _schedule_people(user, roles)
+    day, today = _schedule_day(date), lc.today_iso()
+    names = [p.get("name", "") for p in people]
+    ids = [p["id"] for p in people]
+    owner = {} if scope == "all" else {"assigned_to": {"$in": names}}
+    tasks = await db.tasks.find(tenancy.scope({**ws.day_query(day), **owner}, "tasks", user),
+                                {"_id": 0}).to_list(2000)
+    overdue = []
+    if day >= today:                                   # what is still open from earlier days, to plan it in
+        overdue = await db.tasks.find(tenancy.scope({"$and": [ws.overdue_query(today), owner]}, "tasks", user),
+                                      {"_id": 0}).sort("date", 1).to_list(500)
+    meet_q = {"date": day, "status": {"$ne": "Cancelled"}}
+    if scope != "all":
+        meet_q["$or"] = [{"created_by_id": {"$in": ids}}, {"created_by": {"$in": names}}, {"attendees": {"$in": names}}]
+    meetings = await db.meets.find(tenancy.scope(meet_q, "meets", user), {"_id": 0}).to_list(1000)
+    att = await db.attendance.find(tenancy.scope({"date": day, "user_id": {"$in": ids}}, "attendance", user),
+                                   {"_id": 0, "user_id": 1, "check_in_at": 1, "check_out_at": 1}).to_list(2000)
+    leaves = {lv.get("employee_id"): lv for lv in await _leaves_between(user, day, day)
+              if lv.get("status") == "Approved" and lv.get("employee_id") in ids}
+    board = ws.build(day, people, tasks, overdue, meetings, {a["user_id"]: a for a in att}, leaves, today)
+    return {**board, "scope": scope}
+
+
+class ScheduleTaskIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    title: str
+    assigned_to: str = ""
+    date: str = ""
+    time: str = ""
+    priority: str = "Medium"
+    notes: str = ""
+    category: str = "General"
+    remind_minutes: Optional[int] = 15
+
+
+class ScheduleTaskPatch(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    assigned_to: Optional[str] = None
+    date: Optional[str] = None
+    time: Optional[str] = None
+    done: Optional[bool] = None
+    priority: Optional[str] = None
+    title: Optional[str] = None
+
+
+def _schedule_time(value: str) -> str:
+    if not str(value or "").strip():
+        return ""
+    t = ws.hhmm(value)
+    if not t:
+        raise HTTPException(status_code=400, detail="Pick a time like 14:30")
+    return t
+
+
+def _schedule_priority(value: str) -> str:
+    if value not in ws.PRIORITY_RANK:
+        raise HTTPException(status_code=400, detail="Priority is Urgent, High, Medium or Low")
+    return value
+
+
+@api.post("/work-schedule/tasks")
+async def work_schedule_add(payload: ScheduleTaskIn, user: dict = Depends(get_current_user)):
+    """A task put straight onto someone's day (and time). With a time, it pops up for them `remind_minutes` before."""
+    roles = await _require_permission("tasks", "create", user)
+    _, people = await _schedule_people(user, roles)
+    title = payload.title.strip()[:200]
+    if not title:
+        raise HTTPException(status_code=400, detail="Write what is to be done")
+    t = _schedule_time(payload.time)
+    doc = TaskCreate(title=title, priority=_schedule_priority(payload.priority), notes=payload.notes[:2000],
+                     category=(payload.category or "General")[:60]).model_dump()
+    doc.update({
+        "id": new_id(), "created_at": now_iso(), "updated_at": now_iso(),
+        "date": _schedule_day(payload.date), "time_slot": t,
+        "assigned_to": _schedule_assignee(payload.assigned_to, people) or user.get("name", ""),
+        "remind_minutes": payload.remind_minutes if t and payload.remind_minutes is not None else None,
+        "created_by": user.get("name", ""), "created_by_id": user.get("id", ""),
+        "status": "Pending", "done": False, "completed_at": "",
+    })
+    tenancy.stamp(doc, "tasks", user)
+    await db.tasks.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+@api.patch("/work-schedule/tasks/{task_id}")
+async def work_schedule_change(task_id: str, payload: ScheduleTaskPatch, user: dict = Depends(get_current_user)):
+    """Move a task to another person, day or time, or tick it done — what dragging a card on the board does."""
+    roles = await _require_permission("tasks", "edit", user)
+    scope, people = await _schedule_people(user, roles)
+    owned = tenancy.scope({"id": task_id}, "tasks", user)
+    task = await db.tasks.find_one(owned, {"_id": 0})
+    keys = {ws.key(p.get("name")) for p in people}
+    if not task or not (scope == "all" or ws.key(task.get("assigned_to")) in keys
+                        or task.get("created_by_id") == user.get("id")):
+        raise HTTPException(status_code=404, detail="Task not found")     # outside your schedule looks like none
+    if task.get("status") == "Rolled Over":
+        raise HTTPException(status_code=400, detail="This task was carried to a later day; change that copy instead")
+    sets = {}
+    if payload.assigned_to is not None:
+        sets["assigned_to"] = _schedule_assignee(payload.assigned_to, people)
+    if payload.date is not None:
+        sets["date"] = _schedule_day(payload.date)
+    if payload.time is not None:
+        t = sets["time_slot"] = _schedule_time(payload.time)
+        if task.get("due_time"):
+            sets["due_time"] = t                           # the pop-up reminder follows the task to its new time
+    if payload.priority is not None:
+        sets["priority"] = _schedule_priority(payload.priority)
+    if payload.title is not None:
+        if not payload.title.strip():
+            raise HTTPException(status_code=400, detail="Write what is to be done")
+        sets["title"] = payload.title.strip()[:200]
+    if payload.done is not None:
+        sets.update({"done": payload.done, "status": "Completed" if payload.done else "Pending",
+                     "completed_at": (task.get("completed_at") or now_iso()) if payload.done else ""})
+    if sets:
+        sets["updated_at"] = now_iso()
+        await db.tasks.update_one(owned, {"$set": sets})
+    return await db.tasks.find_one(owned, {"_id": 0})
 
 async def normalize_petty_cash(doc: dict, existing: dict | None, user: dict) -> None:
     """An Out entry past lc.PETTY_CASH_APPROVAL_AMOUNT starts Pending — same
