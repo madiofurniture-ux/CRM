@@ -814,6 +814,84 @@ def match_vendor(draft: dict, text: str, vendors: list) -> Optional[dict]:
     return best[1] if best else None
 
 
+# ── a vendor's invoice against the PO it bills ─────────────────────────────
+_FILLER = {"nos", "pcs", "set", "sets", "the", "and", "with", "for", "per", "each", "size", "colour", "color"}
+
+
+def _codes(desc: str) -> set:
+    """Item codes in a description: words of 4+ characters with 3+ digits ("10115021", "15211034/110" and its
+    "15211034"). Sizes ("16x16") are not codes."""
+    out = set()
+    for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9/\-.]{3,}", str(desc or "")):
+        w = w.strip(".-/").lower()
+        if len(re.sub(r"\D", "", w)) >= 3 and not re.search(r"\d\s*[x×]\s*\d", w):
+            out.add(w)
+            out.update(p for p in re.split(r"[/\-]", w) if len(p) >= 4 and re.search(r"\d", p))
+    return out
+
+
+def _words(desc: str) -> set:
+    """Description words, singular ("Dining Chairs" and "Dining Chair" agree)."""
+    return {w[:-1] if w.endswith("s") and len(w) > 3 else w
+            for w in re.findall(r"[a-z]{3,}", str(desc or "").lower()) if w not in _FILLER}
+
+
+def _net(line: dict) -> float:
+    return money(line.get("rate")) * (1 - money(line.get("discount_pct")) / 100)
+
+
+def _pair_score(po: dict, inv: dict) -> float:
+    """How surely an invoice row bills this PO row: a shared item code settles it; otherwise the description's
+    words, helped by the same qty and rate."""
+    if _codes(po.get("description")) & _codes(inv.get("description")):
+        return 3.0
+    a, b = _words(po.get("description")), _words(inv.get("description"))
+    score = len(a & b) / len(a | b) if a and b else 0.0
+    if money(po.get("qty")) == money(inv.get("qty")):
+        score += 0.25
+    if abs(_net(po) - _net(inv)) <= max(1.0, 0.005 * _net(inv)):
+        score += 0.25
+    return score
+
+
+def _cmp_line(ln: dict) -> dict:
+    return {"description": str(ln.get("description") or ""), "qty": money(ln.get("qty")), "rate": money(ln.get("rate")),
+            "discount_pct": money(ln.get("discount_pct")), "tax_pct": money(ln.get("tax_pct", ln.get("gst_pct"))),
+            "hsn": str(ln.get("hsn") or "")}
+
+
+def compare_invoice(po_lines: list, inv_lines: list) -> list:
+    """Each PO line beside the invoice line that bills it (item code, else description, qty and rate), then the
+    invoice's extra lines. A row: {po_index, invoice_index, description, po, invoice, status, differences};
+    status same / different (qty, rate, gst) / po_only (not on the invoice) / invoice_only (not on the PO)."""
+    po, inv = [_cmp_line(ln) for ln in po_lines], [_cmp_line(ln) for ln in inv_lines]
+    scored = sorted(((_pair_score(p, q), -i, -j) for i, p in enumerate(po) for j, q in enumerate(inv)), reverse=True)
+    match, used = {}, set()
+    for score, i, j in scored:
+        i, j = -i, -j
+        if score >= 0.5 and i not in match and j not in used:
+            match[i] = j
+            used.add(j)
+    rows = []
+    for i, p in enumerate(po):
+        j = match.get(i)
+        if j is None:
+            rows.append({"po_index": i, "invoice_index": None, "description": p["description"], "po": p,
+                         "invoice": None, "status": "po_only", "differences": []})
+            continue
+        q = inv[j]
+        diffs = [k for k, same in (("qty", p["qty"] == q["qty"]),
+                                   ("rate", abs(_net(p) - _net(q)) <= max(1.0, 0.005 * max(_net(q), 1))),
+                                   ("gst", p["tax_pct"] == q["tax_pct"])) if not same]
+        rows.append({"po_index": i, "invoice_index": j, "description": p["description"] or q["description"], "po": p,
+                     "invoice": q, "status": "different" if diffs else "same", "differences": diffs})
+    for j, q in enumerate(inv):
+        if j not in used:
+            rows.append({"po_index": None, "invoice_index": j, "description": q["description"], "po": None,
+                         "invoice": q, "status": "invoice_only", "differences": []})
+    return rows
+
+
 def to_po_lines(draft: dict) -> list:
     """Draft rows in the PO form's line shape (models.LineItem)."""
     out = []

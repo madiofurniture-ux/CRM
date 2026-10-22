@@ -215,6 +215,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   .xls, .csv: `po_reader.sheet_rows` + `read_sheet`, heading row or PDF-style text) / photo into a draft PO
   (nothing saved; `po_reader.py`). Text PDFs on the server (pypdf); photos/scans via Claude only when
   `ANTHROPIC_API_KEY` is set. Vendor matched within the tenant by GSTIN, then printed name.
+- Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a
+  draft `po_invoices` compared line by line (`po_reader.compare_invoice`); attach applies only ticked rows through the
+  PO's own PUT; kept in `vendor_invoices` + a Document (`entity_type=purchase_order`). `PoInvoiceDialog`.
 - Purchase receipt (`docs/PURCHASE_RECEIPT.md`): half billing: PO `billing_pct` (form default 50, saved default
   100) → server-computed `cash_part`, `landing_total`, `payable_total` (cost-viewers only, `redact_purchase_order`);
   `lc.po_net` includes the cash part (P&L), `lc.po_payable` is the PO balance / approval amount. Vendor PDF row

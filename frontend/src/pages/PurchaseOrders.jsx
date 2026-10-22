@@ -6,8 +6,9 @@ import { downloadPdf } from "@/lib/pdf";
 import api, { formatApiError } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
-import { X, Plus, Trash2, FileText, ScanText, Loader2, PackageCheck } from "lucide-react";
+import { X, Plus, Trash2, FileText, ScanText, Loader2, PackageCheck, Receipt } from "lucide-react";
 import ReceiveGoodsDialog from "@/components/purchasing/ReceiveGoodsDialog";
+import PoInvoiceDialog from "@/components/purchasing/PoInvoiceDialog";
 import { toast } from "sonner";
 import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
@@ -71,6 +72,7 @@ export default function PurchaseOrders() {
   const [readNote, setReadNote] = useState(null);     // what "Read vendor document" found, shown above the form
   const fileRef = useRef(null);
   const [receiveId, setReceiveId] = useState(null);
+  const [invoicePo, setInvoicePo] = useState(null);   // "Attach invoice" for this PO
 
   const empty = {
     date: todayIST(), vendor_id: "", project_id: "", sale_id: "",
@@ -275,7 +277,14 @@ export default function PurchaseOrders() {
                     <td className="px-4 py-3 text-right font-mono">{inrFull(po.subtotal)}</td>
                     <td className="px-4 py-3 text-right font-mono text-[var(--ink-2)]">{inrFull(po.tax_total)}</td>
                     <td className="px-4 py-3 text-right font-mono font-semibold">{inrFull(po.grand_total)}</td>
-                    <td className="px-4 py-3"><StageBadge stage={po.status} /></td>
+                    <td className="px-4 py-3">
+                      <StageBadge stage={po.status} />
+                      {po.vendor_invoices?.length > 0 && (
+                        <span className="ml-1 inline-flex items-center gap-0.5 text-[10px] text-emerald-700" title="Vendor invoice attached">
+                          <Receipt size={11} /> invoice
+                        </span>
+                      )}
+                    </td>
                     <td className="px-2 py-3">
                       <button
                         onClick={(e) => { e.stopPropagation(); openPoPdf(po); }}
@@ -521,6 +530,11 @@ export default function PurchaseOrders() {
             <div className="px-5 py-4 border-t flex items-center gap-2 sticky bottom-0 bg-white">
               {editingId && <button className="btn-ghost text-red-600 hover:bg-red-50" onClick={remove} data-testid="po-delete">Delete</button>}
               <div className="flex-1" />
+              {editingPo && canDo("inventory", "edit") && (
+                <button type="button" className="btn-ghost" onClick={() => setInvoicePo(editingPo)} data-testid="po-attach-invoice">
+                  <Receipt size={15} /> {editingPo.vendor_invoices?.length ? "Invoices" : "Attach invoice"}
+                </button>
+              )}
               {editingPo && ["Issued", "Received"].includes(editingPo.status) && canDo("inventory", "edit") && (
                 <button type="button" className="btn-ghost" onClick={() => setReceiveId(editingId)} data-testid="po-receive">
                   <PackageCheck size={15} /> Receive goods
@@ -533,6 +547,10 @@ export default function PurchaseOrders() {
             </div>
           </div>
         </div>
+      )}
+      {invoicePo && (
+        <PoInvoiceDialog po={invoicePo} onClose={() => { setInvoicePo(null); load(); }}
+          onDone={() => { setInvoicePo(null); setShow(false); setEditingId(null); load(); }} />
       )}
       {receiveId && (
         <ReceiveGoodsDialog poId={receiveId} onClose={() => setReceiveId(null)}

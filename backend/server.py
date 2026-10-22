@@ -4493,11 +4493,9 @@ async def purchase_order_reader_status(user: dict = Depends(get_current_user)):
     return {"ai_available": po_reader.ai_available()}
 
 
-@api.post("/purchase-orders/read")
-async def purchase_order_read(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
-    """A vendor's PO / proforma / invoice (PDF or photo) read into a draft purchase order for the person to check
-    in the normal PO form. Nothing is saved. docs/PO_READER.md"""
-    await _require_permission("inventory", "create", user)
+async def _read_vendor_upload(file: UploadFile, user: dict, pictures: bool = True) -> dict:
+    """A vendor's document (PDF, Excel / CSV or photo) read by po_reader: {raw, kind, draft, source, text, vendor}.
+    Row pictures are stored (po_pictures) only with `pictures`. Raises the HTTP error to show the person."""
     raw = await file.read(po_reader.MAX_BYTES + 1)
     if not raw:
         raise HTTPException(status_code=400, detail="The file is empty.")
@@ -4539,7 +4537,7 @@ async def purchase_order_read(file: UploadFile = File(...), user: dict = Depends
             draft, source = await po_reader.read_with_claude(photo, "image/jpeg"), "ai"
     except po_reader.ReadError as e:
         raise HTTPException(status_code=422, detail=str(e))
-    if source == "text" and draft.get("lines"):
+    if pictures and source == "text" and draft.get("lines"):
         if kind in po_reader.PDF_TYPES:
             by_serial = await asyncio.to_thread(po_reader.pdf_row_pictures, raw)
             by_line = {k: by_serial[ln["serial"]] for k, ln in enumerate(draft["lines"])
@@ -4555,15 +4553,218 @@ async def purchase_order_read(file: UploadFile = File(...), user: dict = Depends
         draft["vendor_gstin"] = gstin
     vendor = next((v for v in vendors if gstin and str(v.get("gstin") or "").upper() == gstin), None) \
         or po_reader.match_vendor(draft, text, vendors)
+    return {"raw": raw, "kind": kind, "draft": draft, "source": source, "text": text, "vendor": vendor}
+
+
+def _vendor_doc_ref(draft: dict) -> str:
+    """"Tax Invoice NM/OCT/110/26-27": the kind of document and its number, for remarks and lists."""
+    return " ".join(x for x in (str(draft.get("document_type") or "").title() if draft.get("document_type") != "other"
+                                else "Vendor document", draft.get("document_no") or "") if x)
+
+
+@api.post("/purchase-orders/read")
+async def purchase_order_read(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    """A vendor's PO / proforma / invoice (PDF or photo) read into a draft purchase order for the person to check
+    in the normal PO form. Nothing is saved. docs/PO_READER.md"""
+    await _require_permission("inventory", "create", user)
+    got = await _read_vendor_upload(file, user)
+    draft, source, vendor = got["draft"], got["source"], got["vendor"]
     if not vendor:
         draft.setdefault("notes", []).append("The vendor was not found in Vendors: pick one before saving.")
-    ref = " ".join(x for x in (str(draft.get("document_type") or "").title() if draft.get("document_type") != "other"
-                               else "Vendor document", draft.get("document_no") or "") if x)
+    ref = _vendor_doc_ref(draft)
     return {"draft": draft, "source": source, "file_name": file.filename or "",
             "vendor": {"id": vendor["id"], "name": vendor.get("name", "")} if vendor else None,
             "po": {"vendor_id": vendor["id"] if vendor else "", "date": draft.get("date") or lc.today_iso(),
                    "line_items": po_reader.to_po_lines(draft), "status": "Draft",
                    "remarks": f"From {ref}" + (f" dated {draft['date']}" if draft.get("date") else "")}}
+
+
+# ── Vendor invoice against an existing PO (docs/PO_INVOICES.md) ──────────────────────────────────────────────
+# Read the vendor's invoice, compare it line by line with the PO, keep it on the PO with its file. The PO changes
+# only where the person ticks "use the invoice's figures", through the PO's own update (totals, approval, history).
+PO_INVOICE_DRAFT_HOURS = 24
+
+
+async def _po_for_invoice(po_id: str, user: dict, action: str = "edit") -> dict:
+    roles = await _require_permission("inventory", action, user)
+    owned = tenancy.scope({"id": po_id}, "purchase_orders", user)
+    po = await db.purchase_orders.find_one(owned, {"_id": 0})
+    if not po:
+        raise HTTPException(status_code=404, detail="Not found")
+    owners = await _scope_owners(user, roles, "inventory")
+    if owners is not None and po.get("by_user") not in owners:
+        raise HTTPException(status_code=404, detail="Not found")
+    return po
+
+
+async def _drop_invoice_drafts(po_id: str, user: dict, keep: str = "") -> None:
+    """Readings nobody attached (and their files): this PO's earlier ones, and any older than a day."""
+    from datetime import datetime, timedelta, timezone
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=PO_INVOICE_DRAFT_HOURS)).isoformat()
+    q = tenancy.scope({"status": "draft", "id": {"$ne": keep},
+                       "$or": [{"po_id": po_id}, {"created_at": {"$lt": cutoff}}]}, "po_invoices", user)
+    for d in await db.po_invoices.find(q, {"_id": 0, "id": 1, "document_id": 1}).to_list(200):
+        if d.get("document_id"):
+            doc = await db.documents.find_one(tenancy.scope({"id": d["document_id"]}, "documents", user), {"_id": 0})
+            if doc:
+                await asyncio.to_thread(storage.delete, doc.get("file_url") or "")
+                await db.documents.delete_one(tenancy.scope({"id": doc["id"]}, "documents", user))
+        await db.po_invoices.delete_one(tenancy.scope({"id": d["id"]}, "po_invoices", user))
+
+
+def _public_invoice(inv: dict) -> dict:
+    return {k: v for k, v in inv.items() if k not in ("_id", "tenant_id")}
+
+
+@api.post("/purchase-orders/{po_id}/invoice")
+async def purchase_order_invoice_read(po_id: str, file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    """Read a vendor's invoice for this PO and compare it with the PO, line by line. Nothing on the PO changes
+    yet: the reading is kept as a draft (with the file) until it is attached."""
+    po = await _po_for_invoice(po_id, user)
+    got = await _read_vendor_upload(file, user, pictures=False)
+    draft = got["draft"]
+    if not draft.get("lines"):
+        raise HTTPException(status_code=422, detail="No item rows could be read from this invoice.")
+    await _drop_invoice_drafts(po_id, user)
+    rows = po_reader.compare_invoice(po.get("line_items") or [], draft["lines"])
+    warnings = list(draft.get("notes") or [])
+    vendor = await db.vendors.find_one(tenancy.scope({"id": po.get("vendor_id") or "-"}, "vendors", user),
+                                       {"_id": 0, "id": 1, "gstin": 1, "name": 1})
+    if got["vendor"] and vendor and got["vendor"]["id"] != vendor["id"]:
+        warnings.insert(0, f"This invoice looks like it is from {got['vendor'].get('name', 'another vendor')}, "
+                           f"not this PO's vendor.")
+    elif vendor and vendor.get("gstin") and draft.get("vendor_gstin") and \
+            str(vendor["gstin"]).upper() != str(draft["vendor_gstin"]).upper():
+        warnings.insert(0, "The GSTIN on the invoice is not this PO's vendor's GSTIN.")
+    number = str(draft.get("document_no") or "").strip()
+    if number:
+        clash = await db.po_invoices.find_one(tenancy.scope({"status": "attached", "invoice_no": number,
+                                                             "vendor_id": po.get("vendor_id") or ""}, "po_invoices", user),
+                                              {"_id": 0, "po_no": 1})
+        if clash:
+            warnings.insert(0, f"Invoice {number} is already attached to {clash.get('po_no') or 'another PO'}.")
+    inv = {"id": new_id(), "po_id": po_id, "po_no": po.get("po_no", ""), "vendor_id": po.get("vendor_id") or "",
+           "status": "draft", "invoice_no": number, "date": draft.get("date") or "",
+           "document_type": draft.get("document_type") or "", "vendor_gstin": draft.get("vendor_gstin") or "",
+           "lines": po_reader.to_po_lines(draft), "subtotal": lc.money(draft.get("subtotal")),
+           "tax_total": lc.money(draft.get("tax_total")), "grand_total": lc.money(draft.get("grand_total")),
+           "source": got["source"], "file_name": file.filename or "", "rows": rows, "warnings": warnings,
+           "po_totals": {k: lc.money(po.get(k)) for k in ("subtotal", "tax_total", "grand_total")},
+           "document_id": "", "created_at": now_iso(), "created_by": user.get("name", "")}
+    # The file is kept with the PO (Documents → purchase order). Without file storage the invoice is still read.
+    try:
+        tenant_id = tenancy.tenant_of(user) or "__no_tenant__"
+        filename = storage.safe_filename(file.filename or "invoice", new_id())
+        url = await asyncio.to_thread(storage.save, tenant_id, "purchase_order", filename, got["raw"])
+        doc = tenancy.stamp({"id": new_id(), "entity_type": "purchase_order", "entity_id": po_id,
+                             "file_name": file.filename or filename, "file_url": url,
+                             "content_type": _upload_content_type(file.content_type, got["raw"]),
+                             "size_bytes": len(got["raw"]), "uploaded_by": user.get("name", ""),
+                             "uploaded_at": now_iso(), "caption": f"Vendor invoice {number}".strip(),
+                             "category": "Invoice"}, "documents", user)
+        await db.documents.insert_one(dict(doc))
+        inv["document_id"] = doc["id"]
+    except Exception as e:                               # storage not set up / SharePoint down: keep the reading
+        logger.warning(f"Vendor invoice file not kept: {e}")
+        inv["warnings"].append("The invoice file could not be kept (file storage is not set up); its figures are.")
+    await db.po_invoices.insert_one(tenancy.stamp(dict(inv), "po_invoices", user))
+    return _public_invoice(inv)
+
+
+class PoInvoiceAttach(BaseModel):
+    use_invoice: List[int] = []          # comparison rows whose invoice figures go onto the PO
+
+
+def _po_endpoint(method: str):
+    path = "/api/purchase-orders/{item_id}"
+    return next(r.endpoint for r in api.routes if getattr(r, "path", "") == path and method in getattr(r, "methods", ()))
+
+
+@api.post("/purchase-orders/{po_id}/invoice/{invoice_id}/attach")
+async def purchase_order_invoice_attach(po_id: str, invoice_id: str, payload: PoInvoiceAttach,
+                                        user: dict = Depends(get_current_user)):
+    """Keep the invoice on the PO. Rows ticked in `use_invoice` change the PO: a different qty / rate / GST takes
+    the invoice's, an item only on the invoice is added, an item missing from it is removed (never one already
+    received). Empty HSN codes are filled from the invoice either way."""
+    po = await _po_for_invoice(po_id, user)
+    inv = await db.po_invoices.find_one(tenancy.scope({"id": invoice_id, "po_id": po_id}, "po_invoices", user),
+                                        {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="That invoice reading has expired: read the invoice again.")
+    if inv["status"] == "attached":
+        raise HTTPException(status_code=409, detail="This invoice is already attached.")
+    lines = [dict(ln) for ln in (po.get("line_items") or [])]
+    received = list(po.get("received_qty") or [])
+    rows, chosen = inv.get("rows") or [], set(payload.use_invoice)
+    if any(i < 0 or i >= len(rows) for i in chosen):
+        raise HTTPException(status_code=400, detail="Unknown comparison row")
+    remove, added, changed = set(), [], 0
+    for i, row in enumerate(rows):
+        pi, ii = row.get("po_index"), row.get("invoice_index")
+        inv_line = inv["lines"][ii] if ii is not None else None
+        if pi is not None and inv_line and not lines[pi].get("hsn") and inv_line.get("hsn"):
+            lines[pi]["hsn"] = inv_line["hsn"]
+        if i not in chosen or row["status"] == "same":
+            continue
+        if row["status"] == "different":
+            for k in ("qty", "rate", "discount_pct", "tax_pct"):
+                lines[pi][k] = inv_line[k]
+            changed += 1
+        elif row["status"] == "invoice_only":
+            added.append({**inv_line, "picture_id": "", "thumb": ""})
+        elif row["status"] == "po_only":
+            if pi < len(received) and received[pi] > 0:
+                raise HTTPException(status_code=400, detail=f"“{lines[pi].get('description', 'This item')}” has "
+                                                            "already been received and can't be removed.")
+            remove.add(pi)
+    new_lines = [ln for k, ln in enumerate(lines) if k not in remove] + added
+    if not new_lines:
+        raise HTTPException(status_code=400, detail="That would leave the PO with no items.")
+    if remove:
+        received = [q for k, q in enumerate(received) if k not in remove]
+    if new_lines != (po.get("line_items") or []):
+        await _po_endpoint("PUT")(po_id, {"line_items": new_lines}, user=user)
+        if remove:
+            await db.purchase_orders.update_one(tenancy.scope({"id": po_id}, "purchase_orders", user),
+                                                {"$set": {"received_qty": received}})
+    at = now_iso()
+    summary = {"id": inv["id"], "invoice_no": inv.get("invoice_no", ""), "date": inv.get("date", ""),
+               "subtotal": inv.get("subtotal", 0), "tax_total": inv.get("tax_total", 0),
+               "grand_total": inv.get("grand_total", 0), "document_id": inv.get("document_id", ""),
+               "attached_at": at, "attached_by": user.get("name", ""),
+               "differences": sum(1 for r in rows if r["status"] != "same"),
+               "applied": {"changed": changed, "added": len(added), "removed": len(remove)}}
+    await db.po_invoices.update_one(tenancy.scope({"id": inv["id"]}, "po_invoices", user),
+                                    {"$set": {"status": "attached", "attached_at": at, "attached_by": summary["attached_by"],
+                                              "applied": summary["applied"]}})
+    await db.purchase_orders.update_one(tenancy.scope({"id": po_id}, "purchase_orders", user),
+                                        {"$push": {"vendor_invoices": summary}})
+    await _audit("po_invoice_attached", user, f"{po.get('po_no', '')}: invoice {summary['invoice_no'] or '(no number)'}"
+                                              f", {changed} changed, {len(added)} added, {len(remove)} removed")
+    out = await db.purchase_orders.find_one(tenancy.scope({"id": po_id}, "purchase_orders", user), {"_id": 0})
+    return {"po": redact_purchase_order(out, user), "invoice": summary}
+
+
+@api.get("/purchase-orders/{po_id}/invoices")
+async def purchase_order_invoices(po_id: str, user: dict = Depends(get_current_user)):
+    """The vendor invoices attached to this PO, newest first, with how they compared."""
+    await _po_for_invoice(po_id, user, "view")
+    rows = await db.po_invoices.find(tenancy.scope({"po_id": po_id, "status": "attached"}, "po_invoices", user),
+                                     {"_id": 0, "tenant_id": 0}).sort("attached_at", -1).to_list(100)
+    return rows
+
+
+@api.delete("/purchase-orders/{po_id}/invoices/{invoice_id}")
+async def purchase_order_invoice_detach(po_id: str, invoice_id: str, user: dict = Depends(get_current_user)):
+    """Take an invoice off the PO (attached by mistake). Changes it made to the PO's lines stay: edit the PO."""
+    po = await _po_for_invoice(po_id, user)
+    res = await db.po_invoices.delete_one(tenancy.scope({"id": invoice_id, "po_id": po_id}, "po_invoices", user))
+    if not res.deleted_count:
+        raise HTTPException(status_code=404, detail="Not found")
+    await db.purchase_orders.update_one(tenancy.scope({"id": po_id}, "purchase_orders", user),
+                                        {"$pull": {"vendor_invoices": {"id": invoice_id}}})
+    await _audit("po_invoice_detached", user, f"{po.get('po_no', '')}: {invoice_id}")
+    return {"ok": True}
 
 
 # Gated on the existing "inventory" role module rather than a new one: role
@@ -13366,6 +13567,7 @@ DOCUMENT_ENTITY_COLLECTION = {
     "architect": "architects", "sale": "sales",
     "customer": "customers", "service_ticket": "service_tickets",
     "site_survey": "site_surveys", "dw_survey": "dw_surveys", "payment": "payments",
+    "purchase_order": "purchase_orders",
 }
 DOCUMENT_CATEGORIES = ["Quotation", "Invoice", "Drawing", "Measurement", "Site Photo",
                        "Customer Reference", "PO", "Payment Proof", "Warranty",
@@ -13378,8 +13580,10 @@ DOCUMENT_ENTITY_MODULES = {
     "lead": ("leads",), "quote": ("quotes",), "project": ("projects",), "architect": ("architects",),
     "sale": ("sales",), "customer": ("customers",), "service_ticket": ("projects",),
     "site_survey": ("projects",), "dw_survey": ("quotes",), "payment": RECEIPT_MODULES,
+    "purchase_order": ("inventory",),
 }
-DOCUMENT_ENTITY_OWNER = {"lead": ("leads", "assigned_to"), "quote": ("quotes", "by_user"), "sale": ("sales", "by_user")}
+DOCUMENT_ENTITY_OWNER = {"lead": ("leads", "assigned_to"), "quote": ("quotes", "by_user"), "sale": ("sales", "by_user"),
+                         "purchase_order": ("inventory", "by_user")}
 
 # Only these are shown in the browser; anything else is handed over as a download. The
 # type a file was uploaded with is the uploader's word, and a page the app opens on its
