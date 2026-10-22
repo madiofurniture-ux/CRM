@@ -53,6 +53,7 @@ import po_reader
 import data_check
 import attendance_rules as ar
 import work_schedule as ws
+import stock_flow as stockflow
 import safe_fetch
 import relations as rel
 import lifecycle as lc
@@ -1871,8 +1872,15 @@ async def _stage_history_and_rules(collection: str, before_stage, record: dict, 
             record["stage_history"] = (list(record.get("stage_history") or []) + [entry])[-100:]
             record["stage_entered_at"] = at
         label = entered["label"] if entered else new_value
-        for rule in wf.matching_rules((doc or {}).get("rules"), created=created, entered=entered):
-            await _run_rule(entity, collection, owned, rule, record, label, user)
+        if changed and entered and entity in wf.STEP_TASK_ENTITIES:
+            # The job moved on: the previous step's task is done (docs/STOCK_FLOW.md).
+            await db.tasks.update_many(
+                tenancy.scope({"ref": record["id"], "ref_type": entity, "category": "Workflow",
+                               "done": {"$ne": True}, "workflow_stage": {"$ne": entered["key"]}}, "tasks", user),
+                {"$set": {"done": True, "status": "Completed", "completed_at": now_iso(), "updated_at": now_iso()}})
+        for rule in wf.matching_rules(_workflow_rules(entity, doc), created=created, entered=entered):
+            await _run_rule(entity, collection, owned, rule, record, label, user,
+                            stage_key=entered["key"] if entered else "")
     except Exception as e:
         logger.warning(f"Workflow automation failed ({collection}/{record.get('id')}): {e}")
     return entered["key"] if entered else None
@@ -2055,14 +2063,19 @@ async def _maybe_run_scheduled_flows():
         logger.exception("scheduled flows tick failed")
 
 
+def _workflow_rules(entity: str, doc: dict | None) -> list:
+    """A company's own automation rules, or the starter ones (tenancy.DEFAULT_RULES) until it saves a workflow."""
+    return (doc or {}).get("rules") if doc else tenancy.DEFAULT_RULES.get(entity, [])
+
+
 async def _run_rule(entity: str, collection: str, owned: dict, rule: dict, record: dict,
-                    stage_label: str, user: dict):
+                    stage_label: str, user: dict, stage_key: str = ""):
     done = []
     for action in rule.get("actions") or []:
         try:
             kind = action.get("type")
             if kind == "create_task":
-                task = wf.task_for(action, entity, record, stage_label, user)
+                task = wf.task_for(action, entity, record, stage_label, user, stage_key=stage_key)
                 task["id"] = new_id()
                 task["created_at"] = now_iso()
                 stamp_fy(task, "tasks")
@@ -2092,12 +2105,13 @@ def _workflow_view(entity: str, doc: dict | None) -> dict:
         "entity": entity,
         "label": tenancy.ENTITY_LABELS.get(entity, entity),
         "stages": (doc or {}).get("stages") or tenancy.default_workflow(entity),
-        "rules": (doc or {}).get("rules") or [],
+        "rules": _workflow_rules(entity, doc) or [],
         "customised": bool(doc),
         "enforced": bool(doc and doc.get("enforced", True)),
         "locked": entity in tenancy.LOCKED_STAGES,
         "stage_field": tenancy.stage_field(entity),
         "fields": wf.field_catalog(entity),
+        "date_fields": wf.date_fields(entity),
     }
 
 
@@ -2318,7 +2332,7 @@ async def workflow_set(entity: str, payload: dict, user: dict = Depends(require_
     existing = await workflow_doc(entity, user)
     try:
         stages = tenancy.validate_stages(payload.get("stages"), entity, wf.field_keys(entity))
-        rules_in = payload["rules"] if "rules" in payload else (existing or {}).get("rules")
+        rules_in = payload["rules"] if "rules" in payload else _workflow_rules(entity, existing)
         rules = wf.validate_rules(rules_in, stages, entity)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -4221,6 +4235,8 @@ async def purchase_order_approve(po_id: str, payload: dict, user: dict = Depends
     out = await db.purchase_orders.find_one(owned, {"_id": 0})
     await record_activity("purchase_order", po_id, "approve" if ok else "reject", user,
                           before={"approval": po.get("approval", "")}, after={"approval": upd["approval"]})
+    if ok:
+        await _sync_grn(out, user)
     return out
 
 
@@ -4437,6 +4453,7 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
     out = await db.purchase_orders.find_one(owned, {"_id": 0})
     await record_activity("purchase_order", po_id, "receive", user,
                           before={"received_qty": po.get("received_qty")}, after={"received_qty": received})
+    await _sync_grn(out, user)
     return {**redact_purchase_order(out, user), "created_items": created}
 
 
@@ -4789,9 +4806,216 @@ def redact_purchase_order(po: dict, user: dict) -> dict:
     return {k: v for k, v in po.items() if k not in PO_CASH_FIELDS}
 
 
+# ---------- Stock reception: goods receipts (docs/STOCK_FLOW.md) ----------
+# One goods receipt per issued purchase order: Expected -> Arrived -> Checked -> Received (Receive goods) or
+# Cancelled with the PO. A workflow entity ("goods_receipt"): each step gives the store person a task.
+STOCK_FLOW_KEYS = ("receiver", "delivery_person")
+
+
+async def _stock_flow_settings(user: dict) -> dict:
+    saved = await db.settings.find_one(tenancy.scope({"key": "stock_flow"}, "settings", user), {"_id": 0}) or {}
+    return {k: str(saved.get(k) or "") for k in STOCK_FLOW_KEYS}
+
+
+async def _staff_name(name: str, user: dict, what: str = "person") -> str:
+    """The staff member's name as stored on their account ("" stays ""), or 400."""
+    k = ws.key(name)
+    if not k:
+        return ""
+    for s in await _attendance_staff(user):
+        if ws.key(s.get("name")) == k:
+            return s.get("name", "")
+    raise HTTPException(status_code=400, detail=f"Pick the {what} from your staff list")
+
+
+@api.get("/stock-flow/settings")
+async def stock_flow_settings_get(user: dict = Depends(get_current_user)):
+    return await _stock_flow_settings(user)
+
+
+@api.put("/stock-flow/settings")
+async def stock_flow_settings_put(payload: dict, user: dict = Depends(require_admin)):
+    """Who receives goods at the store and who takes deliveries out, unless a record names someone else."""
+    clean = {"receiver": await _staff_name(payload.get("receiver"), user, "store person"),
+             "delivery_person": await _staff_name(payload.get("delivery_person"), user, "delivery person")}
+    await db.settings.update_one(tenancy.scope({"key": "stock_flow"}, "settings", user),
+                                 {"$set": tenancy.stamp({"key": "stock_flow", **clean}, "settings", user)}, upsert=True)
+    return clean
+
+
+async def _retarget_step_tasks(entity: str, record_id: str, user: dict, *, assignee: str | None = None,
+                               due: str | None = None, stage_key: str | None = None) -> None:
+    """The open step tasks of a goods receipt / delivery follow it to its new person or date."""
+    sets = {}
+    if assignee is not None:
+        sets["assigned_to"] = assignee
+    if due:
+        sets["due_date"] = due
+    if not sets:
+        return
+    q = {"ref": record_id, "ref_type": entity, "category": "Workflow", "done": {"$ne": True}}
+    if stage_key is not None and due:
+        q["workflow_stage"] = stage_key                    # only the step whose date that was
+    await db.tasks.update_many(tenancy.scope(q, "tasks", user), {"$set": {**sets, "updated_at": now_iso()}})
+
+
+async def _grn_move(grn: dict, to: str, user: dict, extra: dict | None = None, *, gated: bool = True) -> dict:
+    """Move a goods receipt to `to`: the company's gates (when it enforces its workflow), then history and
+    the step tasks. A move that lost a race to another person answers 409."""
+    before = grn.get("status")
+    patch = {"status": to, "updated_at": now_iso(), **(extra or {})}
+    if gated:
+        await validate_stage("goods_receipts", {"status": to, **(extra or {})}, user, grn)
+    res = await db.goods_receipts.update_one(
+        tenancy.scope({"id": grn["id"], "status": before}, "goods_receipts", user), {"$set": patch})
+    if not res.matched_count:
+        raise HTTPException(status_code=409, detail="This goods receipt changed meanwhile. Reload and try again.")
+    rec = {**grn, **patch}
+    await run_stage_automation("goods_receipts", before, rec, user, before=grn)
+    return rec
+
+
+async def _sync_grn(po: dict, user: dict) -> None:
+    """Keep the PO's goods receipt in step with it: made when the PO is issued (and approved), kept up to date,
+    Received when every line is in, Cancelled with the PO. Never raises: the PO write already happened."""
+    try:
+        owned = tenancy.scope({"purchase_order_id": po["id"]}, "goods_receipts", user)
+        grn = await db.goods_receipts.find_one(owned, {"_id": 0})
+        lines = po.get("line_items") or []
+        info = {"po_no": po.get("po_no", ""), "expected_date": po.get("expected_date") or "",
+                "division": po.get("division") or "", "vendor_code": po.get("vendor_code") or "",
+                "items": stockflow.items_text(lines), "progress": stockflow.progress(lines, po.get("received_qty")),
+                "sale_id": po.get("sale_id", ""), "project_id": po.get("project_id", ""),
+                "customer_id": po.get("customer_id", "")}
+        status = po.get("status")
+        if grn is None:
+            if status not in ("Issued", "Received") or po.get("approval") == "pending":
+                return
+            settings = await _stock_flow_settings(user)
+            grn = {"id": new_id(), "grn_no": stockflow.grn_no(po.get("po_no")), "purchase_order_id": po["id"],
+                   **info, "status": "Expected", "assigned_to": settings["receiver"] or po.get("by_user", ""),
+                   "notes": "", "check_note": "", "created_at": now_iso(), "updated_at": now_iso(),
+                   "created_by": user.get("name", "")}
+            tenancy.stamp(grn, "goods_receipts", user)
+            await db.goods_receipts.insert_one(dict(grn))
+            grn.pop("_id", None)
+            await run_stage_automation("goods_receipts", None, grn, user, created=True)
+        else:
+            if info["expected_date"] != grn.get("expected_date") and grn.get("status") == "Expected":
+                await _retarget_step_tasks("goods_receipt", grn["id"], user, due=info["expected_date"],
+                                           stage_key="expected")
+            await db.goods_receipts.update_one(owned, {"$set": {**info, "updated_at": now_iso()}})
+            grn.update(info)
+        if grn.get("status") in ("Received", "Cancelled"):
+            return
+        if status == "Received":
+            await _grn_move(grn, "Received", user, {"received_at": now_iso(), "received_by": user.get("name", "")},
+                            gated=False)
+        elif status == "Cancelled":
+            await _grn_move(grn, "Cancelled", user, gated=False)
+    except Exception as e:
+        logger.warning(f"Goods receipt sync failed for PO {po.get('po_no')}: {e}")
+
+
+async def _po_after_write(doc: dict, user: dict) -> None:
+    await _sync_grn(doc, user)
+
+
+async def _backfill_grns(user: dict) -> None:
+    """Issued POs from before goods receipts existed get one, quietly (no tasks for old orders)."""
+    pos = await db.purchase_orders.find(
+        tenancy.scope({"status": "Issued", "approval": {"$ne": "pending"}}, "purchase_orders", user),
+        {"_id": 0}).to_list(500)
+    if not pos:
+        return
+    have = {g["purchase_order_id"] for g in await db.goods_receipts.find(
+        tenancy.scope({"purchase_order_id": {"$in": [p["id"] for p in pos]}}, "goods_receipts", user),
+        {"_id": 0, "purchase_order_id": 1}).to_list(500)}
+    receiver = (await _stock_flow_settings(user))["receiver"]
+    for po in pos:
+        if po["id"] in have:
+            continue
+        lines = po.get("line_items") or []
+        grn = {"id": new_id(), "grn_no": stockflow.grn_no(po.get("po_no")), "purchase_order_id": po["id"],
+               "po_no": po.get("po_no", ""), "expected_date": po.get("expected_date") or "",
+               "division": po.get("division") or "", "vendor_code": po.get("vendor_code") or "",
+               "items": stockflow.items_text(lines), "progress": stockflow.progress(lines, po.get("received_qty")),
+               "sale_id": po.get("sale_id", ""), "project_id": po.get("project_id", ""),
+               "customer_id": po.get("customer_id", ""), "status": "Expected",
+               "assigned_to": receiver or po.get("by_user", ""), "notes": "", "check_note": "",
+               "created_at": now_iso(), "updated_at": now_iso(), "created_by": "backfill"}
+        tenancy.stamp(grn, "goods_receipts", user)
+        await db.goods_receipts.update_one(
+            tenancy.scope({"purchase_order_id": po["id"]}, "goods_receipts", user),
+            {"$setOnInsert": {k: v for k, v in grn.items() if k != "purchase_order_id"}}, upsert=True)
+
+
+async def _grn_or_404(grn_id: str, user: dict) -> dict:
+    grn = await db.goods_receipts.find_one(tenancy.scope({"id": grn_id}, "goods_receipts", user), {"_id": 0})
+    if not grn:
+        raise HTTPException(status_code=404, detail="Goods receipt not found")
+    return grn
+
+
+@api.get("/goods-receipts")
+async def goods_receipts_list(status: str = "open", user: dict = Depends(get_current_user)):
+    """What the store is waiting for (open: Expected / Arrived / Checked) or everything (all), soonest first."""
+    await _require_permission("inventory", "view", user)
+    await _backfill_grns(user)
+    q: dict = {"status": {"$in": list(stockflow.GRN_OPEN)}} if status == "open" else {}
+    rows = await db.goods_receipts.find(tenancy.scope(q, "goods_receipts", user), {"_id": 0}).to_list(2000)
+    rows.sort(key=lambda g: (g.get("status") not in stockflow.GRN_OPEN, g.get("expected_date") or "9999",
+                             g.get("grn_no", "")))
+    return rows
+
+
+@api.put("/goods-receipts/{grn_id}")
+async def goods_receipt_update(grn_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Who receives it, when it is expected, and notes. The open step tasks follow the person / date."""
+    await _require_permission("inventory", "edit", user)
+    grn = await _grn_or_404(grn_id, user)
+    sets = {}
+    if "assigned_to" in payload:
+        sets["assigned_to"] = await _staff_name(payload.get("assigned_to"), user, "store person")
+    if "expected_date" in payload:
+        d = str(payload.get("expected_date") or "").strip()[:10]
+        if d and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
+            raise HTTPException(status_code=400, detail="Date must be YYYY-MM-DD")
+        sets["expected_date"] = d
+    for k in ("notes", "check_note"):
+        if k in payload:
+            sets[k] = str(payload.get(k) or "").strip()[:1000]
+    if not sets:
+        return grn
+    sets["updated_at"] = now_iso()
+    await db.goods_receipts.update_one(tenancy.scope({"id": grn_id}, "goods_receipts", user), {"$set": sets})
+    if "assigned_to" in sets and sets["assigned_to"] != grn.get("assigned_to"):
+        await _retarget_step_tasks("goods_receipt", grn_id, user, assignee=sets["assigned_to"])
+    if sets.get("expected_date") and sets["expected_date"] != grn.get("expected_date") and grn.get("status") == "Expected":
+        await _retarget_step_tasks("goods_receipt", grn_id, user, due=sets["expected_date"], stage_key="expected")
+    return {**grn, **sets}
+
+
+@api.post("/goods-receipts/{grn_id}/stage")
+async def goods_receipt_stage(grn_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """The store person's steps: the goods have Arrived, then they are Checked. Putting them into stock is
+    Receive goods on the purchase order, which marks the receipt Received."""
+    await _require_permission("inventory", "edit", user)
+    grn = await _grn_or_404(grn_id, user)
+    to = str(payload.get("stage") or "").strip().capitalize()
+    if not stockflow.can_move(grn.get("status", ""), to):
+        raise HTTPException(status_code=400, detail=(
+            "Use Receive goods on the purchase order to put the goods into stock" if to == "Received"
+            else f"A goods receipt at {grn.get('status')} can't move to {to or 'that step'}"))
+    extra = {f"{to.lower()}_at": now_iso(), f"{to.lower()}_by": user.get("name", "")}
+    if to == "Checked" and payload.get("note"):
+        extra["check_note"] = str(payload["note"]).strip()[:1000]
+    return await _grn_move(grn, to, user, extra)
+
+
 make_crud(api, "purchase-orders", "purchase_orders", PurchaseOrderCreate, PurchaseOrder,
           module="inventory", owner_field="by_user", normalize=normalize_purchase_order,
-          redact=redact_purchase_order, after_delete=_po_after_delete)
+          redact=redact_purchase_order, after_delete=_po_after_delete, after_write=_po_after_write)
 
 
 def _render_po_pdf(po: dict, tenant: dict, logo=None) -> bytes:
@@ -5728,8 +5952,14 @@ async def create_delivery_challan(body: dict, user: dict = Depends(get_current_u
                **_dc_details(body)}
         if not doc["phone"]:
             doc["phone"] = dcx._text(sale.get("phone"), 20)
+        # Who takes it to the customer (docs/STOCK_FLOW.md): named on the challan, else the company's delivery
+        # person, else the order's salesperson. Their "pack and load" task is made by the workflow below.
+        doc["delivery_by"] = (await _staff_name(body.get("delivery_by"), user, "delivery person")
+                              or (await _stock_flow_settings(user))["delivery_person"] or sale.get("by_user", ""))
         tenancy.stamp(doc, "delivery_challans", user)
         await db.delivery_challans.insert_one(dict(doc))
+        doc.pop("_id", None)
+    await run_stage_automation("delivery_challans", None, doc, user, created=True)
     await record_activity("sale", sale["id"], "update", user, note=f"Delivery challan {doc['dc_no']} drafted")
     if body.get("dispatch"):
         return await dispatch_delivery_challan(doc["id"], body, user)
@@ -5759,8 +5989,14 @@ async def update_delivery_challan(dc_id: str, body: dict, user: dict = Depends(g
                     raise HTTPException(status_code=400, detail=str(e))
         else:
             patch.pop("delivery_address", None)
+        if "delivery_by" in body:
+            patch["delivery_by"] = await _staff_name(body.get("delivery_by"), user, "delivery person")
         patch["updated_at"] = now_iso()
         await db.delivery_challans.update_one(tenancy.scope({"id": dc_id}, "delivery_challans", user), {"$set": patch})
+    if "delivery_by" in patch and patch["delivery_by"] != dc.get("delivery_by"):
+        await _retarget_step_tasks("delivery_challan", dc_id, user, assignee=patch["delivery_by"])
+    if patch.get("date") and patch["date"] != dc.get("date"):
+        await _retarget_step_tasks("delivery_challan", dc_id, user, due=patch["date"], stage_key="draft")
     return _dc_out({**dc, **patch})
 
 
@@ -5788,7 +6024,9 @@ async def dispatch_delivery_challan(dc_id: str, body: dict, user: dict = Depends
         patch = {**{k: details[k] for k in ("vehicle_no", "driver_name", "driver_phone", "transporter", "remarks")},
                  "status": "Dispatched", "dispatched_at": now_iso(), "dispatched_by": user.get("name", ""),
                  "share_token": dc.get("share_token") or "dc_" + secrets.token_urlsafe(24), "updated_at": now_iso()}
+        await validate_stage("delivery_challans", dict(patch), user, dc)
         await db.delivery_challans.update_one(tenancy.scope({"id": dc_id}, "delivery_challans", user), {"$set": patch})
+    await run_stage_automation("delivery_challans", dc.get("status"), {**dc, **patch}, user, before=dc)
     await _dc_sync_order(sale, user)
     await record_activity("sale", sale["id"], "update", user, note=f"Delivery challan {dc['dc_no']} dispatched")
     return _dc_out({**dc, **patch})
@@ -5823,10 +6061,12 @@ async def deliver_delivery_challan(dc_id: str, received_by: str = Form(...), rec
             logger.warning(f"Delivery proof upload failed: {e}")
             raise _storage_save_error(e)
         patch.update(proof_url=url, proof_name=file.filename or name, proof_type=ctype)
+    await validate_stage("delivery_challans", dict(patch), user, dc)
     res = await db.delivery_challans.update_one(
         tenancy.scope({"id": dc_id, "status": "Dispatched"}, "delivery_challans", user), {"$set": patch})
     if not res.matched_count:
         raise HTTPException(status_code=409, detail="This challan changed meanwhile. Reload and try again.")
+    await run_stage_automation("delivery_challans", dc.get("status"), {**dc, **patch}, user, before=dc)
     sale = await db.sales.find_one(tenancy.scope({"id": dc["sale_id"]}, "sales", user), {"_id": 0})
     if sale:
         await _dc_sync_order(sale, user)
@@ -5844,6 +6084,7 @@ async def cancel_delivery_challan(dc_id: str, body: dict, user: dict = Depends(g
     patch = {"status": "Cancelled", "cancel_reason": dcx._text(body.get("reason"), 300),
              "cancelled_at": now_iso(), "cancelled_by": user.get("name", ""), "updated_at": now_iso()}
     await db.delivery_challans.update_one(tenancy.scope({"id": dc_id}, "delivery_challans", user), {"$set": patch})
+    await run_stage_automation("delivery_challans", dc.get("status"), {**dc, **patch}, user, before=dc)
     sale = await db.sales.find_one(tenancy.scope({"id": dc["sale_id"]}, "sales", user), {"_id": 0})
     if sale:
         await _dc_sync_order(sale, user)
@@ -6136,11 +6377,45 @@ def _schedule_assignee(name: str, people: list) -> str:
     raise HTTPException(status_code=400, detail="You can only give tasks to people on your schedule")
 
 
-@api.get("/work-schedule")
-async def work_schedule(date: str = "", user: dict = Depends(get_current_user)):
-    roles = await _require_permission("tasks", "view", user)
-    scope, people = await _schedule_people(user, roles)
-    day, today = _schedule_day(date), lc.today_iso()
+async def _schedule_stock(user: dict, roles: list, lo: str, hi: str, today: str, names: list | None) -> list:
+    """Goods coming in (goods receipts, inventory view) and going out (delivery challans, sales view) between lo and
+    hi, for the people on the board (`names` None = everyone). While the range holds today, still-open ones from
+    earlier days come too, on today and marked late. docs/STOCK_FLOW.md"""
+    keys = None if names is None else {ws.key(n) for n in names}
+    late_too = lo <= today <= hi
+    out = []
+    if perm.can(user, roles, "inventory", "view"):
+        await _backfill_grns(user)
+        q = {"$or": [{"expected_date": {"$gte": lo, "$lte": hi}},
+                     {"status": "Received", "received_at": {"$gte": lo, "$lte": hi + "T99"}}]}
+        if late_too:
+            q["$or"].append({"status": {"$in": list(stockflow.GRN_OPEN)}, "expected_date": {"$lt": lo, "$nin": ["", None]}})
+        for g in await db.goods_receipts.find(tenancy.scope(q, "goods_receipts", user), {"_id": 0}).to_list(1000):
+            if g.get("status") == "Cancelled":
+                continue
+            out.append(stockflow.stock_item_grn(g, lo, today))
+    if perm.can(user, roles, "sales", "view"):
+        q = {"status": {"$ne": "Cancelled"}, "$or": [{"date": {"$gte": lo, "$lte": hi}}]}
+        if late_too:
+            q["$or"].append({"status": {"$in": list(stockflow.DC_OPEN)}, "date": {"$lt": lo}})
+        owners = await _scope_owners(user, roles, "sales")
+        if owners is not None:
+            q["by_user"] = {"$in": owners}
+        for d in await db.delivery_challans.find(tenancy.scope(q, "delivery_challans", user), {"_id": 0}).to_list(1000):
+            out.append(stockflow.stock_item_dc(d, today))
+    shown = []
+    for i in out:
+        if keys is not None and ws.key(i["person"]) not in keys:
+            continue
+        if i["late"] and not lo <= i["date"] <= hi:
+            i["was_date"], i["date"] = i["date"], today       # shown on today, marked late
+        if lo <= i["date"] <= hi:
+            shown.append(i)
+    return shown
+
+
+async def _day_board(user: dict, roles: list, day: str, scope: str, people: list) -> dict:
+    today = lc.today_iso()
     names = [p.get("name", "") for p in people]
     ids = [p["id"] for p in people]
     owner = {} if scope == "all" else {"assigned_to": {"$in": names}}
@@ -6158,8 +6433,69 @@ async def work_schedule(date: str = "", user: dict = Depends(get_current_user)):
                                    {"_id": 0, "user_id": 1, "check_in_at": 1, "check_out_at": 1}).to_list(2000)
     leaves = {lv.get("employee_id"): lv for lv in await _leaves_between(user, day, day)
               if lv.get("status") == "Approved" and lv.get("employee_id") in ids}
-    board = ws.build(day, people, tasks, overdue, meetings, {a["user_id"]: a for a in att}, leaves, today)
+    stock = await _schedule_stock(user, roles, day, day, today, None if scope == "all" else names)
+    board = ws.build(day, people, tasks, overdue, meetings, {a["user_id"]: a for a in att}, leaves, today, stock)
     return {**board, "scope": scope}
+
+
+@api.get("/work-schedule")
+async def work_schedule(date: str = "", user: dict = Depends(get_current_user)):
+    roles = await _require_permission("tasks", "view", user)
+    scope, people = await _schedule_people(user, roles)
+    return await _day_board(user, roles, _schedule_day(date), scope, people)
+
+
+@api.get("/work-schedule/week")
+async def work_schedule_week(start: str = "", user: dict = Depends(get_current_user)):
+    """People x Monday-Sunday of the week holding `start`: each day's tasks and meetings, leave, goods in / out."""
+    roles = await _require_permission("tasks", "view", user)
+    scope, people = await _schedule_people(user, roles)
+    days = ws.week_days(_schedule_day(start))
+    today = lc.today_iso()
+    names = [p.get("name", "") for p in people]
+    ids = [p["id"] for p in people]
+    owner = {} if scope == "all" else {"assigned_to": {"$in": names}}
+    tasks = await db.tasks.find(tenancy.scope({**ws.days_query(days), **owner}, "tasks", user),
+                                {"_id": 0}).to_list(5000)
+    meet_q = {"date": {"$in": days}, "status": {"$ne": "Cancelled"}}
+    if scope != "all":
+        meet_q["$or"] = [{"created_by_id": {"$in": ids}}, {"created_by": {"$in": names}}, {"attendees": {"$in": names}}]
+    meetings = await db.meets.find(tenancy.scope(meet_q, "meets", user), {"_id": 0}).to_list(3000)
+    from datetime import date as _date
+    lv = ar.leave_by_day([l for l in await _leaves_between(user, days[0], days[-1]) if l.get("employee_id") in ids],
+                         [_date.fromisoformat(d) for d in days])
+    stock = await _schedule_stock(user, roles, days[0], days[-1], today, None if scope == "all" else names)
+    week = ws.build_week(days, people, tasks, meetings, lv, today, stock)
+    return {**week, "scope": scope}
+
+
+@api.get("/my-day")
+async def my_day(date: str = "", user: dict = Depends(get_current_user)):
+    """The signed-in person's whole day (Daily Planner): their tasks and follow-ups by the hour, meetings, quotation
+    follow-ups due, goods to receive and deliveries to make, and what is still open from earlier days."""
+    roles = await _require_permission("tasks", "view", user)
+    me = next((s for s in await _attendance_staff(user) if s["id"] == user.get("id")), None) \
+        or {"id": user.get("id", ""), "name": user.get("name", "")}
+    day = _schedule_day(date)
+    board = await _day_board(user, roles, day, "own", [me])
+    row = next((p for p in board["people"] if p["id"] == me["id"]), None) or \
+        {"id": me["id"], "name": me.get("name", ""), "tasks": [], "meetings": [], "overdue": [], "attendance": "",
+         "stats": {"total": 0, "done": 0, "open": 0, "meetings": 0, "overdue": 0}}
+    quotes = []
+    if perm.can(user, roles, "quotes", "view"):
+        today = lc.today_iso()
+        q = {"by_user": user.get("name", ""), "next_follow_up": day if day != today else {"$lte": day, "$nin": ["", None]},
+             "stage": {"$nin": ["Won", "Lost"]}}
+        for x in await db.quotes.find(tenancy.scope(q, "quotes", user), {"_id": 0, "id": 1, "quote_no": 1, "customer": 1,
+                                                                         "next_follow_up": 1, "grand_total": 1}).to_list(200):
+            nf = str(x.get("next_follow_up") or "")[:10]
+            quotes.append({"id": x["id"], "quote_no": x.get("quote_no", ""), "customer": x.get("customer", ""),
+                           "date": nf, "time": ws.hhmm(str(x.get("next_follow_up") or "")[11:16]),
+                           "late": nf < day, "link": "/quote-followups"})
+    quotes.sort(key=lambda x: (x["date"], x["quote_no"]))
+    return {"date": day, "is_today": board["is_today"], "start_hour": board["start_hour"],
+            "end_hour": board["end_hour"], "me": row, "stock": board["stock"], "quote_followups": quotes,
+            "stats": {**row["stats"], "quote_followups": len(quotes), "stock": len(board["stock"])}}
 
 
 class ScheduleTaskIn(BaseModel):

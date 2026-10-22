@@ -91,3 +91,10 @@ Code: `backend/tenancy.py` (schema, defaults, locked lists),
 `backend/workflow_rules.py` (field catalog, gates, rule validation),
 `backend/server.py` (`validate_stage`, `run_stage_automation`, routes).
 Tests: `backend/tests/test_workflow_engine.py`.
+
+## Goods receipts and delivery challans
+
+Both are workflow entities with fixed stage lists (`LOCKED_STAGES`) and starter automations (`tenancy.DEFAULT_RULES`,
+used until a company saves its own). A create-task action may count its due date from a date on the record
+(`due_from`, options `workflow_rules.date_fields`). Their step tasks close themselves when the record moves on
+(`STEP_TASK_ENTITIES`). See docs/STOCK_FLOW.md.

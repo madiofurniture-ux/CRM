@@ -6,7 +6,7 @@ import {
   Building2, CalendarDays, Hammer, DoorOpen, Package, BarChart3, ListTodo,
   Users, IndianRupee, AlertTriangle, FileSpreadsheet, PieChart, Fingerprint,
   Layers, Database, Contact, PhoneCall, TrendingUp, Wallet, LineChart, CalendarCheck2, HandCoins,
-  LayoutTemplate, CalendarClock, Footprints, Landmark, ShoppingCart, Factory, MessageSquare, PhoneOutgoing,
+  LayoutTemplate, CalendarClock, PackageCheck, Footprints, Landmark, ShoppingCart, Factory, MessageSquare, PhoneOutgoing,
   AlarmClock, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette, Truck, Link2, Compass,
 } from "lucide-react";
 
@@ -55,6 +55,8 @@ export const NAV = [
   { app: "stock", id: "inventory", to: "/inventory", label: "Stock", icon: Package },
   { app: "stock", id: "stock-ledger", to: "/stock-ledger", label: "Stock Ledger", icon: Layers },
   { app: "stock", id: "purchase-orders", to: "/purchase-orders", label: "Purchase Orders", icon: ShoppingCart },
+  // Goods Receipts (docs/STOCK_FLOW.md): the store's steps for each issued PO; rides the inventory grant.
+  { app: "stock", id: "goods-receipts", perm: "inventory", to: "/goods-receipts", label: "Goods Receipts", icon: PackageCheck },
   { app: "stock", id: "manufacturer-orders", to: "/manufacturer-orders", label: "Manufacturer Orders", icon: Factory },
   { app: "stock", id: "inv-analytics", to: "/inventory/analytics", label: "Inv. Analytics", icon: BarChart3 },
 

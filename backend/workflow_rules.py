@@ -36,6 +36,7 @@ ENTITY_MODELS = {
     "quote": m.QuoteCreate, "sale": m.SaleCreate, "project": m.ProjectCreate,
     "vendor_order": m.ManufacturerOrderCreate, "purchase_order": m.PurchaseOrderCreate,
     "invoice": m.InvoiceCreate, "product": m.InventoryCreate, "task": m.TaskCreate,
+    "goods_receipt": m.GoodsReceiptCreate, "delivery_challan": m.DeliveryChallanCreate,
 }
 
 # Never offered: server-maintained bookkeeping, approval state, and anything
@@ -64,10 +65,15 @@ OWNER_FIELD = {
     "visitor": "attend_person", "lead": "assigned_to", "quote": "by_user",
     "sale": "by_user", "project": "assigned_engineer", "vendor_order": "by_user",
     "purchase_order": "by_user", "invoice": "by_user", "task": "assigned_to",
+    "goods_receipt": "assigned_to", "delivery_challan": "delivery_by",
 }
 
+# Entities whose automation tasks are the steps of one job (receive goods, deliver goods): a step's task closes itself
+# when the record moves to another stage, so nobody is left with "check the goods" after they are in stock.
+STEP_TASK_ENTITIES = {"goods_receipt", "delivery_challan"}
+
 # What to call a record in a task title / message.
-_TITLE_FIELDS = ("name", "customer", "title", "quote_no", "sale_no", "project_no",
+_TITLE_FIELDS = ("grn_no", "dc_no", "name", "customer", "title", "quote_no", "sale_no", "project_no",
                  "order_code", "po_no", "invoice_no", "sku")
 
 
@@ -104,6 +110,12 @@ def field_catalog(entity: str) -> list[dict]:
         out.append({"key": name, "label": _label(name), "type": ftype,
                     "settable": ftype in ("text", "bool") and name not in _UNSETTABLE_FIELDS})
     return out
+
+
+def date_fields(entity: str) -> list[str]:
+    """Text fields holding a date (…date / …_on): what a task's due date may count from."""
+    return [f["key"] for f in field_catalog(entity) if f["type"] == "text"
+            and (f["key"] == "date" or f["key"].endswith("_date") or f["key"].endswith("_on"))]
 
 
 def field_keys(entity: str) -> list[str]:
@@ -213,8 +225,12 @@ def _validate_action(raw: Any, rule: str, catalog: dict, entity: str) -> dict:
         if priority not in TASK_PRIORITIES:
             raise ValueError(f"{rule}: priority must be one of {list(TASK_PRIORITIES)}")
         assign = _clean_str(raw.get("assign_to"), 120) or "owner"
+        # Due counted from one of the record's own dates (a delivery's date, goods' expected date) instead of today.
+        due_from = str(raw.get("due_from") or "")
+        if due_from and due_from not in date_fields(entity):
+            raise ValueError(f"{rule}: '{due_from}' is not a date on this record")
         return {"type": kind, "title": title, "due_in_days": due, "priority": priority,
-                "assign_to": assign}
+                "assign_to": assign, "due_from": due_from}
     if kind == "set_field":
         field = str(raw.get("field") or "")
         spec = catalog.get(field)
@@ -276,7 +292,7 @@ def render(template: str, record: dict, stage_label: str) -> str:
 
 
 def task_for(action: dict, entity: str, record: dict, stage_label: str, user: dict,
-             today: Optional[date] = None) -> dict:
+             today: Optional[date] = None, stage_key: str = "") -> dict:
     """The task document a create_task action produces (without id/tenant)."""
     owner = str(record.get(OWNER_FIELD.get(entity, "")) or "").strip()
     assign = action.get("assign_to") or "owner"
@@ -286,7 +302,13 @@ def task_for(action: dict, entity: str, record: dict, stage_label: str, user: di
         assignee = (user or {}).get("name", "")
     else:
         assignee = assign
-    due = (today or date.today()) + timedelta(days=int(action.get("due_in_days") or 0))
+    base = today or date.today()
+    if action.get("due_from"):
+        try:
+            base = date.fromisoformat(str(record.get(action["due_from"]) or "")[:10])
+        except ValueError:
+            pass                        # the record has no such date yet: count from today
+    due = base + timedelta(days=int(action.get("due_in_days") or 0))
     return {
         "title": render(action["title"], record, stage_label),
         "priority": action.get("priority") or "Medium",
@@ -294,7 +316,7 @@ def task_for(action: dict, entity: str, record: dict, stage_label: str, user: di
         "category": "Workflow", "ref": record.get("id", ""), "ref_type": entity,
         "linked_entity_name": record_title(record), "notes": "", "done": False,
         "status": "Pending", "created_by": (user or {}).get("name", ""),
-        "created_by_id": (user or {}).get("id", ""),
+        "created_by_id": (user or {}).get("id", ""), "workflow_stage": stage_key,
     }
 
 

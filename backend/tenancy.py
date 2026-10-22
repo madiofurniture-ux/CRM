@@ -30,7 +30,8 @@ from typing import Any, Iterable
 # Entities a tenant can define a workflow for. Adding one here is all it takes
 # for the API and UI to expose it.
 WORKFLOW_ENTITIES = ["visitor", "lead", "customer", "quote", "sale", "project",
-                     "vendor_order", "purchase_order", "invoice", "product", "task"]
+                     "vendor_order", "purchase_order", "invoice", "product", "task",
+                     "goods_receipt", "delivery_challan"]
 
 # Which collection each entity's records live in.
 ENTITY_COLLECTION = {
@@ -38,6 +39,7 @@ ENTITY_COLLECTION = {
     "sale": "sales", "project": "projects", "vendor_order": "manufacturer_orders",
     "purchase_order": "purchase_orders", "invoice": "invoices",
     "product": "inventory", "task": "tasks",
+    "goods_receipt": "goods_receipts", "delivery_challan": "delivery_challans",
 }
 COLLECTION_ENTITY = {v: k for k, v in ENTITY_COLLECTION.items()}
 
@@ -47,6 +49,7 @@ ENTITY_LABELS = {
     "quote": "Quotations", "sale": "Sales Orders", "project": "Projects",
     "vendor_order": "Vendor Orders", "purchase_order": "Purchase Orders",
     "invoice": "Invoices", "product": "Products", "task": "Tasks",
+    "goods_receipt": "Goods Receipts", "delivery_challan": "Delivery Challans",
 }
 
 # The field that holds an entity's position in its workflow. Most records
@@ -54,6 +57,7 @@ ENTITY_LABELS = {
 STAGE_FIELD = {
     "vendor_order": "status", "purchase_order": "status",
     "invoice": "status", "task": "status",
+    "goods_receipt": "status", "delivery_challan": "status",
 }
 
 
@@ -73,6 +77,8 @@ LOCKED_STAGES: dict[str, list] = {
     "purchase_order": ["Draft", "Issued", "Received", "Cancelled"],
     "invoice": ["Draft", "Sent", "Paid", "Cancelled"],
     "task": ["Pending", "In Progress", "Completed", "Rolled Over"],
+    "goods_receipt": ["Expected", "Arrived", "Checked", "Received", "Cancelled"],
+    "delivery_challan": ["Draft", "Dispatched", "Delivered", "Cancelled"],
 }
 
 # Collections that hold per-tenant business data and must always be scoped.
@@ -83,6 +89,8 @@ TENANT_COLLECTIONS = {
     "settings", "workflows", "attendance", "vendors", "floors",
     # Flows (flows.py): definitions and their run log.
     "flows", "flow_runs",
+    # Goods receipts (docs/STOCK_FLOW.md): one per issued purchase order, Expected -> Received.
+    "goods_receipts",
     # Architect Studio moodboards (server.py "ARCHITECT STUDIO"); items refer to products by code.
     "moodboards",
     "commission_rules", "commission_payouts",
@@ -215,6 +223,33 @@ DEFAULT_WORKFLOWS: dict[str, list] = {
     # An "Active" product is the sellable state — the one reports count.
     "product":  _stages("Draft", ("Active", False, True), ("Discontinued", True, False)),
     "task":     _stages("Pending", "In Progress", ("Completed", True, True), "Rolled Over"),
+    # Stock reception and delivery (docs/STOCK_FLOW.md): each step hands work to a person (DEFAULT_RULES).
+    "goods_receipt": _stages("Expected", "Arrived", "Checked", ("Received", True, True), ("Cancelled", True, False)),
+    "delivery_challan": _stages("Draft", "Dispatched", ("Delivered", True, True), ("Cancelled", True, False)),
+}
+
+
+# Automation rules a company starts with until it saves its own (Admin -> Workflows). Each step of receiving and
+# delivering goods becomes a task for the person responsible, due on the record's own date; the task closes itself
+# when the record moves on (workflow_rules.STEP_TASK_ENTITIES).
+def _task_rule(rid: str, name: str, stage: str, title: str, due_from: str = "", priority: str = "Medium") -> dict:
+    return {"id": rid, "name": name, "active": True, "trigger": "stage_enter", "stage": stage_key(stage),
+            "actions": [{"type": "create_task", "title": title, "due_in_days": 0, "due_from": due_from,
+                         "priority": priority, "assign_to": "owner"}]}
+
+
+DEFAULT_RULES: dict[str, list] = {
+    "goods_receipt": [
+        _task_rule("grn-expected", "Goods expected", "Expected", "Receive goods: {po_no} ({items})",
+                   "expected_date", "High"),
+        _task_rule("grn-arrived", "Goods arrived", "Arrived", "Check {po_no} against the order (count, damage)"),
+        _task_rule("grn-checked", "Goods checked", "Checked", "Put {po_no} into stock (Receive goods)"),
+    ],
+    "delivery_challan": [
+        _task_rule("dc-draft", "Challan made", "Draft", "Pack and load {dc_no} for {customer}", "date", "High"),
+        _task_rule("dc-dispatched", "Goods left", "Dispatched",
+                   "Deliver {dc_no} to {customer} and bring back the signed copy", "date"),
+    ],
 }
 
 

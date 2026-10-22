@@ -244,7 +244,13 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Work Scheduler (`docs/WORK_SCHEDULER.md`, `/work-schedule`): a day's tasks + meetings per person by hour; admin / Role
   tasks scope all = everyone, team = their team, else own day (`_schedule_people`); drag to move person/time, add at an
   hour, earlier open tasks; `GET/POST/PATCH /work-schedule[/tasks]`, `backend/work_schedule.py`, `pages/WorkScheduler.jsx`
-  (rides the tasks grant).
+  (rides the tasks grant). Week board (`GET /work-schedule/week`, `ws.build_week`), goods in/out lane
+  (`_schedule_stock`); Daily Planner = the person's whole day (`GET /my-day`). Shared cards: `components/schedule/cards.jsx`.
+- Stock reception and delivery (`docs/STOCK_FLOW.md`): `goods_receipts` (one per issued PO, Expected → Arrived →
+  Checked → Received, `_sync_grn`, `pages/GoodsReceipts.jsx`) and delivery challans (`delivery_by`) are workflow
+  entities `goods_receipt` / `delivery_challan`; starter rules `tenancy.DEFAULT_RULES` make a task per step (due from a
+  record date: action `due_from`) that closes itself at the next step (`wf.STEP_TASK_ENTITIES`). Who handles stock:
+  settings `stock_flow` (`receiver`, `delivery_person`). `backend/stock_flow.py`.
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 

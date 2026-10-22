@@ -10,6 +10,7 @@ import { downloadFile, downloadPdf } from "@/lib/pdf";
 import { fmtDate, todayIST } from "@/lib/format";
 import { useAuth } from "@/context/AuthContext";
 import { waHref } from "@/components/products/productText";
+import StaffPicker from "@/components/StaffPicker";
 
 // Draft → Dispatched (staff confirm: vehicle / driver) → Delivered (customer confirms receipt).
 // Quantities only, no prices; stock is moved by the tax invoice, not here. docs/DELIVERY_CHALLANS.md
@@ -106,6 +107,7 @@ export default function DeliveryChallans() {
                   <div className="text-xs text-[var(--ink-3)] mt-0.5">
                     {(dc.lines || []).length} item{(dc.lines || []).length === 1 ? "" : "s"} · {qtyText(totalQty(dc))} qty
                     {dc.vehicle_no && ` · ${dc.vehicle_no}`}{dc.driver_name && ` · ${dc.driver_name}`}
+                    {dc.delivery_by && ` · by ${dc.delivery_by}`}
                   </div>
                   {dc.status === "Delivered" && (
                     <div className="text-xs text-[var(--moss)] mt-0.5">Received by {dc.received_by} on {fmtDate(dc.delivered_date)}{dc.receipt_remarks ? ` · ${dc.receipt_remarks}` : ""}</div>
@@ -177,7 +179,8 @@ function ChallanForm({ saleId, challan = null, onClose, onSaved }) {
   const [typed, setTyped] = useState([{ description: "", qty: 1, unit: "Nos" }]);
   const [f, setF] = useState({ date: challan?.date || todayIST(), delivery_address: challan?.delivery_address || "", phone: challan?.phone || "",
                                contact_name: challan?.contact_name || "", vehicle_no: challan?.vehicle_no || "", driver_name: challan?.driver_name || "",
-                               driver_phone: challan?.driver_phone || "", transporter: challan?.transporter || "", remarks: challan?.remarks || "" });
+                               driver_phone: challan?.driver_phone || "", transporter: challan?.transporter || "", remarks: challan?.remarks || "",
+                               delivery_by: challan?.delivery_by || "" });
   const [saving, setSaving] = useState(false);
   const set = (k) => (e) => setF((p) => ({ ...p, [k]: e.target.value }));
 
@@ -282,6 +285,12 @@ function ChallanForm({ saleId, challan = null, onClose, onSaved }) {
           <div><label className={lbl} htmlFor="dc-date">Date</label><input id="dc-date" type="date" value={f.date} onChange={set("date")} className={input} /></div>
           <div><label className={lbl} htmlFor="dc-phone">Customer phone</label><input id="dc-phone" inputMode="tel" value={f.phone} onChange={set("phone")} className={input} /></div>
           <div className="sm:col-span-2"><label className={lbl} htmlFor="dc-addr">Deliver to (site address)</label><textarea id="dc-addr" rows={2} value={f.delivery_address} onChange={set("delivery_address")} className={input} /></div>
+          <div className="sm:col-span-2">
+            <span className={lbl}>Our person delivering it</span>
+            <StaffPicker value={f.delivery_by} onChange={(v) => setF((p) => ({ ...p, delivery_by: v || "" }))}
+              placeholder="The company's delivery person" testId="dc-delivery-by" />
+            <p className="text-[11px] text-[var(--ink-3)] mt-1">They get the "pack and load" and "deliver" steps as tasks on their day.</p>
+          </div>
           <div><label className={lbl} htmlFor="dc-contact">Site contact</label><input id="dc-contact" value={f.contact_name} onChange={set("contact_name")} className={input} /></div>
           <div><label className={lbl} htmlFor="dc-veh">Vehicle no.</label><input id="dc-veh" value={f.vehicle_no} onChange={set("vehicle_no")} className={input} placeholder="TS09 AB 1234" data-testid="dc-vehicle" /></div>
           <div><label className={lbl} htmlFor="dc-drv">Driver</label><input id="dc-drv" value={f.driver_name} onChange={set("driver_name")} className={input} data-testid="dc-driver" /></div>

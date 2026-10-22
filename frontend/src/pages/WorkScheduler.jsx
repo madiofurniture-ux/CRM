@@ -5,7 +5,11 @@ import Dialog from "@/components/ui/Dialog";
 import EmptyState from "@/components/EmptyState";
 import { Skeleton } from "@/components/ui/skeleton";
 import api from "@/lib/api";
-import { fmtDate, todayIST, isoDateIST } from "@/lib/format";
+import { fmtDate, todayIST } from "@/lib/format";
+import {
+  PRIORITIES, ATTENDANCE, shiftDate, dayLabel, hourLabel, hourOf, pad, isDone, isCarried, nowHourIST,
+  TaskCard, MeetCard, StockCard, Stat, Attendance,
+} from "@/components/schedule/cards";
 import { toast } from "sonner";
 import {
   ChevronLeft, ChevronRight, Calendar, Plus, CheckCircle2, Circle, Users, CalendarClock, LayoutGrid, List,
@@ -17,38 +21,6 @@ import {
  * "all" task scope) see everyone, a team manager their team, anyone else their own day. Drag a task to another
  * person or hour, tap it to change it, tap an empty hour to give someone a task. GET/POST/PATCH /work-schedule.
  */
-const PRIORITIES = ["Urgent", "High", "Medium", "Low"];
-const PRIORITY_TONE = {
-  Urgent: "border-l-[var(--danger)]",
-  High: "border-l-[#D97706]",
-  Medium: "border-l-[var(--brand)]",
-  Low: "border-l-[var(--border)]",
-};
-const ATTENDANCE = {
-  in: { label: "In", cls: "bg-emerald-50 text-emerald-700" },
-  out: { label: "Left", cls: "bg-slate-100 text-slate-600" },
-  leave: { label: "On leave", cls: "bg-amber-50 text-amber-700" },
-};
-
-const shiftDate = (iso, days) => {
-  const d = new Date(iso + "T00:00:00");
-  d.setDate(d.getDate() + days);
-  return isoDateIST(d);
-};
-const dayLabel = (iso) => {
-  const today = todayIST();
-  if (iso === today) return "Today";
-  if (iso === shiftDate(today, -1)) return "Yesterday";
-  if (iso === shiftDate(today, 1)) return "Tomorrow";
-  return fmtDate(iso);
-};
-const hourLabel = (h) => (h === 0 ? "12 am" : h < 12 ? `${h} am` : h === 12 ? "12 pm" : `${h - 12} pm`);
-const hourOf = (t) => (t ? Number(t.slice(0, 2)) : null);
-const pad = (h) => `${String(h).padStart(2, "0")}:00`;
-const isDone = (t) => t.done || t.status === "Completed";
-const isCarried = (t) => t.status === "Rolled Over";
-const nowHourIST = () => Number(new Intl.DateTimeFormat("en-GB", { hour: "2-digit", hour12: false, timeZone: "Asia/Kolkata" }).format(new Date()));
-
 function useNarrow() {
   const q = "(max-width: 767px)";
   const [narrow, setNarrow] = useState(() => typeof window !== "undefined" && window.matchMedia?.(q).matches);
@@ -73,27 +45,36 @@ export default function WorkScheduler() {
   const [editing, setEditing] = useState(null);     // a task
   const [dragId, setDragId] = useState("");
   const [over, setOver] = useState("");
+  const [mode, setMode] = useState("day");          // day | week
+  const [week, setWeek] = useState(null);
 
   const load = () => {
     setLoading(true);
-    api.get("/work-schedule", { params: { date } })
-      .then(({ data }) => setData(data))
-      .catch((e) => { toast.error(e?.response?.data?.detail || "Couldn't load the schedule"); setData(null); })
+    const req = mode === "week"
+      ? api.get("/work-schedule/week", { params: { start: date } }).then(({ data }) => setWeek(data))
+      : api.get("/work-schedule", { params: { date } }).then(({ data }) => setData(data));
+    req.catch((e) => { toast.error(e?.response?.data?.detail || "Couldn't load the schedule"); if (mode === "week") setWeek(null); else setData(null); })
       .finally(() => setLoading(false));
   };
-  useEffect(load, [date]); // eslint-disable-line
+  useEffect(load, [date, mode]); // eslint-disable-line
+  const step = mode === "week" ? 7 : 1;
 
   const shown = view || (narrow ? "list" : "timeline");
   const people = useMemo(() => {
     const q = query.trim().toLowerCase();
     return (data?.people || []).filter((p) => !q || p.name.toLowerCase().includes(q));
   }, [data, query]);
-  const choices = useMemo(() => (data?.people || []).filter((p) => p.id).map((p) => p.name), [data]);
+  const board = mode === "week" ? week : data;
+  const choices = useMemo(() => (board?.people || []).filter((p) => p.id).map((p) => p.name), [board]);
+  const weekPeople = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return (week?.people || []).filter((p) => !q || p.name.toLowerCase().includes(q));
+  }, [week, query]);
   const earlier = useMemo(() => (data?.people || []).flatMap((p) => p.overdue.map((t) => ({ ...t, person: p.name }))), [data]);
   const hours = data ? Array.from({ length: data.end_hour - data.start_hour }, (_, i) => data.start_hour + i) : [];
   const stats = data?.stats || {};
   // A team of one (or no team) is just "your day": no team words, no "nothing planned" count.
-  const scope = data && choices.length <= 1 ? "own" : data?.scope || "own";
+  const scope = board && choices.length <= 1 ? "own" : board?.scope || "own";
 
   const change = async (task, body, message) => {
     try {
@@ -121,18 +102,33 @@ export default function WorkScheduler() {
       `${person.id ? person.name : "Not assigned"} · ${hour === null ? "any time" : hourLabel(hour)}`);
   };
   const toggle = (task) => change(task, { done: !isDone(task) });
+  const dropOnDay = (person, day) => {
+    const id = dragId;
+    setDragId(""); setOver("");
+    let from = null; let task = null;
+    (week?.people || []).forEach((p) => Object.values(p.days).forEach((c) => {
+      const t = c.tasks.find((x) => x.id === id);
+      if (t) { from = p; task = t; }
+    }));
+    if (!task || isCarried(task)) return;
+    const samePerson = from.id === person.id;
+    if (samePerson && task.day === day) return;
+    change(task, { date: day, ...(samePerson ? {} : { assigned_to: person.id ? person.name : "" }) },
+      `${person.id ? person.name : "Not assigned"} · ${dayLabel(day)}`);
+  };
 
-  const subtitle = `${dayLabel(date)} · ${scope === "all" ? "everyone" : scope === "team" ? "your team" : "your day"}`;
+  const who = scope === "all" ? "everyone" : scope === "team" ? "your team" : mode === "week" ? "your week" : "your day";
+  const subtitle = `${mode === "week" && week ? `Week of ${fmtDate(week.start)}` : dayLabel(date)} · ${who}`;
   return (
     <>
       <Topbar title="Work Scheduler" subtitle={subtitle} onAdd={() => setAdding({ person: choices.length === 1 ? choices[0] : "", time: "" })} addLabel="Add task" />
       <div className="p-4 md:p-6 space-y-4 min-w-0" data-testid="work-schedule-page">
         <div className="flex flex-wrap items-center gap-2">
-          <button onClick={() => setDate(shiftDate(date, -1))} aria-label="Previous day" className="p-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-hover)]" data-testid="ws-prev-day">
+          <button onClick={() => setDate(shiftDate(date, -step))} aria-label={mode === "week" ? "Previous week" : "Previous day"} className="p-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-hover)]" data-testid="ws-prev-day">
             <ChevronLeft size={16} />
           </button>
           <button onClick={() => setDate(todayIST())} className="px-3 py-2 rounded-lg border border-[var(--border)] text-sm font-medium hover:bg-[var(--surface-hover)]" data-testid="ws-today">Today</button>
-          <button onClick={() => setDate(shiftDate(date, 1))} aria-label="Next day" className="p-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-hover)]" data-testid="ws-next-day">
+          <button onClick={() => setDate(shiftDate(date, step))} aria-label={mode === "week" ? "Next week" : "Next day"} className="p-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-hover)]" data-testid="ws-next-day">
             <ChevronRight size={16} />
           </button>
           <div className="relative">
@@ -140,14 +136,20 @@ export default function WorkScheduler() {
               className="pl-8 pr-3 py-2 rounded-lg border border-[var(--border)] text-sm bg-white" data-testid="ws-date-picker" />
             <Calendar size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-3)] pointer-events-none" />
           </div>
-          {(data?.people || []).length > 3 && (
+          {(board?.people || []).length > 3 && (
             <div className="relative">
               <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a person" aria-label="Find a person"
                 className="pl-8 pr-3 py-2 rounded-lg border border-[var(--border)] text-sm bg-white w-40" data-testid="ws-search" />
               <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-3)] pointer-events-none" />
             </div>
           )}
-          <div className="ml-auto inline-flex rounded-lg border border-[var(--border)] overflow-hidden" role="group" aria-label="View">
+          <div className="ml-auto inline-flex rounded-lg border border-[var(--border)] overflow-hidden" role="group" aria-label="Day or week">
+            {[["day", "Day"], ["week", "Week"]].map(([k, label]) => (
+              <button key={k} onClick={() => setMode(k)} aria-pressed={mode === k} data-testid={`ws-mode-${k}`}
+                className={`px-3 py-2 text-sm ${mode === k ? "bg-[var(--brand)] text-white" : "hover:bg-[var(--surface-hover)]"}`}>{label}</button>
+            ))}
+          </div>
+          {mode === "day" && <div className="inline-flex rounded-lg border border-[var(--border)] overflow-hidden" role="group" aria-label="View">
             <button onClick={() => setView("timeline")} aria-pressed={shown === "timeline"} data-testid="ws-view-timeline"
               className={`px-3 py-2 text-sm flex items-center gap-1.5 ${shown === "timeline" ? "bg-[var(--brand)] text-white" : "hover:bg-[var(--surface-hover)]"}`}>
               <LayoutGrid size={14} /> By hour
@@ -156,9 +158,14 @@ export default function WorkScheduler() {
               className={`px-3 py-2 text-sm flex items-center gap-1.5 ${shown === "list" ? "bg-[var(--brand)] text-white" : "hover:bg-[var(--surface-hover)]"}`}>
               <List size={14} /> By person
             </button>
-          </div>
+          </div>}
         </div>
 
+        {mode === "week" ? (
+          <WeekView week={week} loading={loading} people={weekPeople} load={load} dragId={dragId} over={over} setOver={setOver}
+            onDrop={dropOnDay} onDragStart={setDragId} onOpen={setEditing} onToggle={toggle}
+            onAdd={(person, day) => setAdding({ person: person.id ? person.name : "", time: "", date: day })} />
+        ) : (<>
         {data && (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2" data-testid="ws-stats">
             <Stat label="Tasks" value={stats.total} />
@@ -168,6 +175,15 @@ export default function WorkScheduler() {
             <Stat label="Meetings" value={stats.meetings} />
             {scope !== "own" && <Stat label="Nothing planned" value={stats.free} hint="people with no task or meeting" />}
           </div>
+        )}
+
+        {data?.stock?.length > 0 && (
+          <section className="rounded-xl border border-[var(--border)] bg-white p-3" data-testid="ws-stock-lane">
+            <h2 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] mb-2">Goods in &amp; out</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-1.5">
+              {data.stock.map((i) => <StockCard key={`${i.kind}${i.id}`} item={i} showPerson />)}
+            </div>
+          </section>
         )}
 
         {loading && !data ? (
@@ -225,35 +241,103 @@ export default function WorkScheduler() {
             </ul>
           </section>
         )}
-        {data && scope === "own" && (
-          <p className="text-xs text-[var(--ink-3)]">You see your own day here. Admins and team managers see everyone they look after.</p>
+        </>)}
+        {board && scope === "own" && (
+          <p className="text-xs text-[var(--ink-3)]">You see your own {mode === "week" ? "week" : "day"} here. Admins and team managers see everyone they look after.</p>
         )}
       </div>
 
       {adding && (
-        <AddDialog initial={adding} date={date} choices={choices} canUnassign={data?.scope === "all"} onClose={() => setAdding(null)}
+        <AddDialog initial={adding} date={adding.date || date} choices={choices} canUnassign={board?.scope === "all"} onClose={() => setAdding(null)}
           onSaved={() => { setAdding(null); load(); }} />
       )}
       {editing && (
-        <EditDialog task={editing} choices={choices} canUnassign={data?.scope === "all"} onClose={() => setEditing(null)}
+        <EditDialog task={editing} choices={choices} canUnassign={board?.scope === "all"} onClose={() => setEditing(null)}
           onSave={async (body) => { if (await change(editing, body, "Saved")) setEditing(null); }} />
       )}
     </>
   );
 }
 
-function Stat({ label, value, tone = "", hint }) {
+const DAY_NAME = new Intl.DateTimeFormat("en-IN", { weekday: "short", day: "numeric", timeZone: "UTC" });
+
+function WeekView({ week, loading, people, load, dragId, over, setOver, onDrop, onDragStart, onOpen, onToggle, onAdd }) {
+  if (loading && !week) return <div className="space-y-2">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-16 w-full" />)}</div>;
+  if (!week) return <EmptyState icon={CalendarClock} title="The week couldn't be loaded" action={<button className="btn-secondary" onClick={load}>Try again</button>} />;
+  const st = week.stats;
+  const hasStock = week.days.some((d) => (week.stock[d] || []).length);
+  const cell = "border-b border-l border-[var(--border)] p-1.5 min-h-[72px] space-y-1";
   return (
-    <div className="rounded-xl border border-[var(--border)] bg-white px-3 py-2" title={hint}>
-      <div className="text-[11px] uppercase tracking-wider text-[var(--ink-3)] font-semibold">{label}</div>
-      <div className={`text-lg font-heading font-semibold ${tone}`}>{value ?? 0}</div>
-    </div>
+    <>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" data-testid="ws-stats">
+        <Stat label="Tasks this week" value={st.total} />
+        <Stat label="Done" value={`${st.done}${st.total ? ` · ${Math.round(st.completion_rate)}%` : ""}`} tone="text-emerald-700" />
+        <Stat label="Still open" value={st.open} />
+        <Stat label="Meetings" value={st.meetings} />
+      </div>
+      {people.length === 0 ? <EmptyState icon={Users} title="Nobody matches" hint="Clear the search to see everyone." /> : (
+        <div className="rounded-xl border border-[var(--border)] bg-white overflow-x-auto" data-testid="ws-week">
+          <div className="grid" style={{ gridTemplateColumns: "150px repeat(7, minmax(140px, 1fr))", minWidth: 150 + 7 * 140 }}>
+            <div className="sticky left-0 z-10 bg-[var(--surface-2,#F8FAFC)] px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] border-b border-[var(--border)]">Person</div>
+            {week.days.map((d) => (
+              <div key={d} className={`px-3 py-2 border-b border-l border-[var(--border)] ${d === week.today ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--surface-2,#F8FAFC)] text-[var(--ink-3)]"}`}>
+                <div className="text-[11px] font-semibold uppercase tracking-wider">{DAY_NAME.format(new Date(d + "T00:00:00Z"))}</div>
+                <div className="text-[10px]">{week.per_day[d].total ? `${week.per_day[d].done}/${week.per_day[d].total} done` : "—"}{week.per_day[d].meetings ? ` · ${week.per_day[d].meetings} mtg` : ""}</div>
+              </div>
+            ))}
+            {hasStock && (
+              <>
+                <div className="sticky left-0 z-10 bg-white border-b border-[var(--border)] px-3 py-2 text-sm font-medium">Goods in &amp; out</div>
+                {week.days.map((d) => (
+                  <div key={d} className={cell} data-testid={`ws-week-stock-${d}`}>
+                    {(week.stock[d] || []).map((i) => <StockCard key={`${i.kind}${i.id}`} item={i} showPerson />)}
+                  </div>
+                ))}
+              </>
+            )}
+            {people.map((p) => {
+              const key = p.id || "nobody";
+              return (
+                <WeekRow key={key} person={p} days={week.days} cell={cell} dragId={dragId} over={over} setOver={setOver}
+                  onDrop={onDrop} onDragStart={onDragStart} onOpen={onOpen} onToggle={onToggle} onAdd={onAdd} />
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
-function Attendance({ state }) {
-  const a = ATTENDANCE[state];
-  return a ? <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${a.cls}`}>{a.label}</span> : null;
+function WeekRow({ person, days, cell, dragId, over, setOver, onDrop, onDragStart, onOpen, onToggle, onAdd }) {
+  const key = person.id || "nobody";
+  return (
+    <>
+      <div className="sticky left-0 z-10 bg-white border-b border-[var(--border)] px-3 py-2 flex flex-col justify-center" data-testid={`ws-week-row-${key}`}>
+        <span className={`text-sm font-medium truncate ${person.id ? "" : "italic text-[var(--ink-3)]"}`}>{person.name}</span>
+        <span className="text-[11px] text-[var(--ink-3)]">{person.stats.total ? `${person.stats.done}/${person.stats.total} done` : "Nothing planned"}</span>
+      </div>
+      {days.map((d) => {
+        const c = person.days[d];
+        const id = `${key}|${d}`;
+        return (
+          <div key={d} data-testid={`ws-week-cell-${key}-${d}`}
+            className={`group relative ${cell} ${over === id ? "bg-[var(--brand-soft)]" : c.leave ? "bg-amber-50/60" : ""}`}
+            onDragOver={(e) => { if (dragId) { e.preventDefault(); if (over !== id) setOver(id); } }}
+            onDragLeave={() => over === id && setOver("")}
+            onDrop={(e) => { e.preventDefault(); onDrop(person, d); }}>
+            {c.leave && <div className="text-[10px] font-semibold text-amber-700">On leave</div>}
+            {c.meetings.map((m) => <MeetCard key={m.id} meet={m} showTime />)}
+            {c.tasks.map((t) => <TaskCard key={t.id} task={t} onOpen={onOpen} onToggle={onToggle} onDragStart={onDragStart} showTime />)}
+            <button type="button" onClick={() => onAdd(person, d)} aria-label={`Add a task for ${person.name} on ${dayLabel(d)}`}
+              className="absolute bottom-1 right-1 p-1 rounded text-[var(--ink-3)] opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-[var(--surface-hover)]">
+              <Plus size={13} />
+            </button>
+          </div>
+        );
+      })}
+    </>
+  );
 }
 
 function Row({ person, hours, dragId, over, setOver, onDrop, onDragStart, onOpen, onToggle, onAdd, isToday }) {
@@ -297,39 +381,6 @@ function Row({ person, hours, dragId, over, setOver, onDrop, onDragStart, onOpen
         {at(h).map((t) => <TaskCard key={t.id} task={t} onOpen={onOpen} onToggle={onToggle} onDragStart={onDragStart} />)}
       </>, pad(h)))}
     </>
-  );
-}
-
-function TaskCard({ task, onOpen, onToggle, onDragStart, showTime = false }) {
-  const done = isDone(task);
-  const carried = isCarried(task);
-  return (
-    <div data-testid={`ws-task-${task.id}`} draggable={!carried && !!onDragStart}
-      onDragStart={(e) => { e.dataTransfer.setData("text/plain", task.id); onDragStart?.(task.id); }}
-      className={`flex items-start gap-1.5 rounded-md border border-[var(--border)] border-l-4 ${PRIORITY_TONE[task.priority] || PRIORITY_TONE.Medium} bg-white px-1.5 py-1 text-xs shadow-sm ${carried ? "opacity-50" : ""} ${onDragStart && !carried ? "cursor-grab" : ""}`}>
-      <button type="button" disabled={carried} onClick={() => onToggle(task)} aria-label={done ? `Mark "${task.title}" not done` : `Mark "${task.title}" done`}
-        className="mt-px shrink-0 text-[var(--ink-3)] hover:text-emerald-600 disabled:cursor-default">
-        {done ? <CheckCircle2 size={14} className="text-emerald-600" /> : <Circle size={14} />}
-      </button>
-      <button type="button" onClick={() => onOpen(task)} className="text-left min-w-0 flex-1">
-        <span className={`block leading-snug break-words ${done ? "line-through text-[var(--ink-3)]" : "text-[var(--ink-1,#0F172A)]"}`}>
-          {showTime && task.time ? <span className="font-semibold mr-1">{task.time}</span> : null}{task.title}
-        </span>
-        {(task.linked_entity_name || carried) && (
-          <span className="block text-[10px] text-[var(--ink-3)] truncate">{carried ? "Carried to a later day" : task.linked_entity_name}</span>
-        )}
-      </button>
-    </div>
-  );
-}
-
-function MeetCard({ meet, showTime = false }) {
-  return (
-    <Link to="/meets" className="block rounded-md bg-violet-50 border border-violet-200 px-1.5 py-1 text-xs text-violet-900 hover:bg-violet-100">
-      <span className="font-semibold">{showTime || meet.time ? `${meet.time || ""}${meet.end_time ? `–${meet.end_time}` : ""} ` : ""}</span>
-      {meet.title}
-      {meet.with_person && <span className="block text-[10px] text-violet-700 truncate">with {meet.with_person}</span>}
-    </Link>
   );
 }
 

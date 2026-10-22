@@ -22,7 +22,7 @@ import {
  * everything about each stage is configurable, the list itself is not.
  */
 const ORDER = ["visitor", "lead", "quote", "sale", "customer", "project",
-  "vendor_order", "purchase_order", "invoice", "task", "product"];
+  "vendor_order", "purchase_order", "goods_receipt", "delivery_challan", "invoice", "task", "product"];
 
 const MESSAGE_TEMPLATES = {
   quote_created: "Quotation created",
@@ -415,7 +415,7 @@ export default function Workflows() {
                 )}
               </div>
             ) : (
-              <RulesEditor draft={draft} edit={edit} fields={fields} readOnly={readOnly} />
+              <RulesEditor draft={draft} edit={edit} fields={fields} dateFields={cur?.date_fields || []} readOnly={readOnly} />
             )}
 
             {!isAdmin && (
@@ -428,7 +428,7 @@ export default function Workflows() {
   );
 }
 
-function RulesEditor({ draft, edit, fields, readOnly }) {
+function RulesEditor({ draft, edit, fields, dateFields = [], readOnly }) {
   const settable = fields.filter((f) => f.settable);
   const stages = draft.stages.filter((s) => s.label.trim());
 
@@ -517,6 +517,13 @@ function RulesEditor({ draft, edit, fields, readOnly }) {
                              onChange={(e) => setAction(i, j, { due_in_days: Number(e.target.value) || 0 })} />
                       days
                     </label>
+                    {dateFields.length > 0 && (
+                      <select className={`${fieldCls} w-auto`} disabled={readOnly} aria-label="Counted from" value={a.due_from || ""}
+                              onChange={(e) => setAction(i, j, { due_from: e.target.value })}>
+                        <option value="">from today</option>
+                        {dateFields.map((f) => <option key={f} value={f}>from the record's {(fields.find((x) => x.key === f)?.label || f).toLowerCase()}</option>)}
+                      </select>
+                    )}
                     <select className={`${fieldCls} w-auto`} disabled={readOnly} aria-label="Priority" value={a.priority}
                             onChange={(e) => setAction(i, j, { priority: e.target.value })}>
                       {["Low", "Medium", "High", "Urgent"].map((p) => <option key={p}>{p}</option>)}

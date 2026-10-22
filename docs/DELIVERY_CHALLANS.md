@@ -84,3 +84,10 @@ Menu: Delivery → Delivery Challans (`/delivery-challans`, `perm: "sales"`).
 | `POST /delivery-challans/{id}/deliver` | multipart: `received_by`, `received_phone`, `delivered_date`, `receipt_remarks`, `file?` |
 | `POST /delivery-challans/{id}/cancel` | `{reason}` |
 | `GET /delivery-challans/{id}/pdf`, `/proof` | files |
+
+## Delivery person and step tasks
+
+A challan names **our person delivering it** (`delivery_by`; default: Goods Receipts → Who handles stock →
+delivery person, else the order's salesperson). Challans are a workflow (Admin → Workflows → Delivery Challans):
+"pack and load" when drafted, "deliver and bring the signed copy" when dispatched, each a task on that person's
+day that ticks itself off at the next step. See docs/STOCK_FLOW.md.

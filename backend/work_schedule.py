@@ -49,6 +49,19 @@ def day_query(day: str) -> dict:
     return {"$or": [{"date": day}, {"date": {"$in": ["", None]}, "due_date": day}]}
 
 
+def days_query(days: list) -> dict:
+    """The same for several days (a week)."""
+    return {"$or": [{"date": {"$in": days}}, {"date": {"$in": ["", None]}, "due_date": {"$in": days}}]}
+
+
+def week_days(start: str) -> list:
+    """Monday to Sunday of the week holding `start` (an ISO date)."""
+    from datetime import date, timedelta
+    d = date.fromisoformat(start)
+    monday = d - timedelta(days=d.weekday())
+    return [(monday + timedelta(days=i)).isoformat() for i in range(7)]
+
+
 def overdue_query(before: str) -> dict:
     """Open tasks whose day is before `before`."""
     return {"done": {"$ne": True}, "status": {"$nin": ["Completed", "Rolled Over"]},
@@ -72,7 +85,7 @@ def _meet_item(m: dict) -> dict:
 
 
 def build(day: str, people: list, tasks: list, overdue: list, meetings: list, attendance: dict, on_leave: dict,
-          today: str) -> dict:
+          today: str, stock: list | None = None) -> dict:
     """The board. `people` [{id, name}], `attendance` {user_id: record}, `on_leave` {user_id: leave}."""
     rows, by_name = [], {}
     for p in people:
@@ -114,6 +127,7 @@ def build(day: str, people: list, tasks: list, overdue: list, meetings: list, at
     done = sum(r["stats"]["done"] for r in rows)
     return {
         "date": day, "is_today": day == today, "start_hour": start, "end_hour": end, "people": rows,
+        "stock": sort_stock(stock or []),
         "stats": {"total": total, "done": done, "open": sum(r["stats"]["open"] for r in rows),
                   "overdue": sum(r["stats"]["overdue"] for r in rows),
                   "meetings": len({m.get("id") for m in meetings}),
@@ -130,3 +144,71 @@ def _attendance_state(rec: dict | None, leave: dict | None) -> str:
     if rec and rec.get("check_in_at"):
         return "out" if rec.get("check_out_at") else "in"
     return ""
+
+
+def sort_stock(items: list) -> list:
+    """Goods coming in and going out: late first, then by date, deliveries after receipts."""
+    return sorted(items, key=lambda i: (i.get("done", False), not i.get("late"), i.get("date") or "", i.get("kind"),
+                                        i.get("no") or ""))
+
+
+def build_week(days: list, people: list, tasks: list, meetings: list, on_leave: dict, today: str,
+               stock: list | None = None) -> dict:
+    """People x 7 days. `on_leave` {(user_id, day): leave}. Each cell: the day's tasks (by time) and meetings."""
+    rows, by_name = [], {}
+
+    def blank(pid, name):
+        return {"id": pid, "name": name, "days": {d: {"tasks": [], "meetings": [], "leave": False} for d in days}}
+    for p in people:
+        row = blank(p["id"], p.get("name") or p.get("username") or "")
+        for d in days:
+            row["days"][d]["leave"] = (p["id"], d) in on_leave
+        rows.append(row)
+        by_name.setdefault(key(row["name"]), row)
+    nobody = blank("", "Not assigned")
+    for t in tasks:
+        d = day_of(t)
+        if d not in nobody["days"]:
+            continue
+        (by_name.get(key(t.get("assigned_to"))) or nobody)["days"][d]["tasks"].append(_task_item(t, d))
+    by_id = {r["id"]: r for r in rows}
+    for m in meetings:
+        d = m.get("date")
+        if d not in nobody["days"]:
+            continue
+        seen = set()
+        for r in [by_id.get(m.get("created_by_id")), by_name.get(key(m.get("created_by"))),
+                  *[by_name.get(key(a)) for a in (m.get("attendees") or [])]]:
+            if r is not None and r["id"] not in seen:
+                seen.add(r["id"])
+                r["days"][d]["meetings"].append(_meet_item(m))
+    if any(c["tasks"] for c in nobody["days"].values()):
+        rows.append(nobody)
+    per_day = {d: {"total": 0, "done": 0, "meetings": set()} for d in days}
+    for r in rows:
+        total = done = 0
+        for d, c in r["days"].items():
+            c["tasks"] = _sort_tasks(c["tasks"])
+            c["meetings"] = sorted(c["meetings"], key=lambda m: m.get("time") or "99:99")
+            n_done = sum(1 for t in c["tasks"] if t.get("status") == "Completed" or t.get("done"))
+            total += len(c["tasks"])
+            done += n_done
+            per_day[d]["total"] += len(c["tasks"])
+            per_day[d]["done"] += n_done
+            per_day[d]["meetings"] |= {m["id"] for m in c["meetings"]}
+        r["stats"] = {"total": total, "done": done, "open": total - done}
+    total = sum(v["total"] for v in per_day.values())
+    done = sum(v["done"] for v in per_day.values())
+    stock_by_day = {d: [] for d in days}
+    for i in stock or []:
+        if i.get("date") in stock_by_day:
+            stock_by_day[i["date"]].append(i)
+    return {
+        "start": days[0], "end": days[-1], "days": days, "today": today, "people": rows,
+        "stock": {d: sort_stock(v) for d, v in stock_by_day.items()},
+        "per_day": {d: {"total": v["total"], "done": v["done"], "meetings": len(v["meetings"])}
+                    for d, v in per_day.items()},
+        "stats": {"total": total, "done": done, "open": total - done,
+                  "meetings": len({mid for v in per_day.values() for mid in v["meetings"]}),
+                  "completion_rate": round(done / total * 100, 1) if total else 0.0},
+    }

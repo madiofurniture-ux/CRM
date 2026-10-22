@@ -22,6 +22,12 @@ scoped to the signed-in person's company.
 - **By hour** (wide screens): one row per person; columns *Any time*, then one per hour (9 am–8 pm, wider when
   something is planned earlier or later). The current hour is highlighted on today.
 - **By person** (phones open this): one card per person, their meetings and tasks in time order.
+- **Week**: one row per person, one column per day (Monday to Sunday), each cell that day's meetings and tasks
+  in time order, shaded when the person is on approved leave. Each day's header shows done/total. The arrows move a
+  week at a time. Drag a task to another day and/or person; it keeps its time. **+** in a cell adds a task for
+  that person on that day.
+- **Goods in & out** (day and week): goods receipts and delivery challans for the day, with who handles them and
+  their step; late ones come onto today (docs/STOCK_FLOW.md).
 - Each row shows done/total, meetings, and how many tasks are still open from earlier days. On today, a badge says
   whether the person has checked **In**, **Left**, or is **On leave** (approved leave).
 - Top figures: tasks, done (%), still open, from earlier days, meetings, and people with nothing planned.
@@ -44,10 +50,28 @@ A task can only be given to someone on the viewer's board. Tasks that were carri
 rollover (`Rolled Over`) stay as history and can't be changed here. When a task with a reminder time moves, its
 `due_time` moves with it, so the pop-up follows.
 
+## My day (Daily Planner)
+
+`/daily-planner` is the signed-in person's own day (`GET /api/my-day?date=`), whatever their scope:
+
+- **Their tasks by the hour:** lead follow-ups are tasks too, plus *Any time*. Tap an hour to add a task at that time,
+  with a 15-minute reminder.
+- **Meetings.**
+- **Quotation follow-ups due:** on today, overdue ones too.
+- **Goods to receive and deliveries to make.**
+- **Still open from earlier days**, with *Plan for today*.
+
+The tick box marks a task done; tapping a task moves it to another time or day. *Bring yesterday's unfinished* is
+the old rollover.
+
 ## API
 
 - `GET /api/work-schedule?date=YYYY-MM-DD` → `{date, is_today, start_hour, end_hour, scope, people: [{id, name,
-  attendance, tasks, meetings, overdue, stats}], stats}` (tasks view grant).
+  attendance, tasks, meetings, overdue, stats}], stock, stats}` (tasks view grant).
+- `GET /api/work-schedule/week?start=YYYY-MM-DD` → the Monday–Sunday week holding that day: `{start, end, days,
+  today, scope, people: [{id, name, days: {date: {tasks, meetings, leave}}, stats}], stock: {date: [...]},
+  per_day, stats}`.
+- `GET /api/my-day?date=` → `{date, is_today, start_hour, end_hour, me, stock, quote_followups, stats}`.
 - `POST /api/work-schedule/tasks` `{title, assigned_to, date, time, priority, notes, remind_minutes}` (tasks create).
 - `PATCH /api/work-schedule/tasks/{id}` any of `{assigned_to, date, time, done, priority, title}` (tasks edit). A task
   outside the viewer's board answers 404.

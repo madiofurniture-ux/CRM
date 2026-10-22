@@ -679,6 +679,36 @@ class Task(TaskBase):
     created_by_id: Optional[str] = ""  # stamped server-side; personal-visibility key
 
 
+# ------- Stock reception and delivery (docs/STOCK_FLOW.md) -------
+# The workflow builder's field catalog for these two (workflow_rules.ENTITY_MODELS): what a stage may require and an
+# automation may set. The records themselves are written by their own routes, never through these models.
+GRN_STATUSES = ["Expected", "Arrived", "Checked", "Received", "Cancelled"]
+DC_STATUSES = ["Draft", "Dispatched", "Delivered", "Cancelled"]
+
+
+class GoodsReceiptCreate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    expected_date: Optional[str] = ""
+    assigned_to: Optional[str] = ""      # who receives it at the store
+    check_note: Optional[str] = ""       # what the check found (damage, shortage)
+    notes: Optional[str] = ""
+    status: str = "Expected"
+
+
+class DeliveryChallanCreate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    date: Optional[str] = ""
+    delivery_by: Optional[str] = ""      # who takes it to the customer
+    vehicle_no: Optional[str] = ""
+    driver_name: Optional[str] = ""
+    driver_phone: Optional[str] = ""
+    transporter: Optional[str] = ""
+    delivery_address: Optional[str] = ""
+    remarks: Optional[str] = ""
+    received_by: Optional[str] = ""
+    status: str = "Draft"
+
+
 # ------- Line item (shared by Quotes / Invoices / POs) -------
 class LineItem(BaseModel):
     model_config = ConfigDict(extra="ignore")
