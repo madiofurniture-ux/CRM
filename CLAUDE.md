@@ -92,6 +92,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`lookup?floor=`, facets `floors` from item `location`), rooms → line `group`, one-save quote, PDF share;
   tabs In our store (`source=stock`) / Vendor catalogues (`source=virtual`), customer bar, products added by hand
   (form lines carry `specs` + a checked `image_url`).
+- Stock on quotation lines: New Quotation, Store Walk and the workspace show "N in stock · M to order" per stock line
+  (`POST /quotes/stock-check`, `lc.stock_split`: available = on hand − order reservations, same item shared across
+  lines; never blocks, never on the PDF). `lib/useStockCheck.js`, `StockSplit`. See `docs/QUOTATIONS.md`.
 - Furniture quotes can print as a picture price list (`quote.print_layout =
   "pricelist"`, line `mrp` before GST beside the offer rate).
 - Connected records: every record carries `customer_id` (and `project_id`

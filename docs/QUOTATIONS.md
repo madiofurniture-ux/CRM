@@ -164,3 +164,23 @@ Each product line stacks on a phone: the product search takes the full width, th
 amount. "Add Product / Stock Item" puts the cursor in the new line's search, and the results scroll into view.
 Before, the line kept its desktop grid on a phone: the search box was a few characters wide and its list opened
 below the visible part of the form, so products could not be picked there.
+
+## Stock on quotation lines (2026-10-22)
+
+New Quotation, Store Walk and the Quote Workspace show, for each line taken from stock, how much comes from stock
+and how much is to order:
+- **In stock (N avail.)** in green when there is enough;
+- **2 in stock · 1 to order** in amber when there is only part;
+- **Not in stock · 1 to order** when there is none.
+
+Rules:
+- **Available** = on hand − what confirmed orders hold (reservations). Open quotations hold nothing.
+- The same item on several lines (another room, picked twice) shares its stock, in line order.
+- Made-to-order (Virtual Catalogue) and typed-by-hand lines are not checked.
+- The quotation always saves. A message afterwards names the lines partly to order ("tell the customer these are
+  made to order").
+- Nothing changes on the PDF or the totals, and nothing is reserved until the quotation becomes an order.
+
+Code: `lc.stock_split` (pure), `POST /quotes/stock-check` (`{lines: [{sku, qty}]}` → per line
+`{available, on_hand, from_stock, to_order}` or null), `lib/useStockCheck.js`, `StockSplit` in
+`components/ProductPicker.jsx`. Tests: `tests/test_quote_stock.py`.

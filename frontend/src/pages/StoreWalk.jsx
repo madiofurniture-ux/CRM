@@ -9,7 +9,8 @@ import { downloadPdf } from "@/lib/pdf";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
-import { StockBadge, rateFromMrp } from "@/components/ProductPicker";
+import { StockBadge, StockSplit, rateFromMrp } from "@/components/ProductPicker";
+import useStockCheck, { toOrderNames } from "@/lib/useStockCheck";
 import { waHref } from "@/components/products/productText";
 
 const PAGE = 30;
@@ -59,6 +60,8 @@ export default function StoreWalk() {
   const { divisions } = useTenantConfig();
   const saved = useRef(loadDraft(user?.id)).current;
   const [lines, setLines] = useState(saved?.lines || []);          // [{ item, qty, room, rate? }]
+  // Stock for what is in the basket (the same item in two rooms shares its stock). docs/QUOTATIONS.md
+  const split = useStockCheck(lines.map((l) => ({ sku: l.item.virtual || l.item.manual ? "" : l.item.sku, qty: l.qty })));
   const [room, setRoom] = useState(saved?.room || "");
   const [rooms, setRooms] = useState(saved?.rooms || ROOMS);
   const [cust, setCust] = useState(saved?.cust || NO_CUST);
@@ -162,6 +165,8 @@ export default function StoreWalk() {
       // The server prices the lines after saving; its workspace has the final totals.
       const ws = await api.get(`/quotes/${data.id}/workspace`, { skipCache: true }).then((r) => r.data).catch(() => null);
       setDone({ ...data, ...(ws?.quote || {}), grand_total: ws?.totals?.grand_total ?? ws?.quote?.grand_total ?? data.grand_total });
+      const toOrder = toOrderNames(lines, split, (l) => l.item.name);
+      if (toOrder.length) toast.warning(`Not all in stock: ${toOrder.join(", ")}. Tell the customer these are made to order.`, { duration: 8000 });
       setLines([]); setBasket(false);
       try { localStorage.removeItem(draftKey(user?.id)); } catch { /* ignore */ }
     } catch (e) {
@@ -293,7 +298,7 @@ export default function StoreWalk() {
       </div>
 
       {basket && (
-        <Basket lines={lines} setQty={setQty} patch={patch} rooms={rooms} lineMrp={lineMrp} approx={approx}
+        <Basket lines={lines} split={split} setQty={setQty} patch={patch} rooms={rooms} lineMrp={lineMrp} approx={approx}
                 cust={cust} onCustomer={() => setCustOpen(true)} division={division} setDivision={setDivision} divisions={divisions}
                 busy={busy} onMake={make} onClose={() => setBasket(false)} onClear={() => { if (window.confirm("Empty the basket?")) { setLines([]); setBasket(false); } }} />
       )}
@@ -325,7 +330,7 @@ function Sheet({ title, onClose, children, footer, testid }) {
   );
 }
 
-function Basket({ lines, setQty, patch, rooms, lineMrp, approx, cust, onCustomer, division, setDivision, divisions, busy, onMake, onClose, onClear }) {
+function Basket({ lines, split = [], setQty, patch, rooms, lineMrp, approx, cust, onCustomer, division, setDivision, divisions, busy, onMake, onClose, onClear }) {
   const groups = [...new Set(lines.map((l) => l.room || ""))];
   return (
     <Sheet title="Basket" onClose={onClose} testid="walk-basket" footer={(
@@ -366,9 +371,10 @@ function Basket({ lines, setQty, patch, rooms, lineMrp, approx, cust, onCustomer
                   <div className="flex items-start gap-2">
                     <div className="flex-1 min-w-0">
                       <div className="text-sm font-medium leading-snug">{l.item.name}</div>
-                      <div className="text-[11px] text-[var(--color-text-muted,#6b7280)]">
+                      <div className="text-[11px] text-[var(--color-text-muted,#6b7280)] flex flex-wrap items-center gap-1.5">
                         {l.item.manual ? ["Added by hand", l.item.specs?.size, l.item.specs?.colour].filter(Boolean).join(" · ")
                           : <span className="font-mono">{l.item.sku}</span>}
+                        {!l.item.virtual && <StockSplit split={split[idx]} testId={`walk-stock-${l.item.sku || "manual"}`} />}
                       </div>
                     </div>
                     <span className="text-sm font-mono font-semibold">{inrFull(Math.round(lineMrp(l)))}</span>

@@ -171,6 +171,22 @@ export function StockBadge({ item, qty = 0 }) {
   );
 }
 
+/** A quotation line's stock (lib/useStockCheck): all from stock, or "2 in stock · 1 to order" in amber. */
+export function StockSplit({ split, testId }) {
+  if (!split) return null;
+  const n = (x) => Number(Number(x).toFixed(3));
+  const all = split.to_order <= 0;
+  return (
+    <span data-testid={testId} title={`Available now: ${n(split.available)} (on hand ${n(split.on_hand)}, less what confirmed orders hold)`}
+          className={`inline-block shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded ${all
+            ? "bg-emerald-50 text-emerald-700"
+            : "bg-amber-100 text-amber-800"}`}>
+      {all ? `In stock (${n(split.available)} avail.)`
+        : split.from_stock > 0 ? `${n(split.from_stock)} in stock · ${n(split.to_order)} to order` : `Not in stock · ${n(split.to_order)} to order`}
+    </span>
+  );
+}
+
 /** Pre-GST rate from an MRP (Indian MRP includes GST). */
 export function rateFromMrp(mrp, gstPct) {
   const m = Number(mrp) || 0;

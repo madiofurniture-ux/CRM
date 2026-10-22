@@ -17,7 +17,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Link, useSearchParams } from "react-router-dom";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import ColumnFilters from "@/components/ColumnFilters";
-import ProductPicker, { rateFromMrp } from "@/components/ProductPicker";
+import ProductPicker, { StockSplit, rateFromMrp } from "@/components/ProductPicker";
+import useStockCheck, { toOrderNames } from "@/lib/useStockCheck";
 import ProductGallery from "@/components/ProductGallery";
 import useColumnFilters from "@/hooks/useColumnFilters";
 
@@ -38,6 +39,9 @@ const COLUMNS = [
   { key: "linked", label: "Customer link", type: "select", get: (r) => (r.customer_id ? "Linked" : "Not linked"), options: ["Linked", "Not linked"] },
   { key: "on_project", label: "Project", type: "select", get: (r) => (r.project_id ? "On a project" : "No project"), options: ["On a project", "No project"] },
 ];
+
+// The New Quotation form's lines as the stock check reads them (the form shows them only while it is open).
+const showFormLines = (form) => (form?.line_items || []).map((it) => ({ sku: it.sku || "", qty: it.qty }));
 
 export default function Quotes() {
   const STAGES = useWorkflow("quote", DEFAULT_STAGES).labels;
@@ -89,6 +93,7 @@ export default function Quotes() {
   };
 
   const [form, setForm] = useState(empty);
+  const stockSplit = useStockCheck(showFormLines(form));
 
   const loadData = async () => {
     setLoading(true);
@@ -268,6 +273,8 @@ export default function Quotes() {
         await api.post("/quotes", payload);
         toast.success("Quotation created");
       }
+      const toOrder = toOrderNames(form.line_items, stockSplit, (it) => it.name || it.sku);
+      if (toOrder.length) toast.warning(`Not all in stock: ${toOrder.join(", ")}. Tell the customer these are made to order.`);
       setShowForm(false);
       loadData();
     } catch (e) {
@@ -550,6 +557,7 @@ export default function Quotes() {
                             </button>
                           </div>
                         )}
+                        {stockSplit[idx] && <div className="mt-1"><StockSplit split={stockSplit[idx]} testId={`quote-line-${idx}-stock`} /></div>}
                         <input
                           type="text"
                           placeholder="Item description"

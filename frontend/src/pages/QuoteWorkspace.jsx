@@ -6,7 +6,8 @@ import StageBadge from "@/components/StageBadge";
 import StageProgressBar from "@/components/StageProgressBar";
 import LogTimeline from "@/components/LogTimeline";
 import AttachmentPanel from "@/components/AttachmentPanel";
-import ProductPicker, { StockBadge, rateFromMrp } from "@/components/ProductPicker";
+import ProductPicker, { StockSplit, rateFromMrp } from "@/components/ProductPicker";
+import useStockCheck from "@/lib/useStockCheck";
 import ProductGallery from "@/components/ProductGallery";
 import { downloadPdf } from "@/lib/pdf";
 import api, { formatApiError } from "@/lib/api";
@@ -58,6 +59,9 @@ export default function QuoteWorkspace() {
   }, [id]);
   useEffect(() => { load(); }, [load]);
   const skuList = (ws?.lines || []).map((l) => l.sku).filter(Boolean).sort().join(",");
+  // From stock / to order per line, the same item on several lines sharing its stock (lib/useStockCheck).
+  const stockSplit = useStockCheck(ws?.lines || []);
+  const splitById = Object.fromEntries((ws?.lines || []).map((l, i) => [l.id, stockSplit[i]]));
   useEffect(() => {
     if (!skuList) { setStock({}); return; }
     api.get(`/inventory/lookup?skus=${encodeURIComponent(skuList)}`, { skipCache: true })
@@ -384,7 +388,7 @@ export default function QuoteWorkspace() {
                           {l.sku && (
                             <div className="mt-1 flex items-center gap-1.5 text-[10px] text-[var(--ink-3)]" data-testid={`quote-line-sku-${l.id}`}>
                               <span className="font-mono">{l.sku}</span>
-                              <StockBadge item={stock[l.sku]} qty={l.qty} />
+                              <StockSplit split={splitById[l.id]} testId={`quote-line-stock-${l.id}`} />
                               <PriceHints line={l} item={stock[l.sku]} taxPct={q.tax_pct ?? 18} />
                             </div>
                           )}

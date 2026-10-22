@@ -1426,6 +1426,29 @@ def stock_position(on_hand: Any, reserved: Any) -> dict:
     return {"on_hand": oh, "reserved": rs, "available": round(oh - rs, 3)}
 
 
+def stock_split(lines: Iterable[dict], positions: dict) -> list:
+    """For quotation lines [{sku, qty}], how much of each comes from stock and how much is to order, given
+    positions {sku: {on_hand, reserved, available}} (available = on hand − reserved by confirmed orders). The same item
+    on several lines (another room, picked twice) shares its stock in line order. A line without a stock item (made to
+    order, typed by hand) is None."""
+    used: dict = {}
+    out = []
+    for ln in lines:
+        sku = str((ln or {}).get("sku") or "").strip()
+        qty = money((ln or {}).get("qty"))
+        pos = positions.get(sku) if sku else None
+        if not pos or qty <= 0:
+            out.append(None)
+            continue
+        free = max(0.0, money(pos.get("available")) - used.get(sku, 0.0))
+        from_stock = min(qty, free)
+        used[sku] = used.get(sku, 0.0) + qty
+        out.append({"sku": sku, "qty": qty, "available": money(pos.get("available")),
+                    "on_hand": money(pos.get("on_hand")), "from_stock": round(from_stock, 3),
+                    "to_order": round(qty - from_stock, 3)})
+    return out
+
+
 def stock_summary(movements, inventory) -> dict:
     """On-hand per product joined to its inventory name, plus movement-type counts."""
     on_hand = stock_on_hand(movements)

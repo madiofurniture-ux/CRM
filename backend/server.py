@@ -5272,6 +5272,22 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
     return out
 
 
+class StockCheckIn(BaseModel):
+    lines: List[dict] = Field(default_factory=list, max_length=500)    # [{sku, qty}] in the quotation's order
+
+
+@api.post("/quotes/stock-check")
+async def quotes_stock_check(payload: StockCheckIn, user: dict = Depends(get_current_user)):
+    """While a quotation is made (New Quotation, Store Walk, the workspace): per line, how much comes from stock and
+    how much is to order (lc.stock_split). Nothing is reserved: stock is held only when a quotation becomes an order.
+    Lines without a stock item are null."""
+    await _require_product_lookup(user)
+    skus = sorted({str(ln.get("sku") or "").strip() for ln in payload.lines if isinstance(ln, dict) and ln.get("sku")})
+    positions = await _stock_positions(user, skus) if skus else {}
+    split = lc.stock_split([ln if isinstance(ln, dict) else {} for ln in payload.lines], positions)
+    return {"lines": split, "to_order": sum(1 for x in split if x and x["to_order"] > 0)}
+
+
 @api.get("/inventory/lookup/facets")
 async def inventory_lookup_facets(user: dict = Depends(get_current_user)):
     """The filter choices for the product picker: categories, vendors (code, and name for those who may see it),
