@@ -462,3 +462,63 @@ def test_gst_exclusive_rates_are_left_alone():
     d = po_reader.read_text("PROFORMA INVOICE\nSub Total 40000\nGST 18% 7200\nTotal 47200", lines=lines)
     assert (d["lines"][0]["rate"], d["subtotal"], d["tax_total"], d["grand_total"]) == (20000, 40000, 7200, 47200)
     assert not any("include GST" in n for n in d["notes"])
+
+
+# A Tally tax invoice + e-way bill (synthetic): plain extraction runs each row's columns together, the laid-out text
+# keeps them apart. "No. of Packs" sits after the serial, the item's own 8-digit code before the HSN, the invoice
+# number under its heading, beside the e-way bill number.
+TALLY_PLAIN = (f"Tax Invoice\nDemo Mobilia Private Limited\nGSTIN/UIN: {VENDOR_GSTIN}\nInvoice No. e-Way Bill No.\n"
+               "DM/OCT/7/26-27 202399990000\nDated\n20-Oct-26\nSr. No of IGSTHSN\nNo. Packs Item & Description\n"
+               "1 2 10115021 - Dining Chair 11,800.001,800.00185,900.00294018000\n"
+               "Sub Total ( Tax Inclusive ) 23,600.00\nIGST @ 18% Output 3,600.00\nTOTAL 23,600.00\n"
+               "e-Way Bill No.: 202399990000\n")
+TALLY_LAID = (
+    "                                       Tax Invoice\n"
+    "Demo Mobilia Private Limited                         Invoice No.       e-Way Bill No.  Dated\n"
+    f"GSTIN/UIN: {VENDOR_GSTIN}                         DM/OCT/7/26-27    202399990000    20-Oct-26\n"
+    "Sr.   No of                                                         HSN                       IGST\n"
+    "No.   Packs      Item & Description                                 /SAC    Qty   Rate     %   Amt      Amount\n"
+    " 1       2      10115021 - Dining Chair                           94018000    2   5,900.00  18  1,800.00   11,800.00\n"
+    " 2       1      15211034/110 - Dining Table                       94032090    1  11,800.00  18  1,800.00   11,800.00\n"
+    " Company's Bank Details                                 Sub Total ( Tax Inclusive )            23,600.00\n"
+    " A/c Holder Name : Demo Mobilia Private Limited          IGST @ 18% Output                      3,600.00\n"
+    "                                                                                   TOTAL         23,600.00\n"
+    "1. e-Way Bill Details\ne-Way Bill No.: 202399990000 Mode : 1 - Road\n")
+
+
+def test_tally_invoice_laid_out_columns():
+    assert not po_reader.read_text(TALLY_PLAIN)["lines"]                # the run-together row reads as nothing
+    d = po_reader.read_text(TALLY_LAID)
+    assert (d["document_no"], d["date"], d["document_type"]) == ("DM/OCT/7/26-27", "2026-10-20", "tax invoice")
+    assert [(ln["serial"], ln["description"], ln["hsn"], ln["qty"], ln["rate"], ln["gst_pct"]) for ln in d["lines"]] == [
+        (1, "10115021 - Dining Chair", "94018000", 2, 5000, 18),
+        (2, "15211034/110 - Dining Table", "94032090", 1, 10000, 18)]
+    assert (d["subtotal"], d["tax_total"], d["grand_total"]) == (20000, 3600, 23600)
+    assert po_reader.read_text(TALLY_PLAIN)["document_no"] == "DM/OCT/7/26-27"   # not the e-way bill number
+
+
+def test_pdf_whose_columns_run_together_is_read_laid_out(api, monkeypatch):
+    client, _ = api
+    monkeypatch.setattr(po_reader, "pdf_text", lambda raw, layout=False: TALLY_LAID if layout else TALLY_PLAIN)
+    monkeypatch.setattr(po_reader, "pdf_row_pictures", lambda raw: {})
+    body = read(client, b"%PDF-1.4 synthetic", "invoice.pdf").json()
+    assert [(ln["qty"], ln["rate"], ln["hsn"]) for ln in body["po"]["line_items"]] == [(2, 5000, "94018000"),
+                                                                                     (1, 10000, "94032090")]
+    assert body["po"]["remarks"].startswith("From Tax Invoice DM/OCT/7/26-27")
+
+
+def test_qr_codes_are_not_product_pictures():
+    import random
+    random.seed(7)
+    qr = Image.new("L", (41, 41), 255)
+    for x in range(0, 41, 3):
+        for y in range(0, 41, 3):
+            if random.random() < 0.5:
+                qr.paste(0, (x, y, x + 3, y + 3))
+    photo = Image.new("RGB", (120, 120))
+    photo.putdata([(80 + (i % 120), 60 + (i // 120) // 2, 40) for i in range(120 * 120)])
+    drawing = Image.new("L", (100, 100), 255)
+    drawing.paste(0, (10, 10, 90, 12))
+    drawing.paste(0, (10, 10, 12, 90))
+    assert po_reader._looks_like_code(qr.convert("RGB"))
+    assert not po_reader._looks_like_code(photo) and not po_reader._looks_like_code(drawing.convert("RGB"))

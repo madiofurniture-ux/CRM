@@ -35,8 +35,13 @@ PHOTO_PX = 2000             # a photo is sent at most this size (the API refuses
 NUM = r"-?\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|-?\d+(?:\.\d+)?"   # 1,23,456.00 or 9403 or 12.5
 GSTIN_RE = re.compile(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b")
 DOCNO_RE = re.compile(
-    r"(?:P\.?\s?O\.?|Purchase\s+Order|Proforma(?:\s+Invoice)?|P\.?\s?I\.?|Invoice|Quotation|Order|Bill|Estimate)"
-    r"\s*(?:No\.?|Number|#)\s*[:.\-]?\s*([A-Z0-9][A-Z0-9/\-_.]{1,30})", re.I)
+    r"(?:P\.?\s?O\.?|Purchase\s+Order|Proforma(?:\s+Invoice)?|P\.?\s?I\.?|Invoice|Quotation|Order|(?<!way\s)(?<!way-)Bill|Estimate)"
+    r"\s*(?:No\.?|Number|#)\s*[:.\-]?\s*(?=[A-Z0-9/\-_.]*\d)([A-Z0-9][A-Z0-9/\-_.]{1,30})", re.I)
+# The same heading with its value on the line below, in the same column (Tally's "Invoice No. | e-Way Bill No." box).
+DOCNO_HEAD_RE = re.compile(r"(?:Purchase\s+Order|Proforma(?:\s+Invoice)?|Invoice|Quotation|(?<!way\s)Bill|Estimate|P\.?\s?O\.?)"
+                           r"\s*(?:No\.?|Number|#)\s*[:.\-]?\s*$|(?:Purchase\s+Order|Proforma(?:\s+Invoice)?|Invoice|"
+                           r"Quotation|Estimate|P\.?\s?O\.?)\s*(?:No\.?|Number|#)(?=\s{2,}|\s+[A-Za-z])", re.I)
+DOCNO_VALUE_RE = re.compile(r"(?=[A-Z0-9/\-_.]*\d)[A-Z0-9][A-Z0-9/\-_.]{2,30}", re.I)
 DATE_RE = re.compile(
     r"(?:Date|Dated|Dt\.?)\s*[:.\-\s]*(\d{1,2}[\-/.]\d{1,2}[\-/.]\d{2,4}|\d{1,2}[\s\-]+[A-Za-z]{3,9}[\s\-,]+\d{2,4})", re.I)
 # A number standing on its own: not part of a code (C017, ES0500/EC279), not a size (132”X42”, 16"), not a rate (18%).
@@ -121,7 +126,9 @@ def iso_date(text: str) -> str:
         return ""
 
 
-def pdf_text(raw: bytes) -> str:
+def pdf_text(raw: bytes, layout: bool = False) -> str:
+    """The PDF's text. `layout` keeps columns apart with spaces, as printed (Tally prints a row's numbers so close
+    together that plain extraction runs them into one: "11,500.001,754.24185,750.00294018000")."""
     from pypdf import PdfReader
 
     try:
@@ -131,6 +138,8 @@ def pdf_text(raw: bytes) -> str:
                 reader.decrypt("")
             except Exception as e:
                 raise ReadError("This PDF is password-protected. Save an unprotected copy and try again.") from e
+        if layout:
+            return "\n".join((p.extract_text(extraction_mode="layout") or "") for p in reader.pages[:20])
         return "\n".join((p.extract_text() or "") for p in reader.pages[:20])
     except ReadError:
         raise
@@ -167,11 +176,12 @@ def _line(row: str, hsn_column: bool = True) -> Optional[dict]:
         disc = round(100 * (1 - a / (q * r)), 2) if q * r else 0
         if abs(q * r - a) <= max(1.0, 0.01 * a) or 0 < disc <= 60:
             desc = row[:nums[k - 1][0]].strip(" -|:\t")
-            hsn = re.search(r"\b(\d{4}(?:\d{2}){0,2})\b", desc) if hsn_column else None
+            # The HSN column stands just before the qty; an earlier 8-digit number is the item's own code.
+            hsn = (list(re.finditer(r"(?<![\w/])(\d{4}(?:\d{2}){0,2})(?![\w/])", desc)) or [None])[-1] if hsn_column else None
             gst = re.search(r"\b(0|5|12|18|28)\s?%", row)
             desc_clean = re.sub(r"^\s*\d{1,3}[.)]?\s+", "", desc)          # leading serial number
             if hsn:
-                desc_clean = desc_clean.replace(hsn.group(1), "").strip(" -|")
+                desc_clean = (desc_clean[::-1].replace(hsn.group(1)[::-1], "", 1)[::-1]).strip(" -|")
             if len(re.sub(r"[^A-Za-z]", "", desc_clean)) < 3:
                 return None
             unit = UNIT_RE.search(row[nums[k - 1][0]:nums[k][0]])
@@ -222,8 +232,11 @@ def _record(rows: list, hsn_column: bool) -> Optional[dict]:
 
 def _rows(text: str, hsn_column: bool) -> list:
     """Item rows: a row on one line ("… qty rate amount", with or without a discount), or a numbered item running
-    over up to MAX_ROW_LINES lines (`_record`). Lines that never complete an item are skipped."""
-    lines = [ln for ln in text.splitlines() if ln.strip()]
+    over up to MAX_ROW_LINES lines (`_record`). Lines that never complete an item are skipped. With a "No. of
+    Packs" column (Tally), the pack count after the serial number is left out."""
+    packs = re.compile(r"^(\s*\d{1,3}\s+)(\d{1,4})(\s+)(?=\S)") if re.search(r"\bpacks?\b", text, re.I) else None
+    lines = [packs.sub(lambda m: m.group(1) + " " * len(m.group(2)) + m.group(3), ln) if packs else ln
+             for ln in text.splitlines() if ln.strip()]
     out, i = [], 0
     while i < len(lines):
         row = lines[i]
@@ -246,7 +259,8 @@ def _rows(text: str, hsn_column: bool) -> list:
                 continue
         single = _line(row, hsn_column)
         if single:
-            serial = SERIAL_RE.match(row)
+            # A serial before an item code ("1     10115021 - Dining Chair") stands apart by a column gap.
+            serial = SERIAL_RE.match(row) or re.match(r"^\s*(\d{1,3})[.)]?\s{2,}(?=\S)", row)
             out.append({"serial": int(serial.group(1)) if serial else 0, **single})
         i += 1
     return out
@@ -297,14 +311,46 @@ def pdf_row_pictures(raw: bytes, max_per_row: int = 4) -> dict:
                 continue
             try:
                 pic = im.image
-                if min(pic.size) < 40:
-                    continue                           # an icon or a rule, not a product
+                if min(pic.size) < 40 or _looks_like_code(pic):
+                    continue                           # an icon, a rule or a QR code, not a product
                 buf = io.BytesIO()
                 pic.convert("RGB").save(buf, "PNG")
             except Exception:
                 continue
             out.setdefault(n, []).append((box[3], buf.getvalue()))
     return {n: [b for _, b in sorted(v, key=lambda t: -t[0])] for n, v in out.items()}
+
+
+DATE_HEAD_RE = re.compile(r"\b(?:Invoice\s+)?Dated?\b\s*:?\s*(?:$|(?=\s{2,}))", re.I)
+DATE_VALUE_RE = re.compile(r"\d{1,2}[\-/.]\d{1,2}[\-/.]\d{2,4}|\d{1,2}[\s\-]+[A-Za-z]{3,9}[\s\-,]+\d{2,4}")
+
+
+def _docno_below(text: str, head_re=None, value_re=None) -> str:
+    """A value printed under its heading (Tally's boxes: "Invoice No. | e-Way Bill No. | Dated" over a row of
+    values): the value on the next line nearest the heading's column. Document numbers by default."""
+    head_re, value_re = head_re or DOCNO_HEAD_RE, value_re or DOCNO_VALUE_RE
+    rows = text.splitlines()
+    for i, ln in enumerate(rows[:-1]):
+        for m in head_re.finditer(ln):
+            vals = list(value_re.finditer(rows[i + 1]))
+            if vals:
+                best = min(vals, key=lambda v: abs(v.start() - m.start()))
+                if abs(best.start() - m.start()) <= 12:
+                    return best.group(0).strip(".-")
+    return ""
+
+
+def _looks_like_code(pic) -> bool:
+    """A QR code or barcode (e-invoice, e-way bill), not a product: square, nearly all black or white, much of it
+    black. Line drawings are mostly white, photos have mid-tones."""
+    w, h = pic.size
+    if not (0.85 <= w / max(h, 1) <= 1.18):
+        return False
+    g = pic.convert("L").resize((64, 64))
+    px = list(g.tobytes())
+    dark = sum(1 for v in px if v < 80) / len(px)
+    two_tone = sum(1 for v in px if v < 80 or v > 175) / len(px)
+    return two_tone >= 0.85 and 0.2 <= dark <= 0.8
 
 
 def _lone_numbers(text: str) -> list:
@@ -339,7 +385,9 @@ def read_text(text: str, lines: Optional[list] = None) -> dict:
     notes = []
     gstins = GSTIN_RE.findall(t)
     no = DOCNO_RE.search(t)
+    no_value = no.group(1).strip(".-") if no else _docno_below(t)
     dt = DATE_RE.search(t)
+    dt_value = iso_date(dt.group(1)) if dt else iso_date(_docno_below(t, DATE_HEAD_RE, DATE_VALUE_RE) or "")
     kind = "other"
     low = t.lower()
     for word, k in (("proforma", "proforma invoice"), ("purchase order", "purchase order"), ("tax invoice", "tax invoice"),
@@ -403,12 +451,12 @@ def read_text(text: str, lines: Optional[list] = None) -> dict:
         notes.append("No item rows could be read; add them by hand.")
     elif sub and abs(sum(ln["amount"] for ln in lines) - sub) > max(2.0, 0.01 * sub):
         notes.append("The item rows don't add up to the document's subtotal: check for a missed or split row.")
-    if not no:
+    if not no_value:
         notes.append("No document number found.")
-    if not dt:
+    if not dt_value:
         notes.append("No date found.")
     return {"vendor_name": _vendor_name(t), "vendor_gstin": gstins[0] if gstins else "", "document_type": kind,
-            "document_no": no.group(1).strip(".-") if no else "", "date": iso_date(dt.group(1)) if dt else "",
+            "document_no": no_value, "date": dt_value,
             "lines": lines, "subtotal": sub, "tax_total": tax, "grand_total": grand, "notes": notes}
 
 

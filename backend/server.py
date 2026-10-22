@@ -4522,6 +4522,11 @@ async def purchase_order_read(file: UploadFile = File(...), user: dict = Depends
         elif kind in po_reader.PDF_TYPES:
             text = await asyncio.to_thread(po_reader.pdf_text, raw)
             draft = po_reader.read_text(text)
+            if not draft["lines"] and text.strip():         # columns run together (Tally): read the laid-out text
+                laid = await asyncio.to_thread(po_reader.pdf_text, raw, True)
+                again = po_reader.read_text(laid)
+                if again["lines"]:
+                    draft, text = again, laid
             if not draft["lines"]:
                 if po_reader.ai_available():
                     draft, source = await po_reader.read_with_claude(raw, kind), "ai"

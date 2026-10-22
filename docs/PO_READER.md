@@ -64,6 +64,19 @@ other metadata.
 The product pictures beside each row come in with the PO (each line shows a small one). Receive goods then puts
 them on the stock item: see docs/PURCHASE_RECEIPT.md.
 
+### Tally invoices (tax invoice + e-way bill)
+
+Tally prints a row's numbers so close together that plain text extraction runs them into one
+("11,500.001,754.24185,750.00294018000"). When the plain text gives no item rows, the PDF is read again with its
+columns laid out as printed (pypdf layout mode). Then:
+- the "No. of Packs" column after the serial number is left out;
+- the HSN is the code just before the qty; an earlier 8-digit number is the item's own code and stays in the
+  description;
+- the invoice number and date printed under their headings ("Invoice No. | e-Way Bill No. | Dated" over a row of
+  values) are read from below; the e-way bill number is never the document number;
+- "Sub Total ( Tax Inclusive )" takes the rates back to before GST (see Excel below); IGST is read as the tax;
+- e-invoice / e-way bill QR codes are not product pictures (square, nearly all black and white).
+
 ## Excel and CSV
 
 A spreadsheet is read on the server; nothing leaves it. The busiest sheet of the workbook is used.
