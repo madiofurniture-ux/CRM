@@ -64,7 +64,12 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   connector key), `backend/tally_import.py` (validation/matching), "Tally →
   CRM" block in `server.py`. CRM inventory `qty` is the stock of record; Tally
   stock sits beside it as `tally_qty`. Tally invoices are read-only
-  (`source="tally"`). See `docs/TALLY_CONNECTOR.md`.
+  (`source="tally"`). Live link: `--live` mode (heartbeat `POST /tally/heartbeat`
+  → online / Tally open on Finance → Tally, change counters, "Refresh now"),
+  one-click `install_windows.bat` made on the Tally page (website copy built by
+  `frontend/scripts/copy-tally-connector.js`), supplier balances
+  (`tally_ledgers`) and purchase bills (`tally_purchases`, read-only, not P&L;
+  admin/accountant only). See `docs/TALLY_CONNECTOR.md`.
 - Inventory link: `GET /inventory/lookup` (product picker); quote lines carry
   `sku`; sales reserve stock, issued invoices issue it, cancelled ones return
   it; every movement goes through `_post_stock_move`, which keeps item `qty`

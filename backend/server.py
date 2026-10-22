@@ -29,7 +29,7 @@ from typing import List, Optional
 
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, UploadFile, File, Form, Header
 from fastapi.responses import JSONResponse, StreamingResponse, Response, FileResponse
-from pydantic import BaseModel, Field, ValidationError as PydanticValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError as PydanticValidationError
 from pymongo.errors import DuplicateKeyError
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
@@ -6765,8 +6765,12 @@ async def tally_connector_status(user: dict = Depends(get_current_user)):
         if row:
             last[kind] = row
     newest = max((r["at"] for r in last.values()), default="")
-    return {"key": key, "last_imports": last, "last_import_at": newest,
-            "stale": bool(key) and ti.stale(newest)}
+    from datetime import datetime, timezone
+    live = ti.live_status((key or {}).pop("heartbeat", None), datetime.now(timezone.utc)) if key else None
+    stale = bool(key) and (not live["connector_online"] if live and live["last_heartbeat_at"] else ti.stale(newest))
+    return {"key": key, "last_imports": last, "last_import_at": newest, "stale": stale, "live": live,
+            "sync_requested": bool((key or {}).pop("sync_requested_at", "")),
+            "can_see_suppliers": _can_see_vendor_names(user)}
 
 
 @api.get("/finance/tally/imports")
@@ -6787,7 +6791,8 @@ async def tally_ingest(payload: dict, x_tally_key: str = Header(default="")):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     handler = {"stock_items": _ingest_stock_items, "ledgers": _ingest_ledgers,
-               "sales_vouchers": _ingest_sales_vouchers, "receipts": _ingest_receipts}[kind]
+               "sales_vouchers": _ingest_sales_vouchers, "receipts": _ingest_receipts,
+               "vendor_ledgers": _ingest_vendor_ledgers, "purchase_vouchers": _ingest_purchase_vouchers}[kind]
     counts = {"created": 0, "updated": 0, "skipped": 0}
     await handler(records, user, counts, errors)
     at = now_iso()
@@ -6865,6 +6870,7 @@ async def _ingest_ledgers(records: list, user: dict, counts: dict, errors: list)
                 fill = {k: rec[k] for k in ("gstin", "address", "email", "phone") if rec.get(k) and not match.get(k)}
                 await db.customers.update_one(tenancy.scope({"id": match["id"]}, "customers", user),
                                               {"$set": {**tally_set, **fill}})
+                await _tally_ledger_mirror(rec, "debtor", match, user, now)
                 counts["updated"] += 1
                 continue
             doc = {"id": new_id(), "created_at": now, "name": rec["name"], "phone": rec["phone"],
@@ -6872,6 +6878,7 @@ async def _ingest_ledgers(records: list, user: dict, counts: dict, errors: list)
                    "division": "Furniture", "stage": "Active", "source": "tally", **tally_set}
             tenancy.stamp(doc, "customers", user)
             await db.customers.insert_one(dict(doc))
+            await _tally_ledger_mirror(rec, "debtor", doc, user, now)
             by_name[ti.name_key(rec["name"])] = doc
             if rec["gstin"]:
                 by_gstin[rec["gstin"]] = doc
@@ -7016,6 +7023,150 @@ async def _ingest_receipts(records: list, user: dict, counts: dict, errors: list
             counts["skipped"] += 1
     for inv_id in touched:
         await _sync_invoices(user, invoice_id=inv_id)
+
+
+async def _tally_ledger_mirror(rec: dict, side: str, linked: dict, user: dict, now: str) -> None:
+    """One row per Tally ledger in tally_ledgers (Customer / Supplier balances on the Tally page): the balance as Tally
+    has it, and the CRM record it matched. Keyed by side + name, so every refresh updates in place."""
+    key = ti.name_key(rec["name"])
+    balance = rec["outstanding"] if side == "debtor" else rec["payable"]
+    await db.tally_ledgers.update_one(
+        tenancy.scope({"side": side, "key": key}, "tally_ledgers", user),
+        {"$set": tenancy.stamp({"side": side, "key": key, "name": rec["name"], "gstin": rec["gstin"],
+                                "balance": balance, "linked_id": linked.get("id", ""),
+                                "linked_code": linked.get("code", ""), "synced_at": now}, "tally_ledgers", user),
+         "$setOnInsert": {"id": new_id(), "created_at": now}}, upsert=True)
+
+
+async def _ingest_vendor_ledgers(records: list, user: dict, counts: dict, errors: list) -> None:
+    """Sundry Creditors: what we owe each supplier goes on the matching vendor (GSTIN, then name) as tally_payable,
+    filling empty GSTIN / phone; suppliers not in Vendors are only listed (Tally has rent, power... under creditors
+    too), never added to the vendor master."""
+    vendors = await db.vendors.find(tenancy.scope({}, "vendors", user), {"_id": 0}).to_list(5000)
+    by_name, by_gstin = {}, {}
+    for v in vendors:
+        for n in (v.get("tally_ledger_name"), v.get("name")):
+            if n:
+                by_name.setdefault(ti.name_key(n), v)
+        if v.get("gstin"):
+            by_gstin.setdefault(str(v["gstin"]).upper(), v)
+    now = now_iso()
+    for rec in records:
+        try:
+            match = ti.match_customer(rec["name"], rec["gstin"], by_name, by_gstin)
+            if match:
+                fill = {k: rec[k] for k in ("gstin", "phone") if rec.get(k) and not match.get(k)}
+                await db.vendors.update_one(tenancy.scope({"id": match["id"]}, "vendors", user), {"$set": {
+                    "tally_ledger_name": rec["name"], "tally_payable": rec["payable"], "tally_synced_at": now, **fill}})
+                counts["updated"] += 1
+            else:
+                counts["skipped"] += 1
+            await _tally_ledger_mirror(rec, "creditor", match or {}, user, now)
+        except Exception as e:
+            errors.append(f"{rec.get('name', '?')}: {str(e)[:160]}")
+            counts["skipped"] += 1
+
+
+async def _ingest_purchase_vouchers(records: list, user: dict, counts: dict, errors: list) -> None:
+    """Purchase bills from Tally, kept as a read-only copy (tally_purchases, keyed by GUID). They are never stock and
+    never in the P&L, which takes purchases from the CRM's purchase orders; they sit beside them for checking."""
+    vendors = await db.vendors.find(tenancy.scope({}, "vendors", user), {"_id": 0, "id": 1, "name": 1, "code": 1,
+                                                                          "gstin": 1, "tally_ledger_name": 1}).to_list(5000)
+    by_name, by_gstin = {}, {}
+    for v in vendors:
+        for n in (v.get("tally_ledger_name"), v.get("name")):
+            if n:
+                by_name.setdefault(ti.name_key(n), v)
+        if v.get("gstin"):
+            by_gstin.setdefault(str(v["gstin"]).upper(), v)
+    now = now_iso()
+    for rec in records:
+        try:
+            vendor = ti.match_customer(rec["party"], rec["gstin"], by_name, by_gstin) or {}
+            owned = tenancy.scope({"guid": rec["guid"]}, "tally_purchases", user)
+            fields = {**rec, "vendor_id": vendor.get("id", ""), "vendor_code": vendor.get("code", ""),
+                      "source": "tally", "synced_at": now}
+            res = await db.tally_purchases.update_one(owned, {
+                "$set": tenancy.stamp(fields, "tally_purchases", user),
+                "$setOnInsert": {"id": new_id(), "created_at": now}}, upsert=True)
+            counts["created" if res.upserted_id else "updated"] += 1
+        except Exception as e:
+            errors.append(str(e)[:200])
+            counts["skipped"] += 1
+
+
+class TallyHeartbeat(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    mode: str = Field(default="", max_length=20)
+    version: str = Field(default="", max_length=20)
+    host: str = Field(default="", max_length=60)
+    interval_s: int = Field(default=60, ge=15, le=3600)
+    tally: dict = Field(default_factory=dict)
+    last_sync: dict = Field(default_factory=dict)
+
+
+@api.post("/tally/heartbeat")
+async def tally_heartbeat(payload: TallyHeartbeat, x_tally_key: str = Header(default="")):
+    """The live connector says it is running (every minute or two), whether it could read Tally, and how its last
+    refresh went. The answer tells it whether someone pressed "Refresh now" in the CRM."""
+    rec, _ = await _tally_connector_from_key(x_tally_key)
+    tally_state = payload.tally or {}
+    last = payload.last_sync or {}
+    hb = {"at": now_iso(), "mode": payload.mode, "version": payload.version, "host": payload.host,
+          "interval_s": payload.interval_s,
+          "tally": {"ok": bool(tally_state.get("ok")), "error": str(tally_state.get("error") or "")[:300],
+                    "company": str(tally_state.get("company") or "")[:120],
+                    "companies": [str(c)[:120] for c in (tally_state.get("companies") or [])][:10]},
+          "last_sync": {"at": str(last.get("at") or "")[:40], "ok": bool(last.get("ok")),
+                        "error": str(last.get("error") or "")[:300], "what": str(last.get("what") or "")[:60]}}
+    owned = {"id": rec["id"], "tenant_id": rec["tenant_id"]}
+    before = await db.tally_connector_keys.find_one_and_update(
+        owned, {"$set": {"heartbeat": hb, "last_used_at": hb["at"]}, "$unset": {"sync_requested_at": ""}})
+    return {"ok": True, "at": hb["at"], "sync_now": bool((before or {}).get("sync_requested_at"))}
+
+
+@api.post("/finance/tally/sync-now")
+async def tally_sync_now(user: dict = Depends(get_current_user)):
+    """Ask the live connector for a full refresh on its next heartbeat (within a minute or two)."""
+    await _require_permission("cashbook", "view", user)
+    res = await db.tally_connector_keys.update_one(tenancy.scope({"revoked": False}, "tally_connector_keys", user),
+                                                   {"$set": {"sync_requested_at": now_iso()}})
+    if not res.matched_count:
+        raise HTTPException(status_code=404, detail="No connector key yet: set up the connector first")
+    await _audit("tally_sync_requested", user, "refresh now")
+    return {"ok": True}
+
+
+@api.get("/finance/tally/balances")
+async def tally_balances(side: str = "debtor", user: dict = Depends(get_current_user)):
+    """Ledger balances as Tally has them: customers (Sundry Debtors) or suppliers (Sundry Creditors; admin and
+    accountant only, as supplier names are)."""
+    await _require_permission("cashbook", "view", user)
+    if side not in ("debtor", "creditor"):
+        raise HTTPException(status_code=400, detail="side must be debtor or creditor")
+    if side == "creditor" and not _can_see_vendor_names(user):
+        raise HTTPException(status_code=403, detail="Supplier balances are for admin and accounts")
+    rows = await db.tally_ledgers.find(tenancy.scope({"side": side}, "tally_ledgers", user),
+                                       {"_id": 0, "key": 0, "tenant_id": 0}).to_list(10000)
+    rows.sort(key=lambda r: -abs(r.get("balance") or 0))
+    return {"rows": rows, "total": lc.money(sum(r.get("balance") or 0 for r in rows))}
+
+
+@api.get("/finance/tally/purchases")
+async def tally_purchases_list(start: str = "", end: str = "", user: dict = Depends(get_current_user)):
+    """Purchase bills entered in Tally (read-only copy), newest first. Admin and accountant only: they carry
+    supplier names and landing prices."""
+    await _require_permission("cashbook", "view", user)
+    if not _can_see_vendor_names(user):
+        raise HTTPException(status_code=403, detail="Tally purchases are for admin and accounts")
+    q: dict = {}
+    if start or end:
+        q["date"] = {k: v for k, v in (("$gte", start), ("$lte", end)) if v}
+    rows = await db.tally_purchases.find(tenancy.scope(q, "tally_purchases", user),
+                                         {"_id": 0, "tenant_id": 0}).sort("date", -1).to_list(2000)
+    live = [r for r in rows if not r.get("cancelled")]
+    return {"rows": rows, "total": lc.money(sum(r.get("total") or 0 for r in live)),
+            "before_gst": lc.money(sum(r.get("subtotal") or 0 for r in live))}
 
 
 @api.get("/inventory/tally-compare")

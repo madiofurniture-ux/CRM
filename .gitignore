@@ -99,3 +99,6 @@ backend/uploads/
 
 # Generated per target by .github/workflows/deploy.yml; a committed copy would change Cloudflare project settings
 frontend/wrangler.toml
+
+# Copied from tools/tally_connector at build time (frontend/scripts/copy-tally-connector.js)
+frontend/public/downloads/tally-connector/

@@ -1,13 +1,39 @@
 # Tally → CRM: the MADIO Tally Connector
 
-The CRM refreshes itself from Tally every 15 minutes. Tally runs on the
+The CRM stays in step with Tally live, the way Livekeeping does: within a
+minute or two of a voucher or ledger being saved in Tally. Tally runs on the
 office computer, which the cloud CRM can't reach, so a small program on that
 computer does the work. It **reads** Tally's XML server locally and posts the
-data to the CRM over HTTPS. It never writes to Tally, and no port in the
-office network is opened to the internet.
+data to the CRM over HTTPS. No port in the office network is opened to the
+internet: the connector only makes outgoing calls.
 
 The other direction, **CRM → Tally**, now goes through the same connector:
 see "CRM → Tally: invoices and receipts" below.
+
+## The live link
+
+The connector runs in the background (`--live`), started with Windows. Every
+`live_seconds` (60) it:
+
+1. sends the CRM a **heartbeat**: it is running, and whether it could read Tally
+   (`POST /api/tally/heartbeat`). Finance → Tally shows **Connector online /
+   offline** (no heartbeat for three intervals, at least 3 minutes) and **Tally
+   open / not reachable** with Tally's reason (closed, company not open,
+   XML server off), plus the last refresh and whether it failed;
+2. sends anything queued for Tally (when `push_to_tally = yes`);
+3. asks Tally for the company's **alteration counters** (`AltMstId`,
+   `AltVchId`). They move whenever a master or voucher is saved. When they
+   move it re-sends the last `live_days` (3) of vouchers plus ledgers and stock.
+   If a Tally release does not report them, it looks every 5 minutes instead.
+4. Every `full_minutes` (30), or when someone presses **Refresh now** in the
+   CRM, it re-sends `days_back` (45) days. That also catches an edit to an older
+   voucher.
+
+Re-sending is always safe (everything is matched to what already arrived), so
+"too often" only costs a little bandwidth. One copy runs at a time (a lock on
+localhost port `lock_port`, 47931). The log rotates at 1 MB
+(`tally_connector.log`, 3 old copies kept). The heartbeat also keeps the CRM's
+Render service awake during office hours.
 
 ## What comes across
 
@@ -17,12 +43,46 @@ see "CRM → Tally: invoices and receipts" below.
 | Sundry Debtors ledgers | Customers. Matched by GSTIN, then name. Tally fills empty GSTIN/address/phone/email but never overwrites what the team keeps in the CRM. Tally's outstanding balance shows on the customer. |
 | Sales vouchers (last 45 days, re-sent each run) | Read-only invoices marked *from Tally*, keyed by Tally's GUID, so re-sending updates in place. A voucher number already used by an invoice raised in the CRM is reported, not merged. Tally sales don't move CRM stock. |
 | Receipt vouchers | Payments, one per bill reference (plus anything on account). They settle the matching Tally invoice. A receipt against an invoice raised **in the CRM** is kept unlinked and flagged, so the money isn't counted twice. Record those receipts in one place only. Cancelled receipts are removed. |
+| Sundry Creditors ledgers | **Supplier balances** (`tally_ledgers`, Finance → Tally). Matched to Vendors by GSTIN, then name. A matched vendor gets `tally_payable` (what we owe) and empty GSTIN/phone filled in. Unmatched creditors (rent, power…) are only listed, never added to Vendors. Admin and accountant only, like supplier names. |
+| Purchase vouchers | **Purchase bills**: a read-only copy (`tally_purchases`, keyed by GUID). Shows the supplier, their bill number (Tally's *Reference*), lines, GST and the matched vendor code. Not stock (receiving a PO moves CRM stock) and **not in the P&L**, which takes purchases from purchase orders: use it to check bills against POs. Admin and accountant only. |
+
+Customer ledgers also land in `tally_ledgers` as **Customer balances**.
 
 Every batch is logged: Finance → Tally → *Import log* shows what came in,
 what was skipped and why. The page warns when nothing has arrived for two
 hours.
 
-## Setting it up (once, on the Tally computer, about 15 minutes)
+## Setting it up: one click
+
+1. **Enable Tally's XML server.** TallyPrime: Help (F1) → Settings →
+   Connectivity → *Client/Server configuration* → TallyPrime acts as **Both**
+   (or Server), Port **9000**. Keep the company open.
+2. In the CRM: Finance → Tally → **Set up on the Tally computer**. Type the
+   company name as Tally shows it (or leave it blank for the company that is
+   open) and press **Download setup**. That makes a new connector key (the old
+   one stops working) and downloads `MADIO-Tally-Setup.bat`, with the CRM
+   address and key filled in.
+3. On the Tally computer, double-click the file. It:
+   - finds Python 3.9+, or installs Python 3.12 for that Windows user with winget;
+   - downloads the connector from the CRM website (`/downloads/tally-connector/`);
+   - writes `tally_connector.ini` in `%LOCALAPPDATA%\MADIO\TallyConnector`;
+   - runs `--check`;
+   - starts the connector hidden and adds it to the user's Startup folder.
+
+   No administrator rights are needed. Delete the downloaded file afterwards: it
+   holds the key.
+4. Within a minute or two the CRM shows **Connector online · Tally open**.
+
+Run the setup again to update the connector. `uninstall_windows.bat` (in the
+same folder on the website and in `tools/tally_connector`) stops it and takes
+it out of Startup. If the older *Task Scheduler `--once`* job from the manual
+setup exists, delete it: the live connector replaces it.
+
+The website copy comes from `tools/tally_connector` at every frontend build
+(`frontend/scripts/copy-tally-connector.js`, run by `npm run build`). It is not
+committed twice.
+
+## Setting it up by hand (once, on the Tally computer, about 15 minutes)
 
 1. **Enable Tally's XML server.** TallyPrime: Help (F1) → Settings →
    Connectivity → *Client/Server configuration* → TallyPrime acts as **Both**
@@ -41,11 +101,11 @@ hours.
    It should report *Tally OK* and *CRM OK*.
 7. **First refresh.** `python madio_tally_connector.py --once`, then check
    Finance → Tally → Import log and Inventory → Tally vs CRM stock.
-8. **Schedule it.** Windows Task Scheduler → Create Task → Trigger: daily,
-   repeat every **15 minutes** indefinitely → Action: *Start a program*
-   `python` with arguments `madio_tally_connector.py --once` and *Start in*
-   `C:\MADIO\tally_connector`. Tick *Run whether user is logged on or not*.
-   Tally must be running for refreshes to succeed.
+8. **Keep it running.** Double-click `install_windows.bat` in that folder (it
+   uses the `tally_connector.ini` beside it), or start
+   `pythonw madio_tally_connector.py --live` from the Startup folder yourself.
+   The older way (Task Scheduler running `--once` every 15 minutes) still works,
+   but the CRM then shows no online / offline status.
 
 The connector writes `tally_connector.log` next to itself.
 
@@ -62,11 +122,16 @@ The connector writes `tally_connector.log` next to itself.
 - Re-sending is always safe: stock, ledgers, invoices and receipts are
   matched to what already arrived.
 
-Code: `tools/tally_connector/madio_tally_connector.py` (connector),
-`backend/tally_import.py` (validation and matching), "Tally → CRM" block in
-`backend/server.py` (`POST /api/tally/ingest`, connector key, import log,
-`/inventory/tally-compare`, `/inventory/{sku}/accept-tally-qty`).
-Tests: `test_tally_import.py`, `test_tally_connector.py`.
+Code: `tools/tally_connector/madio_tally_connector.py` (connector, `--live`),
+`install_windows.bat` / `uninstall_windows.bat` (one file each: a batch file
+that runs the PowerShell after it), `backend/tally_import.py` (validation,
+matching, `live_status`), "Tally → CRM" block in `backend/server.py`
+(`POST /api/tally/ingest`, `POST /api/tally/heartbeat`, connector key, import
+log, `POST /finance/tally/sync-now`, `GET /finance/tally/balances`,
+`GET /finance/tally/purchases`, `/inventory/tally-compare`,
+`/inventory/{sku}/accept-tally-qty`). Screen: `TallyConnectorPanel`,
+`finance/TallyBalancesPanel`.
+Tests: `test_tally_import.py`, `test_tally_connector.py`, `test_tally_live.py`.
 
 ## CRM → Tally: invoices and receipts
 
@@ -111,6 +176,7 @@ live Tally**: queue one invoice first and check it in Tally before queueing a mo
 
 ## Livekeeping
 
-Livekeeping is a mobile view of Tally: it reads the Tally company itself. No public Livekeeping API was found to post to,
-so the CRM does not talk to Livekeeping directly. Anything the connector puts into Tally (and everything Tally already has)
-appears in Livekeeping after its own sync. If Livekeeping offers you a partner API later, it can be added beside this.
+Livekeeping is a mobile view of Tally: its own connector on the Tally computer syncs the company to its cloud. No public
+Livekeeping API was found to read from or post to, so the CRM does not talk to Livekeeping. It runs its own live connector
+beside Livekeeping's, the same way: both read the same Tally, so the two never conflict. Anything the CRM puts into
+Tally appears in Livekeeping after its next sync. If Livekeeping offers a partner API later, it can be added beside this.

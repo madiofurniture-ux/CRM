@@ -4,7 +4,8 @@ Runs on the office computer where Tally (TallyPrime or Tally.ERP 9) is open.
 By default it READS from Tally only:
 
   1. asks Tally (its XML server, normally http://localhost:9000) for stock
-     items, Sundry Debtor ledgers, and recent Sales and Receipt vouchers;
+     items, Sundry Debtor and Sundry Creditor ledgers, and recent Sales,
+     Receipt and Purchase vouchers;
   2. turns Tally's XML into plain records;
   3. posts them to the CRM over HTTPS with the company's connector key.
 
@@ -18,9 +19,17 @@ Nothing in the office network is opened to the internet: the connector only
 makes outgoing calls. Standard library only (Python 3.9+), so the PC needs
 nothing installed beyond Python.
 
+    python madio_tally_connector.py --live      # always on: watches Tally every minute (what the installer sets up)
     python madio_tally_connector.py --once      # one refresh (use with Task Scheduler)
     python madio_tally_connector.py --loop      # refresh every N minutes until stopped
     python madio_tally_connector.py --check     # test Tally and CRM connections, send nothing
+
+Live mode: every live_seconds it tells the CRM it is running and whether
+Tally is open (the CRM shows Tally online / offline), sends anything queued
+for Tally, and asks Tally for the company's alteration counters. When they
+move (a voucher or master was entered or changed) it re-sends the last
+live_days of vouchers plus ledgers and stock; every full_minutes, or when
+someone presses "Refresh now" in the CRM, it re-sends days_back days.
 
 Settings come from tally_connector.ini next to this file (see the example).
 """
@@ -30,17 +39,21 @@ import argparse
 import configparser
 import json
 import logging
+import logging.handlers
 import re
+import socket
 import sys
 import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+VERSION = "2.0"
 HERE = Path(__file__).resolve().parent
 BATCH = 500
+ALL_KINDS = "stock_items,ledgers,sales_vouchers,receipts,vendor_ledgers,purchase_vouchers"
 log = logging.getLogger("madio-tally")
 
 
@@ -59,9 +72,13 @@ def load_settings(path: Path) -> dict:
         "company": str(s.get("company", "")).strip(),
         "days_back": int(s.get("days_back", "45")),
         "interval_minutes": int(s.get("interval_minutes", "15")),
-        "kinds": [k.strip() for k in str(s.get("kinds", "stock_items,ledgers,sales_vouchers,receipts")).split(",")
-                  if k.strip()],
+        "kinds": [k.strip() for k in str(s.get("kinds", ALL_KINDS)).split(",") if k.strip()],
         "debtor_group": str(s.get("debtor_group", "Sundry Debtors")).strip(),
+        "creditor_group": str(s.get("creditor_group", "Sundry Creditors")).strip(),
+        "live_seconds": max(30, int(s.get("live_seconds", "60"))),
+        "live_days": max(1, int(s.get("live_days", "3"))),
+        "full_minutes": max(5, int(s.get("full_minutes", "30"))),
+        "lock_port": int(s.get("lock_port", "47931")),
         "push_to_tally": str(s.get("push_to_tally", "no")).strip().lower() in ("yes", "true", "1", "on"),
     }
     if not out["crm_url"].startswith("https://") and "localhost" not in out["crm_url"]:
@@ -111,6 +128,12 @@ def stock_items_request(company: str) -> str:
         "PartNo", "MailingName", "GSTDetails", "HSNDetails"], company)
 
 
+def company_state_request() -> str:
+    """The companies open in Tally with their alteration counters: AltMstId moves when a master (ledger, stock item)
+    is created or changed, AltVchId when a voucher is. Cheap enough to ask every minute."""
+    return collection_request("MadioCrmCompanies", "Company", ["Name", "AltMstId", "AltVchId"])
+
+
 def ledgers_request(company: str, group: str) -> str:
     return collection_request("MadioCrmDebtors", "Ledger", [
         "Name", "Parent", "ClosingBalance", "Address", "LedStateName", "StateName", "PartyGSTIN",
@@ -123,6 +146,15 @@ def vouchers_request(company: str, from_date: date, to_date: date) -> str:
         "PlaceOfSupply", "IsCancelled", "Narration", "Amount", "AllInventoryEntries", "AllLedgerEntries",
         "LedgerEntries", "InventoryEntries"], company,
         filters={"MadioSalesOrReceipt": "$$IsSales:$VoucherTypeName OR $$IsReceipt:$VoucherTypeName"},
+        from_date=from_date.strftime("%Y%m%d"), to_date=to_date.strftime("%Y%m%d"))
+
+
+def purchases_request(company: str, from_date: date, to_date: date) -> str:
+    return collection_request("MadioCrmPurchases", "Voucher", [
+        "GUID", "VoucherNumber", "Date", "VoucherTypeName", "PartyLedgerName", "PartyGSTIN", "Reference",
+        "ReferenceDate", "IsCancelled", "Narration", "Amount", "AllInventoryEntries", "AllLedgerEntries",
+        "LedgerEntries", "InventoryEntries"], company,
+        filters={"MadioPurchase": "$$IsPurchase:$VoucherTypeName"},
         from_date=from_date.strftime("%Y%m%d"), to_date=to_date.strftime("%Y%m%d"))
 
 
@@ -232,6 +264,15 @@ def parse_ledgers(root: ET.Element) -> list[dict]:
     return out
 
 
+def parse_companies(root: ET.Element) -> list[dict]:
+    out = []
+    for c in _all(root, "COMPANY"):
+        name = c.get("NAME") or _direct(c, "NAME")
+        if name:
+            out.append({"name": name, "alt_mst": _direct(c, "ALTMSTID"), "alt_vch": _direct(c, "ALTVCHID")})
+    return out
+
+
 def _tally_bool(text: str) -> bool:
     return str(text or "").strip().lower() in ("yes", "true", "1")
 
@@ -258,34 +299,52 @@ def parse_vouchers(root: ET.Element, debtor_names: set | None = None) -> tuple[l
             mode = next((_direct(e, "LEDGERNAME") for e in ledger_entries if _direct(e, "LEDGERNAME") != party), "")
             receipts.append({**base, "amount": amount, "bill_refs": refs, "mode": mode})
             continue
-        lines = []
-        for ie in _all(v, "ALLINVENTORYENTRIES.LIST") or _all(v, "INVENTORYENTRIES.LIST"):
-            lines.append({"item": _direct(ie, "STOCKITEMNAME"),
-                          "qty": _num(_direct(ie, "BILLEDQTY") or _direct(ie, "ACTUALQTY")),
-                          "rate": _num(_direct(ie, "RATE")), "amount": abs(_num(_direct(ie, "AMOUNT"))),
-                          "unit": re.sub(r"[\d.,\-\s]", "", _direct(ie, "BILLEDQTY")),
-                          "hsn": _t(ie, "HSNCODE"), "gst_pct": _t(ie, "IGSTRATE", "GSTRATE")})
-        taxes = {"cgst": 0.0, "sgst": 0.0, "igst": 0.0}
-        total = 0.0
-        for e in ledger_entries:
-            name, amt = _direct(e, "LEDGERNAME"), abs(_num(_direct(e, "AMOUNT")))
-            low = name.lower()
-            if name == party:
-                total = amt
-            elif "cgst" in low or "central tax" in low:
-                taxes["cgst"] += amt
-            elif "sgst" in low or "utgst" in low or "state tax" in low:
-                taxes["sgst"] += amt
-            elif "igst" in low or "integrated tax" in low:
-                taxes["igst"] += amt
-        if not total:
-            total = abs(_num(_direct(v, "AMOUNT")))
-        subtotal = sum(l["amount"] for l in lines) or round(total - sum(taxes.values()), 2)
-        sales.append({**base, "party_gstin": _direct(v, "PARTYGSTIN"),
-                      "place_of_supply": _direct(v, "PLACEOFSUPPLY"), "lines": lines,
-                      "subtotal": round(subtotal, 2), **{k: round(x, 2) for k, x in taxes.items()},
-                      "total": round(total, 2)})
+        sales.append({**base, **_trade(v, ledger_entries, party),
+                      "place_of_supply": _direct(v, "PLACEOFSUPPLY")})
     return sales, receipts
+
+
+def _trade(v: ET.Element, ledger_entries: list, party: str) -> dict:
+    """Item lines, GST split and totals of a sales or purchase voucher."""
+    lines = []
+    for ie in _all(v, "ALLINVENTORYENTRIES.LIST") or _all(v, "INVENTORYENTRIES.LIST"):
+        lines.append({"item": _direct(ie, "STOCKITEMNAME"),
+                      "qty": _num(_direct(ie, "BILLEDQTY") or _direct(ie, "ACTUALQTY")),
+                      "rate": _num(_direct(ie, "RATE")), "amount": abs(_num(_direct(ie, "AMOUNT"))),
+                      "unit": re.sub(r"[\d.,\-\s]", "", _direct(ie, "BILLEDQTY")),
+                      "hsn": _t(ie, "HSNCODE"), "gst_pct": _t(ie, "IGSTRATE", "GSTRATE")})
+    taxes = {"cgst": 0.0, "sgst": 0.0, "igst": 0.0}
+    total = 0.0
+    for e in ledger_entries:
+        name, amt = _direct(e, "LEDGERNAME"), abs(_num(_direct(e, "AMOUNT")))
+        low = name.lower()
+        if name == party:
+            total = amt
+        elif "cgst" in low or "central tax" in low:
+            taxes["cgst"] += amt
+        elif "sgst" in low or "utgst" in low or "state tax" in low:
+            taxes["sgst"] += amt
+        elif "igst" in low or "integrated tax" in low:
+            taxes["igst"] += amt
+    if not total:
+        total = abs(_num(_direct(v, "AMOUNT")))
+    subtotal = sum(l["amount"] for l in lines) or round(total - sum(taxes.values()), 2)
+    return {"party_gstin": _direct(v, "PARTYGSTIN"), "lines": lines, "subtotal": round(subtotal, 2),
+            **{k: round(x, 2) for k, x in taxes.items()}, "total": round(total, 2)}
+
+
+def parse_purchases(root: ET.Element) -> list[dict]:
+    """Purchase vouchers (one export filtered to purchase types): supplier, their bill number (Reference), lines, GST."""
+    out = []
+    for v in _all(root, "VOUCHER"):
+        party = _direct(v, "PARTYLEDGERNAME")
+        ledger_entries = _all(v, "ALLLEDGERENTRIES.LIST") or _all(v, "LEDGERENTRIES.LIST")
+        out.append({"guid": _direct(v, "GUID"), "voucher_no": _direct(v, "VOUCHERNUMBER"), "date": _direct(v, "DATE"),
+                    "voucher_type": (v.get("VCHTYPE") or _direct(v, "VOUCHERTYPENAME")).strip(), "party": party,
+                    "reference": _direct(v, "REFERENCE"), "reference_date": _direct(v, "REFERENCEDATE"),
+                    "cancelled": _tally_bool(_direct(v, "ISCANCELLED")), "narration": _direct(v, "NARRATION"),
+                    **_trade(v, ledger_entries, party)})
+    return out
 
 
 # ─────────────────────────────── CRM side ────────────────────────────────
@@ -314,6 +373,34 @@ def _crm(settings: dict, method: str, path: str, body: dict | None = None) -> di
                                           "User-Agent": "MADIO-Tally-Connector/1.1"})
     with urllib.request.urlopen(req, timeout=120) as resp:
         return json.loads(resp.read().decode("utf-8") or "{}")
+
+
+def heartbeat(settings: dict, state: dict, last_sync: dict) -> dict:
+    """Tell the CRM the connector is running and whether Tally is open. The answer says whether someone asked for a
+    refresh now."""
+    tally_state = {k: state.get(k) for k in ("ok", "error", "company", "companies")}
+    return _crm(settings, "POST", "/tally/heartbeat", {
+        "mode": "live", "version": VERSION, "host": socket.gethostname()[:60],
+        "interval_s": settings["live_seconds"], "tally": tally_state, "last_sync": last_sync})
+
+
+def tally_state(settings: dict) -> dict:
+    """Is Tally open with our company loaded? Plus that company's alteration counters."""
+    try:
+        companies = parse_companies(ask_tally(settings["tally_url"], company_state_request(), timeout=20))
+    except (urllib.error.URLError, ConnectionError, TimeoutError, socket.timeout):
+        return {"ok": False, "error": f"Tally is closed, or its XML server is off ({settings['tally_url']})"}
+    except Exception as e:
+        return {"ok": False, "error": f"Tally did not answer properly ({settings['tally_url']}): {e}"}
+    names = [c["name"] for c in companies]
+    want = settings["company"].strip().lower()
+    pick = next((c for c in companies if c["name"].strip().lower() == want), None) if want else \
+        (companies[0] if companies else None)
+    if not pick:
+        return {"ok": False, "companies": names,
+                "error": (f"Company '{settings['company']}' is not open in Tally" if want else "No company open in Tally")
+                + (f" (open: {', '.join(names)})" if names else "")}
+    return {"ok": True, "company": pick["name"], "companies": names, "alt_mst": pick["alt_mst"], "alt_vch": pick["alt_vch"]}
 
 
 def tally_import_reply(body: str) -> tuple[bool, str]:
@@ -354,27 +441,121 @@ def push_outbox(settings: dict) -> dict:
     return done
 
 
-def refresh(settings: dict) -> dict:
+def refresh(settings: dict, days: int | None = None, push: bool = True) -> dict:
+    """Read Tally and send what the settings' kinds name. `days` = how far back vouchers go (default days_back)."""
     company, url = settings["company"], settings["tally_url"]
     summary: dict = {}
-    if settings.get("push_to_tally"):
+    if push and settings.get("push_to_tally"):
         summary["pushed"] = push_outbox(settings)   # before reading back, so this run's own vouchers are recognised
     kinds = settings["kinds"]
+    today = date.today()
+    since = today - timedelta(days=days or settings["days_back"])
     if "stock_items" in kinds:
         items = parse_stock_items(ask_tally(url, stock_items_request(company)))
         summary["stock_items"] = send(settings, "stock_items", items)
     if "ledgers" in kinds:
         ledgers = parse_ledgers(ask_tally(url, ledgers_request(company, settings["debtor_group"])))
         summary["ledgers"] = send(settings, "ledgers", ledgers)
+    if "vendor_ledgers" in kinds:
+        creditors = parse_ledgers(ask_tally(url, ledgers_request(company, settings["creditor_group"])))
+        summary["vendor_ledgers"] = send(settings, "vendor_ledgers", creditors)
     if "sales_vouchers" in kinds or "receipts" in kinds:
-        today = date.today()
-        root = ask_tally(url, vouchers_request(company, today - timedelta(days=settings["days_back"]), today))
-        sales, receipts = parse_vouchers(root)
+        sales, receipts = parse_vouchers(ask_tally(url, vouchers_request(company, since, today)))
         if "sales_vouchers" in kinds:
             summary["sales_vouchers"] = send(settings, "sales_vouchers", sales)
         if "receipts" in kinds:
             summary["receipts"] = send(settings, "receipts", receipts)
+    if "purchase_vouchers" in kinds:
+        purchases = parse_purchases(ask_tally(url, purchases_request(company, since, today)))
+        summary["purchase_vouchers"] = send(settings, "purchase_vouchers", purchases)
     return summary
+
+
+def log_summary(summary: dict) -> None:
+    for kind, results in summary.items():
+        if kind == "pushed":
+            log.info("To Tally: %s sent, %s failed", results.get("sent"), results.get("failed"))
+            continue
+        for r in results:
+            log.info("%s: %s new, %s updated, %s skipped, %s errors", kind, r.get("created"),
+                     r.get("updated"), r.get("skipped"), r.get("error_count"))
+            for err in r.get("errors") or []:
+                log.warning("%s: %s", kind, err)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def single_instance(port: int):
+    """A socket on localhost held for the life of the process: a second copy (Startup + a manual start) exits."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", port))
+    except OSError:
+        sock.close()
+        return None
+    return sock
+
+
+def live(settings: dict, max_cycles: int | None = None, sleep=time.sleep) -> int:
+    """Always-on mode. See the module docstring."""
+    lock = single_instance(settings["lock_port"])
+    if lock is None:
+        log.info("Another copy of the connector is already running; this one exits.")
+        return 0
+    log.info("MADIO Tally Connector %s live: every %ss, recent %s day(s), full refresh every %s min",
+             VERSION, settings["live_seconds"], settings["live_days"], settings["full_minutes"])
+    last_ids, last_full, last_try, last_sync = None, 0.0, 0.0, {}
+    cycles = 0
+    try:
+        while max_cycles is None or cycles < max_cycles:
+            cycles += 1
+            started = time.time()
+            state = tally_state(settings)
+            try:
+                reply = heartbeat(settings, state, last_sync)
+            except Exception as e:                       # CRM asleep or offline: keep watching Tally
+                log.warning("CRM not reachable for the heartbeat: %s", e)
+                reply = {}
+            if state["ok"]:
+                if settings.get("push_to_tally"):
+                    try:
+                        pushed = push_outbox(settings)
+                        if pushed["sent"] or pushed["failed"]:
+                            log_summary({"pushed": pushed})
+                    except Exception as e:
+                        log.warning("Sending to Tally failed: %s", e)
+                ids = (state.get("alt_mst") or "", state.get("alt_vch") or "")
+                full_due = reply.get("sync_now") or started - last_full >= settings["full_minutes"] * 60
+                if any(ids):
+                    changed = ids != last_ids
+                else:                                     # Tally didn't give counters: look every 5 minutes
+                    changed = started - last_try >= 300
+                if full_due or changed:
+                    what = "full" if full_due else "changes"
+                    last_try = started
+                    try:
+                        log_summary(refresh(settings, days=None if full_due else settings["live_days"], push=False))
+                        last_sync = {"at": _now_iso(), "ok": True, "what": what}
+                        last_ids = ids
+                        if full_due:
+                            last_full = started
+                    except Exception as e:
+                        log.error("Refresh failed: %s", e)
+                        last_sync = {"at": _now_iso(), "ok": False, "what": what, "error": str(e)[:300]}
+                    try:
+                        heartbeat(settings, state, last_sync)    # so the CRM shows the result straight away
+                    except Exception:
+                        pass
+            elif state.get("error"):
+                log.info("Waiting for Tally: %s", state["error"])
+            if max_cycles is not None and cycles >= max_cycles:
+                break
+            sleep(max(5.0, settings["live_seconds"] - (time.time() - started)))
+    finally:
+        lock.close()
+    return 0
 
 
 def check(settings: dict) -> int:
@@ -399,25 +580,24 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Refresh the MADIO CRM from Tally.")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--once", action="store_true", help="one refresh, then exit (default)")
+    mode.add_argument("--live", action="store_true", help="always on: watch Tally every live_seconds")
     mode.add_argument("--loop", action="store_true", help="refresh every interval_minutes until stopped")
     mode.add_argument("--check", action="store_true", help="test Tally and CRM connections only")
     ap.add_argument("--config", default=str(HERE / "tally_connector.ini"))
     args = ap.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
-                        handlers=[logging.StreamHandler(sys.stdout),
-                                  logging.FileHandler(HERE / "tally_connector.log", encoding="utf-8")])
+    handlers: list = [logging.handlers.RotatingFileHandler(HERE / "tally_connector.log", maxBytes=1_000_000,
+                                                           backupCount=3, encoding="utf-8")]
+    if sys.stdout is not None:                       # pythonw (the installed, windowless copy) has no console
+        handlers.append(logging.StreamHandler(sys.stdout))
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=handlers)
     settings = load_settings(Path(args.config))
     if args.check:
         return check(settings)
+    if args.live:
+        return live(settings)
     while True:
         try:
-            summary = refresh(settings)
-            for kind, results in summary.items():
-                for r in results:
-                    log.info("%s: %s new, %s updated, %s skipped, %s errors", kind, r.get("created"),
-                             r.get("updated"), r.get("skipped"), r.get("error_count"))
-                    for err in r.get("errors") or []:
-                        log.warning("%s: %s", kind, err)
+            log_summary(refresh(settings))
             status = 0
         except Exception as e:
             log.error("Refresh failed: %s", e)

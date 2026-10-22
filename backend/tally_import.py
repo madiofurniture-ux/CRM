@@ -14,6 +14,13 @@ from Tally's own XML export:
   sales_vouchers  Sales invoices raised in Tally. They become read-only
                   invoices in the CRM (source="tally"), keyed by Tally GUID.
   receipts        Receipt vouchers, split per bill reference, keyed by GUID.
+  vendor_ledgers  Sundry Creditors: supplier details and what we owe them.
+  purchase_vouchers  Purchase bills entered in Tally: a read-only copy
+                  (tally_purchases), never stock and never in the P&L, which
+                  takes purchases from the CRM's own purchase orders.
+
+The live connector also posts a heartbeat (Tally open or not, change
+counters); live_status() reads it into online / offline.
 
 Every function here raises ValueError with a message fit for the import
 log, so one bad record is reported and skipped instead of failing a batch.
@@ -26,7 +33,7 @@ from typing import Any, Optional
 
 import lifecycle as lc
 
-KINDS = ("stock_items", "ledgers", "sales_vouchers", "receipts")
+KINDS = ("stock_items", "ledgers", "sales_vouchers", "receipts", "vendor_ledgers", "purchase_vouchers")
 MAX_BATCH = 2000
 
 
@@ -106,16 +113,15 @@ def ledger(raw: dict) -> dict:
     }
 
 
-def sales_voucher(raw: dict) -> dict:
-    guid = _s(raw.get("guid"), 120)
-    if not guid:
-        raise ValueError("sales voucher without a GUID")
-    number = _s(raw.get("voucher_no"), 60)
-    if not number:
-        raise ValueError(f"sales voucher {guid} without a number")
-    party = _s(raw.get("party"))
-    if not party:
-        raise ValueError(f"sales voucher {number} without a party")
+def vendor_ledger(raw: dict) -> dict:
+    """A Sundry Creditors ledger. The connector sends every balance as Dr = positive, so what we owe a supplier (Cr)
+    arrives negative: `payable` turns it round (positive = we owe them, negative = advance paid to them)."""
+    rec = ledger(raw)
+    rec["payable"] = -rec.pop("outstanding")
+    return rec
+
+
+def _lines(raw: dict) -> list[dict]:
     lines = []
     for ln in raw.get("lines") or []:
         qty, rate, amount = _num(ln.get("qty")), _num(ln.get("rate")), _num(ln.get("amount"))
@@ -126,6 +132,46 @@ def sales_voucher(raw: dict) -> dict:
             "qty": qty or 1, "rate": rate, "unit": _s(ln.get("unit"), 20), "hsn": _s(ln.get("hsn"), 20),
             "tax_pct": _num(ln.get("gst_pct")), "discount_pct": 0, "sku": "",
         })
+    return lines
+
+
+def purchase_voucher(raw: dict) -> dict:
+    guid = _s(raw.get("guid"), 120)
+    if not guid:
+        raise ValueError("purchase voucher without a GUID")
+    party = _s(raw.get("party"))
+    ref = _s(raw.get("reference"), 60)
+    number = _s(raw.get("voucher_no"), 60) or ref
+    if not party:
+        raise ValueError(f"purchase voucher {number or guid} without a supplier")
+    cgst, sgst, igst = _num(raw.get("cgst")), _num(raw.get("sgst")), _num(raw.get("igst"))
+    total = _num(raw.get("total"))
+    if total <= 0:
+        raise ValueError(f"purchase voucher {number or guid} has no amount")
+    lines = _lines(raw)
+    for ln in lines:
+        ln["amount"] = lc.money(ln["qty"] * ln["rate"])
+    return {
+        "guid": guid, "voucher_no": number, "supplier_ref": ref, "date": tally_date(raw.get("date")),
+        "supplier_ref_date": tally_date(raw["reference_date"]) if _s(raw.get("reference_date")) else "",
+        "party": party, "gstin": _s(raw.get("party_gstin"), 20).upper(), "lines": lines,
+        "subtotal": _num(raw.get("subtotal")) or round(total - cgst - sgst - igst, 2),
+        "cgst": cgst, "sgst": sgst, "igst": igst, "total": total, "cancelled": bool(raw.get("cancelled")),
+        "narration": _s(raw.get("narration"), 500), "voucher_type": _s(raw.get("voucher_type"), 60),
+    }
+
+
+def sales_voucher(raw: dict) -> dict:
+    guid = _s(raw.get("guid"), 120)
+    if not guid:
+        raise ValueError("sales voucher without a GUID")
+    number = _s(raw.get("voucher_no"), 60)
+    if not number:
+        raise ValueError(f"sales voucher {guid} without a number")
+    party = _s(raw.get("party"))
+    if not party:
+        raise ValueError(f"sales voucher {number} without a party")
+    lines = _lines(raw)
     cgst, sgst, igst = _num(raw.get("cgst")), _num(raw.get("sgst")), _num(raw.get("igst"))
     total = _num(raw.get("total"))
     subtotal = _num(raw.get("subtotal")) or round(total - cgst - sgst - igst, 2)
@@ -167,7 +213,8 @@ def receipt(raw: dict) -> list[dict]:
     return rows
 
 
-VALIDATORS = {"stock_items": stock_item, "ledgers": ledger, "sales_vouchers": sales_voucher}
+VALIDATORS = {"stock_items": stock_item, "ledgers": ledger, "sales_vouchers": sales_voucher,
+              "vendor_ledgers": vendor_ledger, "purchase_vouchers": purchase_voucher}
 
 
 def validate_batch(kind: str, items: Any) -> tuple[list, list[str]]:
@@ -214,5 +261,35 @@ def stale(last: Optional[str], hours: int = 2) -> bool:
     return (now - then).total_seconds() > hours * 3600
 
 
+def _age_seconds(at: Optional[str], now: datetime) -> Optional[float]:
+    try:
+        then = datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if then.tzinfo is None and now.tzinfo is not None:
+        now = now.replace(tzinfo=None)
+    return (now - then).total_seconds()
+
+
+def live_status(heartbeat: Optional[dict], now: datetime) -> dict:
+    """Online / offline from the connector's last heartbeat. The connector counts as online while its heartbeat is
+    younger than three of its own intervals (at least three minutes); Tally counts as open when the connector is online
+    and could read Tally on that heartbeat."""
+    hb = heartbeat or {}
+    interval = max(15, min(int(hb.get("interval_s") or 60), 3600))
+    age = _age_seconds(hb.get("at"), now) if hb.get("at") else None
+    online = age is not None and age <= max(180, 3 * interval)
+    tally = hb.get("tally") or {}
+    return {
+        "mode": hb.get("mode") or "",
+        "connector_online": online,
+        "tally_online": online and bool(tally.get("ok")),
+        "tally_error": "" if tally.get("ok") else _s(tally.get("error"), 300),
+        "company": _s(tally.get("company"), 120), "companies": [_s(c, 120) for c in (tally.get("companies") or [])][:10],
+        "last_heartbeat_at": hb.get("at") or "", "interval_s": interval, "host": _s(hb.get("host"), 60),
+        "version": _s(hb.get("version"), 20), "last_sync": hb.get("last_sync") or {},
+    }
+
+
 __all__ = ["KINDS", "validate_batch", "tally_date", "name_key", "sku_for", "match_item",
-           "match_customer", "stale"]
+           "match_customer", "stale", "live_status"]

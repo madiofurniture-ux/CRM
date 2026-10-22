@@ -11,3 +11,7 @@
 
 /index.html
   Cache-Control: no-cache, no-store, must-revalidate
+
+# The Tally connector setup downloads these: always the current version.
+/downloads/*
+  Cache-Control: no-cache

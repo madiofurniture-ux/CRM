@@ -4,6 +4,8 @@ import EmptyState from "@/components/EmptyState";
 import TallyConnectorPanel from "@/components/TallyConnectorPanel";
 import CurrencyInput from "@/components/CurrencyInput";
 import TallyPushPanel from "@/components/finance/TallyPushPanel";
+import TallyBalancesPanel from "@/components/finance/TallyBalancesPanel";
+import { useAuth } from "@/context/AuthContext";
 import api, { formatApiError } from "@/lib/api";
 import { inrFull, todayIST } from "@/lib/format";
 import { toast } from "sonner";
@@ -36,6 +38,7 @@ const emptyForm = {
 };
 
 export default function TallyLedger() {
+  const { user } = useAuth();
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState("review");
@@ -160,6 +163,7 @@ export default function TallyLedger() {
 
       <div className="p-6 space-y-6" data-testid="tally-ledger-page">
         <TallyConnectorPanel />
+        <TallyBalancesPanel canSeeSuppliers={["admin", "accountant"].includes(user?.role)} />
         <TallyPushPanel />
         {/* Tabs + actions */}
         <div className="bg-white border border-[var(--border)] rounded-2xl p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
