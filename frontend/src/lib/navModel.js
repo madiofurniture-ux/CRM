@@ -36,7 +36,7 @@ export const SECTIONS = [
   { id: "stock", label: "Stock & Purchasing", ids: ["inventory", "stock-ledger", "purchase-orders", "inv-analytics"] },
   { id: "insights", label: "Reports", ids: ["sales-tracker", "analytics", "reports", "executive", "record-chain"] },
   { id: "people", label: "People & Admin", ids: ["attendance", "discussions", "roles", "audit-trail"] },
-  { id: "setup", label: "Setup", ids: ["forms", "workflows", "flows", "data-centre", "go-live"] },
+  { id: "setup", label: "Setup", ids: ["forms", "workflows", "flows", "data-centre", "go-live", "data-check"] },
 ];
 
 // Sections folded until the person opens them (their choice is remembered): used weekly, not daily.

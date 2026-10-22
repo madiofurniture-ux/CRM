@@ -50,6 +50,7 @@ import mockups
 import vendor_catalogue as vcat
 import pictures as picmod
 import po_reader
+import data_check
 import safe_fetch
 import relations as rel
 import lifecycle as lc
@@ -14761,6 +14762,7 @@ async def _go_live_apply(named_files: list, user: dict, *, include_hr: bool, app
     if made:
         loaded["projects"] = made
     links = await rel.backfill(db, user)
+    links.update({f"{k} linked to an architect": v for k, v in (await data_check.link_architects(db, user)).items()})
 
     office_applied = {}
     if apply_office and result.get("office"):
@@ -14819,6 +14821,26 @@ async def go_live_preview(files: List[UploadFile] = File(...), include_hr: bool 
     """What a load would do: records per type, rows skipped and why, and
     what currently exists that would be archived and cleared. Writes nothing."""
     return await _go_live_preview(await _go_live_files(files), include_hr, user)
+
+
+# ── Data check: leads and walk-ins tied to their customer and architect (data_check.py, docs/DATA_CHECK.md) ──
+@api.get("/admin/data-check")
+async def admin_data_check(user: dict = Depends(require_admin)):
+    """What is linked and what is not, with samples. Reads only."""
+    return await data_check.report(db, user)
+
+
+class DataCheckFix(BaseModel):
+    create_architects: List[str] = []      # names from the report's "not in Architects" list to add first
+
+
+@api.post("/admin/data-check/fix")
+async def admin_data_check_fix(payload: DataCheckFix, user: dict = Depends(require_admin)):
+    """Fill the empty links (never overwrites one); returns what was done and the report afterwards."""
+    done = await data_check.fix(db, user, payload.create_architects)
+    n = done["architects_created"] + sum(done["customer_links"].values()) + sum(done["architect_links"].values())
+    await _audit("data_check_fix", user, f"Data check: {n} change(s) — {done}")
+    return {"done": done, "report": await data_check.report(db, user)}
 
 
 @api.post("/admin/go-live/load")

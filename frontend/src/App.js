@@ -68,6 +68,7 @@ const Workflows = lazy(() => import("@/pages/Workflows"));
 const FormBuilder = lazy(() => import("@/pages/FormBuilder"));
 const Flows = lazy(() => import("@/pages/Flows"));
 const GoLiveData = lazy(() => import("@/pages/GoLiveData"));
+const DataCheck = lazy(() => import("@/pages/DataCheck"));
 const BusinessSettings = lazy(() => import("@/pages/BusinessSettings"));
 const MasterData = lazy(() => import("@/pages/MasterData"));
 const CustomFields = lazy(() => import("@/pages/CustomFields"));
@@ -230,6 +231,7 @@ function App() {
           <Route path="/admin/forms" element={<ProtectedRoute page="forms"><Layout><FormBuilder /></Layout></ProtectedRoute>} />
           <Route path="/admin/flows" element={<ProtectedRoute page="flows"><Layout><Flows /></Layout></ProtectedRoute>} />
           <Route path="/admin/go-live" element={<ProtectedRoute page="go-live"><Layout><GoLiveData /></Layout></ProtectedRoute>} />
+          <Route path="/admin/data-check" element={<ProtectedRoute page="data-check"><Layout><DataCheck /></Layout></ProtectedRoute>} />
           <Route path="/admin/business" element={<ProtectedRoute page="business"><Layout><BusinessSettings /></Layout></ProtectedRoute>} />
           <Route path="/admin/master-data" element={<ProtectedRoute page="master-data"><Layout><MasterData /></Layout></ProtectedRoute>} />
           <Route path="/admin/custom-fields" element={<ProtectedRoute page="custom-fields"><Layout><CustomFields /></Layout></ProtectedRoute>} />

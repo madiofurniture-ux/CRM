@@ -1,0 +1,152 @@
+import { useEffect, useState } from "react";
+import { Link2, Loader2, RefreshCw, UserPlus } from "lucide-react";
+import { toast } from "sonner";
+import Topbar from "@/components/Topbar";
+import api, { formatApiError } from "@/lib/api";
+import { fmtDate } from "@/lib/format";
+
+/**
+ * Admin → Data check: are the loaded leads and walk-ins tied to their customer card and to the architect who
+ * referred them? Shows the gaps; "Link everything" fills the empty links (never changes an existing one) and can
+ * add Architects cards for "Ar. …" references nobody matches. docs/DATA_CHECK.md
+ */
+export default function DataCheck() {
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [pick, setPick] = useState({});          // unmatched architect name -> add a card for it
+  const [done, setDone] = useState(null);
+
+  const load = () => api.get("/admin/data-check", { skipCache: true })
+    .then(({ data }) => setData(data))
+    .catch((e) => toast.error(formatApiError(e.response?.data?.detail) || "Couldn't run the check"));
+  useEffect(() => { load(); }, []);
+
+  const fix = async () => {
+    setBusy(true);
+    try {
+      const create = Object.keys(pick).filter((k) => pick[k]);
+      const { data: res } = await api.post("/admin/data-check/fix", { create_architects: create }, { timeout: 300000 });
+      setData(res.report);
+      setDone(res.done);
+      setPick({});
+      toast.success("Links filled in");
+    } catch (e) {
+      toast.error(formatApiError(e.response?.data?.detail) || "Couldn't link the records");
+    } finally { setBusy(false); }
+  };
+
+  const s = data?.summary;
+  return (
+    <>
+      <Topbar title="Data check" subtitle="Leads and walk-ins tied to their customer and architect"
+        actions={
+          <div className="flex items-center gap-2">
+            <button type="button" className="btn-ghost text-sm" onClick={load} disabled={busy}><RefreshCw size={15} /> Check again</button>
+            <button type="button" className="btn-primary text-sm disabled:opacity-60" onClick={fix} disabled={busy || !data} data-testid="data-check-fix">
+              {busy ? <Loader2 size={15} className="animate-spin" /> : <Link2 size={15} />} Link everything
+            </button>
+          </div>
+        } />
+      <div className="p-6 space-y-6" data-testid="data-check-page">
+        {!data ? <div className="flex justify-center p-10"><Loader2 className="animate-spin" /></div> : (
+          <>
+            {done && (
+              <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-900" data-testid="data-check-done">
+                <b>Done.</b>{" "}
+                {[...Object.entries(done.customer_links || {}), ...Object.entries(done.architect_links || {}).map(([k, v]) => [`${k} linked to an architect`, v])]
+                  .map(([k, v]) => `${v} ${k}`).join(" · ") || "Nothing needed linking."}
+                {done.architects_created ? ` · ${done.architects_created} architect card(s) added` : ""}
+              </div>
+            )}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <Stat label="Leads with a customer card" value={`${s.leads.with_customer} / ${s.leads.total}`}
+                sub={s.leads.linkable_now ? `${s.leads.linkable_now} can be linked now` : "all linkable ones are linked"} />
+              <Stat label="Leads with their architect" value={s.leads.with_architect}
+                sub={s.leads.architect_linkable ? `${s.leads.architect_linkable} more can be linked` : "nothing more to link"} />
+              <Stat label="Walk-ins with their architect" value={`${s.visitors.with_architect} / ${s.visitors.total}`}
+                sub={s.visitors.architect_linkable ? `${s.visitors.architect_linkable} more can be linked` : "nothing more to link"} />
+              <Stat label="Projects with their architect" value={`${s.projects.with_architect} / ${s.projects.total}`}
+                sub={s.projects.architect_linkable ? `${s.projects.architect_linkable} more can be linked` : "nothing more to link"} />
+            </div>
+
+            <Section title={`Architect links to make (${data.architect_links.length}${data.architect_links.length === 50 ? "+" : ""})`}
+              empty="Every reference that names an architect is linked.">
+              {data.architect_links.map((x) => (
+                <Row key={`${x.collection}-${x.id}`} left={<><span className="text-xs uppercase text-[var(--ink-3)] mr-2">{x.collection}</span>{x.name}</>}
+                  right={<>“{x.reference}” → <b>{x.architect}</b></>} />
+              ))}
+            </Section>
+
+            <Section title={`Referred by an architect who isn't in Architects (${data.unmatched_architects.length})`}
+              empty="No “Ar. …” references without an architect card."
+              note="Tick the ones to add as Architects cards; their leads and walk-ins are linked straight after. Two architects with the same first name stay unlinked: link those by hand.">
+              {data.unmatched_architects.map((u) => (
+                <label key={u.name} className="px-3 py-2 flex items-center gap-3 text-sm cursor-pointer hover:bg-[var(--surface-2)]">
+                  <input type="checkbox" checked={!!pick[u.name]} onChange={(e) => setPick({ ...pick, [u.name]: e.target.checked })}
+                    className="accent-[var(--brand)]" data-testid={`add-architect-${u.name}`} />
+                  <UserPlus size={14} className="text-[var(--ink-3)]" />
+                  <b>{u.name}</b>
+                  <span className="text-xs text-[var(--ink-3)] truncate">{u.count} record(s): {u.references.join(", ")}</span>
+                </label>
+              ))}
+            </Section>
+
+            <Section title={`Leads without a customer card (${data.lead_gaps.length}${data.lead_gaps.length === 50 ? "+" : ""})`}
+              empty="Every lead points at its customer card.">
+              {data.lead_gaps.map((g) => (
+                <Row key={g.id} left={<>{g.name} <span className="text-xs text-[var(--ink-3)]">{g.phone || "no phone"} · {fmtDate(g.date)}</span></>}
+                  right={<span className="text-[var(--ink-3)]">{g.why}</span>} />
+              ))}
+            </Section>
+
+            <Section title={`Walk-ins whose customer card isn't linked (${data.visitor_gaps.length})`} empty="None.">
+              {data.visitor_gaps.map((g) => (
+                <Row key={g.id} left={<>{g.name} <span className="text-xs text-[var(--ink-3)]">{g.phone || "no phone"}</span></>}
+                  right={<span className="text-[var(--ink-3)]">{g.why}</span>} />
+              ))}
+            </Section>
+
+            <Section title={`Same phone on several leads (${data.duplicate_leads.length})`} empty="No duplicate leads."
+              note="Shown only: merge or close the extra leads by hand.">
+              {data.duplicate_leads.map((d) => (
+                <Row key={d.phone} left={<span className="font-mono">{d.phone}</span>}
+                  right={d.leads.map((l) => `${l.name} (${fmtDate(l.date)})`).join(" · ")} />
+              ))}
+            </Section>
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+function Stat({ label, value, sub }) {
+  return (
+    <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-4">
+      <div className="text-xs text-[var(--ink-3)]">{label}</div>
+      <div className="text-2xl font-semibold mt-1">{value}</div>
+      <div className="text-xs text-[var(--ink-3)] mt-1">{sub}</div>
+    </div>
+  );
+}
+
+function Section({ title, empty, note, children }) {
+  const items = Array.isArray(children) ? children.filter(Boolean) : children ? [children] : [];
+  return (
+    <section>
+      <h2 className="font-heading font-semibold text-sm mb-1">{title}</h2>
+      {note && <p className="text-xs text-[var(--ink-3)] mb-2">{note}</p>}
+      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl divide-y divide-[var(--border)] max-h-80 overflow-y-auto">
+        {items.length ? items : <div className="px-3 py-3 text-sm text-[var(--ink-3)]">{empty}</div>}
+      </div>
+    </section>
+  );
+}
+
+function Row({ left, right }) {
+  return (
+    <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-sm">
+      <span className="truncate">{left}</span><span className="text-xs">{right}</span>
+    </div>
+  );
+}
