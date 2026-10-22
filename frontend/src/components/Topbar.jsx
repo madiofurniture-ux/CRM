@@ -7,6 +7,7 @@ import { ObjectTile } from "@/components/lightning/LightningShell";
 import { Search, Plus, Bell, Shield, ShieldCheck, X } from "lucide-react";
 import { usePrivacyMode } from "@/context/PrivacyModeContext";
 import api from "@/lib/api";
+import { HelpButton } from "@/components/guide/GuideProvider";
 
 // Where a search hit opens. Functions deep-link to the record itself.
 const RESULT_ROUTE = {
@@ -97,6 +98,7 @@ export default function Topbar({ title, subtitle, onAdd, addLabel = "New", actio
           </div>
           <div className="flex items-center gap-2 flex-wrap justify-end">
             {actions}
+            <HelpButton />
             {privacyButton}
             {onAdd && (
               <button onClick={onAdd} className="btn-primary" data-testid="topbar-add-btn">
@@ -124,6 +126,7 @@ export default function Topbar({ title, subtitle, onAdd, addLabel = "New", actio
         </div>
         <div className="flex items-center gap-2 flex-wrap justify-end">
           {actions}
+          <HelpButton />
           {privacyButton}
           {onAdd && (
             <button onClick={onAdd} className="lx-btn lx-btn-brand" data-testid="topbar-add-btn">
@@ -185,6 +188,7 @@ export default function Topbar({ title, subtitle, onAdd, addLabel = "New", actio
         </div>
       )}
 
+      <HelpButton />
       <button
         onClick={isOtherHidden ? requestUnlock : relock}
         className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-semibold shrink-0 ${

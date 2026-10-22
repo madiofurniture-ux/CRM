@@ -308,7 +308,8 @@ export default function Customers() {
                 ))}
                 {!loading && filtered.length === 0 && (
                   <tr><td colSpan={7 + customFieldDefs.filter((d) => d.show_table).length}>
-                    <EmptyState icon={Contact} title="No customers yet" hint="Customers created from a won lead or added manually will show up here." />
+                    <EmptyState icon={Contact} title="No customers yet" hint="Customers created from a won lead or added manually will show up here."
+                      tip="A customer card is made when you log a walk-in. Type the phone number first, so nobody gets two cards." tour="walkin" />
                   </td></tr>
                 )}
               </tbody>

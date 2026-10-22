@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo } from "react";
+import { EmptyTip } from "@/components/guide/GuideProvider";
 import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
 import SearchSelect from "@/components/SearchSelect";
@@ -289,7 +290,12 @@ export default function Visitors() {
                     </td>
                   </tr>
                 ))}
-                {filtered.length === 0 && <tr><td colSpan="9" className="text-center py-10 text-[var(--ink-3)]">No visitors</td></tr>}
+                {filtered.length === 0 && (
+                  <tr><td colSpan="9" className="text-center py-10 text-[var(--ink-3)]">
+                    No visitors
+                    <EmptyTip tour="walkin">When a customer walks in, tap “Log Visitor” and type their phone number first.</EmptyTip>
+                  </td></tr>
+                )}
               </tbody>
             </table>
           </div>

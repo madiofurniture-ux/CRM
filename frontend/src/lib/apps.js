@@ -7,7 +7,7 @@ export const APPS = [
   { id: "sales", label: "Sales", blurb: "Leads, deals and orders", color: "#0B827C",
     // Most-used pages first (production usage, Oct 2026), so on a narrow screen it's the occasional ones
     // (catalogues, the builder) that go under "More". Same order as the sidebar (lib/navModel.js).
-    tabs: ["dashboard", "leads", "followups", "store-walk", "quotes", "quote-followups", "tasks", "meetplan", "customers",
+    tabs: ["start-here", "dashboard", "leads", "followups", "store-walk", "quotes", "quote-followups", "tasks", "meetplan", "customers",
            "sales", "visitors", "calls", "pipeline", "architects", "catalogues", "virtual-catalogue", "architect-studio",
            "vendor-brochures", "quote-builder"] },
   { id: "finance", label: "Finance", blurb: "Money, invoices and P&L", color: "#2E6E73",
@@ -39,7 +39,7 @@ export const OBJECT_COLOR = {
   attendance: "#C98A1B", payroll: "#C98A1B", discussions: "#C98A1B",
   roles: "#706E6B", workflows: "#706E6B", flows: "#706E6B", forms: "#706E6B", "data-centre": "#706E6B", "audit-trail": "#706E6B",
   "go-live": "#706E6B",
-  "data-check": "#706E6B",
+  "data-check": "#706E6B", "start-here": "#0B827C",
 };
 
 export const NAV_BY_ID = Object.fromEntries(NAV.map((n) => [n.id, n]));

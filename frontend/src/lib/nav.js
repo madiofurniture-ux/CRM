@@ -7,7 +7,7 @@ import {
   Users, IndianRupee, AlertTriangle, FileSpreadsheet, PieChart, Fingerprint,
   Layers, Database, Contact, PhoneCall, TrendingUp, Wallet, LineChart, CalendarCheck2, HandCoins,
   LayoutTemplate, Footprints, Landmark, ShoppingCart, Factory, MessageSquare, PhoneOutgoing,
-  AlarmClock, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette, Truck, Link2,
+  AlarmClock, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette, Truck, Link2, Compass,
 } from "lucide-react";
 
 // app: the switcher group · id: unique key · to: route · label/icon: display
@@ -17,6 +17,10 @@ import {
 // costOnly: only for people who can see landing prices (admin, accounts, "Can see landing price").
 export const NAV = [
   // Overview (pinned — always shown above the app switcher)
+  // Start here (docs/GUIDANCE.md): rides the grants people already have, so nobody needs re-permissioning.
+  { app: "overview", id: "start-here", perm: ["dashboard", "leads", "quotes", "visitors", "tasks", "calls", "customers",
+    "attendance", "invoice-gen", "cashbook", "finance-payments", "inventory", "purchase-orders", "projects"],
+    to: "/start", label: "Start here", icon: Compass, pinned: true },
   { app: "overview", id: "dashboard", to: "/", label: "Dashboard", icon: LayoutDashboard, pinned: true },
   { app: "overview", id: "analytics", to: "/analytics", label: "Analytics", icon: BarChart3, pinned: true },
   { app: "overview", id: "sales-tracker", perm: "analytics", to: "/sales-tracker", label: "Sales Tracker", icon: TrendingUp, pinned: true },
@@ -101,7 +105,7 @@ export const ALL_PAGES = NAV.filter((n) => (!n.adminOnly || n.id === "roles") &&
 // Returns null when nothing is accessible at all (e.g. no Role yet).
 export function firstAccessiblePath(canAccess, isAdmin) {
   for (const item of NAV) {
-    if (item.id === "dashboard") continue;
+    if (item.id === "dashboard" || item.id === "start-here") continue;     // Start here is a guide, not a work page
     if (item.adminOnly && !isAdmin) continue;
     if (canAccess(item.perm || item.id)) return item.to;
   }

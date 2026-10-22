@@ -1,6 +1,6 @@
 import "@/App.css";
 import { Suspense, lazy, useEffect } from "react";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { Toaster } from "sonner";
 
 import { AuthProvider, useAuth } from "@/context/AuthContext";
@@ -12,6 +12,7 @@ import IdleSignOut from "@/components/auth/IdleSignOut";
 import RouteTracker from "@/components/attendance/RouteTracker";
 import Layout from "@/components/Layout";
 import GlobalLoader from "@/components/GlobalLoader";
+import { GuideProvider, isSalesPerson, useGuide } from "@/components/guide/GuideProvider";
 import { UI_THEME, UI_SHELL } from "@/lib/featureFlags";
 
 // Login is the only screen every visitor needs before auth, so it stays in
@@ -70,6 +71,7 @@ const FormBuilder = lazy(() => import("@/pages/FormBuilder"));
 const Flows = lazy(() => import("@/pages/Flows"));
 const GoLiveData = lazy(() => import("@/pages/GoLiveData"));
 const DataCheck = lazy(() => import("@/pages/DataCheck"));
+const StartHere = lazy(() => import("@/pages/StartHere"));
 const BusinessSettings = lazy(() => import("@/pages/BusinessSettings"));
 const MasterData = lazy(() => import("@/pages/MasterData"));
 const CustomFields = lazy(() => import("@/pages/CustomFields"));
@@ -120,9 +122,22 @@ function PageLoader() {
 // Home: the company dashboard, or for the accounts desk (money grants, and no selling or no dashboard) the Accounts
 // Desk, so an accounts login opens on what it works on instead of sales numbers it cannot load.
 const HOME_PAGES = ["dashboard", "invoice-gen", "cashbook"];
+const START_SHOWN = "madio:start-shown";
 function Home() {
   const { user, canAccess, rolesReady } = useAuth();
+  const guide = useGuide();
+  const location = useLocation();
   if (user?.role_id && user.role !== "admin" && !rolesReady) return <PageLoader />;
+  // Sales logins open on Start here once per sign-in (docs/GUIDANCE.md); "My dashboard" there comes back here.
+  if (isSalesPerson(user, canAccess) && !location.state?.fromStart) {
+    if (!guide.ready) return <PageLoader />;
+    let shown = true;
+    try { shown = sessionStorage.getItem(START_SHOWN) === user.id; } catch { /* storage blocked: don't loop */ }
+    if (guide.state.start_on_login && !shown) {
+      try { sessionStorage.setItem(START_SHOWN, user.id); } catch { /* ignore */ }
+      return <Navigate to="/start" replace />;
+    }
+  }
   const money = canAccess(["invoice-gen", "cashbook"]);
   const accountsDesk = money && (!canAccess("dashboard") || (!canAccess("leads") && !canAccess("quotes")));
   return accountsDesk ? <AccountsHome /> : <CommandCentre />;
@@ -153,6 +168,7 @@ function App() {
       <GlobalLoader />
       <PrivacyPinModal />
       <BrowserRouter>
+        <GuideProvider>
         <Suspense fallback={<PageLoader />}>
         <Routes>
           <Route path="/login" element={<Login />} />
@@ -233,6 +249,8 @@ function App() {
           <Route path="/admin/forms" element={<ProtectedRoute page="forms"><Layout><FormBuilder /></Layout></ProtectedRoute>} />
           <Route path="/admin/flows" element={<ProtectedRoute page="flows"><Layout><Flows /></Layout></ProtectedRoute>} />
           <Route path="/admin/go-live" element={<ProtectedRoute page="go-live"><Layout><GoLiveData /></Layout></ProtectedRoute>} />
+          {/* Start here (docs/GUIDANCE.md) rides grants people already have, so nobody needs re-permissioning. */}
+          <Route path="/start" element={<ProtectedRoute page={["dashboard", "leads", "quotes", "visitors", "tasks", "calls", "customers", "attendance", "invoice-gen", "cashbook", "finance-payments", "inventory", "purchase-orders", "projects"]}><Layout><StartHere /></Layout></ProtectedRoute>} />
           <Route path="/admin/data-check" element={<ProtectedRoute page="data-check"><Layout><DataCheck /></Layout></ProtectedRoute>} />
           <Route path="/admin/business" element={<ProtectedRoute page="business"><Layout><BusinessSettings /></Layout></ProtectedRoute>} />
           <Route path="/admin/master-data" element={<ProtectedRoute page="master-data"><Layout><MasterData /></Layout></ProtectedRoute>} />
@@ -251,6 +269,7 @@ function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         </Suspense>
+        </GuideProvider>
       </BrowserRouter>
       </PrivacyModeProvider>
       </TenantConfigProvider>

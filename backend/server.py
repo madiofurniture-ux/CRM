@@ -15258,6 +15258,46 @@ async def presence_heartbeat(user: dict = Depends(get_current_user)):
     return {"ok": True}
 
 
+# ── Guidance (docs/GUIDANCE.md): each person's own progress through the Start here tasks and their choices ──────
+GUIDE_DEFAULTS = {"done": [], "start_on_login": True, "tips": True}
+
+
+class GuideUpdate(BaseModel):
+    done: Optional[List[str]] = None             # Start here tasks finished ("Show me" to the end, or ticked)
+    start_on_login: Optional[bool] = None         # open Start here after signing in (sales logins)
+    tips: Optional[bool] = None                   # the tips on empty screens
+
+
+def _guide_of(u: dict) -> dict:
+    g = {**GUIDE_DEFAULTS, **((u or {}).get("guide") or {})}
+    return {"done": list(g["done"]), "start_on_login": bool(g["start_on_login"]), "tips": bool(g["tips"])}
+
+
+@api.get("/me/guide")
+async def my_guide(user: dict = Depends(get_current_user)):
+    u = await db.users.find_one({"id": user["id"], "tenant_id": tenancy.tenant_of(user) or "__no_tenant__"},
+                                {"_id": 0, "guide": 1})
+    return _guide_of(u)
+
+
+@api.put("/me/guide")
+async def my_guide_update(payload: GuideUpdate, user: dict = Depends(get_current_user)):
+    """Only your own: finished tasks (short ids, at most 60), Start-here-at-sign-in and tips on or off."""
+    q = {"id": user["id"], "tenant_id": tenancy.tenant_of(user) or "__no_tenant__"}
+    u = await db.users.find_one(q, {"_id": 0, "guide": 1})
+    if u is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    g = _guide_of(u)
+    if payload.done is not None:
+        g["done"] = list(dict.fromkeys(str(x)[:40] for x in payload.done if re.fullmatch(r"[a-z0-9\-]{1,40}", str(x))))[:60]
+    if payload.start_on_login is not None:
+        g["start_on_login"] = payload.start_on_login
+    if payload.tips is not None:
+        g["tips"] = payload.tips
+    await db.users.update_one(q, {"$set": {"guide": g}})
+    return g
+
+
 @api.put("/presence/me")
 async def presence_set_mine(body: dict, user: dict = Depends(get_current_user)):
     """Set your own status ("in_showroom", "in_meeting", "on_site", "away") or clear it ("" / "online")."""

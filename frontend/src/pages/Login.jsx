@@ -72,6 +72,8 @@ export default function Login() {
     try { v ? localStorage.setItem(SHARED_KEY, "1") : localStorage.removeItem(SHARED_KEY); } catch { /* storage off */ }
   };
 
+  // A new sign-in opens Start here again for sales logins (App.js Home).
+  useEffect(() => { try { sessionStorage.removeItem("madio:start-shown"); } catch { /* storage blocked */ } }, []);
   useEffect(() => {
     if (user) nav(user.must_set_password ? "/" : (loc.state?.from || "/"), { replace: true });
   }, [user, nav, loc.state]);

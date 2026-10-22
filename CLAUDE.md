@@ -234,6 +234,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `site_ids`, `tracking`), `holidays`, `attendance_tracks` (opt-in route points, only while checked in; audited;
   purged with raw GPS). Leave = `/api/v1/leave` with `category` CL/SL/EL/LOP. Managers = admin / accountant / Role
   attendance approve. Muster Excel `/attendance/muster.xlsx`; `RouteTracker` in App.js.
+- Guidance (`docs/GUIDANCE.md`): Start here (`/start`, `pages/StartHere.jsx`; sales logins land there once per sign-in),
+  a Help button in every page header (`Topbar` → `HelpButton`), "Show me" walkthroughs on the real screen, tips on
+  empty lists (`EmptyState` `tip`/`tour`). All wording and walkthrough targets (`data-testid`s) in `lib/guides.js`;
+  engine `components/guide/GuideProvider.jsx`; progress `GET/PUT /me/guide` (`users.guide`).
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 

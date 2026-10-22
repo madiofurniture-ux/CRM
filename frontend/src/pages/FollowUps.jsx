@@ -113,7 +113,8 @@ export default function FollowUps() {
                 </div>
               )
             ) : rows.length === 0 ? (
-              <EmptyState icon={CheckCircle2} title="Nothing here — nice." hint="Every open lead in this bucket has been handled." />
+              <EmptyState icon={CheckCircle2} title="Nothing here — nice." hint="Every open lead in this bucket has been handled."
+                tip="Check the other boxes above (Today, Next 7 days). After every call, set the next follow-up date." />
             ) : (
               <div className="space-y-2">
                 {rows.map((l) => (

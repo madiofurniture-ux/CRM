@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useMemo } from "react";
+import { EmptyTip } from "@/components/guide/GuideProvider";
 import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
 import api from "@/lib/api";
@@ -181,7 +182,12 @@ export default function Tasks() {
               </div>
             );
           })}
-          {filtered.length === 0 && <div className="text-center py-12 text-[var(--ink-3)]">All clear ✨</div>}
+          {filtered.length === 0 && (
+            <div className="text-center py-12 text-[var(--ink-3)]">
+              All clear ✨
+              <EmptyTip tour="task">Tap “New Task” to plan something. Give it a time to get a reminder pop-up.</EmptyTip>
+            </div>
+          )}
         </div>
       </div>
 

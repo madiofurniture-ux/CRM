@@ -385,7 +385,7 @@ export default function Attendance() {
               {/* Stacked full-width on a phone — this is punched one-handed
                   at a site gate, so the targets are thumb-sized there. */}
               <div className="flex flex-col sm:flex-row items-stretch gap-3">
-                <button
+                <button data-testid="att-checkin"
                   onClick={handleCheckIn}
                   disabled={!!todayRec?.check_in_at || punching}
                   className={`flex-1 py-3.5 sm:py-2.5 rounded-xl font-semibold text-sm sm:text-xs transition flex items-center justify-center gap-2 ${

@@ -604,7 +604,8 @@ export default function Leads() {
                 })}
                 {!loading && filtered.length === 0 && (
                   <tr><td colSpan={9 + customFieldDefs.filter((d) => d.show_table).length}>
-                    <EmptyState icon={Sparkles} title="No leads yet" hint="New leads you add or capture will show up here." />
+                    <EmptyState icon={Sparkles} title="No leads yet" hint="New leads you add or capture will show up here."
+                      tip="Got a call, a message or a referral? Tap “Quick add” and type the name and phone number." tour="lead" />
                   </td></tr>
                 )}
               </tbody>

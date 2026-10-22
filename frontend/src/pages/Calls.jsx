@@ -264,7 +264,8 @@ export default function Calls() {
         ) : !filtered.length ? (
           <div className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)]">
             <EmptyState icon={PhoneOutgoing} title={rows.length ? "No calls match these filters" : "No calls logged yet"}
-                        hint={rows.length ? "Try a wider date range." : "Log your first call above. It takes a few seconds."} />
+                        hint={rows.length ? "Try a wider date range." : "Log your first call above. It takes a few seconds."}
+                        tip={rows.length ? "" : "Type the phone number, tap what happened, add a note, Save."} tour="call" />
           </div>
         ) : (
           <div className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] overflow-x-auto">

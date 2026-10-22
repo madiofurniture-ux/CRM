@@ -403,6 +403,8 @@ export default function Quotes() {
                         icon={FileCheck}
                         title="No quotations yet"
                         hint={rows.length === 0 ? "Quotations you create will show up here." : 'No quotations match your filters. Click "New Quotation" to build one.'}
+                        tip={rows.length === 0 ? "Customer in the showroom? Use Store Walk Quote on your phone. At the desk, tap “New Quotation”." : ""}
+                        tour="quote"
                       />
                     </td>
                   </tr>
@@ -652,6 +654,7 @@ export default function Quotes() {
                   type="button"
                   onClick={save}
                   disabled={saving}
+                  data-testid="quote-save"
                   className="px-5 py-2 text-xs font-semibold rounded-xl bg-[var(--color-primary)] text-white hover:opacity-90 transition shadow-sm disabled:opacity-60"
                 >
                   {saving ? "Saving…" : "Save Quotation"}
