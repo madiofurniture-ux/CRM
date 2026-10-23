@@ -1774,6 +1774,33 @@ def _stage_error(message: str, **extra):
     return HTTPException(status_code=400, detail={"message": message, **extra})
 
 
+LOST_REASON_ENTITIES = {"lead": "lead", "quote": "quotation"}
+LOST_FIELDS = ("lost_reason", "lost_note", "lost_at", "lost_by")
+
+
+def _lost_reason_gate(entity: str, field: str, stages: list, match: dict, doc: dict, existing: dict | None,
+                      user: dict) -> None:
+    """A lead or quotation moved into a lost stage (terminal, not won) must say why (`lost_reason`, from the
+    Master Data list), whether or not the company enforces its workflow; `lost_at` / `lost_by` are stamped then.
+    Creating a record at a lost stage isn't asked (imports and go-live loads carry history). Moving it back to an
+    open or won stage clears the reason, so the next loss is asked afresh."""
+    if entity not in LOST_REASON_ENTITIES:
+        return
+    prev = tenancy.resolve_stage(stages, str(existing.get(field) or "")) if existing is not None else None
+    if prev and prev["key"] == match["key"]:
+        return
+    if not match.get("terminal") or match.get("won"):
+        if prev and prev.get("terminal") and not prev.get("won"):
+            doc.update({k: "" for k in LOST_FIELDS})
+        return
+    reason = doc.get("lost_reason") if "lost_reason" in doc else (existing or {}).get("lost_reason")
+    if existing is not None and not str(reason or "").strip():
+        raise _stage_error(f"Say why this {LOST_REASON_ENTITIES[entity]} was lost before moving it to "
+                           f"'{match['label']}'.", code="lost_reason_required", stage=match["label"])
+    doc["lost_at"] = now_iso()
+    doc["lost_by"] = user.get("name", "")
+
+
 async def validate_stage(collection: str, doc: dict, user: dict, existing: dict | None = None):
     """
     Keep a record's stage inside the tenant's workflow, normalise its
@@ -1802,6 +1829,7 @@ async def validate_stage(collection: str, doc: dict, user: dict, existing: dict 
                                valid_stages=[s["label"] for s in stages])
         return
     doc[field] = match["label"]        # canonical casing/spelling
+    _lost_reason_gate(entity, field, stages, match, doc, existing, user)
     if not enforced:
         return
     if existing is not None:
@@ -2687,7 +2715,7 @@ async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
         doc["whatsapp"] = _phone_or_400(doc["whatsapp"])
     if "follow_up_date" in doc:
         doc["follow_up_date"] = _canon_date(doc["follow_up_date"], "follow_up_date")
-    for k in ("next_action", "location", "requirement", "address", "map_link"):
+    for k in ("next_action", "location", "requirement", "address", "map_link", "lost_note"):
         if k in doc and doc[k] is not None:
             doc[k] = str(doc[k]).strip()[:500]
 
@@ -3465,6 +3493,8 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
     then recomputes financial_summary from whatever sections the write
     carries, so every save's totals are server-derived."""
     _guard_quote_approval(doc, existing)
+    if "lost_note" in doc and doc["lost_note"] is not None:
+        doc["lost_note"] = str(doc["lost_note"]).strip()[:500]
     # A percentage discount is set through /save-total only, which re-checks
     # the approval; a plain edit can't slip a bigger one past a sign-off.
     doc.pop("discount_pct", None)
@@ -8792,6 +8822,11 @@ PICKLISTS = {
     "map_textures": ("MAP textures", []),
     "map_colours": ("MAP colour names", []),
     "map_applications": ("MAP applications", []),
+    # Why a lead or quotation was lost (asked when one moves to a lost stage; Analytics → Leads, Sales Tracker).
+    "lost_reasons": ("Lost reasons", ["Price too high", "Bought from a competitor", "Project postponed",
+                                      "Project cancelled", "Budget changed", "Delivery time too long",
+                                      "Design / product not suitable", "Went with architect's / contractor's supplier",
+                                      "No response from customer", "Not a genuine enquiry", "Other"]),
 }
 # A company's own starting values (until it saves its own list), e.g. MADIO's
 # Doors & Windows quotation lists from its Windows Quotation Template.
@@ -8816,7 +8851,8 @@ PICKLIST_COMPANY_DEFAULTS = {
 }
 # (collection, field) -> picklist checked on save.
 PICKLIST_FIELDS = {
-    "leads": {"source": "lead_sources"},
+    "leads": {"source": "lead_sources", "lost_reason": "lost_reasons"},
+    "quotes": {"lost_reason": "lost_reasons"},
     "projects": {"project_type": "project_types"},
     "tasks": {"category": "task_categories"},
     "service_tickets": {"ticket_type": "service_types"},

@@ -355,6 +355,7 @@ function SalesTab({ d }) {
 
 function LeadsTab({ d }) {
   const t = d.tables;
+  const lostCols = [{ key: "name", label: "Reason" }, { key: "count", label: "Leads", num: true }, { key: "value", label: "Lead value", num: true, render: moneyCell }, { key: "share", label: "Share", num: true, render: pctCell }];
   const leadCols = [{ key: "name", label: "Name" }, { key: "leads", label: "Leads", num: true }, { key: "won", label: "Won", num: true }, { key: "lost", label: "Lost", num: true }, { key: "win_rate", label: "Win rate", num: true, render: pctCell }];
   return (
     <div className="grid gap-4 lg:grid-cols-2">
@@ -372,6 +373,12 @@ function LeadsTab({ d }) {
       </ChartCard>
       <ChartCard title="By owner" className="lg:col-span-2">
         <DataTable columns={leadCols} rows={t.by_owner} />
+      </ChartCard>
+      <ChartCard title="Why leads were lost" subtitle="Leads created in this range that were lost" className="lg:col-span-2"
+                 table={{ columns: lostCols, rows: t.lost_reasons || [] }}>
+        {(t.lost_reasons || []).length
+          ? <RankChart rows={t.lost_reasons} valueKey="count" name="Lost leads" />
+          : <p className="text-sm text-[var(--color-text-muted)] py-6 text-center">No lost leads in this range.</p>}
       </ChartCard>
     </div>
   );

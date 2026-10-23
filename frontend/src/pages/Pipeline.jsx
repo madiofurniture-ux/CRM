@@ -14,6 +14,7 @@ import useWorkflow from "@/hooks/useWorkflow";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import StaffPicker from "@/components/StaffPicker";
 import CurrencyInput from "@/components/CurrencyInput";
+import { useWhyLost } from "@/components/LostReasonDialog";
 
 // Fallback only: columns come from the tenant's quotation workflow
 // (Admin → Workflows), loaded by useWorkflow in the component.
@@ -69,6 +70,7 @@ export default function Pipeline() {
   const { canDo } = useAuth();
   const canCreate = canDo("quotes", "create");
   const canEdit = canDo("quotes", "edit");
+  const withWhyLost = useWhyLost();
   const canDelete = canDo("quotes", "delete");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
@@ -119,7 +121,7 @@ export default function Pipeline() {
     setSaving(true);
     try {
       if (editing) {
-        await api.put(`/quotes/${editing.id}`, { ...editing, ...form });
+        if (!await withWhyLost((extra) => api.put(`/quotes/${editing.id}`, { ...editing, ...form, ...extra }))) return;
         toast.success("Deal updated");
       } else {
         await api.post("/quotes", form);
@@ -154,7 +156,8 @@ export default function Pipeline() {
     setDragId(null);
     if (!q || q.stage === stage) return;
     try {
-      await api.put(`/quotes/${q.id}`, { ...q, stage });
+      // Dropped on Lost: the server asks why first; closing the question leaves the card where it was.
+      if (!await withWhyLost((extra) => api.put(`/quotes/${q.id}`, { ...q, stage, ...extra }))) return;
       toast.success(`Moved to ${stage}`);
       load();
     } catch (e) {

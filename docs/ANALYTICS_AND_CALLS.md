@@ -30,7 +30,7 @@ same-length period immediately before.
 | Tab | KPIs | Charts and tables |
 |---|---|---|
 | Sales | Sales value, orders, average order, collected, outstanding | Value over time, by rep, by division, top customers |
-| Leads | New leads, won, win rate, still open, lead value | New vs won over time, stage funnel (uses stage history), by source, by owner |
+| Leads | New leads, won, win rate, still open, lead value | New vs won over time, stage funnel (uses stage history), by source, by owner, why leads were lost (docs/LOST_REASONS.md) |
 | Calls | Calls, calls/day, connect rate, interested, converted, call → lead rate | Connected vs not over time, outcomes, by caller |
 | Attendance | Present today, staff, days present, average hours/day, check-ins outside the site, missing check-outs | Present vs absent over time, per-person table |
 | Vendors & Projects | Vendor orders placed, open orders, value in production, owed to vendors, active and overdue projects | Orders by status, projects by stage, top vendors, projects past their target date |
@@ -83,6 +83,7 @@ visibility (admins: everything; others: their own / team's records).
 | Site Schedule | projects running in range: applicator = `assigned_engineer`, start/target (or completion) date, days, sft, stage; overdue flagged |
 | Weekly Log | quotes sent, quote follow-ups, orders confirmed and calls, with ISO week number; weekly roll-up |
 | Monthly Summary / Quarterly Report | quoted vs confirmed, conversion, advance, balance, collection rate, sft by month and by FY quarter (Apr–Jun = Q1); top open prospects |
+| (Dashboard) Why quotations were lost | the Lost quotes in range grouped by `lost_reason`; expired offers as "Offer expired", older ones as "Not recorded" (docs/LOST_REASONS.md) |
 
 Every table downloads as CSV.
 

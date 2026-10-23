@@ -36,6 +36,7 @@ import usePicklists from "@/hooks/usePicklists";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import DivisionPicker, { divisionsOf } from "@/components/DivisionPicker";
 import CurrencyInput from "@/components/CurrencyInput";
+import { useWhyLost } from "@/components/LostReasonDialog";
 
 // Fallback only: the live stage list is the tenant's lead workflow
 // (Admin → Workflows), loaded by useWorkflow below.
@@ -116,6 +117,7 @@ export default function Leads() {
   const { user, canDo } = useAuth();
   const canCreate = canDo("leads", "create");
   const canEdit = canDo("leads", "edit");
+  const withWhyLost = useWhyLost();
   const lw = useWorkflow("lead", DEFAULT_STAGES);
   const STAGES = lw.labels;
   const isKnownStage = lw.isKnownStage;
@@ -361,7 +363,8 @@ export default function Leads() {
     const payload = { ...form, phone: phoneCheck.normalized, whatsapp: waCheck.normalized, email: (form.email || "").trim() };
     try {
       if (editing) {
-        await api.put(`/leads/${editing.id}`, payload);
+        // Marked Lost here? The server asks why; the question pops up and the save goes again with the reason.
+        if (!await withWhyLost((extra) => api.put(`/leads/${editing.id}`, { ...payload, ...extra }))) return;
         toast.success("Lead updated");
       } else {
         await api.post("/leads", payload);
@@ -427,15 +430,19 @@ export default function Leads() {
   // The workflow's gates (required fields, allowed next stages) are enforced
   // server-side; a refusal comes back as a 400 whose message says what to fix.
   const updateStage = async (l, stage) => {
+    let res;
     try {
-      const { data } = await api.put(`/leads/${l.id}`, { stage });
-      const patch = { stage: data.stage, stage_history: data.stage_history, stage_entered_at: data.stage_entered_at };
-      setRows((p) => p.map((x) => x.id === l.id ? { ...x, ...patch } : x));
-      setLogLead((p) => (p && p.id === l.id ? { ...p, ...patch } : p));
+      res = await withWhyLost((extra) => api.put(`/leads/${l.id}`, { stage, ...extra }));   // Lost asks why
     } catch (e) {
       toast.error(stageErrorMessage(e));
       throw e;
     }
+    if (!res) throw new Error("cancelled");          // closed the question: the Path stays where it was
+    const { data } = res;
+    const patch = { stage: data.stage, stage_history: data.stage_history, stage_entered_at: data.stage_entered_at,
+                    lost_reason: data.lost_reason, lost_note: data.lost_note };
+    setRows((p) => p.map((x) => x.id === l.id ? { ...x, ...patch } : x));
+    setLogLead((p) => (p && p.id === l.id ? { ...p, ...patch } : p));
   };
   const remove = async (id) => { if (!window.confirm("Delete?")) return; await api.delete(`/leads/${id}`); load(); };
 
@@ -893,6 +900,12 @@ export default function Leads() {
               }} />
               <StagePath wf={lw} value={logLead.stage} record={logLead} canEdit={canEdit}
                          onChange={(stage) => updateStage(logLead, stage)} />
+              {logLead.lost_reason && (
+                <p className="text-sm rounded border border-[var(--color-border)] px-3 py-2" data-testid="lead-lost-reason">
+                  <span className="font-medium">Lost: {logLead.lost_reason}</span>
+                  {logLead.lost_note && <span className="text-[var(--color-text-muted)]"> — {logLead.lost_note}</span>}
+                </p>
+              )}
               <StageProgressBar stages={leadLifecycleStages(logLead)} />
               <LogTimeline
                 entity="lead" itemId={logLead.id} entries={logLead.log || []}

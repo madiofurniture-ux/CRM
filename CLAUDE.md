@@ -254,6 +254,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Walk-ins wanting several divisions (`docs/VISITOR_DIVISIONS.md`): visitors and leads carry `divisions` (all wanted,
   in order) + `division` (= the first, main), kept together by `_shape_divisions`; `DivisionPicker` on both forms;
   conversion makes one lead with all of them (an existing lead gains new ones); filters/analytics match any of them.
+- Why deals are lost (`docs/LOST_REASONS.md`): moving a lead or quotation into a lost stage (terminal, not won) needs
+  `lost_reason` from the Master Data list `lost_reasons` (+ `lost_note`; server stamps `lost_at`/`lost_by`;
+  `_lost_reason_gate` in `validate_stage`; creation and old records never asked; reopening clears it). UI:
+  `LostReasonDialog` (`useWhyLost`, retries the save with the reason). Analytics → Leads and Sales Tracker `lost_reasons`.
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 

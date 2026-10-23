@@ -184,6 +184,22 @@ def lc_key(v: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", v).strip("_")
 
 
+NOT_RECORDED = "Not recorded"
+
+
+def lost_reasons(docs: Iterable[dict], value: Callable[[dict], float], fallback: Callable[[dict], str] = None) -> list:
+    """Why deals were lost: [{name, count, value, share}], most often first. `share` is of the count. A record
+    without a reason (lost before reasons were asked) shows as `fallback(doc)` or "Not recorded"."""
+    groups: dict = defaultdict(lambda: {"count": 0, "value": 0.0})
+    for d in docs:
+        name = str(d.get("lost_reason") or "").strip() or (fallback(d) if fallback else "") or NOT_RECORDED
+        groups[name]["count"] += 1
+        groups[name]["value"] += value(d)
+    total = sum(g["count"] for g in groups.values())
+    return [{"name": k, "count": g["count"], "value": round(g["value"]), "share": pct(g["count"], total)}
+            for k, g in sorted(groups.items(), key=lambda kv: (-kv[1]["count"], -kv[1]["value"], kv[0]))]
+
+
 def leads_summary(leads: list[dict], stages: list[dict], start: date, end: date) -> dict:
     """`stages` is the tenant's lead workflow (tenancy stage dicts, in order)."""
     gran = granularity(start, end)
@@ -254,7 +270,9 @@ def leads_summary(leads: list[dict], stages: list[dict], start: date, end: date)
                 for k, c in sorted(groups.items(), key=lambda kv: -kv[1]["leads"])]
 
     return {"granularity": gran, "kpis": kpis, "series": {"trend": trend},
-            "tables": {"funnel": funnel, "by_source": rows(by_source), "by_owner": rows(by_owner)}}
+            "tables": {"funnel": funnel, "by_source": rows(by_source), "by_owner": rows(by_owner),
+                       "lost_reasons": lost_reasons((doc for _, doc in cur if outcome(doc) == "lost"),
+                                                    lambda d: lc.money(d.get("value")))}}
 
 
 # ── walk-ins (visitors) and who referred them ─────────────────────────────
@@ -613,6 +631,8 @@ def division_tracker(quotes: list[dict], sales: list[dict], projects: list[dict]
     breakdown = [{**c, "value": round(c["value"]), "sft": round(c["sft"], 2),
                   "share": pct(c["value"], total_q)} for c in cats.values()]
     open_value = cats["Pending"]["value"] + cats["Active"]["value"]
+    lost_why = lost_reasons((q for _, q in cur_q if tracker_category(q, won_ids) == "Lost"), q_value,
+                            lambda q: "Offer expired" if lc.quote_status(q) == "Expired" else "")
 
     # Sales register (confirmed orders)
     register = []
@@ -719,4 +739,5 @@ def division_tracker(quotes: list[dict], sales: list[dict], projects: list[dict]
     ]
     return {"kpis": kpis, "tables": {"breakdown": breakdown, "pipeline": pipeline, "register": register,
                                      "schedule": schedule, "log": log[:500], "weekly": weekly,
-                                     "monthly": monthly, "quarterly": quarterly, "top_prospects": top}}
+                                     "monthly": monthly, "quarterly": quarterly, "top_prospects": top,
+                                     "lost_reasons": lost_why}}

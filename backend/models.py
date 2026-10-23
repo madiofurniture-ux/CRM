@@ -294,6 +294,10 @@ class LeadBase(BaseModel):
     # `remarks` above stays a plain string (unmigrated) — old screens still read it.
     log: List[dict] = Field(default_factory=list)
     custom_fields: dict = Field(default_factory=dict)  # key (CustomFieldDef.key) -> value
+    # Why it was lost: one of the Master Data "Lost reasons" list, plus a free note. Required when an edit moves
+    # the lead into a lost stage (server.validate_stage); `lost_at` / `lost_by` are stamped by the server then.
+    lost_reason: Optional[str] = ""
+    lost_note: Optional[str] = ""
 
 
 class LeadCreate(LeadBase):
@@ -482,6 +486,9 @@ class QuoteBase(BaseModel):
     log: List[dict] = Field(default_factory=list)
     confidence_level: Optional[float] = None   # 0-100 — latest read on close probability
     next_follow_up: Optional[str] = ""         # denormalized from the latest log entry, for dashboard bucketing
+    # Why the customer said no (Master Data "Lost reasons") + a note; required on moving to a lost stage.
+    lost_reason: Optional[str] = ""
+    lost_note: Optional[str] = ""
     # ---- Visual drag-and-drop builder (optional — a quote can stay a plain
     # line-item quote via QuoteWorkspace and never touch these). Same quote
     # record either way: one id, one quote_no, one stage/approval workflow,

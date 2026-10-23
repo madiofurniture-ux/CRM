@@ -231,6 +231,11 @@ export default function SalesTracker() {
                                     ["category", "Category", "cat"], ["next_step", "Next step"]]} />
                 </section>
                 <section className="bg-[var(--surface)] border border-[var(--border-light)] rounded-2xl overflow-hidden lg:col-span-2">
+                  <h2 className="font-heading font-semibold text-sm p-3 border-b border-[var(--border-light)]">Why quotations were lost</h2>
+                  <DataTable testId="tracker-lost-reasons" rows={t.lost_reasons || []} empty="No lost quotations in this period."
+                             cols={[["name", "Reason"], ["count", "Quotes", "num"], ["value", "Value", "money"], ["share", "Share", "pct"]]} />
+                </section>
+                <section className="bg-[var(--surface)] border border-[var(--border-light)] rounded-2xl overflow-hidden lg:col-span-2">
                   <h2 className="font-heading font-semibold text-sm p-3 border-b border-[var(--border-light)]">Confirmed orders</h2>
                   <DataTable rows={(t.register || []).slice(0, 10)} cols={TABLES.register.cols} empty="No confirmed orders in this period." />
                 </section>

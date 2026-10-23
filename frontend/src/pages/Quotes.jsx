@@ -21,6 +21,7 @@ import ProductPicker, { StockSplit, rateFromMrp } from "@/components/ProductPick
 import useStockCheck, { toOrderNames } from "@/lib/useStockCheck";
 import ProductGallery from "@/components/ProductGallery";
 import useColumnFilters from "@/hooks/useColumnFilters";
+import { useWhyLost } from "@/components/LostReasonDialog";
 
 // Fallback only: the live list is the tenant's quotation workflow (Admin → Workflows).
 const DEFAULT_STAGES = ["New", "Qualified", "Quoted", "Negotiation", "Won", "Lost"];
@@ -57,6 +58,7 @@ export default function Quotes() {
   const isAdmin = user?.role === "admin";
   const canCreate = canDo("quotes", "create");
   const canEdit = canDo("quotes", "edit");
+  const withWhyLost = useWhyLost();
   const canDelete = canDo("quotes", "delete");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
@@ -267,7 +269,8 @@ export default function Quotes() {
         await Promise.all(formLineIds.map((lid) => api.delete(`/quote-lines/${lid}`)));
       }
       if (editing) {
-        await api.put(`/quotes/${editing.id}`, payload);
+        // Marked Lost: the server asks why, and the save goes again with the reason.
+        if (!await withWhyLost((extra) => api.put(`/quotes/${editing.id}`, { ...payload, ...extra }))) return;
         toast.success("Quotation updated");
       } else {
         await api.post("/quotes", payload);

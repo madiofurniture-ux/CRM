@@ -13,6 +13,7 @@ import RouteTracker from "@/components/attendance/RouteTracker";
 import Layout from "@/components/Layout";
 import GlobalLoader from "@/components/GlobalLoader";
 import { GuideProvider, isSalesPerson, useGuide } from "@/components/guide/GuideProvider";
+import { LostReasonProvider } from "@/components/LostReasonDialog";
 import { UI_THEME, UI_SHELL } from "@/lib/featureFlags";
 
 // Login is the only screen every visitor needs before auth, so it stays in
@@ -169,6 +170,7 @@ function App() {
       <Toaster position="top-right" richColors closeButton />
       <GlobalLoader />
       <PrivacyPinModal />
+      <LostReasonProvider>
       <BrowserRouter>
         <GuideProvider>
         <Suspense fallback={<PageLoader />}>
@@ -275,6 +277,7 @@ function App() {
         </Suspense>
         </GuideProvider>
       </BrowserRouter>
+      </LostReasonProvider>
       </PrivacyModeProvider>
       </TenantConfigProvider>
     </AuthProvider>
