@@ -401,3 +401,140 @@ def followup_buckets(leads: Iterable[dict], today: Optional[date] = None,
     for k in ("overdue", "today", "upcoming", "later"):
         out[k].sort(key=lambda l: str(l.get("follow_up_date") or ""))
     return out
+
+
+# ── going cold: open deals nobody has touched for a while ─────────────────
+COLD_DAYS = 14
+
+
+def _day(v: Any) -> Optional[date]:
+    return lc.parse_date(str(v)[:10]) if v else None
+
+
+def _later(best: tuple, d: Optional[date], what: str) -> tuple:
+    return (d, what) if d and (best[0] is None or d > best[0]) else best
+
+
+def _phone10(v: Any) -> str:
+    digits = re.sub(r"\D", "", str(v or ""))
+    return digits[-10:] if len(digits) >= 10 else ""
+
+
+def record_activity(doc: dict) -> tuple:
+    """(date, what) of the latest thing a person did on a lead or quotation: raising it (its business `date`, so a
+    go-live import or a walk-in typed in later isn't "new"), a timeline entry (system reminders don't count), a stage
+    change (not the entry the workflow writes when the record is created). `updated_at` is
+    left out on purpose: background jobs (totals, links, data checks) touch it without anyone talking to the customer."""
+    best = (_day(doc.get("date")) or _day(doc.get("created_at")), "Created")
+    for e in doc.get("log") or []:
+        if isinstance(e, dict) and e.get("kind") != "reminder":
+            best = _later(best, _day(e.get("at")), "Timeline note")
+    for h in doc.get("stage_history") or []:
+        if isinstance(h, dict) and h.get("from"):          # the entry made at creation is "raising it", dated above
+            best = _later(best, _day(h.get("at")), f"Moved to {h.get('to') or 'a new stage'}")
+    return best
+
+
+def call_index(calls: Iterable[dict]) -> dict:
+    """Latest call date by lead id, customer id and phone (last 10 digits)."""
+    idx: dict = {}
+    for c in calls:
+        d = _day(c.get("date")) or _day(c.get("created_at"))
+        if not d:
+            continue
+        for key in (("lead", c.get("lead_id")), ("customer", c.get("customer_id")), ("phone", _phone10(c.get("phone")))):
+            if key[1] and (key not in idx or d > idx[key]):
+                idx[key] = d
+    return idx
+
+
+def _calls_for(idx: dict, doc: dict, lead_id: str = "") -> Optional[date]:
+    days = [idx.get(k) for k in (("lead", lead_id), ("customer", doc.get("customer_id")),
+                                 ("phone", _phone10(doc.get("phone")))) if k[1]]
+    days = [d for d in days if d]
+    return max(days) if days else None
+
+
+def going_cold(leads: Iterable[dict], quotes: Iterable[dict], calls: Iterable[dict], *, today: Optional[date] = None,
+               days: int = COLD_DAYS, won_quote_ids: Iterable[str] = (), keep=None) -> dict:
+    """Open leads and quotations with no activity for `days` or more and no follow-up booked from today on.
+
+    A lead and its open quotations are one deal: activity on any of them (or a call to the customer) keeps all of
+    them warm, and a cold deal is listed once — by its open quotations when it has them, else by the lead."""
+    today = today or date.today()
+    won = set(won_quote_ids)
+    calls_idx = call_index(calls)
+    open_leads = [l for l in leads if str(l.get("stage") or "") not in CLOSED_LEAD_STAGES | lc.LEAD_CLOSED]
+    # The workflow's own Won / Lost stages close a quotation too (lc.quote_status only knows the older stage names).
+    open_quotes = [q for q in quotes if lc.quote_is_open(q) and q.get("id") not in won
+                   and str(q.get("stage") or "").lower() not in ("won", "lost", "cancelled")]
+    by_lead: dict = {}
+    lead_ids = {l.get("id") for l in open_leads}
+    lead_of_customer = {l.get("customer_id"): l.get("id") for l in open_leads if l.get("customer_id")}
+    for q in open_quotes:
+        lid = q.get("lead_id") if q.get("lead_id") in lead_ids else lead_of_customer.get(q.get("customer_id") or "")
+        by_lead.setdefault(lid, []).append(q)
+
+    def booked(doc: dict, field: str) -> bool:
+        d = _day(doc.get(field))
+        return bool(d and d >= today)
+
+    rows = []
+
+    def add(kind: str, doc: dict, last: tuple, extra: dict):
+        idle = (today - last[0]).days if last[0] else None
+        if idle is None or idle < days:
+            return
+        follow = str(doc.get("follow_up_date" if kind == "lead" else "next_follow_up") or "")[:10]
+        rows.append({"kind": kind, "id": doc.get("id"), "division": doc.get("division") or "",
+                     "divisions": list(doc.get("divisions") or ([doc["division"]] if doc.get("division") else [])),
+                     "stage": doc.get("stage") or "", "phone": doc.get("phone") or "",
+                     "last_activity": last[0].isoformat(), "last_what": last[1], "idle_days": idle,
+                     "follow_up": follow, "follow_up_overdue": bool(follow and follow < today.isoformat()), **extra})
+
+    def quote_row(q: dict, last: tuple, lead: Optional[dict]):
+        add("quote", q, last, {"name": q.get("customer") or "", "ref": q.get("quote_no") or "",
+                               "owner": q.get("by_user") or "", "lead_id": (lead or {}).get("id", ""),
+                               "value": round(lc.money(q.get("grand_total")) or lc.money(q.get("value"))),
+                               "expired": lc.quote_expired(q, today)})
+
+    for lead in open_leads:
+        group = by_lead.get(lead.get("id"), [])
+        if booked(lead, "follow_up_date") or any(booked(q, "next_follow_up") for q in group):
+            continue
+        last = record_activity(lead)
+        for q in group:
+            last = _later(last, *record_activity(q))
+        last = _later(last, _calls_for(calls_idx, lead, lead.get("id", "")), "Call")
+        for q in group:
+            last = _later(last, _calls_for(calls_idx, q), "Call")
+        if group:
+            for q in group:
+                quote_row(q, last, lead)
+        else:
+            add("lead", lead, last, {"name": lead.get("name") or "", "ref": lead.get("lead_id") or "",
+                                     "owner": lead.get("assigned_to") or "", "lead_id": lead.get("id"),
+                                     "value": round(lc.money(lead.get("value"))), "expired": False})
+    for q in by_lead.get(None, []):
+        if booked(q, "next_follow_up"):
+            continue
+        last = _later(record_activity(q), _calls_for(calls_idx, q, q.get("lead_id") or ""), "Call")
+        quote_row(q, last, None)
+
+    if keep:
+        rows = [r for r in rows if keep(r)]            # filter after grouping, so a deal is judged as a whole
+    rows.sort(key=lambda r: (-r["idle_days"], -r["value"], r["name"]))
+
+    def group_by(field: str, blank: str) -> list:
+        g: dict = {}
+        for r in rows:
+            k = r[field] or blank
+            g.setdefault(k, {"name": k, "count": 0, "value": 0})
+            g[k]["count"] += 1
+            g[k]["value"] += r["value"]
+        return sorted(g.values(), key=lambda x: (-x["count"], -x["value"], x["name"]))
+
+    return {"days": days, "rows": rows,
+            "counts": {"total": len(rows), "leads": sum(r["kind"] == "lead" for r in rows),
+                       "quotes": sum(r["kind"] == "quote" for r in rows), "value": sum(r["value"] for r in rows)},
+            "by_owner": group_by("owner", "Unassigned"), "by_division": group_by("division", "No division")}

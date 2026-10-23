@@ -60,6 +60,8 @@ rollover (`Rolled Over`) stay as history and can't be changed here. When a task 
 - **Quotation follow-ups due:** on today, overdue ones too.
 - **Goods to receive and deliveries to make.**
 - **Still open from earlier days**, with *Plan for today*.
+- **Your deals going cold:** their own open leads and quotations with no activity for 14+ days and nothing booked
+  (docs/FOLLOWUPS.md, "Going cold").
 
 The tick box marks a task done; tapping a task moves it to another time or day.
 

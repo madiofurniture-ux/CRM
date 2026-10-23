@@ -5,9 +5,9 @@ import EmptyState from "@/components/EmptyState";
 import Dialog from "@/components/ui/Dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import api from "@/lib/api";
-import { fmtDate, todayIST } from "@/lib/format";
+import { fmtDate, inrFull, todayIST } from "@/lib/format";
 import { toast } from "sonner";
-import { ChevronLeft, ChevronRight, Calendar, RotateCcw, Plus, PartyPopper, ListTodo, History, FileText, CalendarClock } from "lucide-react";
+import { ChevronLeft, ChevronRight, Calendar, RotateCcw, Plus, PartyPopper, ListTodo, History, FileText, CalendarClock, Snowflake } from "lucide-react";
 import {
   PRIORITIES, shiftDate, dayLabel, hourLabel, hourOf, pad, isDone, nowHourIST, TaskCard, MeetCard, StockCard, Stat,
 } from "@/components/schedule/cards";
@@ -203,6 +203,29 @@ export default function DailyPlanner() {
                           onClick={() => change(t, { date, time: "" }, `Planned for ${dayLabel(date).toLowerCase()}`)}>
                           Plan for {dayLabel(date).toLowerCase()}
                         </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {data.going_cold?.count > 0 && (
+                <section className="rounded-xl border border-[var(--border)] bg-white" data-testid="dp-going-cold">
+                  <div className="px-4 py-3 border-b border-[var(--border)] flex items-center gap-2">
+                    <Snowflake size={15} className="text-blue-600" />
+                    <h2 className="text-sm font-semibold">Your deals going cold ({data.going_cold.count})</h2>
+                    <span className="text-xs text-[var(--ink-3)]">no note, stage change or call for {data.going_cold.days}+ days</span>
+                    <Link to="/follow-ups?bucket=going_cold" className="ml-auto text-xs text-[var(--brand)] font-medium">See all →</Link>
+                  </div>
+                  <ul className="divide-y divide-[var(--border)]">
+                    {data.going_cold.rows.map((r) => (
+                      <li key={`${r.kind}-${r.id}`} className="px-4 py-2.5 flex flex-wrap items-center gap-2 text-sm">
+                        <Link to={r.kind === "lead" ? `/leads?open=${r.id}` : `/quotes/ws/${r.id}`} className="font-medium hover:underline">
+                          {r.name}
+                        </Link>
+                        <span className="text-xs text-[var(--ink-3)]">
+                          {[r.kind === "lead" ? "Lead" : `Quotation ${r.ref}`, r.division, r.value ? inrFull(r.value) : ""].filter(Boolean).join(" · ")}
+                        </span>
+                        <span className="ml-auto text-xs font-semibold text-blue-700">{r.idle_days} days quiet</span>
                       </li>
                     ))}
                   </ul>

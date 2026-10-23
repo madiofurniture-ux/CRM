@@ -3587,6 +3587,16 @@ async def quotation_templates_list(user: dict = Depends(get_current_user)):
     return quotation_templates.list_templates()
 
 
+async def _quote_followup_scope(q: dict, user: dict, roles: list) -> dict:
+    """The quotations a follow-up list shows: an admin's whole company; a Role's own / team / all scope; an account
+    without a Role, its own quotes only."""
+    if user.get("role") == "admin":
+        return q
+    if user.get("role_id"):
+        return await _in_scope(q, user, roles, "quotes", "by_user")
+    return {**q, "by_user": user.get("name", "")}
+
+
 @api.get("/quotes/followups")
 async def quote_followups(user: dict = Depends(get_current_user)):
     """Sales > Follow-ups dashboard: every quote with a scheduled next
@@ -3600,12 +3610,7 @@ async def quote_followups(user: dict = Depends(get_current_user)):
     for /quotes/followups would match quote_id="followups" and 404 instead of
     ever reaching this handler."""
     roles = await _require_permission("quotes", "view", user)
-    q = tenancy.scope({}, "quotes", user)
-    if user.get("role") != "admin":
-        if user.get("role_id"):                 # a Role: its own / team / all scope decides
-            q = await _in_scope(q, user, roles, "quotes", "by_user")
-        else:                                   # no Role: own quotes only, as it always was
-            q["by_user"] = user.get("name", "")
+    q = await _quote_followup_scope(tenancy.scope({}, "quotes", user), user, roles)
     quotes = await db.quotes.find(q, {"_id": 0}).to_list(5000)
     sales = await db.sales.find(tenancy.scope({}, "sales", user), {"_id": 0}).to_list(5000)
     projects = await db.projects.find(tenancy.scope({}, "projects", user), {"_id": 0}).to_list(5000)
@@ -6573,9 +6578,16 @@ async def my_day(date: str = "", user: dict = Depends(get_current_user)):
                            "date": nf, "time": ws.hhmm(str(x.get("next_follow_up") or "")[11:16]),
                            "late": nf < day, "link": "/quote-followups"})
     quotes.sort(key=lambda x: (x["date"], x["quote_no"]))
+    cold = {"days": ops.COLD_DAYS, "rows": [], "counts": {"total": 0, "value": 0}}
+    if perm.can(user, roles, "leads", "view") or perm.can(user, roles, "quotes", "view"):
+        cold = await _going_cold(user, ops.COLD_DAYS, owner=user.get("name", ""))     # their own deals only
+    going_cold = {"days": cold["days"], "count": cold["counts"]["total"], "value": cold["counts"]["value"],
+                  "rows": cold["rows"][:8]}
     return {"date": day, "is_today": board["is_today"], "start_hour": board["start_hour"],
             "end_hour": board["end_hour"], "me": row, "stock": board["stock"], "quote_followups": quotes,
-            "stats": {**row["stats"], "quote_followups": len(quotes), "stock": len(board["stock"])}}
+            "going_cold": going_cold,
+            "stats": {**row["stats"], "quote_followups": len(quotes), "stock": len(board["stock"]),
+                      "going_cold": going_cold["count"]}}
 
 
 class ScheduleTaskIn(BaseModel):
@@ -11163,6 +11175,57 @@ async def followups_summary(assigned_to: str = "", division: str = "", inactive_
         "overdue_payments": overdue_payments,
         "inactive_days": inactive_days,
     }
+
+
+_COLD_LEAD_FIELDS = {"_id": 0, "id": 1, "lead_id": 1, "name": 1, "phone": 1, "customer_id": 1, "stage": 1,
+                     "division": 1, "divisions": 1, "assigned_to": 1, "value": 1, "follow_up_date": 1, "date": 1,
+                     "created_at": 1, "log": 1, "stage_history": 1}
+_COLD_QUOTE_FIELDS = {"_id": 0, "id": 1, "quote_no": 1, "customer": 1, "phone": 1, "customer_id": 1, "lead_id": 1,
+                      "stage": 1, "status": 1, "division": 1, "by_user": 1, "grand_total": 1, "value": 1,
+                      "next_follow_up": 1, "date": 1, "created_at": 1, "log": 1, "stage_history": 1, "valid_until": 1}
+
+
+async def _going_cold(user: dict, days: int, division: str = "", owner: str = "") -> dict:
+    """Open leads and quotations nobody has touched for `days` (operations.going_cold), inside the caller's own
+    lead and quotation scope (the same rules as the Follow-ups and Quote Follow-ups screens)."""
+    roles = await _roles_for(user)
+    can_leads, can_quotes = perm.can(user, roles, "leads", "view"), perm.can(user, roles, "quotes", "view")
+    if not (can_leads or can_quotes):
+        raise HTTPException(status_code=403, detail="Not permitted: view leads")
+    leads, quotes, won = [], [], []
+    if can_leads:
+        q: dict = {"stage": {"$nin": sorted(ops.CLOSED_LEAD_STAGES | lc.LEAD_CLOSED)}}
+        owners = await _scope_owners(user, roles, "leads")
+        if owners is not None:
+            q["assigned_to"] = {"$in": owners}
+        leads = await db.leads.find(tenancy.scope(q, "leads", user), _COLD_LEAD_FIELDS).to_list(5000)
+    if can_quotes:
+        q = await _quote_followup_scope(tenancy.scope({"stage": {"$nin": ["Won", "Lost", "Cancelled"]}}, "quotes", user),
+                                        user, roles)
+        quotes = await db.quotes.find(q, _COLD_QUOTE_FIELDS).to_list(5000)
+        won = await db.sales.distinct("quote_id", tenancy.scope({}, "sales", user))
+    # Calls only date the activity (who rang whom stays on the Call Log), so every call in the company counts.
+    calls = await db.calls.find(tenancy.scope({}, "calls", user),
+                                {"_id": 0, "date": 1, "created_at": 1, "phone": 1, "customer_id": 1, "lead_id": 1}
+                                ).to_list(20000)
+    try:
+        div = ops.validate_division(division) if division else ""
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    def keep(r: dict) -> bool:
+        return (not div or div in r["divisions"] or r["division"] == div) and (not owner or r["owner"] == owner)
+
+    return ops.going_cold(leads, quotes, calls, today=_ist_today(), days=max(3, min(int(days or ops.COLD_DAYS), 365)),
+                          won_quote_ids=won, keep=keep)
+
+
+@api.get("/followups/going-cold")
+async def followups_going_cold(days: int = ops.COLD_DAYS, division: str = "", assigned_to: str = "",
+                               user: dict = Depends(get_current_user)):
+    """Deals going cold: open leads and quotations with no timeline note, stage change or call for `days` days and
+    no follow-up booked from today on, oldest first, with totals by owner and by division."""
+    return await _going_cold(user, days, division, assigned_to)
 
 
 async def _resolve_customer(customer_id: str, user: dict) -> dict:

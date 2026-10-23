@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import Topbar from "@/components/Topbar";
 import EmptyState from "@/components/EmptyState";
 import api from "@/lib/api";
 import { fmtDate, inrFull, isoDateIST } from "@/lib/format";
 import { toast } from "sonner";
 import { AlarmClock, Phone, MessageCircle, CheckCircle2 } from "lucide-react";
+import GoingColdPanel from "@/components/GoingColdPanel";
 
 const BUCKETS = [
   { id: "overdue", label: "Overdue", tone: "text-red-700 bg-red-50 border-red-200" },
@@ -14,7 +15,8 @@ const BUCKETS = [
   { id: "later", label: "Later", tone: "text-[var(--ink)] bg-white border-[var(--border)]" },
   { id: "no_follow_up", label: "No follow-up date", tone: "text-[var(--ink)] bg-white border-[var(--border)]" },
   { id: "no_next_action", label: "No next action", tone: "text-[var(--ink)] bg-white border-[var(--border)]" },
-  { id: "inactive", label: "Inactive 14+ days", tone: "text-[var(--ink)] bg-white border-[var(--border)]" },
+  // Replaces the old "Inactive 14+ days" (last edit date): no note, stage change or call, leads and quotations.
+  { id: "going_cold", label: "Going cold", tone: "text-[var(--ink)] bg-white border-[var(--border)]" },
   { id: "unassigned", label: "Unassigned", tone: "text-[var(--ink)] bg-white border-[var(--border)]" },
 ];
 
@@ -27,16 +29,19 @@ const wa = (lead) => `https://wa.me/91${String(lead.whatsapp || lead.phone || ""
 
 export default function FollowUps() {
   const [data, setData] = useState(null);
-  const [bucket, setBucket] = useState("overdue");
+  const [params] = useSearchParams();
+  const [bucket, setBucket] = useState(params.get("bucket") || "overdue");
   const [failed, setFailed] = useState(false);
   const [editing, setEditing] = useState(null); // lead id whose next action is being edited
   const [nextAction, setNextAction] = useState("");
+  const [coldCount, setColdCount] = useState(null);
 
   const load = async () => {
     setFailed(false);
     try {
       const { data } = await api.get("/followups/summary", { skipCache: true });
       setData(data);
+      api.get("/followups/going-cold", { skipCache: true }).then((r) => setColdCount(r.data.counts.total)).catch(() => {});
     } catch {
       setFailed(true);
     }
@@ -80,9 +85,9 @@ export default function FollowUps() {
             </div>
             <div className="flex gap-2 overflow-x-auto pb-2 mb-4">
               {BUCKETS.slice(3).map((b) => (
-                <button key={b.id} onClick={() => setBucket(b.id)}
+                <button key={b.id} onClick={() => setBucket(b.id)} data-testid={`chip-${b.id}`}
                   className={`px-3 py-1.5 rounded-full text-xs font-semibold border whitespace-nowrap ${bucket === b.id ? "bg-[var(--ink)] text-white border-[var(--ink)]" : "bg-white border-[var(--border)] text-[var(--ink-2)]"}`}>
-                  {b.label} ({data.counts[b.id]})
+                  {b.label} ({b.id === "going_cold" ? (coldCount ?? "…") : data.counts[b.id]})
                 </button>
               ))}
               <button onClick={() => setBucket("overdue_payments")}
@@ -97,7 +102,9 @@ export default function FollowUps() {
               </Link>
             </div>
 
-            {bucket === "overdue_payments" ? (
+            {bucket === "going_cold" ? (
+              <GoingColdPanel onCount={setColdCount} />
+            ) : bucket === "overdue_payments" ? (
               rows.length === 0 ? <EmptyState icon={CheckCircle2} title="No overdue payments" /> : (
                 <div className="space-y-2">
                   {rows.map((p) => (

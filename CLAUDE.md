@@ -258,6 +258,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `lost_reason` from the Master Data list `lost_reasons` (+ `lost_note`; server stamps `lost_at`/`lost_by`;
   `_lost_reason_gate` in `validate_stage`; creation and old records never asked; reopening clears it). UI:
   `LostReasonDialog` (`useWhyLost`, retries the save with the reason). Analytics → Leads and Sales Tracker `lost_reasons`.
+- Going cold (`docs/FOLLOWUPS.md`): `GET /followups/going-cold` (`operations.going_cold`, `record_activity`): open
+  leads/quotes with no note, stage change or call for N days and nothing booked; a lead and its open quotes are one
+  deal; Follow-ups tab `GoingColdPanel`, Daily Planner `going_cold`. Activity never uses `updated_at`.
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 
