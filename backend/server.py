@@ -6578,10 +6578,10 @@ async def my_day(date: str = "", user: dict = Depends(get_current_user)):
                            "date": nf, "time": ws.hhmm(str(x.get("next_follow_up") or "")[11:16]),
                            "late": nf < day, "link": "/quote-followups"})
     quotes.sort(key=lambda x: (x["date"], x["quote_no"]))
-    cold = {"days": ops.COLD_DAYS, "rows": [], "counts": {"total": 0, "value": 0}}
+    cold = {"thresholds": ops.COLD_THRESHOLDS, "rows": [], "counts": {"total": 0, "value": 0}}
     if perm.can(user, roles, "leads", "view") or perm.can(user, roles, "quotes", "view"):
-        cold = await _going_cold(user, ops.COLD_DAYS, owner=user.get("name", ""))     # their own deals only
-    going_cold = {"days": cold["days"], "count": cold["counts"]["total"], "value": cold["counts"]["value"],
+        cold = await _going_cold(user, owner=user.get("name", ""))     # their own deals only, nothing assigned to them
+    going_cold = {"thresholds": cold["thresholds"], "count": cold["counts"]["total"], "value": cold["counts"]["value"],
                   "rows": cold["rows"][:8]}
     return {"date": day, "is_today": board["is_today"], "start_hour": board["start_hour"],
             "end_hour": board["end_hour"], "me": row, "stock": board["stock"], "quote_followups": quotes,
@@ -11182,50 +11182,106 @@ _COLD_LEAD_FIELDS = {"_id": 0, "id": 1, "lead_id": 1, "name": 1, "phone": 1, "cu
                      "created_at": 1, "log": 1, "stage_history": 1}
 _COLD_QUOTE_FIELDS = {"_id": 0, "id": 1, "quote_no": 1, "customer": 1, "phone": 1, "customer_id": 1, "lead_id": 1,
                       "stage": 1, "status": 1, "division": 1, "by_user": 1, "grand_total": 1, "value": 1,
-                      "next_follow_up": 1, "date": 1, "created_at": 1, "log": 1, "stage_history": 1, "valid_until": 1}
+                      "next_follow_up": 1, "date": 1, "created_at": 1, "log": 1, "stage_history": 1, "valid_until": 1,
+                      "revised_at": 1}
+_LOST_FIELDS = {"_id": 0, "lost_reason": 1, "lost_at": 1, "date": 1, "value": 1, "grand_total": 1}
+COLD_LOOKBACK_DAYS = 400       # calls and completed tasks older than this can't change who is cold
+LOST_SUMMARY_DAYS = 90
 
 
-async def _going_cold(user: dict, days: int, division: str = "", owner: str = "") -> dict:
-    """Open leads and quotations nobody has touched for `days` (operations.going_cold), inside the caller's own
-    lead and quotation scope (the same rules as the Follow-ups and Quote Follow-ups screens)."""
+async def _cold_thresholds(user: dict) -> dict:
+    saved = await db.settings.find_one(tenancy.scope({"key": "going_cold"}, "settings", user), {"_id": 0}) or {}
+    return ops.cold_thresholds(saved.get("thresholds"))
+
+
+@api.get("/followups/going-cold/settings")
+async def going_cold_settings_get(user: dict = Depends(get_current_user)):
+    return {"thresholds": await _cold_thresholds(user), "defaults": ops.COLD_THRESHOLDS, "labels": ops.COLD_LABELS}
+
+
+@api.put("/followups/going-cold/settings")
+async def going_cold_settings_put(payload: dict, user: dict = Depends(require_admin)):
+    """The company's three steps of inactivity (days): needs attention < going cold < at risk."""
+    try:
+        th = ops.validate_cold_thresholds((payload or {}).get("thresholds"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await db.settings.update_one(tenancy.scope({"key": "going_cold"}, "settings", user),
+                                 {"$set": tenancy.stamp({"key": "going_cold", "thresholds": th}, "settings", user)},
+                                 upsert=True)
+    await _audit("going_cold_thresholds_changed", user, ", ".join(f"{k} {v}" for k, v in th.items()))
+    return {"thresholds": th, "defaults": ops.COLD_THRESHOLDS, "labels": ops.COLD_LABELS}
+
+
+async def _going_cold(user: dict, *, division: str = "", owner: str = "", include_scheduled: bool = False,
+                      include_expired: bool = False, with_lost: bool = False) -> dict:
+    """Open leads and quotations without meaningful activity (operations.going_cold), inside the caller's own lead
+    and quotation scope (the same rules as the Follow-ups and Quote Follow-ups screens). Every read is company-scoped
+    and bounded; calls and tasks only date the activity, so nothing about them is returned."""
+    from datetime import timedelta
     roles = await _roles_for(user)
     can_leads, can_quotes = perm.can(user, roles, "leads", "view"), perm.can(user, roles, "quotes", "view")
     if not (can_leads or can_quotes):
         raise HTTPException(status_code=403, detail="Not permitted: view leads")
-    leads, quotes, won = [], [], []
-    if can_leads:
-        q: dict = {"stage": {"$nin": sorted(ops.CLOSED_LEAD_STAGES | lc.LEAD_CLOSED)}}
-        owners = await _scope_owners(user, roles, "leads")
-        if owners is not None:
-            q["assigned_to"] = {"$in": owners}
-        leads = await db.leads.find(tenancy.scope(q, "leads", user), _COLD_LEAD_FIELDS).to_list(5000)
-    if can_quotes:
-        q = await _quote_followup_scope(tenancy.scope({"stage": {"$nin": ["Won", "Lost", "Cancelled"]}}, "quotes", user),
-                                        user, roles)
-        quotes = await db.quotes.find(q, _COLD_QUOTE_FIELDS).to_list(5000)
-        won = await db.sales.distinct("quote_id", tenancy.scope({}, "sales", user))
-    # Calls only date the activity (who rang whom stays on the Call Log), so every call in the company counts.
-    calls = await db.calls.find(tenancy.scope({}, "calls", user),
-                                {"_id": 0, "date": 1, "created_at": 1, "phone": 1, "customer_id": 1, "lead_id": 1}
-                                ).to_list(20000)
     try:
         div = ops.validate_division(division) if division else ""
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    today = _ist_today()
+    since = (today - timedelta(days=COLD_LOOKBACK_DAYS)).isoformat()
+    lead_scope = quote_scope = None
+    leads, quotes, won = [], [], []
+    if can_leads:
+        lead_scope = {}
+        owners = await _scope_owners(user, roles, "leads")
+        if owners is not None:
+            lead_scope["assigned_to"] = {"$in": owners}
+        leads = await db.leads.find(
+            tenancy.scope({**lead_scope, "stage": {"$nin": sorted(ops.CLOSED_LEAD_STAGES | lc.LEAD_CLOSED)}}, "leads", user),
+            _COLD_LEAD_FIELDS).to_list(5000)
+    if can_quotes:
+        quote_scope = await _quote_followup_scope(tenancy.scope({}, "quotes", user), user, roles)
+        quotes = await db.quotes.find({**quote_scope, "stage": {"$nin": ["Won", "Lost", "Cancelled"]}},
+                                      _COLD_QUOTE_FIELDS).to_list(5000)
+        won = await db.sales.distinct("quote_id", tenancy.scope({}, "sales", user))
+    calls = await db.calls.find(tenancy.scope({"$or": [{"date": {"$gte": since}}, {"created_at": {"$gte": since}}]},
+                                              "calls", user),
+                                {"_id": 0, "date": 1, "created_at": 1, "phone": 1, "customer_id": 1, "lead_id": 1}
+                                ).to_list(20000)
+    tasks = await db.tasks.find(tenancy.scope({"ref_type": {"$in": ["lead", "quote"]}, "completed_at": {"$gte": since}},
+                                              "tasks", user),
+                                {"_id": 0, "ref": 1, "ref_type": 1, "completed_at": 1}).to_list(20000)
 
     def keep(r: dict) -> bool:
         return (not div or div in r["divisions"] or r["division"] == div) and (not owner or r["owner"] == owner)
 
-    return ops.going_cold(leads, quotes, calls, today=_ist_today(), days=max(3, min(int(days or ops.COLD_DAYS), 365)),
-                          won_quote_ids=won, keep=keep)
+    out = ops.going_cold(leads, quotes, calls, today=today, thresholds=await _cold_thresholds(user),
+                         won_quote_ids=won, tasks=tasks, include_scheduled=include_scheduled,
+                         include_expired=include_expired, keep=keep)
+    out["labels"] = ops.COLD_LABELS
+    if with_lost:
+        # Past losses, shown beside the queue for context: never read as the cause of a deal going quiet.
+        cutoff = (today - timedelta(days=LOST_SUMMARY_DAYS)).isoformat()
+        recent = {"$or": [{"lost_at": {"$gte": cutoff}}, {"lost_at": {"$in": ["", None]}, "date": {"$gte": cutoff}}]}
+        lost_leads = await db.leads.find(tenancy.scope({**lead_scope, "stage": "Lost", **recent}, "leads", user),
+                                         _LOST_FIELDS).to_list(5000) if lead_scope is not None else []
+        lost_quotes = await db.quotes.find({**quote_scope, "stage": "Lost", **recent},
+                                           _LOST_FIELDS).to_list(5000) if quote_scope is not None else []
+        out["lost"] = {"days": LOST_SUMMARY_DAYS,
+                       "leads": an.lost_reasons(lost_leads, lambda d: lc.money(d.get("value"))),
+                       "quotes": an.lost_reasons(lost_quotes,
+                                                 lambda d: lc.money(d.get("grand_total")) or lc.money(d.get("value")))}
+    return out
 
 
 @api.get("/followups/going-cold")
-async def followups_going_cold(days: int = ops.COLD_DAYS, division: str = "", assigned_to: str = "",
-                               user: dict = Depends(get_current_user)):
-    """Deals going cold: open leads and quotations with no timeline note, stage change or call for `days` days and
-    no follow-up booked from today on, oldest first, with totals by owner and by division."""
-    return await _going_cold(user, days, division, assigned_to)
+async def followups_going_cold(division: str = "", assigned_to: str = "", include_scheduled: bool = False,
+                               include_expired: bool = False, user: dict = Depends(get_current_user)):
+    """The Going Cold queue: open leads and quotations without meaningful activity for the company's first threshold
+    or longer (needs attention / going cold / at risk), oldest first, each with a suggested next step; totals by
+    step, owner and division; and, separately, why deals were lost in the last 90 days."""
+    return await _going_cold(user, division=division, owner=assigned_to, include_scheduled=include_scheduled,
+                             include_expired=include_expired, with_lost=True)
 
 
 async def _resolve_customer(customer_id: str, user: dict) -> dict:
@@ -12945,6 +13001,7 @@ async def quote_revise(quote_id: str, user: dict = Depends(get_current_user)):
     await db.quotes.update_one(owned, {"$set": {
         "version": new_version, "status": "Sent",
         "approval": approval, "approved_by": "", "approved_at": "",
+        "revised_at": now_iso(),        # a revised offer is follow-up (Going Cold reads it; ordinary edits don't count)
     }})
     out = await _refresh_quote_totals(quote_id, user) or await db.quotes.find_one(owned, {"_id": 0})
     out["derived_status"] = lc.quote_status(out)

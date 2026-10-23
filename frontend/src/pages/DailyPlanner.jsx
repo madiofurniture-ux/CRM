@@ -4,7 +4,7 @@ import Topbar from "@/components/Topbar";
 import EmptyState from "@/components/EmptyState";
 import Dialog from "@/components/ui/Dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import api from "@/lib/api";
+import api, { formatApiError } from "@/lib/api";
 import { fmtDate, inrFull, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import { ChevronLeft, ChevronRight, Calendar, RotateCcw, Plus, PartyPopper, ListTodo, History, FileText, CalendarClock, Snowflake } from "lucide-react";
@@ -50,6 +50,20 @@ export default function DailyPlanner() {
   const done = tasks.filter(isDone).length;
   const rate = tasks.length ? Math.round((done / tasks.length) * 100) : 0;
   const nothing = data && !tasks.length && !me?.meetings?.length && !data.stock.length && !data.quote_followups.length;
+
+  // A cold deal booked for tomorrow: the lead's date (its one Follow-up task, for the lead's owner) or the quotation's
+  // next follow-up. It leaves "going cold" and shows on tomorrow's day; booking is a plan, not contact.
+  const bookColdFollowUp = async (r) => {
+    const when = shiftDate(todayIST(), 1);
+    try {
+      await (r.kind === "lead" ? api.put(`/leads/${r.id}`, { follow_up_date: when })
+                               : api.put(`/quotes/${r.id}`, { next_follow_up: when }));
+      toast.success(`${r.name}: follow-up booked for tomorrow`);
+      load();
+    } catch (e) {
+      toast.error(formatApiError(e.response?.data?.detail) || "Couldn't book the follow-up");
+    }
+  };
 
   const change = async (task, body, message) => {
     try {
@@ -213,7 +227,7 @@ export default function DailyPlanner() {
                   <div className="px-4 py-3 border-b border-[var(--border)] flex items-center gap-2">
                     <Snowflake size={15} className="text-blue-600" />
                     <h2 className="text-sm font-semibold">Your deals going cold ({data.going_cold.count})</h2>
-                    <span className="text-xs text-[var(--ink-3)]">no note, stage change or call for {data.going_cold.days}+ days</span>
+                    <span className="text-xs text-[var(--ink-3)]">no call, note or stage change for {data.going_cold.thresholds.needs_attention}+ days</span>
                     <Link to="/follow-ups?bucket=going_cold" className="ml-auto text-xs text-[var(--brand)] font-medium">See all →</Link>
                   </div>
                   <ul className="divide-y divide-[var(--border)]">
@@ -225,7 +239,12 @@ export default function DailyPlanner() {
                         <span className="text-xs text-[var(--ink-3)]">
                           {[r.kind === "lead" ? "Lead" : `Quotation ${r.ref}`, r.division, r.value ? inrFull(r.value) : ""].filter(Boolean).join(" · ")}
                         </span>
-                        <span className="ml-auto text-xs font-semibold text-blue-700">{r.idle_days} days quiet</span>
+                        <span className={`ml-auto text-xs font-semibold ${r.bucket === "at_risk" ? "text-[var(--danger)]" : "text-blue-700"}`}>
+                          {r.idle_days} days quiet
+                        </span>
+                        <button className="btn-secondary text-xs" data-testid={`dp-cold-plan-${r.id}`}
+                          onClick={() => bookColdFollowUp(r)}>Follow up tomorrow</button>
+                        <div className="basis-full text-xs text-[var(--ink-3)]">Next: {r.next_action}</div>
                       </li>
                     ))}
                   </ul>
