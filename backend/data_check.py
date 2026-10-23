@@ -382,7 +382,46 @@ async def fix(db, user: dict, create_architects: Optional[list] = None) -> dict:
             await db.architects.insert_one(dict(doc))
             idx = ArchitectIndex(list(idx.by_id.values()) + [doc])
             created += 1
-    customers = await rel.backfill(db, user)
+    prospects = await _make_prospects(db, user)
+    # Prospect cards were made above, only where safe; backfill then links by phone and its chains, making none.
+    customers = await rel.backfill(db, user, create_prospects=False)
+    if prospects:
+        customers = {"prospect customers created": prospects, **customers}
     architects = await link_architects(db, user)
     return {"architects_created": created, "architects_skipped": skipped, "customer_links": customers,
             "architect_links": architects}
+
+
+async def _make_prospects(db, user: dict) -> int:
+    """Prospect cards for leads and quotations whose phone has no customer, as relations.backfill makes them, but
+    only when the phone is unambiguous: one number in the field, on no customer's phone or alt_phone. A field with
+    several numbers or a customer's other number is left for a person (the report lists it with the candidates), so
+    no second card is made for someone who already has one. relations.backfill itself is unchanged."""
+    customers = await db.customers.find(tenancy.scope({}, "customers", user),
+                                        {"_id": 0, "phone": 1, "alt_phone": 1}).to_list(100000)
+    known: set = set()
+    for c in customers:
+        for field in ("phone", "alt_phone"):
+            known.update(phone_numbers(c.get(field))[1])
+    seen: dict = {}
+    for coll, name_f in (("leads", "name"), ("quotes", "customer")):
+        async for r in db[coll].find(tenancy.scope({"customer_id": {"$in": [None, ""]}}, coll, user),
+                                     {"_id": 0, "phone": 1, name_f: 1, "email": 1, "division": 1, "location": 1,
+                                      "date": 1}):
+            kind, nums = phone_numbers(r.get("phone"))
+            name = str(r.get(name_f) or "").strip()
+            if kind != "one" or not name or nums[0] in known:
+                continue
+            prev = seen.get(nums[0])
+            if prev is None or str(r.get("date") or "") > prev["_date"]:
+                seen[nums[0]] = {"name": name, "email": r.get("email") or "", "address": r.get("location") or "",
+                                 "division": r.get("division") or "Furniture", "_date": str(r.get("date") or "")}
+    nxt = await rel._next_code(db, user)
+    for p, v in sorted(seen.items(), key=lambda kv: kv[1]["_date"]):
+        doc = {"id": new_id(), "created_at": now_iso(), "name": v["name"], "phone": p, "email": v["email"],
+               "address": v["address"], "division": v["division"], "stage": "Prospect",
+               "source": "linked from enquiries", "code": f"C-{nxt:04d}"}
+        nxt += 1
+        tenancy.stamp(doc, "customers", user)
+        await db.customers.insert_one(dict(doc))
+    return len(seen)

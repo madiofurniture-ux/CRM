@@ -183,3 +183,70 @@ def test_only_an_admin_and_only_inside_the_company(api):
     other = {"id": "o1", "tenant_id": "othercorp", "name": "OC", "role": "admin"}
     r = asyncio.run(dc.report(server.db, other))
     assert r["summary"]["leads"]["total"] == 0 and r["architect_links"] == []
+
+
+# ── Link everything must not make a second customer card when the phone is unclear ──
+@pytest.fixture()
+def cards(monkeypatch):
+    db = AsyncMongoMockClient()["data_check_cards"]
+    monkeypatch.setattr(server, "db", db)
+    monkeypatch.setattr(server.app.state, "db", db)
+
+    async def seed():
+        await db.users.insert_many([dict(ADMIN_U),
+                                    {"id": "u2", "tenant_id": T, "username": "sales", "name": "Sales", "role": "user"}])
+        await db.customers.insert_many([
+            t({"id": "c1", "name": "ZZ Anil", "phone": "9000000001", "alt_phone": "9000000091"}),
+            t({"id": "c3", "name": "ZZ Shared A", "phone": "9000000003"}),
+            t({"id": "c4", "name": "ZZ Shared B", "phone": "9000000003"}),
+            t({"id": "cx", "name": "ZZ Other Co", "phone": "9000000077"}, tenant="othercorp")])
+        await db.leads.insert_many([
+            t({"id": "new", "name": "ZZ New", "phone": "+91 90000 00055", "date": "2026-10-01"}),
+            t({"id": "multi", "name": "ZZ Multi", "phone": "9000000066 / 9000000067", "date": "2026-10-01"}),
+            t({"id": "alt", "name": "ZZ Alt", "phone": "9000000091", "date": "2026-10-01"}),
+            t({"id": "shared", "name": "ZZ Shared", "phone": "9000000003", "date": "2026-10-01"}),
+            t({"id": "kept", "name": "ZZ Kept", "phone": "9000000001", "customer_id": "c3"}),
+            t({"id": "short", "name": "ZZ Short", "phone": "90000055", "date": "2026-10-01"}),
+            t({"id": "foreign", "name": "ZZ Foreign", "phone": "9000000077", "date": "2026-10-01"})])
+        await db.quotes.insert_many([
+            t({"id": "q1", "customer": "ZZ Quote Multi", "phone": "9000000088, 9000000089"}),
+            t({"id": "q2", "customer": "ZZ Quote New", "phone": "9000000099"})])
+    asyncio.run(seed())
+    return TestClient(server.app), db
+
+
+def test_link_everything_makes_a_card_only_for_an_unambiguous_new_phone(cards):
+    client, db = cards
+    names = lambda: sorted(c["name"] for c in asyncio.run(db.customers.find({"tenant_id": T}).to_list(50)))
+    before = names()
+    r = client.post("/api/admin/data-check/fix", headers=ADMIN, json={})
+    assert r.status_code == 200, r.text
+    one = lambda i: asyncio.run(db.leads.find_one({"id": i}))
+    new = asyncio.run(db.customers.find_one({"tenant_id": T, "name": "ZZ New"}))
+    assert new and new["stage"] == "Prospect" and one("new")["customer_id"] == new["id"]   # the existing path
+    assert asyncio.run(db.customers.find_one({"tenant_id": T, "name": "ZZ Quote New"}))
+    # Another company's card is invisible here, so that phone is new to this company (as in relations.backfill).
+    assert sorted(set(names()) - set(before)) == ["ZZ Foreign", "ZZ New", "ZZ Quote New"]   # nothing else was made
+    for lead in ("multi", "alt", "shared", "short"):
+        assert not one(lead).get("customer_id"), lead                                      # left for a person
+    assert one("kept")["customer_id"] == "c3"                                              # never overwritten
+    assert one("foreign")["customer_id"] != "cx"                                           # never another company's card
+    assert asyncio.run(db.customers.count_documents({"tenant_id": T, "phone": "9000000091"})) == 0
+    assert r.json()["done"]["customer_links"]["prospect customers created"] == 3
+    # The report still explains each one and offers the existing cards to confirm.
+    gaps = {g["id"]: g for g in client.get("/api/admin/data-check", headers=ADMIN).json()["lead_gaps"]}
+    assert [c["id"] for c in gaps["alt"]["candidates"]] == ["c1"]
+    assert {c["id"] for c in gaps["shared"]["candidates"]} == {"c3", "c4"}
+    assert gaps["multi"]["why"].startswith("several numbers in one field")
+    # A second run changes nothing and makes no card.
+    again = client.post("/api/admin/data-check/fix", headers=ADMIN, json={}).json()["done"]
+    assert "prospect customers created" not in again["customer_links"]
+    assert len(names()) == len(before) + 3
+
+
+def test_link_everything_is_admin_only_and_stays_in_its_company(cards):
+    client, db = cards
+    assert client.post("/api/admin/data-check/fix", headers=SALES, json={}).status_code == 403
+    assert asyncio.run(db.customers.count_documents({"tenant_id": T})) == 3
+    client.post("/api/admin/data-check/fix", headers=ADMIN, json={})
+    assert asyncio.run(db.customers.count_documents({"tenant_id": "othercorp"})) == 1
