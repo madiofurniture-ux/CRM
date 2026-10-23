@@ -37,6 +37,7 @@ ENTITY_MODELS = {
     "vendor_order": m.ManufacturerOrderCreate, "purchase_order": m.PurchaseOrderCreate,
     "invoice": m.InvoiceCreate, "product": m.InventoryCreate, "task": m.TaskCreate,
     "goods_receipt": m.GoodsReceiptCreate, "delivery_challan": m.DeliveryChallanCreate,
+    "stock_count": m.StockCountCreate,
 }
 
 # Never offered: server-maintained bookkeeping, approval state, and anything
@@ -65,15 +66,15 @@ OWNER_FIELD = {
     "visitor": "attend_person", "lead": "assigned_to", "quote": "by_user",
     "sale": "by_user", "project": "assigned_engineer", "vendor_order": "by_user",
     "purchase_order": "by_user", "invoice": "by_user", "task": "assigned_to",
-    "goods_receipt": "assigned_to", "delivery_challan": "delivery_by",
+    "goods_receipt": "assigned_to", "delivery_challan": "delivery_by", "stock_count": "assigned_to",
 }
 
 # Entities whose automation tasks are the steps of one job (receive goods, deliver goods): a step's task closes itself
 # when the record moves to another stage, so nobody is left with "check the goods" after they are in stock.
-STEP_TASK_ENTITIES = {"goods_receipt", "delivery_challan"}
+STEP_TASK_ENTITIES = {"goods_receipt", "delivery_challan", "stock_count"}
 
 # What to call a record in a task title / message.
-_TITLE_FIELDS = ("grn_no", "dc_no", "name", "customer", "title", "quote_no", "sale_no", "project_no",
+_TITLE_FIELDS = ("grn_no", "dc_no", "count_no", "name", "customer", "title", "quote_no", "sale_no", "project_no",
                  "order_code", "po_no", "invoice_no", "sku")
 
 

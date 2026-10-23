@@ -102,8 +102,7 @@ goods received on a PO, "Accept Tally qty" and the Stock Ledger form.
   - The check and the save take turns within the company (`_STOCK_MOVE_LOCKS`, as quote conversion's
     `_ORDER_LOCKS`), so two copies arriving together are recorded once.
   - Without an id, every save counts, as before. Ids are matched within the company only.
-- **Still to come** (inventory audits): stock counts with manager approval. Their corrections will be Adjustments
-  through this same pathway.
+- **Stock counts** (below) correct the stock with Adjustments through this same pathway.
 
 Known limits:
 
@@ -112,6 +111,45 @@ Known limits:
   affects the number only, never the quantity.
 
 Tests: `backend/tests/test_stock_ledger_integrity.py`.
+
+## Stock counts (`stock_counts`, workflow entity `stock_count`, 2026-10-23)
+
+Checking the shelves against the CRM, and correcting the CRM only once someone else approves it. Backend only so
+far (`backend/stock_counts.py` + the "Stock counts" block in `server.py`); the screen is the next step.
+
+Steps (locked, like a goods receipt): **Draft** (counting) → **Counted** (sent for approval) → **Approved** or
+**Rejected**, or **Cancelled** while open. A Counted sheet can go back to Draft for a recount.
+
+- **Making a sheet** (`POST /stock-counts`, inventory edit): the items on one floor (`location`), in one
+  `category`, of one `division`, or the `inventory_ids` picked; at most 2000 items. Numbered `SC/26-27/0001`
+  per company and financial year. `request_id` makes a resend return the same sheet.
+  - An item is on one open count at a time. Items already on another open count are left out and listed in
+    `skipped`. Counted on two sheets, an item would be corrected twice.
+- **Counting** (`PUT /stock-counts/{id}/lines`, inventory edit, Draft only): `[{inventory_id, counted_qty, note}]`.
+  - Each count remembers the item's stock at that moment (`system_qty`) and who counted it.
+  - Saving the same number again keeps the first snapshot. A different number takes a new one. A blank clears
+    the line.
+  - Whole numbers, 0 or more.
+  - Items found that weren't on the sheet can be added. `remove: true` takes a line off.
+  - Saves take turns within the company, so two people counting one sheet keep each other's lines.
+- **Approving** (`POST /stock-counts/{id}/stage` with `stage: Approved`):
+  - It takes inventory **approve**, from someone who neither counted a line nor sent the sheet in. An administrator
+    may approve their own; that is marked `self_approved`.
+  - Each counted line's difference, counted − `system_qty`, is posted as an **Adjustment** through
+    `_post_stock_move`, with `stock_count_id`, `source_doc` = the count number, and the reason "Stock count …:
+    counted 8, the CRM showed 10". Stock sold or received between the count and the approval stands.
+  - Lines not counted are left alone.
+  - The move is compare-and-set (409 on a race), and approving happens once. Re-running the posting never
+    posts a line twice. The count keeps `adjustments` (movement numbers).
+- **Rejecting** takes the same right and a reason (`reject_reason`), and posts nothing.
+- **Values:** `GET /stock-counts/{id}` adds each line's landing `cost` and `difference_value` (and the total) only
+  for people who may see landing prices.
+- Every step is in the record's activity log and stage history. Workflow rules and Flows can hang off the steps
+  (Admin → Workflows → Stock Counts). There are no starter task rules yet.
+- **Not done yet:** the screen; a starter task for the approver; a count can't be reopened once approved (correct it
+  with a new count).
+
+Tests: `backend/tests/test_stock_counts.py`.
 
 ## Where it shows
 

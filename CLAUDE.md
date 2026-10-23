@@ -253,6 +253,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   entities `goods_receipt` / `delivery_challan`; starter rules `tenancy.DEFAULT_RULES` make a task per step (due from a
   record date: action `due_from`) that closes itself at the next step (`wf.STEP_TASK_ENTITIES`). Who handles stock:
   settings `stock_flow` (`receiver`, `delivery_person`). `backend/stock_flow.py`.
+  Stock counts (`stock_counts`, entity `stock_count`, `backend/stock_counts.py`): Draft → Counted → Approved / Rejected;
+  lines snapshot `system_qty` when counted; approval (inventory approve, not a counter; admin `self_approved`) posts
+  counted − snapshot as Adjustments (`stock_count_id`); one open count per item; saves take turns (`_tenant_turn`).
 - Walk-ins wanting several divisions (`docs/VISITOR_DIVISIONS.md`): visitors and leads carry `divisions` (all wanted,
   in order) + `division` (= the first, main), kept together by `_shape_divisions`; `DivisionPicker` on both forms;
   conversion makes one lead with all of them (an existing lead gains new ones); filters/analytics match any of them.

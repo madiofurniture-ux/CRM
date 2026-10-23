@@ -707,6 +707,18 @@ class GoodsReceiptCreate(BaseModel):
     status: str = "Expected"
 
 
+class StockCountCreate(BaseModel):
+    """Stock counts (stock_counts.py): the fields a stage may require. Lines and status are route-owned."""
+    model_config = ConfigDict(extra="ignore")
+    title: Optional[str] = ""
+    assigned_to: Optional[str] = ""      # who counts
+    location: Optional[str] = ""         # the floor / area counted ("" = everywhere)
+    category: Optional[str] = ""
+    notes: Optional[str] = ""
+    reject_reason: Optional[str] = ""
+    status: str = "Draft"
+
+
 class DeliveryChallanCreate(BaseModel):
     model_config = ConfigDict(extra="ignore")
     date: Optional[str] = ""

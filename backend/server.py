@@ -25,6 +25,7 @@ import math
 import logging
 import time
 import asyncio
+import contextlib
 from typing import List, Optional
 
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, UploadFile, File, Form, Header
@@ -54,6 +55,7 @@ import data_check
 import attendance_rules as ar
 import work_schedule as ws
 import stock_flow as stockflow
+import stock_counts as scx
 import safe_fetch
 import relations as rel
 import lifecycle as lc
@@ -5108,6 +5110,296 @@ async def goods_receipt_stage(grn_id: str, payload: dict, user: dict = Depends(g
     if to == "Checked" and payload.get("note"):
         extra["check_note"] = str(payload["note"]).strip()[:1000]
     return await _grn_move(grn, to, user, extra)
+
+
+# ---------- Stock counts (stock_counts.py, docs/STOCK_FLOW.md "Stock counts") ----------
+# A count sheet for a floor, a category, a division or picked items. Each line remembers the item's stock when it was
+# counted; approving the sheet (inventory "approve", someone other than the counter) posts each line's difference as
+# an Adjustment through _post_stock_move. Saves on one company's counts take turns, so two people counting the same
+# sheet don't overwrite each other's lines, and an item is on one open count at a time (else corrected twice).
+_STOCK_COUNT_LOCKS: dict = {}
+_SC_ITEM_FIELDS = {"_id": 0, "id": 1, "sku": 1, "name": 1, "location": 1, "category": 1, "unit": 1, "qty": 1}
+
+
+async def _sc_or_404(count_id: str, user: dict) -> dict:
+    sc = await db.stock_counts.find_one(tenancy.scope({"id": count_id}, "stock_counts", user), {"_id": 0})
+    if not sc:
+        raise HTTPException(status_code=404, detail="Stock count not found")
+    return sc
+
+
+async def _items_in_open_counts(user: dict, exclude_id: str = "") -> dict:
+    """inventory_id -> count_no, for the items on this company's open counts (Draft / Counted)."""
+    q: dict = {"status": {"$in": list(scx.SC_OPEN)}}
+    if exclude_id:
+        q["id"] = {"$ne": exclude_id}
+    out: dict = {}
+    for c in await db.stock_counts.find(tenancy.scope(q, "stock_counts", user),
+                                        {"_id": 0, "count_no": 1, "lines": 1}).to_list(500):
+        for line in c.get("lines") or []:
+            out.setdefault(line.get("inventory_id"), c.get("count_no", ""))
+    return out
+
+
+async def _sc_view(sc: dict, user: dict) -> dict:
+    """The count with each line's difference and a summary. What the differences are worth at landing price is
+    added only for people who may see landing prices."""
+    lines = [{**l, "difference": scx.variance(l)} for l in sc.get("lines") or []]
+    out = {**sc, "lines": lines, "summary": scx.summary(lines)}
+    if _can_see_cost_prices(user):
+        items = await db.inventory.find(
+            tenancy.scope({"id": {"$in": [l["inventory_id"] for l in lines]}}, "inventory", user),
+            {"_id": 0, "id": 1, "cost": 1}).to_list(scx.MAX_LINES)
+        cost = {i["id"]: lc.money(i.get("cost")) for i in items}
+        for l in lines:
+            l["cost"] = cost.get(l["inventory_id"], 0)
+            l["difference_value"] = None if l["difference"] is None else round(l["difference"] * l["cost"], 2)
+        out["summary"]["difference_value"] = round(sum(l["difference_value"] or 0 for l in lines), 2)
+    return out
+
+
+async def _sc_move(sc: dict, to: str, user: dict, extra: dict) -> dict:
+    """Move a count to `to`: the company's gates (when it enforces its workflow), then history and the step tasks.
+    A move that lost a race to another person answers 409."""
+    before = sc.get("status")
+    patch = {"status": to, "updated_at": now_iso(), **extra}
+    await validate_stage("stock_counts", {"status": to, **extra}, user, sc)
+    res = await db.stock_counts.update_one(
+        tenancy.scope({"id": sc["id"], "status": before}, "stock_counts", user), {"$set": patch})
+    if not res.matched_count:
+        raise HTTPException(status_code=409, detail="This stock count changed meanwhile. Reload and try again.")
+    rec = {**sc, **patch}
+    await run_stage_automation("stock_counts", before, rec, user, before=sc)
+    return rec
+
+
+async def _apply_stock_count(count_id: str, user: dict) -> dict:
+    """Post the difference found on each counted line as an Adjustment, against the stock the CRM showed when
+    that line was counted (so sales and receipts since then stand). A line already posted is never posted again."""
+    sc = await _sc_or_404(count_id, user)
+    owned = tenancy.scope({"stock_count_id": sc["id"]}, "stock_movements", user)
+    done = {m.get("inventory_id") for m in await db.stock_movements.find(
+        owned, {"_id": 0, "inventory_id": 1}).to_list(scx.MAX_LINES)}
+    existing = await db.stock_movements.find(
+        tenancy.scope({}, "stock_movements", user), {"movement_no": 1, "_id": 0}).to_list(20000)
+    posted, missing = [], []
+    for line in sc.get("lines") or []:
+        diff = scx.variance(line)
+        if not diff or line["inventory_id"] in done:
+            continue
+        item = await db.inventory.find_one(tenancy.scope({"id": line["inventory_id"]}, "inventory", user),
+                                           {"_id": 0, "id": 1, "sku": 1})
+        if not item or not item.get("sku"):
+            missing.append(line.get("sku", ""))
+            continue
+        move = await _post_stock_move({
+            "type": "Adjustment", "product_id": item["sku"], "qty": diff, "warehouse": "Main",
+            "inventory_id": item["id"], "stock_count_id": sc["id"], "source_doc": sc.get("count_no", ""),
+            "reason": scx.adjustment_reason(sc, line), "movement_no": lc.next_movement_id(existing)}, user)
+        existing.append({"movement_no": move["movement_no"]})
+        await record_activity("stock_movement", move["id"], "create", user, after=move)
+        posted.append({"inventory_id": item["id"], "sku": item["sku"], "qty": diff, "movement_id": move["id"],
+                       "movement_no": move["movement_no"]})
+    sets = {"adjustments": list(sc.get("adjustments") or []) + posted, "not_adjusted": missing,
+            "updated_at": now_iso()}
+    await db.stock_counts.update_one(tenancy.scope({"id": sc["id"]}, "stock_counts", user), {"$set": sets})
+    return {**sc, **sets}
+
+
+@api.get("/stock-counts")
+async def stock_counts_list(status: str = "open", user: dict = Depends(get_current_user)):
+    """Open counts (Draft / Counted) or all of them, newest first, without their lines."""
+    await _require_permission("inventory", "view", user)
+    q: dict = {"status": {"$in": list(scx.SC_OPEN)}} if status == "open" else {}
+    rows = await db.stock_counts.find(tenancy.scope(q, "stock_counts", user), {"_id": 0}).sort(
+        "created_at", -1).to_list(500)
+    return [{**{k: v for k, v in r.items() if k != "lines"}, "summary": scx.summary(r.get("lines") or [])}
+            for r in rows]
+
+
+@api.get("/stock-counts/{count_id}")
+async def stock_count_get(count_id: str, user: dict = Depends(get_current_user)):
+    await _require_permission("inventory", "view", user)
+    return await _sc_view(await _sc_or_404(count_id, user), user)
+
+
+@api.post("/stock-counts")
+async def stock_count_create(payload: dict, user: dict = Depends(get_current_user)):
+    """A new count sheet: the stock items on one floor (`location`), in one `category`, of one `division`, or the
+    `inventory_ids` picked, none counted yet. Items already on another open count are left out and listed in
+    `skipped`. With a `request_id`, sending it again returns the sheet already made."""
+    await _require_permission("inventory", "edit", user)
+    rid = str(payload.get("request_id") or "").strip()[:64]
+    text = {k: str(payload.get(k) or "").strip()[:120] for k in ("title", "location", "category", "division")}
+    ids = payload.get("inventory_ids")
+    if ids is not None and not isinstance(ids, list):
+        raise HTTPException(status_code=400, detail="inventory_ids must be a list")
+    assigned = await _staff_name(payload.get("assigned_to"), user, "person counting") or user.get("name", "")
+    async with _tenant_turn(_STOCK_COUNT_LOCKS, user):
+        if rid:
+            again = await db.stock_counts.find_one(
+                tenancy.scope({"request_id": rid}, "stock_counts", user), {"_id": 0})
+            if again:
+                return await _sc_view(again, user)
+        q: dict = {k: text[k] for k in ("location", "category", "division") if text[k]}
+        if ids:
+            q["id"] = {"$in": [str(i) for i in ids][:scx.MAX_LINES + 1]}
+        items = await db.inventory.find(tenancy.scope(q, "inventory", user), _SC_ITEM_FIELDS).sort(
+            "sku", 1).to_list(scx.MAX_LINES + 1)
+        if len(items) > scx.MAX_LINES:
+            raise HTTPException(status_code=400, detail=(
+                f"That is more than {scx.MAX_LINES} items. Count one floor or category at a time."))
+        busy = await _items_in_open_counts(user)
+        items = [i for i in items if i.get("sku")]
+        skipped = [{"sku": i["sku"], "name": i.get("name", ""), "count_no": busy[i["id"]]}
+                   for i in items if i["id"] in busy]
+        lines = [scx.sheet_line(i) for i in items if i["id"] not in busy]
+        if not lines:
+            raise HTTPException(status_code=400, detail=(
+                "Every item here is already on an open stock count" if skipped else "No stock items to count here"))
+        today = lc.today_iso()
+        existing = await db.stock_counts.find(tenancy.scope({}, "stock_counts", user),
+                                              {"_id": 0, "count_no": 1}).to_list(50000)
+        doc = {"id": new_id(), "count_no": scx.next_count_no(existing, fy_of(today)), "fy": fy_of(today),
+               "date": today, "title": text["title"] or text["location"] or text["category"] or "All stock",
+               "location": text["location"], "category": text["category"], "division": text["division"],
+               "status": "Draft", "assigned_to": assigned, "notes": str(payload.get("notes") or "").strip()[:1000],
+               "lines": lines, "adjustments": [], "request_id": rid, "created_at": now_iso(),
+               "updated_at": now_iso(), "created_by": user.get("name", ""), "created_by_id": user.get("id", "")}
+        tenancy.stamp(doc, "stock_counts", user)
+        await db.stock_counts.insert_one(dict(doc))
+    await record_activity("stock_count", doc["id"], "create", user,
+                          after={k: v for k, v in doc.items() if k != "lines"})
+    await run_stage_automation("stock_counts", None, doc, user, created=True)
+    return {**await _sc_view(doc, user), "skipped": skipped}
+
+
+@api.put("/stock-counts/{count_id}")
+async def stock_count_update(count_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Title, notes and who counts, while the count is open. The open step tasks follow the person."""
+    await _require_permission("inventory", "edit", user)
+    sc = await _sc_or_404(count_id, user)
+    if sc.get("status") not in scx.SC_OPEN:
+        raise HTTPException(status_code=409, detail=f"This stock count is {sc.get('status')}")
+    sets = {}
+    if "assigned_to" in payload:
+        sets["assigned_to"] = await _staff_name(payload.get("assigned_to"), user, "person counting")
+    for k, n in (("title", 120), ("notes", 1000)):
+        if k in payload:
+            sets[k] = str(payload.get(k) or "").strip()[:n]
+    if not sets:
+        return await _sc_view(sc, user)
+    sets["updated_at"] = now_iso()
+    await db.stock_counts.update_one(tenancy.scope({"id": count_id}, "stock_counts", user), {"$set": sets})
+    if "assigned_to" in sets and sets["assigned_to"] != sc.get("assigned_to"):
+        await _retarget_step_tasks("stock_count", count_id, user, assignee=sets["assigned_to"])
+    return await _sc_view({**sc, **sets}, user)
+
+
+@api.put("/stock-counts/{count_id}/lines")
+async def stock_count_lines(count_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Record what was counted: `lines` [{inventory_id, counted_qty, note, remove}]. A new count (or a changed one)
+    remembers the item's stock at that moment; a blank count clears the line. An item not on the sheet is added
+    (unless it is on another open count); `remove` takes a line off. Only while the count is a Draft."""
+    await _require_permission("inventory", "edit", user)
+    rows = payload.get("lines")
+    if not isinstance(rows, list) or len(rows) > scx.MAX_LINES or not all(isinstance(r, dict) for r in rows):
+        raise HTTPException(status_code=400, detail="lines must be a list of counted items")
+    async with _tenant_turn(_STOCK_COUNT_LOCKS, user):
+        sc = await _sc_or_404(count_id, user)
+        if sc.get("status") != "Draft":
+            raise HTTPException(status_code=409, detail=(
+                "This count has been sent for approval. Take it back to Draft to change it."
+                if sc.get("status") == "Counted" else f"This stock count is {sc.get('status')}"))
+        lines = [dict(l) for l in sc.get("lines") or []]
+        by_id = {l["inventory_id"]: l for l in lines}
+        ids = list({str(r.get("inventory_id") or "") for r in rows})
+        items = {i["id"]: i for i in await db.inventory.find(
+            tenancy.scope({"id": {"$in": ids}}, "inventory", user), _SC_ITEM_FIELDS).to_list(scx.MAX_LINES)}
+        busy = None
+        for r in rows:
+            iid = str(r.get("inventory_id") or "")
+            item, line = items.get(iid), by_id.get(iid)
+            if r.get("remove"):
+                if line is not None:
+                    lines.remove(line)
+                    by_id.pop(iid)
+                continue
+            if line is None:
+                if not item or not item.get("sku"):
+                    raise HTTPException(status_code=400, detail="That stock item wasn't found")
+                busy = busy if busy is not None else await _items_in_open_counts(user, exclude_id=count_id)
+                if iid in busy:
+                    raise HTTPException(status_code=400, detail=f"{item['sku']} is already on stock count {busy[iid]}")
+                if len(lines) >= scx.MAX_LINES:
+                    raise HTTPException(status_code=400, detail=f"A count holds at most {scx.MAX_LINES} items")
+                line = scx.sheet_line(item)
+                lines.append(line)
+                by_id[iid] = line
+            if "counted_qty" in r:
+                try:
+                    n = scx.parse_count(r.get("counted_qty"))
+                except ValueError as e:
+                    raise HTTPException(status_code=400, detail=f"{line.get('sku')}: {e}")
+                if n is None:
+                    line.update(counted_qty=None, system_qty=None, counted_at="", counted_by="", counted_by_id="")
+                elif n != line.get("counted_qty") or line.get("system_qty") is None:
+                    if not item:
+                        raise HTTPException(status_code=400, detail=f"{line.get('sku')} is no longer in the stock list")
+                    line.update(counted_qty=n, system_qty=int(round(lc.money(item.get("qty")))),
+                                counted_at=now_iso(), counted_by=user.get("name", ""), counted_by_id=user.get("id", ""))
+            if "note" in r:
+                line["note"] = str(r.get("note") or "").strip()[:300]
+        res = await db.stock_counts.update_one(
+            tenancy.scope({"id": count_id, "status": "Draft"}, "stock_counts", user),
+            {"$set": {"lines": lines, "updated_at": now_iso()}})
+        if not res.matched_count:
+            raise HTTPException(status_code=409, detail="This stock count changed meanwhile. Reload and try again.")
+    return await _sc_view({**sc, "lines": lines}, user)
+
+
+@api.post("/stock-counts/{count_id}/stage")
+async def stock_count_stage(count_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Counted (send for approval), Draft (back for a recount), Approved (posts the differences), Rejected (with a
+    reason) or Cancelled. Approving and rejecting take inventory "approve" and someone other than the people who
+    counted it (an administrator may approve their own; it is marked)."""
+    await _require_permission("inventory", "view", user)
+    to = str(payload.get("stage") or "").strip().capitalize()
+    async with _tenant_turn(_STOCK_COUNT_LOCKS, user):
+        sc = await _sc_or_404(count_id, user)
+        need = scx.move_permission(sc.get("status", ""), to)
+        if not need:
+            raise HTTPException(status_code=400,
+                                detail=f"A stock count at {sc.get('status')} can't move to {to or 'that step'}")
+        await _require_permission("inventory", need, user)
+        at, name = now_iso(), user.get("name", "")
+        if to == "Counted":
+            if not scx.summary(sc.get("lines") or [])["counted"]:
+                raise HTTPException(status_code=400, detail="Count at least one item before sending it for approval")
+            extra = {"submitted_at": at, "submitted_by": name, "submitted_by_id": user.get("id", "")}
+        elif to == "Draft":
+            extra = {"submitted_at": "", "submitted_by": "", "submitted_by_id": ""}
+        elif to in ("Approved", "Rejected"):
+            own = user.get("id") in scx.counters(sc)
+            if own and user.get("role") != "admin":
+                raise HTTPException(status_code=403, detail=(
+                    "Someone other than the people who counted it approves or rejects a stock count"))
+            if to == "Approved":
+                extra = {"approved_at": at, "approved_by": name, "approved_by_id": user.get("id", ""),
+                         "self_approved": own}
+            else:
+                reason = str(payload.get("reason") or "").strip()[:500]
+                if not reason:
+                    raise HTTPException(status_code=400, detail="Say why the count is rejected")
+                extra = {"rejected_at": at, "rejected_by": name, "reject_reason": reason}
+        else:
+            extra = {"cancelled_at": at, "cancelled_by": name}
+        rec = await _sc_move(sc, to, user, extra)
+        if to == "Approved":
+            rec = await _apply_stock_count(count_id, user)
+    after = {"status": to, **extra, **({"adjustments": rec.get("adjustments")} if to == "Approved" else {})}
+    await record_activity("stock_count", count_id, to.lower(), user, before={"status": sc.get("status")}, after=after)
+    return await _sc_view(rec, user)
 
 
 make_crud(api, "purchase-orders", "purchase_orders", PurchaseOrderCreate, PurchaseOrder,
@@ -13476,6 +13768,22 @@ async def list_stock_movements(user: dict = Depends(get_current_user)):
 _STOCK_MOVE_LOCKS: dict = {}     # company -> [lock, requests holding or waiting for it]
 
 
+@contextlib.asynccontextmanager
+async def _tenant_turn(locks: dict, user: dict):
+    """Saves inside one company take turns (as quote conversion does, _ORDER_LOCKS); a company's lock is dropped
+    once nobody holds or waits for it."""
+    key = tenancy.tenant_of(user) or "__no_tenant__"
+    entry = locks.setdefault(key, [asyncio.Lock(), 0])
+    entry[1] += 1
+    try:
+        async with entry[0]:
+            yield
+    finally:
+        entry[1] -= 1
+        if entry[1] == 0:
+            locks.pop(key, None)
+
+
 @api.post("/stock-movements")
 async def create_stock_movement(payload: StockMovementCreate, user: dict = Depends(get_current_user)):
     """A movement typed on the Stock Ledger. With a `request_id`, sending it again (a double tap, a retry after a
@@ -13485,18 +13793,10 @@ async def create_stock_movement(payload: StockMovementCreate, user: dict = Depen
     rid = str(payload.request_id or "").strip()[:64]
     if not rid:
         return await _create_stock_movement(payload, user)
-    key = tenancy.tenant_of(user) or "__no_tenant__"
-    entry = _STOCK_MOVE_LOCKS.setdefault(key, [asyncio.Lock(), 0])
-    entry[1] += 1
-    try:
-        async with entry[0]:
-            again = await db.stock_movements.find_one(
-                tenancy.scope({"request_id": rid}, "stock_movements", user), {"_id": 0})
-            return again or await _create_stock_movement(payload, user, rid)
-    finally:
-        entry[1] -= 1
-        if entry[1] == 0:
-            _STOCK_MOVE_LOCKS.pop(key, None)
+    async with _tenant_turn(_STOCK_MOVE_LOCKS, user):
+        again = await db.stock_movements.find_one(
+            tenancy.scope({"request_id": rid}, "stock_movements", user), {"_id": 0})
+        return again or await _create_stock_movement(payload, user, rid)
 
 
 async def _create_stock_movement(payload: StockMovementCreate, user: dict, request_id: str = "") -> dict:

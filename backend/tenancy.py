@@ -31,7 +31,7 @@ from typing import Any, Iterable
 # for the API and UI to expose it.
 WORKFLOW_ENTITIES = ["visitor", "lead", "customer", "quote", "sale", "project",
                      "vendor_order", "purchase_order", "invoice", "product", "task",
-                     "goods_receipt", "delivery_challan"]
+                     "goods_receipt", "delivery_challan", "stock_count"]
 
 # Which collection each entity's records live in.
 ENTITY_COLLECTION = {
@@ -40,6 +40,7 @@ ENTITY_COLLECTION = {
     "purchase_order": "purchase_orders", "invoice": "invoices",
     "product": "inventory", "task": "tasks",
     "goods_receipt": "goods_receipts", "delivery_challan": "delivery_challans",
+    "stock_count": "stock_counts",
 }
 COLLECTION_ENTITY = {v: k for k, v in ENTITY_COLLECTION.items()}
 
@@ -50,6 +51,7 @@ ENTITY_LABELS = {
     "vendor_order": "Vendor Orders", "purchase_order": "Purchase Orders",
     "invoice": "Invoices", "product": "Products", "task": "Tasks",
     "goods_receipt": "Goods Receipts", "delivery_challan": "Delivery Challans",
+    "stock_count": "Stock Counts",
 }
 
 # The field that holds an entity's position in its workflow. Most records
@@ -57,7 +59,7 @@ ENTITY_LABELS = {
 STAGE_FIELD = {
     "vendor_order": "status", "purchase_order": "status",
     "invoice": "status", "task": "status",
-    "goods_receipt": "status", "delivery_challan": "status",
+    "goods_receipt": "status", "delivery_challan": "status", "stock_count": "status",
 }
 
 
@@ -79,6 +81,7 @@ LOCKED_STAGES: dict[str, list] = {
     "task": ["Pending", "In Progress", "Completed", "Rolled Over"],
     "goods_receipt": ["Expected", "Arrived", "Checked", "Received", "Cancelled"],
     "delivery_challan": ["Draft", "Dispatched", "Delivered", "Cancelled"],
+    "stock_count": ["Draft", "Counted", "Approved", "Rejected", "Cancelled"],
 }
 
 # Collections that hold per-tenant business data and must always be scoped.
@@ -91,6 +94,8 @@ TENANT_COLLECTIONS = {
     "flows", "flow_runs",
     # Goods receipts (docs/STOCK_FLOW.md): one per issued purchase order, Expected -> Received.
     "goods_receipts",
+    # Stock counts (stock_counts.py, docs/STOCK_FLOW.md): Draft -> Counted -> Approved, variances to the ledger.
+    "stock_counts",
     # Architect Studio moodboards (server.py "ARCHITECT STUDIO"); items refer to products by code.
     "moodboards",
     "commission_rules", "commission_payouts",
@@ -226,6 +231,9 @@ DEFAULT_WORKFLOWS: dict[str, list] = {
     # Stock reception and delivery (docs/STOCK_FLOW.md): each step hands work to a person (DEFAULT_RULES).
     "goods_receipt": _stages("Expected", "Arrived", "Checked", ("Received", True, True), ("Cancelled", True, False)),
     "delivery_challan": _stages("Draft", "Dispatched", ("Delivered", True, True), ("Cancelled", True, False)),
+    # Stock counts: an approved count corrects the stock by the difference found (docs/STOCK_FLOW.md).
+    "stock_count": _stages("Draft", "Counted", ("Approved", True, True), ("Rejected", True, False),
+                           ("Cancelled", True, False)),
 }
 
 

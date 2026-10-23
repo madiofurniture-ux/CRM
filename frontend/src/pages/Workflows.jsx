@@ -22,7 +22,7 @@ import {
  * everything about each stage is configurable, the list itself is not.
  */
 const ORDER = ["visitor", "lead", "quote", "sale", "customer", "project",
-  "vendor_order", "purchase_order", "goods_receipt", "delivery_challan", "invoice", "task", "product"];
+  "vendor_order", "purchase_order", "goods_receipt", "stock_count", "delivery_challan", "invoice", "task", "product"];
 
 const MESSAGE_TEMPLATES = {
   quote_created: "Quotation created",
