@@ -1,27 +1,35 @@
 # Staging deployment checklist and 20-step smoke test
 
-Nothing here has been run on staging: the sandbox cannot reach Render or Cloudflare, and deploying needs your
-approval. The automated half (steps 1 to 18) **has** been run against a throwaway local server (91 checks, 0 failed)
-and now runs on every commit in CI, so the script itself is known to work. **Production is never touched.**
+The smoke test has not yet been run on staging: it writes records, so it waits for the isolation checks (A3). The automated
+half (steps 1 to 18) runs on every commit in CI against a throwaway in-memory server, so the script itself is known to
+work. **Production is never touched.**
 
-**Commit under test:** the head of `claude/release-hardening-2026-10`. Print it with `git rev-parse origin/claude/release-hardening-2026-10`;
-after deploying, `GET /api/ready` shows `"commit"` (the first 12 characters Render reports) and it must equal that.
+**Commit under test:** the commit on `preview`. Print it with `git rev-parse origin/preview`. It must have passed CI
+("backend tests": `test` and `frontend`) on that exact commit before it reached `preview`.
 
 ## Part A. Staging deployment checklist
 
 ### A1. What exists
-Render service `madio-crm-api-staging` (`srv-daa8o5qjnfac73fs23bg`, free plan, one instance,
-`https://madio-crm-api-staging.onrender.com`, health check `/api/health`), auto-deploying `main`. `server.py` refuses to start
-with `APP_ENV=staging` unless `DB_NAME` contains `staging`.
+| Part | What | How it deploys |
+|---|---|---|
+| Staging API | Render service `madio-crm-api-staging` (`srv-daa8o5qjnfac73fs23bg`, free plan, one instance, `https://madio-crm-api-staging.onrender.com`, health check `/api/health`) | Auto-Deploy on, branch `preview` (`render.yaml`): every push to `preview` deploys at once, without waiting for CI. |
+| Staging database | `DB_NAME=madio_crm_staging`; `MONGO_URL` is set in the Render dashboard, not in the repository | `server.py` refuses to start with `APP_ENV=staging` unless `DB_NAME` contains `staging`. Which cluster and login it uses is proven only by A3.2. |
+| Staging site | `staging.madio.in`, Cloudflare Pages project `crm-staging`, through its Git connection | Builds every push to `preview`. The app calls `/api` on its own address; `frontend/functions/api/[[path]].js` forwards it to `BACKEND_URL`, or to the staging API when that is unset (A3.12). |
+| Production (not used here) | `madio-crm-api` and `crm.madio.in`, from `main` | Nothing in this plan pushes to `main` or changes production. |
 
-### A2. Approval and deploy (owner)
+The GitHub **deploy staging** workflow (`docs/CI_CD.md`, Pages project `madio-crm-staging`) is not the deploy path until the owner adds
+its secrets. Until then it reports "not configured yet … Nothing deployed", and its success is not deploy evidence.
+
+### A2. Approval and deploy
 | # | Do | Evidence |
 |---|---|---|
-| A2.1 | Approve, in writing, deploying this commit to **staging only** | your message |
-| A2.2 | Render → `madio-crm-api-staging` → *Settings* → *Build & Deploy*: set **Auto-Deploy: No** (so a later push cannot change what is under test) and *Branch* = `claude/release-hardening-2026-10` | screenshot |
-| A2.3 | *Manual Deploy* → *Deploy a specific commit* → the sha above | deploy log shows the sha |
-| A2.4 | `GET https://madio-crm-api-staging.onrender.com/api/ready` | `commit` equals the sha; `environment` = `staging`; `mongo` = `ok`; `roleless_access` = `false` |
-| A2.5 | Frontend: a Cloudflare Pages **preview** build of the same commit with `REACT_APP_API_URL` = the staging API. The production Pages project and `crm.madio.in` are not changed | preview URL |
+| A2.1 | CI is green on the exact commit: `test` and `frontend` | GitHub check runs on the sha |
+| A2.2 | The owner approves deploying this commit to **staging only** | your message |
+| A2.3 | Fast-forward `preview` to the commit: no force-push, no merge of unrelated work. The push is the deploy (A1). | `git rev-parse origin/preview` equals the sha |
+| A2.4 | Render deploy for that sha is `live` | Render → `madio-crm-api-staging` → *Deploys* (or the Render tools) |
+| A2.5 | The "Cloudflare Pages: crm-staging" check on the sha succeeded | GitHub check run |
+| A2.6 | `GET https://madio-crm-api-staging.onrender.com/api/ready` reports `environment` = `staging` and `mongo` = `ok`. If `READY_TOKEN` is set on the staging service, send it as `X-Ready-Token`: `commit` must then equal the first 12 characters of the sha and `roleless_access` must be `false`. | ready response |
+| A2.7 | Through the site: `https://staging.madio.in/api/health` reports `environment` = `staging` | health response |
 
 ### A3. Isolation: confirm each before running anything that writes
 | # | What must be separate | How to confirm | Evidence |
@@ -126,7 +134,9 @@ screens), open a project as the Projects-only Role (no Profitability block), and
 ## Pass, fail and roll back
 **Pass** = A3 all confirmed with evidence, steps 1 to 20 ticked with output, no 5xx in the Render logs for the session, CI green on the same commit.
 Anything else is a fail; send me the failing row and its output.
-**Roll back:** Render → *Deploys* → redeploy the previous successful deploy, set the branch back to `main`, switch Auto-Deploy back on.
+**Roll back:** Render → `madio-crm-api-staging` → *Deploys* → roll back to the previous live deploy, and Cloudflare → `crm-staging` →
+*Deployments* → roll back to the previous one. The next push to `preview` deploys again, so fix forward with a new commit by the same
+route (A2). `preview` is never force-pushed.
 Production is unaffected throughout.
 
 **Stop and ask:** I will not deploy, apply the migration on production, merge, or touch production data without your explicit approval.
