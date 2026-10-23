@@ -128,25 +128,7 @@ def new_architect_name(reference: str) -> str:
     return re.sub(r"\s+", " ", t).strip(" .,-")[:80]
 
 
-def phone_numbers(value) -> tuple:
-    """What a phone field holds: ("empty", []), ("short", [digits]) when there are digits but fewer than ten,
-    ("one", [number]) or ("several", [numbers]) ("98490 12345 / 98480 54321"). Numbers are the last ten digits,
-    as relations.norm_phone reads them."""
-    text = str(value or "").strip()
-    digits = re.sub(r"\D", "", text)
-    if not digits:
-        return "empty", []
-    found = []
-    for part in re.split(r"[/,;|&]|\bor\b|\band\b", text, flags=re.I):
-        d = re.sub(r"\D", "", part)
-        chunks = [d[i:i + 10] for i in range(0, len(d), 10)] if len(d) >= 20 and len(d) % 10 == 0 else [d]
-        for c in chunks:
-            p = rel.norm_phone(c)
-            if p and p not in found:
-                found.append(p)
-    if not found:
-        return "short", [digits]
-    return ("one" if len(found) == 1 else "several"), found
+phone_numbers = rel.phone_numbers          # one reading of a phone field, shared with relations.backfill
 
 
 async def _load(db, user: dict) -> dict:
