@@ -301,6 +301,8 @@ def task_for(action: dict, entity: str, record: dict, stage_label: str, user: di
         assignee = owner or (user or {}).get("name", "")
     elif assign == "actor":
         assignee = (user or {}).get("name", "")
+    elif assign == "approver":                 # a record that names who approves it (a stock count)
+        assignee = str(record.get("approver") or "").strip() or owner or (user or {}).get("name", "")
     else:
         assignee = assign
     base = today or date.today()

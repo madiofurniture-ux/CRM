@@ -256,6 +256,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Stock counts (`stock_counts`, entity `stock_count`, `backend/stock_counts.py`): Draft → Counted → Approved / Rejected;
   lines snapshot `system_qty` when counted; approval (inventory approve, not a counter; admin `self_approved`) posts
   counted − snapshot as Adjustments (`stock_count_id`); one open count per item; saves take turns (`_tenant_turn`).
+  Tasks: counter on Draft, `approver` (setting `stock_flow.count_approver`) on Counted (`assign_to: "approver"`).
+  Screen `pages/StockCounts.jsx` (`/stock-counts`, inventory grant).
 - Walk-ins wanting several divisions (`docs/VISITOR_DIVISIONS.md`): visitors and leads carry `divisions` (all wanted,
   in order) + `division` (= the first, main), kept together by `_shape_divisions`; `DivisionPicker` on both forms;
   conversion makes one lead with all of them (an existing lead gains new ones); filters/analytics match any of them.

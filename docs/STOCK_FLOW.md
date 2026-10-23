@@ -114,15 +114,17 @@ Tests: `backend/tests/test_stock_ledger_integrity.py`.
 
 ## Stock counts (`stock_counts`, workflow entity `stock_count`, 2026-10-23)
 
-Checking the shelves against the CRM, and correcting the CRM only once someone else approves it. Backend only so
-far (`backend/stock_counts.py` + the "Stock counts" block in `server.py`); the screen is the next step.
+Checking the shelves against the CRM, and correcting the CRM only once someone else approves it.
+`backend/stock_counts.py` + the "Stock counts" block in `server.py`; screen `frontend/src/pages/StockCounts.jsx`
+(menu: Stock & Purchasing → Stock Counts, rides the inventory grant).
 
 Steps (locked, like a goods receipt): **Draft** (counting) → **Counted** (sent for approval) → **Approved** or
 **Rejected**, or **Cancelled** while open. A Counted sheet can go back to Draft for a recount.
 
 - **Making a sheet** (`POST /stock-counts`, inventory edit): the items on one floor (`location`), in one
-  `category`, of one `division`, or the `inventory_ids` picked; at most 2000 items. Numbered `SC/26-27/0001`
-  per company and financial year. `request_id` makes a resend return the same sheet.
+  `category`, of one `division`, or the `inventory_ids` picked; at most 2000 items. A floor matches however it was
+  typed ("GROUND FLOOR" = "Ground Floor", as Store Walk reads it). Numbered `SC/26-27/0001` per company and
+  financial year. `request_id` makes a resend return the same sheet.
   - An item is on one open count at a time. Items already on another open count are left out and listed in
     `skipped`. Counted on two sheets, an item would be corrected twice.
 - **Counting** (`PUT /stock-counts/{id}/lines`, inventory edit, Draft only): `[{inventory_id, counted_qty, note}]`.
@@ -130,7 +132,7 @@ Steps (locked, like a goods receipt): **Draft** (counting) → **Counted** (sent
   - Saving the same number again keeps the first snapshot. A different number takes a new one. A blank clears
     the line.
   - Whole numbers, 0 or more.
-  - Items found that weren't on the sheet can be added. `remove: true` takes a line off.
+  - Items found that weren't on the sheet can be added (by `inventory_id` or `sku`). `remove: true` takes a line off.
   - Saves take turns within the company, so two people counting one sheet keep each other's lines.
 - **Approving** (`POST /stock-counts/{id}/stage` with `stage: Approved`):
   - It takes inventory **approve**, from someone who neither counted a line nor sent the sheet in. An administrator
@@ -144,10 +146,21 @@ Steps (locked, like a goods receipt): **Draft** (counting) → **Counted** (sent
 - **Rejecting** takes the same right and a reason (`reject_reason`), and posts nothing.
 - **Values:** `GET /stock-counts/{id}` adds each line's landing `cost` and `difference_value` (and the total) only
   for people who may see landing prices.
+- **Tasks** (starter rules, `tenancy.DEFAULT_RULES`): a new count gives the counter "Count the stock: …"; sending it
+  in gives the approver "Approve stock count …" (High). Each closes itself at the next step.
+  - The approver is the count's `approver`, by default the stock_flow setting `count_approver` (set by an admin on
+    the Stock Counts screen). A rule's "for the approver it names" (`assign_to: "approver"`, `wf.task_for`) falls
+    back to the owner when nobody is named.
+  - Changing the counter or approver on an open count moves their open task.
 - Every step is in the record's activity log and stage history. Workflow rules and Flows can hang off the steps
-  (Admin → Workflows → Stock Counts). There are no starter task rules yet.
-- **Not done yet:** the screen; a starter task for the approver; a count can't be reopened once approved (correct it
-  with a new count).
+  (Admin → Workflows → Stock Counts).
+- **The screen:** list (Open / All), New count (floor and category from the Store Walk facets, who counts, who
+  approves), and the count sheet: one box per item, saved when the box is left (Enter moves on), "Not counted yet"
+  filter and search, "Add an item found", Send for approval, Back to counting, Cancel. The approver sees the list of
+  differences before approving, and Reject asks why. The counter can't approve or reject (the buttons aren't shown;
+  the server refuses anyway). Landing values show only for people who may see landing prices.
+- **Not done:** a count can't be reopened once approved (correct it with a new count). Counting is not blind: the
+  counter sees the CRM's number after typing theirs (they can see stock on the Stock screen anyway).
 
 Tests: `backend/tests/test_stock_counts.py`.
 

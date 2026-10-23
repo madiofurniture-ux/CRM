@@ -712,6 +712,7 @@ class StockCountCreate(BaseModel):
     model_config = ConfigDict(extra="ignore")
     title: Optional[str] = ""
     assigned_to: Optional[str] = ""      # who counts
+    approver: Optional[str] = ""         # who approves it (their task when it is sent in)
     location: Optional[str] = ""         # the floor / area counted ("" = everywhere)
     category: Optional[str] = ""
     notes: Optional[str] = ""

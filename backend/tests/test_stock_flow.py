@@ -71,7 +71,7 @@ def test_helpers():
 def test_goods_receipt_steps_and_tasks(api):
     client, db = api
     r = client.put("/api/stock-flow/settings", headers=ADMIN, json={"receiver": "sana", "delivery_person": "Dev"})
-    assert r.status_code == 200 and r.json() == {"receiver": "Sana", "delivery_person": "Dev"}
+    assert r.status_code == 200 and r.json() == {"receiver": "Sana", "delivery_person": "Dev", "count_approver": ""}
     assert client.put("/api/stock-flow/settings", headers=ADMIN, json={"receiver": "Nobody"}).status_code == 400
     assert client.put("/api/stock-flow/settings", headers=SANA, json={"receiver": "Sana"}).status_code == 403
 

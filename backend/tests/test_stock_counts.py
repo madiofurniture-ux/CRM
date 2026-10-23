@@ -131,7 +131,7 @@ def test_an_approved_count_corrects_stock_by_the_difference_found_when_it_was_co
     assert _stage(c, sc, "Approved", who=MEERA).status_code == 400                      # once only
     assert len(_moves(db, type="Adjustment")) == 1
     acts = asyncio.run(db.activities.find({"entity": "stock_count", "entity_id": sc["id"]}).to_list(20))
-    assert [a["action"] for a in acts] == ["create", "counted", "approved"]
+    assert [a["action"] for a in acts if a["action"] != "automation"] == ["create", "counted", "approved"]
     hist = asyncio.run(db.stock_counts.find_one({"id": sc["id"]}))["stage_history"]
     assert [h["to"] for h in hist] == ["Draft", "Counted", "Approved"]
 
@@ -277,3 +277,52 @@ def test_lines_saved_at_once_by_two_counters_both_stay(api):
     got = {l["sku"]: (l["counted_qty"], l["counted_by"]) for l in
            c.get(f"/api/stock-counts/{sc['id']}", headers=SANA).json()["lines"]}
     assert got["ZZ-CHAIR"] == (1, "Sana") and got["ZZ-TABLE"] == (2, "Meera")
+
+
+def test_a_floor_typed_any_way_is_one_floor(api):
+    c, db = api
+    asyncio.run(db.inventory.insert_many([_item("g1", "ZZ-POUF", 4, location="GROUND FLOOR"),
+                                          _item("g2", "ZZ-RUG", 1, location=" ground  floor"),
+                                          _item("g3", "ZZ-VASE", 6, location="1 st floor")]))
+    assert sorted(l["sku"] for l in _new(c, location="Ground Floor")["lines"]) == ["ZZ-POUF", "ZZ-RUG"]
+    assert [l["sku"] for l in _new(c, location="1st Floor")["lines"]] == ["ZZ-VASE"]
+    assert [l["sku"] for l in _new(c, location="", category="chairs", title="Chairs")["lines"]] == [
+        "ZZ-CHAIR", "ZZ-LAMP", "ZZ-SOFA", "ZZ-TABLE"]
+
+
+def _tasks(db, **q):
+    return asyncio.run(db.tasks.find({"ref_type": "stock_count", **q}, {"_id": 0}).to_list(50))
+
+
+def test_the_counter_and_then_the_approver_get_a_task(api):
+    c, db = api
+    r = c.put("/api/stock-flow/settings", json={"receiver": "Sana", "count_approver": "Meera"}, headers=ADMIN)
+    assert r.status_code == 200 and r.json()["count_approver"] == "Meera"
+    r = c.put("/api/stock-flow/settings", json={"delivery_person": "Boss"}, headers=ADMIN)   # others stay
+    assert r.json() == {"receiver": "Sana", "delivery_person": "Boss", "count_approver": "Meera"}
+
+    sc = _new(c)
+    assert sc["approver"] == "Meera"
+    (count_task,) = _tasks(db)
+    assert count_task["assigned_to"] == "Sana" and count_task["title"].startswith(f"Count the stock: {sc['count_no']}")
+    _count(c, sc, [{"inventory_id": "i1", "counted_qty": 9}])
+    _stage(c, sc, "Counted")
+    open_tasks = _tasks(db, done=False)
+    assert [(t["assigned_to"], t["priority"]) for t in open_tasks] == [("Meera", "High")]
+    assert open_tasks[0]["title"] == f"Approve stock count {sc['count_no']} ({sc['title']})"
+    r = c.put(f"/api/stock-counts/{sc['id']}", json={"approver": "Boss"}, headers=ADMIN)    # handed to someone else
+    assert r.status_code == 200 and [t["assigned_to"] for t in _tasks(db, done=False)] == ["Boss"]
+    assert _stage(c, sc, "Approved", who=ADMIN).status_code == 200
+    assert _tasks(db, done=False) == []                                                  # closed by the approval
+    assert c.post("/api/stock-counts", json={"location": "First", "approver": "Nobody"},
+                  headers=SANA).status_code == 400                                       # a staff member only
+
+
+def test_an_item_found_can_be_added_by_its_code(api):
+    c, db = api
+    sc = _new(c)
+    r = _count(c, sc, [{"sku": "ZZ-SOFA", "counted_qty": 3}])
+    assert r.status_code == 200, r.text
+    sofa = next(l for l in r.json()["lines"] if l["sku"] == "ZZ-SOFA")
+    assert (sofa["inventory_id"], sofa["system_qty"], sofa["difference"]) == ("i4", 2, 1)
+    assert _count(c, sc, [{"sku": "ZZ-NOPE", "counted_qty": 1}]).status_code == 400

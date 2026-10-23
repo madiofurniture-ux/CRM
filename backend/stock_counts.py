@@ -48,6 +48,14 @@ def next_count_no(existing: Iterable[dict], fy: str) -> str:
     return f"{stem}{top + 1:04d}"
 
 
+def same_place(value, wanted: str, normalise=lambda v: v) -> bool:
+    """Does an item's location / category match the one asked for ("" = any)? Case and spacing don't matter."""
+    if not wanted:
+        return True
+    key = lambda v: " ".join(str(normalise(str(v or "").strip())).casefold().split())   # noqa: E731
+    return key(value) == key(wanted)
+
+
 def sheet_line(item: dict) -> dict:
     """One row of the count sheet for a stock item, not yet counted. No prices: the sheet is for the counter."""
     return {"inventory_id": item.get("id", ""), "sku": item.get("sku", ""), "name": item.get("name", ""),

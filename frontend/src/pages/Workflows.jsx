@@ -24,6 +24,9 @@ import {
 const ORDER = ["visitor", "lead", "quote", "sale", "customer", "project",
   "vendor_order", "purchase_order", "goods_receipt", "stock_count", "delivery_challan", "invoice", "task", "product"];
 
+// Who a create_task action is for, besides a named person (workflow_rules.task_for).
+const ASSIGNEES = ["owner", "actor", "approver"];
+
 const MESSAGE_TEMPLATES = {
   quote_created: "Quotation created",
   order_confirmed: "Order confirmed",
@@ -529,13 +532,14 @@ function RulesEditor({ draft, edit, fields, dateFields = [], readOnly }) {
                       {["Low", "Medium", "High", "Urgent"].map((p) => <option key={p}>{p}</option>)}
                     </select>
                     <select className={`${fieldCls} w-auto`} disabled={readOnly} aria-label="Assign to"
-                            value={["owner", "actor"].includes(a.assign_to) ? a.assign_to : "named"}
+                            value={ASSIGNEES.includes(a.assign_to) ? a.assign_to : "named"}
                             onChange={(e) => setAction(i, j, { assign_to: e.target.value === "named" ? "" : e.target.value })}>
                       <option value="owner">for the record owner</option>
                       <option value="actor">for whoever moved it</option>
+                      <option value="approver">for the approver it names (stock counts)</option>
                       <option value="named">for a named person</option>
                     </select>
-                    {!["owner", "actor"].includes(a.assign_to) && (
+                    {!ASSIGNEES.includes(a.assign_to) && (
                       <input className={`${fieldCls} w-40`} disabled={readOnly} placeholder="Team member name"
                              aria-label="Assignee name" value={a.assign_to}
                              onChange={(e) => setAction(i, j, { assign_to: e.target.value })} />

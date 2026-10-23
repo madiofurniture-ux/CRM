@@ -4908,7 +4908,7 @@ def redact_purchase_order(po: dict, user: dict) -> dict:
 # ---------- Stock reception: goods receipts (docs/STOCK_FLOW.md) ----------
 # One goods receipt per issued purchase order: Expected -> Arrived -> Checked -> Received (Receive goods) or
 # Cancelled with the PO. A workflow entity ("goods_receipt"): each step gives the store person a task.
-STOCK_FLOW_KEYS = ("receiver", "delivery_person")
+STOCK_FLOW_KEYS = ("receiver", "delivery_person", "count_approver")
 
 
 async def _stock_flow_settings(user: dict) -> dict:
@@ -4934,9 +4934,13 @@ async def stock_flow_settings_get(user: dict = Depends(get_current_user)):
 
 @api.put("/stock-flow/settings")
 async def stock_flow_settings_put(payload: dict, user: dict = Depends(require_admin)):
-    """Who receives goods at the store and who takes deliveries out, unless a record names someone else."""
-    clean = {"receiver": await _staff_name(payload.get("receiver"), user, "store person"),
-             "delivery_person": await _staff_name(payload.get("delivery_person"), user, "delivery person")}
+    """Who receives goods at the store, who takes deliveries out and who approves stock counts, unless a record
+    names someone else. A person left out of the payload stays as saved."""
+    clean = await _stock_flow_settings(user)
+    for key, what in (("receiver", "store person"), ("delivery_person", "delivery person"),
+                      ("count_approver", "person approving stock counts")):
+        if key in payload:
+            clean[key] = await _staff_name(payload.get(key), user, what)
     await db.settings.update_one(tenancy.scope({"key": "stock_flow"}, "settings", user),
                                  {"$set": tenancy.stamp({"key": "stock_flow", **clean}, "settings", user)}, upsert=True)
     return clean
@@ -5235,17 +5239,22 @@ async def stock_count_create(payload: dict, user: dict = Depends(get_current_use
     if ids is not None and not isinstance(ids, list):
         raise HTTPException(status_code=400, detail="inventory_ids must be a list")
     assigned = await _staff_name(payload.get("assigned_to"), user, "person counting") or user.get("name", "")
+    approver = (await _staff_name(payload.get("approver"), user, "person approving it") if payload.get("approver")
+                else (await _stock_flow_settings(user))["count_approver"])
     async with _tenant_turn(_STOCK_COUNT_LOCKS, user):
         if rid:
             again = await db.stock_counts.find_one(
                 tenancy.scope({"request_id": rid}, "stock_counts", user), {"_id": 0})
             if again:
                 return await _sc_view(again, user)
-        q: dict = {k: text[k] for k in ("location", "category", "division") if text[k]}
+        q: dict = {"division": text["division"]} if text["division"] else {}
         if ids:
             q["id"] = {"$in": [str(i) for i in ids][:scx.MAX_LINES + 1]}
         items = await db.inventory.find(tenancy.scope(q, "inventory", user), _SC_ITEM_FIELDS).sort(
-            "sku", 1).to_list(scx.MAX_LINES + 1)
+            "sku", 1).to_list(50000)
+        # Floors are typed many ways ("GROUND FLOOR", "Ground floor"): matched as Store Walk reads them.
+        items = [i for i in items if scx.same_place(i.get("location"), text["location"], lc.normalize_location)
+                 and scx.same_place(i.get("category"), text["category"])]
         if len(items) > scx.MAX_LINES:
             raise HTTPException(status_code=400, detail=(
                 f"That is more than {scx.MAX_LINES} items. Count one floor or category at a time."))
@@ -5263,7 +5272,8 @@ async def stock_count_create(payload: dict, user: dict = Depends(get_current_use
         doc = {"id": new_id(), "count_no": scx.next_count_no(existing, fy_of(today)), "fy": fy_of(today),
                "date": today, "title": text["title"] or text["location"] or text["category"] or "All stock",
                "location": text["location"], "category": text["category"], "division": text["division"],
-               "status": "Draft", "assigned_to": assigned, "notes": str(payload.get("notes") or "").strip()[:1000],
+               "status": "Draft", "assigned_to": assigned, "approver": approver,
+               "notes": str(payload.get("notes") or "").strip()[:1000],
                "lines": lines, "adjustments": [], "request_id": rid, "created_at": now_iso(),
                "updated_at": now_iso(), "created_by": user.get("name", ""), "created_by_id": user.get("id", "")}
         tenancy.stamp(doc, "stock_counts", user)
@@ -5276,7 +5286,7 @@ async def stock_count_create(payload: dict, user: dict = Depends(get_current_use
 
 @api.put("/stock-counts/{count_id}")
 async def stock_count_update(count_id: str, payload: dict, user: dict = Depends(get_current_user)):
-    """Title, notes and who counts, while the count is open. The open step tasks follow the person."""
+    """Title, notes, who counts and who approves, while the count is open. The open step tasks follow them."""
     await _require_permission("inventory", "edit", user)
     sc = await _sc_or_404(count_id, user)
     if sc.get("status") not in scx.SC_OPEN:
@@ -5284,6 +5294,8 @@ async def stock_count_update(count_id: str, payload: dict, user: dict = Depends(
     sets = {}
     if "assigned_to" in payload:
         sets["assigned_to"] = await _staff_name(payload.get("assigned_to"), user, "person counting")
+    if "approver" in payload:
+        sets["approver"] = await _staff_name(payload.get("approver"), user, "person approving it")
     for k, n in (("title", 120), ("notes", 1000)):
         if k in payload:
             sets[k] = str(payload.get(k) or "").strip()[:n]
@@ -5291,16 +5303,19 @@ async def stock_count_update(count_id: str, payload: dict, user: dict = Depends(
         return await _sc_view(sc, user)
     sets["updated_at"] = now_iso()
     await db.stock_counts.update_one(tenancy.scope({"id": count_id}, "stock_counts", user), {"$set": sets})
-    if "assigned_to" in sets and sets["assigned_to"] != sc.get("assigned_to"):
+    if "assigned_to" in sets and sets["assigned_to"] != sc.get("assigned_to") and sc.get("status") == "Draft":
         await _retarget_step_tasks("stock_count", count_id, user, assignee=sets["assigned_to"])
+    if "approver" in sets and sets["approver"] != sc.get("approver") and sc.get("status") == "Counted":
+        await _retarget_step_tasks("stock_count", count_id, user,
+                                   assignee=sets["approver"] or sc.get("assigned_to"))
     return await _sc_view({**sc, **sets}, user)
 
 
 @api.put("/stock-counts/{count_id}/lines")
 async def stock_count_lines(count_id: str, payload: dict, user: dict = Depends(get_current_user)):
-    """Record what was counted: `lines` [{inventory_id, counted_qty, note, remove}]. A new count (or a changed one)
-    remembers the item's stock at that moment; a blank count clears the line. An item not on the sheet is added
-    (unless it is on another open count); `remove` takes a line off. Only while the count is a Draft."""
+    """Record what was counted: `lines` [{inventory_id (or sku), counted_qty, note, remove}]. A new count (or a
+    changed one) remembers the item's stock at that moment; a blank count clears the line. An item not on the sheet is
+    added (unless it is on another open count); `remove` takes a line off. Only while the count is a Draft."""
     await _require_permission("inventory", "edit", user)
     rows = payload.get("lines")
     if not isinstance(rows, list) or len(rows) > scx.MAX_LINES or not all(isinstance(r, dict) for r in rows):
@@ -5313,6 +5328,13 @@ async def stock_count_lines(count_id: str, payload: dict, user: dict = Depends(g
                 if sc.get("status") == "Counted" else f"This stock count is {sc.get('status')}"))
         lines = [dict(l) for l in sc.get("lines") or []]
         by_id = {l["inventory_id"]: l for l in lines}
+        codes = [str(r.get("sku") or "") for r in rows if not r.get("inventory_id") and r.get("sku")]
+        if codes:                                   # an item found on the shelf, picked by its code
+            found = await db.inventory.find(tenancy.scope({"sku": {"$in": codes}}, "inventory", user),
+                                            {"_id": 0, "id": 1, "sku": 1}).to_list(len(codes))
+            by_sku = {i["sku"]: i["id"] for i in found}
+            rows = [{**r, "inventory_id": by_sku.get(str(r.get("sku") or ""), "")} if not r.get("inventory_id") else r
+                    for r in rows]
         ids = list({str(r.get("inventory_id") or "") for r in rows})
         items = {i["id"]: i for i in await db.inventory.find(
             tenancy.scope({"id": {"$in": ids}}, "inventory", user), _SC_ITEM_FIELDS).to_list(scx.MAX_LINES)}

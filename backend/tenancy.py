@@ -240,10 +240,11 @@ DEFAULT_WORKFLOWS: dict[str, list] = {
 # Automation rules a company starts with until it saves its own (Admin -> Workflows). Each step of receiving and
 # delivering goods becomes a task for the person responsible, due on the record's own date; the task closes itself
 # when the record moves on (workflow_rules.STEP_TASK_ENTITIES).
-def _task_rule(rid: str, name: str, stage: str, title: str, due_from: str = "", priority: str = "Medium") -> dict:
+def _task_rule(rid: str, name: str, stage: str, title: str, due_from: str = "", priority: str = "Medium",
+               assign_to: str = "owner") -> dict:
     return {"id": rid, "name": name, "active": True, "trigger": "stage_enter", "stage": stage_key(stage),
             "actions": [{"type": "create_task", "title": title, "due_in_days": 0, "due_from": due_from,
-                         "priority": priority, "assign_to": "owner"}]}
+                         "priority": priority, "assign_to": assign_to}]}
 
 
 DEFAULT_RULES: dict[str, list] = {
@@ -252,6 +253,12 @@ DEFAULT_RULES: dict[str, list] = {
                    "expected_date", "High"),
         _task_rule("grn-arrived", "Goods arrived", "Arrived", "Check {po_no} against the order (count, damage)"),
         _task_rule("grn-checked", "Goods checked", "Checked", "Put {po_no} into stock (Receive goods)"),
+    ],
+    "stock_count": [
+        _task_rule("sc-draft", "Count started", "Draft", "Count the stock: {count_no} ({title})"),
+        # The approver's task: the person the count names (stock_flow setting `count_approver` by default).
+        _task_rule("sc-counted", "Count sent in", "Counted", "Approve stock count {count_no} ({title})",
+                   priority="High", assign_to="approver"),
     ],
     "delivery_challan": [
         _task_rule("dc-draft", "Challan made", "Draft", "Pack and load {dc_no} for {customer}", "date", "High"),
