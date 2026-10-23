@@ -69,6 +69,33 @@ A percentage discount is set only through `POST /quotes/{id}/save-total` (`disco
   - Picking a typology fills the line's pattern. The PDF prints the diagram and name in the Typology column; a line's own picture wins.
 - **Aluminium rate:** the D&W aluminium 6063 rate (₹/kg) is set in Master Data → Quotations. New D&W quotations start with it (`quote.extra.aluminium_rate`), each quotation can change its own, and it prints as the last term.
 
+## Open, won or lost (`lifecycle.quote_status`)
+
+One rule, used by the Sales Tracker, Going Cold, the quotation workspace and the record chain:
+
+- **A stored closing status** (Won, Lost, Expired) stands. An order conversion stores Won, and the stage never
+  overrules it.
+- **A stored open status** (only a revision writes one: it "reopens the quote as Sent" without touching the stage)
+  stands, unless the stage was entered after that revision (`stage_entered_at` later than `revised_at`). Revised,
+  then won, is won; won, then revised, is open again. Without both times it stands, as it always did.
+- **Otherwise a closing stage decides.**
+  - With the company's quote workflow (`workflow_for("quote")`, passed as `stages`), its terminal stages are won or
+    lost as configured, and its open stages stay open whatever they are called.
+  - Without it, or for a stage it doesn't list, these names close a quotation (any case):
+    - Won, plus the older order stages Adv Received … Delivered: won;
+    - Lost and Cancelled: lost.
+- **Otherwise** the stored open status (Draft, Sent, Negotiation), else "Sent".
+
+Expiry is separate (`quote_expired`). Only an open quotation can lapse; a lapsed one is neither won nor lost.
+
+Reading never writes: nothing stored is rewritten.
+
+The Quotes list, the Pipeline board and the Command Centre already go by stage.
+
+Before 2026-10-23, a quotation at the Won stage with no stored status read as "Sent". That covered ones moved to Won
+by hand, and ones the go-live load wrote as "Won". The Sales Tracker counted them as open pipeline, and a won offer
+past its validity read as expired. Tests: `backend/tests/test_quote_status.py`.
+
 ## Revisions
 
 "Revise" copies the lines into a new version. The quotation number then reads `AF-2610-182 /1` on the screen and the PDF (`_quote_display_no`).

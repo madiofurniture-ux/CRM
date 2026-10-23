@@ -436,17 +436,51 @@ def next_manufacturer_order_no(orders): return _next_dated_id(orders, "order_cod
 
 
 # ------------------------------------------------------- quote status axis
-def quote_status(q: dict) -> str:
-    """Sales-status derived from the ops stage. An explicit status always wins."""
+# Stage names that close a quotation when no company workflow is to hand: the default quote workflow's Won / Lost
+# (tenancy.DEFAULT_WORKFLOWS, also what the go-live load writes), the older order stages (_WON_STAGES) and Cancelled.
+_WON_STAGE_NAMES = {s.lower() for s in _WON_STAGES} | {"won"}
+_LOST_STAGE_NAMES = {"lost", "cancelled"}
+_OPEN_STATUSES = ("Draft", "Sent", "Negotiation")
+
+
+def _stage_outcome(stage: Any, stages: Optional[list] = None) -> str:
+    """"Won" / "Lost" when the stage closes the quotation, else "". A company workflow (`stages`, tenancy stage dicts)
+    decides first: its terminal stages are won or lost as configured, its open stages stay open whatever they are
+    called. A stage it doesn't list falls back to the built-in names."""
+    if not isinstance(stage, str) or not stage.strip():
+        return ""
+    label = stage.strip()
+    key = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
+    for s in stages or ():
+        if s.get("key") == key or str(s.get("label") or "").strip().lower() == label.lower():
+            return ("Won" if s.get("won") else "Lost") if s.get("terminal") else ""
+    low = label.lower()
+    return "Won" if low in _WON_STAGE_NAMES else "Lost" if low in _LOST_STAGE_NAMES else ""
+
+
+def quote_status(q: dict, stages: Optional[list] = None) -> str:
+    """The quotation's sales status: Draft / Sent / Negotiation (open), Won, Lost or Expired.
+
+    - A stored closing status (Won, Lost, Expired, …) stands: it was set on purpose (an order conversion, an import).
+    - A stored open status is written only by a revision, which "reopens the quote as Sent" without touching the
+      stage. It stands, unless the quotation was moved to its stage after that revision (`stage_entered_at` later
+      than `revised_at`): revised, then won, is won. Without both times it stands, as it always did.
+    - Otherwise the stage decides when it closes the quotation (the workflow's Won / Lost, or `stages` when given).
+    - Otherwise "Sent".
+    Expiry is separate (quote_expired): a lapsed offer is neither won nor lost. Pure: reading never writes."""
     stored = q.get("status")
-    if stored:
+    stored = stored.strip() if isinstance(stored, str) else ""
+    if stored and stored not in _OPEN_STATUSES:
         return stored
-    stage = str(q.get("stage") or "")
-    if stage in ("Cancelled", "Lost"):
-        return "Lost"
-    if stage in _WON_STAGES:
-        return "Won"
-    return "Sent"
+    outcome = _stage_outcome(q.get("stage"), stages)
+    if stored and not (outcome and _stage_moved_after_revision(q)):
+        return stored
+    return outcome or "Sent"
+
+
+def _stage_moved_after_revision(q: dict) -> bool:
+    entered, revised = q.get("stage_entered_at"), q.get("revised_at")
+    return isinstance(entered, str) and isinstance(revised, str) and bool(entered and revised) and entered > revised
 
 
 MAX_QUOTE_TERMS = 30
@@ -483,17 +517,17 @@ def quote_valid_until(quote_date: Any, days: int = QUOTE_VALIDITY_DAYS) -> str:
     return (d + timedelta(days=days)).isoformat()
 
 
-def quote_expired(q: dict, today: Any = None) -> bool:
+def quote_expired(q: dict, today: Any = None, stages: Optional[list] = None) -> bool:
     """An open quote whose validity date has passed. Won/lost quotes never expire."""
-    if not quote_is_open(q):
+    if not quote_is_open(q, stages):
         return False
     until = parse_date(q.get("valid_until"))
     ref = parse_date(today) if today else date.today()
     return bool(until and ref and until < ref)
 
 
-def quote_is_open(q: dict) -> bool:
-    return quote_status(q) in ("Draft", "Sent", "Negotiation")
+def quote_is_open(q: dict, stages: Optional[list] = None) -> bool:
+    return quote_status(q, stages) in _OPEN_STATUSES
 
 
 def quote_age_days(q: dict) -> Optional[int]:

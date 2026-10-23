@@ -558,9 +558,9 @@ TRACKER_CATEGORIES = ("Pending", "Active", "Won", "Lost")
 _ACTIVE_WORDS = ("negot", "follow", "visit", "sample", "design", "site", "revis", "active", "discuss")
 
 
-def tracker_category(q: dict, won_quote_ids: set) -> str:
-    """Pending → Active → Won / Lost, as the tracker's Category column."""
-    status = lc.quote_status(q)
+def tracker_category(q: dict, won_quote_ids: set, stages: Optional[list] = None) -> str:
+    """Pending → Active → Won / Lost, as the tracker's Category column. `stages`: the company's quote workflow."""
+    status = lc.quote_status(q, stages)
     if q.get("id") in won_quote_ids or status == "Won":
         return "Won"
     if status in ("Lost", "Expired"):
@@ -589,7 +589,7 @@ def _last_note(q: dict) -> str:
 
 def division_tracker(quotes: list[dict], sales: list[dict], projects: list[dict], calls: list[dict],
                      sft_by_quote: dict, start: date, end: date, *, division: str = "",
-                     today: Optional[date] = None) -> dict:
+                     today: Optional[date] = None, quote_stages: Optional[list] = None) -> dict:
     """Every sheet of the Paints Sales Tracker from CRM records.
 
     quotes / sales / calls are counted when dated inside [start, end];
@@ -616,7 +616,7 @@ def division_tracker(quotes: list[dict], sales: list[dict], projects: list[dict]
     # Pipeline (prospects)
     pipeline, cats = [], {c: {"category": c, "count": 0, "value": 0.0, "sft": 0.0} for c in TRACKER_CATEGORIES}
     for d, q in sorted(cur_q, key=lambda x: -q_value(x[1])):
-        cat = tracker_category(q, won_ids)
+        cat = tracker_category(q, won_ids, quote_stages)
         val, sft = q_value(q), sft_of(q)
         c = cats[cat]
         c["count"] += 1
@@ -631,7 +631,7 @@ def division_tracker(quotes: list[dict], sales: list[dict], projects: list[dict]
     breakdown = [{**c, "value": round(c["value"]), "sft": round(c["sft"], 2),
                   "share": pct(c["value"], total_q)} for c in cats.values()]
     open_value = cats["Pending"]["value"] + cats["Active"]["value"]
-    lost_why = lost_reasons((q for _, q in cur_q if tracker_category(q, won_ids) == "Lost"), q_value,
+    lost_why = lost_reasons((q for _, q in cur_q if tracker_category(q, won_ids, quote_stages) == "Lost"), q_value,
                             lambda q: "Offer expired" if lc.quote_status(q) == "Expired" else "")
 
     # Sales register (confirmed orders)

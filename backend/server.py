@@ -10269,7 +10269,8 @@ async def analytics_tracker(division: str = "MAP", start: str = "", end: str = "
                                             {"_id": 0, "quote_id": 1, "version": 1, "sft": 1}):
             if int(ln.get("version") or 1) == want.get(ln.get("quote_id")):
                 sft[ln["quote_id"]] = sft.get(ln["quote_id"], 0) + lc.money(ln.get("sft"))
-    out = an.division_tracker(quotes, sales, projects, calls, sft, s, e, division=division, today=today)
+    out = an.division_tracker(quotes, sales, projects, calls, sft, s, e, division=division, today=today,
+                              quote_stages=(await workflow_for("quote", user))[0])
     return {"division": division, "start": s.isoformat(), "end": e.isoformat(),
             "scope": "all" if owners is None else ("mine" if len(owners) == 1 else "team"), **out}
 
@@ -11257,7 +11258,8 @@ async def _going_cold(user: dict, *, division: str = "", owner: str = "", includ
 
     out = ops.going_cold(leads, quotes, calls, today=today, thresholds=await _cold_thresholds(user),
                          won_quote_ids=won, tasks=tasks, include_scheduled=include_scheduled,
-                         include_expired=include_expired, keep=keep)
+                         include_expired=include_expired, quote_stages=(await workflow_for("quote", user))[0],
+                         keep=keep)
     out["labels"] = ops.COLD_LABELS
     if with_lost:
         # Past losses, shown beside the queue for context: never read as the cause of a deal going quiet.
@@ -12404,7 +12406,7 @@ def _quote_display_no(q: dict) -> str:
 
 
 def _quote_view(q: dict, all_lines: list, preset: dict | None = None, *, can_cost: bool = False,
-                stock_costs: dict | None = None) -> dict:
+                stock_costs: dict | None = None, quote_stages: list | None = None) -> dict:
     """
     Assemble what the workspace screen renders.
 
@@ -12425,8 +12427,8 @@ def _quote_view(q: dict, all_lines: list, preset: dict | None = None, *, can_cos
     totals = _quote_totals(q, lines, preset)
     versions = sorted({int(l.get("version") or 1) for l in all_lines} | {version})
     q = dict(q)
-    q["derived_status"] = lc.quote_status(q)
-    q["expired"] = lc.quote_expired(q)
+    q["derived_status"] = lc.quote_status(q, quote_stages)       # the company's workflow decides Won / Lost
+    q["expired"] = lc.quote_expired(q, stages=quote_stages)
     q["display_no"] = _quote_display_no(q)
     # Area-priced divisions (MAP) may type a line's area straight in as its
     # quantity; it counts toward the total area like a measured one.
@@ -12513,7 +12515,8 @@ async def quote_workspace(quote_id: str, user: dict = Depends(get_current_user))
     lines = await _quote_lines(quote_id, user)
     can_cost = _can_see_cost_prices(user)
     view = _quote_view(q, lines, await _quote_preset_for(q, user), can_cost=can_cost,
-                       stock_costs=await _stock_costs(lines, user) if can_cost else None)
+                       stock_costs=await _stock_costs(lines, user) if can_cost else None,
+                       quote_stages=(await workflow_for("quote", user))[0])
     # Already converted: the screen offers the sale instead of converting again.
     view["sale"] = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user),
                                            {"_id": 0, "id": 1, "sale_no": 1}) or None

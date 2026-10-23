@@ -536,6 +536,7 @@ def next_action(row: dict) -> str:
 def going_cold(leads: Iterable[dict], quotes: Iterable[dict], calls: Iterable[dict] = (), *,
                today: Optional[date] = None, thresholds: Optional[dict] = None, won_quote_ids: Iterable[str] = (),
                tasks: Iterable[dict] = (), include_scheduled: bool = False, include_expired: bool = False,
+               quote_stages: Optional[list] = None,
                keep=None) -> dict:
     """Open leads and quotations without meaningful activity for at least the first threshold, oldest first.
 
@@ -553,10 +554,9 @@ def going_cold(leads: Iterable[dict], quotes: Iterable[dict], calls: Iterable[di
     won = set(won_quote_ids)
     calls_idx, done_idx = call_index(calls), task_index(tasks)
     open_leads = [l for l in leads if str(l.get("stage") or "") not in CLOSED_LEAD_STAGES | lc.LEAD_CLOSED]
-    # The workflow's own Won / Lost stages close a quotation too (lc.quote_status only knows the older stage names).
-    open_quotes = [q for q in quotes if lc.quote_is_open(q) and q.get("id") not in won
-                   and str(q.get("stage") or "").lower() not in ("won", "lost", "cancelled")
-                   and (include_expired or not lc.quote_expired(q, today))]
+    # Open as lc.quote_status reads it (with the company's quote workflow when given): Won / Lost / Cancelled stages close.
+    open_quotes = [q for q in quotes if lc.quote_is_open(q, quote_stages) and q.get("id") not in won
+                   and (include_expired or not lc.quote_expired(q, today, quote_stages))]
     by_lead: dict = {}
     lead_ids = {l.get("id") for l in open_leads}
     lead_of_customer = {l.get("customer_id"): l.get("id") for l in open_leads if l.get("customer_id")}
@@ -601,7 +601,7 @@ def going_cold(leads: Iterable[dict], quotes: Iterable[dict], calls: Iterable[di
                    "phone": doc.get("phone") or (lead or {}).get("phone") or "", "value": round(value),
                    "last_activity": last[0].isoformat(), "last_what": last[1], "idle_days": idle, "bucket": bucket,
                    "next_follow_up": nxt.isoformat() if nxt else "", "scheduled": bool(booked),
-                   "expired": kind == "quote" and lc.quote_expired(doc, today),
+                   "expired": kind == "quote" and lc.quote_expired(doc, today, quote_stages),
                    "follow_up_overdue": bool(not booked and own and own < today)}
             row["next_action"] = next_action(row)
             rows.append(row)
