@@ -61,8 +61,16 @@ rollover (`Rolled Over`) stay as history and can't be changed here. When a task 
 - **Goods to receive and deliveries to make.**
 - **Still open from earlier days**, with *Plan for today*.
 
-The tick box marks a task done; tapping a task moves it to another time or day. *Bring yesterday's unfinished* is
-the old rollover.
+The tick box marks a task done; tapping a task moves it to another time or day.
+
+*Bring yesterday's unfinished* (`POST /api/daily-planner/rollover`) carries only the signed-in person's own tasks:
+
+- **Which tasks:** those assigned to them, planned for yesterday, Pending or In Progress and not ticked done.
+- **Never moved:** other people's tasks, tasks the person created for someone else, or another company's.
+- **What changes:** each original stays on yesterday as history, marked *Rolled Over*; a Pending copy is made for
+  today with the same details.
+- **Pressing again** copies nothing more.
+- **Other people's work** is moved on the Work Scheduler (*Plan for today*, drag), whatever the viewer's role.
 
 ## API
 

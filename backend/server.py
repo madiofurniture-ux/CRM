@@ -6348,19 +6348,29 @@ async def daily_planner_toggle(task_id: str, user: dict = Depends(get_current_us
 async def daily_planner_rollover(user: dict = Depends(get_current_user)):
     """Copies yesterday's unfinished tasks into today; marks the originals
     Rolled Over rather than moving them, so the history of what slipped on
-    which day isn't lost or ambiguously merged into today's row."""
+    which day isn't lost or ambiguously merged into today's row.
+
+    The Daily Planner is the signed-in person's own day, so only tasks assigned
+    to them are carried, whatever their role or visibility: an admin's press
+    must not move everyone's tasks, nor a creator's the tasks they gave away
+    (managers move other people's work on the Work Scheduler)."""
     from datetime import date as _date, timedelta
-    roles = await _require_permission("tasks", "create", user)
-    owners = await _scope_owners(user, roles, "tasks")
+    await _require_permission("tasks", "create", user)
+    name = str(user.get("name") or "")
+    if not name.strip():
+        return {"rolled_over": 0, "tasks": []}          # no name: nothing can be assigned to them
     today = lc.today_iso()
     yesterday = (_date.fromisoformat(today) - timedelta(days=1)).isoformat()
-    q = tenancy.scope({"date": yesterday, "status": {"$in": ["Pending", "In Progress"]}}, "tasks", user)
-    if owners is not None:
-        q["assigned_to"] = {"$in": owners}
-    q = _merge_visibility(q, personal_visibility_query(user, "tasks"))
-    stale = await db.tasks.find(q, {"_id": 0}).to_list(500)
+    open_q = {"date": yesterday, "status": {"$in": ["Pending", "In Progress"]}, "done": {"$ne": True}}
+    stale = await db.tasks.find(tenancy.scope({**open_q, "assigned_to": name}, "tasks", user),
+                                {"_id": 0}).to_list(500)
     created = []
     for t in stale:
+        # Claim the original first: a second press (or two at once) finds it already Rolled Over and copies nothing.
+        claimed = await db.tasks.update_one(tenancy.scope({**open_q, "id": t["id"]}, "tasks", user),
+                                            {"$set": {"status": "Rolled Over", "updated_at": now_iso()}})
+        if not claimed.modified_count:
+            continue
         new_doc = dict(t)
         new_doc["id"] = new_id()
         new_doc["created_at"] = now_iso()
@@ -6372,7 +6382,6 @@ async def daily_planner_rollover(user: dict = Depends(get_current_user)):
         await db.tasks.insert_one(dict(new_doc))
         new_doc.pop("_id", None)
         created.append(new_doc)
-        await db.tasks.update_one({"id": t["id"]}, {"$set": {"status": "Rolled Over", "updated_at": now_iso()}})
     return {"rolled_over": len(created), "tasks": created}
 
 

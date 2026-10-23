@@ -63,7 +63,6 @@ REVIEWED = {
     ("server.py", "remove_from_shortlist", "<dynamic>", "update_one"): "owned from _shortlist_record (scoped)",
     ("server.py", "_decide_money_request", "money_requests", "update_one"): "owned from _money_request_or_404",
     ("server.py", "transfer_money_request", "money_requests", "update_one"): "owned from _money_request_or_404",
-    ("server.py", "daily_planner_rollover", "tasks", "update_one"): "id of a row from a scoped query",
     # Attendance rows are updated by _id of a document the same request fetched through a scoped query.
     ("server.py", "check_in", "attendance", "update_one"): "_id of a scoped lookup",
     ("server.py", "check_out", "attendance", "update_one"): "_id of a scoped lookup",
