@@ -71,7 +71,10 @@ def test_report_reads_only(api):
     assert (s["leads"]["total"], s["leads"]["with_architect"], s["leads"]["architect_linkable"]) == (5, 1, 1)
     assert (s["visitors"]["architect_linkable"], s["projects"]["architect_linkable"]) == (1, 1)
     assert s["leads"]["no_phone"] == 1 and s["visitors"]["linkable_now"] == 1
-    assert {u["name"] for u in r["unmatched_architects"]} == {"Kiran Shah", "Suresh"}    # other company's Kiran unseen
+    assert {u["name"] for u in r["unmatched_architects"]} == {"Kiran Shah"}    # other company's Kiran unseen
+    # "Ar. Suresh" could be either Suresh: listed for a person to choose, never offered as a new card.
+    (amb,) = r["ambiguous_architects"]
+    assert amb["reference"] == "Ar. Suresh" and {c["id"] for c in amb["candidates"]} == {"ar2", "ar3"}
     assert asyncio.run(db.leads.find_one({"id": "l1"})).get("architect_id") in (None, "")
     sales = {"Authorization": "Bearer " + auth.create_token("u2", "sales", "user")}
     assert client.get("/api/admin/data-check", headers=sales).status_code == 403
