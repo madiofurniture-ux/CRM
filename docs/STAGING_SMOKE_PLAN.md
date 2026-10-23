@@ -32,7 +32,7 @@ with `APP_ENV=staging` unless `DB_NAME` contains `staging`.
 | A3.3 | No production data | `GET /api/dashboard/stats` before the run shows zeros, or you restored a backup yourself (then say so and treat it as confidential). Never copy production into staging by any other route. | stats response |
 | **Credentials** | | | |
 | A3.4 | `JWT_SECRET` | Different from production (the blueprint uses `generateValue`; do not paste production's). A token from one environment is useless on the other. | Render environment page (value hidden) |
-| A3.5 | PINs | `SEED_PINS` are throwaway values used nowhere else; the smoke script uses them via `E2E_ADMIN_PIN` / `E2E_USER_PIN`. | n/a |
+| A3.5 | PINs and test passwords | `SEED_PINS` are throwaway values used nowhere else, and so are the staging test accounts' passwords. The smoke script signs in with `E2E_ADMIN_PASSWORD` / `E2E_USER_PASSWORD`, or `E2E_ADMIN_PIN` / `E2E_USER_PIN` for an account still on its PIN (accounts `E2E_ADMIN_USER` / `E2E_USER_USER`, default `admin` / `mf`). Set them only in your own shell (Part B). | n/a |
 | A3.6 | CORS | `CORS_ORIGINS` is the staging frontend's URL only. | Render environment page |
 | **Storage** | | | |
 | A3.7 | Files | Either `STORAGE_BACKEND` is **unset** (uploads are refused with "File storage isn't set up", the safe default) or it is `sharepoint` with **a separate test folder** (`SHAREPOINT_FOLDER` = e.g. `CRM Staging Test`, ideally its own app registration and secret). `GET /api/admin/storage/status` must show a folder different from `CRM Images and content`. After the run, list the production folder in SharePoint: nothing new from today. | status response + folder listing |
@@ -42,6 +42,8 @@ with `APP_ENV=staging` unless `DB_NAME` contains `staging`.
 | A3.10 | Customer numbers | The smoke script uses invalid numbers (`90000000xx`) and "ZZ Smoke" names, so nothing it creates can reach a real customer. | n/a |
 | **Other** | | | |
 | A3.11 | Tally, Google Sheets | No Tally connector key and no `SHEETS_API_KEY` on staging. | Render environment page |
+| **Routing** | | | |
+| A3.12 | Frontend API (Cloudflare) | The staging site's `/api` reaches the staging API and nothing else. The `/api` function (`frontend/functions/api/[[path]].js`) uses `BACKEND_URL` when set; when it is unset, `staging.madio.in` falls back to `https://madio-crm-api-staging.onrender.com`. It refuses only the one exact production address, `https://madio-crm-api.onrender.com`, so any other route to production would pass it unnoticed. In Cloudflare → the Pages project that serves `staging.madio.in` (today `crm-staging`; `madio-crm-staging` once the GitHub pipeline deploys it, `docs/CI_CD.md`) → *Settings* → *Variables and secrets* (older dashboards: *Environment variables*), check both the **Preview** and **Production** environments. The *Production branch* setting decides which one serves the custom domain, so both must pass. `BACKEND_URL` must be either **unset** or exactly `https://madio-crm-api-staging.onrender.com`. Anything else fails this row, including a custom domain, another `onrender.com` service, an IP address, or an http address. Then `https://staging.madio.in/api/health` must report `environment: staging`. | owner's dashboard check (the variable's name and value; it is not a secret) + the health response |
 
 **One command proves most of this without exposing a secret** (`backend/tools/isolation_check.py`, 4 tests). Run it inside each
 environment (Render shell, or locally with that environment's variables exported). It prints only non-secret values, true/false for
@@ -56,7 +58,8 @@ python tools/isolation_check.py --out staging.json --compare production.json
 Expected: every staging check PASS, "nothing shared", last line `ISOLATION PASS`. It fails if staging shares the database host and user,
 the signing key, the SharePoint app or secret, the WhatsApp token, the database name or the SharePoint folder with production, if
 the database name lacks "staging", if any WhatsApp variable is set, or if the Role-less bridge is on. Keep both JSON files out of the
-repository. It covers rows A3.1, A3.2 (host and user), A3.4, A3.6, A3.7, A3.8 and A3.11; A3.2's "not authorized" proof, A3.3 and A3.5 stay manual.
+repository. It covers rows A3.1, A3.2 (host and user), A3.4, A3.6, A3.7, A3.8 and A3.11; A3.2's "not authorized" proof, A3.3, A3.5 and
+A3.12 (Cloudflare, outside Render) stay manual.
 
 Stop if any row cannot be confirmed. Tell me which one and I will not proceed.
 
@@ -66,9 +69,15 @@ Run the automated steps (1 to 18) with one command; do 19 and 20 by hand.
 
 ```bash
 cd backend
-export E2E_ADMIN_PIN=<staging admin PIN>  E2E_USER_PIN=<staging MF PIN>
+# staging-only values, typed into your own shell; never in chat, a file in the repository, or production's
+export E2E_ADMIN_PASSWORD=<staging admin password>  E2E_USER_PASSWORD=<staging mf password>
+# optional: E2E_ADMIN_USER / E2E_USER_USER (default admin / mf); READY_TOKEN (the staging service's) for the extra /api/ready checks
 python tests/staging_smoke.py --base https://madio-crm-api-staging.onrender.com
 ```
+For an account still on its 4-digit PIN, also export `E2E_ADMIN_PIN` / `E2E_USER_PIN`. The script signs in with the PIN once
+and then sets the account's password, as a person would (`tests/e2e_signin.py`). It uses the matching `E2E_*_PASSWORD` when exported;
+otherwise it picks a random password that it never prints, and that account is locked to you afterwards. So export the password you want
+alongside the PIN.
 It writes only "ZZ Smoke" records. It **refuses** a production address, and any server that reports `environment: production`
 unless it is on this machine with `--local-test`. Expected last line: `SMOKE PASS (steps 1-18)`. Paste the whole output as evidence.
 
