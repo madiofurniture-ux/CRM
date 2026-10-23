@@ -85,6 +85,34 @@ Goods Receipts and Delivery Challans are listed with the other record types:
   - when the record moves to another stage, its open Workflow tasks from other stages are completed;
   - other record types keep their tasks as before.
 
+## The stock ledger is the record of every change (2026-10-23)
+
+Every change to an item's stock is a row in `stock_movements`, written by one pathway, `_post_stock_move`. That
+pathway numbers it, links its order / invoice / PO / project and customer, stamps the company and financial year,
+and updates the item's `qty` with `$inc`. Callers include receipts, sale reservations, invoice issues and returns,
+goods received on a PO, "Accept Tally qty" and the Stock Ledger form.
+
+- **Quantity typed on the item** (Inventory edit, `PUT /inventory/{id}`): the save still sets the quantity, as it
+  always did. Then `make_crud`'s `after_update` hook (`_inventory_qty_to_ledger`) writes an **Adjustment** for the
+  difference, with the reason "Quantity edited on the item: 10 → 4" and who did it.
+  - It is recorded through `_post_stock_move(..., apply_qty=False)`, so the stock is not moved a second time.
+  - Saves that leave the quantity alone write nothing, and a renamed item records the change under its new code.
+- **A movement sent twice** (`POST /stock-movements`): the Stock Ledger form sends one `request_id` per opened form
+  (`lib/requestId.js`) and keeps it on a retry. The same id returns the movement already recorded.
+  - The check and the save take turns within the company (`_STOCK_MOVE_LOCKS`, as quote conversion's
+    `_ORDER_LOCKS`), so two copies arriving together are recorded once.
+  - Without an id, every save counts, as before. Ids are matched within the company only.
+- **Still to come** (inventory audits): stock counts with manager approval. Their corrections will be Adjustments
+  through this same pathway.
+
+Known limits:
+
+- An item's opening stock (created with a quantity, or loaded by go-live) has no movement of its own.
+- Movement numbers are worked out from the existing ones, so two saved at the same moment can share a number. That
+  affects the number only, never the quantity.
+
+Tests: `backend/tests/test_stock_ledger_integrity.py`.
+
 ## Where it shows
 
 - **Work Scheduler** (docs/WORK_SCHEDULER.md):

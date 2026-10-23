@@ -1978,6 +1978,8 @@ class StockMovementBase(BaseModel):
     purchase_order_id: Optional[str] = ""
     project_id: Optional[str] = ""
     customer_id: Optional[str] = ""
+    # One id per user action (lib/requestId.js): the same id sent again returns the movement already recorded.
+    request_id: Optional[str] = ""
 
 class StockMovementCreate(StockMovementBase):
     pass

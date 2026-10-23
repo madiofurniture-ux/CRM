@@ -1294,7 +1294,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
               after_write=None, module: str = None, owner_field: str = None, on_create=None,
               normalize=None, redact=None, mask=None, personal: bool = False,
               list_filters: tuple = (), entity: str = None, after_delete=None,
-              admin_writes: bool = False, write_module: str = None, delete_guard=None):
+              admin_writes: bool = False, write_module: str = None, delete_guard=None, after_update=None):
     """`after_write`, when given, runs after a successful create/update with the
     saved document and the acting user — for side effects that must stay in
     lockstep with this collection's own writes (e.g. leads syncing a
@@ -1305,6 +1305,11 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
     `after_delete(existing, user)`, when given, runs after a successful
     delete with the record as it was (e.g. a quotation line re-totalling its
     quotation).
+
+    `after_update(existing, saved, user)`, when given, runs after a successful
+    update (after `after_write`) with the record as it was and as saved — for
+    side effects that depend on what changed (e.g. a stock item's quantity edit
+    written to the stock ledger).
 
     `on_create`, when given, runs only on a successful create (never on
     update) — for side effects that must fire exactly once per record, like
@@ -1487,6 +1492,8 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
         out = await db[collection].find_one(owned, {"_id": 0})
         if after_write:
             await after_write(out, user)
+        if after_update:
+            await after_update(existing, out, user)
         stage_key_field = tenancy.stage_field(tenancy.COLLECTION_ENTITY.get(collection, ""))
         await run_stage_automation(collection, existing.get(stage_key_field), out, user, before=existing)
         if entity:
@@ -4026,9 +4033,23 @@ async def _inventory_after_write(doc: dict, user: dict) -> None:
                                       {"$set": {"thumb": _inventory_thumb(src) if src else "", "thumb_key": key}})
 
 
+async def _inventory_qty_to_ledger(before: dict, saved: dict, user: dict) -> None:
+    """A quantity typed on the item is a stock change like any other: it is written to the stock ledger as an
+    Adjustment for the difference (the save has already set the quantity, so it is not applied again)."""
+    old, new = lc.money(before.get("qty")), lc.money(saved.get("qty"))
+    diff = round(new - old, 3)
+    if abs(diff) < 0.0005:
+        return
+    move = await _post_stock_move({"type": "Adjustment", "product_id": saved.get("sku", ""), "qty": diff,
+                                   "warehouse": "Main", "inventory_id": saved.get("id", ""),
+                                   "reason": f"Quantity edited on the item: {old:g} → {new:g}"},
+                                  user, apply_qty=False)
+    await record_activity("stock_movement", move["id"], "create", user, after=move)
+
+
 make_crud(api, "inventory", "inventory", InventoryCreate, InventoryItem, module="inventory",
           normalize=normalize_inventory, redact=redact_inventory, entity="inventory",
-          after_write=_inventory_after_write)
+          after_write=_inventory_after_write, after_update=_inventory_qty_to_ledger)
 
 
 # ── Stock pictures: up to 8 per item, the first is the main one (pictures.py, docs/STOCK_PICTURES.md) ──
@@ -5435,7 +5456,10 @@ async def _stock_move_links(move: dict, user: dict) -> None:
                     move[k] = rec[k]
 
 
-async def _post_stock_move(move: dict, user: dict) -> dict:
+async def _post_stock_move(move: dict, user: dict, *, apply_qty: bool = True) -> dict:
+    """Record one stock movement: number, links, company, financial year, then the item's quantity.
+    `apply_qty=False` records a change the item already carries (its quantity edited on the item itself), so the
+    ledger accounts for it without moving the stock a second time."""
     move.setdefault("id", new_id())
     move.setdefault("created_at", now_iso())
     move.setdefault("date", lc.today_iso())
@@ -5449,7 +5473,8 @@ async def _post_stock_move(move: dict, user: dict) -> dict:
     tenancy.stamp(move, "stock_movements", user)
     await db.stock_movements.insert_one(dict(move))
     move.pop("_id", None)
-    await _bump_item_qty(move.get("product_id"), lc.signed_qty(move), user)
+    if apply_qty:
+        await _bump_item_qty(move.get("product_id"), lc.signed_qty(move), user)
     return move
 
 
@@ -13448,10 +13473,35 @@ async def list_stock_movements(user: dict = Depends(get_current_user)):
     return await db.stock_movements.find(q, {"_id": 0}).sort("created_at", -1).to_list(5000)
 
 
+_STOCK_MOVE_LOCKS: dict = {}     # company -> [lock, requests holding or waiting for it]
+
+
 @api.post("/stock-movements")
 async def create_stock_movement(payload: StockMovementCreate, user: dict = Depends(get_current_user)):
+    """A movement typed on the Stock Ledger. With a `request_id`, sending it again (a double tap, a retry after a
+    dropped connection, two tabs) returns the movement already recorded. The check and the save take turns within
+    the company (as quote conversion does, _ORDER_LOCKS), so two copies arriving together can't both pass."""
     await _require_permission("inventory", "edit", user)
+    rid = str(payload.request_id or "").strip()[:64]
+    if not rid:
+        return await _create_stock_movement(payload, user)
+    key = tenancy.tenant_of(user) or "__no_tenant__"
+    entry = _STOCK_MOVE_LOCKS.setdefault(key, [asyncio.Lock(), 0])
+    entry[1] += 1
+    try:
+        async with entry[0]:
+            again = await db.stock_movements.find_one(
+                tenancy.scope({"request_id": rid}, "stock_movements", user), {"_id": 0})
+            return again or await _create_stock_movement(payload, user, rid)
+    finally:
+        entry[1] -= 1
+        if entry[1] == 0:
+            _STOCK_MOVE_LOCKS.pop(key, None)
+
+
+async def _create_stock_movement(payload: StockMovementCreate, user: dict, request_id: str = "") -> dict:
     doc = payload.model_dump()
+    doc["request_id"] = request_id
     if doc.get("type") not in lc.STOCK_MOVE_TYPES:
         raise HTTPException(status_code=400, detail=f"Type must be one of {', '.join(lc.STOCK_MOVE_TYPES)}")
     if not doc.get("qty") or doc["qty"] != doc["qty"]:

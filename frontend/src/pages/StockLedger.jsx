@@ -4,6 +4,7 @@ import api from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import { X, Trash2, ArrowDownCircle, ArrowUpCircle, Repeat, SlidersHorizontal } from "lucide-react";
+import { newRequestId } from "@/lib/requestId";
 import { FloorBadge } from "@/components/LocationsManager";
 
 const TYPES = ["Receipt", "Issue", "Transfer", "Adjustment", "Return"];
@@ -51,6 +52,7 @@ export default function StockLedger() {
     if (saving) return;
     if (!form.product_id) { toast.error("Pick a product"); return; }
     setSaving(true);
+    // One request id per opened form, kept on a retry: the server records the movement once (backend create_stock_movement).
     try { await api.post("/stock-movements", form); toast.success("Movement recorded"); setShow(false); setForm(empty); load(); }
     catch { toast.error("Save failed"); }
     finally { setSaving(false); }
@@ -59,7 +61,7 @@ export default function StockLedger() {
 
   return (
     <>
-      <Topbar title="Stock Ledger" subtitle={`${summary?.total_movements || 0} movements · ${summary?.products?.length || 0} products tracked`} onAdd={() => { setForm(empty); setShow(true); }} addLabel="New Movement" />
+      <Topbar title="Stock Ledger" subtitle={`${summary?.total_movements || 0} movements · ${summary?.products?.length || 0} products tracked`} onAdd={() => { setForm({ ...empty, request_id: newRequestId() }); setShow(true); }} addLabel="New Movement" />
       <div className="p-6" data-testid="stock-ledger-page">
         <div className="flex items-center justify-between border-b border-[var(--border)] mb-4">
           <div className="flex gap-1">

@@ -73,7 +73,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Inventory link: `GET /inventory/lookup` (product picker); quote lines carry
   `sku`; sales reserve stock, issued invoices issue it, cancelled ones return
   it; every movement goes through `_post_stock_move`, which keeps item `qty`
-  in step.
+  in step. A qty typed on the item is written to the ledger as an Adjustment (`make_crud` `after_update` →
+  `_inventory_qty_to_ledger`, `apply_qty=False`); `POST /stock-movements` with a `request_id` records once
+  (`_STOCK_MOVE_LOCKS`). See docs/STOCK_FLOW.md "The stock ledger is the record of every change".
 - File storage: `backend/storage.py`, `STORAGE_BACKEND=local|s3|sharepoint`.
   SharePoint goes through Microsoft Graph (app registration, client
   credentials) into `Documents/<SHAREPOINT_FOLDER>/<tenant>/<entity>/`
