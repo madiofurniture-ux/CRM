@@ -138,7 +138,19 @@ staging is isolated. Use the repository's own checks:
   - a different database and credentials, signing key, file storage folder;
   - messaging variables unset.
 
-  Run inside each environment, it prints only flags and fingerprints, never values.
+  What the tool does:
+  - It only reads the environment variables of the shell it runs in: no network, no database, no writes except
+    the JSON file named by `--out`.
+  - It prints flags, non-secret names, and 10-character fingerprints, never values.
+
+  How it must be run:
+  - The owner runs it where each environment's variables are set: the Render service's shell, if its plan offers
+    one, or their own machine with that environment's variables exported in a private shell.
+  - Run `--production --out production.json` there first, then `--compare production.json` with staging's
+    variables.
+  - Keep both JSON files out of the repository and delete them afterwards.
+  - You cannot run it yourself: never ask for, fetch or handle the variable values. Ask the owner for the final
+    PASS/FAIL lines only.
 - Staging holds no production data.
 
 If any part cannot be shown (for example, staging is unreachable from this environment, or the proof is
@@ -147,19 +159,44 @@ not write data to staging.
 
 ### 8. Put it on staging (never production)
 
+How deploys actually start (check this again if `render.yaml`, the workflows or the hosting settings change):
+
+- **A push is a deploy.**
+  - Render auto-deploys the staging API on every commit to `preview`, and the production API on every commit to
+    `main`. It does not wait for CI.
+  - Cloudflare Pages' Git connection builds `preview` for the staging site and `main` for crm.madio.in.
+- **Other branches** get a Cloudflare preview build on the production Pages project.
+  - Don't use those preview addresses for testing.
+  - Their `/api` proxy refuses when no backend is configured, but that is a dashboard setting you cannot see.
+- **The GitHub workflows are not the deploy path.** **deploy staging** and **deploy production** exist, but report
+  "not configured yet … Nothing deployed" until the owner adds their secrets (`docs/CI_CD.md`). Their success is
+  not deploy evidence.
+- **Pull request or fast-forward:** `docs/CI_CD.md` describes a pull request into `preview`. A merged pull request
+  and a fast-forward are both a push to `preview` and deploy the same way. The owner has authorised the fast-forward
+  route in this project, so use it unless the user asks for a pull request.
+
+Steps:
+
 - Push the tested commit to the working branch and wait for "backend tests" to pass on that exact commit.
+  Because a push to `preview` deploys at once, nothing untested may reach it.
 - Update `preview` only by fast-forwarding it to that green commit, and only if it fast-forwards.
   - Never force-push.
   - Never merge unrelated work.
   - Do not open a pull request unless the user asks.
-- This starts **deploy staging** (`docs/CI_CD.md`).
 - Gather evidence:
-  - the deploy run succeeded for that commit;
-  - `version.json` on staging is that commit;
-  - `/api/health` through the site says `staging`.
-- With isolation confirmed (step 7), run `backend/tests/staging_smoke.py` against staging. It writes only
-  synthetic "ZZ Smoke" records and refuses production. Then check the changed flow by hand with synthetic data:
-  invalid phone numbers (`90000000xx`) and names starting "ZZ".
+  - the staging API's Render deploy for that commit is `live` (Render dashboard, or the Render tools when
+    connected);
+  - the "Cloudflare Pages: crm-staging" check on that commit says the deploy succeeded;
+  - `/api/health` through https://staging.madio.in reports `environment: staging`;
+  - `version.json` exists only when the GitHub pipeline deploys.
+- With isolation confirmed (step 7), run `backend/tests/staging_smoke.py`.
+  - Point `--base` at the staging API address: `api_url` in `.github/workflows/deploy-staging.yml`. Do not use
+    https://staging.madio.in: the script refuses any host containing `madio.in`.
+  - It needs the staging-only passwords in `E2E_ADMIN_PASSWORD` / `E2E_USER_PASSWORD`, set by the owner in the
+    shell, never in chat.
+  - It writes only synthetic "ZZ Smoke" records and refuses production.
+- Then check the changed flow by hand with synthetic data: invalid phone numbers (`90000000xx`) and names
+  starting "ZZ".
 - If you cannot reach staging, report the deploy as **not verified** and list what the user should check.
 
 ### 9. Production is the owner's decision
