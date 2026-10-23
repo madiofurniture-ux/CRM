@@ -5,7 +5,8 @@
 - `GET /api/admin/data-check` and `POST /api/admin/data-check/fix` in `server.py`;
 - `frontend/src/pages/DataCheck.jsx` (Admin → Setup → **Data check**, `/admin/data-check`, admins only).
 
-**Tests:** `backend/tests/test_data_check.py`.
+**Tests:** `backend/tests/test_data_check.py`, `backend/tests/test_data_check_matching.py`,
+`frontend/src/pages/DataCheck.test.jsx`.
 
 ## Why
 
@@ -18,21 +19,46 @@ customers by phone (relations.backfill), but not architects.
 | | Linked when |
 |---|---|
 | Lead → customer card | the lead's phone (last 10 digits) belongs to exactly one customer. Otherwise a **Prospect** card is made for it, as relations.backfill does for every lead and quotation. A lead with no phone, or a phone shared by several customers, is listed. |
-| Walk-in → customer card | the phone belongs to exactly one customer. A walk-in with no card is normal until they become a lead or buy, so it isn't listed. |
-| Lead → architect (`architect_id`, `architect_name`) | its reference (or that of the walk-in it came from) names exactly one architect. |
-| Walk-in → architect (`reference_id`) | its reference names exactly one architect. |
-| Project → architect (`architect_id`) | its quotation's (or order's) reference names exactly one architect. |
+| Walk-in → customer card | the phone belongs to exactly one customer. A walk-in with no card is normal until they become a lead or buy, so it isn't listed; nor is one with no phone at all (counted only). |
+| Lead → architect (`architect_id`, `architect_name`) | the walk-in it came from is already linked to an architect (that link wins); otherwise its reference (or the walk-in's) names exactly one architect. |
+| Walk-in → architect (`reference_id`) | the lead made from it is linked to one architect; otherwise its reference names exactly one architect. |
+| Project → architect (`architect_id`) | the lead it came from (the project's `lead_id`, or its quotation's / order's) is linked to an architect; otherwise its own `architect_name`, or its quotation's (order's) reference, names exactly one architect. |
+
+Every architect link in the report says why: "the same name", "the same firm", "every word of the architect's name",
+"the only architect with this first name", "the walk-in it came from is linked", "its lead is linked", "the lead it
+came from is linked". A link already made on a record, or an architect id from another company, is never used.
+
+### Why a lead or walk-in has no customer card
+
+The phone field is read as typed (`data_check.phone_numbers`):
+
+| Shown | Meaning |
+|---|---|
+| no phone number | the field is empty |
+| phone has N digits, needs 10 | there are digits, too few to be a mobile (e.g. `98490 1234`). It used to say "no phone number". |
+| several numbers in one field (…) | e.g. `98490 12345 / 98480 54321`. Customers with any of them are listed as possible. Link everything reads only the last number, so link these by hand. |
+| another customer's other number | the phone is a customer's `alt_phone`. Link by hand: Link everything would make a new Prospect card. |
+| phone shared by several customers | the cards with it are listed as possible |
+| a customer card exists, not linked yet / no customer card yet | Link everything links it / makes a Prospect card |
+
+Possible cards are found by phone only, never by name: two people with the same name are not the same person.
 
 How a reference names an architect:
-- Titles and trades are ignored: "Ar.", "Arch", "Mr", "Interiors", "Designs".
+- Case, spaces and punctuation are ignored, and so are titles and trades: "Ar.", "Ar", "Ar.Name", "Arch",
+  "Architect", "Mr", "Interiors", "Designs". "Arun" and "Archana" are names, not titles.
 - The architect's name or firm matches exactly, or every word of the architect's name appears in the reference.
 - With one word only ("Ar. Ramesh"), it matches when exactly one architect has that first name.
-- Two possible architects, or a channel rather than a person ("Walk-in", "Google", "Navaki", "Referral"), match
-  nobody.
+- Two possible architects (including two cards with the same name), or a channel rather than a person ("Walk-in",
+  "Google", "Navaki", "Referral"), match nobody.
+- A near spelling ("Gangadar" for Gangadhar) is never a match. It is shown as "similar" so a person can decide.
 
 The report also lists:
-- "Ar. …" references that name nobody in Architects. Ticking them adds Architects cards, and their records are
-  linked straight after.
+- Architect references to choose by hand, with who they could be: several architects fit, or only part of a name
+  was written ("Ar Suresh K" for Suresh Kumar: the same first name, the other words starting the architect's). They
+  stay unlinked for a person to choose, and are never offered as new cards.
+- "Ar. …" references that name nobody in Architects, with any similar names. Ticking them adds Architects cards, and
+  their records are linked straight after. The server refuses a card for a name that already matches an architect
+  or could be several (`architects_skipped`, with the reason), so ticking can't make a duplicate.
 - Leads that share a phone. These are shown only: merge them by hand.
 
 ## The fix
