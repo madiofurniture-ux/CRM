@@ -41,6 +41,12 @@ The phone field is read as typed (`data_check.phone_numbers`):
 | phone shared by several customers | the cards with it are listed as possible |
 | a customer card exists, not linked yet / no customer card yet | Link everything links it / makes a Prospect card |
 
+**Link everything** makes a Prospect card (`data_check._make_prospects`) only when the phone is unambiguous: one number in
+the field, on no customer's `phone` or `alt_phone`. Several numbers, a customer's other number, or too few digits get no
+card: they stay in the list with the existing cards as candidates. `relations.backfill` is unchanged (the go-live load,
+startup and `POST /admin/relations/backfill` still use its own rule); Data Check calls it with `create_prospects=False`.
+A lead whose phone field holds several numbers can still be linked by `backfill` to a card that has its last number.
+
 Possible cards are found by phone only, never by name: two people with the same name are not the same person.
 
 How a reference names an architect:
