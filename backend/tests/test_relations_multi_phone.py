@@ -88,3 +88,27 @@ def test_live_link_uses_only_a_single_number(db):
     assert run(rel.customer_by_phone(db, "+91 90000 00001", A))["id"] == "c1"
     assert run(rel.customer_by_phone(db, "9000000077 / 9000000001", A)) is None
     assert run(rel.customer_by_phone(db, "9000000001", G)) is None                    # another company
+
+
+def test_a_customers_other_number_does_not_make_a_second_card(db):
+    """alt_phone: backfill (admin route, startup run) and the live save leave such a lead for a person to link."""
+    run(db.customers.insert_many([
+        t({"id": "c1", "name": "ZZ Owner", "phone": "9000000001", "alt_phone": "+91 90000 00091", "created_at": "2026-01-01"}),
+        t({"id": "gx", "name": "ZZ Globex", "phone": "9000000005", "alt_phone": "9000000093"}, tenant="globex")]))
+    run(db.leads.insert_many([
+        t({"id": "alt", "name": "ZZ Alt", "phone": "9000000091", "date": "2026-10-01"}),
+        t({"id": "main", "name": "ZZ Main", "phone": "9000000001", "date": "2026-10-01"}),
+        t({"id": "gl", "name": "ZZ Other Co Number", "phone": "9000000093", "date": "2026-10-01"})]))
+    run(db.quotes.insert_one(t({"id": "q", "customer": "ZZ Alt Quote", "phone": "9000000091"})))
+    run(rel.backfill(db, A))
+    lead = lambda i: run(db.leads.find_one({"id": i}))
+    assert not lead("alt").get("customer_id") and not run(db.quotes.find_one({"id": "q"})).get("customer_id")
+    assert lead("main")["customer_id"] == "c1"                                   # its own number still links
+    assert run(db.customers.count_documents({"tenant_id": "acme", "name": {"$regex": "ZZ Alt"}})) == 0
+    # Another company's other number is invisible here: that lead is new to this company and gets its card.
+    assert lead("gl")["customer_id"] and lead("gl")["customer_id"] != "gx"
+    # A new enquiry saved live on that number creates nothing either.
+    assert run(rel.customer_with_alt_phone(db, "9000000091", A))["id"] == "c1"
+    assert run(rel.customer_with_alt_phone(db, "9000000091", G)) is None
+    again = run(rel.backfill(db, A))
+    assert "prospect customers created" not in again

@@ -49,9 +49,11 @@ numbers: see below); Data Check calls it with `create_prospects=False`.
 
 **A phone field with several numbers** is read by `relations.phone_numbers` / `single_phone`. `relations.backfill` and the
 live link (`customer_by_phone`, Prospect cards made on a new enquiry) no longer link or create from one of them, such as the
-last: the record stays unlinked and is listed here. One number written twice counts as one. Still not checked by
-`backfill` itself: a lead whose single number is a customer's `alt_phone` (Data Check holds those back, the go-live load
-does not).
+last: the record stays unlinked and is listed here. One number written twice counts as one.
+
+**A customer's other number (`alt_phone`)**: a lead or quotation on it no longer gets a second Prospect card from
+`backfill` (the admin route, the startup run) or from a new enquiry saved live (`relations.customer_with_alt_phone`). It
+stays unlinked and is listed here with the owner as the candidate. The go-live load itself writes no `alt_phone`.
 
 Possible cards are found by phone only, never by name: two people with the same name are not the same person.
 
