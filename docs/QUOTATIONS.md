@@ -218,3 +218,12 @@ Below 768px the workspace shows each line as a card (description, W / H / Qty, M
 typology / picture / specification details; group headings and subtotals between them) instead of the table,
 so nothing sits off-screen. From 768px up the table is unchanged. Only one of the two is ever in the page
 (`useIsPhone` in `QuoteWorkspace.jsx`), so the `quote-line-*` test ids are not duplicated.
+
+## Doors & Windows typology library (MADIO)
+Seventeen typologies, `T-01` to `T-17`, cover every pattern the Windows Quotation Template's sheets use (3 Track 3
+Shutter, 3 Track 2+1, 4 Track 3+1, openable + fixed, fixed 1 / 2 / 3, exhaust-fan gap, louvered ventilator) and the
+doors, L-corner and U-profile railing glass of its measurement sheets. Their pictures are drawn by
+`backend/tools/gen_typologies.py` (re-run it after changing a drawing): elevation views in the trade's conventions
+(diagonals on fixed panes, an arrow on a sliding shutter, the hinge triangle on an opening one), charcoal frame, tinted
+glass, transparent background. `tests/test_dw_typologies.py` keeps the library, the drawings and the template's
+patterns in step. A company that has saved its own typology list keeps it; these are the starting set until it does.

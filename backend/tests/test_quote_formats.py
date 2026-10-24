@@ -144,8 +144,8 @@ def test_typology_fills_the_pattern_and_prints_its_diagram(monkeypatch):
 
     async def go():
         st = await server.get_quote_settings(user=FLOOR)
-        assert [t["code"] for t in st["typologies"]][:2] == ["T-01", "T-02"] and len(st["typologies"]) == 8
-        assert sum(1 for t in st["typologies"] if t["image"].startswith("data:image/png;base64,")) == 7
+        assert [t["code"] for t in st["typologies"]][:2] == ["T-01", "T-02"] and len(st["typologies"]) == 17
+        assert sum(1 for t in st["typologies"] if t["image"].startswith("data:image/png;base64,")) == 17
         await _quote("D&W")
         line = await _line("q1", dim_unit="mm", w=2115, h=1800, rate=1576,
                            specs={"glass": "6 mm Toughen"})

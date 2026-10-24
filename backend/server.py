@@ -9187,11 +9187,12 @@ PICKLIST_COMPANY_DEFAULTS = {
                       "Madio Premium 27", "Madio Crown Slim 29", "Madio Vision 29", "Madio Core 32",
                       "Madio Premium 34", "Madio Core 35", "Madio Core 40", "Madio R-Series (40R / 52R)",
                       "Madio Slim 26", "Madio Slim 29 (Flat Track)",
+                      "27x65 Mm Domal", "R-40 Series", "Bathroom Ventilation", "Madio Architectural Series",
                       "Madio R-Series (52R)", "Madio Slide & Fold", "Madio Divide (Partitions)"],
         "dw_spec_glass": ["5 mm Clear", "5 mm Clear Toughen", "6 mm Clear", "6 mm Toughen", "8 mm Toughen",
                           "10 mm Toughen", "5+5 DGU", "6+6 DGU", "Frosted 5 mm", "Tinted 5 mm", "Laminated",
                           "18 mm DGU"],
-        "dw_sections": ["CPHN REGULAR", "Jindal", "Hindalco", "Tostem", "Prominance"],
+        "dw_sections": ["CPHN REGULAR", "CPHN Private", "Jindal", "Hindalco", "Tostem", "Prominance"],
         "dw_color_types": ["Akzonobel Coating", "Powder Coating", "Anodized", "Wood Finish (Sublimation)", "PU Paint"],
         "dw_color_names": ["White", "Ivory", "Champagne", "Silver", "Grey", "Charcoal", "Black", "Brown",
                            "Wooden - Teak", "Wooden - Walnut"],
@@ -12127,8 +12128,9 @@ async def _auto_price(line: dict, gst_default, user: dict) -> None:
 # library (name, pattern, diagram) and the aluminium 6063 rate new D&W
 # quotations quote against. Stored in `settings` under key quote_settings.
 QUOTE_TYPOLOGY_DEFAULTS = {
-    # MADIO's Typology Library (Windows Quotation Template); diagrams in
-    # backend/assets/brand/madio/typologies/<code>.png.
+    # MADIO's Typology Library (Windows Quotation Template: every pattern its sheets use, plus the doors and
+    # corner / railing glass of its measurement sheets). Diagrams in backend/assets/brand/madio/typologies/<code>.png,
+    # drawn by backend/tools/gen_typologies.py.
     "madio": [
         {"code": "T-01", "name": "Sliding Window – 3 Track", "pattern": "3 Track 3 Shutter"},
         {"code": "T-02", "name": "Openable / Casement Window", "pattern": "Openable 1 Shutter (Side Hung)"},
@@ -12138,6 +12140,15 @@ QUOTE_TYPOLOGY_DEFAULTS = {
         {"code": "T-06", "name": "Fixed Window – 3 Panel (Variant)", "pattern": "Fixed 3 Shutter"},
         {"code": "T-07", "name": "Louvered Ventilator", "pattern": "Louvered Ventilator"},
         {"code": "T-08", "name": "Aluminium Openable Door", "pattern": "Aluminium Openable Door"},
+        {"code": "T-09", "name": "Openable + Fixed Window", "pattern": "1 Shutter Openable 1 Shutter Fixed"},
+        {"code": "T-10", "name": "Sliding Window – 2 Track", "pattern": "2 Track 2 Shutter"},
+        {"code": "T-11", "name": "Sliding Window – 3 Track (2 + 1 Fixed)", "pattern": "3 Track 2 Shutter+1 Shutter"},
+        {"code": "T-12", "name": "Sliding Window – 4 Track (3 + 1 Fixed)", "pattern": "4 Track 3 Shutter+1 Shutter"},
+        {"code": "T-13", "name": "Sliding Door – 2 Track", "pattern": "Sliding Door 2 Track 2 Shutter"},
+        {"code": "T-14", "name": "Fixed Window with Exhaust Fan Gap", "pattern": "R40 Fixed Exhaust Fan Gap"},
+        {"code": "T-15", "name": "L-Corner Fixed Window", "pattern": "L Corner Fixed"},
+        {"code": "T-16", "name": "Fixed Glass with U-Profile (Railing)", "pattern": "Fixed Glass with 19mm U Profile"},
+        {"code": "T-17", "name": "French Door – 2 Shutter", "pattern": "French Door 2 Shutter Openable"},
     ],
 }
 MAX_TYPOLOGIES = 40
