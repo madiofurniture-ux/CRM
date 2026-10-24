@@ -609,9 +609,12 @@ def calc_line(line: dict) -> dict:
     w, h = money(line.get("w")), money(line.get("h"))
     qty, rate = money(line.get("qty")), money(line.get("rate"))
     if line.get("dim_unit") == "mm":
-        each = round(w * h / MM_PER_SFT, 2) if w > 0 and h > 0 else 0
-        line["sft_each"] = each
-        line["sft"] = round(each * (qty or 1), 2)
+        # The template bills the exact area (W×H / 90,000 × qty × rate); the 2-decimal figures are for display.
+        exact = w * h / MM_PER_SFT if w > 0 and h > 0 else 0
+        line["sft_each"] = round(exact, 2)
+        line["sft"] = round(exact * (qty or 1), 2)
+        line["amount"] = round((exact * (qty or 1) or qty or 0) * rate, 2)
+        return line
     else:
         line["sft"] = round(w * h * (qty or 1), 2) if w > 0 and h > 0 else 0
         wastage = min(max(money(line.get("wastage_pct")), 0), 100)
@@ -717,7 +720,7 @@ def payroll_approval_blocked(attendance_exceptions: list) -> bool:
 
 def quote_total(subtotal: float, discount: float, tax_pct: float,
                 transport: float = 0, round_to: float = 0, *,
-                tax_transport: bool = False, discount_pct: Any = None) -> dict:
+                tax_transport: bool = False, discount_pct: Any = None, round_mode: str = "nearest") -> dict:
     """Roll lines → subtotal → discount → tax → grand total.
 
     Discount is an absolute ₹, or with `discount_pct` that percentage of the
@@ -729,6 +732,8 @@ def quote_total(subtotal: float, discount: float, tax_pct: float,
     charges": Doors & Windows); without, it is added untaxed (Furniture's H&T).
     `round_to` (e.g. 1 or 100) rounds the grand total to that many rupees
     and reports the difference as round_off; 0 keeps the exact figure.
+    `round_mode` "down" rounds down to that step (the Doors & Windows template: ROUNDDOWN(total, -2)),
+    otherwise to the nearest.
     `before_tax` is taxable value + transport: the "GST extra" total MAP prints."""
     sub = round(money(subtotal), 2)
     pct = min(max(money(discount_pct), 0), 100) if discount_pct not in (None, "") else 0
@@ -739,7 +744,10 @@ def quote_total(subtotal: float, discount: float, tax_pct: float,
     tax = round((taxable + (carriage if tax_transport else 0)) * money(tax_pct) / 100, 2)
     total = round(taxable + tax + carriage, 2)
     step = money(round_to)
-    rounded = round(round(total / step) * step, 2) if step > 0 else total
+    if step > 0:
+        rounded = round((math.floor(round(total / step, 6)) if round_mode == "down" else round(total / step)) * step, 2)
+    else:
+        rounded = total
     return {"subtotal": sub, "discount": round(disc, 2), "discount_pct": pct, "tax_total": tax,
             "transport": carriage, "tax_on_transport": bool(tax_transport),
             "before_tax": round(taxable + carriage, 2), "round_off": round(rounded - total, 2),

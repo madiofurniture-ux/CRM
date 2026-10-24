@@ -14,6 +14,7 @@ gst_rate — line_total is always computed, never trusted from a template.
 from __future__ import annotations
 
 import copy
+import re
 
 
 def _item(description, dimensions="", finish="", qty=1, unit_rate=0, discount_pct=0, gst_rate=18):
@@ -228,7 +229,7 @@ GENERIC = {
     "Wardrobes": {**_BLANK, "layout": "catalogue", "dims": "mm", "round_to": 1, "line_label": "Units",
                   "transport_label": "Installation & Transport", "spec_fields": KITCHEN_SPEC_FIELDS,
                   "total_label": "GRAND TOTAL"},
-    "D&W": {**_BLANK, "layout": "openings", "dims": "mm", "round_to": 100, "line_label": "Windows",
+    "D&W": {**_BLANK, "layout": "openings", "dims": "mm", "round_to": 100, "round_mode": "down", "line_label": "Windows",
             "spec_fields": DW_SPEC_FIELDS, "transport_label": "Transport / Handling", "typologies": True},
 }
 
@@ -280,20 +281,20 @@ COMPANY_PRESETS = {
                 "6063 Virgin Aluminium — Certified premium grade, produced from primary aluminium for purity and consistency.",
                 "T6 Temper — Heat-treated for maximum strength and rigidity, ensuring structural reliability.",
                 "AkzoNobel Powder Coating — World-class finish with superior UV resistance, colour stability and corrosion protection.",
-                "Custom Glass Solutions — This project integrates {glass} as requested, while also offering diversified "
-                "glass options to suit bespoke architectural visions.",
+                "Custom Glass Solutions — This project integrates {glass} as specified, with diversified glass options "
+                "available to suit bespoke architectural visions.",
             ],
             "terms": [
                 "Area calculation is accurate only for simple rectangular frames.",
                 "All windows and doors are manufactured by MADIO DOORS & WINDOWS.",
-                "Glass will be float/toughened glass of any reputed make as per quotation.",
+                "Glass will be float / toughened glass of a reputed make, as per quotation.",
                 "Quotation is based on client-approved dimensions and specifications.",
                 "Payment for orders above ₹1,00,000: 70% advance with PO, 20% before dispatch, 10% after delivery.",
                 "Payment for orders up to ₹1,00,000: 100% advance with confirmed order.",
                 "All payments to be made in favour of MADIO DOORS & WINDOWS.",
                 "Materials will be delivered within 30 days from receipt of advance payment.",
                 "Scaffolding, security, water and electricity at site to be provided free of cost by client.",
-                "Transportation, installation or re-delivery will be charged extra.",
+                "Transport / handling is charged as shown above; installation or re-delivery, if required, will be charged extra.",
                 "This rate is valid for 3 days from the date of quotation due to aluminium price fluctuation.",
                 "18% GST will be applied on all applicable charges.",
                 "After installation, any glass breakage at site is entirely the client’s liability.",
@@ -393,7 +394,8 @@ def glass_highlight(text: str, lines: list) -> str:
         g = str(((l.get("specs") or {}).get("glass")) or "").strip()
         if g and g.lower() not in [x.lower() for x in seen]:
             seen.append(g)
-    glass = " / ".join(seen) + " glass" if seen else "the specified glass"
+    # "6 mm Toughen" reads "6 mm Toughened glass", as the template's own sentence does.
+    glass = " / ".join(re.sub(r"(?i)\btoughen$", "Toughened", g) for g in seen) + " glass" if seen else "toughened glass"
     return text.replace("{glass}", glass)
 
 

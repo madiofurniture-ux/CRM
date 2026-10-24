@@ -97,12 +97,13 @@ def test_dw_sai_silks_quote_figure_for_figure():
         assert saved["discount"] == 71955.04 and saved["value"] == 647595.36
         # GST @ 18% on the taxable value and the transport, as the template computes it.
         assert saved["tax_total"] == 120887.16
-        assert saved["grand_total"] == 792500 and saved["round_off"] == 17.48
+        # The template rounds DOWN to the hundred (ROUNDDOWN(total, -2)): AF-2610-182/1 nets ₹7,92,400.
+        assert saved["grand_total"] == 792400 and saved["round_off"] == -82.52
         ws = await server.quote_workspace("q1", user=MANAGER)
         assert ws["summary"]["openings"] == 12 and ws["summary"]["sft"] == 455
         assert ws["summary"]["avg_rate"] == 1423.29                # on the value after discount
-        assert [(s["pct"], s["amount"]) for s in ws["payment_schedule"]] == [(70, 554750), (20, 158500),
-                                                                            (10, 79250)]
+        assert [(s["pct"], s["amount"]) for s in ws["payment_schedule"]] == [(70, 554680), (20, 158480),
+                                                                            (10, 79240)]
         cost = ws["cost_summary"]
         assert cost["cost"] == 449719.0 and cost["lines_costed"] == 12
         assert cost["margin"] == 197876.36 and cost["margin_pct"] == 30.6
@@ -156,7 +157,7 @@ def test_typology_fills_the_pattern_and_prints_its_diagram(monkeypatch):
         assert resp.body[:4] == b"%PDF"
         printed = seen["lines"][0]
         assert printed["typology_name"] == "Sliding Window – 3 Track" and printed["image_url"].startswith("data:image")
-        assert any("integrates 6 mm Toughen glass as requested" in h for h in seen["preset"]["highlights"])
+        assert any("integrates 6 mm Toughened glass as specified" in h for h in seen["preset"]["highlights"])
     run(go())
 
 

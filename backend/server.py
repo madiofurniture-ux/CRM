@@ -8847,6 +8847,7 @@ PICKLIST_COMPANY_DEFAULTS = {
         "dw_series": ["Madio Domal 27", "Madio Super Skylight 18", "Madio Superslim 20", "Madio Project 25",
                       "Madio Premium 27", "Madio Crown Slim 29", "Madio Vision 29", "Madio Core 32",
                       "Madio Premium 34", "Madio Core 35", "Madio Core 40", "Madio R-Series (40R / 52R)",
+                      "Madio Slim 26", "Madio Slim 29 (Flat Track)",
                       "Madio R-Series (52R)", "Madio Slide & Fold", "Madio Divide (Partitions)"],
         "dw_spec_glass": ["5 mm Clear", "5 mm Clear Toughen", "6 mm Clear", "6 mm Toughen", "8 mm Toughen",
                           "10 mm Toughen", "5+5 DGU", "6+6 DGU", "Frosted 5 mm", "Tinted 5 mm", "Laminated",
@@ -8855,7 +8856,7 @@ PICKLIST_COMPANY_DEFAULTS = {
         "dw_color_types": ["Akzonobel Coating", "Powder Coating", "Anodized", "Wood Finish (Sublimation)", "PU Paint"],
         "dw_color_names": ["White", "Ivory", "Champagne", "Silver", "Grey", "Charcoal", "Black", "Brown",
                            "Wooden - Teak", "Wooden - Walnut"],
-        "dw_locations": ["Gr. Floor", "1st Floor", "2nd Floor", "3rd Floor", "4th Floor", "Terrace", "Basement"],
+        "dw_locations": ["Gr. Floor", "1st Floor", "2nd Floor", "3rd Floor", "4th Floor", "Terrace", "Basement", "TBD"],
         "dw_makes": ["Hivik", "MDW", "Tostem", "Sukoy", "Prominance"],
         "dw_brands": ["MDW", "Tostem", "Sukoy", "Prominance"],
         "map_finishes": ["Cimento - WS", "Travertine Cimento WS"],
@@ -12387,7 +12388,7 @@ def _quote_totals(q: dict, lines: list, preset: dict, discount=None, transport=N
                           q.get("discount") or 0 if discount is None else discount,
                           q.get("tax_pct") if q.get("tax_pct") is not None else 18.0,
                           transport=q.get("transport") or 0 if transport is None else transport,
-                          round_to=preset.get("round_to") or 0,
+                          round_to=preset.get("round_to") or 0, round_mode=preset.get("round_mode") or "nearest",
                           tax_transport=bool(preset.get("tax_transport")),
                           discount_pct=pct if lc.money(pct) > 0 else None)
 
