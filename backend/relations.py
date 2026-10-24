@@ -77,6 +77,34 @@ def norm_phone(value: Any) -> str:
     return digits[-10:] if len(digits) >= 10 else ""
 
 
+def phone_numbers(value: Any) -> tuple:
+    """What a phone field holds: ("empty", []), ("short", [digits]) when there are digits but fewer than ten,
+    ("one", [number]) or ("several", [numbers]) ("98490 12345 / 98480 54321"). Numbers are the last ten digits,
+    as norm_phone reads them."""
+    text = str(value or "").strip()
+    digits = re.sub(r"\D", "", text)
+    if not digits:
+        return "empty", []
+    found: list = []
+    for part in re.split(r"[/,;|&]|\bor\b|\band\b", text, flags=re.I):
+        d = re.sub(r"\D", "", part)
+        chunks = [d[i:i + 10] for i in range(0, len(d), 10)] if len(d) >= 20 and len(d) % 10 == 0 else [d]
+        for c in chunks:
+            p = norm_phone(c)
+            if p and p not in found:
+                found.append(p)
+    if not found:
+        return "short", [digits]
+    return ("one" if len(found) == 1 else "several"), found
+
+
+def single_phone(value: Any) -> str:
+    """The number when the field holds exactly one, else "". A field with several numbers is not matched or made
+    into a customer by one of them: whose is it? A person decides (Admin → Data check lists it)."""
+    kind, nums = phone_numbers(value)
+    return nums[0] if kind == "one" else ""
+
+
 async def _one(db, coll: str, rid: str, user: dict, fields: dict) -> Optional[dict]:
     if not rid:
         return None
@@ -84,14 +112,27 @@ async def _one(db, coll: str, rid: str, user: dict, fields: dict) -> Optional[di
 
 
 async def customer_by_phone(db, phone: Any, user: dict) -> Optional[dict]:
-    """The one customer with this number, or None (none, or more than one)."""
-    p = norm_phone(phone)
+    """The one customer with this number, or None (none, or more than one, or a field of several numbers)."""
+    p = single_phone(phone)
     if not p:
         return None
     rows = await db.customers.find(
         tenancy.scope({"phone": {"$regex": re.escape(p) + "$"}}, "customers", user),
         {"_id": 0, "id": 1, "name": 1, "phone": 1}).to_list(3)
     return rows[0] if len(rows) == 1 else None
+
+
+async def customer_with_alt_phone(db, phone: Any, user: dict) -> Optional[dict]:
+    """A customer who has this number as their other number (`alt_phone`), if any. Such a person is not made into a
+    second (Prospect) card: it is their number, so a person links it (Admin → Data check lists it)."""
+    p = single_phone(phone)
+    if not p:
+        return None
+    async for c in db.customers.find(tenancy.scope({"alt_phone": {"$nin": [None, ""]}}, "customers", user),
+                                     {"_id": 0, "id": 1, "name": 1, "alt_phone": 1}):
+        if p in phone_numbers(c.get("alt_phone"))[1]:
+            return {"id": c["id"], "name": c.get("name", "")}
+    return None
 
 
 def _set(doc: dict, key: str, value: Any, existing: Optional[dict], label: str):
@@ -204,7 +245,9 @@ async def link(db, collection: str, doc: dict, user: dict, existing: Optional[di
         # they become a (Prospect) customer here, once, instead of living only
         # as typed text on this record.
         name = str(doc.get(name_f) or "").strip()
-        phone = norm_phone(doc.get(phone_f)) if phone_f else ""
+        phone = single_phone(doc.get(phone_f)) if phone_f else ""
+        if phone and await customer_with_alt_phone(db, phone, user):
+            phone = ""
         if name and phone:
             new = {"id": new_id(), "created_at": now_iso(), "name": name, "phone": phone,
                    "email": doc.get("email") or "", "address": doc.get("location") or doc.get("site_address") or "",
@@ -326,6 +369,7 @@ async def backfill(db, user: dict, *, create_prospects: bool = True) -> dict:
         p = norm_phone(c.get("phone"))
         if p:
             by_phone.setdefault(p, []).append(c)
+    others = {n for c in customers for n in phone_numbers(c.get("alt_phone"))[1]}   # someone's other number
 
     # Prospect customers for enquiries (leads, quotations) whose phone has none.
     if create_prospects:
@@ -334,9 +378,9 @@ async def backfill(db, user: dict, *, create_prospects: bool = True) -> dict:
             async for r in db[coll].find(tenancy.scope({"customer_id": {"$in": [None, ""]}}, coll, user),
                                          {"_id": 0, "phone": 1, name_f: 1, "email": 1, "division": 1,
                                           "location": 1, "date": 1}):
-                p = norm_phone(r.get("phone"))
+                p = single_phone(r.get("phone"))
                 name = str(r.get(name_f) or "").strip()
-                if not p or not name or p in by_phone:
+                if not p or not name or p in by_phone or p in others:
                     continue
                 prev = seen.get(p)
                 if prev is None or str(r.get("date") or "") > prev["_date"]:
@@ -376,7 +420,7 @@ async def backfill(db, user: dict, *, create_prospects: bool = True) -> dict:
                     up = await db[src].find_one(tenancy.scope({"id": r[key]}, src, user), {"_id": 0, "customer_id": 1})
                     cid = (up or {}).get("customer_id") or ""
             if not cid:
-                hits = by_phone.get(norm_phone(r.get(phone_f)), [])
+                hits = by_phone.get(single_phone(r.get(phone_f)), [])
                 cid = hits[0]["id"] if len(hits) == 1 else ""
             if cid:
                 await db[coll].update_one(tenancy.scope({"id": r["id"]}, coll, user), {"$set": {"customer_id": cid}})

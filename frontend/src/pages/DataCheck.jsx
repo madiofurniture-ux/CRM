@@ -56,11 +56,18 @@ export default function DataCheck() {
                 {[...Object.entries(done.customer_links || {}), ...Object.entries(done.architect_links || {}).map(([k, v]) => [`${k} linked to an architect`, v])]
                   .map(([k, v]) => `${v} ${k}`).join(" · ") || "Nothing needed linking."}
                 {done.architects_created ? ` · ${done.architects_created} architect card(s) added` : ""}
+                {done.architects_skipped?.length ? (
+                  <div className="mt-1 text-amber-900" data-testid="data-check-skipped">
+                    Not added (would be a duplicate): {done.architects_skipped.map((x) => `${x.name} (${x.why})`).join(" · ")}
+                  </div>
+                ) : null}
               </div>
             )}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <Stat label="Leads with a customer card" value={`${s.leads.with_customer} / ${s.leads.total}`}
-                sub={s.leads.linkable_now ? `${s.leads.linkable_now} can be linked now` : "all linkable ones are linked"} />
+                sub={[s.leads.linkable_now ? `${s.leads.linkable_now} can be linked now` : "all linkable ones are linked",
+                  s.leads.unreadable_phone ? `${s.leads.unreadable_phone} with a phone that can't be read` : "",
+                  s.leads.other_number ? `${s.leads.other_number} on another customer's other number` : ""].filter(Boolean).join(" · ")} />
               <Stat label="Leads with their architect" value={s.leads.with_architect}
                 sub={s.leads.architect_linkable ? `${s.leads.architect_linkable} more can be linked` : "nothing more to link"} />
               <Stat label="Walk-ins with their architect" value={`${s.visitors.with_architect} / ${s.visitors.total}`}
@@ -73,13 +80,23 @@ export default function DataCheck() {
               empty="Every reference that names an architect is linked.">
               {data.architect_links.map((x) => (
                 <Row key={`${x.collection}-${x.id}`} left={<><span className="text-xs uppercase text-[var(--ink-3)] mr-2">{x.collection}</span>{x.name}</>}
-                  right={<>“{x.reference}” → <b>{x.architect}</b></>} />
+                  right={<>{x.reference ? <>“{x.reference}” → </> : null}<b>{x.architect}</b>
+                    <span className="text-[var(--ink-3)]"> · {x.why}</span></>} />
+              ))}
+            </Section>
+
+            <Section title={`Architect references to choose by hand (${(data.ambiguous_architects || []).length})`}
+              empty="Every architect reference points at one architect or none."
+              note="Several architects fit, or only part of a name was written. Left unlinked on purpose: open the record and pick the right architect. These are never added as new cards.">
+              {(data.ambiguous_architects || []).map((g) => (
+                <Row key={g.reference} left={<><b>“{g.reference}”</b> <span className="text-xs text-[var(--ink-3)]">{g.count} record(s): {g.records.map((r) => r.name).join(", ")}</span></>}
+                  right={<span data-testid={`ambiguous-${g.reference}`}>could be {g.candidates.map((c) => c.name + (c.firm ? ` (${c.firm})` : "")).join(" or ")}</span>} />
               ))}
             </Section>
 
             <Section title={`Referred by an architect who isn't in Architects (${data.unmatched_architects.length})`}
               empty="No “Ar. …” references without an architect card."
-              note="Tick the ones to add as Architects cards; their leads and walk-ins are linked straight after. Two architects with the same first name stay unlinked: link those by hand.">
+              note="Tick the ones to add as Architects cards; their leads and walk-ins are linked straight after. Check the similar names first: if one is the same person, link the record to that card by hand instead.">
               {data.unmatched_architects.map((u) => (
                 <label key={u.name} className="px-3 py-2 flex items-center gap-3 text-sm cursor-pointer hover:bg-[var(--surface-2)]">
                   <input type="checkbox" checked={!!pick[u.name]} onChange={(e) => setPick({ ...pick, [u.name]: e.target.checked })}
@@ -87,6 +104,9 @@ export default function DataCheck() {
                   <UserPlus size={14} className="text-[var(--ink-3)]" />
                   <b>{u.name}</b>
                   <span className="text-xs text-[var(--ink-3)] truncate">{u.count} record(s): {u.references.join(", ")}</span>
+                  {u.similar?.length ? (
+                    <span className="text-xs text-amber-800" data-testid={`similar-${u.name}`}>similar: {u.similar.map((a) => a.name).join(", ")}</span>
+                  ) : null}
                 </label>
               ))}
             </Section>
@@ -95,14 +115,15 @@ export default function DataCheck() {
               empty="Every lead points at its customer card.">
               {data.lead_gaps.map((g) => (
                 <Row key={g.id} left={<>{g.name} <span className="text-xs text-[var(--ink-3)]">{g.phone || "no phone"} · {fmtDate(g.date)}</span></>}
-                  right={<span className="text-[var(--ink-3)]">{g.why}</span>} />
+                  right={<Why g={g} />} />
               ))}
             </Section>
 
-            <Section title={`Walk-ins whose customer card isn't linked (${data.visitor_gaps.length})`} empty="None.">
+            <Section title={`Walk-ins whose customer card isn't linked (${data.visitor_gaps.length})`} empty="None."
+              note={s.visitors.no_phone ? `${s.visitors.no_phone} walk-in(s) without a phone number are not listed: they can't be matched to a card by phone.` : undefined}>
               {data.visitor_gaps.map((g) => (
                 <Row key={g.id} left={<>{g.name} <span className="text-xs text-[var(--ink-3)]">{g.phone || "no phone"}</span></>}
-                  right={<span className="text-[var(--ink-3)]">{g.why}</span>} />
+                  right={<Why g={g} />} />
               ))}
             </Section>
 
@@ -117,6 +138,16 @@ export default function DataCheck() {
         )}
       </div>
     </>
+  );
+}
+
+/** Why a record has no customer card, and the cards it may belong to (by phone only, never by name) for a person to check. */
+function Why({ g }) {
+  return (
+    <span className="text-[var(--ink-3)]" data-testid={`gap-${g.id}`}>
+      {g.why}
+      {g.candidates?.length ? <> · possible: {g.candidates.map((c) => `${c.name} (${c.why})`).join(", ")}</> : null}
+    </span>
   );
 }
 

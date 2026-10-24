@@ -25,10 +25,11 @@ The formats follow MADIO's own quotations:
 ## Calculations (`lifecycle.py`)
 
 - `calc_line`:
-  - D&W lines (`dim_unit = "mm"`): `sft_each = round(W×H/90,000, 2)`, `sft = sft_each × qty`.
+  - D&W lines (`dim_unit = "mm"`): the **exact** area W×H/90,000 × qty is billed (as the template's `Sft = W×H/SftDivisor`); `sft_each` and `sft` are that rounded to 2 decimals for display.
   - Feet lines: `sft = W×H×qty`. With `wastage_pct`, billed sft is the measured sft plus that %; `sft_measured` keeps the measurement.
   - `amount = (sft or qty) × rate`. A MAP line typed as area only uses qty as the area.
-- `quote_total(subtotal, discount, tax_pct, transport, round_to, tax_transport=, discount_pct=)`:
+- `quote_total(subtotal, discount, tax_pct, transport, round_to, tax_transport=, discount_pct=, round_mode=)`:
+  - `round_mode` "down" (Doors & Windows, preset `round_mode`) rounds the net payable **down** to `round_to`, as the template's `ROUNDDOWN(total, -2)`; every other division rounds to the nearest.
   - `discount_pct` (when set) makes the discount that % of the subtotal, so it follows the lines.
   - With `tax_transport`, GST is charged on taxable value + transport.
   - Returns `before_tax` (taxable + transport): the total MAP prints with "GST extra".
@@ -63,7 +64,7 @@ A percentage discount is set only through `POST /quotes/{id}/save-total` (`disco
 - **Spec lists:** spec fields carry the Master Data list they draw from (`quotation_templates.DW_SPEC_FIELDS`).
   - Strict lists refuse other values on save, so an admin adds a new value in Master Data → Lists: series, glass, section company, colour type, make, brand.
   - Colour name and location only suggest.
-  - A company's starting values are in `PICKLIST_COMPANY_DEFAULTS` (MADIO's from its Windows Quotation Template). A new company starts empty, which accepts anything.
+  - A company's starting values are in `PICKLIST_COMPANY_DEFAULTS` (MADIO's from its Windows Quotation Template, plus "Madio Slim 26" and "Madio Slim 29 (Flat Track)" from the Oct 2026 quotation and series portfolio). They apply only until the company saves its own list: a company that has already saved one adds new values in Master Data → Lists. A new company starts empty, which accepts anything.
 - **Typologies:** the library lives in Master Data → Quotations (`GET/PUT /quote-settings`, settings key `quote_settings`): code, name, pattern, diagram.
   - MADIO starts with T-01…T-08. Diagrams are in `backend/assets/brand/madio/typologies/`.
   - Picking a typology fills the line's pattern. The PDF prints the diagram and name in the Typology column; a line's own picture wins.

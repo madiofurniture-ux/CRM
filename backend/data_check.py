@@ -5,12 +5,17 @@ architect records?
   relations.backfill does the linking (and makes Prospect cards for leads and quotations whose phone has none).
 - Architect: the enquiry book keeps "who referred them" as text ("Ar. Ramesh", "Kiran Designs"). When that names
   someone in Architects, the record should carry the link: leads `architect_id` (+ `architect_name`), walk-ins
-  `reference_id`, projects `architect_id` (from their quotation's or order's reference).
+  `reference_id`, projects `architect_id`. A link already made on a connected record comes first (the walk-in a
+  lead came from, the lead a project came from); the reference text is read only when there is none.
+
+Every suggestion says why. A reference that could be several architects is listed as ambiguous, for a person to
+decide, and is never offered as a new Architects card.
 
 `report` only reads. `fix` fills empty links (never overwrites one), and can add Architects cards for the "Ar. …"
 references the person picked from the report. Every query is tenant-scoped."""
 from __future__ import annotations
 
+import difflib
 import re
 from typing import Optional
 
@@ -26,7 +31,9 @@ _NOISE = re.compile(r"\b(ar|arch|architect|architects|archt|ar\.|mr|mrs|ms|dr|si
 NOT_A_PERSON = re.compile(r"^(walk\s*-?\s*in|walkin|self|direct|google|instagram|facebook|fb|insta|just\s*dial|"
                           r"justdial|website|web|online|board|hoarding|news\s*paper|existing|old customer|repeat|"
                           r"friend|family|customer|navaki.*|referral|na|n/a|nil|-+)$", re.I)
-ARCH_PREFIX = re.compile(r"^\s*(ar\.?|arch\.?|architect)\s+\S", re.I)
+# "Ar. Ramesh", "Ar Ramesh", "Ar.Ramesh", "Ar-Ramesh", "Arch Ramesh", "Architect Ramesh" (but not "Arun", "Archana").
+ARCH_PREFIX = re.compile(r"^\s*(?:ar|arch|architect)(?:\.\s*|\s+|-\s*)(?=[a-z])", re.I)
+NORMAL_WALK_IN = "walk-in without a customer card (normal until they become a lead or buy)"
 
 
 def ref_key(text: str) -> str:
@@ -36,37 +43,77 @@ def ref_key(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", t)).strip()
 
 
+def _brief(a: dict) -> dict:
+    return {"id": a["id"], "name": a.get("name", ""), "firm": a.get("firm") or ""}
+
+
 class ArchitectIndex:
     """Finds the one architect a reference names: the same name or firm, or every word of the architect's name in
     the reference ("Ar Ramesh K (RK)" → Ramesh K). Ambiguous references match nobody."""
 
     def __init__(self, architects: list):
+        self.by_id = {a["id"]: a for a in architects if a.get("id")}
         self.exact: dict = {}
         self.people = []
         for a in architects:
-            for k in {ref_key(a.get("name")), ref_key(a.get("firm"))}:
+            for k, what in ((ref_key(a.get("name")), "the same name"), (ref_key(a.get("firm")), "the same firm")):
                 if len(k) >= 3:
-                    self.exact.setdefault(k, []).append(a)
+                    self.exact.setdefault(k, {}).setdefault(a["id"], (a, what))
             words = set(ref_key(a.get("name")).split())
             if words:
                 self.people.append((words, a))
 
-    def match(self, reference: str) -> Optional[dict]:
+    def lookup(self, reference: str) -> dict:
+        """{"match": the architect or None, "why": the rule that matched, "candidates": everyone it could be}.
+        Several candidates means ambiguous: no match."""
         raw = str(reference or "").strip()
         k = ref_key(raw)
-        if not k or NOT_A_PERSON.match(raw.strip()) or NOT_A_PERSON.match(k):
-            return None
-        hits = {a["id"]: a for a in self.exact.get(k, [])}
-        if len(hits) == 1:
-            return next(iter(hits.values()))
+        none = {"match": None, "why": "", "candidates": []}
+        if not k or NOT_A_PERSON.match(raw) or NOT_A_PERSON.match(k):
+            return none
+        hits = self.exact.get(k, {})
         if hits:
-            return None
+            if len(hits) == 1:
+                a, what = next(iter(hits.values()))
+                return {"match": a, "why": what, "candidates": [a]}
+            return {**none, "candidates": [a for a, _ in hits.values()]}
         words = set(k.split())
         cands = {a["id"]: a for w, a in self.people
                  if w <= words and (len(w) >= 2 or len(next(iter(w))) >= 5)}
+        why = "every word of the architect's name"
         if not cands and len(words) == 1 and len(k) >= 4:      # "Ar. Ramesh": the only Ramesh among them
             cands = {a["id"]: a for w, a in self.people if ref_key(a.get("name")).split()[:1] == [k]}
-        return next(iter(cands.values())) if len(cands) == 1 else None
+            why = "the only architect with this first name"
+        if len(cands) == 1:
+            a = next(iter(cands.values()))
+            return {"match": a, "why": why, "candidates": [a]}
+        if not cands:
+            # A shortened name ("Ar Suresh K" for Suresh Kumar): the same first name, the other words starting an
+            # architect's words. Never a match, but a person should choose before anyone adds a new card.
+            ref = k.split()
+            cands = {a["id"]: a for w, a in self.people
+                     if (name := ref_key(a.get("name")).split()) and len(ref) > 1 and ref[0] == name[0]
+                     and all(any(n.startswith(r) for n in name[1:]) for r in ref[1:])}
+        return {**none, "candidates": list(cands.values())}
+
+    def match(self, reference: str) -> Optional[dict]:
+        return self.lookup(reference)["match"]
+
+    def similar(self, reference: str, limit: int = 3) -> list:
+        """Architects whose name is spelt nearly the same ("Gangadar" / "Gangadhar"): shown to a person, never
+        linked or used to stop a new card."""
+        k = ref_key(reference)
+        if len(k) < 4:
+            return []
+        scored = []
+        for _, a in self.people:
+            name = ref_key(a.get("name"))
+            first = name.split()[:1]
+            score = max(difflib.SequenceMatcher(None, k, name).ratio(),
+                        difflib.SequenceMatcher(None, k, first[0]).ratio() if first and " " not in k else 0)
+            if score >= 0.8:
+                scored.append((score, a))
+        return [_brief(a) for _, a in sorted(scored, key=lambda x: -x[0])[:limit]]
 
 
 def looks_like_architect(reference: str) -> bool:
@@ -77,80 +124,151 @@ def looks_like_architect(reference: str) -> bool:
 def new_architect_name(reference: str) -> str:
     """"Ar. Ramesh Kumar (Hyd)" → "Ramesh Kumar"."""
     t = re.sub(r"\(.*?\)", " ", str(reference or ""))
-    t = re.sub(r"^\s*(ar\.?|arch\.?|architect)\s+", "", t, flags=re.I)
+    t = ARCH_PREFIX.sub("", t, count=1)
     return re.sub(r"\s+", " ", t).strip(" .,-")[:80]
+
+
+phone_numbers = rel.phone_numbers          # one reading of a phone field, shared with relations.backfill
 
 
 async def _load(db, user: dict) -> dict:
     proj = {"_id": 0, "id": 1, "name": 1, "phone": 1, "customer_id": 1, "reference": 1, "date": 1, "source": 1,
             "architect_id": 1, "architect_name": 1, "reference_id": 1, "visitor_id": 1, "quote_id": 1,
-            "sale_id": 1, "customer": 1}
+            "sale_id": 1, "lead_id": 1, "customer": 1, "alt_phone": 1}
     out = {}
     for coll in ("leads", "visitors", "projects", "quotes", "sales", "customers", "architects"):
         out[coll] = await db[coll].find(tenancy.scope({}, coll, user), proj | {"firm": 1}).to_list(100000)
     return out
 
 
+def _customer_gap(coll: str, rec: dict, main: dict, alt: dict) -> dict:
+    """Why a lead / walk-in has no customer card, and the cards it might belong to (for a person to check)."""
+    kind, nums = phone_numbers(rec.get("phone"))
+    sugg = []
+
+    def suggest(p, src, why):
+        for c in src.get(p, []):
+            if c["id"] not in {s["id"] for s in sugg}:
+                sugg.append({"id": c["id"], "name": c.get("name", ""), "phone": c.get("phone", ""), "why": why})
+
+    if kind == "empty":
+        why = "no phone number"
+    elif kind == "short":
+        why = f"phone has {len(nums[0])} digits, needs 10"
+    elif kind == "several":
+        for p in nums:
+            suggest(p, main, f"has {p}")
+            suggest(p, alt, f"has {p} as the other number")
+        why = (f"several numbers in one field ({', '.join(nums)}): " +
+               ("link by hand" if sugg else "no customer card has any of them") +
+               ("; Link everything reads only the last one" if coll == "leads" else ""))
+    else:
+        p = nums[0]
+        hits = main.get(p, [])
+        if len(hits) > 1:
+            suggest(p, main, "same phone")
+            why = "phone shared by several customers"
+        elif hits:
+            why = "a customer card exists, not linked yet"
+        elif alt.get(p):
+            suggest(p, alt, "has it as the other number")
+            why = ("another customer's other number: link by hand (Link everything would make a new card)"
+                   if coll == "leads" else "another customer's other number: link by hand")
+        else:
+            why = "no customer card yet" if coll == "leads" else NORMAL_WALK_IN
+    return {"id": rec["id"], "name": rec.get("name", ""), "phone": rec.get("phone", ""), "date": rec.get("date", ""),
+            "why": why, "candidates": sugg}
+
+
 def _plan(data: dict) -> dict:
     """What a fix would link, and what stays unresolved (pure: no database)."""
     idx = ArchitectIndex(data["architects"])
-    by_phone: dict = {}
+    main, alt = {}, {}
     for c in data["customers"]:
-        p = rel.norm_phone(c.get("phone"))
-        if p:
-            by_phone.setdefault(p, []).append(c)
+        for field, book in (("phone", main), ("alt_phone", alt)):
+            kind, nums = phone_numbers(c.get(field))
+            for p in nums if kind in ("one", "several") else []:
+                book.setdefault(p, []).append(c)
     quotes = {q["id"]: q for q in data["quotes"]}
     sales = {s["id"]: s for s in data["sales"]}
     visitors = {v["id"]: v for v in data["visitors"]}
-    links, unmatched, cust_gaps = [], {}, {"leads": [], "visitors": []}
+    leads = {l["id"]: l for l in data["leads"]}
+    lead_arch_by_visitor: dict = {}
+    for l in data["leads"]:
+        if l.get("visitor_id") and l.get("architect_id") in idx.by_id:
+            lead_arch_by_visitor.setdefault(l["visitor_id"], set()).add(l["architect_id"])
+    links, unmatched, ambiguous = [], {}, {}
+    cust_gaps = {"leads": [], "visitors": []}
+
+    def add(coll, rec, field, a, reference, why):
+        links.append({"collection": coll, "id": rec["id"], "field": field, "architect_id": a["id"],
+                      "architect": a.get("name", ""), "name": rec.get("name") or rec.get("customer") or "",
+                      "reference": reference, "why": why})
+
+    def chained(coll, rec, field, architect_id, why) -> bool:
+        a = idx.by_id.get(architect_id or "")
+        if a:
+            add(coll, rec, field, a, "", why)
+        return bool(a)
 
     def want(coll, rec, field, reference):
-        a = idx.match(reference)
+        found = idx.lookup(reference)
+        a = found["match"]
         if a:
-            links.append({"collection": coll, "id": rec["id"], "field": field, "architect_id": a["id"],
-                          "architect": a.get("name", ""), "name": rec.get("name") or rec.get("customer") or "",
-                          "reference": reference})
-        elif looks_like_architect(reference):
-            u = unmatched.setdefault(new_architect_name(reference).lower(),
-                                     {"name": new_architect_name(reference), "references": set(), "count": 0})
+            add(coll, rec, field, a, reference, found["why"])
+        elif len(found["candidates"]) > 1:
+            k = ref_key(reference)
+            g = ambiguous.setdefault(k, {"reference": reference.strip(), "count": 0, "records": [],
+                                         "candidates": [_brief(c) for c in found["candidates"]]})
+            g["count"] += 1
+            if len(g["records"]) < 5:
+                g["records"].append({"collection": coll, "id": rec["id"],
+                                     "name": rec.get("name") or rec.get("customer") or ""})
+        elif looks_like_architect(reference) and not NOT_A_PERSON.match(ref_key(reference)):
+            name = new_architect_name(reference)
+            u = unmatched.setdefault(name.lower(), {"name": name, "references": set(), "count": 0,
+                                                    "similar": idx.similar(name)})
             u["references"].add(reference.strip())
             u["count"] += 1
 
     for l in data["leads"]:
-        if not l.get("architect_id"):
-            ref = l.get("architect_name") or l.get("reference") or ""
-            v = visitors.get(l.get("visitor_id") or "")
-            if not ref and v:
-                ref = v.get("reference") or ""
-            if ref:
-                want("leads", l, "architect_id", ref)
+        if l.get("architect_id"):
+            continue
+        v = visitors.get(l.get("visitor_id") or "")
+        if v and chained("leads", l, "architect_id", v.get("reference_id"), "the walk-in it came from is linked"):
+            continue
+        ref = l.get("architect_name") or l.get("reference") or (v or {}).get("reference") or ""
+        if ref:
+            want("leads", l, "architect_id", ref)
     for v in data["visitors"]:
-        if not v.get("reference_id") and v.get("reference"):
+        if v.get("reference_id"):
+            continue
+        ids = lead_arch_by_visitor.get(v["id"], set())
+        if len(ids) == 1 and chained("visitors", v, "reference_id", next(iter(ids)), "its lead is linked"):
+            continue
+        if v.get("reference"):
             want("visitors", v, "reference_id", v["reference"])
     for p in data["projects"]:
-        if not p.get("architect_id"):
-            ref = (quotes.get(p.get("quote_id") or "") or sales.get(p.get("sale_id") or "") or {}).get("reference")
-            if ref:
-                want("projects", p, "architect_id", ref)
+        if p.get("architect_id"):
+            continue
+        up = quotes.get(p.get("quote_id") or "") or sales.get(p.get("sale_id") or "") or {}
+        lead = leads.get(p.get("lead_id") or "") or leads.get(up.get("lead_id") or "") or {}
+        if chained("projects", p, "architect_id", lead.get("architect_id"), "the lead it came from is linked"):
+            continue
+        ref = p.get("architect_name") or up.get("reference")
+        if ref:
+            want("projects", p, "architect_id", ref)
 
     for coll in ("leads", "visitors"):
         for r in data[coll]:
-            if r.get("customer_id"):
-                continue
-            p = rel.norm_phone(r.get("phone"))
-            hits = by_phone.get(p, []) if p else []
-            why = ("no phone number" if not p else "phone shared by several customers" if len(hits) > 1
-                   else "a customer card exists, not linked yet" if hits
-                   else "no customer card yet" if coll == "leads" else "walk-in without a customer card (normal until "
-                                                                         "they become a lead or buy)")
-            cust_gaps[coll].append({"id": r["id"], "name": r.get("name", ""), "phone": r.get("phone", ""),
-                                    "date": r.get("date", ""), "why": why})
+            if not r.get("customer_id"):
+                cust_gaps[coll].append(_customer_gap(coll, r, main, alt))
     dupes = {}
     for l in data["leads"]:
         p = rel.norm_phone(l.get("phone"))
         if p:
             dupes.setdefault(p, []).append(l)
-    return {"links": links, "unmatched": unmatched, "customer_gaps": cust_gaps,
+    return {"links": links, "unmatched": unmatched, "ambiguous": ambiguous, "customer_gaps": cust_gaps,
             "duplicate_leads": [{"phone": p, "leads": [{"id": x["id"], "name": x.get("name", ""),
                                                         "date": x.get("date", "")} for x in v]}
                                 for p, v in dupes.items() if len(v) > 1]}
@@ -158,26 +276,32 @@ def _plan(data: dict) -> dict:
 
 def _summary(data: dict, plan: dict) -> dict:
     gaps = plan["customer_gaps"]
-    count = lambda coll, why: sum(1 for g in gaps[coll] if g["why"] == why)
+    count = lambda coll, test: sum(1 for g in gaps[coll] if test(g["why"]))
+    unreadable = lambda w: w.startswith("phone has") or w.startswith("several numbers")
     links = plan["links"]
     return {
         "leads": {"total": len(data["leads"]),
                   "with_customer": len(data["leads"]) - len(gaps["leads"]),
-                  "linkable_now": count("leads", "a customer card exists, not linked yet") +
-                                  count("leads", "no customer card yet"),
-                  "no_phone": count("leads", "no phone number"),
-                  "shared_phone": count("leads", "phone shared by several customers"),
+                  "linkable_now": count("leads", lambda w: w in ("a customer card exists, not linked yet",
+                                                                 "no customer card yet")),
+                  "no_phone": count("leads", lambda w: w == "no phone number"),
+                  "unreadable_phone": count("leads", unreadable),
+                  "other_number": count("leads", lambda w: w.startswith("another customer's other number")),
+                  "shared_phone": count("leads", lambda w: w == "phone shared by several customers"),
                   "with_architect": sum(1 for l in data["leads"] if l.get("architect_id")),
                   "architect_linkable": sum(1 for x in links if x["collection"] == "leads")},
         "visitors": {"total": len(data["visitors"]),
                      "with_customer": len(data["visitors"]) - len(gaps["visitors"]),
-                     "linkable_now": count("visitors", "a customer card exists, not linked yet"),
+                     "linkable_now": count("visitors", lambda w: w == "a customer card exists, not linked yet"),
+                     "no_phone": count("visitors", lambda w: w == "no phone number"),
+                     "unreadable_phone": count("visitors", unreadable),
                      "with_architect": sum(1 for v in data["visitors"] if v.get("reference_id")),
                      "architect_linkable": sum(1 for x in links if x["collection"] == "visitors")},
         "projects": {"total": len(data["projects"]),
                      "with_architect": sum(1 for p in data["projects"] if p.get("architect_id")),
                      "architect_linkable": sum(1 for x in links if x["collection"] == "projects")},
         "architects": len(data["architects"]),
+        "ambiguous_references": sum(g["count"] for g in plan["ambiguous"].values()),
         "duplicate_lead_phones": len(plan["duplicate_leads"]),
     }
 
@@ -189,16 +313,18 @@ async def report(db, user: dict) -> dict:
                        key=lambda u: -u["count"])
     return {"summary": _summary(data, plan),
             "architect_links": plan["links"][:SAMPLE],
+            "ambiguous_architects": sorted(plan["ambiguous"].values(), key=lambda g: -g["count"])[:SAMPLE],
             "unmatched_architects": unmatched[:SAMPLE],
             "lead_gaps": [g for g in plan["customer_gaps"]["leads"]][:SAMPLE],
+            # A walk-in with no phone (or none on file yet) can't be linked by phone: counted in the summary only.
             "visitor_gaps": [g for g in plan["customer_gaps"]["visitors"]
-                             if g["why"] != "walk-in without a customer card (normal until they become a lead or buy)"
-                             ][:SAMPLE],
+                             if g["why"] not in (NORMAL_WALK_IN, "no phone number")][:SAMPLE],
             "duplicate_leads": plan["duplicate_leads"][:SAMPLE]}
 
 
 async def link_architects(db, user: dict) -> dict:
-    """Fill empty architect links where a reference names exactly one architect. Returns counts."""
+    """Fill empty architect links where a linked record or a reference names exactly one architect. Returns
+    counts."""
     data = await _load(db, user)
     done: dict = {}
     for x in _plan(data)["links"]:
@@ -215,22 +341,69 @@ async def link_architects(db, user: dict) -> dict:
 async def fix(db, user: dict, create_architects: Optional[list] = None) -> dict:
     """Link what can be linked: customers (relations.backfill, Prospect cards for leads), then architects. Names in
     `create_architects` (from the report's "not in Architects" list) get an Architects card first, so their
-    references link too."""
-    created = 0
+    references link too. A name that already matches an architect, or could be several of them, never gets a new
+    card: it is returned in `architects_skipped` with the reason."""
+    created, skipped = 0, []
     wanted = [str(n or "").strip()[:80] for n in (create_architects or []) if str(n or "").strip()]
     if wanted:
-        have = {ref_key(a.get("name")) for a in await db.architects.find(
-            tenancy.scope({}, "architects", user), {"_id": 0, "name": 1}).to_list(100000)}
+        idx = ArchitectIndex(await db.architects.find(
+            tenancy.scope({}, "architects", user), {"_id": 0, "id": 1, "name": 1, "firm": 1}).to_list(100000))
         for n in wanted[:200]:
-            if ref_key(n) in have or not ref_key(n):
+            if not ref_key(n):
+                continue
+            found = idx.lookup(n)
+            if found["candidates"]:
+                skipped.append({"name": n, "why": (f"already in Architects as {found['match'].get('name', '')}"
+                                                   if found["match"] else "could be " + ", ".join(
+                                                       c.get("name", "") for c in found["candidates"]))})
                 continue
             doc = tenancy.stamp({"id": new_id(), "created_at": now_iso(), "name": n, "firm": "", "type": "Architect",
                                  "location": "", "phone": "", "email": "", "alternate_contacts": [], "visited": False,
                                  "remarks": "Added by Data check from walk-in / lead references",
                                  "division": "Furniture"}, "architects", user)
             await db.architects.insert_one(dict(doc))
-            have.add(ref_key(n))
+            idx = ArchitectIndex(list(idx.by_id.values()) + [doc])
             created += 1
-    customers = await rel.backfill(db, user)
+    prospects = await _make_prospects(db, user)
+    # Prospect cards were made above, only where safe; backfill then links by phone and its chains, making none.
+    customers = await rel.backfill(db, user, create_prospects=False)
+    if prospects:
+        customers = {"prospect customers created": prospects, **customers}
     architects = await link_architects(db, user)
-    return {"architects_created": created, "customer_links": customers, "architect_links": architects}
+    return {"architects_created": created, "architects_skipped": skipped, "customer_links": customers,
+            "architect_links": architects}
+
+
+async def _make_prospects(db, user: dict) -> int:
+    """Prospect cards for leads and quotations whose phone has no customer, as relations.backfill makes them, but
+    only when the phone is unambiguous: one number in the field, on no customer's phone or alt_phone. A field with
+    several numbers or a customer's other number is left for a person (the report lists it with the candidates), so
+    no second card is made for someone who already has one. relations.backfill itself is unchanged."""
+    customers = await db.customers.find(tenancy.scope({}, "customers", user),
+                                        {"_id": 0, "phone": 1, "alt_phone": 1}).to_list(100000)
+    known: set = set()
+    for c in customers:
+        for field in ("phone", "alt_phone"):
+            known.update(phone_numbers(c.get(field))[1])
+    seen: dict = {}
+    for coll, name_f in (("leads", "name"), ("quotes", "customer")):
+        async for r in db[coll].find(tenancy.scope({"customer_id": {"$in": [None, ""]}}, coll, user),
+                                     {"_id": 0, "phone": 1, name_f: 1, "email": 1, "division": 1, "location": 1,
+                                      "date": 1}):
+            kind, nums = phone_numbers(r.get("phone"))
+            name = str(r.get(name_f) or "").strip()
+            if kind != "one" or not name or nums[0] in known:
+                continue
+            prev = seen.get(nums[0])
+            if prev is None or str(r.get("date") or "") > prev["_date"]:
+                seen[nums[0]] = {"name": name, "email": r.get("email") or "", "address": r.get("location") or "",
+                                 "division": r.get("division") or "Furniture", "_date": str(r.get("date") or "")}
+    nxt = await rel._next_code(db, user)
+    for p, v in sorted(seen.items(), key=lambda kv: kv[1]["_date"]):
+        doc = {"id": new_id(), "created_at": now_iso(), "name": v["name"], "phone": p, "email": v["email"],
+               "address": v["address"], "division": v["division"], "stage": "Prospect",
+               "source": "linked from enquiries", "code": f"C-{nxt:04d}"}
+        nxt += 1
+        tenancy.stamp(doc, "customers", user)
+        await db.customers.insert_one(dict(doc))
+    return len(seen)

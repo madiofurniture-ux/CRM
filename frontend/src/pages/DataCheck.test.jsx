@@ -1,0 +1,46 @@
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import DataCheck from "./DataCheck";
+import api from "@/lib/api";
+
+jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn() }, formatApiError: () => "" }));
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("@/components/Topbar", () => ({ __esModule: true, default: ({ title, actions }) => <div><h1>{title}</h1>{actions}</div> }));
+global.IS_REACT_ACT_ENVIRONMENT = true;
+
+const n = (o = {}) => ({ total: 0, with_customer: 0, linkable_now: 0, with_architect: 0, architect_linkable: 0, ...o });
+const REPORT = {
+  summary: { leads: n({ total: 3, unreadable_phone: 1, other_number: 1 }), visitors: n(), projects: n() },
+  architect_links: [{ collection: "leads", id: "l6", name: "ZZ Via Walk", reference: "", architect: "Gangadhar",
+    why: "the walk-in it came from is linked" }],
+  ambiguous_architects: [{ reference: "Ar. Suresh", count: 2, records: [{ name: "ZZ One" }, { name: "ZZ Two" }],
+    candidates: [{ id: "s1", name: "Suresh Rao", firm: "" }, { id: "s2", name: "Suresh Babu", firm: "SB Designs" }] }],
+  unmatched_architects: [{ name: "Gangadar", count: 1, references: ["Ar Gangadar"], similar: [{ id: "g1", name: "Gangadhar" }] }],
+  lead_gaps: [{ id: "l3", name: "ZZ Alt", phone: "9000000091", date: "2026-10-01",
+    why: "another customer's other number: link by hand (Link everything would make a new card)",
+    candidates: [{ id: "c1", name: "ZZ Anil", why: "has it as the other number" }] }],
+  visitor_gaps: [], duplicate_leads: [],
+};
+
+let root;
+afterEach(() => { if (root) act(() => root.unmount()); document.body.innerHTML = ""; root = undefined; jest.clearAllMocks(); });
+const $ = (sel) => document.querySelector(sel);
+
+test("shows why each suggestion is made, what is ambiguous and what a new card might duplicate", async () => {
+  api.get.mockResolvedValue({ data: REPORT });
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<DataCheck />); });
+  expect(document.body.textContent).toContain("Gangadhar · the walk-in it came from is linked");
+  expect($("[data-testid='ambiguous-Ar. Suresh']").textContent).toBe("could be Suresh Rao or Suresh Babu (SB Designs)");
+  expect($("[data-testid=similar-Gangadar]").textContent).toBe("similar: Gangadhar");
+  expect($("[data-testid=gap-l3]").textContent).toContain("possible: ZZ Anil (has it as the other number)");
+  expect(document.body.textContent).toContain("1 with a phone that can't be read");
+
+  api.post.mockResolvedValue({ data: { report: REPORT, done: { customer_links: {}, architect_links: {}, architects_created: 0,
+    architects_skipped: [{ name: "Suresh", why: "could be Suresh Rao, Suresh Babu" }] } } });
+  await act(async () => { $("[data-testid=data-check-fix]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/admin/data-check/fix", { create_architects: [] }, { timeout: 300000 });
+  expect($("[data-testid=data-check-skipped]").textContent).toContain("Suresh (could be Suresh Rao, Suresh Babu)");
+});
