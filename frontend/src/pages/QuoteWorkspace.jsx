@@ -31,6 +31,7 @@ export default function QuoteWorkspace() {
   const [busy, setBusy] = useState(false);
   const [gallery, setGallery] = useState(false);
   const lineTimers = useRef({});   // per-line debounce timers, kept across renders
+  const phone = useIsPhone();
   const [stock, setStock] = useState({});   // sku -> live stock for inventory-linked lines
   // Group new lines are added under (a floor, a room, "Doors"); groups that
   // have no lines yet live only here until their first line is added.
@@ -259,7 +260,7 @@ export default function QuoteWorkspace() {
             )}
           </div>
         } />
-      <div className="p-6 space-y-4" data-testid="quote-workspace">
+      <div className="p-3 sm:p-6 space-y-4" data-testid="quote-workspace">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           <button onClick={() => nav("/quotes")} className="text-[var(--ink-2)] inline-flex items-center gap-1"><ChevronLeft size={14} /> All deals</button>
           <span className="text-[var(--ink-3)]" data-testid="quote-context">
@@ -320,9 +321,9 @@ export default function QuoteWorkspace() {
         )}
         {q.approval === "approved" && <div className="text-xs text-[var(--moss)]">✓ Discount approved</div>}
 
-        <div className="flex gap-1 border-b border-[var(--border)]">
+        <div className="flex gap-1 border-b border-[var(--border)] overflow-x-auto">
           {["lines", "versions", "followups", "attachments"].map((t) => (
-            <button key={t} onClick={() => setTab(t)} className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px ${tab === t ? "border-[var(--brand)] text-[var(--brand)]" : "border-transparent text-[var(--ink-3)]"}`}>
+            <button key={t} onClick={() => setTab(t)} className={`px-3 sm:px-4 py-2 text-sm font-medium border-b-2 -mb-px whitespace-nowrap ${tab === t ? "border-[var(--brand)] text-[var(--brand)]" : "border-transparent text-[var(--ink-3)]"}`}>
               {t === "lines" ? "Line Items" : t === "versions" ? "Versions" : t === "followups" ? "Follow-ups" : "Attachments"}
             </button>
           ))}
@@ -353,6 +354,29 @@ export default function QuoteWorkspace() {
                   <button onClick={addLine} disabled={busy} className="btn-ghost disabled:opacity-60"><Plus size={14} /> Add line</button>
                 </div>
               </div>
+              {phone ? (
+              <div data-testid="quote-line-cards">
+                {lineGroups.map((g) => (
+                  <div key={g || "_"}>
+                    {grouped && <div className="px-3 py-1.5 text-xs font-semibold text-[var(--brand)] bg-[var(--brand-soft)]/60 border-t border-[var(--border)]">{g || "Other items"}</div>}
+                    {ws.lines.filter((l) => (l.group || "").trim() === g).map((l) => (
+                      <LineCard key={l.id} line={l} mm={mm} showMfg={showMfg} markup={markup} patchLine={patchLine} removeLine={removeLine}
+                                typology={l.typology ? typologyOf(l.typology) : null} stockItem={stock[l.sku]} split={splitById[l.id]} taxPct={q.tax_pct ?? 18}>
+                        <LineDetails line={l} mm={mm} specFields={specFields} patchLine={patchLine} groups={groupNames} onPicture={pickPicture}
+                                     showMrp={q.print_layout === "pricelist"} typologies={typologies} showModel={preset.layout === "catalogue"} wastage={!!preset.wastage} />
+                      </LineCard>
+                    ))}
+                    {grouped && (
+                      <div className="px-3 py-1.5 flex justify-between text-xs text-[var(--ink-3)] border-t border-[var(--border-light)]">
+                        <span>Subtotal — {g || "Other items"}{mm && groupSummary[g]?.sft ? ` · ${groupSummary[g].sft} sft` : ""}</span>
+                        <span className="font-mono font-semibold text-[var(--ink)]">{inrFull(groupSummary[g]?.subtotal || 0)}</span>
+                      </div>
+                    )}
+                  </div>
+                ))}
+                {ws.lines.length === 0 && <div className="text-center py-8 text-sm text-[var(--ink-3)]">No line items — add the first.</div>}
+              </div>
+              ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-[var(--surface-2)]">
@@ -424,6 +448,7 @@ export default function QuoteWorkspace() {
                   </tbody>
                 </table>
               </div>
+              )}
             </div>
             {ws.summary?.sft > 0 && (
               <div className="text-xs text-[var(--ink-2)] flex flex-wrap gap-4" data-testid="quote-summary">
@@ -492,6 +517,87 @@ export default function QuoteWorkspace() {
   );
 }
 
+/** True below Tailwind's md breakpoint: the line items are cards there (only one layout is ever in the page). */
+function useIsPhone() {
+  const query = "(max-width: 767px)";
+  const [phone, setPhone] = useState(() => typeof window !== "undefined" && !!window.matchMedia && window.matchMedia(query).matches);
+  useEffect(() => {
+    if (!window.matchMedia) return undefined;
+    const mq = window.matchMedia(query);
+    const on = () => setPhone(mq.matches);
+    on();
+    mq.addEventListener?.("change", on);
+    return () => mq.removeEventListener?.("change", on);
+  }, []);
+  return phone;
+}
+
+/** One line on a phone: the same fields as a table row, stacked so nothing sits off-screen. */
+function LineCard({ line: l, mm, showMfg, markup, patchLine, removeLine, typology, stockItem, split, taxPct, children }) {
+  const num = (k, label, extra = {}) => (
+    <label className="block text-[10px] uppercase tracking-wider text-[var(--ink-3)]">
+      {label}
+      <I t="number" v={l[k]} oc={(v) => patchLine(l, { [k]: parseFloat(v) || 0 })} right testId={`quote-line-${k}-${l.id}`} {...extra} />
+    </label>
+  );
+  return (
+    <div className="border-t border-[var(--border-light)] p-3 space-y-2.5" data-testid={`quote-card-${l.id}`}>
+      {typology && (
+        <div className="flex items-center gap-1.5 text-[11px] text-[var(--ink-2)]" data-testid={`quote-line-typology-${l.id}`}>
+          {typology.image && <img src={typology.image} alt="" className="h-7 w-10 object-contain bg-white rounded border border-[var(--border)]" />}
+          <span className="font-medium">{typology.name}</span>
+        </div>
+      )}
+      <div className="flex items-start gap-2">
+        <textarea value={l.description ?? ""} rows={2} onChange={(e) => patchLine(l, { description: e.target.value })} placeholder="Description"
+                  data-testid={`quote-line-desc-${l.id}`}
+                  className="flex-1 min-w-0 px-2 py-1.5 rounded border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)]" />
+        <button onClick={() => removeLine(l.id)} aria-label="Remove line" className="p-2 rounded hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={16} /></button>
+      </div>
+      {l.sku && (
+        <div className="flex flex-wrap items-center gap-x-1.5 text-[10px] text-[var(--ink-3)]" data-testid={`quote-line-sku-${l.id}`}>
+          <span className="font-mono">{l.sku}</span>
+          <StockSplit split={split} testId={`quote-line-stock-${l.id}`} />
+          <PriceHints line={l} item={stockItem} taxPct={taxPct} />
+        </div>
+      )}
+      <div className="grid grid-cols-3 gap-2">
+        {num("w", mm ? "W (mm)" : "W")}
+        {num("h", mm ? "H (mm)" : "H")}
+        {num("qty", "Qty")}
+      </div>
+      <div className="grid grid-cols-3 gap-2 items-end">
+        <div className="text-[10px] uppercase tracking-wider text-[var(--ink-3)]">
+          {mm ? "Total sft" : "Sqft"}
+          <div className="font-mono text-sm text-[var(--ink-2)] py-1">{(l.sft || 0).toFixed(2)}</div>
+        </div>
+        {showMfg && (
+          <label className="block text-[10px] uppercase tracking-wider text-[var(--ink-3)]" title="Manufacturer's rate — a landing price, never printed">
+            {mm ? "MFG / sft" : "MFG rate"}
+            <I t="currency" v={l.cost_rate || ""} right testId={`quote-line-mfg-${l.id}`} oc={(v) => {
+              const cost = parseFloat(v) || 0;
+              patchLine(l, { cost_rate: cost, rate_auto: cost > 0, ...(cost > 0 ? { rate: Math.round(cost * markup * 100) / 100 } : {}) });
+            }} />
+            <MarginHint line={l} markup={markup} onAuto={() => patchLine(l, { rate_auto: true, rate: Math.round(l.cost_rate * markup * 100) / 100 })} />
+          </label>
+        )}
+        <label className="block text-[10px] uppercase tracking-wider text-[var(--ink-3)]">
+          {mm ? "Rate / sft" : "Rate"}
+          <I t="currency" v={l.rate} oc={(v) => patchLine(l, { rate: parseFloat(v) || 0, price_auto: false, rate_auto: false })} right testId={`quote-line-rate-${l.id}`} />
+          {l.sku && !l.price_auto && stockItem?.price_tiers?.length > 0 && (
+            <button type="button" className="text-[10px] normal-case text-[var(--brand)]" onClick={() => patchLine(l, { price_auto: true })}>use qty price</button>
+          )}
+        </label>
+      </div>
+      <div className="flex justify-between items-baseline border-t border-[var(--border-light)] pt-2">
+        <span className="text-[10px] uppercase tracking-wider text-[var(--ink-3)]">Amount</span>
+        <span className="font-mono font-semibold" data-testid={`quote-card-amount-${l.id}`}>{inrFull(l.amount)}</span>
+      </div>
+      <div className="bg-[var(--surface-2)]/40 rounded-lg p-2">{children}</div>
+    </div>
+  );
+}
+
 /** A group's heading, its lines and — once a quote has groups — its subtotal. */
 function GroupRows({ name, grouped, cols, mm, summary, children }) {
   if (!grouped) return children;
@@ -515,7 +621,19 @@ function GroupRows({ name, grouped, cols, mm, summary, children }) {
 /** A line row plus its details: group, picture (printed on the quotation),
  *  the typology (Doors & Windows), model number (Furniture), wastage (MAP)
  *  and the specification, whose fields come from Master Data lists. */
-function LineRows({ line, mm, specFields, patchLine, groups, onPicture, showMrp, cols, typologies, showModel, wastage, children }) {
+function LineRows({ cols, children, ...p }) {
+  return (
+    <>
+      {children}
+      <tr className="bg-[var(--surface-2)]/40">
+        <td colSpan={cols} className="px-3 pb-2"><LineDetails {...p} /></td>
+      </tr>
+    </>
+  );
+}
+
+/** The details under a line (table row on a tablet or desktop, inside the card on a phone). */
+function LineDetails({ line, mm, specFields, patchLine, groups, onPicture, showMrp, typologies, showModel, wastage }) {
   const [open, setOpen] = useState(false);
   const fileRef = useRef(null);
   const { values } = usePicklists();
@@ -525,9 +643,6 @@ function LineRows({ line, mm, specFields, patchLine, groups, onPicture, showMrp,
   const setSpec = (key, v) => patchLine(line, { specs: { ...specs, [key]: v } });
   return (
     <>
-      {children}
-      <tr className="bg-[var(--surface-2)]/40">
-        <td colSpan={cols} className="px-3 pb-2">
           <div className="flex flex-wrap items-center gap-3 text-xs">
             {typologies.length > 0 && (
               <label className="inline-flex items-center gap-1 text-[var(--ink-3)]">
@@ -623,8 +738,6 @@ function LineRows({ line, mm, specFields, patchLine, groups, onPicture, showMrp,
               })}
             </div>
           )}
-        </td>
-      </tr>
     </>
   );
 }

@@ -212,3 +212,9 @@ Rules:
 Code: `lc.stock_split` (pure), `POST /quotes/stock-check` (`{lines: [{sku, qty}]}` → per line
 `{available, on_hand, from_stock, to_order}` or null), `lib/useStockCheck.js`, `StockSplit` in
 `components/ProductPicker.jsx`. Tests: `tests/test_quote_stock.py`.
+
+## Phone layout of the quote workspace
+Below 768px the workspace shows each line as a card (description, W / H / Qty, MFG and rate, amount, then the
+typology / picture / specification details; group headings and subtotals between them) instead of the table,
+so nothing sits off-screen. From 768px up the table is unchanged. Only one of the two is ever in the page
+(`useIsPhone` in `QuoteWorkspace.jsx`), so the `quote-line-*` test ids are not duplicated.
