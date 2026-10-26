@@ -404,6 +404,19 @@ def test_same_sheet_name_in_two_books_and_invoice_gstin_ignored():
     assert res["office"] == {}                                          # the invoice's GSTIN is a customer's
 
 
+def test_model_number_header_is_read_the_same_as_model_no():
+    """A book that spells the stock list's column "Model Number" (not "Model No") is read just the same."""
+    other = _book({"Stock list": [("Sl.no", "DATE", "PICTURE", "PRODUCT", "VENDOR", "Model Number", "QTY", "cash",
+                                    "Bank", "RATE", "LP", "Taxable Value", "GST - 18%", "Purchase Cost",
+                                    "Each cost", "Total cost", "Status"),
+                                   (1, datetime(2024, 3, 31), None, "Sofa", "V1- ZHI RAN SHE", "SF-200", 1, None,
+                                    None, 10000, 20000, 16949, 3051, 20000, 30000, 30000, "Display")]})
+    sheets = gl.load_workbooks([("RP.xlsx", other)])
+    res = gl.build(sheets)
+    inv = {i["name"]: i for i in res["records"]["inventory"]}
+    assert inv["Sofa"]["model_no"] == "SF-200"
+
+
 def test_floors_survive_and_stock_ledger_has_opening_stock():
     async def go():
         db = server.db

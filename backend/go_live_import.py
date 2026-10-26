@@ -1376,7 +1376,7 @@ def _closing_stock(sheets, rep, out, vendor):
     headers, rows, h = _table(sheets[name], ["Month", "Sl.no", "Sl. No"])
     col = _getter(headers)
     c = {k: col(*v) for k, v in {
-        "pdate": ["Purchase Date", "DATE"], "product": ["PRODUCT"], "vendor": ["VENDOR"], "model": ["MODEL NO"],
+        "pdate": ["Purchase Date", "DATE"], "product": ["PRODUCT"], "vendor": ["VENDOR"], "model": ["MODEL NO", "MODEL NUMBER", "MODEL"],
         "qty": ["QTY"], "rate": ["RATE"], "cost": ["Purchase Cost"], "sell": ["Selling Price"],
         "each": ["Each cost"], "sell_total": ["Total cost"], "status": ["Status"]}.items()}
     pictures = getattr(sheets[name], "images", None) or {}

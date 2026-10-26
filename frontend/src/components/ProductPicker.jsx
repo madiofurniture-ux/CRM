@@ -132,7 +132,7 @@ export default function ProductPicker({ onPick, placeholder = "Search product, c
                     <span className="block text-sm font-medium truncate" title={r.name}>{r.name}</span>
                     <span className="block text-[11px] text-[var(--ink-3)] truncate">
                       <span className="font-mono">{r.sku}</span>
-                      {[r.category, r.material_finish, r.vendor ? `${r.vendor_code} · ${r.vendor}` : r.vendor_code]
+                      {[r.model_no, r.category, r.material_finish, r.vendor ? `${r.vendor_code} · ${r.vendor}` : r.vendor_code]
                         .filter(Boolean).map((x) => ` · ${x}`).join("")}
                       {r.mrp ? ` · MRP ${inrFull(r.mrp)}` : ""}
                     </span>

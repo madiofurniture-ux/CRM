@@ -239,7 +239,8 @@ export default function Inventory() {
       (fStatus === "All" || r.status === fStatus) &&
       (fCat === "All" || r.category === fCat) &&
       (fLoc === "All" || (r.location || "") === fLoc) &&
-      (!q || (r.name || "").toLowerCase().includes(q) || (r.sku || "").toLowerCase().includes(q) || vendorLabel(r).toLowerCase().includes(q))
+      (!q || (r.name || "").toLowerCase().includes(q) || (r.sku || "").toLowerCase().includes(q) ||
+        (r.model_no || "").toLowerCase().includes(q) || vendorLabel(r).toLowerCase().includes(q))
     );
   }, [rows, search, fStatus, fCat, fLoc]);
 
@@ -335,7 +336,7 @@ export default function Inventory() {
       <div className="p-6" data-testid="inventory-page">
         <TallyStockCompare onChanged={load} />
         <div className="flex flex-wrap gap-2 mb-4">
-          <input placeholder="Search SKU, name, vendor, vendor code…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-72" data-testid="inv-search" />
+          <input placeholder="Search SKU, name, model no, vendor, vendor code…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-72" data-testid="inv-search" />
           <select aria-label="Filter by status" value={fStatus} onChange={(e) => setFStatus(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm">
             <option>All</option>
             {STATUSES.map((s) => <option key={s}>{s}</option>)}
@@ -376,7 +377,7 @@ export default function Inventory() {
                   )}
                 </div>
                 <div className="p-4 flex flex-col flex-1">
-                  <div className="font-mono text-[10px] text-[var(--ink-3)] mb-1">{i.sku}</div>
+                  <div className="font-mono text-[10px] text-[var(--ink-3)] mb-1">{i.sku}{i.model_no ? ` · ${i.model_no}` : ""}</div>
                   <div className="font-semibold text-[var(--ink)] text-sm leading-tight mb-2 line-clamp-2 min-h-[2.5rem]">{i.name}</div>
                   <div className="flex items-center justify-between text-xs">
                     <div>
@@ -406,6 +407,7 @@ export default function Inventory() {
                   <tr className="text-[11px] uppercase tracking-wider text-[var(--ink-3)]">
                     <th className="text-left font-semibold px-4 py-2.5">SKU</th>
                     <th className="text-left font-semibold px-4 py-2.5">Name</th>
+                    <th className="text-left font-semibold px-4 py-2.5">Model No</th>
                     <th className="text-left font-semibold px-4 py-2.5">Category</th>
                     <th className="text-left font-semibold px-4 py-2.5">Vendor</th>
                     <th className="text-left font-semibold px-4 py-2.5">Vendor Code</th>
@@ -425,6 +427,7 @@ export default function Inventory() {
                     <tr key={i.id} onClick={() => openEdit(i)} className="border-t border-[var(--border-light)] hover:bg-[var(--surface-2)]/50 cursor-pointer">
                       <td className="px-4 py-3 font-mono text-xs">{i.sku}</td>
                       <td className="px-4 py-3 font-medium">{i.name}</td>
+                      <td className="px-4 py-3 font-mono text-xs text-[var(--ink-2)]">{i.model_no || "—"}</td>
                       <td className="px-4 py-3 text-[var(--ink-2)]">{i.category}</td>
                       <td className="px-4 py-3 text-[var(--ink-2)]">{i.vendor}</td>
                       <td className="px-4 py-3 font-mono text-xs text-[var(--ink-2)]">{i.vendor_code || "—"}</td>
@@ -450,7 +453,7 @@ export default function Inventory() {
                     </tr>
                   ))}
                   {filtered.length === 0 && (
-                    <tr><td colSpan={(seesCost ? 13 : 11) + (hasTally ? 1 : 0)} className="text-center py-12 text-[var(--ink-3)]"><EmptyNote total={rows.length} filtersOn={filtersOn} onClear={clearFilters} /></td></tr>
+                    <tr><td colSpan={(seesCost ? 14 : 12) + (hasTally ? 1 : 0)} className="text-center py-12 text-[var(--ink-3)]"><EmptyNote total={rows.length} filtersOn={filtersOn} onClear={clearFilters} /></td></tr>
                   )}
                 </tbody>
               </table>
