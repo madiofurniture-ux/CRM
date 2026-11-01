@@ -102,3 +102,7 @@ frontend/wrangler.toml
 
 # Copied from tools/tally_connector at build time (frontend/scripts/copy-tally-connector.js)
 frontend/public/downloads/tally-connector/
+
+# /brag output (marketing video, not part of the product)
+/brag-output/
+/brag-output-*/
