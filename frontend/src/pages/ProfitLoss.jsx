@@ -64,12 +64,23 @@ export default function ProfitLoss() {
             </button>
           ))}
         </div>
+        <GstNote />
         <PrivacyNote />
         {view === "company" ? <CompanyPnl /> : anchor
           ? <DealDetail query={`${anchor}=${encodeURIComponent(params.get(anchor))}`} onBack={() => nav("/finance/pnl")} />
           : <DealList onOpen={(r) => nav(`/finance/pnl?${r.kind === "sale" ? "sale_id" : "project_id"}=${r.id}`)} />}
       </div>
     </>
+  );
+}
+
+function GstNote() {
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-[var(--radius-sm)] bg-[var(--color-surface-muted)] border border-[var(--color-border)] px-3 py-2 text-sm text-[var(--color-text-muted)]" data-testid="pnl-gst-note">
+      <IndianRupee size={14} aria-hidden />
+      These numbers are before GST, so they'll be lower than a customer's invoice total — GST collected is owed to
+      the government, not income, and GST paid to a vendor is a reclaimable credit, not a cost. That's normal.
+    </div>
   );
 }
 

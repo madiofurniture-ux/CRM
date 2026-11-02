@@ -333,7 +333,15 @@ export default function Cashbook() {
                     {filteredEntries.map((e) => (
                       <tr key={e.id} className="border-t border-[var(--border-light)]" data-testid={`entry-${e.id}`}>
                         <td className="px-4 py-3 text-[var(--ink-2)]">{fmtDate(e.created_at)}</td>
-                        <td className="px-4 py-3">{e.category || "—"}</td>
+                        <td className="px-4 py-3">
+                          {e.category || "—"}
+                          {e.pnl_exclude && (
+                            <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded font-semibold uppercase bg-[var(--surface-2)] text-[var(--ink-3)]"
+                                  title="A transfer between wallets, or a vendor payment already counted through its purchase order — not counted again in Profit & Loss">
+                              Not in P&L
+                            </span>
+                          )}
+                        </td>
                         <td className="px-4 py-3 text-[var(--ink-2)]">{e.payment_mode}</td>
                         <td className="px-4 py-3 text-[var(--ink-2)] max-w-[220px] truncate">{e.remark || "—"}</td>
                         <td className="px-4 py-3 text-[var(--ink-2)]">{e.entry_person || "—"}</td>

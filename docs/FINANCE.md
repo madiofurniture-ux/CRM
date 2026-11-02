@@ -167,6 +167,11 @@ credit, so neither is income or cost.
 - Balances, collections and receivables are unchanged: they are what the
   customer actually pays, GST included.
 
+The Profit & Loss screen states this in a persistent banner next to the tabs (`GstNote` in
+`frontend/src/pages/ProfitLoss.jsx`), not just the page subtitle: a non-accountant comparing these
+numbers to a GST-inclusive invoice total could otherwise read a correctly lower figure as money
+missing.
+
 ## Cash books from the Receipts & Payments book
 
 The monthly sheets (Apr-26 … Sep-26: Date, Description, Q.NO, V.NO, a
@@ -187,6 +192,10 @@ the load report). Classification:
 Entries carry `pnl_exclude` for the rows kept out of P&L. A full load brings
 the cash books; data loaded before this got them once at startup
 (`cash-books-1`), or Admin can run `POST /api/admin/go-live/sharepoint/cash-books`.
+`pnl_exclude` is always set server-side (a wallet transfer, or a vendor payment already costed
+through its purchase order) — never a form field a person fills in. The Cashbook entry list shows
+a "Not in P&L" badge next to the category on any such row, so it's visible why an entry doesn't
+show up in the P&L total, rather than needing to be reconciled by hand.
 
 ## Receivables ageing (`GET /finance/receivables`)
 Source: issued invoices (Sent or Paid) with a balance, from the CRM and from Tally. Draft and Cancelled are not receivables.
