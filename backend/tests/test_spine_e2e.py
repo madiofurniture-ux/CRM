@@ -228,3 +228,27 @@ def test_profit_is_counted_before_gst():
         # A sale that doesn't say how much GST it carries counts as booked.
         assert lc.net_of_gst({"value": 50000}) == 50000
     run(go())
+
+
+def test_double_tapping_convert_to_quote_does_not_duplicate():
+    """A busy salesperson double-tapping "Convert to Quotation" (or a page reload retrying the
+    request) must not create a second quotation for the same lead."""
+    async def go():
+        db = server.db
+        lead = {"id": "L10", "date": "2026-09-01", "name": "Double Tap", "phone": "9876500001",
+                "stage": "New", "division": "Furniture", "reference": "Walk-in"}
+        tenancy.stamp(lead, "leads", ADMIN)
+        await db.leads.insert_one(dict(lead))
+        first = await server.lead_to_quote("L10", user=ADMIN)
+        second = await server.lead_to_quote("L10", user=ADMIN)
+        assert first["id"] == second["id"]
+        count = await db.quotes.count_documents(tenancy.scope({"lead_id": "L10"}, "quotes", ADMIN))
+        assert count == 1
+
+        # A lead whose only quote was lost still gets a fresh one on a new conversion.
+        await db.quotes.update_one({"id": first["id"]}, {"$set": {"stage": "Lost"}})
+        third = await server.lead_to_quote("L10", user=ADMIN)
+        assert third["id"] != first["id"]
+        count = await db.quotes.count_documents(tenancy.scope({"lead_id": "L10"}, "quotes", ADMIN))
+        assert count == 2
+    run(go())

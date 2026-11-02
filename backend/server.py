@@ -14507,12 +14507,18 @@ async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user
 
 @api.post("/convert/lead-to-quote/{lead_id}")
 async def lead_to_quote(lead_id: str, user: dict = Depends(get_current_user)):
+    """Idempotent on lead_id: a retry (double-tap, page reload, flaky network) adopts the same open
+    quotation instead of inserting a duplicate. A lead whose earlier quote was Lost/Cancelled still
+    gets a fresh one — only an open quote already linked to this lead is reused."""
     roles = await _require_permission("leads", "edit", user)     # the lead moves to Quoted
     await _require_permission("quotes", "create", user)
     lead = await db.leads.find_one(
         await _in_scope(tenancy.scope({"id": lead_id}, "leads", user), user, roles, "leads", "assigned_to"), {"_id": 0})
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    async for q in db.quotes.find(tenancy.scope({"lead_id": lead_id}, "quotes", user), {"_id": 0}):
+        if not _quote_closed(q):
+            return q
     existing = await db.quotes.find(
         tenancy.scope({}, "quotes", user), {"quote_no": 1, "_id": 0}).to_list(5000)
     quote = {

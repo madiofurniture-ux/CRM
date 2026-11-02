@@ -402,7 +402,8 @@ export default function GoLiveData() {
                         </button>
                       )}
                       {r.status !== "restored" && (
-                        <button type="button" className="btn-ghost text-xs" onClick={() => undo(r)} disabled={!!busy}>
+                        <button type="button" className="btn-ghost text-xs" onClick={() => undo(r)} disabled={!!busy}
+                                title="Not a safe preview: removes everything loaded or added since this load, then brings the archived data back">
                           <Undo2 size={12} /> Undo
                         </button>
                       )}

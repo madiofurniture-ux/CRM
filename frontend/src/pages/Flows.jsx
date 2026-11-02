@@ -111,6 +111,9 @@ export default function Flows() {
   }, []);
 
   const toggle = async (flow) => {
+    if (!flow.active && (flow.steps || []).some((s) => s.type === "notify_customer")) {
+      if (!window.confirm(`"${flow.name}" messages customers automatically once it runs. Have you tested it on one record? Switch it on?`)) return;
+    }
     try {
       const { data } = await api.post(`/flows/${flow.id}/toggle`, { active: !flow.active });
       setFlows((fs) => fs.map((f) => (f.id === flow.id ? data : f)));
@@ -256,6 +259,10 @@ function FlowEditor({ initial, meta, users, onClose, onSaved }) {
 
   const save = async () => {
     if (saving) return;
+    const messagesCustomers = (draft.steps || []).some((s) => s.type === "notify_customer");
+    if (draft.active !== false && messagesCustomers) {
+      if (!window.confirm("This flow messages customers automatically once it runs. Have you tested it on one record? Save it switched on?")) return;
+    }
     setSaving(true);
     try {
       const body = { ...draft };
