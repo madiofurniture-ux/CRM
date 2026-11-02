@@ -17,6 +17,24 @@ import pytest
 
 import auth
 import permissions
+import server
+
+# A test sets up its own mock database with `monkeypatch.setattr(server.app.state, "db", db)`
+# (alongside `monkeypatch.setattr(server, "db", db)`, which works fine). That one doesn't: Starlette's
+# State stores attributes in its own `_state` dict, not in `__dict__`, so monkeypatch's optimisation
+# of peeking at `target.__dict__` to remember the old value for teardown always finds nothing there and
+# believes the attribute never existed — so at teardown it *deletes* `app.state.db` instead of restoring
+# it, on the one `server.app` object shared by the whole test session. The next test that touches this
+# pattern then crashes in setup, because monkeypatch itself raises when it can't find an old value to
+# save. Captured once, before any test can corrupt it, and restored after every test regardless of what
+# that test did — this is the fix for every affected file without touching each one.
+_REAL_APP_STATE_DB = server.app.state.db
+
+
+@pytest.fixture(autouse=True)
+def _restore_app_state_db():
+    yield
+    server.app.state.db = _REAL_APP_STATE_DB
 
 
 def pytest_configure(config):
