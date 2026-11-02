@@ -273,6 +273,11 @@ export default function QuoteWorkspace() {
             <span className="ml-1 text-[11px]" title="Name and phone as issued on this quotation; the customer record holds the current details">(as issued)</span>
           </span>
         </div>
+        {!ws.sale && !isAdmin && !pending && (
+          <div className="rounded border border-[var(--border)] bg-[var(--surface-2,#f7f7f7)] px-3 py-2 text-sm text-[var(--ink-2)]" data-testid="quote-convert-admin-note">
+            Ask an admin to convert this quotation to a sale.
+          </div>
+        )}
         {pipeline && <StageProgressBar stages={pipeline} />}
         {q.moodboard_id && (
           <div className="rounded border border-[var(--border)] bg-[var(--surface-2,#f7f7f7)] px-3 py-2 text-sm" data-testid="quote-from-moodboard">
