@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 import { NAV } from "@/lib/nav";
 import { navItemForPath } from "@/lib/apps";
-import { buildSections } from "@/lib/navModel";
+import { HIDDEN_FROM_SIDEBAR, buildSections } from "@/lib/navModel";
 
 // Every route App.js serves behind a sign-in must belong to a menu entry (its own, or its parent's), so the sidebar can
 // highlight it and no page is orphaned. Reading App.js keeps this honest as routes are added.
@@ -44,5 +44,7 @@ test("a route's grant is the same one its menu entry uses (a hidden link is neve
 test("the whole menu is a partition: every entry in one section, and all routes reachable by a full-access admin", () => {
   const sections = buildSections(() => true);
   const flat = sections.flatMap((s) => s.items.map((i) => i.id));
-  expect(flat.sort()).toEqual(NAV.map((n) => n.id).sort());
+  // Except pages deliberately folded into another screen (navModel.js HIDDEN_FROM_SIDEBAR) — still routed,
+  // just not their own sidebar entry.
+  expect(flat.sort()).toEqual(NAV.map((n) => n.id).filter((id) => !HIDDEN_FROM_SIDEBAR.includes(id)).sort());
 });
