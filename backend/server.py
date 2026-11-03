@@ -9181,6 +9181,7 @@ PICKLISTS = {
     "dw_locations": ("D&W locations", []),
     "dw_makes": ("D&W makes", []),
     "dw_brands": ("D&W brands", []),
+    "dw_categories": ("D&W typology categories", []),
     "map_finishes": ("MAP finishes", []),
     # Architect Studio attributes (studio_catalogue.py): empty = any value accepted, until the company fills them.
     "studio_rooms": ("Studio: rooms", []),
@@ -9202,7 +9203,7 @@ PICKLISTS = {
 PICKLIST_COMPANY_DEFAULTS = {
     "madio": {
         "dw_series": ["Madio Domal 27", "Madio Super Skylight 18", "Madio Superslim 20", "Madio Project 25",
-                      "Madio Premium 27", "Madio Crown Slim 29", "Madio Vision 29", "Madio Core 32",
+                      "Madio Aero 26", "Madio Premium 27", "Madio Crown Slim 29", "Madio Vision 29", "Madio Core 32",
                       "Madio Premium 34", "Madio Core 35", "Madio Core 40", "Madio R-Series (40R / 52R)",
                       "Madio Slim 26", "Madio Slim 29 (Flat Track)",
                       "27x65 Mm Domal", "R-40 Series", "Bathroom Ventilation", "Madio Architectural Series",
@@ -9217,6 +9218,9 @@ PICKLIST_COMPANY_DEFAULTS = {
         "dw_locations": ["Gr. Floor", "1st Floor", "2nd Floor", "3rd Floor", "4th Floor", "Terrace", "Basement", "TBD"],
         "dw_makes": ["Hivik", "MDW", "Tostem", "Sukoy", "Prominance"],
         "dw_brands": ["MDW", "Tostem", "Sukoy", "Prominance"],
+        "dw_categories": ["Sliding Window – 2 Panel", "Sliding Window – 3/4 Panel", "Opening / Casement Window",
+                          "Opening + Fixed Glass", "Fixed Window", "Ventilation", "Sliding Door",
+                          "Slide & Fold / Bi-Fold", "Casement / Hinged Door"],
         "map_finishes": ["Cimento - WS", "Travertine Cimento WS"],
     },
 }
@@ -12146,30 +12150,101 @@ async def _auto_price(line: dict, gst_default, user: dict) -> None:
 # library (name, pattern, diagram) and the aluminium 6063 rate new D&W
 # quotations quote against. Stored in `settings` under key quote_settings.
 QUOTE_TYPOLOGY_DEFAULTS = {
-    # MADIO's Typology Library (Windows Quotation Template: every pattern its sheets use, plus the doors and
-    # corner / railing glass of its measurement sheets). Diagrams in backend/assets/brand/madio/typologies/<code>.png,
-    # drawn by backend/tools/gen_typologies.py.
+    # MADIO's Typology Library: T-01..T-17 from the Windows Quotation Template's own quotes and measurement
+    # sheets; T-18 onward from the 75-design Typology Library sheet of MADIO Quote Generator with Design
+    # Library.xlsx, less the handful whose pattern already matches one of T-01..T-17 exactly. `category` mirrors
+    # the spreadsheet's "Design Category" column — optional, only used to narrow the typology picker in the
+    # Quote Workspace. Diagrams in backend/assets/brand/madio/typologies/<code>.png, drawn by
+    # backend/tools/gen_typologies.py (name/pattern here must match gen_typologies.SPECS exactly — see
+    # tests/test_dw_typologies.py).
     "madio": [
-        {"code": "T-01", "name": "Sliding Window – 3 Track", "pattern": "3 Track 3 Shutter"},
-        {"code": "T-02", "name": "Openable / Casement Window", "pattern": "Openable 1 Shutter (Side Hung)"},
-        {"code": "T-03", "name": "Fixed Window – Single Panel", "pattern": "Fixed 1 Shutter"},
-        {"code": "T-04", "name": "Fixed Window – 2 Panel", "pattern": "Fixed 2 Shutter"},
-        {"code": "T-05", "name": "Fixed Window – 3 Panel", "pattern": "Fixed 3 Shutter"},
-        {"code": "T-06", "name": "Fixed Window – 3 Panel (Variant)", "pattern": "Fixed 3 Shutter"},
-        {"code": "T-07", "name": "Louvered Ventilator", "pattern": "Louvered Ventilator"},
-        {"code": "T-08", "name": "Aluminium Openable Door", "pattern": "Aluminium Openable Door"},
-        {"code": "T-09", "name": "Openable + Fixed Window", "pattern": "1 Shutter Openable 1 Shutter Fixed"},
-        {"code": "T-10", "name": "Sliding Window – 2 Track", "pattern": "2 Track 2 Shutter"},
-        {"code": "T-11", "name": "Sliding Window – 3 Track (2 + 1 Fixed)", "pattern": "3 Track 2 Shutter+1 Shutter"},
-        {"code": "T-12", "name": "Sliding Window – 4 Track (3 + 1 Fixed)", "pattern": "4 Track 3 Shutter+1 Shutter"},
-        {"code": "T-13", "name": "Sliding Door – 2 Track", "pattern": "Sliding Door 2 Track 2 Shutter"},
-        {"code": "T-14", "name": "Fixed Window with Exhaust Fan Gap", "pattern": "R40 Fixed Exhaust Fan Gap"},
-        {"code": "T-15", "name": "L-Corner Fixed Window", "pattern": "L Corner Fixed"},
-        {"code": "T-16", "name": "Fixed Glass with U-Profile (Railing)", "pattern": "Fixed Glass with 19mm U Profile"},
-        {"code": "T-17", "name": "French Door – 2 Shutter", "pattern": "French Door 2 Shutter Openable"},
+        {"code": "T-01", "name": "Sliding Window – 3 Track", "pattern": "3 Track 3 Shutter", "category": "Sliding Window – 3/4 Panel"},
+        {"code": "T-02", "name": "Openable / Casement Window", "pattern": "Openable 1 Shutter (Side Hung)", "category": "Opening / Casement Window"},
+        {"code": "T-03", "name": "Fixed Window – Single Panel", "pattern": "Fixed 1 Shutter", "category": "Fixed Window"},
+        {"code": "T-04", "name": "Fixed Window – 2 Panel", "pattern": "Fixed 2 Shutter", "category": "Fixed Window"},
+        {"code": "T-05", "name": "Fixed Window – 3 Panel", "pattern": "Fixed 3 Shutter", "category": "Fixed Window"},
+        {"code": "T-06", "name": "Fixed Window – 3 Panel (Variant)", "pattern": "Fixed 3 Shutter", "category": "Fixed Window"},
+        {"code": "T-07", "name": "Louvered Ventilator", "pattern": "Louvered Ventilator", "category": "Ventilation"},
+        {"code": "T-08", "name": "Aluminium Openable Door", "pattern": "Aluminium Openable Door", "category": "Casement / Hinged Door"},
+        {"code": "T-09", "name": "Openable + Fixed Window", "pattern": "1 Shutter Openable 1 Shutter Fixed", "category": "Opening + Fixed Glass"},
+        {"code": "T-10", "name": "Sliding Window – 2 Track", "pattern": "2 Track 2 Shutter", "category": "Sliding Window – 2 Panel"},
+        {"code": "T-11", "name": "Sliding Window – 3 Track (2 + 1 Fixed)", "pattern": "3 Track 2 Shutter+1 Shutter", "category": "Sliding Window – 3/4 Panel"},
+        {"code": "T-12", "name": "Sliding Window – 4 Track (3 + 1 Fixed)", "pattern": "4 Track 3 Shutter+1 Shutter", "category": "Sliding Window – 3/4 Panel"},
+        {"code": "T-13", "name": "Sliding Door – 2 Track", "pattern": "Sliding Door 2 Track 2 Shutter", "category": "Sliding Door"},
+        {"code": "T-14", "name": "Fixed Window with Exhaust Fan Gap", "pattern": "R40 Fixed Exhaust Fan Gap", "category": "Ventilation"},
+        {"code": "T-15", "name": "L-Corner Fixed Window", "pattern": "L Corner Fixed", "category": "Fixed Window"},
+        {"code": "T-16", "name": "Fixed Glass with U-Profile (Railing)", "pattern": "Fixed Glass with 19mm U Profile", "category": "Fixed Window"},
+        {"code": "T-17", "name": "French Door – 2 Shutter", "pattern": "French Door 2 Shutter Openable", "category": "Casement / Hinged Door"},
+        {"code": "T-18", "name": "2-Panel Sliding – 3-Track with Mesh", "pattern": "2 glass + 1 mosquito-mesh shutter", "category": "Sliding Window – 2 Panel"},
+        {"code": "T-19", "name": "2-Panel Sliding + Top Fixed Fanlight", "pattern": "Sliding shutters under a fixed glass fanlight", "category": "Sliding Window – 2 Panel"},
+        {"code": "T-20", "name": "2-Panel Sliding + Top-Hung Vent", "pattern": "Top-hung ventilator above sliding shutters", "category": "Sliding Window – 2 Panel"},
+        {"code": "T-21", "name": "2-Panel Sliding + Bottom Fixed Glass", "pattern": "Sliding above a fixed safety glass at sill", "category": "Sliding Window – 2 Panel"},
+        {"code": "T-22", "name": "2-Panel Sliding – Slim-Line", "pattern": "Narrow-sightline premium slider", "category": "Sliding Window – 2 Panel"},
+        {"code": "T-23", "name": "2-Panel Sliding + Mesh + Top Fixed", "pattern": "3-track with mesh under a fixed fanlight", "category": "Sliding Window – 2 Panel"},
+        {"code": "T-24", "name": "3-Track 2-Sliding Window (Without Mesh)", "pattern": "Two glass shutters on a 3-track frame; 3rd track kept free", "category": "Sliding Window – 2 Panel"},
+        {"code": "T-25", "name": "1 Fixed + 1 Sliding Window", "pattern": "One fixed panel with one sliding shutter", "category": "Sliding Window – 2 Panel"},
+        {"code": "T-26", "name": "3-Track Sliding + Mesh + Top Vent", "pattern": "3-track sliding with mesh, top-hung ventilator above", "category": "Sliding Window – 2 Panel"},
+        {"code": "T-27", "name": "3-Panel Sliding – Fixed Centre", "pattern": "Two sliders either side of a fixed centre", "category": "Sliding Window – 3/4 Panel"},
+        {"code": "T-28", "name": "3-Panel Sliding + Mesh (4-Track)", "pattern": "3 glass shutters + 1 mesh shutter", "category": "Sliding Window – 3/4 Panel"},
+        {"code": "T-29", "name": "3-Panel Sliding + Top Fixed Fanlight", "pattern": "3-track sliders under a fixed fanlight", "category": "Sliding Window – 3/4 Panel"},
+        {"code": "T-30", "name": "3-Panel Sliding + Top-Hung Vents", "pattern": "3-track sliders with top-hung vents above", "category": "Sliding Window – 3/4 Panel"},
+        {"code": "T-31", "name": "3-Panel Sliding – Slim-Line", "pattern": "Narrow-sightline premium 3-track slider", "category": "Sliding Window – 3/4 Panel"},
+        {"code": "T-32", "name": "4-Shutter Centre-Opening Sliding Window", "pattern": "2-track, 4 glass shutters meeting at the centre", "category": "Sliding Window – 3/4 Panel"},
+        {"code": "T-33", "name": "4-Panel Sliding Window – 2 Fixed + 2 Sliding", "pattern": "2 fixed side panels + 2 centre sliding shutters", "category": "Sliding Window – 3/4 Panel"},
+        {"code": "T-34", "name": "Single Casement Window", "pattern": "1-panel side-hung shutter, outward opening", "category": "Opening / Casement Window"},
+        {"code": "T-35", "name": "Casement Window with Insect Mesh", "pattern": "Outward casement with internal mosquito-mesh shutter", "category": "Opening / Casement Window"},
+        {"code": "T-36", "name": "2-Panel Opening – French Casement", "pattern": "Twin side-hung shutters", "category": "Opening / Casement Window"},
+        {"code": "T-37", "name": "2-Panel Opening + Top Fixed Fanlight", "pattern": "Twin casements under a fixed fanlight", "category": "Opening / Casement Window"},
+        {"code": "T-38", "name": "2-Panel Opening + Top-Hung Vents", "pattern": "Twin casements with twin top-hung vents above", "category": "Opening / Casement Window"},
+        {"code": "T-39", "name": "2-Panel Opening with Insect Mesh", "pattern": "Twin casements with internal mesh shutters", "category": "Opening / Casement Window"},
+        {"code": "T-40", "name": "2-Panel Opening + Bottom Fixed Glass", "pattern": "Twin casements above a fixed sill-level glass", "category": "Opening / Casement Window"},
+        {"code": "T-41", "name": "2-Panel Opening – Side-Hung + Tilt & Turn", "pattern": "One side-hung + one tilt & turn shutter", "category": "Opening / Casement Window"},
+        {"code": "T-42", "name": "Fixed Centre + Twin Casements", "pattern": "Large fixed centre glass with openable casements both sides", "category": "Opening / Casement Window"},
+        {"code": "T-43", "name": "Tilt & Turn Window", "pattern": "Tilt & turn single shutter", "category": "Opening / Casement Window"},
+        {"code": "T-44", "name": "Floor-to-Ceiling Fixed + Casement", "pattern": "Full-height fixed glass with one side casement", "category": "Opening / Casement Window"},
+        {"code": "T-45", "name": "Top-Hung + Lower Fixed – Single", "pattern": "One top-hung vent over a fixed glass", "category": "Opening + Fixed Glass"},
+        {"code": "T-46", "name": "Twin Top-Hung + Lower Fixed", "pattern": "Two top-hung vents over a wide fixed glass", "category": "Opening + Fixed Glass"},
+        {"code": "T-47", "name": "Top-Hung + Fixed + Bottom Vent", "pattern": "Top-hung vent, fixed centre, hopper vent at sill", "category": "Opening + Fixed Glass"},
+        {"code": "T-48", "name": "Top-Hung + Split Lower Fixed", "pattern": "Top-hung vent over two fixed glass panels", "category": "Opening + Fixed Glass"},
+        {"code": "T-49", "name": "Top-Hung + Lower Fixed + Side Casement", "pattern": "Top vent and fixed glass with a side-hung casement", "category": "Opening + Fixed Glass"},
+        {"code": "T-50", "name": "Bottom-Hung (Hopper) Top + Lower Fixed", "pattern": "Inward-tilting hopper above a fixed glass", "category": "Opening + Fixed Glass"},
+        {"code": "T-51", "name": "Fixed Window with Top Fixed Fanlight", "pattern": "Fixed glass with fixed fanlight above", "category": "Fixed Window"},
+        {"code": "T-52", "name": "Ventilator – Top-Hung", "pattern": "Single top-hung ventilator", "category": "Ventilation"},
+        {"code": "T-53", "name": "Ventilator – Louvered", "pattern": "Adjustable glass louvers", "category": "Ventilation"},
+        {"code": "T-54", "name": "Ventilator – Bottom-Hung (Hopper)", "pattern": "Inward-tilting hopper ventilator", "category": "Ventilation"},
+        {"code": "T-55", "name": "Ventilator – Top-Hung + Side Fixed", "pattern": "Top-hung vent beside a fixed frosted glass", "category": "Ventilation"},
+        {"code": "T-56", "name": "Ventilator – 2-Panel Sliding", "pattern": "Compact 2-track sliding ventilator", "category": "Ventilation"},
+        {"code": "T-57", "name": "Ventilator – Louvers + Fixed Glass", "pattern": "Louvers above a fixed frosted glass", "category": "Ventilation"},
+        {"code": "T-58", "name": "Ventilator with Exhaust Fan", "pattern": "Top-hung vent + exhaust fan provision", "category": "Ventilation"},
+        {"code": "T-59", "name": "2-Track 2-Sliding Door", "pattern": "Two glass panels on a 2-track door frame", "category": "Sliding Door"},
+        {"code": "T-60", "name": "3-Track 2-Sliding Door (Without Mesh)", "pattern": "Two glass panels on a 3-track frame; 3rd track kept free", "category": "Sliding Door"},
+        {"code": "T-61", "name": "3-Track 2-Sliding Door + Mesh", "pattern": "Two glass panels + one mosquito-mesh panel on a 3-track frame", "category": "Sliding Door"},
+        {"code": "T-62", "name": "3-Track 3-Sliding Door", "pattern": "Three glass panels, each on its own track", "category": "Sliding Door"},
+        {"code": "T-63", "name": "2 Fixed + 2 Sliding Door (Centre Opening)", "pattern": "Two fixed side panels with two centre sliding panels", "category": "Sliding Door"},
+        {"code": "T-64", "name": "Lift & Slide Door (1 Fixed + 1 Sliding)", "pattern": "Large sliding panel lifts off seals to glide beside a fixed panel", "category": "Sliding Door"},
+        {"code": "T-65", "name": "Lift & Slide Door (4-Panel Centre Opening)", "pattern": "Two fixed + two lift & slide panels meeting at the centre", "category": "Sliding Door"},
+        {"code": "T-66", "name": "3-Panel Stacking (Telescopic) Sliding Door", "pattern": "Panels on 3 tracks stack behind one fixed panel", "category": "Sliding Door"},
+        {"code": "T-67", "name": "Sliding Door + Top Fixed Fanlight", "pattern": "2-track sliding door under a fixed glass fanlight", "category": "Sliding Door"},
+        {"code": "T-68", "name": "Slim-Line Minimal Sliding Door", "pattern": "Ultra-narrow interlock for floor-to-ceiling glass", "category": "Sliding Door"},
+        {"code": "T-69", "name": "Slide & Fold Door 3+0", "pattern": "3 panels fold and stack to one side", "category": "Slide & Fold / Bi-Fold"},
+        {"code": "T-70", "name": "Slide & Fold Door 3+1", "pattern": "3 panels fold to one side + 1 hinged traffic door", "category": "Slide & Fold / Bi-Fold"},
+        {"code": "T-71", "name": "Slide & Fold Door 5+0", "pattern": "5 panels fold and stack to one side", "category": "Slide & Fold / Bi-Fold"},
+        {"code": "T-72", "name": "Slide & Fold Door 5+1", "pattern": "5 panels fold to one side + 1 hinged traffic door", "category": "Slide & Fold / Bi-Fold"},
+        {"code": "T-73", "name": "Slide & Fold Door 2+2 (Centre Opening)", "pattern": "Panels fold to both sides from the centre", "category": "Slide & Fold / Bi-Fold"},
+        {"code": "T-74", "name": "Slide & Fold Door 3+3", "pattern": "Six panels folding equally to both sides", "category": "Slide & Fold / Bi-Fold"},
+        {"code": "T-75", "name": "Bi-Fold Window 3+0", "pattern": "3 window panels fold to one side", "category": "Slide & Fold / Bi-Fold"},
+        {"code": "T-76", "name": "Bi-Fold Window 5+0", "pattern": "5 window panels fold to one side", "category": "Slide & Fold / Bi-Fold"},
+        {"code": "T-77", "name": "Slide & Fold Door 3+1 + Top Fanlight", "pattern": "3+1 slide & fold below a fixed glass fanlight", "category": "Slide & Fold / Bi-Fold"},
+        {"code": "T-78", "name": "Single Casement Door", "pattern": "Hinged single glazed leaf", "category": "Casement / Hinged Door"},
+        {"code": "T-79", "name": "French Door (Double Casement)", "pattern": "Twin hinged glazed leaves", "category": "Casement / Hinged Door"},
+        {"code": "T-80", "name": "Casement Door + Side Light", "pattern": "Single hinged door with a fixed glass side panel", "category": "Casement / Hinged Door"},
+        {"code": "T-81", "name": "French Door + Top Fanlight", "pattern": "Twin hinged glazed leaves under a fixed fanlight", "category": "Casement / Hinged Door"},
+        {"code": "T-82", "name": "Pivot Entrance Door", "pattern": "Large glass leaf rotating on an offset pivot", "category": "Casement / Hinged Door"},
+        {"code": "T-83", "name": "Casement Door with Mesh Shutter", "pattern": "Hinged glass door with an inner mosquito-mesh door", "category": "Casement / Hinged Door"},
+        {"code": "T-84", "name": "Shopfront: Double Door + Fixed Sides", "pattern": "Twin hinged doors between two fixed glass panels", "category": "Casement / Hinged Door"},
     ],
 }
-MAX_TYPOLOGIES = 40
+MAX_TYPOLOGIES = 100
 MAX_TYPOLOGY_IMAGE = 200_000          # characters of data: URL (a small diagram)
 _typology_image_cache: dict = {}
 
@@ -12962,6 +13037,17 @@ async def get_quote_settings(user: dict = Depends(get_current_user)):
     return out
 
 
+@api.get("/quote-settings/typology-library-defaults")
+async def get_typology_library_defaults(user: dict = Depends(require_admin)):
+    """The typology library this company would start with today (QUOTE_TYPOLOGY_DEFAULTS), diagrams filled in —
+    separate from the company's own saved library (GET /quote-settings), which may have been customised and
+    never auto-changes under it. Lets Master Data → Quotations offer "Load the latest library" as an explicit,
+    reviewable action (PUT /quote-settings still does the actual save) rather than a silent migration."""
+    tid = tenancy.tenant_of(user)
+    return {"typologies": [{**t, "image": _default_typology_image(tid, t["code"])}
+                           for t in QUOTE_TYPOLOGY_DEFAULTS.get(tid, [])]}
+
+
 @api.put("/quote-settings")
 async def put_quote_settings(payload: dict, user: dict = Depends(require_admin)):
     st = await _quote_settings(user)
@@ -12999,7 +13085,8 @@ async def put_quote_settings(payload: dict, user: dict = Depends(require_admin))
             if image and (not re.match(r"data:image/(png|jpeg|webp);base64,", image) or len(image) > MAX_TYPOLOGY_IMAGE):
                 raise HTTPException(status_code=400, detail=f"{code}: the diagram must be a PNG, JPG or WEBP picture under 150 KB")
             rows.append({"code": code, "name": name, "image": image,
-                         "pattern": re.sub(r"\s+", " ", str((t or {}).get("pattern") or "")).strip()[:120]})
+                         "pattern": re.sub(r"\s+", " ", str((t or {}).get("pattern") or "")).strip()[:120],
+                         "category": re.sub(r"\s+", " ", str((t or {}).get("category") or "")).strip()[:60]})
         if len(rows) > MAX_TYPOLOGIES:
             raise HTTPException(status_code=400, detail=f"Up to {MAX_TYPOLOGIES} typologies")
         upd["typologies"] = rows

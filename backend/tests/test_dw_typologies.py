@@ -40,7 +40,16 @@ def test_the_template_patterns_are_all_in_the_library():
     assert all(re.fullmatch(r"T-\d\d", t["code"]) for t in LIB)
 
 
+def test_every_typology_has_a_category_from_the_design_library():
+    categories = set(server.PICKLIST_COMPANY_DEFAULTS["madio"]["dw_categories"])
+    assert len(categories) == 9
+    for t in LIB:
+        assert t["category"] in categories, t["code"]
+
+
 def test_series_from_the_template_are_offered():
     series = server.PICKLIST_COMPANY_DEFAULTS["madio"]["dw_series"]
+    # Madio Aero 26 is a real, currently quoted series (AF-2610-194 /1) that was missing from this strict list.
+    assert "Madio Aero 26" in series
     for s in ("27x65 Mm Domal", "R-40 Series", "Bathroom Ventilation"):
         assert s in series

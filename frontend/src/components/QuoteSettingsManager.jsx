@@ -101,6 +101,7 @@ export default function QuoteSettingsManager() {
 
 function TypologyLibrary({ rows, isAdmin, busy, onSave }) {
   const [list, setList] = useState(rows);
+  const [loadingDefaults, setLoadingDefaults] = useState(false);
   useEffect(() => { setList(rows); }, [rows]);
   const dirty = JSON.stringify(list) !== JSON.stringify(rows);
   const set = (i, patch) => setList((l) => l.map((t, j) => (j === i ? { ...t, ...patch } : t)));
@@ -108,17 +109,33 @@ function TypologyLibrary({ rows, isAdmin, busy, onSave }) {
     try { set(i, { image: await shrinkImage(file, 360, 0.85) }); }
     catch (e) { toast.error(e.message || "Couldn't use that picture"); }
   };
+  // The library this company would start with today — separate from what's saved here, which never changes
+  // under it on its own. Only loads it into the editor for review; "Save library" below still does the save.
+  const loadDefaults = async () => {
+    if (list.length && !window.confirm("Replace the typologies below with the latest library? Nothing is saved until you click “Save library”.")) return;
+    setLoadingDefaults(true);
+    try {
+      const { data } = await api.get("/quote-settings/typology-library-defaults", { skipCache: true });
+      setList(data.typologies || []);
+      toast.success("Latest library loaded below — review, then Save library");
+    } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't load the library"); }
+    finally { setLoadingDefaults(false); }
+  };
   const field = "w-full px-2 py-1 rounded border border-[var(--border)] text-sm bg-white";
   return (
     <div className="space-y-2" data-testid="typology-library">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
         <div>
           <div className="text-sm font-medium">Doors &amp; Windows typologies</div>
-          <p className="text-xs text-[var(--ink-3)]">A line's typology fills its pattern and prints its diagram on the quotation.</p>
+          <p className="text-xs text-[var(--ink-3)]">A line's typology fills its pattern and prints its diagram on the quotation; category only narrows the picker.</p>
         </div>
         {isAdmin && (
-          <div className="flex gap-2">
-            <button type="button" className="btn-ghost text-sm" onClick={() => setList((l) => [...l, { code: `T-${String(l.length + 1).padStart(2, "0")}`, name: "", pattern: "", image: "" }])}>
+          <div className="flex gap-2 flex-wrap">
+            <button type="button" className="btn-ghost text-sm disabled:opacity-50" disabled={loadingDefaults}
+                    onClick={loadDefaults} data-testid="typology-load-defaults">
+              {loadingDefaults ? "Loading…" : "Load the latest library"}
+            </button>
+            <button type="button" className="btn-ghost text-sm" onClick={() => setList((l) => [...l, { code: `T-${String(l.length + 1).padStart(2, "0")}`, name: "", pattern: "", category: "", image: "" }])}>
               <Plus size={14} /> Add
             </button>
             <button type="button" className="btn-primary text-sm disabled:opacity-50" disabled={!dirty || busy}
@@ -130,7 +147,8 @@ function TypologyLibrary({ rows, isAdmin, busy, onSave }) {
         <table className="w-full text-sm">
           <thead className="text-[11px] uppercase tracking-wider text-[var(--ink-3)]">
             <tr><th className="text-left px-2 py-1 w-20">Code</th><th className="text-left px-2 py-1">Name</th>
-              <th className="text-left px-2 py-1">Pattern</th><th className="text-left px-2 py-1 w-36">Diagram</th><th className="w-8" /></tr>
+              <th className="text-left px-2 py-1">Pattern</th><th className="text-left px-2 py-1">Category</th>
+              <th className="text-left px-2 py-1 w-36">Diagram</th><th className="w-8" /></tr>
           </thead>
           <tbody>
             {list.map((t, i) => (
@@ -138,6 +156,7 @@ function TypologyLibrary({ rows, isAdmin, busy, onSave }) {
                 <td className="px-2 py-1.5"><input className={field} value={t.code} disabled={!isAdmin} onChange={(e) => set(i, { code: e.target.value })} /></td>
                 <td className="px-2 py-1.5"><input className={field} value={t.name} disabled={!isAdmin} onChange={(e) => set(i, { name: e.target.value })} /></td>
                 <td className="px-2 py-1.5"><input className={field} value={t.pattern} disabled={!isAdmin} onChange={(e) => set(i, { pattern: e.target.value })} /></td>
+                <td className="px-2 py-1.5"><input className={field} value={t.category || ""} disabled={!isAdmin} placeholder="e.g. Sliding Window – 2 Panel" onChange={(e) => set(i, { category: e.target.value })} /></td>
                 <td className="px-2 py-1.5">
                   <div className="flex items-center gap-1.5">
                     {t.image ? <img src={t.image} alt="" className="h-10 w-16 object-contain bg-white rounded border border-[var(--border)]" />
@@ -156,7 +175,7 @@ function TypologyLibrary({ rows, isAdmin, busy, onSave }) {
                 <td className="px-1">{isAdmin && <button type="button" className="p-1 text-[var(--danger)]" onClick={() => setList((l) => l.filter((_, j) => j !== i))} aria-label={`Remove ${t.name || t.code}`}><Trash2 size={13} /></button>}</td>
               </tr>
             ))}
-            {!list.length && <tr><td colSpan={5} className="px-2 py-3 text-xs text-[var(--ink-3)]">No typologies yet.</td></tr>}
+            {!list.length && <tr><td colSpan={6} className="px-2 py-3 text-xs text-[var(--ink-3)]">No typologies yet.</td></tr>}
           </tbody>
         </table>
       </div>

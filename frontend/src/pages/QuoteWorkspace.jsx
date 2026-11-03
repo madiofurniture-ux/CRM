@@ -640,25 +640,42 @@ function LineRows({ cols, children, ...p }) {
 /** The details under a line (table row on a tablet or desktop, inside the card on a phone). */
 function LineDetails({ line, mm, specFields, patchLine, groups, onPicture, showMrp, typologies, showModel, wastage }) {
   const [open, setOpen] = useState(false);
+  const [typologyCategory, setTypologyCategory] = useState("");
   const fileRef = useRef(null);
   const { values } = usePicklists();
   const specs = line.specs || {};
   const filled = specFields.filter((f) => String(specs[f.key] || "").trim()).length;
   const small = "px-1.5 py-0.5 rounded border border-[var(--border)] bg-white text-xs text-[var(--ink)]";
   const setSpec = (key, v) => patchLine(line, { specs: { ...specs, [key]: v } });
+  // Optional, narrows a long typology list the way the source design library's "Category Filter" does — it
+  // never restricts what can be picked, just what's offered first.
+  const typologyCategories = [...new Set(typologies.map((t) => t.category).filter(Boolean))];
+  const shownTypologies = typologyCategory ? typologies.filter((t) => t.category === typologyCategory) : typologies;
   return (
     <>
           <div className="flex flex-wrap items-center gap-3 text-xs">
             {typologies.length > 0 && (
-              <label className="inline-flex items-center gap-1 text-[var(--ink-3)]">
-                Typology
-                <select value={line.typology || ""} onChange={(e) => patchLine(line, { typology: e.target.value,
-                          ...(e.target.value ? { specs: { ...specs, pattern: typologies.find((t) => t.code === e.target.value)?.pattern || specs.pattern } } : {}) })}
-                        className={`${small} max-w-[14rem]`} data-testid={`quote-line-typology-select-${line.id}`}>
-                  <option value="">—</option>
-                  {typologies.map((t) => <option key={t.code} value={t.code}>{t.code} · {t.name}</option>)}
-                </select>
-              </label>
+              <>
+                {typologyCategories.length > 1 && (
+                  <label className="inline-flex items-center gap-1 text-[var(--ink-3)]">
+                    Category
+                    <select value={typologyCategory} onChange={(e) => setTypologyCategory(e.target.value)}
+                            className={`${small} max-w-[11rem]`} data-testid={`quote-line-typology-category-${line.id}`}>
+                      <option value="">All</option>
+                      {typologyCategories.map((c) => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                  </label>
+                )}
+                <label className="inline-flex items-center gap-1 text-[var(--ink-3)]">
+                  Typology
+                  <select value={line.typology || ""} onChange={(e) => patchLine(line, { typology: e.target.value,
+                            ...(e.target.value ? { specs: { ...specs, pattern: typologies.find((t) => t.code === e.target.value)?.pattern || specs.pattern } } : {}) })}
+                          className={`${small} max-w-[14rem]`} data-testid={`quote-line-typology-select-${line.id}`}>
+                    <option value="">—</option>
+                    {shownTypologies.map((t) => <option key={t.code} value={t.code}>{t.code} · {t.name}</option>)}
+                  </select>
+                </label>
+              </>
             )}
             {specFields.length > 0 && (
               <button type="button" onClick={() => setOpen((v) => !v)} className="text-[var(--brand)] inline-flex items-center gap-1"

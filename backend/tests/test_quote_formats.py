@@ -144,8 +144,8 @@ def test_typology_fills_the_pattern_and_prints_its_diagram(monkeypatch):
 
     async def go():
         st = await server.get_quote_settings(user=FLOOR)
-        assert [t["code"] for t in st["typologies"]][:2] == ["T-01", "T-02"] and len(st["typologies"]) == 17
-        assert sum(1 for t in st["typologies"] if t["image"].startswith("data:image/png;base64,")) == 17
+        assert [t["code"] for t in st["typologies"]][:2] == ["T-01", "T-02"] and len(st["typologies"]) == 84
+        assert sum(1 for t in st["typologies"] if t["image"].startswith("data:image/png;base64,")) == 84
         await _quote("D&W")
         line = await _line("q1", dim_unit="mm", w=2115, h=1800, rate=1576,
                            specs={"glass": "6 mm Toughen"})
@@ -158,6 +158,38 @@ def test_typology_fills_the_pattern_and_prints_its_diagram(monkeypatch):
         printed = seen["lines"][0]
         assert printed["typology_name"] == "Sliding Window – 3 Track" and printed["image_url"].startswith("data:image")
         assert any("integrates 6 mm Toughened glass as specified" in h for h in seen["preset"]["highlights"])
+    run(go())
+
+
+def test_typology_library_defaults_endpoint_lets_an_admin_preview_before_adopting():
+    """Master Data's "Load the latest library" button: a read-only look at QUOTE_TYPOLOGY_DEFAULTS, separate
+    from the company's own saved typologies (which PUT /quote-settings still owns), so code catching up with a
+    newer design library never silently changes what a live tenant already saved."""
+    async def go():
+        defaults = await server.get_typology_library_defaults(user=ADMIN)
+        assert len(defaults["typologies"]) == len(server.QUOTE_TYPOLOGY_DEFAULTS["madio"]) == 84
+        assert defaults["typologies"][0]["code"] == "T-01"
+        assert all(t["image"].startswith("data:image/png;base64,") for t in defaults["typologies"])
+        # Saving fewer rows (as if the admin had trimmed the preview) is still a normal library save.
+        trimmed = defaults["typologies"][:5]
+        out = await server.put_quote_settings({"typologies": trimmed}, user=ADMIN)
+        assert [t["code"] for t in out["typologies"]] == [t["code"] for t in trimmed]
+    run(go())
+
+
+def test_typology_category_round_trips_and_is_optional():
+    async def go():
+        st = await server.get_quote_settings(user=FLOOR)
+        categories = {t["category"] for t in st["typologies"]}
+        assert categories == set(server.PICKLIST_COMPANY_DEFAULTS["madio"]["dw_categories"])
+        out = await server.put_quote_settings(
+            {"typologies": [{"code": "T-01", "name": "Sliding Window – 3 Track", "pattern": "3 Track 3 Shutter",
+                             "category": "Sliding Window – 3/4 Panel"},
+                            {"code": "T-99", "name": "No category set", "pattern": ""}]},
+            user=ADMIN)
+        by_code = {t["code"]: t for t in out["typologies"]}
+        assert by_code["T-01"]["category"] == "Sliding Window – 3/4 Panel"
+        assert by_code["T-99"]["category"] == ""                          # never required
     run(go())
 
 

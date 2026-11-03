@@ -48,6 +48,76 @@ SPECS = {
     "T-15": ("L-Corner Fixed Window", (2.6, 1.55), "corner", {}),
     "T-16": ("Fixed Glass with U-Profile (Railing)", (2.4, 1.2), "railing", {}),
     "T-17": ("French Door – 2 Shutter", (2.0, 2.3), "door", dict(kinds=["OL", "OR"])),
+    # T-18 onward: MADIO's 75-design Typology Library (MADIO Quote Generator with Design Library.xlsx), less the
+    # ones above that already draw the same pattern. Server.py's QUOTE_TYPOLOGY_DEFAULTS carries the matching
+    # name/pattern/category; this file only needs the elevation.
+    "T-18": ("2-Panel Sliding – 3-Track with Mesh", (3.0, 1.55), "row", dict(kinds=["SR", "SL", "M"])),
+    "T-19": ("2-Panel Sliding + Top Fixed Fanlight", (2.0, 1.8), "stack", dict(bands=[["F"], ["SR", "SL"]])),
+    "T-20": ("2-Panel Sliding + Top-Hung Vent", (2.0, 1.8), "stack", dict(bands=[["TH"], ["SR", "SL"]])),
+    "T-21": ("2-Panel Sliding + Bottom Fixed Glass", (2.0, 1.8), "stack", dict(bands=[["SR", "SL"], ["F"]])),
+    "T-22": ("2-Panel Sliding – Slim-Line", (2.0, 1.4), "row", dict(kinds=["SR", "SL"])),
+    "T-23": ("2-Panel Sliding + Mesh + Top Fixed", (2.4, 1.8), "stack", dict(bands=[["F"], ["SR", "SL", "M"]])),
+    "T-24": ("3-Track 2-Sliding Window (Without Mesh)", (3.0, 1.55), "row", dict(kinds=["SR", "SL", "E"])),
+    "T-25": ("1 Fixed + 1 Sliding Window", (2.0, 1.55), "row", dict(kinds=["F", "SR"])),
+    "T-26": ("3-Track Sliding + Mesh + Top Vent", (3.0, 1.9), "stack", dict(bands=[["TH"], ["SR", "SL", "M"]])),
+    "T-27": ("3-Panel Sliding – Fixed Centre", (3.2, 1.55), "row", dict(kinds=["SR", "F", "SL"])),
+    "T-28": ("3-Panel Sliding + Mesh (4-Track)", (4.0, 1.55), "row", dict(kinds=["SR", "SB", "SL", "M"])),
+    "T-29": ("3-Panel Sliding + Top Fixed Fanlight", (3.0, 1.9), "stack", dict(bands=[["F"], ["SR", "SB", "SL"]])),
+    "T-30": ("3-Panel Sliding + Top-Hung Vents", (3.0, 1.9), "stack", dict(bands=[["TH"], ["SR", "SB", "SL"]])),
+    "T-31": ("3-Panel Sliding – Slim-Line", (3.0, 1.55), "row", dict(kinds=["SR", "SB", "SL"])),
+    "T-32": ("4-Shutter Centre-Opening Sliding Window", (4.0, 1.55), "row", dict(kinds=["SR", "SL", "SR", "SL"])),
+    "T-33": ("4-Panel Sliding Window – 2 Fixed + 2 Sliding", (4.0, 1.55), "row", dict(kinds=["F", "SR", "SL", "F"])),
+    "T-34": ("Single Casement Window", (1.0, 1.55), "row", dict(kinds=["OR"])),
+    "T-35": ("Casement Window with Insect Mesh", (2.0, 1.55), "row", dict(kinds=["OR", "M"])),
+    "T-36": ("2-Panel Opening – French Casement", (2.0, 1.55), "row", dict(kinds=["OL", "OR"])),
+    "T-37": ("2-Panel Opening + Top Fixed Fanlight", (2.0, 1.9), "stack", dict(bands=[["F"], ["OL", "OR"]])),
+    "T-38": ("2-Panel Opening + Top-Hung Vents", (2.0, 1.9), "stack", dict(bands=[["TH", "TH"], ["OL", "OR"]])),
+    "T-39": ("2-Panel Opening with Insect Mesh", (2.6, 1.55), "row", dict(kinds=["OL", "OR", "M"])),
+    "T-40": ("2-Panel Opening + Bottom Fixed Glass", (2.0, 1.9), "stack", dict(bands=[["OL", "OR"], ["F"]])),
+    "T-41": ("2-Panel Opening – Side-Hung + Tilt & Turn", (2.0, 1.55), "row", dict(kinds=["OR", "TT"])),
+    "T-42": ("Fixed Centre + Twin Casements", (3.0, 1.55), "row", dict(kinds=["OL", "F", "OR"])),
+    "T-43": ("Tilt & Turn Window", (1.0, 1.55), "row", dict(kinds=["TT"])),
+    "T-44": ("Floor-to-Ceiling Fixed + Casement", (2.0, 2.3), "row", dict(kinds=["F", "OR"])),
+    "T-45": ("Top-Hung + Lower Fixed – Single", (1.1, 1.9), "stack", dict(bands=[["TH"], ["F"]])),
+    "T-46": ("Twin Top-Hung + Lower Fixed", (2.2, 1.9), "stack", dict(bands=[["TH", "TH"], ["F"]])),
+    "T-47": ("Top-Hung + Fixed + Bottom Vent", (1.2, 2.3), "stack", dict(bands=[["TH"], ["F"], ["HO"]])),
+    "T-48": ("Top-Hung + Split Lower Fixed", (2.0, 1.9), "stack", dict(bands=[["TH"], ["F", "F"]])),
+    "T-49": ("Top-Hung + Lower Fixed + Side Casement", (1.8, 1.9), "stack", dict(bands=[["TH"], ["F", "OR"]])),
+    "T-50": ("Bottom-Hung (Hopper) Top + Lower Fixed", (1.1, 1.9), "stack", dict(bands=[["HO"], ["F"]])),
+    "T-51": ("Fixed Window with Top Fixed Fanlight", (1.4, 1.9), "stack", dict(bands=[["F"], ["F"]], weights=[0.3, 0.7])),
+    "T-52": ("Ventilator – Top-Hung", (0.9, 0.9), "row", dict(kinds=["TH"])),
+    "T-53": ("Ventilator – Louvered", (0.9, 0.9), "row", dict(kinds=["LV"])),
+    "T-54": ("Ventilator – Bottom-Hung (Hopper)", (0.9, 0.9), "row", dict(kinds=["HO"])),
+    "T-55": ("Ventilator – Top-Hung + Side Fixed", (1.6, 0.9), "row", dict(kinds=["TH", "F"])),
+    "T-56": ("Ventilator – 2-Panel Sliding", (1.1, 0.9), "row", dict(kinds=["SR", "SL"])),
+    "T-57": ("Ventilator – Louvers + Fixed Glass", (0.9, 1.3), "stack", dict(bands=[["LV"], ["F"]])),
+    "T-58": ("Ventilator with Exhaust Fan", (1.1, 1.55), "fan", {}),
+    "T-59": ("2-Track 2-Sliding Door", (2.0, 2.3), "door", dict(kinds=["SR", "SL"])),
+    "T-60": ("3-Track 2-Sliding Door (Without Mesh)", (3.0, 2.3), "door", dict(kinds=["SR", "SL", "E"])),
+    "T-61": ("3-Track 2-Sliding Door + Mesh", (3.0, 2.3), "door", dict(kinds=["SR", "SL", "M"])),
+    "T-62": ("3-Track 3-Sliding Door", (3.0, 2.3), "door", dict(kinds=["SR", "SB", "SL"])),
+    "T-63": ("2 Fixed + 2 Sliding Door (Centre Opening)", (4.0, 2.3), "door", dict(kinds=["F", "SR", "SL", "F"])),
+    "T-64": ("Lift & Slide Door (1 Fixed + 1 Sliding)", (2.0, 2.3), "door", dict(kinds=["F", "LS"])),
+    "T-65": ("Lift & Slide Door (4-Panel Centre Opening)", (4.0, 2.3), "door", dict(kinds=["F", "LS", "LS", "F"])),
+    "T-66": ("3-Panel Stacking (Telescopic) Sliding Door", (3.0, 2.3), "door", dict(kinds=["F", "SR", "SL"])),
+    "T-67": ("Sliding Door + Top Fixed Fanlight", (2.0, 2.8), "stack", dict(bands=[["F"], ["SR", "SL"]])),
+    "T-68": ("Slim-Line Minimal Sliding Door", (2.0, 2.5), "door", dict(kinds=["SR", "SL"])),
+    "T-69": ("Slide & Fold Door 3+0", (3.0, 2.3), "fold", dict(left=3)),
+    "T-70": ("Slide & Fold Door 3+1", (4.0, 2.3), "fold", dict(left=3, extra="OR")),
+    "T-71": ("Slide & Fold Door 5+0", (5.0, 2.3), "fold", dict(left=5)),
+    "T-72": ("Slide & Fold Door 5+1", (6.0, 2.3), "fold", dict(left=5, extra="OR")),
+    "T-73": ("Slide & Fold Door 2+2 (Centre Opening)", (4.0, 2.3), "fold", dict(left=2, right=2)),
+    "T-74": ("Slide & Fold Door 3+3", (6.0, 2.3), "fold", dict(left=3, right=3)),
+    "T-75": ("Bi-Fold Window 3+0", (3.0, 1.55), "fold", dict(left=3)),
+    "T-76": ("Bi-Fold Window 5+0", (5.0, 1.55), "fold", dict(left=5)),
+    "T-77": ("Slide & Fold Door 3+1 + Top Fanlight", (4.0, 2.8), "stack", dict(bands=[["F"], ["SR", "SL", "SR", "OR"]])),
+    "T-78": ("Single Casement Door", (1.0, 2.3), "door", dict(kinds=["OR"])),
+    "T-79": ("French Door (Double Casement)", (2.0, 2.3), "door", dict(kinds=["OL", "OR"])),
+    "T-80": ("Casement Door + Side Light", (2.0, 2.3), "door", dict(kinds=["OR", "F"])),
+    "T-81": ("French Door + Top Fanlight", (2.0, 2.8), "stack", dict(bands=[["F"], ["OL", "OR"]])),
+    "T-82": ("Pivot Entrance Door", (1.2, 2.4), "door", dict(kinds=["OR"], pivot=True)),
+    "T-83": ("Casement Door with Mesh Shutter", (2.0, 2.3), "door", dict(kinds=["OR", "M"])),
+    "T-84": ("Shopfront: Double Door + Fixed Sides", (4.5, 2.5), "door", dict(kinds=["F", "OR", "OR", "F"])),
 }
 
 
@@ -102,9 +172,14 @@ def _handle(d, x, y, vertical_len, width, lever=False):
 
 
 def _pane(img, d, box, kind, m, thick=0.0):
-    """One shutter: its glass and the symbol for how it behaves."""
+    """One shutter: its glass and the symbol for how it behaves.
+
+    F fixed, SR/SL/SB sliding right/left/both, OR/OL openable (hinge on the
+    right/left), LV louvered, M insect mesh, TH top-hung vent, HO bottom-hung
+    (hopper) vent, TT tilt & turn, LS lift & slide, E an empty / free track."""
     x0, y0, x1, y1 = box
-    _glass(img, box, reflect=kind != "LV")
+    if kind != "M":
+        _glass(img, box, reflect=kind not in ("LV", "E"))
     w, h = x1 - x0, y1 - y0
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     lw = max(2, round(m * 0.14))
@@ -115,12 +190,27 @@ def _pane(img, d, box, kind, m, thick=0.0):
         _arrow(d, cx, cy, min(w * 0.55, m * 9), {"SR": 1, "SL": -1, "SB": 0}[kind], max(lw, round(m * 0.2)))
         side = x1 if kind == "SR" else x0                               # the interlock stile carries the pull
         _handle(d, side + (-m * 0.6 if kind == "SR" else m * 0.6), cy, h * 0.2, max(3, round(m * 0.24)))
+    elif kind == "LS":                                                  # lift & slide: the slide arrow plus a lift chevron
+        _arrow(d, cx, cy, min(w * 0.55, m * 9), 1, max(lw, round(m * 0.2)))
+        ch = min(w * 0.18, m * 3)
+        d.line([(cx - ch, y1 - m * 1.6), (cx, y1 - m * 2.6), (cx + ch, y1 - m * 1.6)], fill=INK, width=lw, joint="curve")
     elif kind in ("OL", "OR"):
         hinge = x0 if kind == "OL" else x1                              # hinge side: where the triangle points
         free = x1 if kind == "OL" else x0
         for yy in (y0, y1):
             _line(d, (free, yy), (hinge, cy), lw, MARK)
         _handle(d, free + (m * 0.55 if kind == "OL" else -m * 0.55), cy, h * 0.14, max(2, round(m * 0.17)), lever=False)
+    elif kind == "TT":                                                  # tilt & turn: a turn triangle plus a tilt mark at top
+        hinge, free = x0, x1
+        for yy in (y0, y1):
+            _line(d, (free, yy), (hinge, cy), lw, MARK)
+        _line(d, (x0 + w * 0.5, y0), (x1 - w * 0.12, y0 + h * 0.16), lw, MARK)
+        _handle(d, free - m * 0.55, cy, h * 0.14, max(2, round(m * 0.17)))
+    elif kind in ("TH", "HO"):                                          # top-hung / bottom-hung (hopper) vent: a hinge triangle
+        hinge_y, free_y = (y0, y1) if kind == "TH" else (y1, y0)
+        for xx in (x0, x1):
+            _line(d, (xx, free_y), (cx, hinge_y), lw, MARK)
+        _handle(d, cx, free_y + (m * 0.6 if kind == "TH" else -m * 0.6), w * 0.16, max(2, round(m * 0.17)))
     elif kind == "LV":
         n = max(6, round(h / (m * 1.5)))
         gap = h / n
@@ -130,6 +220,19 @@ def _pane(img, d, box, kind, m, thick=0.0):
             d.rectangle([x0, yy + gap * 0.08, x1, yy + gap * 0.62], fill=(214, 220, 226, 255))        # blade face
             d.rectangle([x0, yy + gap * 0.62, x1, yy + gap * 0.86], fill=(150, 158, 168, 255))        # its underside
             d.line([(x0, yy + gap * 0.08), (x1, yy + gap * 0.08)], fill=(246, 248, 250, 255), width=lw)
+    elif kind == "M":                                                   # insect mesh: a fine crosshatch, no glass sheen
+        d.rectangle([x0, y0, x1, y1], fill=(222, 226, 222, 255))
+        step = max(3, round(m * 0.45))
+        for xx in range(round(x0), round(x1), step):
+            d.line([(xx, y0), (xx, y1)], fill=(176, 182, 176, 200), width=1)
+        for yy in range(round(y0), round(y1), step):
+            d.line([(x0, yy), (x1, yy)], fill=(176, 182, 176, 200), width=1)
+        d.rectangle([x0, y0, x1, y1], outline=MARK, width=lw)
+    elif kind == "E":                                                   # empty / free track: no shutter, just the recess
+        d.rectangle([x0, y0, x1, y1], fill=(236, 238, 238, 255))
+        d.rectangle([x0, y0, x1, y1], outline=(210, 214, 214, 255), width=max(1, round(m * 0.12)))
+        for i in (0.3, 0.5, 0.7):                                       # the empty aluminium track grooves
+            d.line([(x0, y0 + h * i), (x1, y0 + h * i)], fill=(210, 214, 214, 255), width=max(1, round(m * 0.08)))
 
 
 def _frame(d, box, m):
@@ -165,12 +268,15 @@ def _build_row(img, d, box, m, kinds, thick=0.0):
     _row(img, d, box, kinds, m, thick)
 
 
-def _build_door(img, d, box, m, kinds, thick=0.0):
+def _build_door(img, d, box, m, kinds, thick=0.0, pivot=False):
     x0, y0, x1, y1 = box
     _frame(d, box, m * 1.25)
     _row(img, d, (x0, y0, x1, y1), kinds, m * 1.25, thick)
     d.rectangle([x0 + m * 1.25, y1 - m * 4.4, x1 - m * 1.25, y1 - m * 1.25], fill=(58, 64, 70, 255))   # kick plate
     d.rectangle([x0, y1 - m * 0.55, x1, y1], fill=(150, 156, 162, 255))                                # threshold
+    if pivot:                                                          # an offset floor pivot, not a hinge at the jamb
+        px, py, r = x0 + (x1 - x0) * 0.3, y1 - m * 2, m * 0.22
+        d.ellipse([px - r, py - r, px + r, py + r], fill=SILVER, outline=SILVER_EDGE, width=2)
 
 
 def _build_fan(img, d, box, m):
@@ -234,7 +340,81 @@ def _build_railing(img, d, box, m):
     d.rectangle([x0 - m * 0.4 + m * 0.3, y1 - base_h + m * 0.3, x1 + m * 0.4 - m * 0.3, y1 - m * 0.3], outline=FRAME_HI, width=2)
 
 
-BUILDERS = {"row": _build_row, "door": _build_door, "fan": _build_fan, "corner": _build_corner, "railing": _build_railing}
+def _chevron(d, cx, cy, size, sign, width):
+    """A small ‹ / › mark pointing the way panels fold and stack."""
+    d.line([(cx + sign * size, cy - size), (cx, cy), (cx + sign * size, cy + size)], fill=INK, width=width, joint="curve")
+
+
+def _stack_row(img, d, box, kinds, m, inset=0.0):
+    """One band of a stack: panes side by side, insetting the band's own edges only lightly (the outer frame
+    already carries the full profile width around the whole typology)."""
+    x0, y0, x1, y1 = box
+    n = len(kinds)
+    div = m * 0.7
+    avail = (x1 - x0) - div * (n - 1)
+    w = avail / n
+    x = x0
+    for i, k in enumerate(kinds):
+        _pane(img, d, (x, y0 + inset, x + w, y1 - inset), k, m)
+        x += w
+        if i < n - 1:
+            d.rectangle([x, y0 + inset, x + div, y1 - inset], fill=FRAME)
+            x += div
+
+
+def _build_stack(img, d, box, m, bands, weights=None):
+    """Horizontal bands stacked vertically — a vent or a fixed fanlight above (or a fixed pane below) a row of
+    shutters — each its own row of panes, separated by a frame divider. `bands`: a list of kind-lists, top to
+    bottom. `weights`: their relative heights (vent/fanlight bands default thinner than the main row)."""
+    x0, y0, x1, y1 = box
+    _frame(d, box, m)
+    n = len(bands)
+    if weights is None:
+        weights = [0.32, 0.68] if n == 2 else [0.24, 0.52, 0.24] if n == 3 else [1] * n
+    total = sum(weights)
+    inner_x0, inner_x1 = x0 + m, x1 - m
+    div = m * 0.85
+    avail_h = (y1 - m) - (y0 + m) - div * (n - 1)
+    y = y0 + m
+    for i, (kinds, wgt) in enumerate(zip(bands, weights)):
+        band_h = avail_h * (wgt / total)
+        _stack_row(img, d, (inner_x0, y, inner_x1, y + band_h), kinds, m, inset=m * 0.12)
+        y += band_h
+        if i < n - 1:
+            d.rectangle([inner_x0, y, inner_x1, y + div], fill=FRAME)
+            d.line([(inner_x0, y + div / 2), (inner_x1, y + div / 2)], fill=FRAME_HI, width=max(1, round(m * 0.08)))
+            y += div
+
+
+def _build_fold(img, d, box, m, left=0, right=0, extra=None):
+    """Bi-fold / slide & fold: equal panels, each carrying a piano-hinge centre line and a small chevron
+    pointing to the side it stacks toward; an optional extra plain pane (the hinged traffic door) sits at the
+    open end. `left`/`right`: panel counts stacking to that side (both set means a centre-opening door)."""
+    x0, y0, x1, y1 = box
+    _frame(d, box, m)
+    order = (["L"] * left) + (["R"] * right) + ([extra] if extra else [])
+    n = len(order)
+    inner0, inner1 = x0 + m, x1 - m
+    div = m * 0.5
+    w = ((inner1 - inner0) - div * (n - 1)) / n
+    x = inner0
+    for i, tag in enumerate(order):
+        pane = (x, y0 + m, x + w, y1 - m)
+        if tag in ("L", "R"):
+            _glass(img, pane)
+            cx, cy = (pane[0] + pane[2]) / 2, pane[1] + (pane[3] - pane[1]) * 0.22
+            d.line([(cx, pane[1]), (cx, pane[3])], fill=MARK, width=max(1, round(m * 0.1)))       # piano hinge
+            _chevron(d, cx, cy, w * 0.14, -1 if tag == "L" else 1, max(2, round(m * 0.16)))
+        else:
+            _pane(img, d, pane, tag, m)
+        x += w
+        if i < n - 1:
+            d.rectangle([x, y0 + m, x + div, y1 - m], fill=FRAME)
+            x += div
+
+
+BUILDERS = {"row": _build_row, "door": _build_door, "fan": _build_fan, "corner": _build_corner, "railing": _build_railing,
+            "stack": _build_stack, "fold": _build_fold}
 
 
 def draw(code: str) -> Image.Image:

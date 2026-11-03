@@ -68,10 +68,12 @@ A percentage discount is set only through `POST /quotes/{id}/save-total` (`disco
 - **Spec lists:** spec fields carry the Master Data list they draw from (`quotation_templates.DW_SPEC_FIELDS`).
   - Strict lists refuse other values on save, so an admin adds a new value in Master Data → Lists: series, glass, section company, colour type, make, brand.
   - Colour name and location only suggest.
-  - A company's starting values are in `PICKLIST_COMPANY_DEFAULTS` (MADIO's from its Windows Quotation Template, plus "Madio Slim 26" and "Madio Slim 29 (Flat Track)" from the Oct 2026 quotation and series portfolio). They apply only until the company saves its own list: a company that has already saved one adds new values in Master Data → Lists. A new company starts empty, which accepts anything.
-- **Typologies:** the library lives in Master Data → Quotations (`GET/PUT /quote-settings`, settings key `quote_settings`): code, name, pattern, diagram.
-  - MADIO starts with T-01…T-08. Diagrams are in `backend/assets/brand/madio/typologies/`.
+  - A company's starting values are in `PICKLIST_COMPANY_DEFAULTS` (MADIO's from its Windows Quotation Template, plus "Madio Slim 26", "Madio Slim 29 (Flat Track)" and "Madio Aero 26" from quotations and the series portfolio that used them). They apply only until the company saves its own list: a company that has already saved one adds new values in Master Data → Lists. A new company starts empty, which accepts anything.
+  - `dw_categories` (optional, see Typologies below) follows the same rule.
+- **Typologies:** the library lives in Master Data → Quotations (`GET/PUT /quote-settings`, settings key `quote_settings`): code, name, pattern, optional category, diagram. `GET /quote-settings/typology-library-defaults` (admin) reads `QUOTE_TYPOLOGY_DEFAULTS` read-only — Master Data's "Load the latest library" button uses it to preview a code update into the editor; `PUT /quote-settings` still does the actual save, so a company's saved library never changes under it on its own.
+  - MADIO starts with T-01…T-84. Diagrams are in `backend/assets/brand/madio/typologies/`.
   - Picking a typology fills the line's pattern. The PDF prints the diagram and name in the Typology column; a line's own picture wins.
+  - Category only narrows the Quote Workspace's typology dropdown (a "Category" select appears once a line's library has more than one); it is never required and never changes what can be picked.
 - **Aluminium rate:** the D&W aluminium 6063 rate (₹/kg) is set in Master Data → Quotations. New D&W quotations start with it (`quote.extra.aluminium_rate`), each quotation can change its own, and it prints as the last term.
 
 ## Open, won or lost (`lifecycle.quote_status`)
@@ -224,10 +226,21 @@ so nothing sits off-screen. From 768px up the table is unchanged. Only one of th
 (`useIsPhone` in `QuoteWorkspace.jsx`), so the `quote-line-*` test ids are not duplicated.
 
 ## Doors & Windows typology library (MADIO)
-Seventeen typologies, `T-01` to `T-17`, cover every pattern the Windows Quotation Template's sheets use (3 Track 3
-Shutter, 3 Track 2+1, 4 Track 3+1, openable + fixed, fixed 1 / 2 / 3, exhaust-fan gap, louvered ventilator) and the
-doors, L-corner and U-profile railing glass of its measurement sheets. Their pictures are drawn by
-`backend/tools/gen_typologies.py` (re-run it after changing a drawing): elevation views in the trade's conventions
-(diagonals on fixed panes, an arrow on a sliding shutter, the hinge triangle on an opening one), charcoal frame, tinted
-glass, transparent background. `tests/test_dw_typologies.py` keeps the library, the drawings and the template's
-patterns in step. A company that has saved its own typology list keeps it; these are the starting set until it does.
+84 typologies, `T-01` to `T-84`. `T-01`–`T-17` cover every pattern the Windows Quotation Template's own sheets use
+(3 Track 3 Shutter, 3 Track 2+1, 4 Track 3+1, openable + fixed, fixed 1 / 2 / 3, exhaust-fan gap, louvered
+ventilator) and the doors, L-corner and U-profile railing glass of its measurement sheets; `T-18`–`T-84` are MADIO
+Quote Generator with Design Library.xlsx's 75-design Typology Library sheet, less the handful whose pattern was
+already identical to one of T-01–T-17. Each also carries a `category` (the spreadsheet's "Design Category") for
+the Quote Workspace's optional typology filter.
+
+Their pictures are drawn by `backend/tools/gen_typologies.py` (`python backend/tools/gen_typologies.py`, re-run it
+after changing a drawing, needed after editing `SPECS`): elevation views in the trade's conventions — diagonals on
+a fixed pane, an arrow on a sliding shutter, the hinge triangle on an opening one, a crosshatch on insect mesh, a
+triangle from the top or bottom edge on a top-hung/hopper vent, a chevron on a bi-fold/slide-&-fold panel showing
+which way it stacks — charcoal frame, tinted glass, transparent background. Composite typologies (a vent or
+fanlight band above/below a row of shutters, a shopfront's multi-door front) reuse the same row of panes inside a
+`stack` builder's horizontal bands, so one drawing primitive covers many codes; a few multi-part typologies (e.g.
+a vent only over part of a wider opening) are drawn as a close, honest simplification rather than pixel-exact.
+`tests/test_dw_typologies.py` keeps the library, the drawings and the template's patterns in step. A company that
+has saved its own typology list keeps it — these are the starting set until it does, or until an admin clicks
+"Load the latest library" in Master Data → Quotations and saves what they see.
