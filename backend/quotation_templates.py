@@ -315,6 +315,7 @@ COMPANY_PRESETS = {
                     "the company is not responsible for changes after that.",
                     "100% payment before delivery (cheque payments after clearance only).",
                     "Area includes wastage.",
+                    "GST (18%) is extra and will be added to the invoice: the amount above is before GST.",
                 ]},
         # Subtotal → After Discount → H&T (untaxed) → GST 18% on the value
         # after discount → TOTAL (Sohini Builders, AF-2602-100).

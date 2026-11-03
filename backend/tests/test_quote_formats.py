@@ -250,6 +250,10 @@ def test_map_gammadion_quote_gst_extra(monkeypatch):
         assert ws["totals"]["before_tax"] == 936000 and ws["preset"]["gst_extra"] is True
         assert saved["grand_total"] == 1104480 and saved["tax_total"] == 168480
         assert len(ws["payment_schedule"]) == 1
+        # The bottom-line figure on a MAP quote is the pre-GST amount; the terms say so in words,
+        # since the printed "GST (18%) Extra" row carries no rupee amount of its own.
+        map_terms = qt.division_preset("madio", "MAP")["terms"]
+        assert any("GST" in t and "extra" in t.lower() for t in map_terms)
         resp = await server.quote_pdf("q1", user=ADMIN)
         assert resp.body[:4] == b"%PDF" and seen["preset"]["layout"] == "finish"
     run(go())

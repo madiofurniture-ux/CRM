@@ -34,6 +34,10 @@ The formats follow MADIO's own quotations:
   - With `tax_transport`, GST is charged on taxable value + transport.
   - Returns `before_tax` (taxable + transport): the total MAP prints with "GST extra".
   - The stored `grand_total` always includes GST. That is the order value, so the sale, invoice and P&L see what the customer pays.
+  - MAP's printed "GST (18%) Extra" row carries no rupee amount, so its `terms` (`quotation_templates.py`) say in words
+    that the amount above is before GST — without it, a customer reading the PDF's bottom-line box has nothing telling
+    them 18% more is coming. D&W's terms already said this explicitly ("18% GST will be applied on all applicable
+    charges"); MAP's didn't, until this line was added.
 - `markup_rate(cost_rate, markup)` and `line_cost(line, unit_cost)` give the D&W rate and the margin figures.
 - `payment_schedule(total, plans)` picks the plan whose "above" threshold the total passes. Stages round to rupees and the last stage takes the remainder.
 
