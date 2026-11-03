@@ -19,7 +19,10 @@ A queue of open leads and quotations that have had too little follow-up, so they
 - **Where:** Follow-ups → **Going cold** (`/follow-ups?bucket=going_cold`, `components/GoingColdPanel.jsx`).
 - **API:** `GET /api/followups/going-cold?division=&assigned_to=&include_scheduled=&include_expired=`
   (`server._going_cold`, `operations.going_cold`).
-- **Daily Planner:** the person's own deals, up to 8 (`GET /my-day` → `going_cold`).
+- **Daily Planner:** the person's own deals, up to 8 (`GET /my-day` → `going_cold`). Daily Planner also carries
+  their own overdue/due-today follow-up alerts the same way (`GET /my-day` → `alerts`, see `docs/NAVIGATION.md`
+  "Folded into another screen") — Going Cold is staleness (no activity in days), Alerts is a due date, and the
+  two stay separate signals even though both now surface on the one screen.
 - It replaces the old "Inactive 14+ days" chip, which went by the last edit date. `GET /followups/summary` still
   returns `inactive` for older callers.
 

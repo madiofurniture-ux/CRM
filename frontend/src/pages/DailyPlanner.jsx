@@ -7,7 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, inrFull, todayIST } from "@/lib/format";
 import { toast } from "sonner";
-import { ChevronLeft, ChevronRight, Calendar, RotateCcw, Plus, PartyPopper, ListTodo, History, FileText, CalendarClock, Snowflake } from "lucide-react";
+import { ChevronLeft, ChevronRight, Calendar, RotateCcw, Plus, PartyPopper, ListTodo, History, FileText, CalendarClock, Snowflake, Bell } from "lucide-react";
 import {
   PRIORITIES, shiftDate, dayLabel, hourLabel, hourOf, pad, isDone, nowHourIST, TaskCard, MeetCard, StockCard, Stat,
 } from "@/components/schedule/cards";
@@ -217,6 +217,25 @@ export default function DailyPlanner() {
                           onClick={() => change(t, { date, time: "" }, `Planned for ${dayLabel(date).toLowerCase()}`)}>
                           Plan for {dayLabel(date).toLowerCase()}
                         </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {data.alerts?.count > 0 && (
+                <section className="rounded-xl border border-[var(--border)] bg-white" data-testid="dp-alerts">
+                  <div className="px-4 py-3 border-b border-[var(--border)] flex items-center gap-2">
+                    <Bell size={15} className="text-[var(--danger)]" />
+                    <h2 className="text-sm font-semibold">Due today & overdue ({data.alerts.count})</h2>
+                    <span className="text-xs text-[var(--ink-3)]">your own follow-ups, orders and quotes</span>
+                    <Link to="/alerts" className="ml-auto text-xs text-[var(--brand)] font-medium">See all →</Link>
+                  </div>
+                  <ul className="divide-y divide-[var(--border)]">
+                    {data.alerts.rows.map((r, i) => (
+                      <li key={i} className="px-4 py-2.5 flex flex-wrap items-center gap-2 text-sm">
+                        <span className={r.group === "overdue" ? "text-[var(--danger)]" : ""}>{r.icon}</span>
+                        <span className="font-medium">{r.title}</span>
+                        <span className="text-xs text-[var(--ink-3)]">{r.detail}</span>
                       </li>
                     ))}
                   </ul>

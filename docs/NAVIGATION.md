@@ -8,6 +8,12 @@
 
 A section with nothing the person may open is not drawn. Hiding a link is not access control: every API route checks again.
 
+**Folded into another screen, not deleted:** Follow-Up Alerts (`/alerts`) no longer has its own My Day entry —
+too many separate "what do I do today" screens felt redundant with Daily Planner, which now carries the same
+overdue/due-today items as a panel ("Due today & overdue", `GET /my-day` → `alerts`, own records only, same
+rule as its `going_cold` panel) with a "See all →" link to the full page. The page itself, its route and its
+permission grant are unchanged — `navModel.js`'s `HIDDEN_FROM_SIDEBAR` only removes the sidebar row.
+
 ## Why this order (measured, Oct 2026)
 
 The order follows the production request log (Render) for a week after go-live.
@@ -26,7 +32,7 @@ So "My Day" comes first, then selling, orders and delivery, and the accounts des
 
 | Section | Pages (most used first) |
 |---|---|
-| My Day | Dashboard, Daily Planner, Tasks, Lead Follow-ups, Meet Planner, Follow-Up Alerts |
+| My Day | Dashboard, Daily Planner, Tasks, Lead Follow-ups, Meet Planner |
 | Sales | Leads, Store Walk Quote, Deals / Quotes, Quote Follow-ups, Visitors, Call Log, Customers, Architects, Pipeline, Quote Builder |
 | Orders & Delivery | Sales Register, Delivery Challans, Projects, Site Survey, Service & Warranty, Manufacturer Orders |
 | Accounts | Accounts Desk, Outstanding, Tax Invoices, Payments & Tax Invoices, Money Requests, Wallets & Cashbooks, Profit & Loss, Project P&L, Incentives, Payroll, Petty Cash (history) |

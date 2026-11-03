@@ -1,13 +1,21 @@
 import { NAV } from "@/lib/nav";
-import { FOLDED_BY_DEFAULT, SECTIONS, buildSections, makeVisible, quickItems, sectionLabel, sectionOf } from "@/lib/navModel";
+import {
+  FOLDED_BY_DEFAULT, HIDDEN_FROM_SIDEBAR, SECTIONS, buildSections, makeVisible, quickItems, sectionLabel, sectionOf,
+} from "@/lib/navModel";
 
 const all = () => true;
 const ids = (sections) => sections.flatMap((s) => s.items.map((i) => i.id));
 
-test("every page in nav.js is in exactly one sidebar section, so none can go missing", () => {
+test("every page in nav.js is in exactly one sidebar section, except the ones deliberately folded elsewhere", () => {
   const shown = ids(buildSections(all));
-  expect(shown.sort()).toEqual(NAV.map((n) => n.id).sort());
+  const expected = NAV.map((n) => n.id).filter((id) => !HIDDEN_FROM_SIDEBAR.includes(id));
+  expect(shown.sort()).toEqual(expected.sort());
   expect(new Set(shown).size).toBe(shown.length);
+});
+
+test("a page folded into another screen still exists in nav.js (it still routes) but never appears twice", () => {
+  HIDDEN_FROM_SIDEBAR.forEach((id) => expect(NAV.some((n) => n.id === id)).toBe(true));
+  expect(ids(buildSections(all))).not.toEqual(expect.arrayContaining(HIDDEN_FROM_SIDEBAR));
 });
 
 test("the sections come in daily-use order, and the section lists only name real pages", () => {

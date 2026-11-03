@@ -25,7 +25,7 @@ export const ITEM_FLAG = {
 // setup) come after. A person only sees the sections they can open, so an accounts login gets My Day → Accounts.
 // `ids` fixes the order inside a section (most used first). Every page is in exactly one section.
 export const SECTIONS = [
-  { id: "today", label: "My Day", ids: ["dashboard", "daily-planner", "tasks", "work-schedule", "start-here", "followups", "meetplan", "alerts"] },
+  { id: "today", label: "My Day", ids: ["dashboard", "daily-planner", "tasks", "work-schedule", "start-here", "followups", "meetplan"] },
   { id: "sell", label: "Sales", ids: ["leads", "store-walk", "quotes", "quote-followups", "visitors", "calls", "customers",
     "architects", "pipeline", "quote-builder"] },
   { id: "orders", label: "Orders & Delivery", ids: ["sales", "delivery-challans", "projects", "dwsurvey", "service",
@@ -41,6 +41,12 @@ export const SECTIONS = [
 
 // Sections folded until the person opens them (their choice is remembered): used weekly, not daily.
 export const FOLDED_BY_DEFAULT = ["insights", "people", "setup"];
+
+// Pages that still exist and still route, but aren't their own sidebar entry: Daily Planner now folds their
+// content in as a panel (with a "See all ->" link to the full page), so a second top-level click for the same
+// thing would be the duplicate-feeling clutter this was meant to remove. Not a permission check — someone who
+// opens the link, or has it as their saved landing page, still reaches the page itself.
+export const HIDDEN_FROM_SIDEBAR = ["alerts"];
 
 // The phone / tablet bottom bar: the first four pages here that the person can open, most used first. A sales login
 // gets Home, Leads, Store Walk, Quotes; an accounts login Home, Outstanding, Invoices, Payments.
@@ -71,7 +77,7 @@ export const sectionLabel = (id) => (SECTIONS.find((s) => s.id === id) || {}).la
 /** The pages a person may open, grouped: [{id, label, items}]; empty sections are left out. */
 export function buildSections(isVisible, nav = NAV) {
   const byId = Object.fromEntries(nav.map((n) => [n.id, n]));
-  const placed = new Set();
+  const placed = new Set(HIDDEN_FROM_SIDEBAR);
   const out = SECTIONS.map((s) => {
     const items = s.ids.map((id) => byId[id]).filter((i) => i && isVisible(i));
     items.forEach((i) => placed.add(i.id));

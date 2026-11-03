@@ -6922,11 +6922,29 @@ async def my_day(date: str = "", user: dict = Depends(get_current_user)):
         cold = await _going_cold(user, owner=user.get("name", ""))     # their own deals only, nothing assigned to them
     going_cold = {"thresholds": cold["thresholds"], "count": cold["counts"]["total"], "value": cold["counts"]["value"],
                   "rows": cold["rows"][:8]}
+    # Follow-Up Alerts, folded in here too: their own leads/sales/quotes only (same "my day, not everyone's"
+    # rule as quote_followups and going_cold above), so Daily Planner is the one screen for "what's due today",
+    # without a separate click into /alerts. Dead-stock alerts stay on the full Alerts page — not personal to a
+    # salesperson's day.
+    name = user.get("name", "")
+    alert_leads = await db.leads.find(tenancy.scope({"assigned_to": name}, "leads", user), {"_id": 0}).to_list(500) \
+        if perm.can(user, roles, "leads", "view") else []
+    alert_sales = await db.sales.find(tenancy.scope({"by_user": name}, "sales", user), {"_id": 0}).to_list(500) \
+        if perm.can(user, roles, "sales", "view") else []
+    alert_quotes = await db.quotes.find(tenancy.scope({"by_user": name}, "quotes", user), {"_id": 0}).to_list(500) \
+        if perm.can(user, roles, "quotes", "view") else []
+    alert_items = lc.build_alerts(alert_leads, alert_sales, alert_quotes, [])
+    alert_counts: dict = {}
+    for a in alert_items:
+        alert_counts[a["group"]] = alert_counts.get(a["group"], 0) + 1
+    alerts = {"count": len(alert_items), "by_group": alert_counts,
+              "rows": [{"title": a.get("title"), "detail": a.get("detail"), "icon": a.get("icon"), "group": a.get("group")}
+                       for a in alert_items if a.get("group") in ("overdue", "today")][:8]}
     return {"date": day, "is_today": board["is_today"], "start_hour": board["start_hour"],
             "end_hour": board["end_hour"], "me": row, "stock": board["stock"], "quote_followups": quotes,
-            "going_cold": going_cold,
+            "going_cold": going_cold, "alerts": alerts,
             "stats": {**row["stats"], "quote_followups": len(quotes), "stock": len(board["stock"]),
-                      "going_cold": going_cold["count"]}}
+                      "going_cold": going_cold["count"], "alerts": alerts["count"]}}
 
 
 class ScheduleTaskIn(BaseModel):
