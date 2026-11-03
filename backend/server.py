@@ -16842,11 +16842,18 @@ def _go_live_sharepoint_items() -> tuple[str, list]:
     return f"{base}/{GO_LIVE_SP_SUBFOLDER}", []
 
 
-async def _go_live_sharepoint_files() -> list:
+async def _go_live_sharepoint_files(selected: Optional[list] = None) -> list:
+    """`selected`: file names to load, from the folder listing's own names (admin GET /admin/go-live/sharepoint).
+    None or empty means every .xlsx in the folder, as before; a name that no longer matches a file in the folder
+    is ignored rather than failing the whole load (the folder may have changed since the list was fetched)."""
     try:
         label, items = await asyncio.to_thread(_go_live_sharepoint_items)
+        if selected:
+            wanted = set(selected)
+            items = [i for i in items if i["name"] in wanted]
         if not items:
-            raise HTTPException(status_code=400, detail=f"No .xlsx files in SharePoint folder '{label}'")
+            raise HTTPException(status_code=400, detail=f"No .xlsx files in SharePoint folder '{label}'" +
+                                ("" if not selected else " matching your selection"))
         out = []
         for i in items:
             if i["size"] > gl.MAX_FILE_BYTES:
@@ -16869,15 +16876,16 @@ async def go_live_sharepoint_list(user: dict = Depends(require_admin)):
 
 @api.post("/admin/go-live/sharepoint/preview")
 async def go_live_sharepoint_preview(payload: dict = None, user: dict = Depends(require_admin)):
-    return await _go_live_preview(await _go_live_sharepoint_files(),
-                                  bool((payload or {}).get("include_hr")), user)
+    payload = payload or {}
+    return await _go_live_preview(await _go_live_sharepoint_files(payload.get("files")),
+                                  bool(payload.get("include_hr")), user)
 
 
 @api.post("/admin/go-live/sharepoint/load")
 async def go_live_sharepoint_load(payload: dict, user: dict = Depends(require_admin)):
     payload = payload or {}
     _go_live_confirmed(payload.get("confirm"))
-    return await _go_live_apply(await _go_live_sharepoint_files(), user,
+    return await _go_live_apply(await _go_live_sharepoint_files(payload.get("files")), user,
                                 include_hr=bool(payload.get("include_hr")),
                                 replace_stock=payload.get("replace_stock") is True,
                                 apply_office=payload.get("apply_office", True) is not False,

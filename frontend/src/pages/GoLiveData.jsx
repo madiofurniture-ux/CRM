@@ -80,18 +80,26 @@ export default function GoLiveData() {
   const [resets, setResets] = useState([]);
   const [source, setSource] = useState("upload");          // "upload" | "sharepoint"
   const [sp, setSp] = useState(null);                      // {folder, files, error}
+  const [spSelected, setSpSelected] = useState(new Set()); // names of sp.files ticked to include
 
   const loadResets = useCallback(() => {
     api.get("/admin/go-live/resets", { skipCache: true }).then(({ data }) => setResets(data || [])).catch(() => setResets([]));
   }, []);
   useEffect(() => { loadResets(); }, [loadResets]);
-  useEffect(() => { setPreview(null); setResult(null); setConfirm(""); }, [files, includeHr, source]);
+  useEffect(() => { setPreview(null); setResult(null); setConfirm(""); }, [files, includeHr, source, spSelected]);
   const loadSp = useCallback(() => {
-    api.get("/admin/go-live/sharepoint", { skipCache: true }).then(({ data }) => setSp(data))
-      .catch((e) => setSp({ files: [], error: formatApiError(e.response?.data?.detail) || "Couldn't reach SharePoint" }));
+    api.get("/admin/go-live/sharepoint", { skipCache: true }).then(({ data }) => {
+      setSp(data);
+      setSpSelected(new Set((data.files || []).map((f) => f.name)));   // default: everything in the folder, as before
+    }).catch((e) => setSp({ files: [], error: formatApiError(e.response?.data?.detail) || "Couldn't reach SharePoint" }));
   }, []);
   useEffect(() => { if (source === "sharepoint") loadSp(); }, [source, loadSp]);
-  const ready = source === "upload" ? files.length > 0 : (sp?.files || []).length > 0;
+  const toggleSp = (name) => setSpSelected((s) => {
+    const next = new Set(s);
+    next.has(name) ? next.delete(name) : next.add(name);
+    return next;
+  });
+  const ready = source === "upload" ? files.length > 0 : spSelected.size > 0;
 
   const form = () => {
     const fd = new FormData();
@@ -105,7 +113,8 @@ export default function GoLiveData() {
     try {
       const { data } = source === "upload"
         ? await api.post("/admin/go-live/preview", form(), { timeout: 300000 })
-        : await api.post("/admin/go-live/sharepoint/preview", { include_hr: includeHr }, { timeout: 300000 });
+        : await api.post("/admin/go-live/sharepoint/preview",
+                        { include_hr: includeHr, files: [...spSelected] }, { timeout: 300000 });
       setPreview(data);
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't read the workbooks"); }
     finally { setBusy(""); }
@@ -123,7 +132,8 @@ export default function GoLiveData() {
         ({ data } = await api.post("/admin/go-live/load", fd, { timeout: 300000 }));
       } else {
         ({ data } = await api.post("/admin/go-live/sharepoint/load",
-          { confirm, include_hr: includeHr, apply_office: true, replace_stock: replaceStock }, { timeout: 300000 }));
+          { confirm, include_hr: includeHr, apply_office: true, replace_stock: replaceStock, files: [...spSelected] },
+          { timeout: 300000 }));
       }
       setResult(data);
       setPreview(null);
@@ -253,7 +263,20 @@ export default function GoLiveData() {
                   <div>Folder: <b>{sp.folder}</b></div>
                   {sp.files.length === 0
                     ? <div className="text-[var(--ink-3)]">No .xlsx files there yet. Put the workbooks in that folder, then refresh.</div>
-                    : sp.files.map((f) => <div key={f.name} className="flex items-center gap-1"><FileSpreadsheet size={12} /> {f.name}</div>)}
+                    : sp.files.map((f) => (
+                        <label key={f.name} className="flex items-center gap-1.5 cursor-pointer">
+                          <input type="checkbox" checked={spSelected.has(f.name)} onChange={() => toggleSp(f.name)}
+                                 data-testid={`golive-sp-file-${f.name}`} />
+                          <FileSpreadsheet size={12} /> {f.name}
+                        </label>
+                      ))}
+                  {sp.files.length > 0 && (
+                    <div className="text-xs text-[var(--ink-3)]">
+                      Only ticked files are read. Loading still replaces every kind of business record this screen
+                      lists below — including kinds a ticked-off file would have covered — so untick a file only
+                      when you mean for its data to be left out of the load, not just skipped for now.
+                    </div>
+                  )}
                 </>
               )}
               <button type="button" className="btn-ghost text-xs mt-1" onClick={loadSp}>Refresh</button>

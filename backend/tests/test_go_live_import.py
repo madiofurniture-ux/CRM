@@ -306,6 +306,34 @@ def test_sharepoint_folder_lists_previews_and_loads(monkeypatch):
     assert seen and all(s == "go-live" for s in seen)
 
 
+def test_sharepoint_load_can_be_limited_to_ticked_files(monkeypatch):
+    """A person can tick only some of the files the folder lists; the others are not even read."""
+    seen = _fake_sharepoint(monkeypatch)
+
+    async def go():
+        p = await server.go_live_sharepoint_preview({"files": ["AF_Sheet.xlsx"]}, user=ADMIN)
+        assert p["files"] == ["AF_Sheet.xlsx"]
+        # Purchase orders and stock live in Purchase_Order.xlsx / MIS.xlsx, both left out of this selection.
+        assert p["counts"].get("purchase_orders", 0) == 0 and p["counts"].get("inventory", 0) == 0
+        res = await server.go_live_sharepoint_load(
+            {"confirm": gl.CONFIRM_PHRASE, "files": ["AF_Sheet.xlsx"]}, user=ADMIN)
+        assert res["loaded"].get("purchase_orders", 0) == 0 and res["loaded"].get("inventory", 0) == 0
+        assert res["loaded"]["quotes"] == 3 and res["loaded"]["sales"] == 2
+    run(go())
+
+
+def test_a_ticked_file_no_longer_in_the_folder_is_just_left_out(monkeypatch):
+    """The folder may have changed since the list was fetched; a stale name in the selection is
+    dropped rather than failing the whole load, as long as something real is still selected."""
+    seen = _fake_sharepoint(monkeypatch)
+
+    async def go():
+        p = await server.go_live_sharepoint_preview(
+            {"files": ["AF_Sheet.xlsx", "renamed_or_deleted.xlsx"]}, user=ADMIN)
+        assert p["files"] == ["AF_Sheet.xlsx"]
+    run(go())
+
+
 def test_empty_sharepoint_folder_is_reported(monkeypatch):
     _fake_sharepoint(monkeypatch, files={})
 

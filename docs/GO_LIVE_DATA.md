@@ -79,10 +79,18 @@ tasks.
 ## Other ways in
 
 - **From SharePoint:** on the Go-live Data screen pick "From SharePoint folder".
-  It reads every `.xlsx` in `<SHAREPOINT_FOLDER>/go-live` (MADIO: `CRM Images
+  It lists every `.xlsx` in `<SHAREPOINT_FOLDER>/go-live` (MADIO: `CRM Images
   and content/go-live`), or the `.xlsx` files directly in `<SHAREPOINT_FOLDER>`
-  when that subfolder is missing or empty, and does the same preview and load. Useful on a phone,
-  where picking files can be awkward.
+  when that subfolder is missing or empty, with a checkbox per file (all ticked by default) so a
+  load can read only some of what's in the folder — useful when the folder holds files from more
+  than one load, or a file that isn't ready yet. Useful on a phone, where picking files to upload
+  can be awkward. **Ticking a file off only narrows what's read, not what's replaced**: the load
+  still archives and replaces every kind of business record this screen lists (see "Replace the
+  data" below), including kinds the ticked-off file would have covered — the screen says this
+  next to the file list. A `files` field not sent, or sent empty, reads everything in the folder,
+  as before this existed; a name no longer in the folder (removed or renamed since the list was
+  fetched) is dropped from the selection rather than failing the load, as long as something real
+  is still selected (`_go_live_sharepoint_files`).
 - **One-time automatic load at startup** (for operators): set
   `GO_LIVE_SHAREPOINT_RUN` on the backend to a run name (e.g. `golive-2026-10-02`).
   On the next start the server loads the default company once from
