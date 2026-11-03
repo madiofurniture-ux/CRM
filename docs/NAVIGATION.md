@@ -14,6 +14,14 @@ overdue/due-today items as a panel ("Due today & overdue", `GET /my-day` → `al
 rule as its `going_cold` panel) with a "See all →" link to the full page. The page itself, its route and its
 permission grant are unchanged — `navModel.js`'s `HIDDEN_FROM_SIDEBAR` only removes the sidebar row.
 
+**Day-planning is one section now, not five sidebar rows:** Daily Planner, Tasks, Meet Planner, Lead
+Follow-ups and Work Scheduler are the same job — planning the day, for yourself or (Work Scheduler) for the
+team — so only Daily Planner keeps a My Day row. The other four are reached from a shared tab strip
+(`components/PlannerTabs.jsx`: Today / Tasks / Meetings / Follow-ups / Team, one tab per `canAccess` grant,
+hidden entirely below two open tabs) that sits under the page header on all five screens, navigating between
+their real routes — each page is otherwise completely unchanged (own route, own tests, own permission grant).
+`navModel.js`'s `HIDDEN_FROM_SIDEBAR` removes their sidebar rows the same way it does Alerts'.
+
 ## Why this order (measured, Oct 2026)
 
 The order follows the production request log (Render) for a week after go-live.
@@ -32,7 +40,7 @@ So "My Day" comes first, then selling, orders and delivery, and the accounts des
 
 | Section | Pages (most used first) |
 |---|---|
-| My Day | Dashboard, Daily Planner, Tasks, Lead Follow-ups, Meet Planner |
+| My Day | Dashboard, Daily Planner (→ Tasks, Meetings, Follow-ups, Team via its tab strip), Start here |
 | Sales | Leads, Store Walk Quote, Deals / Quotes, Quote Follow-ups, Visitors, Call Log, Customers, Architects, Pipeline, Quote Builder |
 | Orders & Delivery | Sales Register, Delivery Challans, Projects, Site Survey, Service & Warranty, Manufacturer Orders |
 | Accounts | Accounts Desk, Outstanding, Tax Invoices, Payments & Tax Invoices, Money Requests, Wallets & Cashbooks, Profit & Loss, Project P&L, Incentives, Payroll, Petty Cash (history) |

@@ -70,8 +70,10 @@ describe("makeVisible: the same rule the other shells use (the server checks aga
 describe("the sidebar puts the daily work first", () => {
   const order = () => buildSections(all).flatMap((s) => s.items.map((i) => i.id));
   const at = (id) => order().indexOf(id);
-  test("My Day opens the menu: Home, the daily planner and tasks", () => {
-    expect(order().slice(0, 3)).toEqual(["dashboard", "daily-planner", "tasks"]);
+  test("My Day opens the menu: Home, the daily planner, and the guide", () => {
+    // Tasks, Meet Planner, Lead Follow-ups and Work Scheduler are reached from Daily Planner's own tab
+    // strip (PlannerTabs), not their own My Day row — see HIDDEN_FROM_SIDEBAR.
+    expect(order().slice(0, 3)).toEqual(["dashboard", "daily-planner", "start-here"]);
   });
   test("selling comes before orders, orders before the accounts desk", () => {
     ["leads", "store-walk", "quotes"].forEach((id) => expect(at(id)).toBeLessThan(at("sales")));

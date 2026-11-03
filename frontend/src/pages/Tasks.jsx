@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useMemo } from "react";
 import { EmptyTip } from "@/components/guide/GuideProvider";
 import Topbar from "@/components/Topbar";
+import PlannerTabs from "@/components/PlannerTabs";
 import StageBadge from "@/components/StageBadge";
 import api from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
@@ -124,6 +125,7 @@ export default function Tasks() {
         onAdd={() => { setEditing(null); setForm(empty); setLinkMode("customer"); setShow(true); }}
         addLabel="New Task"
       />
+      <PlannerTabs />
       <div className="p-6" data-testid="tasks-page">
         <div className="flex flex-wrap items-center gap-2 mb-4">
         <div className="flex items-center gap-1 bg-[var(--surface-2)] inline-flex rounded-lg p-0.5">

@@ -25,7 +25,7 @@ export const ITEM_FLAG = {
 // setup) come after. A person only sees the sections they can open, so an accounts login gets My Day → Accounts.
 // `ids` fixes the order inside a section (most used first). Every page is in exactly one section.
 export const SECTIONS = [
-  { id: "today", label: "My Day", ids: ["dashboard", "daily-planner", "tasks", "work-schedule", "start-here", "followups", "meetplan"] },
+  { id: "today", label: "My Day", ids: ["dashboard", "daily-planner", "start-here"] },
   { id: "sell", label: "Sales", ids: ["leads", "store-walk", "quotes", "quote-followups", "visitors", "calls", "customers",
     "architects", "pipeline", "quote-builder"] },
   { id: "orders", label: "Orders & Delivery", ids: ["sales", "delivery-challans", "projects", "dwsurvey", "service",
@@ -42,11 +42,14 @@ export const SECTIONS = [
 // Sections folded until the person opens them (their choice is remembered): used weekly, not daily.
 export const FOLDED_BY_DEFAULT = ["insights", "people", "setup"];
 
-// Pages that still exist and still route, but aren't their own sidebar entry: Daily Planner now folds their
-// content in as a panel (with a "See all ->" link to the full page), so a second top-level click for the same
-// thing would be the duplicate-feeling clutter this was meant to remove. Not a permission check — someone who
-// opens the link, or has it as their saved landing page, still reaches the page itself.
-export const HIDDEN_FROM_SIDEBAR = ["alerts"];
+// Pages that still exist and still route, but aren't their own sidebar entry. Daily Planner, Tasks, Meet
+// Planner, Lead Follow-ups and Work Scheduler are one workflow — planning the day, for yourself or (Work
+// Scheduler) for the team — so a separate sidebar row for each felt like five clicks for one job. Alerts
+// folds all the way in as a Daily Planner panel; the other four stay full pages (Tasks and Meet Planner are
+// full create/edit/manage screens, not just a "due today" view) reached from Daily Planner's PlannerTabs
+// strip instead of their own sidebar row. Not a permission check — someone who opens the link, or has one
+// as their saved landing page, still reaches the page itself.
+export const HIDDEN_FROM_SIDEBAR = ["alerts", "tasks", "meetplan", "followups", "work-schedule"];
 
 // The phone / tablet bottom bar: the first four pages here that the person can open, most used first. A sales login
 // gets Home, Leads, Store Walk, Quotes; an accounts login Home, Outstanding, Invoices, Payments.

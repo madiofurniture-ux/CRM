@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import Topbar from "@/components/Topbar";
+import PlannerTabs from "@/components/PlannerTabs";
 import Dialog from "@/components/ui/Dialog";
 import EmptyState from "@/components/EmptyState";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -122,6 +123,7 @@ export default function WorkScheduler() {
   return (
     <>
       <Topbar title="Work Scheduler" subtitle={subtitle} onAdd={() => setAdding({ person: choices.length === 1 ? choices[0] : "", time: "" })} addLabel="Add task" />
+      <PlannerTabs />
       <div className="p-4 md:p-6 space-y-4 min-w-0" data-testid="work-schedule-page">
         <div className="flex flex-wrap items-center gap-2">
           <button onClick={() => setDate(shiftDate(date, -step))} aria-label={mode === "week" ? "Previous week" : "Previous day"} className="p-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-hover)]" data-testid="ws-prev-day">

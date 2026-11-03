@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import Topbar from "@/components/Topbar";
+import PlannerTabs from "@/components/PlannerTabs";
 import EmptyState from "@/components/EmptyState";
 import Dialog from "@/components/ui/Dialog";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -133,6 +134,7 @@ export default function DailyPlanner() {
   return (
     <>
       <Topbar title="Daily Planner" subtitle={`${dayLabel(date)} · your day`} />
+      <PlannerTabs />
       <div className="p-4 md:p-6 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-6 items-start" data-testid="daily-planner-page">
         <div className="space-y-4 min-w-0">
           <div className="flex flex-wrap items-center gap-2">

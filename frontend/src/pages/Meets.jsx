@@ -1,5 +1,6 @@
 import { useEffect, useState, useMemo } from "react";
 import Topbar from "@/components/Topbar";
+import PlannerTabs from "@/components/PlannerTabs";
 import api, { formatApiError } from "@/lib/api";
 import { toast } from "sonner";
 import { ChevronLeft, ChevronRight, MapPin, Users as UsersIcon, X, Trash2, CalendarPlus } from "lucide-react";
@@ -148,6 +149,7 @@ export default function Meets() {
           </div>
         }
       />
+      <PlannerTabs />
       <div className="p-4 md:p-6" data-testid="meets-page">
         {view === "week" ? (
           <>
