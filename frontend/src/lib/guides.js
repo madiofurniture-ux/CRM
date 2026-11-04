@@ -53,15 +53,16 @@ export const TASKS = [
       "Tap “New Quotation”.",
       "Pick the customer (link them: the quotation then shows on their card).",
       "Add the products: pick from stock or the catalogue, or type them in.",
+      "Doors & Windows: pick the Typology for each line — its diagram and description fill in; Category narrows a long list first.",
       "Check the discount, GST and total at the bottom.",
       "Tap “Save Quotation”, then open the PDF to send it.",
     ],
   },
   {
-    id: "followups", title: "Do today's follow-ups", blurb: "Call everyone who is due today or overdue.",
+    id: "followups", title: "Do today's follow-ups", blurb: "Call everyone who is due today or overdue — the same list also shows as a panel on Daily Planner.",
     perm: "leads", to: "/follow-ups", tour: "followups",
     steps: [
-      "Open Lead Follow-ups.",
+      "Open Lead Follow-ups (or the Follow-ups tab on Daily Planner).",
       "Start with “Overdue” (red), then “Today”.",
       "Call the customer. Then write the next action, or move the follow-up date (Tomorrow, 3 days, 1 week).",
       "When a lead is lost or won, change its stage on the lead.",
@@ -89,13 +90,13 @@ export const TASKS = [
     ],
   },
   {
-    id: "task", title: "Plan my work", blurb: "Things to do, with a time and a reminder.",
-    perm: "tasks", to: "/tasks", tour: "task",
+    id: "task", title: "Plan my work", blurb: "Things to do, with a time and a reminder. Daily Planner is now the one screen for this — its own tabs also hold Tasks, Meetings, Follow-ups and (for managers) the team's day.",
+    perm: "tasks", to: "/daily-planner", tour: "task",
     steps: [
-      "Open Tasks.",
-      "Tap “New Task”.",
-      "Write what to do, pick the date, time and reminder.",
-      "Tap Save. A reminder pops up on time on any screen.",
+      "Open Daily Planner.",
+      "Type it into “Quick-add a task” and press Enter — or tap an hour below to plan it at that time.",
+      "Need the full list, filters or an existing task's details? Use the Tasks tab above the planner.",
+      "Give it a time to get a reminder pop-up on any screen.",
     ],
   },
   {

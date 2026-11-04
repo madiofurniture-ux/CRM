@@ -128,7 +128,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   company shows its own `logo_url` (Business Settings, also per division) or a letter mark, never MADIO's.
 - UI shell: the "modern" shell by default (`components/modern/*`: top bar with search + reminders over a grouped
   sidebar whose order is set by daily use, `lib/navModel.js` `SECTIONS`; below 1024px a drawer plus a bottom tab bar
-  `MobileTabBar` with the person's four most-used pages, `QUICK_IDS`). See `docs/NAVIGATION.md`.
+  `MobileTabBar` with the person's four most-used pages, `QUICK_IDS`). A page can be folded into another screen
+  instead of keeping its own sidebar row (`navModel.js` `HIDDEN_FROM_SIDEBAR` — Follow-Up Alerts into Daily
+  Planner's own panel; Tasks, Meet Planner, Lead Follow-ups and Work Scheduler behind Daily Planner's shared tab
+  strip, `components/PlannerTabs.jsx`) — still its own route, tests and permission grant, just not a separate
+  menu click. See `docs/NAVIGATION.md`.
   `REACT_APP_UI_SHELL=lightning` gives the Lightning-style shell (`components/lightning/*`, tabs from `lib/apps.js`),
   `=sidebar` the older one. `Topbar` renders each page's header.
 - Master data lists: `PICKLISTS` in server.py (lead sources, project types,
@@ -304,7 +308,13 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   redacted for non-cost staff, never on the sale), `validity_days`,
   `payment_plans`, `quote_fields` (aluminium rate term). Stored quote totals
   follow the lines (`_refresh_quote_totals`). Typologies + markup live in
-  Master Data → Quotations (`/quote-settings`). See `docs/QUOTATIONS.md`.
+  Master Data → Quotations (`/quote-settings`); MADIO's D&W typology library
+  is 84 designs (`T-01`…`T-84`, `server.QUOTE_TYPOLOGY_DEFAULTS`, diagrams
+  from `backend/tools/gen_typologies.py`), each with an optional `category`
+  that narrows the Quote Workspace's typology picker — `GET
+  /quote-settings/typology-library-defaults` lets an admin preview and load
+  a newer library without it silently changing what's already saved. See
+  `docs/QUOTATIONS.md`.
 - Don't rename or restructure modules outside the task's scope.
 - Access control (release hardening, `docs/GOLIVE_SPRINT_STATUS.md`): a non-admin needs a valid Role
   (`permissions.py`; no Role = no module access; `ALLOW_ROLELESS_ACCOUNTS=1` is the temporary bridge, see
