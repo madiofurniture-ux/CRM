@@ -2764,6 +2764,18 @@ async def normalize_task(doc: dict, existing: dict | None, user: dict) -> None:
     directly and never go through this hook — so here `done` is always the
     authoritative signal. Reopening (done=False) a rolled-over task keeps it
     marked Rolled Over rather than resetting it to Pending."""
+    # A task with an end_time is a timed appointment (due_time is its start) — same rule Meet Planner had.
+    # Judged only when the times change, so an older task saved with odd times can still be edited.
+    if existing is None or any(k in doc and doc[k] != existing.get(k) for k in ("due_time", "end_time")):
+        merged = {**(existing or {}), **doc}
+        times = {}
+        for label, key in (("Start", "due_time"), ("End", "end_time")):
+            raw = str(merged.get(key) or "").strip()
+            times[key] = _hhmm(raw)
+            if raw and not times[key]:
+                raise HTTPException(status_code=400, detail=f"{label} time isn't a time of day")
+        if times["due_time"] and times["end_time"] and times["end_time"] <= times["due_time"]:
+            raise HTTPException(status_code=400, detail="A task's end time must be after it starts")
     if existing is None and not str(doc.get("assigned_to") or "").strip():
         doc["assigned_to"] = user.get("name", "")          # assigned on save: a new task is the creator's unless given
     if "architect_id" in doc and doc.get("architect_id") != (existing or {}).get("architect_id"):
@@ -6586,6 +6598,69 @@ make_crud(api, "meets", "meets", MeetCreate, Meet, module="meetplan", owner_fiel
           personal=True, normalize=normalize_meet)
 
 
+# ── Meetings -> Tasks merge (Tasks now carries end_time/location/attendees, so a meeting is just a task with an
+# end_time). Admin-triggered, reviewable first, and reversible: originals are archived in meets_merge_archive
+# (not deleted outright) until undone or the tenant is happy to leave them merged. ──
+def _meet_to_task(m: dict, user: dict) -> dict:
+    is_closed = m.get("status") in ("Done", "Cancelled")
+    return tenancy.stamp({
+        "id": new_id(), "title": m.get("title", ""), "priority": "Medium",
+        "due_date": m.get("date", ""), "due_time": m.get("start_time", ""),
+        "end_time": m.get("end_time", ""), "location": m.get("location", ""),
+        "attendees": m.get("attendees") or [], "remind_minutes": m.get("remind_minutes", 15),
+        "assigned_to": m.get("created_by", ""), "category": "Meeting", "division": "",
+        "notes": "\n".join(x for x in (f"With: {m['with_person']}" if m.get("with_person") else "", m.get("agenda", "")) if x),
+        "done": is_closed, "status": "Completed" if is_closed else "Pending",
+        "completed_at": now_iso() if is_closed else "",
+        "customer_id": m.get("customer_id", ""), "project_id": m.get("project_id", ""),
+        "ref": m.get("project_id", ""), "ref_type": "project" if m.get("project_id") else "",
+        "linked_entity_name": m.get("ref_name", ""),
+        "architect_id": m.get("architect_id", ""),
+        "architect_name": m.get("ref_name", "") if m.get("architect_id") else "",
+        "is_recurring": False, "created_at": now_iso(), "updated_at": now_iso(),
+        "created_by": m.get("created_by", ""), "created_by_id": m.get("created_by_id", ""),
+        "merged_from_meet_id": m.get("id", ""),
+    }, "tasks", user)
+
+
+@api.get("/meets/merge-into-tasks/preview")
+async def meets_merge_preview(user: dict = Depends(require_admin)):
+    rows = await db.meets.find(tenancy.scope({}, "meets", user), {"_id": 0}).to_list(2000)
+    return {"count": len(rows), "sample": [{"title": m.get("title", ""), "date": m.get("date", "")} for m in rows[:5]]}
+
+
+@api.post("/meets/merge-into-tasks")
+async def meets_merge_apply(user: dict = Depends(require_admin)):
+    """Turn every one of this company's meetings into a task (same screen, same reminders) and archive the
+    originals. Safe to call again: once meets is empty, it merges nothing."""
+    meets = await db.meets.find(tenancy.scope({}, "meets", user), {"_id": 0}).to_list(2000)
+    if not meets:
+        return {"merged": 0}
+    await db.meets_merge_archive.insert_many(
+        [tenancy.stamp({"id": new_id(), "doc": m, "merged_at": now_iso(), "merged_by": user.get("name", "")},
+                       "meets_merge_archive", user)
+         for m in meets])
+    await db.tasks.insert_many([dict(_meet_to_task(m, user)) for m in meets])
+    await db.meets.delete_many(tenancy.scope({}, "meets", user))
+    await _audit("meets_merge_into_tasks", user, f"Merged {len(meets)} meeting(s) into Tasks")
+    return {"merged": len(meets)}
+
+
+@api.post("/meets/merge-into-tasks/undo")
+async def meets_merge_undo(user: dict = Depends(require_admin)):
+    """Put back exactly the meetings the last merge archived, and remove the tasks made from them. Whatever was
+    done to those tasks since (edited, completed) is lost, same as any other undo."""
+    archived = await db.meets_merge_archive.find(tenancy.scope({}, "meets_merge_archive", user), {"_id": 0}).to_list(2000)
+    if not archived:
+        raise HTTPException(status_code=400, detail="Nothing to undo")
+    meet_ids = [a["doc"]["id"] for a in archived if a.get("doc", {}).get("id")]
+    await db.tasks.delete_many(tenancy.scope({"merged_from_meet_id": {"$in": meet_ids}}, "tasks", user))
+    await db.meets.insert_many([dict(a["doc"]) for a in archived])
+    await db.meets_merge_archive.delete_many(tenancy.scope({}, "meets_merge_archive", user))
+    await _audit("meets_merge_undo", user, f"Undid the merge of {len(archived)} meeting(s) back out of Tasks")
+    return {"restored": len(archived)}
+
+
 # ── Reminders: the signed-in person's timed tasks and meetings ─────────────
 _HHMM = re.compile(r"^\s*(\d{1,2})[:.](\d{2})\s*(am|pm)?\s*$", re.I)
 
@@ -9155,7 +9230,7 @@ PICKLISTS = {
                                       "Site Visit", "Cold Call", "Other"]),
     "project_types": ("Project types", ["Villa", "Apartment", "Independent House", "Office", "Showroom",
                                         "Hospitality", "Other"]),
-    "task_categories": ("Task categories", ["General", "Sales", "Site Visit", "Marketing", "Delivery",
+    "task_categories": ("Task categories", ["General", "Meeting", "Sales", "Site Visit", "Marketing", "Delivery",
                                             "Inventory", "Admin", "Procurement", "Finance"]),
     "service_types": ("Service ticket types", ["Warranty", "Paid Service", "Complaint", "Installation Snag", "Other"]),
     "architect_types": ("Architect / partner types", ["Architect", "Designer", "Builder", "Vendor"]),

@@ -75,6 +75,29 @@ The tick box marks a task done; tapping a task moves it to another time or day.
 - **Pressing again** copies nothing more.
 - **Other people's work** is moved on the Work Scheduler (*Plan for today*, drag), whatever the viewer's role.
 
+## Tasks and Meet Planner are merging (step 1 of 2)
+
+Tasks and Meet Planner did the same job — plan something for a time, with who it's with — under two different
+collections with two different screens. Step 1: a Task can now hold `end_time`, `location` and `attendees`, so a
+timed appointment (what used to need Meet Planner) is just a Task whose `due_time` is its start and `end_time` its
+end; it shows with its time range, a location pin, and its own **Add to Google Calendar** link, same as a meeting
+used to. New ones get category "Meeting" (Master Data → Lists → Task categories).
+
+Meet Planner stays fully working for now — nothing is forced. An admin can move every existing meeting into Tasks
+from the Meet Planner page ("Move all meetings into Tasks"): each becomes a task (`category: "Meeting"`,
+`merged_from_meet_id` pointing back at the original), the originals are archived (not deleted) in
+`meets_merge_archive`, and Meet Planner is left empty. "Undo last merge" puts the last batch straight back and
+removes the tasks made from them — safe to use right after a merge; anything done to those tasks since (edited,
+completed) is lost, same as any other undo. Both are admin-only (`require_admin`), tenant-scoped, and idempotent
+(merging twice with nothing left in Meet Planner does nothing the second time).
+
+- `GET /api/meets/merge-into-tasks/preview` → `{count, sample}` — read-only, for the confirm dialog.
+- `POST /api/meets/merge-into-tasks` → `{merged}`.
+- `POST /api/meets/merge-into-tasks/undo` → `{restored}`; 400 if nothing is archived.
+
+Step 2 (separate, later): once this has been live a while, retire the Meet Planner page, route, `meetplan`
+permission and the `meets` collection outright.
+
 ## API
 
 - `GET /api/work-schedule?date=YYYY-MM-DD` → `{date, is_today, start_hour, end_hour, scope, people: [{id, name,
@@ -94,4 +117,5 @@ Tasks stay in the one `tasks` collection; the Tasks page, Daily Planner and remi
 - Board logic (pure): `backend/work_schedule.py`; routes: "Work Scheduler" block in `backend/server.py`.
 - Screen: `frontend/src/pages/WorkScheduler.jsx`; menu entry `work-schedule` in `lib/nav.js` (`perm: "tasks"`); Help
   text in `lib/guides.js`.
-- Tests: `backend/tests/test_work_schedule.py`.
+- Tests: `backend/tests/test_work_schedule.py`; the merge: `backend/tests/test_meets_merge.py`; Task end_time
+  validation: `backend/tests/test_task_times.py`.

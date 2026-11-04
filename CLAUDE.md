@@ -252,6 +252,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   hour, earlier open tasks; `GET/POST/PATCH /work-schedule[/tasks]`, `backend/work_schedule.py`, `pages/WorkScheduler.jsx`
   (rides the tasks grant). Week board (`GET /work-schedule/week`, `ws.build_week`), goods in/out lane
   (`_schedule_stock`); Daily Planner = the person's whole day (`GET /my-day`). Shared cards: `components/schedule/cards.jsx`.
+  Tasks and Meet Planner are merging (step 1 of 2, `docs/WORK_SCHEDULER.md` "Tasks and Meet Planner are merging"): a
+  task can carry `end_time`/`location`/`attendees` and is then a timed appointment, same as a meeting; an admin can
+  move every meeting into Tasks from Meet Planner (`POST /meets/merge-into-tasks`, archived not deleted,
+  `/meets/merge-into-tasks/undo` to reverse) — Meet Planner itself isn't retired until step 2.
 - Stock reception and delivery (`docs/STOCK_FLOW.md`): `goods_receipts` (one per issued PO, Expected → Arrived →
   Checked → Received, `_sync_grn`, `pages/GoodsReceipts.jsx`) and delivery challans (`delivery_by`) are workflow
   entities `goods_receipt` / `delivery_challan`; starter rules `tenancy.DEFAULT_RULES` make a task per step (due from a

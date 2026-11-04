@@ -9,6 +9,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import ArchitectPicker from "@/components/ArchitectPicker";
 import { googleCalendarUrl, meetTimeProblem } from "@/lib/calendar";
+import { useAuth } from "@/context/AuthContext";
 
 const REMIND = [["", "No reminder"], [0, "At the time"], [5, "5 minutes before"], [10, "10 minutes before"],
   [15, "15 minutes before"], [30, "30 minutes before"], [60, "1 hour before"], [120, "2 hours before"]];
@@ -28,12 +29,15 @@ function startOfWeek(d) {
 }
 
 export default function Meets() {
+  const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
   const [rows, setRows] = useState([]);
   const [weekStart, setWeekStart] = useState(() => startOfWeek(new Date()));
   const [view, setView] = useState("week"); // week / list
   const [show, setShow] = useState(false);
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [merging, setMerging] = useState(false);
   const empty = { title: "", date: todayIST(), start_time: "10:00", end_time: "11:00", location: "", with_person: "", ref_type: "Customer", ref_name: "", agenda: "", status: "Scheduled", attendees: [], customer_id: "", project_id: "", architect_id: "", remind_minutes: 15 };
   const [form, setForm] = useState(empty);
 
@@ -127,6 +131,32 @@ export default function Meets() {
   };
   const remove = async (id) => { if (!window.confirm("Delete meeting?")) return; await api.delete(`/meets/${id}`); load(); };
 
+  // Tasks now carries end_time/location, so a meeting is just a timed task — move everything there in one go.
+  // Admin-only, reviewable first, and reversible with "Undo last merge" (the originals are archived, not deleted).
+  const mergeIntoTasks = async () => {
+    if (merging) return;
+    try {
+      const { data } = await api.get("/meets/merge-into-tasks/preview", { skipCache: true });
+      if (!data.count) { toast.success("Nothing to move — Meet Planner is already empty"); return; }
+      if (!window.confirm(`Move all ${data.count} meeting(s) into Tasks? They'll show there with their time, location and reminder. You can undo this right after.`)) return;
+      setMerging(true);
+      const { data: result } = await api.post("/meets/merge-into-tasks", {});
+      toast.success(`Moved ${result.merged} meeting(s) into Tasks`);
+      load();
+    } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't move meetings into Tasks"); }
+    finally { setMerging(false); }
+  };
+  const undoMerge = async () => {
+    if (merging || !window.confirm("Undo the last merge and bring these meetings back here?")) return;
+    setMerging(true);
+    try {
+      const { data } = await api.post("/meets/merge-into-tasks/undo", {});
+      toast.success(`Restored ${data.restored} meeting(s)`);
+      load();
+    } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't undo"); }
+    finally { setMerging(false); }
+  };
+
   const upcoming = useMemo(() => {
     const today = todayIST();
     return rows.filter((m) => m.date >= today).sort((a, b) => (a.date + a.start_time).localeCompare(b.date + b.start_time)).slice(0, 20);
@@ -150,6 +180,17 @@ export default function Meets() {
         }
       />
       <PlannerTabs />
+      {isAdmin && (
+        <div className="px-4 md:px-6 -mt-2 mb-3 flex flex-wrap items-center gap-2" data-testid="meets-merge-bar">
+          <span className="text-xs text-[var(--ink-3)]">Tasks can now hold a time, location and reminder too — the same thing a meeting is.</span>
+          <button type="button" className="btn-ghost text-xs disabled:opacity-50" disabled={merging} onClick={mergeIntoTasks} data-testid="meets-merge">
+            {merging ? "Working…" : "Move all meetings into Tasks"}
+          </button>
+          <button type="button" className="btn-ghost text-xs disabled:opacity-50" disabled={merging} onClick={undoMerge} data-testid="meets-merge-undo">
+            Undo last merge
+          </button>
+        </div>
+      )}
       <div className="p-4 md:p-6" data-testid="meets-page">
         {view === "week" ? (
           <>

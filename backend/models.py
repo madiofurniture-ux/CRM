@@ -667,6 +667,12 @@ class TaskBase(BaseModel):
     architect_name: Optional[str] = ""
     notes: Optional[str] = ""
     done: bool = False
+    # Optional — turn a to-do into a timed appointment (what Meet Planner used to be for): due_time is then the
+    # start, end_time the end, and location/attendees are shown alongside, same as a meeting (normalize_task
+    # checks end_time is after due_time). A task with no end_time stays a plain to-do.
+    end_time: Optional[str] = ""
+    location: Optional[str] = ""
+    attendees: List[str] = []
     # Daily Planner fields — `date` is the day this task is planned for
     # (distinct from `due_date`, which is a deadline, not a plan slot).
     # `status` is the richer state Daily Planner needs; `done` stays the

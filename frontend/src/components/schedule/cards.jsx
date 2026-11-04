@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { fmtDate, todayIST, isoDateIST } from "@/lib/format";
-import { CheckCircle2, Circle, PackageCheck, Truck, AlertTriangle } from "lucide-react";
+import { CheckCircle2, Circle, PackageCheck, Truck, AlertTriangle, MapPin } from "lucide-react";
 
 /** Cards and helpers shared by the Work Scheduler and the Daily Planner (docs/WORK_SCHEDULER.md). */
 export const PRIORITIES = ["Urgent", "High", "Medium", "Low"];
@@ -48,10 +48,14 @@ export function TaskCard({ task, onOpen, onToggle, onDragStart, showTime = false
       </button>
       <button type="button" onClick={() => onOpen(task)} className="text-left min-w-0 flex-1">
         <span className={`block leading-snug break-words ${done ? "line-through text-[var(--ink-3)]" : "text-[var(--ink-1,#0F172A)]"}`}>
-          {showTime && task.time ? <span className="font-semibold mr-1">{task.time}</span> : null}{task.title}
+          {showTime && task.time ? <span className="font-semibold mr-1">{task.time}{task.end_time ? `–${task.end_time}` : ""}</span> : null}{task.title}
         </span>
-        {(task.linked_entity_name || carried) && (
-          <span className="block text-[10px] text-[var(--ink-3)] truncate">{carried ? "Carried to a later day" : task.linked_entity_name}</span>
+        {(task.location || task.linked_entity_name || carried) && (
+          <span className="flex items-center gap-1 text-[10px] text-[var(--ink-3)] truncate">
+            {carried ? "Carried to a later day" : (
+              <>{task.location && <MapPin size={9} className="shrink-0" />}{[task.location, task.linked_entity_name].filter(Boolean).join(" · ")}</>
+            )}
+          </span>
         )}
       </button>
     </div>

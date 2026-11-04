@@ -5,7 +5,7 @@ import PlannerTabs from "@/components/PlannerTabs";
 import StageBadge from "@/components/StageBadge";
 import api from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
-import { Check, Calendar, User, Trash2, X, Pencil, FolderKanban, Search } from "lucide-react";
+import { Check, Calendar, User, Trash2, X, Pencil, FolderKanban, Search, MapPin, CalendarPlus } from "lucide-react";
 import { toast } from "sonner";
 import { Link, useSearchParams } from "react-router-dom";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
@@ -13,6 +13,7 @@ import StaffPicker from "@/components/StaffPicker";
 import PicklistSelect from "@/components/PicklistSelect";
 import SearchSelect from "@/components/SearchSelect";
 import { useTenantConfig } from "@/context/TenantConfigContext";
+import { googleCalendarUrl, meetTimeProblem } from "@/lib/calendar";
 
 const REMIND = [["", "No reminder"], [0, "At the time"], [5, "5 minutes before"], [10, "10 minutes before"],
   [15, "15 minutes before"], [30, "30 minutes before"], [60, "1 hour before"], [120, "2 hours before"]];
@@ -29,7 +30,7 @@ export default function Tasks() {
   const { divisions } = useTenantConfig();
   const [show, setShow] = useState(false);
   const [saving, setSaving] = useState(false);
-  const empty = { title: "", priority: "Medium", due_date: todayIST(), due_time: "", remind_minutes: 15, assigned_to: "", category: "General", division: "", notes: "", done: false,
+  const empty = { title: "", priority: "Medium", due_date: todayIST(), due_time: "", end_time: "", location: "", remind_minutes: 15, assigned_to: "", category: "General", division: "", notes: "", done: false,
                   customer_id: "", project_id: "", ref: "", ref_type: "", linked_entity_name: "", architect_id: "", architect_name: "" };
   const [form, setForm] = useState(empty);
   const [linkMode, setLinkMode] = useState("customer");
@@ -100,6 +101,8 @@ export default function Tasks() {
   };
   const save = async () => {
     if (saving) return;
+    const timeProblem = meetTimeProblem(form.due_time, form.end_time);
+    if (timeProblem) { toast.error(timeProblem); return; }
     setSaving(true);
     try {
       if (editing) { await api.put(`/tasks/${editing.id}`, { ...editing, ...form }); toast.success("Task updated"); }
@@ -168,8 +171,9 @@ export default function Tasks() {
                   <div className={`text-sm font-medium ${t.done ? "line-through text-[var(--ink-3)]" : "text-[var(--ink)]"}`}>{t.title}</div>
                   <div className="flex flex-wrap items-center gap-3 mt-1.5 text-[11px] text-[var(--ink-3)]">
                     <span className={`flex items-center gap-1 ${overdue ? "text-[var(--danger)] font-semibold" : ""}`}>
-                      <Calendar size={11} />{fmtDate(t.due_date)}{t.due_time ? `, ${t.due_time}` : ""}{t.due_time && t.remind_minutes != null ? " · reminder on" : ""}
+                      <Calendar size={11} />{fmtDate(t.due_date)}{t.due_time ? `, ${t.due_time}${t.end_time ? `–${t.end_time}` : ""}` : ""}{t.due_time && t.remind_minutes != null ? " · reminder on" : ""}
                     </span>
+                    {t.location && <span className="flex items-center gap-1"><MapPin size={11} />{t.location}</span>}
                     {t.assigned_to && <span className="flex items-center gap-1"><User size={11} />{t.assigned_to}</span>}
                     <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--ink-2)]">{t.category}</span>
                     {t.division && <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--ink-2)]">{t.division}</span>}
@@ -179,6 +183,13 @@ export default function Tasks() {
                   </div>
                 </div>
                 <StageBadge stage={t.priority} />
+                {t.end_time && googleCalendarUrl({ title: t.title, date: t.due_date, start_time: t.due_time, end_time: t.end_time, location: t.location, agenda: t.notes }) && (
+                  <a href={googleCalendarUrl({ title: t.title, date: t.due_date, start_time: t.due_time, end_time: t.end_time, location: t.location, agenda: t.notes })}
+                     target="_blank" rel="noopener noreferrer" title="Add to Google Calendar" aria-label={`Add ${t.title} to Google Calendar`}
+                     className="p-1.5 rounded-md hover:bg-[var(--surface-2)] text-[var(--brand)]" data-testid={`task-gcal-${t.id}`}>
+                    <CalendarPlus size={13} />
+                  </a>
+                )}
                 <button onClick={() => openEdit(t)} aria-label={`Edit task ${t.title}`} className="p-1.5 rounded-md hover:bg-[var(--surface-2)] text-[var(--ink-2)]" data-testid={`task-edit-${t.id}`}><Pencil size={13} /></button>
                 <button onClick={() => remove(t.id)} aria-label={`Delete task ${t.title}`} className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={13} /></button>
               </div>
@@ -265,6 +276,20 @@ export default function Tasks() {
                   <input type="time" value={form.due_time || ""} onChange={(e) => setForm({ ...form, due_time: e.target.value })} className="w-28 px-2 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" aria-label="Due time" data-testid="task-due-time" />
                 </div>
               </div>
+              <div className="col-span-2 sm:col-span-1">
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Ends at (optional — makes this a timed appointment)</label>
+                <input type="time" value={form.end_time || ""} onChange={(e) => setForm({ ...form, end_time: e.target.value })} className="w-28 px-2 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" aria-label="End time" data-testid="task-end-time" />
+                {meetTimeProblem(form.due_time, form.end_time) && (
+                  <div className="text-[11px] text-[var(--danger)] mt-1" role="alert" data-testid="task-time-error">{meetTimeProblem(form.due_time, form.end_time)}</div>
+                )}
+              </div>
+              {form.end_time && (
+                <div className="col-span-2">
+                  <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Location</label>
+                  <input value={form.location || ""} onChange={(e) => setForm({ ...form, location: e.target.value })}
+                         className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="task-location" />
+                </div>
+              )}
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Remind me</label>
                 <select value={form.remind_minutes ?? ""} disabled={!form.due_time}
@@ -281,7 +306,7 @@ export default function Tasks() {
             </div>
             <div className="px-5 py-4 border-t flex justify-end gap-2">
               <button className="btn-ghost" onClick={close}>Cancel</button>
-              <button className="btn-primary disabled:opacity-60" onClick={save} disabled={saving || !form.title.trim()} data-testid="task-save">{saving ? "Saving…" : editing ? "Save" : "Create"}</button>
+              <button className="btn-primary disabled:opacity-60" onClick={save} disabled={saving || !form.title.trim() || !!meetTimeProblem(form.due_time, form.end_time)} data-testid="task-save">{saving ? "Saving…" : editing ? "Save" : "Create"}</button>
             </div>
           </div>
         </div>
