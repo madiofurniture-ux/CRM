@@ -9230,7 +9230,14 @@ PICKLIST_COMPANY_DEFAULTS = {
         "dw_categories": ["Sliding Window – 2 Panel", "Sliding Window – 3/4 Panel", "Opening / Casement Window",
                           "Opening + Fixed Glass", "Fixed Window", "Ventilation", "Sliding Door",
                           "Slide & Fold / Bi-Fold", "Casement / Hinged Door"],
-        "map_finishes": ["Cimento - WS", "Travertine Cimento WS"],
+        # MAP texture price list (low to high), Nov 2026. "Cimento - WS" and "Travertine Cimento WS" (the
+        # original two) are kept: this list is also strict for Architect Studio's finish_type attribute
+        # (studio_catalogue.py), where dropping them would refuse real products already saved with one.
+        "map_finishes": ["Lime Wash", "Pearl Dazzle", "Stucco Marbre", "Marmarino", "Silcol", "Oyster",
+                         "2D Metallic", "Pearl Polo", "Cimento", "Aar Coat (LC)", "Stencils Without Embose",
+                         "Lime Wash Premium", "Stencils with Embose", "Sculp Paste (Stone Effect)",
+                         "Patina Effect", "Rust Effect", "Gold / Silver Leafing Art",
+                         "Cimento - WS", "Travertine Cimento WS"],
     },
 }
 # (collection, field) -> picklist checked on save.
