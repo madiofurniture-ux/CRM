@@ -154,6 +154,15 @@ had just created themselves. `normalize_quote_template` now defaults `by_user` t
 when left blank (never on an edit), the same way a new Task defaults `assigned_to`. Tests:
 `backend/tests/test_quote_prepared_by.py`.
 
+## Payment Schedule was missing from the PDF whenever a quote had only one stage (2026-11-04)
+
+MADIO's own payment plans have a single "100% advance" stage for quotes up to ₹1,00,000 (D&W, Furniture) or
+always (MAP). The branded PDF's Payment Schedule box only printed when the resolved schedule had **more than
+one** stage (`len(schedule) > 1`), silently dropping it from the document the customer signs for the common
+single-stage case — while the Quote Workspace itself always shows the card (`ws.payment_schedule.length > 0`).
+Fixed in `quote_pdf.render` (`if schedule:`, matching the function's own docstring — "printed when it has
+stages"). Tests: `backend/tests/test_quote_branding.py::test_payment_schedule_prints_even_with_a_single_stage`.
+
 ## Choosing products by picture (2026-10-19)
 
 `components/ProductGallery.jsx`: a picture grid of stock items ("Stock items") or Virtual Catalogue products ("Made to

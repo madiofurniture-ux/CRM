@@ -388,7 +388,7 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
         story += [Spacer(1, 5 * mm), t]
 
     # ── payment schedule ── (the division's terms in rupees for this quote)
-    if schedule and len(schedule) > 1:
+    if schedule:
         prow = [[P("<b>PAYMENT SCHEDULE</b>", head), "", ""]]
         prow += [[P(e(x.get("label"))), P(f"{float(x.get('pct') or 0):g}%", centre), P(inr(x.get("amount")), right_b)]
                  for x in schedule]
