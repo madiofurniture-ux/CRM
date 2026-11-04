@@ -297,6 +297,22 @@ def test_map_area_includes_wastage():
     assert lc.calc_line({"qty": 113, "rate": 220, "wastage_pct": 10})["amount"] == 24860   # typed area stays as typed
 
 
+def test_map_finishes_default_list_is_the_full_texture_price_list():
+    """Nov 2026: MADIO's 17-texture price list (low to high selling price) added to the original two
+    ("Cimento - WS", "Travertine Cimento WS"), kept because the same list is also strict for Architect
+    Studio's finish_type attribute (studio_catalogue.py) — dropping them would refuse real products
+    already saved with one. The quote line's own Finish field (quotation_templates.MAP_SPEC_FIELDS)
+    is NOT strict, so this is only its suggested list; an older quotation's text is never re-checked."""
+    finishes = server.PICKLIST_COMPANY_DEFAULTS["madio"]["map_finishes"]
+    assert finishes == ["Lime Wash", "Pearl Dazzle", "Stucco Marbre", "Marmarino", "Silcol", "Oyster",
+                        "2D Metallic", "Pearl Polo", "Cimento", "Aar Coat (LC)", "Stencils Without Embose",
+                        "Lime Wash Premium", "Stencils with Embose", "Sculp Paste (Stone Effect)",
+                        "Patina Effect", "Rust Effect", "Gold / Silver Leafing Art",
+                        "Cimento - WS", "Travertine Cimento WS"]
+    assert len(finishes) == len(set(finishes)) == 19                   # no duplicates
+    assert not any(f["key"] == "finish" and f.get("strict") for f in qt.MAP_SPEC_FIELDS)
+
+
 # ── totals follow the lines ────────────────────────────────────────────────
 def test_stored_totals_follow_line_changes_and_recheck_the_discount():
     async def go():
