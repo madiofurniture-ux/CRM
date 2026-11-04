@@ -132,3 +132,35 @@ def test_gallery_paging_source_and_in_stock(db):
     assert skus(run(lookup(source="stock", limit=2, offset=2, user=ADMIN))) == ["MF-1"]
     assert skus(run(lookup(source="virtual", user=ADMIN))) == ["MV-0001"]
     assert set(skus(run(lookup(in_stock=True, user=ADMIN)))) == {"MF-1", "MF-2"}             # no made-to-order, no zero stock
+
+
+def test_division_keeps_a_quotes_own_division_and_leaves_untagged_stock_visible(db):
+    """A Furniture quotation's product search shouldn't offer D&W aluminium or MAP texture as a line. MF-1/2/3
+    and MV-0001 (the shared fixture above) carry no division at all, same as a real item added through the
+    Inventory page (no Division field there) — they must stay visible to every division rather than vanish once
+    filtering exists. A Virtual Catalogue item is always division-tagged at import, so it's held to the filter
+    strictly: MV-0001 (untagged) drops out of every division-filtered result, same as a tagged one from another
+    division would."""
+    run(db.inventory.insert_many([
+        {"id": "fn1", "tenant_id": "acme", "sku": "MF-9", "name": "Tagged Recliner", "division": "Furniture",
+         "qty": 2, "mrp": 8000.0, "cost": 3000.0},
+        {"id": "dw1", "tenant_id": "acme", "sku": "DW-1", "name": "Aluminium Sliding Window", "division": "D&W",
+         "qty": 2, "mrp": 5000.0, "cost": 2000.0},
+        {"id": "map1", "tenant_id": "acme", "sku": "MP-1", "name": "Cimento Finish", "division": "MAP",
+         "qty": 2, "mrp": 500.0, "cost": 200.0},
+    ]))
+    run(db.virtual_items.insert_one(
+        {"id": "v2", "tenant_id": "acme", "sku": "MV-0002", "name": "Madio Slim 26 Profile", "division": "D&W",
+         "status": "Active", "mrp": 4000.0}))
+    furniture = set(skus(run(lookup(division="Furniture", user=ADMIN))))
+    assert furniture == {"MF-1", "MF-2", "MF-3", "MF-9"}                 # D&W / MAP (tagged) left out; untagged stock stays
+    assert "MV-0001" not in furniture and "MV-0002" not in furniture     # Virtual Catalogue is strict either way
+    dw = set(skus(run(lookup(division="D&W", user=ADMIN))))
+    assert dw == {"DW-1", "MV-0002", "MF-1", "MF-2", "MF-3"}             # its own item, plus the untagged stock
+    assert "MF-9" not in dw and "MV-0001" not in dw
+    assert set(skus(run(lookup(division="MAP", user=ADMIN)))) == {"MP-1", "MF-1", "MF-2", "MF-3"}
+    # No division given: unfiltered, same as before this existed.
+    all_skus = skus(run(lookup(user=ADMIN)))
+    assert "DW-1" in all_skus and "MP-1" in all_skus and "MV-0002" in all_skus
+    # A division alias normalises the same way the quotation presets do.
+    assert set(skus(run(lookup(division="dw", user=ADMIN)))) == dw
