@@ -182,3 +182,24 @@ Sheet, to bring in leads) leaves the CRM with almost no stock. That happened on 
   - `dry_run: true` reports what would happen; the screen shows that first and asks for RESTORE STOCK.
   - Running it again adds nothing twice.
 Tests: `backend/tests/test_restore_stock.py`.
+
+## Pulling just the new leads and quotations off the AF Sheet, without a go-live load (2026-11-04)
+
+Admin → Go-live Data reads the AF Sheet's Visitors/MF Quotes tabs too, but a load **archives and replaces**
+the company's business data — the right tool for the original go-live, wrong for topping up with whatever the
+Furniture team has logged since (see the stock-wipe incident above: a load made from only this file leaves
+almost everything else looking empty). `backend/tools/import_af_sheet_log.py` is additive-only instead: for
+each sheet row it skips anything already in the CRM (a Lead or Customer with that phone; a Quote with that
+exact `quote_no`) and creates the rest through the app's own `POST /leads` / `POST /quotes` / `POST
+/quote-lines` handlers — so tenancy, phone uniqueness and validation all run exactly as they would from the
+New Lead / New Quotation form. A quotation row becomes a Quote with ONE quote line carrying the sheet's
+Ticket Value as a summary amount (the sheet has no itemized products). Division is guessed from the sheet's
+free-text Requirement column (a simpler heuristic than this file's own `division_of()` — defaults to Furniture
+for anything not clearly D&W/MAP). Dry-run by default; `--commit` to write. Tests:
+`backend/tests/test_af_sheet_import.py`.
+
+**`backend/tools/load_af_sheet.py` and `backend/tools/migrate_from_sheets.py` must never be run again** — both
+write straight to MongoDB and skip `tenancy.stamp()` entirely, so every document they create has no
+`tenant_id` and is permanently invisible to the app (`tenancy.scope` "fails closed"). `load_af_sheet.py` is
+confirmed to have been run for real at some point. `backend/tools/find_tenantless_docs.py` is a read-only
+check for exactly this — counts and non-identifying samples per collection, no writes.

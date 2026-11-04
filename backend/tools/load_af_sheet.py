@@ -1,4 +1,12 @@
 """
+** DO NOT RUN THIS AGAIN (2026-11-04) ** — it writes documents with no `tenant_id`. Every query in this app
+goes through tenancy.scope(), which "fails closed": a document with no tenant_id matches nothing and is
+permanently invisible to the real CRM — a prior real run of this script is confirmed to have left exactly
+that behind (see backend/tools/find_tenantless_docs.py to find and review them; nothing here deletes them
+automatically). For pulling new rows from the sheet, use backend/tools/import_af_sheet_log.py instead — it
+goes through the app's own POST /leads, /quotes, /quote-lines handlers, so tenancy, phone/quote_no dedup and
+validation all behave exactly as the real forms do.
+
 Load the latest operational workbook (AF Sheet.xlsx) into MongoDB Atlas and stamp
 the Indian Financial Year on every record.
 
