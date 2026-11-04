@@ -143,6 +143,17 @@ top of an MRP that already includes it. Now (`_form_lines_to_quote_lines`, run a
 Quotations saved the old way are converted the next time they are saved; until then their PDF prints the products
 from the old fields. Tests: `backend/tests/test_quote_form_lines.py`.
 
+## A new quote is prepared by its creator unless given (2026-11-04)
+
+The "Prepared by" field isn't on the Quotations form's create modal, so a brand-new quote's `by_user` was left
+`""`. For a Role-scoped (non-admin, scope "own"/"team") salesperson, that broke saving straight away: converting
+the form's `line_items` into real `quote_lines` (above) goes through the normal `/quote-lines` route, which scopes
+the write to quotes whose `by_user` is in the creator's own/team owners — a blank `by_user` is never in that list
+(only `leads` treats unassigned as in scope), so every line failed with "Quote not found" on a quote that person
+had just created themselves. `normalize_quote_template` now defaults `by_user` to the creator's name on create
+when left blank (never on an edit), the same way a new Task defaults `assigned_to`. Tests:
+`backend/tests/test_quote_prepared_by.py`.
+
 ## Choosing products by picture (2026-10-19)
 
 `components/ProductGallery.jsx`: a picture grid of stock items ("Stock items") or Virtual Catalogue products ("Made to

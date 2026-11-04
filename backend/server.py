@@ -3513,6 +3513,15 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
     (create only — never overwrites sections a user is actively editing),
     then recomputes financial_summary from whatever sections the write
     carries, so every save's totals are server-derived."""
+    if existing is None and not str(doc.get("by_user") or "").strip():
+        # Prepared-by on save: a new quote is the creator's unless given — otherwise a Role-scoped
+        # (non-admin) creator can't even add their own line items to it. The Quotations form's "Prepared
+        # by" field is optional and left blank more often than not; normalize_quote_line (run right after,
+        # converting the form's line_items into real quote_lines) scopes each line write to quotes whose
+        # by_user is in the creator's own/team owners — a blank by_user is never in that list, so every
+        # line failed with "Quote not found" even though the quote had just been created by that same
+        # person. See docs/QUOTATIONS.md "A new quote is prepared by its creator unless given".
+        doc["by_user"] = user.get("name", "")
     _guard_quote_approval(doc, existing)
     if "lost_note" in doc and doc["lost_note"] is not None:
         doc["lost_note"] = str(doc["lost_note"]).strip()[:500]
