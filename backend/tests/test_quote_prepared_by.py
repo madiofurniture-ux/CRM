@@ -1,0 +1,88 @@
+"""A new quotation's "Prepared by" (by_user) is optional on the Quotations form and is left blank more often
+than not. A Role-scoped (non-admin, scope "own") salesperson who does that used to get "Quote not found" while
+the form tried to save their own line items: _form_lines_to_quote_lines (server.py) converts the form's
+line_items into real quote_lines through the normal /quote-lines route, and normalize_quote_line scopes that
+write to quotes whose by_user is in the creator's own/team owners — a blank by_user is never in that list (only
+"leads" treats unassigned as in scope, UNASSIGNED_IN_SCOPE), so every line failed even though the quote had just
+been created by that same person. Fixed by defaulting by_user to the creator on create (normalize_quote_template),
+the same way Tasks default assigned_to. Over HTTP, same pattern as test_role_gates.py."""
+import asyncio
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from mongomock_motor import AsyncMongoMockClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import auth  # noqa: E402
+import server  # noqa: E402
+
+TENANT = server.DEFAULT_TENANT
+NOW = "2026-10-01T00:00:00+00:00"
+ACTIONS = ("view", "create", "edit", "delete", "approve", "export")
+
+
+def grant(module, *actions, scope="all"):
+    return {"module": module, **{a: a in actions for a in ACTIONS}, "scope": scope}
+
+
+async def _seed(db):
+    role = {"id": "role-rep-own", "tenant_id": TENANT, "name": "rep-own",
+            "permissions": [grant("quotes", "view", "create", "edit", scope="own")]}
+    user = {"id": "u-rep", "tenant_id": TENANT, "username": "rep", "name": "Rep", "role": "user",
+            "role_id": "role-rep-own", "pin_hash": "x", "icon": "RE", "color": "#333333", "pages": None,
+            "created_at": NOW}
+    await db.roles.insert_one(role)
+    await db.users.insert_one(user)
+
+
+@pytest.fixture()
+def world(monkeypatch):
+    db = AsyncMongoMockClient()["quote_prepared_by"]
+    monkeypatch.setattr(server, "db", db)
+    monkeypatch.setattr(server.app.state, "db", db)
+    asyncio.run(_seed(db))
+    return TestClient(server.app), db
+
+
+def _headers():
+    return {"Authorization": "Bearer " + auth.create_token("u-rep", "rep", "user")}
+
+
+FORM_PAYLOAD = {
+    "quote_no": "", "date": "2026-11-04", "customer": "ZZ Smoke Customer", "customer_id": "", "reference": "",
+    "phone": "9000000097", "division": "Furniture", "by_user": "", "stage": "Quoted", "value": 0, "other": 0,
+    "bank": 0, "mode": "Walk-in", "remarks": "", "terms": [],
+    "line_items": [{"name": "Sofa", "unit_price": 45000, "qty": 1, "discount_pct": 0, "total_amount": 45000}],
+}
+
+
+def test_a_rep_scoped_to_their_own_quotes_can_create_one_with_blank_prepared_by(world):
+    client, db = world
+    r = client.post("/api/quotes", json=FORM_PAYLOAD, headers=_headers())
+    assert r.status_code == 200, r.text
+    quote = r.json()
+    assert quote["by_user"] == "Rep"                              # defaulted to the creator, not left blank
+    lines = asyncio.run(db.quote_lines.find({"quote_id": quote["id"]}).to_list(10))
+    assert len(lines) == 1 and lines[0]["description"] == "Sofa"  # the form line actually saved, not dropped
+    stored = asyncio.run(db.quotes.find_one({"id": quote["id"]}))
+    assert stored["line_items"] == [] and stored["priced_by_lines"] is True   # converted, not left in the old shape
+
+
+def test_prepared_by_is_not_overwritten_when_given(world):
+    client, _db = world
+    r = client.post("/api/quotes", json={**FORM_PAYLOAD, "by_user": "Someone Else", "line_items": []},
+                     headers=_headers())
+    assert r.status_code == 200, r.text
+    assert r.json()["by_user"] == "Someone Else"
+
+
+def test_prepared_by_is_never_forced_on_an_edit(world):
+    client, db = world
+    created = client.post("/api/quotes", json={**FORM_PAYLOAD, "line_items": []}, headers=_headers()).json()
+    assert created["by_user"] == "Rep"
+    r = client.put(f"/api/quotes/{created['id']}", json={**created, "by_user": ""}, headers=_headers())
+    assert r.status_code == 200, r.text
+    assert r.json()["by_user"] == ""                               # an edit can still clear it; only create defaults it
