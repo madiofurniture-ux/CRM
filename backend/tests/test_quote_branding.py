@@ -265,3 +265,29 @@ def test_payment_schedule_prints_even_with_a_single_stage():
         text3 = _pdf_text((await server.quote_pdf("qp3", user=ADMIN)).body)
         assert "PAYMENT SCHEDULE" in text3 and "Advance with PO" in text3
     run(go())
+
+
+def test_customer_id_prints_on_the_bill_to_block_when_the_quote_is_linked():
+    """The printed quote's Bill To block showed the client's name but never their Customer ID (`customers.code`,
+    e.g. "C-0001"), even though the field is real and populated — unlike the Excel template's other placeholder
+    fields (Salesperson / P.O. Number / Ship Date / F.O.B. Point), which stay unused across every real sample."""
+    async def go():
+        db = server.db
+        await db.customers.insert_one({"id": "cu1", "tenant_id": "madio", "name": "Sumadhura Homes",
+                                       "code": "C-0042", "phone": "9000000001"})
+        await db.quotes.insert_one({"id": "qc1", "tenant_id": "madio", "quote_no": "AF-C1", "date": "2026-09-12",
+                                    "customer": "Sumadhura Homes", "customer_id": "cu1", "division": "Furniture",
+                                    "version": 1, "tax_pct": 18})
+        await db.quote_lines.insert_one({"id": "lc1", "tenant_id": "madio", "quote_id": "qc1", "version": 1,
+                                         "qty": 1, "rate": 10000, "created_at": "2026-09-12"})
+        text = _pdf_text((await server.quote_pdf("qc1", user=ADMIN)).body)
+        assert "Customer ID" in text and "C-0042" in text
+
+        # A quote with no linked customer record never prints the line at all.
+        await db.quotes.insert_one({"id": "qc2", "tenant_id": "madio", "quote_no": "AF-C2", "date": "2026-09-12",
+                                    "customer": "Walk-in", "division": "Furniture", "version": 1, "tax_pct": 18})
+        await db.quote_lines.insert_one({"id": "lc2", "tenant_id": "madio", "quote_id": "qc2", "version": 1,
+                                         "qty": 1, "rate": 10000, "created_at": "2026-09-12"})
+        text2 = _pdf_text((await server.quote_pdf("qc2", user=ADMIN)).body)
+        assert "Customer ID" not in text2
+    run(go())
