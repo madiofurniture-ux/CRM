@@ -39,3 +39,23 @@ test("a row typed on by model number shows it, and picking it passes it through"
   await act(async () => { row.click(); });
   expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ sku: "MF-0002", model_no: "AF-2203-C" }));
 });
+
+test("a division prop is sent along with the search, so a Furniture quote doesn't search D&W or MAP stock", async () => {
+  jest.useFakeTimers();
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.startsWith("/inventory/lookup") ? [] : {} }));
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<ProductPicker onPick={jest.fn()} filters={false} division="Furniture" />); });
+
+  const input = $("[data-testid=product-picker-input]");
+  await act(async () => {
+    input.dispatchEvent(new Event("focus"));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "chair");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { jest.advanceTimersByTime(300); });
+  await act(async () => { await Promise.resolve(); });
+
+  expect(api.get).toHaveBeenCalledWith(expect.stringContaining("division=Furniture"), { skipCache: true });
+});

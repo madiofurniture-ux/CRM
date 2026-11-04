@@ -5833,10 +5833,12 @@ def _lookup_words(q: str) -> list:
 @api.get("/inventory/lookup")
 async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", category: str = "", vendor: str = "",
                            colour: str = "", thumbs: bool = False, offset: int = 0, source: str = "",
-                           in_stock: bool = False, floor: str = "", user: dict = Depends(get_current_user)):
+                           in_stock: bool = False, floor: str = "", division: str = "",
+                           user: dict = Depends(get_current_user)):
     """Product picker for quotation and invoice lines: search by name, SKU, model, category, colour / finish or
     vendor code (vendor name too for those who may see it), narrowed by `category`, `vendor` (a vendor code),
-    `colour` and `floor` (the showroom floor an item stands on, its `location`); with live stock and quantity price
+    `colour`, `floor` (the showroom floor an item stands on, its `location`) and `division` (the quotation's own,
+    so a Furniture quote doesn't offer D&W aluminium or MAP texture as a line); with live stock and quantity price
     breaks; landing cost only for those allowed to see it."""
     await _require_product_lookup(user)
     see_vendor = _can_see_vendor_names(user)
@@ -5844,6 +5846,7 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
     exact = [x.strip() for x in str(skus or "").split(",") if x.strip()][:100]
     category, vendor, colour = (str(x or "").strip()[:60] for x in (category, vendor, colour))
     floor = lc.normalize_location(str(floor or "").strip()[:60])
+    division = quotation_templates.division_key(division) if str(division or "").strip() else ""
     fields = ["name", "sku", "model_no", "tally_name", "category", "material_finish", "vendor_code"] + \
         (["vendor"] if see_vendor else [])
     if exact:                                   # live stock for lines already on a document
@@ -5861,6 +5864,11 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
             clauses.append({"qty": {"$gt": 0}})
         if floor:
             clauses.append({"location": {"$regex": f"^{re.escape(floor)}$", "$options": "i"}})
+        if division:
+            # Items from before per-division tagging (no Division field on the Inventory form) carry no
+            # division and are shown to every division; one explicitly tagged for another is left out.
+            clauses.append({"$or": [{"division": {"$regex": f"^{re.escape(division)}$", "$options": "i"}},
+                                    {"division": {"$in": ["", None]}}]})
         query = {"$and": clauses} if clauses else {}
     # The picture gallery pages through one source at a time (stock / made to order) with `offset`.
     cap = max(1, min(int(limit or 20), 60 if thumbs else 50))
@@ -5882,6 +5890,10 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
                              for f in ("name", "sku", "category", "subtitle", "features")]} for w in words]
         if category:
             vclauses.append({"category": {"$regex": f"^{re.escape(category)}$", "$options": "i"}})
+        if division:
+            # Virtual Catalogue items are always division-tagged at import (vendor_catalogue.py), so this
+            # is strict, unlike stock's blank-tolerant filter above.
+            vclauses.append({"division": {"$regex": f"^{re.escape(division)}$", "$options": "i"}})
         vquery = {"sku": {"$in": exact}} if exact else {"status": {"$ne": "Archived"}, **({"$and": vclauses} if vclauses else {})}
         virtual = await db.virtual_items.find(tenancy.scope(vquery, "virtual_items", user),
                                               {"_id": 0, "images": 0}).sort("name", 1).skip(skip).to_list(cap)

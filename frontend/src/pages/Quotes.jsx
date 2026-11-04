@@ -551,6 +551,7 @@ export default function Quotes() {
                           autoFocus={idx === form.line_items.length - 1 && !item.sku && !item.name}
                           placeholder={item.sku ? `${item.sku} · search to change…` : "Search name, category, colour, vendor…"}
                           testId={`quote-line-${idx}-picker`}
+                          division={form.division}
                         />
                         {item.sku && (
                           <div className="mt-1 flex items-center gap-1 text-[10px] font-mono text-[var(--color-text-muted)]">
@@ -675,7 +676,7 @@ export default function Quotes() {
           </div>
         </div>
       )}
-    {gallery && <ProductGallery title="Choose products by picture" onClose={() => setGallery(false)} onAdd={addFromGallery} testId="quote-form-gallery-dialog" />}
+    {gallery && <ProductGallery title="Choose products by picture" onClose={() => setGallery(false)} onAdd={addFromGallery} testId="quote-form-gallery-dialog" division={form.division} />}
     </>
   );
 }

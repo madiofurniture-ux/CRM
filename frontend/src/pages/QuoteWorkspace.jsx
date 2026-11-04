@@ -352,7 +352,7 @@ export default function QuoteWorkspace() {
                     {groupNames.map((g) => <option key={g} value={g}>{g}</option>)}
                   </select>
                   <button onClick={addGroup} className="btn-ghost" data-testid="quote-add-group"><FolderPlus size={14} /> Add group</button>
-                  <ProductPicker onPick={addProduct} className="w-56 md:w-72" testId="quote-product-picker" />
+                  <ProductPicker onPick={addProduct} className="w-56 md:w-72" testId="quote-product-picker" division={q.division} />
                   <button onClick={() => setGallery(true)} disabled={busy} className="btn-ghost disabled:opacity-60" data-testid="quote-open-gallery">
                     <LayoutGrid size={14} /> Pictures
                   </button>
@@ -517,7 +517,7 @@ export default function QuoteWorkspace() {
 
         {tab === "attachments" && <AttachmentPanel entity="quote" itemId={q.id} />}
       </div>
-    {gallery && <ProductGallery title="Add products by picture" onClose={() => setGallery(false)} onAdd={addFromGallery} testId="quote-gallery" />}
+    {gallery && <ProductGallery title="Add products by picture" onClose={() => setGallery(false)} onAdd={addFromGallery} testId="quote-gallery" division={q.division} />}
     </>
   );
 }

@@ -10,10 +10,14 @@ let facetsCache = null;          // the filter choices change rarely: one fetch 
  * against name, SKU, model, category, colour / finish and vendor code (vendor name too for admin/accounts), and
  * the Category, Vendor and Colour filters narrow the list. Shows live stock (available = on hand − reserved) and
  * never cost; Virtual Catalogue products (MV- codes) show as made to order.
+ * `division`, when given (a quotation's own), keeps the list to that division's products — an untagged stock
+ * item (no Division field on the Inventory form) still shows to every division; a Virtual Catalogue item,
+ * always division-tagged at import, is held to it strictly.
  * `onPick(item)` gets the GET /inventory/lookup row.
  */
 export default function ProductPicker({ onPick, placeholder = "Search product, category, colour or vendor…",
-                                        testId = "product-picker", className = "", filters = true, autoFocus = false }) {
+                                        testId = "product-picker", className = "", filters = true, autoFocus = false,
+                                        division = "" }) {
   const [q, setQ] = useState("");
   const [rows, setRows] = useState([]);
   const [open, setOpen] = useState(false);
@@ -39,13 +43,14 @@ export default function ProductPicker({ onPick, placeholder = "Search product, c
       setLoading(true);
       const params = new URLSearchParams({ q: q.trim(), limit: "25" });
       Object.entries(f).forEach(([k, v]) => v && params.set(k, v));
+      if (division) params.set("division", division);
       api.get(`/inventory/lookup?${params.toString()}`, { skipCache: true })
         .then(({ data }) => setRows(Array.isArray(data) ? data : []))
         .catch(() => setRows([]))
         .finally(() => setLoading(false));
     }, 250);
     return () => clearTimeout(timer.current);
-  }, [q, open, f]);
+  }, [q, open, f, division]);
 
   // In a form that scrolls (the quotation form on a phone), bring the results into view instead of leaving them
   // below the fold or under a sticky footer.

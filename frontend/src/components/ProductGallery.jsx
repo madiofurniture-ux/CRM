@@ -12,8 +12,9 @@ let facetsCache = null;
  * order) with their thumbnails. Every word typed is matched against name, SKU, model, category, colour / finish and
  * vendor code; the chips and selects narrow it. Tap cards to select them, set quantities, then "Add".
  * `onAdd([{ item, qty }])` gets GET /inventory/lookup rows (never cost unless the person may see it).
+ * `division`, when given (a quotation's own), keeps the grid to that division's products — see ProductPicker.
  */
-export default function ProductGallery({ onClose, onAdd, title = "Choose products", testId = "product-gallery" }) {
+export default function ProductGallery({ onClose, onAdd, title = "Choose products", testId = "product-gallery", division = "" }) {
   const [source, setSource] = useState("stock");          // stock | virtual
   const [q, setQ] = useState("");
   const [f, setF] = useState({ category: "", vendor: "", colour: "" });
@@ -44,6 +45,7 @@ export default function ProductGallery({ onClose, onAdd, title = "Choose product
     const params = new URLSearchParams({ q: q.trim(), limit: String(PAGE), offset: String(offset), thumbs: "true", source });
     Object.entries(f).forEach(([k, v]) => v && params.set(k, v));
     if (inStock && source === "stock") params.set("in_stock", "true");
+    if (division) params.set("division", division);
     setLoading(true);
     return api.get(`/inventory/lookup?${params.toString()}`, { skipCache: true })
       .then(({ data }) => {
@@ -60,7 +62,7 @@ export default function ProductGallery({ onClose, onAdd, title = "Choose product
     clearTimeout(timer.current);
     timer.current = setTimeout(() => fetchPage(0), 250);
     return () => clearTimeout(timer.current);
-  }, [q, f, inStock, source]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [q, f, inStock, source, division]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggle = (item) => setPicked((p) => {
     const next = { ...p };

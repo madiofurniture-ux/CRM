@@ -125,6 +125,13 @@ whose choices come from `GET /inventory/lookup/facets`. Virtual Catalogue items 
 lines too, and are left out when a vendor is chosen (they carry MADIO codes). The quotation form no longer loads the
 whole inventory into a dropdown.
 
+The quote's own division is passed as `division` (both the New Quotation form and the Quote Workspace, in
+`ProductPicker`/`ProductGallery`), so a Furniture quote doesn't offer D&W aluminium or MAP texture as a line (Nov
+2026). A stock item carries `division` but the Inventory form has no Division field to set it, so most items
+(and every one from before this existed) have none — those stay visible to every division rather than vanish; one
+explicitly tagged for another division is left out. A Virtual Catalogue item is always division-tagged at import
+(`vendor_catalogue.py`), so it's held to the filter strictly. Tests: `backend/tests/test_product_search.py`.
+
 ## Quotations form lines are priced lines (2026-10-19)
 
 The Quotations page form (New / Edit Quotation) used to keep its products in `quote.line_items` in its own shape
