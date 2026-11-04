@@ -218,3 +218,50 @@ def test_picture_price_list_prints_mrp_beside_the_offer_price(monkeypatch):
         with pytest.raises(server.HTTPException):
             await server.normalize_quote_template({"print_layout": "poster"}, {"id": "q7"}, ADMIN)
     run(go())
+
+
+def _pdf_text(body: bytes) -> str:
+    import io
+    from pypdf import PdfReader
+    return "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(body)).pages)
+
+
+def test_payment_schedule_prints_even_with_a_single_stage():
+    """A quote whose plan resolves to one stage (every MAP quote; a D&W or Furniture quote up to ₹1,00,000) still
+    has payment terms worth printing — the PDF used to skip the section whenever there was only one stage
+    (`len(schedule) > 1`), silently dropping it from the document the customer signs even though the Quote
+    Workspace itself always shows it (`ws.payment_schedule.length > 0`)."""
+    async def go():
+        db = server.db
+        # D&W, below the ₹1,00,000 tier: single "100% advance with confirmed order" stage.
+        await db.quotes.insert_one({"id": "qp1", "tenant_id": "madio", "quote_no": "AF-P1", "date": "2026-09-12",
+                                    "customer": "Small Order", "division": "D&W", "version": 1, "tax_pct": 18})
+        await db.quote_lines.insert_one({"id": "lp1", "tenant_id": "madio", "quote_id": "qp1", "version": 1,
+                                         "dim_unit": "mm", "w": 1000, "h": 1000, "qty": 1, "rate": 650,
+                                         "created_at": "2026-09-12"})
+        ws1 = await server.quote_workspace("qp1", user=ADMIN)
+        assert len(ws1["payment_schedule"]) == 1                     # confirms this is the single-stage case
+        text1 = _pdf_text((await server.quote_pdf("qp1", user=ADMIN)).body)
+        assert "PAYMENT SCHEDULE" in text1 and "Advance with confirmed order" in text1
+
+        # MAP: always a single "Before delivery" stage, whatever the value.
+        await db.quotes.insert_one({"id": "qp2", "tenant_id": "madio", "quote_no": "AF-P2", "date": "2026-09-12",
+                                    "customer": "MAP Order", "division": "MAP", "version": 1, "tax_pct": 18})
+        await db.quote_lines.insert_one({"id": "lp2", "tenant_id": "madio", "quote_id": "qp2", "version": 1,
+                                         "qty": 500, "rate": 95, "created_at": "2026-09-12"})
+        ws2 = await server.quote_workspace("qp2", user=ADMIN)
+        assert len(ws2["payment_schedule"]) == 1
+        text2 = _pdf_text((await server.quote_pdf("qp2", user=ADMIN)).body)
+        assert "PAYMENT SCHEDULE" in text2 and "Before delivery" in text2
+
+        # The multi-stage case (already covered elsewhere) still prints.
+        await db.quotes.insert_one({"id": "qp3", "tenant_id": "madio", "quote_no": "AF-P3", "date": "2026-09-12",
+                                    "customer": "Big Order", "division": "D&W", "version": 1, "tax_pct": 18})
+        await db.quote_lines.insert_one({"id": "lp3", "tenant_id": "madio", "quote_id": "qp3", "version": 1,
+                                         "dim_unit": "mm", "w": 3000, "h": 3000, "qty": 10, "rate": 650,
+                                         "created_at": "2026-09-12"})
+        ws3 = await server.quote_workspace("qp3", user=ADMIN)
+        assert len(ws3["payment_schedule"]) == 3
+        text3 = _pdf_text((await server.quote_pdf("qp3", user=ADMIN)).body)
+        assert "PAYMENT SCHEDULE" in text3 and "Advance with PO" in text3
+    run(go())
