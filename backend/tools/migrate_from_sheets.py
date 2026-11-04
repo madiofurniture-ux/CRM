@@ -1,4 +1,12 @@
 """
+** DO NOT RUN THIS AGAIN (2026-11-04) ** — it writes (and, on a matching natural key, UPDATES) documents with
+no `tenant_id`. Every query in this app goes through tenancy.scope(), which "fails closed": a document with
+no tenant_id matches nothing and is permanently invisible to the real CRM. See
+backend/tools/find_tenantless_docs.py to find and review anything a past run of this left behind. This was a
+one-time bootstrap off the old "Emergent" prototype's Google-Sheets backend — if you need more recent rows
+from the Furniture team's own "AF Sheet" log, that's a different source entirely; use
+backend/tools/import_af_sheet_log.py, which goes through the app's own create routes.
+
 Migrate the LIVE business data out of the Google Sheets backend into MongoDB Atlas.
 
 Why
