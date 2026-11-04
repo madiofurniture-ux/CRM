@@ -19,7 +19,7 @@ The formats follow MADIO's own quotations:
 | GST | GST @ 18% on taxable value + transport | GST 18% on the value after discount | "GST (18%) Extra" — not in the printed total |
 | Closing line | NET AMOUNT PAYABLE (rounded to ₹100) | TOTAL | GRAND TOTAL (before GST) |
 | Validity | 3 days (aluminium prices) | 7 days | 30 days (CRM default) |
-| Payment schedule | > ₹1,00,000: 70% with PO, 20% before dispatch, 10% after delivery; else 100% advance | > ₹1,00,000: 70% with PO, 30% before dispatch; else 100% before dispatch | 100% before delivery |
+| Payment schedule | > ₹1,00,000: 70% with PO, 20% before dispatch, 10% after delivery; else 100% advance | > ₹1,00,000: 80% with PO, 20% before dispatch; else 100% before dispatch | 100% before delivery |
 | Extras | Project summary, executive highlights ("integrates {glass} as requested" from the lines' glass), aluminium 6063 rate term | Bank details | Area includes wastage (wastage % per line) |
 
 ## Calculations (`lifecycle.py`)
@@ -169,6 +169,13 @@ one** stage (`len(schedule) > 1`), silently dropping it from the document the cu
 single-stage case — while the Quote Workspace itself always shows the card (`ws.payment_schedule.length > 0`).
 Fixed in `quote_pdf.render` (`if schedule:`, matching the function's own docstring — "printed when it has
 stages"). Tests: `backend/tests/test_quote_branding.py::test_payment_schedule_prints_even_with_a_single_stage`.
+
+## Furniture's payment split above ₹1,00,000 corrected to 80/20 (2026-11-04)
+
+The Furniture preset's `payment_plans` and terms text said 70% advance with PO / 30% before dispatch for orders
+above ₹1,00,000, but MADIO's real Furniture quotes (Sumadhura Homes, Elementz, Jul 2026) run 80% / 20%. Corrected
+in `COMPANY_PRESETS["madio"]["Furniture"]` (both the `payment_plans` stages and the matching terms line). The
+₹1,00,000-and-below tier (100% before dispatch/delivery) and every other division are unchanged.
 
 ## Choosing products by picture (2026-10-19)
 

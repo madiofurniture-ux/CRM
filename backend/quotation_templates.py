@@ -322,9 +322,10 @@ COMPANY_PRESETS = {
         "Furniture": {
             "name": "Madio Furniture", "logo": "furniture.png", "tagline": "Madio Furniture",
             "validity_days": 7,
+            # 80% advance with PO, 20% before dispatch above ₹1,00,000 (Sumadhura Homes / Elementz quotes, Jul 2026).
             "payment_plans": [
-                {"above": 100000, "stages": [{"label": "Advance with PO", "pct": 70},
-                                             {"label": "Before dispatch", "pct": 30}]},
+                {"above": 100000, "stages": [{"label": "Advance with PO", "pct": 80},
+                                             {"label": "Before dispatch", "pct": 20}]},
                 {"above": 0, "stages": [{"label": "Before dispatch / delivery", "pct": 100}]},
             ],
             "print_layouts": [{"key": "", "label": "Catalogue (standard)"},
@@ -341,7 +342,7 @@ COMPANY_PRESETS = {
                 "Warranty covers manufacturing defects only and excludes misuse, mishandling, normal wear and tear, or unauthorized modifications.",
                 "Delivery timelines are indicative and subject to material availability, logistics, site readiness, and force majeure events.",
                 "Customized products manufactured against approved specifications are non-cancellable, non-returnable, and non-refundable once production has commenced.",
-                "Payment for orders above ₹1,00,000: 70% advance with PO, 30% before dispatch.",
+                "Payment for orders above ₹1,00,000: 80% advance with PO, 20% before dispatch.",
             ],
             "bank": ["Name: MADIO FURNITURE", "Ac no: 99927276363999", "Bank: HDFC BANK", "Branch: Hitech City",
                      "IFSC: HDFC0000545"],

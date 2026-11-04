@@ -165,9 +165,11 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
 
     cust = customer or {}
     bill = [f"<b>Bill To:</b>", f"Client Name : {e(quote.get('customer'))}",
+            f"Customer ID : {e(cust.get('code'))}" if cust.get("code") else "",
             f"Address : {e(cust.get('address') or quote.get('location') or '')}",
             f"Contact No. : {e(quote.get('phone') or cust.get('phone') or '')}",
             f"Ref : {e(quote.get('reference') or '')}"]
+    bill = [x for x in bill if x]
     def day(value) -> str:
         m = re.match(r"(\d{4})-(\d{2})-(\d{2})", str(value or ""))
         if not m:
