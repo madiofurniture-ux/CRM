@@ -372,13 +372,18 @@ def test_line_fields_give_map_its_finish_dropdown_and_say_its_quantity_is_an_are
     async def go():
         got = await route("MAP", user=ADMIN)
         assert got["area_priced"] is True
+        assert got["layout"] == "finish"
         assert {f["key"] for f in got["spec_fields"]} == {"finish", "colour"}
         finish = next(f for f in got["spec_fields"] if f["key"] == "finish")
         assert finish["list"] == "map_finishes"
 
         furniture = await route("Furniture", user=ADMIN)
         assert furniture["area_priced"] is False
+        assert furniture["layout"] == "catalogue"
         assert {f["key"] for f in furniture["spec_fields"]} == {"colour", "size"}
+
+        dw = await route("D&W", user=ADMIN)
+        assert dw["layout"] == "openings"
     run(go())
 
 
