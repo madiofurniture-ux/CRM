@@ -83,6 +83,21 @@ def test_an_existing_madio_vendor_is_reused_not_duplicated():
     assert (item["vendor_id"], item["vendor_code"]) == ("v1", "VEN-009")
 
 
+def test_create_succeeds_against_a_tenant_with_its_own_customized_stock_categories():
+    # Reproduces a real production failure: once a tenant has saved its own non-empty stock-categories
+    # list in Master Data, _check_picklists validates any non-blank category against exactly that list —
+    # a hardcoded category here ("MAP Texture") that isn't in it 400s every create. The fix is to never
+    # set a category at all (a blank value skips the check), so this must pass regardless of what the
+    # tenant's own list contains.
+    run(server.db.settings.insert_one({"tenant_id": "madio", "key": "picklists",
+                                       "lists": {"inventory_categories": ["Sofa Sets", "Dining", "Cots"]}}))
+    cc = run(rmi.create_items(server.db, ADMIN, commit=True))
+    assert cc == {"created": 17, "error": 0}
+    items = run(server.db.inventory.find({"division": "MAP"}, {"_id": 0}).to_list(50))
+    assert len(items) == 17
+    assert all(i.get("category") == "" for i in items)
+
+
 def test_re_running_after_a_commit_reports_sku_collisions_without_crashing(capsys):
     run(rmi.create_items(server.db, ADMIN, commit=True))
     cc = run(rmi.create_items(server.db, ADMIN, commit=True))
