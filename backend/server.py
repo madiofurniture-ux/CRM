@@ -13065,6 +13065,17 @@ async def get_quote_settings(user: dict = Depends(get_current_user)):
     return out
 
 
+@api.get("/quote-settings/line-fields/{division}")
+async def get_quote_line_fields(division: str, user: dict = Depends(get_current_user)):
+    """The division's own per-line specification fields (e.g. MAP's Finish dropdown + Colour code) and
+    whether its quantity is an area in sft (layout == "finish") — what the New Quotation form's inline line
+    editor needs to match the Quote Workspace's own line fields for that division, before the quote exists
+    (so there's nowhere yet to call GET /quotes/{id}/workspace for its preset). Any signed-in quoting user,
+    same access as GET /quote-settings."""
+    preset = quotation_templates.division_preset(tenancy.tenant_of(user), division, await _quote_settings(user))
+    return {"spec_fields": preset.get("spec_fields") or [], "area_priced": preset.get("layout") == "finish"}
+
+
 @api.get("/quote-settings/typology-library-defaults")
 async def get_typology_library_defaults(user: dict = Depends(require_admin)):
     """The typology library this company would start with today (QUOTE_TYPOLOGY_DEFAULTS), diagrams filled in —
