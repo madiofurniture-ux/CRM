@@ -22,7 +22,7 @@ const BLOCK_TYPES = [
   { type: "SIGNATURE_BLOCK", label: "Signature Box", icon: PenTool },
 ];
 
-const emptyItem = { description: "", model_no: "", w: "", h: "", specs: {}, image_url: "",
+const emptyItem = { description: "", model_no: "", w: "", h: "", specs: {}, image_url: "", typology: "",
                     qty: 1, unit_rate: 0, discount_pct: 0, gst_rate: 18 };
 
 function newSection(type) {
@@ -91,9 +91,14 @@ export default function QuoteBuilder() {
   // collects what that division's real quotation PDF actually prints (Model Number for Furniture,
   // Finish for MAP, Width/Height for D&W), not a generic set of columns.
   const [lineFields, setLineFields] = useState({ spec_fields: [], area_priced: false, layout: "area" });
+  // The D&W typology library (T-01…T-84, each with a name and diagram picture) — the same one the Quote
+  // Workspace's own Typology dropdown reads from (GET /quote-settings), so a window picked here prints
+  // with a real name and picture instead of whatever free text was typed.
+  const [typologies, setTypologies] = useState([]);
 
   useEffect(() => {
     api.get("/quotation-templates").then(({ data }) => setTemplates(data)).catch(() => setTemplates([]));
+    api.get("/quote-settings").then(({ data }) => setTypologies(data?.typologies || [])).catch(() => setTypologies([]));
     if (id) {
       setLoading(true);
       api.get(`/quotes/${id}`).then(({ data }) => setQuote(data)).finally(() => setLoading(false));
@@ -234,6 +239,7 @@ export default function QuoteBuilder() {
     setShowPdfPreview(true);
   };
 
+  const typologyOf = (code) => typologies.find((t) => t.code === code);
   const fs = quote ? computeFinancials(quote.sections || []) : null;
   const selectedSection = quote?.sections?.find((s) => s.id === selected?.sectionId);
   const selectedItem = selectedSection && selected?.itemIndex != null ? selectedSection.items[selected.itemIndex] : null;
@@ -361,9 +367,10 @@ export default function QuoteBuilder() {
                               <td colSpan={6} className="pb-2">
                                 <div className="flex flex-wrap items-end gap-3">
                                   <div className="flex items-center gap-1.5">
-                                    <label className="shrink-0 w-7 h-7 rounded border border-dashed border-[var(--border)] bg-white grid place-items-center cursor-pointer overflow-hidden">
-                                      {item.image_url
-                                        ? <img src={item.image_url} alt="" className="w-full h-full object-cover" />
+                                    <label className="shrink-0 w-7 h-7 rounded border border-dashed border-[var(--border)] bg-white grid place-items-center cursor-pointer overflow-hidden"
+                                      title={item.typology && !item.image_url ? "Prints the window type's own diagram" : undefined}>
+                                      {item.image_url || typologyOf(item.typology)?.image
+                                        ? <img src={item.image_url || typologyOf(item.typology)?.image} alt="" className="w-full h-full object-cover" />
                                         : <Camera size={12} className="text-[var(--ink-3)]" />}
                                       <input type="file" accept="image/*" className="hidden"
                                         onChange={(e) => pickItemPicture(sec.id, idx, e.target.files?.[0])} />
@@ -382,6 +389,16 @@ export default function QuoteBuilder() {
                                   )}
                                   {lineFields.layout === "openings" && (
                                     <>
+                                      {typologies.length > 0 && (
+                                        <div>
+                                          <label className="text-[9px] uppercase tracking-wider text-[var(--ink-3)] block">Window Type</label>
+                                          <select value={item.typology || ""} onChange={(e) => updateItem(sec.id, idx, { typology: e.target.value })}
+                                            className="w-40 px-1.5 py-1 rounded border border-[var(--border)] bg-white">
+                                            <option value="">—</option>
+                                            {typologies.map((t) => <option key={t.code} value={t.code}>{t.code} · {t.name}</option>)}
+                                          </select>
+                                        </div>
+                                      )}
                                       <div>
                                         <label className="text-[9px] uppercase tracking-wider text-[var(--ink-3)] block">Width (mm)</label>
                                         <input type="number" value={item.w || ""} onChange={(e) => updateItem(sec.id, idx, { w: parseFloat(e.target.value) || "" })}

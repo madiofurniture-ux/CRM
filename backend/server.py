@@ -3773,7 +3773,7 @@ def _render_quote_pdf(quote: dict, tenant: dict) -> bytes:
     return buf.getvalue()
 
 
-def _builder_lines(quote: dict, preset: dict) -> tuple[list, dict, list]:
+def _builder_lines(quote: dict, preset: dict, settings: dict) -> tuple[list, dict, list]:
     """A Quote Builder quote as branded-PDF input: every item of an item table
     is a line grouped under the table's title; totals are the ones saved on
     the quote (what Convert to Sale uses); text, payment-schedule and terms
@@ -3784,9 +3784,16 @@ def _builder_lines(quote: dict, preset: dict) -> tuple[list, dict, list]:
     reads: model_no, w/h/sft (from _price_item), image_url and specs. A
     saved item from before specs existed (a flat `finish` string) still
     prints in the division's finish/colour column: specs falls back to it
-    keyed by the preset's own first column field, rather than being lost."""
+    keyed by the preset's own first column field, rather than being lost.
+
+    `settings` (GET /quote-settings) resolves a D&W row's chosen typology
+    (item.typology, a code like "T-04") to its name and diagram picture —
+    the same library and lookup _branded_quote_pdf already uses for a
+    line-item D&W quote — so a Quote Builder window prints like one too,
+    not with just whatever free text was typed."""
     spec_fields = preset.get("spec_fields") or []
     col_key = next((f["key"] for f in spec_fields if f.get("column")), None)
+    typologies = {t.get("code"): t for t in settings.get("typologies") or []}
     lines, extras, terms_text = [], [], []
     order = (quote.get("layout_config") or {}).get("section_order") or []
     visible = (quote.get("layout_config") or {}).get("visible") or {}
@@ -3802,13 +3809,16 @@ def _builder_lines(quote: dict, preset: dict) -> tuple[list, dict, list]:
                 specs = dict(item.get("specs") or {})
                 if not specs and col_key and item.get("finish"):
                     specs[col_key] = item["finish"]
+                typ = typologies.get(item.get("typology")) if item.get("typology") else None
                 lines.append({"group": sec.get("title") or "", "description": item.get("description", ""),
                               "model_no": item.get("model_no", ""), "specs": specs,
                               "w": item.get("w", 0), "h": item.get("h", 0),
                               "sft": item.get("sft", 0), "sft_each": item.get("sft_each", 0),
                               "qty": item.get("qty", 1), "rate": item.get("unit_rate", 0),
                               "discount_pct": item.get("discount_pct", 0), "gst_rate": item.get("gst_rate", 0),
-                              "amount": round(sub - disc, 2), "image_url": item.get("image_url", "")})
+                              "amount": round(sub - disc, 2),
+                              "typology_name": (typ or {}).get("name", ""),
+                              "image_url": item.get("image_url") or (typ or {}).get("image") or ""})
         elif kind == "PAYMENT_MILESTONES":
             extras.append({"title": sec.get("title") or "Payment Schedule", "numbered": True,
                            "items": [f"{m.get('label', '')} — {lc.money(m.get('pct')):g}%"
@@ -3837,10 +3847,11 @@ async def _branded_builder_pdf(quote: dict, user: dict) -> bytes:
     # prints the same per-division table the Quote Workspace does, not a
     # generic one. An explicit print_layout (e.g. Furniture's picture price
     # list) overrides it exactly as it does for a line-item quote.
-    preset = await _quote_preset_for(quote, user)
+    settings = await _quote_settings(user)
+    preset = await _quote_preset_for(quote, user, settings)
     if quote.get("print_layout") in quotation_templates.PRINT_LAYOUTS:
         preset = {**preset, "layout": quote["print_layout"]}
-    lines, totals, extras = _builder_lines(quote, preset)
+    lines, totals, extras = _builder_lines(quote, preset, settings)
     terms, _ = lc.quote_terms(quote.get("terms") or None, quote.get("remarks"))
     office = await _get_settings(user)
     customer = await _quote_customer(quote, user)
@@ -5991,15 +6002,22 @@ async def quotes_stock_check(payload: StockCheckIn, user: dict = Depends(get_cur
 
 
 @api.get("/inventory/lookup/facets")
-async def inventory_lookup_facets(user: dict = Depends(get_current_user)):
+async def inventory_lookup_facets(division: str = "", user: dict = Depends(get_current_user)):
     """The filter choices for the product picker: categories, vendors (code, and name for those who may see it),
     colours / finishes, and the places items stand in for Store Walk (`floors`): showroom floors first (Ground Floor
     upwards), then other places used by at least two items (Showroom, Warehouse, Godown…), busiest first. Status
-    words typed into the location ("Sold", "Missing") and stray notes are left out."""
+    words typed into the location ("Sold", "Missing") and stray notes are left out.
+
+    `division` (a quotation's own) keeps the chips to that division's own items, the same blank-tolerant /
+    strict split inventory_lookup uses — without it, picking products for a MAP quote offered Furniture's
+    categories too, since every division's items were scanned together."""
     await _require_product_lookup(user)
     see_vendor = _can_see_vendor_names(user)
+    division = quotation_templates.division_key(division) if str(division or "").strip() else ""
+    inv_query = {"$or": [{"division": {"$regex": f"^{re.escape(division)}$", "$options": "i"}},
+                         {"division": {"$in": ["", None]}}]} if division else {}
     cats, vendors, colours, floors, places = set(), {}, set(), set(), {}
-    async for i in db.inventory.find(tenancy.scope({}, "inventory", user),
+    async for i in db.inventory.find(tenancy.scope(inv_query, "inventory", user),
                                      {"_id": 0, "category": 1, "vendor_code": 1, "vendor": 1, "material_finish": 1,
                                       "location": 1}):
         loc = lc.normalize_location(i.get("location") or "")
@@ -6015,8 +6033,9 @@ async def inventory_lookup_facets(user: dict = Depends(get_current_user)):
             vendors.setdefault(code, (i.get("vendor") or "").strip() if see_vendor else "")
         if (i.get("material_finish") or "").strip():
             colours.add(i["material_finish"].strip())
-    async for v in db.virtual_items.find(tenancy.scope({"status": {"$ne": "Archived"}}, "virtual_items", user),
-                                         {"_id": 0, "category": 1}):
+    virt_query = {"status": {"$ne": "Archived"}, **({"division": {"$regex": f"^{re.escape(division)}$",
+                 "$options": "i"}} if division else {})}
+    async for v in db.virtual_items.find(tenancy.scope(virt_query, "virtual_items", user), {"_id": 0, "category": 1}):
         if (v.get("category") or "").strip():
             cats.add(v["category"].strip())
     return {"categories": sorted(cats, key=str.lower),
