@@ -124,7 +124,11 @@ async def create_items(db, user: dict, commit: bool) -> dict:
     vendor_id = await _in_house_vendor_id(db, user, commit)
     for i, (name, price) in enumerate(PRICE_LIST, start=1):
         payload = dict(
-            sku=f"MAP-{i:03d}", name=name, category="MAP Texture", division="MAP",
+            # No category: a made-up one ("MAP Texture") 400s on any tenant whose stock categories list is
+            # already non-empty (_check_picklists only skips the check for a blank value) — found the hard
+            # way against production. Leave it for an admin to set from the real list in Master Data if they
+            # want one; the item is fully usable without it.
+            sku=f"MAP-{i:03d}", name=name, division="MAP",
             unit="sqft", mrp=float(price), cost=0, qty=0, vendor_code="IN-HOUSE", vendor_id=vendor_id,
             material_finish=name,
         )
