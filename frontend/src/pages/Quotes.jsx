@@ -18,6 +18,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import ColumnFilters from "@/components/ColumnFilters";
 import ProductPicker, { StockSplit, rateFromMrp } from "@/components/ProductPicker";
+import PicklistSelect from "@/components/PicklistSelect";
 import useStockCheck, { toOrderNames } from "@/lib/useStockCheck";
 import ProductGallery from "@/components/ProductGallery";
 import useColumnFilters from "@/hooks/useColumnFilters";
@@ -68,8 +69,12 @@ export default function Quotes() {
 
   // Form lines are saved as real quotation lines priced on the server (division GST, MRP / price breaks for stock
   // items); here the rate is before GST and `total_amount` is the line's amount before GST.
-  const emptyItem = { sku: "", name: "", division: "Furniture", qty: 1, unit_price: 0, discount_pct: 0, total_amount: 0, price_auto: false };
+  const emptyItem = { sku: "", name: "", division: "Furniture", qty: 1, unit_price: 0, discount_pct: 0, total_amount: 0, price_auto: false, specs: {}, group: "" };
   const [gallery, setGallery] = useState(false);
+  // The division's own per-line fields (MAP's Finish/Colour, Furniture's Colour/Size, …) and whether its
+  // quantity is an area in sft — same fields the Quote Workspace shows, fetched here since the quote doesn't
+  // exist yet to ask GET /quotes/{id}/workspace for its preset.
+  const [lineFields, setLineFields] = useState({ spec_fields: [], area_priced: false });
   const [wsLines, setWsLines] = useState([]);        // lines added in the Quote Workspace (shown, edited there)
   const [formLineIds, setFormLineIds] = useState([]); // ids of the form's own lines when editing
   const lineAmount = (it) => (Number(it.unit_price) || 0) * (Number(it.qty) || 0) * (1 - (Number(it.discount_pct) || 0) / 100);
@@ -123,6 +128,13 @@ export default function Quotes() {
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [showForm]);
+
+  useEffect(() => {
+    if (!showForm || !form.division) return;
+    api.get(`/quote-settings/line-fields/${encodeURIComponent(form.division)}`)
+      .then(({ data }) => setLineFields(data || { spec_fields: [], area_priced: false }))
+      .catch(() => setLineFields({ spec_fields: [], area_priced: false }));
+  }, [showForm, form.division]);
 
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
@@ -217,6 +229,14 @@ export default function Quotes() {
 
       const grandTotal = updated.reduce((a, b) => a + (b.total_amount || 0), 0);
       return { ...prev, line_items: updated, value: grandTotal };
+    });
+  };
+
+  const updateLineSpec = (index, key, val) => {
+    setForm((prev) => {
+      const updated = [...prev.line_items];
+      updated[index] = { ...updated[index], specs: { ...(updated[index].specs || {}), [key]: val } };
+      return { ...prev, line_items: updated };
     });
   };
 
@@ -581,9 +601,11 @@ export default function Quotes() {
                         />
                       </div>
 
-                      {/* Quantity */}
+                      {/* Quantity (an area in sft for a division priced that way, e.g. MAP) */}
                       <div className="col-span-3 sm:col-span-2">
-                        <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5">Qty</label>
+                        <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5">
+                          {lineFields.area_priced ? "Area (sft)" : "Qty"}
+                        </label>
                         <input
                           type="number"
                           value={item.qty}
@@ -614,6 +636,41 @@ export default function Quotes() {
                         <button type="button" onClick={() => removeLineItem(idx)} className="p-1 text-red-500 hover:bg-red-50 rounded">
                           <X size={15} />
                         </button>
+                      </div>
+
+                      {/* Location/Room (printed with subtotals, same as the Quote Workspace's "group") and
+                          the division's own fields — MAP's Finish/Colour, Furniture's Colour/Size, … */}
+                      <div className="col-span-12 grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-dashed border-[var(--color-border)]">
+                        <div>
+                          <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5">Location / Room</label>
+                          <input
+                            type="text"
+                            value={item.group || ""}
+                            onChange={(e) => updateLineItem(idx, "group", e.target.value)}
+                            placeholder="e.g. Living Room"
+                            className="w-full px-2 py-1.5 rounded-md border border-[var(--color-border)] text-xs"
+                            data-testid={`quote-line-${idx}-group`}
+                          />
+                        </div>
+                        {lineFields.spec_fields.map((f) => (
+                          <div key={f.key}>
+                            <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5">{f.label}</label>
+                            {f.list ? (
+                              <PicklistSelect list={f.list} value={item.specs?.[f.key] || ""}
+                                             onChange={(v) => updateLineSpec(idx, f.key, v)}
+                                             className="w-full px-2 py-1.5 rounded-md border border-[var(--color-border)] text-xs"
+                                             testId={`quote-line-${idx}-spec-${f.key}`} />
+                            ) : (
+                              <input
+                                type="text"
+                                value={item.specs?.[f.key] || ""}
+                                onChange={(e) => updateLineSpec(idx, f.key, e.target.value)}
+                                className="w-full px-2 py-1.5 rounded-md border border-[var(--color-border)] text-xs"
+                                data-testid={`quote-line-${idx}-spec-${f.key}`}
+                              />
+                            )}
+                          </div>
+                        ))}
                       </div>
                     </div>
                   ))}

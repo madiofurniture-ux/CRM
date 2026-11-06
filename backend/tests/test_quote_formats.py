@@ -361,6 +361,27 @@ def test_percentage_discount_follows_the_subtotal_and_keeps_its_approval():
     run(go())
 
 
+def test_line_fields_give_map_its_finish_dropdown_and_say_its_quantity_is_an_area():
+    """New Quotation's inline line editor has no SKU for the division's own spec fields the way the Quote
+    Workspace does (reported: a MAP line there has no Finish/Colour, nowhere to put location, and "auto load
+    price" never had real stock to load from) — this is the preset lookup it needs, before the quote itself
+    exists to call GET /quotes/{id}/workspace for one."""
+    route = next(r for r in server.api.routes
+                if getattr(r, "path", "") == "/api/quote-settings/line-fields/{division}").endpoint
+
+    async def go():
+        got = await route("MAP", user=ADMIN)
+        assert got["area_priced"] is True
+        assert {f["key"] for f in got["spec_fields"]} == {"finish", "colour"}
+        finish = next(f for f in got["spec_fields"] if f["key"] == "finish")
+        assert finish["list"] == "map_finishes"
+
+        furniture = await route("Furniture", user=ADMIN)
+        assert furniture["area_priced"] is False
+        assert {f["key"] for f in furniture["spec_fields"]} == {"colour", "size"}
+    run(go())
+
+
 # ── settings, schedules, validity ─────────────────────────────────────────
 def test_quote_settings_are_admin_only_and_checked():
     route = next(r for r in server.api.routes if getattr(r, "path", "") == "/api/quote-settings"
