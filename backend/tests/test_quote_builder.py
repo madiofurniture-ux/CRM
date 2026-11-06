@@ -318,8 +318,39 @@ def test_old_flat_finish_field_falls_back_into_the_divisions_own_spec_column():
     preset = quotation_templates.division_preset("acme", "MAP")
 
     async def run():
-        lines, _totals, _extras = server._builder_lines(quote, preset)  # noqa: SLF001
+        lines, _totals, _extras = server._builder_lines(quote, preset, {"typologies": []})  # noqa: SLF001
         assert lines[0]["specs"]["finish"] == "Cimento"
+    asyncio.run(run())
+
+
+def test_builder_dw_item_resolves_its_chosen_typology_to_a_name_and_picture():
+    """A Quote Builder D&W row picks a typology by code (item.typology, like the Quote Workspace's own
+    Typology dropdown) instead of just typing free text — printing it must resolve the same library
+    _branded_quote_pdf already uses: the typology's name, and its diagram picture when the row has no
+    picture of its own."""
+    quote = {"id": "q_dw", "division": "D&W", "layout_config": {}, "financial_summary": {}, "sections": [
+        {"id": "s1", "type": "ITEM_GRID", "title": "Living Room",
+         "items": [{"description": "", "qty": 1, "w": 1200, "h": 1500, "unit_rate": 1000, "gst_rate": 18,
+                    "typology": "T-04"}]},
+    ]}
+    preset = quotation_templates.division_preset("acme", "D&W")
+    settings = {"typologies": [{"code": "T-04", "name": "2 Track Sliding Window", "image": "data:image/jpeg;base64,abc"}]}
+
+    async def run():
+        lines, _totals, _extras = server._builder_lines(quote, preset, settings)  # noqa: SLF001
+        assert lines[0]["typology_name"] == "2 Track Sliding Window"
+        assert lines[0]["image_url"] == "data:image/jpeg;base64,abc"   # falls back to the typology's own diagram
+
+        # A row's own uploaded picture always wins over the typology's diagram.
+        quote["sections"][0]["items"][0]["image_url"] = "data:image/jpeg;base64,own-photo"
+        lines2, _t, _e = server._builder_lines(quote, preset, settings)  # noqa: SLF001
+        assert lines2[0]["image_url"] == "data:image/jpeg;base64,own-photo"
+
+        # An unknown/blank typology code resolves to nothing, not an error.
+        quote["sections"][0]["items"][0]["typology"] = ""
+        quote["sections"][0]["items"][0]["image_url"] = ""
+        lines3, _t2, _e2 = server._builder_lines(quote, preset, settings)  # noqa: SLF001
+        assert lines3[0]["typology_name"] == "" and lines3[0]["image_url"] == ""
     asyncio.run(run())
 
 
@@ -353,7 +384,7 @@ def test_builder_quote_grand_total_is_not_zero_for_a_gst_extra_division():
     preset = quotation_templates.division_preset("acme", "MAP")
 
     async def run():
-        _lines, totals, _extras = server._builder_lines(quote, preset)  # noqa: SLF001
+        _lines, totals, _extras = server._builder_lines(quote, preset, {"typologies": []})  # noqa: SLF001
         assert totals["before_tax"] == 67500.0 and totals["before_tax"] > 0
     asyncio.run(run())
 

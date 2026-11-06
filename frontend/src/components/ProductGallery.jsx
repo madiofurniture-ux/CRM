@@ -5,7 +5,7 @@ import { inrFull } from "@/lib/format";
 import { StockBadge } from "@/components/ProductPicker";
 
 const PAGE = 40;
-let facetsCache = null;
+const facetsCache = {}; // division ("" = every division) -> facets, so switching quotes never shows a stale set
 
 /**
  * Pick products for a quotation by picture: a searchable grid of stock items (or Virtual Catalogue products made to
@@ -22,17 +22,18 @@ export default function ProductGallery({ onClose, onAdd, title = "Choose product
   const [rows, setRows] = useState([]);
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [facets, setFacets] = useState(facetsCache);
+  const [facets, setFacets] = useState(facetsCache[division]);
   const [picked, setPicked] = useState({});              // sku -> { item, qty }
   const [adding, setAdding] = useState(false);
   const timer = useRef(null);
   const reqId = useRef(0);
 
   useEffect(() => {
-    if (facets) return;
-    api.get("/inventory/lookup/facets").then(({ data }) => { facetsCache = data; setFacets(data); })
+    if (facetsCache[division]) { setFacets(facetsCache[division]); return; }
+    const params = division ? `?division=${encodeURIComponent(division)}` : "";
+    api.get(`/inventory/lookup/facets${params}`).then(({ data }) => { facetsCache[division] = data; setFacets(data); })
       .catch(() => setFacets({ categories: [], vendors: [], colours: [] }));
-  }, [facets]);
+  }, [division]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };

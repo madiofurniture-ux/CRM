@@ -90,6 +90,29 @@ def test_facets_list_this_company_only():
     assert skus(run(lookup(q="dining", user=OTHER))) == ["GX-1"]
 
 
+def test_facets_scope_to_a_division_like_lookup_already_does(db):
+    """Reported: picking products by picture for a MAP quote offered Furniture's own category chips too
+    (Sofa, Dining) — the facets endpoint scanned every division's items together. It must split the same
+    way GET /inventory/lookup already does: an item explicitly tagged for one division is left out of
+    another's facets; an untagged item (the fixture's MF-*/GX-1, from before per-division tagging existed)
+    still shows for every division — that part is unchanged, intentional behaviour."""
+    run(db.inventory.insert_many([
+        {"id": "MP-1", "tenant_id": "acme", "sku": "MP-1", "name": "Cimento", "category": "MAP Texture",
+         "division": "MAP", "material_finish": "Cimento", "qty": 0, "mrp": 255.0},
+        {"id": "DW-1", "tenant_id": "acme", "sku": "DW-1", "name": "Sliding Window", "category": "Windows",
+         "division": "D&W", "qty": 1, "mrp": 9000.0},
+    ]))
+    map_facets = run(facets(division="MAP", user=ADMIN))
+    assert "MAP Texture" in map_facets["categories"]
+    assert "Windows" not in map_facets["categories"]                   # D&W's own tagged item is left out
+    assert {"Dining", "Sofa"} <= set(map_facets["categories"])         # the untagged fixture items still show
+
+    dw_facets = run(facets(division="D&W", user=ADMIN))
+    assert "Windows" in dw_facets["categories"] and "MAP Texture" not in dw_facets["categories"]
+
+    assert run(facets(user=ADMIN))["categories"] == sorted({"Dining", "Sofa", "MAP Texture", "Windows"})
+
+
 def _png_data_url(w=1200, h=900, colour=(120, 60, 30)):
     import io
     from PIL import Image
