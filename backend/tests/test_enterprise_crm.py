@@ -63,7 +63,7 @@ def test_default_profile_seeds_the_three_madio_divisions():
     async def body():
         profile = await server.get_business_profile(user=ADMIN)
         names = [d["name"] for d in profile["divisions"]]
-        assert names == ["Madio Furniture", "MAP Premium Acrylic Paints", "Madio Doors & Windows"]
+        assert names == ["Madio Furniture", "MAP Madio Architectural Plasters", "Madio Doors & Windows"]
         # Every seeded division carries the configurable attributes the spec
         # requires, not just a name.
         for d in profile["divisions"]:

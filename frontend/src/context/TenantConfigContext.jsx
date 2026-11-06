@@ -5,7 +5,7 @@ const TenantConfigContext = createContext(null);
 
 const FALLBACK_DIVISIONS = [
   { id: "furniture", name: "Madio Furniture", slug: "Furniture" },
-  { id: "map", name: "MAP Premium Acrylic Paints", slug: "MAP" },
+  { id: "map", name: "MAP Madio Architectural Plasters", slug: "MAP" },
   { id: "dw", name: "Madio Doors & Windows", slug: "D&W" },
 ];
 

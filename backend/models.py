@@ -1598,7 +1598,7 @@ DEFAULT_DIVISIONS = [
         "Survey": "Site Survey", "Quoted": "3D Render & Quote", "Execution": "Execution",
         "Review": "Quality Check", "Closure": "Delivery", "Completed": "Completed",
     }),
-    Division(id="map", name="MAP Premium Acrylic Paints", slug="MAP", custom_sku_prefix="MAP", stage_labels={
+    Division(id="map", name="MAP Madio Architectural Plasters", slug="MAP", custom_sku_prefix="MAP", stage_labels={
         "Survey": "Substrate Moisture Test", "Quoted": "Surface Prep Quote", "Execution": "Topcoat",
         "Review": "Quality Inspection", "Closure": "Warranty", "Completed": "Completed",
     }),
