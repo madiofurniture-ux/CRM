@@ -14,6 +14,7 @@ from mongomock_motor import AsyncMongoMockClient
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import server  # noqa: E402
+import quote_pdf  # noqa: E402
 import quotation_templates  # noqa: E402
 from tenancy import stamp  # noqa: E402
 
@@ -259,6 +260,101 @@ def test_quote_pdf_404_for_missing_quote():
         with pytest.raises(HTTPException) as exc:
             await server.quote_pdf("nope", user=ADMIN)
         assert exc.value.status_code == 404
+    asyncio.run(run())
+
+
+def test_builder_quote_prints_its_own_division_layout_not_a_generic_one(monkeypatch):
+    """Reported: a MAP or D&W quote built in Quote Builder printed the same flat generic table
+    regardless of division — Description/Qty/Rate/Disc%/GST%, no Finish, no Picture, no Width/Height
+    — because _branded_builder_pdf hardcoded layout="builder". A Quote Builder quote is still a MAP
+    quote: it must print MAP's real "finish" layout, with the item's Finish spec in its own column."""
+    seen = {}
+    real = quote_pdf.render
+
+    def spy(**kw):
+        seen.update(kw)
+        return real(**kw)
+    monkeypatch.setattr(server.qpdf, "render", spy)
+
+    async def run():
+        doc = {"id": "q_map", "quote_no": "Q-MAP", "customer": "Priya", "division": "MAP",
+               "sections": [{"id": "s1", "type": "ITEM_GRID", "title": "Hall", "items": [
+                   {"description": "East wall", "qty": 900, "unit_rate": 75, "gst_rate": 18,
+                    "specs": {"finish": "Cimento"}},
+               ]}]}
+        await server.normalize_quote_template(doc, existing=None, user=ADMIN)
+        await _make_quote(id="q_map", **{k: v for k, v in doc.items() if k != "id"})
+
+        response = await server.quote_pdf("q_map", user=ADMIN)
+        assert response.media_type == "application/pdf"
+        assert seen["preset"]["layout"] == "finish"
+        assert seen["lines"][0]["specs"]["finish"] == "Cimento"
+    asyncio.run(run())
+
+
+def test_price_item_bills_by_area_when_width_and_height_are_given():
+    """Doors & Windows: a row with Width (mm) and Height (mm) filled bills by area (W×H/90,000 × qty) ×
+    rate, the same formula lc.calc_line uses for a real D&W quote line — not qty × rate."""
+    item = {"description": "W1", "w": 1800, "h": 1350, "qty": 2, "unit_rate": 1000, "gst_rate": 18}
+    _, subtotal, discount, tax = server._price_item(item)  # noqa: SLF001
+    # sft_each = 1800*1350/90000 = 27.0, sft = 54.0, subtotal = 54.0 * 1000
+    assert item["sft_each"] == 27.0 and item["sft"] == 54.0
+    assert subtotal == 54000.0 and discount == 0 and tax == 9720.0
+
+    # No width/height at all: falls back to the ordinary qty × rate pricing, unaffected.
+    plain = {"description": "Sofa", "qty": 2, "unit_rate": 1000, "gst_rate": 18}
+    _, plain_subtotal, _, _ = server._price_item(plain)  # noqa: SLF001
+    assert plain_subtotal == 2000.0 and "sft" not in plain
+
+
+def test_old_flat_finish_field_falls_back_into_the_divisions_own_spec_column():
+    """A builder item saved before item.specs existed only had a flat `finish` string. Printing it must
+    not lose that value: it falls back into the division's own first column spec field (MAP: "finish")
+    rather than disappearing from the Finish column."""
+    quote = {"id": "q_old", "division": "MAP", "layout_config": {}, "financial_summary": {}, "sections": [
+        {"id": "s1", "type": "ITEM_GRID", "title": "Hall",
+         "items": [{"description": "East wall", "qty": 900, "unit_rate": 75, "gst_rate": 18, "finish": "Cimento"}]},
+    ]}
+    preset = quotation_templates.division_preset("acme", "MAP")
+
+    async def run():
+        lines, _totals, _extras = server._builder_lines(quote, preset)  # noqa: SLF001
+        assert lines[0]["specs"]["finish"] == "Cimento"
+    asyncio.run(run())
+
+
+def test_builder_item_picture_is_sanitized_like_any_other_form_line_picture():
+    """An ITEM_GRID item's image_url goes through the same check as a hand-added product's photo
+    (_form_line_picture): a real small data: URL is kept, garbage or an oversized one is dropped rather
+    than bloating the document."""
+    async def run():
+        doc = {"quote_no": "Q-0020", "customer": "Priya", "division": "Furniture", "sections": [
+            {"id": "s1", "type": "ITEM_GRID", "title": "Room", "items": [
+                {"description": "Sofa", "qty": 1, "unit_rate": 1000, "gst_rate": 18,
+                 "image_url": "data:image/jpeg;base64,/9j/abc"},
+                {"description": "Chair", "qty": 1, "unit_rate": 500, "gst_rate": 18,
+                 "image_url": "not-a-real-picture"},
+            ]}]}
+        await server.normalize_quote_template(doc, existing=None, user=ADMIN)
+        assert doc["sections"][0]["items"][0]["image_url"] == "data:image/jpeg;base64,/9j/abc"
+        assert doc["sections"][0]["items"][1]["image_url"] == ""
+    asyncio.run(run())
+
+
+def test_builder_quote_grand_total_is_not_zero_for_a_gst_extra_division():
+    """MAP prints its GRAND TOTAL before GST (gst_extra: quote_pdf.render reads totals["before_tax"]
+    for it, not totals["grand_total"]) — a builder quote's totals dict left that key out entirely, so
+    every MAP (or any gst_extra division) quote built in Quote Builder silently printed ₹0 there."""
+    quote = {"id": "q_zero", "division": "MAP", "layout_config": {}, "sections": [
+        {"id": "s1", "type": "ITEM_GRID", "title": "Hall",
+         "items": [{"description": "East wall", "qty": 900, "unit_rate": 75, "gst_rate": 18}]},
+    ]}
+    quote["financial_summary"] = server._compute_quote_financials(quote["sections"])  # noqa: SLF001
+    preset = quotation_templates.division_preset("acme", "MAP")
+
+    async def run():
+        _lines, totals, _extras = server._builder_lines(quote, preset)  # noqa: SLF001
+        assert totals["before_tax"] == 67500.0 and totals["before_tax"] > 0
     asyncio.run(run())
 
 

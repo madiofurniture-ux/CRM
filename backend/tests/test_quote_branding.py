@@ -150,7 +150,9 @@ def test_groups_and_builder_quotes_print_in_the_branded_format(monkeypatch):
         await server.db.quotes.insert_one(dict(builder))
         resp = await server.quote_pdf("q4", user=ADMIN)
         assert resp.body[:4] == b"%PDF"
-        assert seen["preset"]["layout"] == "builder" and seen["preset"]["logo"] == "furniture.png"
+        # A Quote Builder quote is still a Furniture quote — it prints in Furniture's real
+        # catalogue layout (Model Number / picture / unit price), not a generic one.
+        assert seen["preset"]["layout"] == "catalogue" and seen["preset"]["logo"] == "furniture.png"
         assert [l["group"] for l in seen["lines"]] == ["Living Room", "Bedroom"]
         assert seen["lines"][0]["amount"] == 90000 and seen["totals"]["grand_total"] == 224200
         titles = [x["title"] for x in seen["extras"]]

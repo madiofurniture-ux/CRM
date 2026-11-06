@@ -1,15 +1,17 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import Topbar from "@/components/Topbar";
 import api, { formatApiError } from "@/lib/api";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import PdfPreviewModal from "@/components/PdfPreviewModal";
 import CurrencyInput from "@/components/CurrencyInput";
+import PicklistSelect from "@/components/PicklistSelect";
+import { shrinkImage } from "@/lib/image";
 import { inrFull, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import {
   GripVertical, Plus, X, FileText, Table2, Wallet, ClipboardList, PenTool,
-  LayoutTemplate, Eye, Save,
+  LayoutTemplate, Eye, Save, Camera,
 } from "lucide-react";
 
 const BLOCK_TYPES = [
@@ -20,7 +22,8 @@ const BLOCK_TYPES = [
   { type: "SIGNATURE_BLOCK", label: "Signature Box", icon: PenTool },
 ];
 
-const emptyItem = { description: "", dimensions: "", finish: "", qty: 1, unit_rate: 0, discount_pct: 0, gst_rate: 18 };
+const emptyItem = { description: "", model_no: "", w: "", h: "", specs: {}, image_url: "",
+                    qty: 1, unit_rate: 0, discount_pct: 0, gst_rate: 18 };
 
 function newSection(type) {
   const id = `sec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -35,6 +38,7 @@ function newSection(type) {
 // Mirrors server._compute_quote_financials / _price_item — a live preview;
 // the server always recomputes authoritatively on save, this is never trusted.
 const round2 = (n) => Math.round(n * 100) / 100;
+const MM_PER_SFT = 90000; // lifecycle.MM_PER_SFT — W×H in mm -> sq. ft, MADIO's own rounding of 92,903 mm²/sft.
 
 function priceItem(item) {
   // Per-line rounding must match server._price_item exactly (round each line
@@ -43,7 +47,17 @@ function priceItem(item) {
   // server's `lc.money(...) or 1`.
   const qty = Number(item.qty) || 1;
   const rate = Number(item.unit_rate) || 0;
-  const subtotal = round2(qty * rate);
+  const w = Number(item.w) || 0, h = Number(item.h) || 0;
+  // A row with Width/Height filled (Doors & Windows) bills by area, qty read as a count of openings —
+  // same three-step rounding as server._price_item (sft_each, then sft, then amount), which this must
+  // never drift from.
+  let subtotal;
+  if (w > 0 && h > 0) {
+    const sftEach = round2(w * h / MM_PER_SFT);
+    subtotal = round2(round2(sftEach * qty) * rate);
+  } else {
+    subtotal = round2(qty * rate);
+  }
   const discount = round2(subtotal * (Number(item.discount_pct) || 0) / 100);
   const taxable = subtotal - discount;
   const tax = round2(taxable * (Number(item.gst_rate) || 0) / 100);
@@ -73,6 +87,10 @@ export default function QuoteBuilder() {
   const [dragSection, setDragSection] = useState(null);
   const [dragItem, setDragItem] = useState(null); // { sectionId, index }
   const [showPdfPreview, setShowPdfPreview] = useState(false);
+  // The quote's own division layout — same fields the New Quotation form uses, so an item table here
+  // collects what that division's real quotation PDF actually prints (Model Number for Furniture,
+  // Finish for MAP, Width/Height for D&W), not a generic set of columns.
+  const [lineFields, setLineFields] = useState({ spec_fields: [], area_priced: false, layout: "area" });
 
   useEffect(() => {
     api.get("/quotation-templates").then(({ data }) => setTemplates(data)).catch(() => setTemplates([]));
@@ -81,6 +99,13 @@ export default function QuoteBuilder() {
       api.get(`/quotes/${id}`).then(({ data }) => setQuote(data)).finally(() => setLoading(false));
     }
   }, [id]);
+
+  useEffect(() => {
+    if (!quote?.division) return;
+    api.get(`/quote-settings/line-fields/${encodeURIComponent(quote.division)}`)
+      .then(({ data }) => setLineFields(data || { spec_fields: [], area_priced: false, layout: "area" }))
+      .catch(() => setLineFields({ spec_fields: [], area_priced: false, layout: "area" }));
+  }, [quote?.division]);
 
   const patchSections = (updater) => {
     setQuote((q) => {
@@ -145,6 +170,22 @@ export default function QuoteBuilder() {
       const items = s.items.map((it, i) => i === index ? { ...it, ...patch } : it);
       return { ...s, items };
     }));
+  };
+
+  const updateItemSpec = (sectionId, index, key, value) => {
+    patchSections((sections) => sections.map((s) => {
+      if (s.id !== sectionId) return s;
+      const items = s.items.map((it, i) => i === index ? { ...it, specs: { ...(it.specs || {}), [key]: value } } : it);
+      return { ...s, items };
+    }));
+  };
+
+  const pickItemPicture = async (sectionId, index, file) => {
+    if (!file) return;
+    try {
+      const dataUrl = await shrinkImage(file);
+      updateItem(sectionId, index, { image_url: dataUrl });
+    } catch (e) { toast.error(e.message || "Could not read that photo"); }
   };
 
   const removeItem = (sectionId, index) => {
@@ -268,10 +309,12 @@ export default function QuoteBuilder() {
                         <tr className="text-[10px] uppercase tracking-wider text-[var(--ink-3)]">
                           <th className="w-6"></th>
                           <th className="text-left font-semibold py-1">Description</th>
-                          <th className="text-left font-semibold py-1">Dimensions</th>
-                          <th className="text-left font-semibold py-1">Finish</th>
-                          <th className="text-right font-semibold py-1">Qty</th>
-                          <th className="text-right font-semibold py-1">Rate</th>
+                          <th className="text-right font-semibold py-1">
+                            {lineFields.area_priced ? "Area (Sft)" : lineFields.layout === "openings" ? "Qty (Nos.)" : "Qty"}
+                          </th>
+                          <th className="text-right font-semibold py-1">
+                            {lineFields.area_priced || lineFields.layout === "openings" ? "Rate (₹/Sft)" : "Rate"}
+                          </th>
                           <th className="text-right font-semibold py-1">Disc %</th>
                           <th className="text-right font-semibold py-1">GST %</th>
                           <th className="text-right font-semibold py-1">Line Total</th>
@@ -280,37 +323,94 @@ export default function QuoteBuilder() {
                       </thead>
                       <tbody>
                         {sec.items.map((item, idx) => (
-                          <tr key={idx}
-                            onDragOver={(e) => e.preventDefault()}
-                            onDrop={() => { if (dragItem?.sectionId === sec.id && dragItem.index !== idx) reorderItems(sec.id, dragItem.index, idx); setDragItem(null); }}
-                            className={`border-t border-[var(--border-light)] ${selected?.sectionId === sec.id && selected.itemIndex === idx ? "bg-[var(--brand-soft)]" : ""}`}
-                          >
-                            <td><span draggable onDragStart={() => setDragItem({ sectionId: sec.id, index: idx })} className="cursor-grab text-[var(--ink-3)]"><GripVertical size={12} /></span></td>
-                            {["description", "dimensions", "finish"].map((f) => (
-                              <td key={f} className="py-1 pr-1">
-                                <input value={item[f]} onChange={(e) => updateItem(sec.id, idx, { [f]: e.target.value })}
+                          <Fragment key={idx}>
+                            <tr
+                              onDragOver={(e) => e.preventDefault()}
+                              onDrop={() => { if (dragItem?.sectionId === sec.id && dragItem.index !== idx) reorderItems(sec.id, dragItem.index, idx); setDragItem(null); }}
+                              className={`border-t border-[var(--border-light)] ${selected?.sectionId === sec.id && selected.itemIndex === idx ? "bg-[var(--brand-soft)]" : ""}`}
+                            >
+                              <td><span draggable onDragStart={() => setDragItem({ sectionId: sec.id, index: idx })} className="cursor-grab text-[var(--ink-3)]"><GripVertical size={12} /></span></td>
+                              <td className="py-1 pr-1">
+                                <input value={item.description} onChange={(e) => updateItem(sec.id, idx, { description: e.target.value })}
                                   onFocus={() => setSelected({ sectionId: sec.id, itemIndex: idx })}
                                   className="w-full px-1.5 py-1 rounded border border-[var(--border)] bg-white" />
                               </td>
-                            ))}
-                            {["qty", "unit_rate", "discount_pct", "gst_rate"].map((f) => (
-                              <td key={f} className="py-1 pr-1">
-                                {f === "unit_rate" ? (
-                                  <CurrencyInput value={item[f]} onChange={(n) => updateItem(sec.id, idx, { [f]: n })}
-                                    onFocus={() => setSelected({ sectionId: sec.id, itemIndex: idx })}
-                                    className="w-16 px-1.5 py-1 rounded border border-[var(--border)] bg-white text-right" />
-                                ) : (
-                                  <input type="number" value={item[f]} onChange={(e) => updateItem(sec.id, idx, { [f]: parseFloat(e.target.value) || 0 })}
-                                    onFocus={() => setSelected({ sectionId: sec.id, itemIndex: idx })}
-                                    className="w-16 px-1.5 py-1 rounded border border-[var(--border)] bg-white text-right" />
-                                )}
+                              {["qty", "unit_rate", "discount_pct", "gst_rate"].map((f) => (
+                                <td key={f} className="py-1 pr-1">
+                                  {f === "unit_rate" ? (
+                                    <CurrencyInput value={item[f]} onChange={(n) => updateItem(sec.id, idx, { [f]: n })}
+                                      onFocus={() => setSelected({ sectionId: sec.id, itemIndex: idx })}
+                                      className="w-16 px-1.5 py-1 rounded border border-[var(--border)] bg-white text-right" />
+                                  ) : (
+                                    <input type="number" value={item[f]} onChange={(e) => updateItem(sec.id, idx, { [f]: parseFloat(e.target.value) || 0 })}
+                                      onFocus={() => setSelected({ sectionId: sec.id, itemIndex: idx })}
+                                      className="w-16 px-1.5 py-1 rounded border border-[var(--border)] bg-white text-right" />
+                                  )}
+                                </td>
+                              ))}
+                              <td className="py-1 text-right font-mono font-semibold whitespace-nowrap">{inrFull(priceItem(item).line_total)}</td>
+                              <td>
+                                <button onClick={() => removeItem(sec.id, idx)} className="p-1 text-[var(--ink-3)] hover:text-[var(--danger)]"><X size={12} /></button>
                               </td>
-                            ))}
-                            <td className="py-1 text-right font-mono font-semibold whitespace-nowrap">{inrFull(priceItem(item).line_total)}</td>
-                            <td>
-                              <button onClick={() => removeItem(sec.id, idx)} className="p-1 text-[var(--ink-3)] hover:text-[var(--danger)]"><X size={12} /></button>
-                            </td>
-                          </tr>
+                            </tr>
+                            {/* The division's own fields — Model Number / Picture for a catalogue item
+                                (Furniture), Finish + Picture for MAP, Width/Height for D&W — so this prints
+                                in that division's real quotation format, not a generic one. */}
+                            <tr className="border-b border-[var(--border-light)]">
+                              <td></td>
+                              <td colSpan={6} className="pb-2">
+                                <div className="flex flex-wrap items-end gap-3">
+                                  <div className="flex items-center gap-1.5">
+                                    <label className="shrink-0 w-7 h-7 rounded border border-dashed border-[var(--border)] bg-white grid place-items-center cursor-pointer overflow-hidden">
+                                      {item.image_url
+                                        ? <img src={item.image_url} alt="" className="w-full h-full object-cover" />
+                                        : <Camera size={12} className="text-[var(--ink-3)]" />}
+                                      <input type="file" accept="image/*" className="hidden"
+                                        onChange={(e) => pickItemPicture(sec.id, idx, e.target.files?.[0])} />
+                                    </label>
+                                    {item.image_url && (
+                                      <button onClick={() => updateItem(sec.id, idx, { image_url: "" })}
+                                        className="text-[10px] text-[var(--ink-3)] hover:text-[var(--danger)]">Remove</button>
+                                    )}
+                                  </div>
+                                  {lineFields.layout === "catalogue" && (
+                                    <div>
+                                      <label className="text-[9px] uppercase tracking-wider text-[var(--ink-3)] block">Model No.</label>
+                                      <input value={item.model_no || ""} onChange={(e) => updateItem(sec.id, idx, { model_no: e.target.value })}
+                                        className="w-28 px-1.5 py-1 rounded border border-[var(--border)] bg-white" />
+                                    </div>
+                                  )}
+                                  {lineFields.layout === "openings" && (
+                                    <>
+                                      <div>
+                                        <label className="text-[9px] uppercase tracking-wider text-[var(--ink-3)] block">Width (mm)</label>
+                                        <input type="number" value={item.w || ""} onChange={(e) => updateItem(sec.id, idx, { w: parseFloat(e.target.value) || "" })}
+                                          className="w-20 px-1.5 py-1 rounded border border-[var(--border)] bg-white text-right" />
+                                      </div>
+                                      <div>
+                                        <label className="text-[9px] uppercase tracking-wider text-[var(--ink-3)] block">Height (mm)</label>
+                                        <input type="number" value={item.h || ""} onChange={(e) => updateItem(sec.id, idx, { h: parseFloat(e.target.value) || "" })}
+                                          className="w-20 px-1.5 py-1 rounded border border-[var(--border)] bg-white text-right" />
+                                      </div>
+                                    </>
+                                  )}
+                                  {lineFields.spec_fields.map((f) => (
+                                    <div key={f.key}>
+                                      <label className="text-[9px] uppercase tracking-wider text-[var(--ink-3)] block">{f.label}</label>
+                                      {f.list ? (
+                                        <PicklistSelect list={f.list} value={item.specs?.[f.key] || ""}
+                                          onChange={(v) => updateItemSpec(sec.id, idx, f.key, v)}
+                                          className="w-28 px-1.5 py-1 rounded border border-[var(--border)] bg-white" />
+                                      ) : (
+                                        <input value={item.specs?.[f.key] || ""} onChange={(e) => updateItemSpec(sec.id, idx, f.key, e.target.value)}
+                                          className="w-28 px-1.5 py-1 rounded border border-[var(--border)] bg-white" />
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              </td>
+                            </tr>
+                          </Fragment>
                         ))}
                       </tbody>
                     </table>

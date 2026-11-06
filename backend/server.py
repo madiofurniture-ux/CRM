@@ -3441,10 +3441,20 @@ def _price_item(item: dict) -> dict:
     """Per-line arithmetic for the visual builder's ITEM_GRID rows — tax and
     discount are per-item here (richer than the legacy flat-quote tax_pct/
     discount used by QuoteWorkspace's plain line_items), so line_total is
-    always server-recomputed, never trusted from the client."""
+    always server-recomputed, never trusted from the client.
+
+    A row with both Width (mm) and Height (mm) filled (Doors & Windows) bills
+    by area instead of by qty — the same W×H/90,000 formula lc.calc_line uses
+    — with qty then read as a count of openings, not units."""
     qty = lc.money(item.get("qty", 1)) or 1
     rate = lc.money(item.get("unit_rate"))
-    subtotal = round(qty * rate, 2)
+    w, h = lc.money(item.get("w")), lc.money(item.get("h"))
+    if w > 0 and h > 0:
+        item["sft_each"] = round(w * h / lc.MM_PER_SFT, 2)
+        item["sft"] = round(item["sft_each"] * qty, 2)
+        subtotal = round(item["sft"] * rate, 2)
+    else:
+        subtotal = round(qty * rate, 2)
     discount = round(subtotal * lc.money(item.get("discount_pct")) / 100, 2)
     taxable = subtotal - discount
     tax = round(taxable * lc.money(item.get("gst_rate")) / 100, 2)
@@ -3586,6 +3596,11 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
                 "visible": {s["id"]: True for s in doc["sections"]},
             }
     if doc.get("sections") is not None:
+        for sec in doc["sections"]:
+            if sec.get("type") == "ITEM_GRID":
+                for item in sec.get("items") or []:
+                    if item.get("image_url"):
+                        item["image_url"] = _form_line_picture(str(item["image_url"]))
         doc["financial_summary"] = _compute_quote_financials(doc["sections"])
         doc["grand_total"] = doc["financial_summary"]["grand_total"]
     elif "line_items" in doc or "subtotal" in doc or "grand_total" in doc:
@@ -3758,11 +3773,20 @@ def _render_quote_pdf(quote: dict, tenant: dict) -> bytes:
     return buf.getvalue()
 
 
-def _builder_lines(quote: dict) -> tuple[list, dict, list]:
+def _builder_lines(quote: dict, preset: dict) -> tuple[list, dict, list]:
     """A Quote Builder quote as branded-PDF input: every item of an item table
     is a line grouped under the table's title; totals are the ones saved on
     the quote (what Convert to Sale uses); text, payment-schedule and terms
-    sections are carried over."""
+    sections are carried over.
+
+    `preset` is the quote's real division preset (catalogue / finish /
+    openings / …), so the printed table carries the columns that layout
+    reads: model_no, w/h/sft (from _price_item), image_url and specs. A
+    saved item from before specs existed (a flat `finish` string) still
+    prints in the division's finish/colour column: specs falls back to it
+    keyed by the preset's own first column field, rather than being lost."""
+    spec_fields = preset.get("spec_fields") or []
+    col_key = next((f["key"] for f in spec_fields if f.get("column")), None)
     lines, extras, terms_text = [], [], []
     order = (quote.get("layout_config") or {}).get("section_order") or []
     visible = (quote.get("layout_config") or {}).get("visible") or {}
@@ -3775,8 +3799,13 @@ def _builder_lines(quote: dict) -> tuple[list, dict, list]:
         if kind == "ITEM_GRID":
             for item in sec.get("items") or []:
                 _, sub, disc, _tax = _price_item(item)
+                specs = dict(item.get("specs") or {})
+                if not specs and col_key and item.get("finish"):
+                    specs[col_key] = item["finish"]
                 lines.append({"group": sec.get("title") or "", "description": item.get("description", ""),
-                              "dimensions": item.get("dimensions", ""), "finish": item.get("finish", ""),
+                              "model_no": item.get("model_no", ""), "specs": specs,
+                              "w": item.get("w", 0), "h": item.get("h", 0),
+                              "sft": item.get("sft", 0), "sft_each": item.get("sft_each", 0),
                               "qty": item.get("qty", 1), "rate": item.get("unit_rate", 0),
                               "discount_pct": item.get("discount_pct", 0), "gst_rate": item.get("gst_rate", 0),
                               "amount": round(sub - disc, 2), "image_url": item.get("image_url", "")})
@@ -3790,16 +3819,28 @@ def _builder_lines(quote: dict) -> tuple[list, dict, list]:
             terms_text += [t.strip() for t in re.split(r"(?:\n+|(?<=\.)\s+(?=[A-Z]))", sec["text"]) if t.strip()]
     fs = quote.get("financial_summary") or _compute_quote_financials(quote.get("sections") or [])
     sub, disc = lc.money(fs.get("subtotal")), lc.money(fs.get("total_discount"))
-    totals = {"subtotal": sub, "discount": disc, "value": round(sub - disc, 2),
+    value = round(sub - disc, 2)
+    totals = {"subtotal": sub, "discount": disc, "value": value,
               "tax_total": lc.money(fs.get("total_tax")), "transport": 0, "round_off": 0,
+              # before_tax (no transport section in a builder quote, so it's just the value after
+              # discount) is what a gst_extra division (MAP) prints as its GRAND TOTAL — without it,
+              # that banner silently printed ₹0.
+              "before_tax": value,
               "grand_total": lc.money(fs.get("grand_total")), "tax_label": "GST (per item)"}
     return lines, totals, extras + ([{"title": "Terms & Scope", "items": terms_text, "numbered": True}]
                                    if terms_text else [])
 
 
 async def _branded_builder_pdf(quote: dict, user: dict) -> bytes:
-    preset = {**(await _quote_preset_for(quote, user)), "layout": "builder", "spec_fields": []}
-    lines, totals, extras = _builder_lines(quote)
+    # The quote's own division layout (catalogue / finish / openings / …) —
+    # a Quote Builder quote is still a Furniture, MAP or D&W quote, so it
+    # prints the same per-division table the Quote Workspace does, not a
+    # generic one. An explicit print_layout (e.g. Furniture's picture price
+    # list) overrides it exactly as it does for a line-item quote.
+    preset = await _quote_preset_for(quote, user)
+    if quote.get("print_layout") in quotation_templates.PRINT_LAYOUTS:
+        preset = {**preset, "layout": quote["print_layout"]}
+    lines, totals, extras = _builder_lines(quote, preset)
     terms, _ = lc.quote_terms(quote.get("terms") or None, quote.get("remarks"))
     office = await _get_settings(user)
     customer = await _quote_customer(quote, user)
@@ -13073,7 +13114,8 @@ async def get_quote_line_fields(division: str, user: dict = Depends(get_current_
     (so there's nowhere yet to call GET /quotes/{id}/workspace for its preset). Any signed-in quoting user,
     same access as GET /quote-settings."""
     preset = quotation_templates.division_preset(tenancy.tenant_of(user), division, await _quote_settings(user))
-    return {"spec_fields": preset.get("spec_fields") or [], "area_priced": preset.get("layout") == "finish"}
+    return {"spec_fields": preset.get("spec_fields") or [], "area_priced": preset.get("layout") == "finish",
+            "layout": preset.get("layout") or "area"}
 
 
 @api.get("/quote-settings/typology-library-defaults")
