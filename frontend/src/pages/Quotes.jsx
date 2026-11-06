@@ -69,7 +69,7 @@ export default function Quotes() {
 
   // Form lines are saved as real quotation lines priced on the server (division GST, MRP / price breaks for stock
   // items); here the rate is before GST and `total_amount` is the line's amount before GST.
-  const emptyItem = { sku: "", name: "", division: "Furniture", qty: 1, unit_price: 0, discount_pct: 0, total_amount: 0, price_auto: false, specs: {}, group: "" };
+  const emptyItem = { sku: "", name: "", division: "Furniture", qty: 1, unit_price: 0, total_amount: 0, price_auto: false, specs: {}, group: "" };
   const [gallery, setGallery] = useState(false);
   // The division's own per-line fields (MAP's Finish/Colour, Furniture's Colour/Size, …) and whether its
   // quantity is an area in sft — same fields the Quote Workspace shows, fetched here since the quote doesn't
@@ -77,7 +77,12 @@ export default function Quotes() {
   const [lineFields, setLineFields] = useState({ spec_fields: [], area_priced: false });
   const [wsLines, setWsLines] = useState([]);        // lines added in the Quote Workspace (shown, edited there)
   const [formLineIds, setFormLineIds] = useState([]); // ids of the form's own lines when editing
-  const lineAmount = (it) => (Number(it.unit_price) || 0) * (Number(it.qty) || 0) * (1 - (Number(it.discount_pct) || 0) / 100);
+  // Discount lives on the quote as a whole, not per line (lines only ever carried one, now removed — same
+  // overall-discount-only rule the Quote Workspace already follows: normalize_quote_template strips a typed
+  // discount_pct from a plain save, POST /quotes/{id}/save-total is the only path that sets it, since that's
+  // also where the admin-approval threshold is checked). Optional: left at 0, no save-total call is made.
+  const [overallDiscountPct, setOverallDiscountPct] = useState(0);
+  const lineAmount = (it) => (Number(it.unit_price) || 0) * (Number(it.qty) || 0);
 
   const empty = {
     quote_no: "",
@@ -150,6 +155,7 @@ export default function Quotes() {
     setEditing(null);
     setWsLines([]);
     setFormLineIds([]);
+    setOverallDiscountPct(0);
     setForm({
       ...empty,
       quote_no: "",                 // the server gives the next number in the series
@@ -191,6 +197,7 @@ export default function Quotes() {
     // Older quotes have one remarks block: show it as one point per line.
     const terms = r.terms?.length ? r.terms : String(r.remarks || "").split("\n").map((t) => t.trim()).filter(Boolean);
     setForm({ ...r, line_items: (r.line_items || []).filter((i) => "unit_price" in i || "name" in i), terms });
+    setOverallDiscountPct(r.discount_pct || 0);
     setWsLines([]);
     setFormLineIds([]);
     setShowForm(true);
@@ -203,7 +210,7 @@ export default function Quotes() {
       if (mine.length) {
         setForm((f) => ({ ...f, line_items: mine.map((l) => {
           const it = { sku: l.sku || "", name: l.description || "", qty: l.qty || 1, unit_price: l.rate || 0,
-                       discount_pct: 0, price_auto: Boolean(l.price_auto) };
+                       price_auto: Boolean(l.price_auto), specs: l.specs || {}, group: l.group || "" };
           return { ...it, total_amount: lineAmount(it) };
         }) }));
       }
@@ -288,13 +295,24 @@ export default function Quotes() {
         // Every form line was removed: take them off the quotation (the server rebuilds them only from a non-empty list).
         await Promise.all(formLineIds.map((lid) => api.delete(`/quote-lines/${lid}`)));
       }
+      let quoteId = editing?.id;
+      // Edit always re-sends the discount (even 0, to clear a previously-set one); create only when one was
+      // actually typed — a brand-new quote already starts at 0, no call needed to say so.
+      let sendDiscount = Boolean(editing);
       if (editing) {
         // Marked Lost: the server asks why, and the save goes again with the reason.
         if (!await withWhyLost((extra) => api.put(`/quotes/${editing.id}`, { ...payload, ...extra }))) return;
         toast.success("Quotation updated");
       } else {
-        await api.post("/quotes", payload);
+        const { data } = await api.post("/quotes", payload);
+        quoteId = data.id;
+        sendDiscount = overallDiscountPct > 0;
         toast.success("Quotation created");
+      }
+      // Discount lives on the whole quote (see overallDiscountPct above) — the one path that sets it, same
+      // as the Quote Workspace, so the admin-approval-above-threshold check runs exactly the same way.
+      if (quoteId && sendDiscount) {
+        await api.post(`/quotes/${quoteId}/save-total`, { discount_pct: overallDiscountPct });
       }
       const toOrder = toOrderNames(form.line_items, stockSplit, (it) => it.name || it.sku);
       if (toOrder.length) toast.warning(`Not all in stock: ${toOrder.join(", ")}. Tell the customer these are made to order.`);
@@ -614,19 +632,8 @@ export default function Quotes() {
                         />
                       </div>
 
-                      {/* Discount % */}
-                      <div className="col-span-3 sm:col-span-1">
-                        <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5">Disc %</label>
-                        <input
-                          type="number"
-                          value={item.discount_pct}
-                          onChange={(e) => updateLineItem(idx, "discount_pct", +e.target.value)}
-                          className="w-full px-2 py-1.5 rounded-md border border-[var(--color-border)] font-mono text-xs"
-                        />
-                      </div>
-
                       {/* Line Amount (its own row under the numbers on a phone) */}
-                      <div className="col-span-12 sm:col-span-2 text-right order-last sm:order-none">
+                      <div className="col-span-12 sm:col-span-3 text-right order-last sm:order-none">
                         <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5">Amount (pre-GST)</label>
                         <div className="font-mono font-bold text-[var(--color-text)] py-1.5">{inrFull(item.total_amount || 0)}</div>
                       </div>
@@ -711,7 +718,20 @@ export default function Quotes() {
                 <span className="block text-[10px] text-[var(--color-text-muted)]">GST, discount approval and the grand total are worked out on save.</span>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-3">
+                <div>
+                  <label className="text-[10px] text-[var(--color-text-muted)] font-mono uppercase block mb-0.5">Discount % (optional)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    value={overallDiscountPct || ""}
+                    placeholder="0"
+                    onChange={(e) => setOverallDiscountPct(Math.min(100, Math.max(0, +e.target.value || 0)))}
+                    className="w-20 px-2 py-1.5 rounded-md border border-[var(--color-border)] font-mono text-xs"
+                    data-testid="quote-form-discount-pct"
+                  />
+                </div>
                 <button
                   type="button"
                   onClick={() => setShowForm(false)}
