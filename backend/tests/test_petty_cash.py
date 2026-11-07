@@ -212,6 +212,25 @@ def test_approving_a_pending_petty_cash_entry():
     asyncio.run(run())
 
 
+def test_new_entry_is_stamped_with_its_creators_name_when_left_blank():
+    """"petty" is own/team-scoped in Role Manager (_scope_owners filters by by_user) — a blank by_user
+    made a non-admin's own fresh entry invisible to them immediately after creating it, the same gap
+    normalize_quote_template already closes for a new quote's by_user."""
+    async def run():
+        doc = {"date": "2026-01-01", "kind": "Out", "amount": 100, "by_user": ""}
+        await server.normalize_petty_cash(doc, None, ADMIN)
+        assert doc["by_user"] == "Admin"
+    asyncio.run(run())
+
+
+def test_new_entry_keeps_an_explicitly_given_by_user():
+    async def run():
+        doc = {"date": "2026-01-01", "kind": "Out", "amount": 100, "by_user": "Someone Else"}
+        await server.normalize_petty_cash(doc, None, ADMIN)
+        assert doc["by_user"] == "Someone Else"
+    asyncio.run(run())
+
+
 def test_legacy_user_without_approve_grant_cannot_approve_petty_cash():
     async def run():
         entry = {"id": "pc1", "date": "2026-01-01", "kind": "Out", "amount": 6000,
