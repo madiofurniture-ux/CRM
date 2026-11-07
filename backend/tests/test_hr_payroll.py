@@ -57,6 +57,61 @@ async def _log_attendance(db, employee_id, date, check_in="09:00:00", check_out=
         _req(db), user=ADMIN)
 
 
+def test_creating_a_user_with_a_pay_rate_actually_persists_it_for_payroll(db):
+    """POST /auth/users accepted pay_model/base_pay_rate/overtime_eligible/overtime_rate_multiplier
+    (UserCreate/UserBase already carried them) but hand-built its saved doc without them — a brand-new
+    person was silently created at the zero-rate default forever, however the Add User form filled them
+    in. Create one with real figures and prove payroll actually pays by them, end to end."""
+    from models import UserCreate
+    async def run():
+        created = await server.create_user(UserCreate(
+            username="helper1", name="Site Helper", pin="1234", role="user", role_id="",
+            pay_model="daily", base_pay_rate=800.0, overtime_eligible=True, overtime_rate_multiplier=1.5,
+        ), user=ADMIN)
+        assert created["pay_model"] == "daily" and created["base_pay_rate"] == 800.0
+        assert created["overtime_eligible"] is True and created["overtime_rate_multiplier"] == 1.5
+        stored = await db.users.find_one({"username": "helper1"}, {"_id": 0})
+        assert stored["pay_model"] == "daily" and stored["base_pay_rate"] == 800.0
+
+        await _log_attendance(db, created["id"], "2026-09-01")
+        result = await api_hr.payroll_calculate(
+            PayrollPeriodCreate(employee_id=created["id"], period_start="2026-09-01", period_end="2026-09-30"),
+            _req(db), user=ADMIN)
+        assert result["gross_pay"] == 800.0        # one daily-wage day at the rate just set on create
+    asyncio.run(run())
+
+
+def test_logging_check_in_then_check_out_separately_merges_into_one_row(db):
+    """A kiosk taps "Arrived" (check_in only) and, hours later, "Left" (check_out only) for the same
+    employee + date — these must merge into the same row, not create a second one. Two half-filled rows
+    would each compute 0 worked hours (_hours_between needs both times), so payroll would silently see
+    the whole day as unworked."""
+    async def run():
+        await api_hr.log_attendance(
+            AttendanceLogCreate(employee_id="e1", date="2026-09-01", check_in="2026-09-01T10:00:00+00:00"),
+            _req(db), user=ADMIN)
+        assert await db.hr_attendance_logs.count_documents({}) == 1
+        first = await db.hr_attendance_logs.find_one({}, {"_id": 0})
+        assert first["total_hours"] == 0.0 and first["status"] == "Late"   # no check_out yet; 10:00 > shift start 09:30
+
+        out = await api_hr.log_attendance(
+            AttendanceLogCreate(employee_id="e1", date="2026-09-01", check_out="2026-09-01T18:00:00+00:00"),
+            _req(db), user=ADMIN)
+        assert await db.hr_attendance_logs.count_documents({}) == 1        # still one row
+        assert out["id"] == first["id"] and out["created_at"] == first["created_at"]
+        assert out["check_in"] == "2026-09-01T10:00:00+00:00"              # kept from the first tap
+        assert out["total_hours"] == 8.0 and out["status"] == "Late"
+    asyncio.run(run())
+
+
+def test_logging_a_different_date_for_the_same_employee_is_a_separate_row(db):
+    async def run():
+        await _log_attendance(db, "e1", "2026-09-01")
+        await _log_attendance(db, "e1", "2026-09-02")
+        assert await db.hr_attendance_logs.count_documents({}) == 2
+    asyncio.run(run())
+
+
 def test_leave_request_self_service_create_and_others_forbidden(db):
     async def run():
         leave = await api_hr.create_leave_request(

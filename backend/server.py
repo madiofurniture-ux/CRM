@@ -744,6 +744,12 @@ async def create_user(payload: UserCreate, user: dict = Depends(require_admin)):
         "active": payload.active, "shared_login": payload.shared_login,
         "can_view_cost": payload.can_view_cost,
         "landing_page": payload.landing_page or "",
+        # Payroll: UserCreate/UserBase already carries these, but a brand-new person was silently
+        # created at the zero-rate default forever — the Add User form had nowhere to set them, and
+        # (found alongside) even if it had, this dict never passed them through to the saved document.
+        "division": payload.division or "", "pay_model": payload.pay_model,
+        "base_pay_rate": payload.base_pay_rate, "overtime_eligible": payload.overtime_eligible,
+        "overtime_rate_multiplier": payload.overtime_rate_multiplier,
         "created_at": now_iso(),
     }
     # New colleagues join the tenant of the admin creating them. Without this the
