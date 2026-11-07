@@ -7131,6 +7131,11 @@ async def normalize_petty_cash(doc: dict, existing: dict | None, user: dict) -> 
     shape as the PO/quote approval gates, so a receipt gets sign-off before
     it's trusted rather than after."""
     if existing is None:
+        if not str(doc.get("by_user") or "").strip():
+            # "petty" is own/team-scoped in Role Manager (_scope_owners reads by_user for it), so a
+            # blank by_user made a non-admin's own fresh entry invisible to them immediately — same
+            # fix as a new quote's by_user (normalize_quote_template).
+            doc["by_user"] = user.get("name", "")
         kind = doc.get("kind") or "Out"
         amount = lc.money(doc.get("amount"))
         doc["status"] = "Pending" if lc.petty_cash_needs_approval(kind, amount) else "Approved"
