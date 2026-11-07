@@ -50,11 +50,16 @@ async def _seed(db):
         _user("pay", "payclerk", pages=["dashboard", "payroll"]),                           # given the Payroll page
         _user("hr", "hrrole", role_id="role-hr"),
         _user("sal", "salesrole", role_id="role-sales"),
+        _user("rcp", "reception", role_id="role-reception"),
     ])
     await db.roles.insert_many([
         {"id": "role-hr", "tenant_id": TENANT, "name": "HR", "permissions": [
             grant("payroll", "view", "create", "edit"), grant("leave", "view", "approve")]},
         {"id": "role-sales", "tenant_id": TENANT, "name": "Sales", "permissions": [grant("leads", "view")]},
+        # The kiosk login: may log/read anyone's attendance (a Helper with no CRM login of their own)
+        # but has no payroll grant at all — must not reach payroll through this door.
+        {"id": "role-reception", "tenant_id": TENANT, "name": "Reception", "permissions": [
+            grant("hr-attendance", "view", "create")]},
     ])
     await db.hr_attendance_logs.insert_many([
         {"id": "a1", "tenant_id": TENANT, "employee_id": "emp1", "date": "2026-10-04", "status": "Present", "created_at": NOW},
@@ -76,7 +81,7 @@ def world(monkeypatch):
 
 
 WHO = {"boss": ("adm", "admin"), "acct": ("acc", "accountant"), "ravi": ("emp1", "user"), "payclerk": ("pay", "user"),
-       "hrrole": ("hr", "user"), "salesrole": ("sal", "user")}
+       "hrrole": ("hr", "user"), "salesrole": ("sal", "user"), "reception": ("rcp", "user")}
 
 
 def _h(who):
@@ -144,6 +149,27 @@ def test_hr_logs_and_reads_everyones_attendance(world, who):
     client, db = world
     assert _do(client, who, "POST", "/api/v1/attendance", ATTEND).status_code == 200
     assert {r["employee_id"] for r in _do(client, who, "GET", "/api/v1/attendance").json()} == {"emp1", "emp2"}
+
+
+def test_a_narrow_attendance_grant_logs_anyones_attendance_but_not_payroll(world):
+    """Reception: a kiosk login for marking a Helper's (no CRM login of their own) arrival. Granted
+    "hr-attendance" alone, not "payroll" — must reach the hr_attendance_logs API for anyone, and
+    nothing payroll-shaped."""
+    client, _ = world
+    assert _do(client, "reception", "POST", "/api/v1/attendance", ATTEND).status_code == 200
+    assert {r["employee_id"] for r in _do(client, "reception", "GET", "/api/v1/attendance").json()} == {"emp1", "emp2"}
+    assert _do(client, "reception", "POST", "/api/v1/payroll/calculate", PAYROLL_CALC).status_code == 403
+    assert _do(client, "reception", "GET", "/api/v1/payroll").status_code == 403
+
+
+def test_the_narrow_attendance_grant_is_not_server_pys_own_attendance_module(world):
+    """"hr-attendance" (api_hr.py's kiosk grant) must stay a different permission from server.py's own
+    "attendance" module (Sites CRUD, GPS regularize/mark-absent approval) — granting one must not also
+    hand reception the other, or a front-desk kiosk login could edit the GPS geofence sites or approve
+    a colleague's attendance correction."""
+    client, _ = world
+    assert _do(client, "reception", "POST", "/api/sites", {"site_name": "HQ"}).status_code == 403
+    assert _do(client, "reception", "GET", "/api/sites").status_code == 403
 
 
 # --- leave -------------------------------------------------------------------------------------

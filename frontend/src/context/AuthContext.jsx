@@ -14,8 +14,11 @@ const GATED_MODULES = [
   // api_hr.py's own permissions.py-backed modules (_can_hr/_require_hr) —
   // added so a role_id account's Payroll/Leave route+action access mirrors
   // its actual configured grant instead of falling through to the legacy
-  // `pages` array, same as every module above.
-  "payroll", "leave",
+  // `pages` array, same as every module above. "hr-attendance" (deliberately
+  // not server.py's own "attendance" module — Sites CRUD, GPS regularize/
+  // mark-absent approval) is the narrow grant for logging someone else's
+  // attendance (a kiosk) without the rest of payroll.
+  "payroll", "leave", "hr-attendance",
 ];
 
 // api_hr.py's _can_hr() bypasses the role-permission check entirely for
@@ -24,6 +27,14 @@ const GATED_MODULES = [
 // by the later permissions.py engine. Mirrored here so the UI never shows
 // (or hides) an action the backend would answer differently for.
 const HR_ROLE_BYPASS_MODULES = ["payroll", "leave"];
+
+// "leave" and "hr-attendance" are deliberately absent from server.py's ALL_MODULE_IDS — a company
+// never gets to switch them off, HR's own admin/accountant/Role grant is the only gate — so
+// tenant.enabled_modules (server's effective_enabled_modules, drawn from ALL_MODULE_IDS) can never
+// list them. Without this, canAccess's enabled_modules check below would reject them for every
+// account before the Role grant is even looked at. "payroll" IS in ALL_MODULE_IDS (a company can
+// toggle it off) so it keeps going through that check as before.
+const TENANT_TOGGLE_EXEMPT_MODULES = ["leave", "hr-attendance"];
 
 // Pages whose data comes from another module's routes (server.py checks that module): a Role must grant view on it
 // as well, or the menu would offer a page whose every request is refused (the accounts login opened Stock Ledger,
@@ -165,7 +176,8 @@ export function AuthProvider({ children }) {
     // No valid Role (and the administrator has not switched the transition off): the server refuses
     // every module, so the screens show none rather than pages that would answer 403.
     if (user.needs_role) return false;
-    if (tenant && Array.isArray(tenant.enabled_modules) && !tenant.enabled_modules.includes(pageId)) return false;
+    if (tenant && Array.isArray(tenant.enabled_modules) && !TENANT_TOGGLE_EXEMPT_MODULES.includes(pageId)
+      && !tenant.enabled_modules.includes(pageId)) return false;
     if (user.role === "admin") return true;
     if (user.role === "accountant" && HR_ROLE_BYPASS_MODULES.includes(pageId)) return true;
     if (user.role_id && GATED_MODULES.includes(pageId)) {

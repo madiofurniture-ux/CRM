@@ -15,6 +15,7 @@ import TeamToday from "@/components/attendance/TeamToday";
 import Muster from "@/components/attendance/Muster";
 import LeavePanel from "@/components/attendance/LeavePanel";
 import AttendanceSettings from "@/components/attendance/AttendanceSettings";
+import KioskPanel from "@/components/attendance/KioskPanel";
 import { istTime } from "@/components/attendance/util";
 
 // Real, supported query params only — GET /attendance takes `date`,
@@ -68,8 +69,9 @@ function haversineMeters(lat1, lon1, lat2, lon2) {
 }
 
 export default function Attendance() {
-  const { user } = useAuth();
+  const { user, canDo } = useAuth();
   const isAdmin = user?.role === "admin";
+  const isKiosk = canDo("hr-attendance", "create"); // e.g. reception, marking a Helper's attendance
   const [logs, setLogs] = useState([]);
   const [todayRec, setTodayRec] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -277,7 +279,7 @@ export default function Attendance() {
       <div className="p-6 space-y-6" data-testid="attendance-page">
         <div role="tablist" aria-label="Attendance" className="flex gap-1 border-b border-[var(--color-border)] overflow-x-auto">
           {[["mine", "My attendance", true], ["today", "Today", att?.manager], ["muster", "Muster", att?.manager],
-            ["leave", "Leave", true], ["settings", "Settings", isAdmin]].filter((t) => t[2]).map(([k, l]) => (
+            ["leave", "Leave", true], ["helpers", "Helpers", isKiosk], ["settings", "Settings", isAdmin]].filter((t) => t[2]).map(([k, l]) => (
             <button key={k} role="tab" type="button" aria-selected={tab === k} onClick={() => setTab(k)} data-testid={`att-tab-${k}`}
               className={`px-3 py-2 text-sm whitespace-nowrap -mb-px border-b-2 ${tab === k ? "border-[var(--color-primary)] text-[var(--color-text)] font-semibold" : "border-transparent text-[var(--color-text-muted)]"}`}>
               {l}
@@ -288,6 +290,7 @@ export default function Attendance() {
         {tab === "muster" && <Muster />}
         {tab === "leave" && <LeavePanel manager={!!att?.manager} onChange={changed} />}
         {tab === "settings" && <AttendanceSettings />}
+        {tab === "helpers" && <KioskPanel />}
         {tab === "mine" && (<>
         {att?.me && (
           <p className="text-xs text-[var(--color-text-muted)]">

@@ -69,7 +69,7 @@ def _server_enforced_modules() -> set:
 ROLE_MANAGER = set(_js_array(_read(FRONTEND / "pages" / "RolesPermissions.jsx"), "MODULES"))
 GATED = set(_js_array(_read(FRONTEND / "context" / "AuthContext.jsx"), "GATED_MODULES"))
 # Modules the server guards by other means or that no screen reads through the Role Manager:
-HR_MODULES = {"payroll", "leave"}            # api_hr.py: admin / accountant / a Role that grants them
+HR_MODULES = {"payroll", "leave", "hr-attendance"}  # api_hr.py: admin / accountant / a Role that grants them
 UNUSED_ENFORCED = {"attendance"}             # make_crud(sites), an API no screen calls
 NO_SCREEN_YET = {"budgets", "wallets"}       # backend-only modules (api_budget.py, api_wallets.py): no screen, flagged off
 UNUSED_ENFORCED = UNUSED_ENFORCED | NO_SCREEN_YET

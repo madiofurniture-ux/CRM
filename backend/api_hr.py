@@ -57,19 +57,39 @@ def _hours_between(check_in: Optional[str], check_out: Optional[str]) -> float:
 @router.post("/attendance")
 async def log_attendance(payload: AttendanceLogCreate, request: Request,
                           user: dict = Depends(get_current_user)):
+    """One log per employee per day: logging again for the same employee + date merges in rather than
+    inserting a second row — a kiosk's separate "Arrived" and later "Left" taps, or any HR correction.
+    Two half-filled rows for one day would otherwise each compute 0 worked hours (_hours_between needs
+    both check_in and check_out), so payroll would silently see the whole day as unworked."""
     db = _db(request)
-    # Attendance feeds payroll: a person logs their own, only HR logs anyone else's.
-    if payload.employee_id != (user or {}).get("id") and not await _can_hr(db, user, "payroll", "create"):
+    # Attendance feeds payroll: a person logs their own, only HR (payroll:create) or someone granted
+    # the narrower "hr-attendance" module (e.g. reception, for a kiosk logging a Helper with no CRM
+    # login of their own) logs anyone else's. Deliberately NOT server.py's own "attendance" module
+    # (Sites CRUD, GPS regularize/mark-absent approval) — that would hand a kiosk login far more than
+    # "mark one person's arrival".
+    if payload.employee_id != (user or {}).get("id") and not (
+            await _can_hr(db, user, "payroll", "create") or await _can_hr(db, user, "hr-attendance", "create")):
         raise HTTPException(status_code=403, detail="Can only log attendance for yourself")
-    total_hours = _hours_between(payload.check_in, payload.check_out)
-    doc = payload.model_dump()
-    doc["id"] = new_id()
-    doc["total_hours"] = total_hours
-    doc["status"] = attendance_status(payload.check_in, payload.check_out, total_hours)
-    doc["created_at"] = now_iso()
-    doc["updated_at"] = doc["created_at"]
+    key = tenancy.scope({"employee_id": payload.employee_id, "date": payload.date}, ATTENDANCE_LOGS, user)
+    existing = await db[ATTENDANCE_LOGS].find_one(key, {"_id": 0})
+    check_in = payload.check_in or (existing or {}).get("check_in")
+    check_out = payload.check_out or (existing or {}).get("check_out")
+    total_hours = _hours_between(check_in, check_out)
+    doc = {
+        "employee_id": payload.employee_id, "date": payload.date, "check_in": check_in, "check_out": check_out,
+        "brand_id": payload.brand_id or (existing or {}).get("brand_id", ""),
+        "note": payload.note or (existing or {}).get("note", ""),
+        "total_hours": total_hours, "status": attendance_status(check_in, check_out, total_hours),
+        "updated_at": now_iso(),
+    }
+    doc["id"] = existing["id"] if existing else new_id()
+    doc["created_at"] = existing["created_at"] if existing else doc["updated_at"]
     tenancy.stamp(doc, ATTENDANCE_LOGS, user)
-    await db[ATTENDANCE_LOGS].insert_one(doc)
+    if existing:
+        owned = tenancy.scope({"id": existing["id"]}, ATTENDANCE_LOGS, user)
+        await db[ATTENDANCE_LOGS].update_one(owned, {"$set": doc})
+    else:
+        await db[ATTENDANCE_LOGS].insert_one(dict(doc))
     doc.pop("_id", None)
     return doc
 
@@ -92,7 +112,7 @@ async def list_attendance(
             rng["$lte"] = date_to
         q["date"] = rng
     db = _db(request)
-    if not await _can_hr(db, user, "payroll", "view"):
+    if not (await _can_hr(db, user, "payroll", "view") or await _can_hr(db, user, "hr-attendance", "view")):
         q["employee_id"] = (user or {}).get("id")      # self-service: your own days only
     query = tenancy.scope(q, ATTENDANCE_LOGS, user)
     rows = await db[ATTENDANCE_LOGS].find(query, {"_id": 0}).sort("date", -1).to_list(2000)
