@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import ColumnFilters from "@/components/ColumnFilters";
 import DivisionPicker, { divisionsOf } from "@/components/DivisionPicker";
 import useColumnFilters from "@/hooks/useColumnFilters";
+import usePicklists from "@/hooks/usePicklists";
 
 const COLUMNS = [
   { key: "date", label: "Date", type: "date" },
@@ -58,9 +59,10 @@ export default function Visitors() {
   // visitor form around it. null = not creating.
   const [archDraft, setArchDraft] = useState(null);
   const [savingArch, setSavingArch] = useState(false);
+  const { values: pick } = usePicklists();
   const empty = {
     date: todayIST(), name: "", first_name: "", surname: "", customer_type: "Male", location: "",
-    reference: "", reference_id: "", phone: "", requirement: "",
+    source: "Walk-in", reference: "", reference_id: "", phone: "", requirement: "",
     attend_person: "", attend_person_id: "", remarks: [], status: "New", stage: "New", ticket_value: 0,
     customer_id: "", divisions: [],
   };
@@ -389,6 +391,20 @@ export default function Visitors() {
               </div>
 
               <Fld l="Location *" v={form.location} oc={(v) => setForm({ ...form, location: v })} t2="vf-location" />
+
+              <div>
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Source</label>
+                {/* Master Data → Lists → Lead sources — same list the Lead form's Source uses. */}
+                <SearchSelect
+                  ariaLabel="Source"
+                  options={pick("lead_sources", form.source).map((s) => ({ id: s, label: s }))}
+                  value={form.source}
+                  onChange={(source) => setForm({ ...form, source: source || "" })}
+                  placeholder="— Select —"
+                  emptyLabel="Not on the list. Add it in Master Data → Lists"
+                  testId="vf-source"
+                />
+              </div>
 
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Reference (Architect)</label>

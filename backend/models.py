@@ -170,6 +170,7 @@ class VisitorBase(BaseModel):
     # created before this field existed.
     customer_type: Optional[str] = ""
     location: Optional[str] = ""
+    source: Optional[str] = ""          # how they found us (Master Data → Lists → Lead sources, shared with Lead)
     reference: Optional[str] = ""       # display name, kept for legacy rows / CSV export
     reference_id: Optional[str] = ""    # Architect.id when linked via the picker
     referred_by: Optional[str] = ""     # a referral partner (e.g. "Navaki"), for walk-ins counted by referrer
