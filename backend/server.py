@@ -1138,7 +1138,7 @@ ROLE_MODULES = [
     "leads", "customers", "quotes", "sales", "inventory",
     "visitors", "architects", "tasks", "invoice-gen", "meetplan", "petty", "calls", "analytics",
     "commissions", "cashbook", "record-contacts", "documents", "discussions", "projects",
-    "payroll", "leave",
+    "payroll", "leave", "hr-attendance",
 ]
 
 
