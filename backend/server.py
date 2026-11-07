@@ -9401,6 +9401,7 @@ PICKLIST_COMPANY_DEFAULTS = {
 # (collection, field) -> picklist checked on save.
 PICKLIST_FIELDS = {
     "leads": {"source": "lead_sources", "lost_reason": "lost_reasons"},
+    "visitors": {"source": "lead_sources"},  # same list Lead's Source uses — a Visitor is the first touchpoint
     "quotes": {"lost_reason": "lost_reasons"},
     "projects": {"project_type": "project_types"},
     "tasks": {"category": "task_categories"},
@@ -14777,7 +14778,10 @@ async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user
     lead = {
         "id": new_id(), "created_at": now_iso(),
         "date": lc.today_iso(), "name": visitor.get("name", ""), "phone": phone,
-        "source": "Architect" if has_architect else (visitor.get("reference", "") or "Walk-in"),
+        # A visitor logged with a real Source carries it straight through; "Architect" still wins when
+        # one is linked (the Lead screen's own Architect-source flow expects it). Older visitors (logged
+        # before Source existed) fall back to the prior heuristic: reference text, else "Walk-in".
+        "source": "Architect" if has_architect else (visitor.get("source", "") or visitor.get("reference", "") or "Walk-in"),
         "architect_id": visitor.get("reference_id", "") if has_architect else "",
         "architect_name": visitor.get("reference", "") if has_architect else "",
         "stage": "New", "follow_up_date": "",
