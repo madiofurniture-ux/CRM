@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import Topbar from "@/components/Topbar";
 import api, { formatApiError } from "@/lib/api";
+import CurrencyInput from "@/components/CurrencyInput";
 import { passwordProblem } from "@/lib/password";
 import { useAuth } from "@/context/AuthContext";
 import { ALL_PAGES } from "@/lib/nav";
@@ -18,7 +19,8 @@ export default function RoleManager() {
   const pages = tenant?.enabled_modules
     ? ALL_PAGES.filter((p) => tenant.enabled_modules.includes(p.id))
     : ALL_PAGES;
-  const empty = { username: "", name: "", email: "", password: "", role: "user", icon: "U", color: "#C85A32", pages: pages.map((p) => p.id), team_id: "", role_id: "", reports_to: "", active: true, shared_login: false, can_view_cost: false, landing_page: "" };
+  const empty = { username: "", name: "", email: "", password: "", role: "user", icon: "U", color: "#C85A32", pages: pages.map((p) => p.id), team_id: "", role_id: "", reports_to: "", active: true, shared_login: false, can_view_cost: false, landing_page: "",
+                  pay_model: "monthly", base_pay_rate: 0, overtime_eligible: false, overtime_rate_multiplier: 1 };
   const [form, setForm] = useState(empty);
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -42,6 +44,8 @@ export default function RoleManager() {
       pages: u.pages ?? pages.map((p) => p.id), team_id: u.team_id || "", role_id: u.role_id || "",
       reports_to: u.reports_to || "", active: u.active !== false, shared_login: !!u.shared_login, can_view_cost: !!u.can_view_cost,
       landing_page: u.landing_page || "",
+      pay_model: u.pay_model || "monthly", base_pay_rate: u.base_pay_rate || 0,
+      overtime_eligible: !!u.overtime_eligible, overtime_rate_multiplier: u.overtime_rate_multiplier || 1,
     });
     setShow(true);
   };
@@ -61,6 +65,8 @@ export default function RoleManager() {
           team_id: form.team_id, role_id: form.role_id, reports_to: form.reports_to, active: form.active,
           shared_login: form.shared_login, can_view_cost: form.can_view_cost, landing_page: form.landing_page,
           email: form.email.trim(),
+          pay_model: form.pay_model, base_pay_rate: form.base_pay_rate,
+          overtime_eligible: form.overtime_eligible, overtime_rate_multiplier: form.overtime_rate_multiplier,
         };
         if (form.password) {
           const problem = passwordProblem(form.password);
@@ -262,6 +268,33 @@ export default function RoleManager() {
                   </span>
                 </label>
               )}
+              <div className="col-span-2">
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-2">Salary (for Payroll)</label>
+                <div className="grid grid-cols-2 gap-3">
+                  <select value={form.pay_model} onChange={(e) => setForm({ ...form, pay_model: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="user-pay-model">
+                    <option value="monthly">Monthly salary</option>
+                    <option value="daily">Daily wage</option>
+                  </select>
+                  <CurrencyInput value={form.base_pay_rate} onChange={(n) => setForm({ ...form, base_pay_rate: n })}
+                                 className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="user-base-pay-rate" />
+                </div>
+                <p className="text-[11px] text-[var(--ink-3)] mt-1">
+                  {form.pay_model === "monthly" ? "Gross per month — the daily rate for Payroll follows from the period's working days." : "Gross per worked day."}
+                </p>
+                <label className="flex items-center gap-2 text-sm mt-2">
+                  <input type="checkbox" checked={!!form.overtime_eligible} onChange={(e) => setForm({ ...form, overtime_eligible: e.target.checked })} className="accent-[var(--brand)]" data-testid="user-overtime-eligible" />
+                  Overtime eligible
+                </label>
+                {form.overtime_eligible && (
+                  <div className="mt-2 max-w-[10rem]">
+                    <label className="text-[11px] text-[var(--ink-3)] block mb-1">Overtime rate × base</label>
+                    <input type="number" step="0.1" min="1" value={form.overtime_rate_multiplier}
+                           onChange={(e) => setForm({ ...form, overtime_rate_multiplier: parseFloat(e.target.value) || 1 })}
+                           className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="user-overtime-multiplier" />
+                  </div>
+                )}
+              </div>
               <label className="flex items-start gap-2 text-sm col-span-2">
                 <input type="checkbox" checked={!!form.shared_login} onChange={(e) => setForm({ ...form, shared_login: e.target.checked })} className="accent-[var(--brand)] mt-0.5" data-testid="user-shared-login" />
                 <span>Shared login (not a person)
