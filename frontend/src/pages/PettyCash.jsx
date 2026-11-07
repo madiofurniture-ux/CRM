@@ -2,37 +2,24 @@ import { useEffect, useState, useMemo } from "react";
 import { Link } from "react-router-dom";
 import Topbar from "@/components/Topbar";
 import KpiCard from "@/components/KpiCard";
-import api, { formatApiError } from "@/lib/api";
-import { useAuth } from "@/context/AuthContext";
+import api from "@/lib/api";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
-import { ArrowDown, ArrowUp, Wallet, X, Plus, Check } from "lucide-react";
+import { ArrowDown, ArrowUp, Wallet, X } from "lucide-react";
 
 const CATEGORIES = ["Opening", "Sale", "Refund", "Fuel", "Food", "Transport", "Repair", "Stationery", "Courier", "Utilities", "Misc"];
 const MODES = ["Cash", "UPI", "Bank"];
 
 export default function PettyCash() {
-  const { canDo } = useAuth();
   const [rows, setRows] = useState([]);
   const [show, setShow] = useState(false);
   const [fKind, setFKind] = useState("All");
   const [saving, setSaving] = useState(false);
-  const [acting, setActing] = useState("");       // id of the row whose Approve/Reject is in flight
   const empty = { date: todayIST(), kind: "Out", category: "Misc", party: "", description: "", amount: 0, mode: "Cash", by_user: "", ref: "" };
   const [form, setForm] = useState(empty);
 
   const load = async () => { const { data } = await api.get("/petty-cash"); setRows(data); };
   useEffect(() => { load(); }, []);
-
-  const act = async (id, approved) => {
-    setActing(id);
-    try {
-      await api.post(`/petty-cash/${id}/approve`, { approved });
-      toast.success(approved ? "Entry approved" : "Entry rejected");
-      load();
-    } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); }
-    finally { setActing(""); }
-  };
 
   const sorted = useMemo(() => [...rows].sort((a, b) => a.date.localeCompare(b.date) || a.created_at.localeCompare(b.created_at)), [rows]);
   let running = 0;
@@ -56,12 +43,7 @@ export default function PettyCash() {
 
   return (
     <>
-      <Topbar title="Petty Cash (history)" subtitle={`Closing: ${inrFull(closing)}`}
-        actions={canDo("petty", "create") && (
-          <button onClick={() => setShow(true)} className="btn-primary" data-testid="petty-new">
-            <Plus size={14} /> New Entry
-          </button>
-        )} />
+      <Topbar title="Petty Cash (history)" subtitle={`Closing: ${inrFull(closing)}`} />
       <div className="p-4 md:p-6 space-y-6" data-testid="petty-page">
         {/* Read-only since the finance build: new spending is raised as a
             Money Request and paid from a wallet, so it is approved once and
@@ -96,7 +78,7 @@ export default function PettyCash() {
                   <th className="text-left font-semibold px-4 py-2.5 hidden md:table-cell">Mode</th>
                   <th className="text-right font-semibold px-4 py-2.5">Amount</th>
                   <th className="text-right font-semibold px-4 py-2.5">Balance</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Status</th>
+                  <th></th>
                 </tr>
               </thead>
               <tbody>
@@ -114,24 +96,7 @@ export default function PettyCash() {
                     <td className="px-4 py-3 text-[var(--ink-2)] hidden md:table-cell">{r.mode}</td>
                     <td className={`px-4 py-3 text-right font-mono font-semibold ${r.kind === "In" ? "text-[var(--moss)]" : "text-[var(--danger)]"}`}>{inrFull(r.amount)}</td>
                     <td className="px-4 py-3 text-right font-mono">{inrFull(r.balance)}</td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      {r.status && r.status !== "Approved" ? (
-                        r.status === "Pending" && canDo("petty", "approve") ? (
-                          <div className="flex items-center gap-1.5">
-                            <button onClick={() => act(r.id, true)} disabled={acting === r.id}
-                              className="p-1 rounded hover:bg-[var(--moss-soft)] text-[var(--moss)] disabled:opacity-50"
-                              title="Approve" data-testid={`petty-approve-${r.id}`}><Check size={14} /></button>
-                            <button onClick={() => act(r.id, false)} disabled={acting === r.id}
-                              className="p-1 rounded hover:bg-[var(--danger-soft)] text-[var(--danger)] disabled:opacity-50"
-                              title="Reject" data-testid={`petty-reject-${r.id}`}><X size={14} /></button>
-                          </div>
-                        ) : (
-                          <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${r.status === "Pending" ? "bg-[var(--surface-2)] text-[var(--ink-2)]" : "bg-[var(--danger-soft)] text-[var(--danger)]"}`}>
-                            {r.status}
-                          </span>
-                        )
-                      ) : null}
-                    </td>
+                    <td className="px-2 py-3" />
                   </tr>
                 ))}
                 {view.length === 0 && <tr><td colSpan="9" className="text-center py-10 text-[var(--ink-3)]">No entries</td></tr>}
