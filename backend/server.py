@@ -15003,7 +15003,7 @@ DOCUMENT_ENTITY_COLLECTION = {
 }
 DOCUMENT_CATEGORIES = ["Quotation", "Invoice", "Drawing", "Measurement", "Site Photo",
                        "Customer Reference", "PO", "Payment Proof", "Warranty",
-                       "Installation Photo", "Other"]
+                       "Installation Photo", "Progress Update", "Other"]
 
 # A file follows the record it hangs off: besides the documents grant, a Role needs the
 # module that opens that kind of record, and (for the kinds that have an owner) the

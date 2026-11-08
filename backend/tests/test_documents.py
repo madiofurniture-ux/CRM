@@ -40,6 +40,13 @@ async def _make_lead(user=ADMIN, lead_id="L1"):
     return doc
 
 
+async def _make_project(user=ADMIN, project_id="P1"):
+    doc = {"id": project_id, "project_no": "PRJ-1", "project_name": "Test Project", "division": "Furniture"}
+    stamp(doc, "projects", user)
+    await server.db.projects.insert_one(dict(doc))
+    return doc
+
+
 def _upload_file(name="photo.jpg", content=b"fake-bytes", content_type="image/jpeg"):
     return UploadFile(filename=name, file=io.BytesIO(content), headers={"content-type": content_type})
 
@@ -96,6 +103,22 @@ def test_list_documents_filters_by_entity_and_tenant():
         assert len(items) == 1
         other = await server.list_documents(entity_type="lead", entity_id="L1", user=OTHER_TENANT_ADMIN)
         assert other == []
+    asyncio.run(run())
+
+
+def test_progress_update_photo_is_stored_under_its_own_category():
+    """The Leads/Quotes Kanban board's sibling feature — a lightweight photo+note
+    feed on a project — rides this same upload endpoint with its own category,
+    not the generic "Other" bucket a caller didn't ask for."""
+    async def run():
+        await _make_project()
+        doc = await server.upload_document(entity_type="project", entity_id="P1",
+                                            caption="Flooring done on the 2nd floor",
+                                            category="Progress Update", file=_upload_file(), user=ADMIN)
+        assert doc["category"] == "Progress Update"
+        assert doc["caption"] == "Flooring done on the 2nd floor"
+        items = await server.list_documents(entity_type="project", entity_id="P1", user=ADMIN)
+        assert len(items) == 1 and items[0]["category"] == "Progress Update"
     asyncio.run(run())
 
 
