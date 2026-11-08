@@ -1560,7 +1560,7 @@ ALL_MODULE_IDS = [
     "payroll", "calls", "analytics", "expenses", "pnl", "flows", "go-live", "forms",
     # Routed pages that were never listed here, so every tenant (admins
     # included) got "No access" on them.
-    "audit-trail", "data-health", "discussions", "record-chain", "data-check",
+    "audit-trail", "data-health", "discussions", "record-chain", "data-check", "greetings",
 ]
 
 # Entity/branding config layered onto a tenant doc — additive fields, not a
@@ -1581,7 +1581,7 @@ RETIRED_MODULE_IDS = {"requirements", "configurator"}
 # Every module id added after seen_modules tracking began goes in this tuple.
 MODULES_ADDED_AFTER_TRACKING = ("calls", "analytics", "expenses", "pnl", "flows", "go-live",
                                 "audit-trail", "data-health", "discussions", "record-chain", "forms",
-                                "data-check")
+                                "data-check", "greetings")
 MODULES_BEFORE_SEEN_TRACKING = [m for m in ALL_MODULE_IDS if m not in MODULES_ADDED_AFTER_TRACKING]
 
 
