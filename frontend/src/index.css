@@ -1,4 +1,4 @@
-@import url("https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Playfair+Display:ital,wght@0,600;0,700;1,500&display=swap");
 
 @tailwind base;
 @tailwind components;
@@ -171,6 +171,12 @@ body {
 
 .font-mono {
   font-family: "JetBrains Mono", monospace;
+}
+
+/* Elegant serif for printed/shared material (greeting cards) — kept apart from
+   .font-heading (Manrope), which is for the app's own screens. */
+.font-display {
+  font-family: "Playfair Display", "Georgia", serif;
 }
 
 /* Scrollbar */
