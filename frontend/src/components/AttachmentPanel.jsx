@@ -12,7 +12,7 @@ const CATEGORIES = ["Site Photo", "Drawing", "Measurement", "Quotation", "Invoic
 // Files are private: they are fetched with the user's token from
 // GET /documents/{id}/file and shown through an object URL, never linked
 // directly (there is no public file URL any more).
-async function fileBlobUrl(doc) {
+export async function fileBlobUrl(doc) {
   const { data } = await api.get(`/documents/${doc.id}/file`, { responseType: "blob", skipCache: true });
   return URL.createObjectURL(data);
 }
