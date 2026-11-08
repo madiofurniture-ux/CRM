@@ -37,6 +37,12 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `frontend/src/pages/Analytics.jsx`), and the division Sales Tracker
   (`GET /api/analytics/tracker`, `analytics.division_tracker`,
   `frontend/src/pages/SalesTracker.jsx`). See `docs/ANALYTICS_AND_CALLS.md`.
+- WhatsApp Business Cloud API (`backend/notifications.py`, webhook in
+  `server.py`): credentialed outbound send + signature-verified, dedup'd,
+  multi-tenant-ready inbound webhook, both writing to `whatsapp_messages`.
+  Not live for any tenant yet, and there is no Inbox UI, conversation model
+  or customer/lead auto-linking — see `docs/WHATSAPP.md` for exactly what's
+  built vs. planned before assuming more exists.
 - Finance: money requests (`backend/expenses.py`,
   `frontend/src/pages/MoneyRequests.jsx`) paid out of Cashbook wallets;
   visitor-to-profit lineage, Deal P&L and Company P&L

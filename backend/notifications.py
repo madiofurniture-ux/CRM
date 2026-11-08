@@ -16,6 +16,7 @@ site in server.py stays unchanged.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 
 import requests
@@ -74,7 +75,10 @@ def _whatsapp_number(to: str) -> str:
     return "91" + digits if len(digits) == 10 else digits
 
 
-def _send_whatsapp(to: str, message: str) -> tuple[str, str]:
+def _send_whatsapp(to: str, message: str, meta: dict | None = None) -> tuple[str, str]:
+    """`meta`, when passed, is filled with the Graph API's own message id on success
+    (`meta["wa_message_id"]`) — the raw thread (whatsapp_messages) and later status
+    webhooks (sent/delivered/read) match an outbound send back to this id."""
     token = os.environ.get("WHATSAPP_TOKEN")
     phone_id = os.environ.get("WHATSAPP_PHONE_ID")
     if not token or not phone_id:
@@ -90,16 +94,21 @@ def _send_whatsapp(to: str, message: str) -> tuple[str, str]:
         )
         if resp.status_code >= 400:
             return ("Failed", resp.text[:300])
+        if meta is not None:
+            try:
+                meta["wa_message_id"] = (resp.json().get("messages") or [{}])[0].get("id", "")
+            except Exception:
+                pass
         return ("Sent", "")
     except Exception as e:
         return ("Failed", str(e))
 
 
-def _send_sms(to: str, message: str) -> tuple[str, str]:
+def _send_sms(to: str, message: str, meta: dict | None = None) -> tuple[str, str]:
     return ("Not sent", "SMS isn't connected: no SMS provider is set up, so no message left the CRM.")
 
 
-def _send_email(to: str, message: str) -> tuple[str, str]:
+def _send_email(to: str, message: str, meta: dict | None = None) -> tuple[str, str]:
     return ("Not sent", "E-mail isn't connected: no mail provider is set up, so no message left the CRM.")
 
 
@@ -115,9 +124,13 @@ async def notify(db, user: dict, event: str, *, to: str, customer_name: str = ""
         return
     message = _render(event, customer_name=customer_name, ref=ref_id, **fmt)
     send = _CHANNELS.get(channel)
+    meta: dict = {}
     try:
         # An unknown channel is a failure to send, not a reason to send it down WhatsApp under another name.
-        status, error = send(to, message) if send else ("Failed", f"Unknown channel '{channel}'")
+        # send() makes a real blocking HTTP call (requests, not httpx) — off the event
+        # loop so notify() never makes the business write that triggered it (a quote
+        # created, a payment cleared) wait on a provider's round trip.
+        status, error = await asyncio.to_thread(send, to, message, meta) if send else ("Failed", f"Unknown channel '{channel}'")
     except Exception as e:
         status, error = "Failed", str(e)
     doc = {
@@ -130,6 +143,21 @@ async def notify(db, user: dict, event: str, *, to: str, customer_name: str = ""
         await db.notification_logs.insert_one(doc)
     except Exception:
         pass
+    # The raw bidirectional thread (GET /journey/{phone}, and the WhatsApp Inbox to
+    # come) reads whatsapp_messages, not notification_logs — an outbound send
+    # belongs there too, the same way an inbound webhook delivery is stored, so the
+    # thread is never inbound-only.
+    if channel == "whatsapp" and status == "Sent":
+        wa_doc = {
+            "id": m.new_id(), "phone": to, "direction": "outbound", "text": message,
+            "wa_message_id": meta.get("wa_message_id", ""), "status": "sent",
+            "created_at": m.now_iso(), "by_user": user.get("name", ""),
+        }
+        tenancy.stamp(wa_doc, "whatsapp_messages", user)
+        try:
+            await db.whatsapp_messages.insert_one(wa_doc)
+        except Exception:
+            pass
 
 
 async def log_manual_click(db, user: dict, context: str, *, to: str, customer_name: str = "",

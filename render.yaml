@@ -53,6 +53,18 @@ services:
       # Unset, only PDFs with text are read (on the server; nothing leaves it).
       - key: ANTHROPIC_API_KEY
         sync: false
+      # WhatsApp Business Cloud API (docs/WHATSAPP.md). Unset, outbound sends log
+      # "Not sent" (nothing leaves the CRM) and the inbound webhook answers 503.
+      - key: WHATSAPP_TOKEN          # Meta System User access token
+        sync: false
+      - key: WHATSAPP_PHONE_ID       # the Cloud API phone_number_id outbound sends use
+        sync: false
+      - key: WHATSAPP_VERIFY_TOKEN   # any string you choose; re-enter it in Meta's webhook setup
+        sync: false
+      - key: WHATSAPP_APP_SECRET     # Meta App Secret — verifies X-Hub-Signature-256 on every delivery
+        sync: false
+      - key: WHATSAPP_TENANT_ID      # this deployment's default tenant (Admin → WhatsApp Numbers adds others)
+        sync: false
 
   # Separate service, separate database — server.py refuses to boot if
   # APP_ENV=staging but DB_NAME doesn't contain "staging", so this can never
@@ -80,4 +92,17 @@ services:
       - key: GOOGLE_CLIENT_ID   # the same client id works if staging.madio.in is an authorised origin
         sync: false
       - key: ANTHROPIC_API_KEY  # optional, as above
+        sync: false
+      # WhatsApp Business Cloud API (docs/WHATSAPP.md) — a separate Meta app/number
+      # than production is strongly recommended, so a staging test never reaches a
+      # real customer.
+      - key: WHATSAPP_TOKEN
+        sync: false
+      - key: WHATSAPP_PHONE_ID
+        sync: false
+      - key: WHATSAPP_VERIFY_TOKEN
+        sync: false
+      - key: WHATSAPP_APP_SECRET
+        sync: false
+      - key: WHATSAPP_TENANT_ID
         sync: false
