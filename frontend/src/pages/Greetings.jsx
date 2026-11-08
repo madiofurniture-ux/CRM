@@ -14,7 +14,7 @@ import {
 // color and border motif (icon, or Holi's colour-splash) so a card actually looks different per
 // festival, not just re-labelled. "Custom" leaves everything blank for anything not listed.
 const OCCASIONS = [
-  { id: "diwali", label: "Diwali", heading: "Happy Diwali!", accent: "#C8842E", icon: Flame,
+  { id: "diwali", label: "Diwali", heading: "Happy Diwali!", teluguHeading: "దీపావళి శుభాకాంక్షలు", accent: "#C8842E", icon: Flame,
     message: "Wishing you and your family a Diwali filled with light, warmth and happiness." },
   { id: "new-year", label: "New Year", heading: "Happy New Year!", accent: "#8A6D2F", icon: Sparkles,
     message: "Wishing you a joyous, prosperous and beautifully designed year ahead." },
@@ -44,6 +44,20 @@ const OCCASIONS = [
 // A faint, large watermark relevant to each division's trade (never more than a hint — the
 // occasion's own motif carries the festival, this just signs the card as "this division").
 const DIVISION_ICON = { Furniture: Armchair, MAP: PaintRoller, "D&W": DoorOpen };
+
+// A handful of flagship occasions get a real photographed backdrop (AI-generated once, hosted on
+// Cloudinary, reused by every admin from then on — no runtime generation, no API cost per card),
+// keyed by division slug ("group" for MADIO Group/all divisions). Every other occasion — and any
+// division not listed here yet — falls back to the icon-based card below; adding a backdrop for
+// another occasion or division is additive, never required.
+const BACKDROPS = {
+  diwali: {
+    Furniture: "https://res.cloudinary.com/clcb9mzx/image/upload/v1794109572/greetings/diwali-furniture.png",
+    MAP: "https://res.cloudinary.com/clcb9mzx/image/upload/v1794109688/greetings/diwali-map.png",
+    "D&W": "https://res.cloudinary.com/clcb9mzx/image/upload/v1794109705/greetings/diwali-dw.png",
+    group: "https://res.cloudinary.com/clcb9mzx/image/upload/v1794109723/greetings/diwali-group.png",
+  },
+};
 
 const CARD_PX = 380;          // on-screen editing size
 const EXPORT_SCALE = 1080 / CARD_PX;   // exported PNG lands at 1080×1080
@@ -127,6 +141,7 @@ export default function Greetings() {
   const fromName = division ? `Team ${division.name}` : `Team ${groupName}`;
   const brand = division?.brand_color || "#0062D2";
   const logoSrc = division ? divisionLogo(tenant, division, divisions) : companyLogo(tenant);
+  const backdropUrl = BACKDROPS[occasionId]?.[division ? division.slug : "group"];
 
   const pickOccasion = (id) => {
     setOccasionId(id);
@@ -137,13 +152,19 @@ export default function Greetings() {
 
   // Division and festival both show up in the background: a brand-color wash in one corner, the
   // occasion's own accent washed into the opposite corner — so switching either one visibly changes
-  // the card, not just the text on top of it.
-  const cardStyle = useMemo(() => ({
-    width: CARD_PX, height: CARD_PX, background:
-      `radial-gradient(circle at 88% 8%, ${wash(brand, 0.9)} 0%, transparent 45%),` +
-      `radial-gradient(circle at 8% 96%, ${wash(occasion.accent, 0.92)} 0%, transparent 50%),` +
-      `#FBF6EC`,
-  }), [brand, occasion.accent]);
+  // the card, not just the text on top of it. A flagship occasion with a real photo backdrop skips
+  // this entirely — the photo itself already shows the division's trade and the festival's decor.
+  const cardStyle = useMemo(() => {
+    if (backdropUrl) {
+      return { width: CARD_PX, height: CARD_PX, backgroundImage: `url(${backdropUrl})`, backgroundSize: "cover", backgroundPosition: "center" };
+    }
+    return {
+      width: CARD_PX, height: CARD_PX, background:
+        `radial-gradient(circle at 88% 8%, ${wash(brand, 0.9)} 0%, transparent 45%),` +
+        `radial-gradient(circle at 8% 96%, ${wash(occasion.accent, 0.92)} 0%, transparent 50%),` +
+        `#FBF6EC`,
+    };
+  }, [brand, occasion.accent, backdropUrl]);
 
   const download = async () => {
     if (!cardRef.current || downloading) return;
@@ -219,46 +240,62 @@ export default function Greetings() {
 
         <div className="flex items-start justify-center bg-[var(--surface-2)] rounded-2xl p-8">
           <div ref={cardRef} style={cardStyle} className="relative shadow-xl overflow-hidden" data-testid="greet-card">
+            {backdropUrl && (
+              // Anchors the text to the bottom like a real poster, and guarantees it stays
+              // readable over a busy photo regardless of what's behind it — the top stays clear
+              // so the photo (which already carries the division and the festival) still shows.
+              <div className="absolute inset-0 pointer-events-none" style={{
+                background: "linear-gradient(to bottom, rgba(20,14,8,0.05) 0%, rgba(20,14,8,0.2) 42%, rgba(20,14,8,0.88) 100%)",
+              }} />
+            )}
             <div className="absolute inset-[14px] border pointer-events-none" style={{ borderColor: `${GOLD}8C` }} />
             <div className="absolute top-[6px] left-[6px] w-[22px] h-[22px] border-t-2 border-l-2" style={{ borderColor: GOLD }} />
             <div className="absolute top-[6px] right-[6px] w-[22px] h-[22px] border-t-2 border-r-2" style={{ borderColor: GOLD }} />
             <div className="absolute bottom-[6px] left-[6px] w-[22px] h-[22px] border-b-2 border-l-2" style={{ borderColor: GOLD }} />
             <div className="absolute bottom-[6px] right-[6px] w-[22px] h-[22px] border-b-2 border-r-2" style={{ borderColor: GOLD }} />
 
-            <DivisionMark division={division} divisions={divisions} color={deepen(brand)} />
+            {!backdropUrl && <DivisionMark division={division} divisions={divisions} color={deepen(brand)} />}
 
             <div className="relative h-full flex flex-col items-center justify-between text-center px-8 py-9">
               <div className="w-full space-y-3">
-                <MotifRow occasion={occasion} />
+                {!backdropUrl && <MotifRow occasion={occasion} />}
                 {logoSrc ? (
-                  <img src={logoSrc} alt="" className="h-9 max-w-[180px] object-contain mx-auto" crossOrigin="anonymous" />
+                  <span className={backdropUrl ? "inline-flex bg-white/92 rounded-full px-4 py-2 shadow-sm" : ""}>
+                    <img src={logoSrc} alt="" className="h-9 max-w-[180px] object-contain mx-auto" crossOrigin="anonymous" />
+                  </span>
                 ) : (
-                  <div className="font-heading font-bold text-sm tracking-wide" style={{ color: deepen(brand) }}>
+                  <div className="font-heading font-bold text-sm tracking-wide" style={{ color: backdropUrl ? "#fff" : deepen(brand) }}>
                     {division ? division.name : groupName}
                   </div>
                 )}
               </div>
 
               <div>
-                <div className="font-display italic font-bold text-[30px] leading-tight" style={{ color: deepen(occasion.accent) }}>
+                <div className="font-display italic font-bold text-[30px] leading-tight"
+                  style={{ color: backdropUrl ? "#FDF6E8" : deepen(occasion.accent), textShadow: backdropUrl ? "0 2px 10px rgba(0,0,0,0.35)" : "none" }}>
                   {heading || "Warm Wishes"}
                 </div>
+                {occasion.teluguHeading && (
+                  <div className="text-[15px] mt-1" style={{ color: backdropUrl ? "#F2DFAE" : deepen(occasion.accent) }}>
+                    {occasion.teluguHeading}
+                  </div>
+                )}
                 <div className="flex items-center justify-center gap-2 my-4">
-                  <span className="w-10 h-px" style={{ background: occasion.accent }} />
-                  <span className="w-1.5 h-1.5 rotate-45" style={{ background: occasion.accent }} />
-                  <span className="w-10 h-px" style={{ background: occasion.accent }} />
+                  <span className="w-10 h-px" style={{ background: backdropUrl ? "#D8BD7E" : occasion.accent }} />
+                  <span className="w-1.5 h-1.5 rotate-45" style={{ background: backdropUrl ? "#D8BD7E" : occasion.accent }} />
+                  <span className="w-10 h-px" style={{ background: backdropUrl ? "#D8BD7E" : occasion.accent }} />
                 </div>
-                <div className="font-display italic text-[14px] leading-relaxed text-[#5A5248] px-2">
+                <div className="font-display italic text-[14px] leading-relaxed px-2" style={{ color: backdropUrl ? "#F1E9D8" : "#5A5248" }}>
                   {message}
                 </div>
               </div>
 
               <div className="w-full space-y-3">
                 <div>
-                  <div className="text-[9px] tracking-[0.2em] uppercase text-[#8A8275]">With warm wishes</div>
-                  <div className="font-heading font-bold text-[13px] mt-1" style={{ color: deepen(brand) }}>{fromName}</div>
+                  <div className="text-[9px] tracking-[0.2em] uppercase" style={{ color: backdropUrl ? "#D9CCAE" : "#8A8275" }}>With warm wishes</div>
+                  <div className="font-heading font-bold text-[13px] mt-1" style={{ color: backdropUrl ? "#fff" : deepen(brand) }}>{fromName}</div>
                 </div>
-                <MotifRow occasion={occasion} flip />
+                {!backdropUrl && <MotifRow occasion={occasion} flip />}
               </div>
             </div>
           </div>
