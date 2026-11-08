@@ -25,11 +25,11 @@ import { useAuth } from "@/context/AuthContext";
 import { Skeleton } from "@/components/ui/skeleton";
 import useCustomFields from "@/hooks/useCustomFields";
 import api, { formatApiError } from "@/lib/api";
-import { fmtDate, inrFull, todayIST } from "@/lib/format";
+import { fmtDate, inr, inrFull, todayIST } from "@/lib/format";
 import { validateIndianPhone, validatePhoneForCountry, COUNTRY_CODES } from "@/lib/phone";
 import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
-import { Phone, Calendar, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks } from "lucide-react";
+import { Phone, Calendar, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks, LayoutGrid, List, GripVertical } from "lucide-react";
 import WhatsAppButton from "@/components/WhatsAppButton";
 import FormDialog from "@/components/forms/FormDialog";
 import usePicklists from "@/hooks/usePicklists";
@@ -93,6 +93,7 @@ export default function Leads() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [fStage, setFStage] = usePersistedState("leads.stage", "All");
+  const [boardView, setBoardView] = usePersistedState("leads.boardView", false);
   const [show, setShow] = useState(false);
   const [quickAdd, setQuickAdd] = useState(false);       // configurable Quick Add (forms engine)
   const [detailLead, setDetailLead] = useState(null);   // configurable Detailed Edit
@@ -122,6 +123,14 @@ export default function Leads() {
   const STAGES = lw.labels;
   const isKnownStage = lw.isKnownStage;
   const canDelete = canDo("leads", "delete");
+  // Leads stages are tenant-configurable (Admin → Workflows), so unlike a
+  // fixed enum there's no name to hardcode a color for — only terminal/won
+  // (set by the workflow itself) says anything universal about a stage.
+  const stageTint = (s) => {
+    const st = lw.stageOf(s);
+    if (st?.terminal) return st.won ? "border-t-[var(--color-success)]" : "border-t-[var(--color-danger)]";
+    return "border-t-[var(--color-primary)]";
+  };
   // null = the inline "new architect" sub-form is closed. It lives in its own
   // state so opening or cancelling it never touches `form` — the lead being
   // edited keeps every unsaved field the user has already typed.
@@ -290,6 +299,33 @@ export default function Leads() {
       return true;
     }));
   }, [rows, search, fStage, fDivision, customFilters, applyColumns]);
+
+  // Same filter as `filtered`, minus the stage check — the board's columns ARE the stage split,
+  // so narrowing to one stage first would leave every other column empty for no reason.
+  const boardRows = useMemo(() => {
+    const q = search.toLowerCase();
+    return applyColumns(rows.filter((r) => {
+      if (fDivision !== "All" && !divisionsOf(r).includes(fDivision)) return false;
+      const remarkText = [r.remarks || "", ...(r.remarks_history || []).map((e) => e.text || "")].join(" ").toLowerCase();
+      if (q && !(r.name || "").toLowerCase().includes(q) && !remarkText.includes(q)
+          && !String(r.phone || "").includes(q) && !String(r.email || "").toLowerCase().includes(q)
+          && !String(r.location || "").toLowerCase().includes(q)) return false;
+      for (const [key, val] of Object.entries(customFilters)) {
+        if (!val) continue;
+        if (String((r.custom_fields || {})[key] ?? "") !== String(val)) return false;
+      }
+      return true;
+    }));
+  }, [rows, search, fDivision, customFilters, applyColumns]);
+
+  const [dragId, setDragId] = useState(null);
+  const onBoardDrop = async (stage) => {
+    if (!dragId || !canEdit) { setDragId(null); return; }
+    const l = rows.find((x) => x.id === dragId);
+    setDragId(null);
+    if (!l || l.stage === stage) return;
+    await updateStage(l, stage).catch(() => {});
+  };
 
   const today = todayIST();
 
@@ -478,10 +514,12 @@ export default function Leads() {
             <option value="All">All divisions</option>
             {divisions.map((d) => <option key={d.id} value={d.slug}>{d.slug}</option>)}
           </select>
-          <select aria-label="Filter by stage" value={fStage} onChange={(e) => setFStage(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm">
-            <option value="All">All</option>
-            {STAGES.map((s) => <option key={s} value={s}>{s}</option>)}
-          </select>
+          {!boardView && (
+            <select aria-label="Filter by stage" value={fStage} onChange={(e) => setFStage(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm">
+              <option value="All">All</option>
+              {STAGES.map((s) => <option key={s} value={s}>{s}</option>)}
+            </select>
+          )}
           {customFieldDefs.filter((d) => d.show_filter).map((d) => (
             <select key={d.key} aria-label={d.label} value={customFilters[d.key] || ""} title={d.label}
                     onChange={(e) => setCustomFilters((p) => ({ ...p, [d.key]: e.target.value }))}
@@ -494,6 +532,14 @@ export default function Leads() {
                   : null}
             </select>
           ))}
+          <div className="flex items-center gap-1 ml-auto bg-[var(--color-surface-muted)] rounded-lg p-1">
+            <button type="button" onClick={() => setBoardView(false)} title="Table view"
+                    className={`p-1.5 rounded-md ${!boardView ? "bg-[var(--color-surface)] shadow-sm text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}
+                    data-testid="leads-view-table"><List size={15} /></button>
+            <button type="button" onClick={() => setBoardView(true)} title="Board view"
+                    className={`p-1.5 rounded-md ${boardView ? "bg-[var(--color-surface)] shadow-sm text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}
+                    data-testid="leads-view-board"><LayoutGrid size={15} /></button>
+          </div>
         </div>
         <div className="mb-4">
           <ColumnFilters filters={cf} rows={rows} shown={filtered.length} testid="leads-filters" />
@@ -505,6 +551,137 @@ export default function Leads() {
             hint={loadError === "unauthorized" ? undefined : "The leads list didn't load — check your connection and try again."}
             onRetry={loadError === "unauthorized" ? undefined : load}
           />
+        ) : boardView ? (
+          loading ? (
+            <div className="flex gap-4 overflow-x-auto pb-4">
+              {STAGES.map((s) => (
+                <div key={s} className="w-[280px] shrink-0 bg-[var(--color-surface-muted)] rounded-[var(--radius-lg)] p-3 min-h-[400px]">
+                  <Skeleton className="h-4 w-20 mb-3" />
+                  <Skeleton className="h-20 w-full mb-2" />
+                  <Skeleton className="h-20 w-full" />
+                </div>
+              ))}
+            </div>
+          ) : boardRows.length === 0 ? (
+            <EmptyState icon={Sparkles} title="No leads yet" hint="New leads you add or capture will show up here."
+              tip="Got a call, a message or a referral? Tap “Quick add” and type the name and phone number." tour="lead" />
+          ) : (
+          <>
+          {/* Kanban board — desktop/tablet. Below md, a stacked list (below)
+              is the real fallback view, not just horizontal scroll. */}
+          <div className="hidden md:flex gap-4 overflow-x-auto pb-4">
+            {STAGES.map((s) => {
+              const items = boardRows.filter((l) => (l.stage || "New") === s);
+              const total = items.reduce((a, b) => a + (b.value || 0), 0);
+              return (
+                <div
+                  key={s}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => onBoardDrop(s)}
+                  className="w-[280px] shrink-0 bg-[var(--color-surface-muted)] rounded-2xl p-3 min-h-[400px]"
+                  data-testid={`lead-kanban-col-${s}`}
+                >
+                  <div className="flex items-center justify-between px-1 mb-3">
+                    <div className="flex items-center gap-2">
+                      <div className={`w-2 h-2 rounded-full ${stageTint(s).replace("border-t-", "bg-")}`} />
+                      <span className="font-heading font-semibold text-[var(--color-text)] text-sm">{s}</span>
+                      <span className="text-xs text-[var(--color-text-muted)] font-mono">{items.length}</span>
+                    </div>
+                    <span className="text-[11px] font-mono font-semibold text-[var(--color-text-muted)]">{inr(total)}</span>
+                  </div>
+                  <div className="space-y-2">
+                    {items.map((l) => {
+                      const overdue = l.follow_up_date && l.follow_up_date < today && !["Won", "Lost"].includes(l.stage);
+                      const prob = lw.probabilityOf(l.stage);
+                      return (
+                        <div
+                          key={l.id}
+                          draggable={canEdit}
+                          onDragStart={() => canEdit && setDragId(l.id)}
+                          onDragEnd={() => setDragId(null)}
+                          className={`group relative bg-[var(--color-surface)] border border-[var(--color-border)] border-t-2 ${stageTint(s)} rounded-[var(--radius-lg)] p-3 ${canEdit ? "cursor-grab active:cursor-grabbing" : ""} hover:shadow-md transition-shadow ${dragId === l.id ? "kanban-card-dragging" : ""}`}
+                          data-testid={`lead-kanban-card-${l.id}`}
+                        >
+                          <div className="absolute top-2 right-2 hidden group-hover:flex items-center gap-1 bg-[var(--color-surface)] rounded-md">
+                            {canEdit && (
+                              <button onClick={() => openEdit(l)} className="p-1 rounded hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" title="Edit lead" data-testid={`lead-kanban-edit-${l.id}`}><Pencil size={13} /></button>
+                            )}
+                            {canDelete && (
+                              <button onClick={() => remove(l.id)} className="p-1 rounded hover:bg-red-50 text-red-600" title="Delete lead" data-testid={`lead-kanban-delete-${l.id}`}><Trash2 size={13} /></button>
+                            )}
+                          </div>
+                          <button type="button" onClick={() => setLogLead(l)} className="flex items-start justify-between gap-2 mb-1.5 pr-12 w-full text-left">
+                            <div className="font-semibold text-sm text-[var(--color-text)] leading-tight">{leadDisplayName(l)}</div>
+                            <GripVertical size={14} className="text-[var(--color-text-muted)] shrink-0 group-hover:opacity-0" />
+                          </button>
+                          <div className="flex flex-wrap items-center gap-1 mb-2">
+                            {divisionsOf(l).map((d, i) => <span key={d} className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${i === 0 ? "bg-[var(--color-primary-soft)] text-[var(--color-primary)]" : "bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"}`}>{d}</span>)}
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={`text-[11px] font-mono ${overdue ? "text-[var(--color-danger)] font-semibold" : "text-[var(--color-text-muted)]"}`}>{l.follow_up_date ? fmtDate(l.follow_up_date) : "no follow-up"}</span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {prob != null && (
+                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-700" title="Probability of closing at this stage">{prob}%</span>
+                              )}
+                              <span className="font-mono text-xs font-semibold text-[var(--color-text)]">{inr(l.value)}</span>
+                            </div>
+                          </div>
+                          <div className="mt-2 pt-2 border-t border-[var(--color-border)] flex items-center justify-between text-[10px] text-[var(--color-text-muted)]">
+                            <span className="font-mono">{l.phone}</span>
+                            <span>{fmtDate(l.date)} · {userName(l.attended_by) || l.assigned_to}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {items.length === 0 && (
+                      <div className="text-center text-[11px] text-[var(--color-text-muted)] py-6 border border-dashed border-[var(--color-border)] rounded-lg">
+                        Drop leads here
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Stacked list — narrow screens (real fallback, not a resized
+              kanban): same `boardRows` data, grouped by stage. */}
+          <div className="md:hidden space-y-6">
+            {STAGES.map((s) => {
+              const items = boardRows.filter((l) => (l.stage || "New") === s);
+              if (items.length === 0) return null;
+              return (
+                <div key={s}>
+                  <div className="flex items-center gap-2 mb-2 px-1">
+                    <StageBadge stage={s} />
+                    <span className="text-xs text-[var(--color-text-muted)] font-mono">{items.length} · {inr(items.reduce((a, b) => a + (b.value || 0), 0))}</span>
+                  </div>
+                  <div className="space-y-2">
+                    {items.map((l) => (
+                      <button
+                        key={l.id}
+                        type="button"
+                        onClick={() => setLogLead(l)}
+                        className="w-full text-left bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-lg)] p-3"
+                        data-testid={`lead-board-list-${l.id}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="font-semibold text-sm text-[var(--color-text)]">{leadDisplayName(l)}</div>
+                          <span className="font-mono text-xs font-semibold text-[var(--color-text)]">{inr(l.value)}</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 mt-1 text-[10px] text-[var(--color-text-muted)]">
+                          <span className="font-mono">{l.phone}</span>
+                          <span>{fmtDate(l.follow_up_date)}</span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          </>
+          )
         ) : (
         <div className="bg-[var(--color-surface)] border border-[var(--color-primary-soft)] rounded-[var(--radius-lg)] overflow-hidden">
           <div className="overflow-x-auto">
