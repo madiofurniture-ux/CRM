@@ -1,8 +1,27 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import api from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
-import { HardHat, AlertTriangle, Image as ImageIcon, Plus, X } from "lucide-react";
+import { Camera, HardHat, AlertTriangle, Plus, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
+import { fileBlobUrl } from "@/components/AttachmentPanel";
+
+const PHOTO_CATEGORY = "Progress Update";
+
+function LogPhotoThumb({ photoId, size = 56 }) {
+  const [src, setSrc] = useState("");
+  useEffect(() => {
+    let url = "";
+    let alive = true;
+    fileBlobUrl({ id: photoId }).then((u) => { url = u; if (alive) setSrc(u); }).catch(() => {});
+    return () => { alive = false; if (url) URL.revokeObjectURL(url); };
+  }, [photoId]);
+  if (!src) return <div style={{ width: size, height: size }} className="rounded-md bg-[var(--surface-2)] shrink-0" />;
+  return (
+    <a href={src} target="_blank" rel="noreferrer" style={{ width: size, height: size }} className="block shrink-0 rounded-md overflow-hidden border border-[var(--border-light)]">
+      <img src={src} alt="Site progress" className="w-full h-full object-cover" />
+    </a>
+  );
+}
 
 const emptyLog = {
   log_date: todayIST(),
@@ -21,12 +40,21 @@ export default function ProjectTrackingTab({ project, onProjectUpdated }) {
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ ...emptyLog, completion_percentage: project.completion_percentage || 0 });
   const [saving, setSaving] = useState(false);
+  const [photoFiles, setPhotoFiles] = useState([]);
+  const photoRef = useRef(null);
 
   const load = () => {
     api.get(`/projects/${project.id}/daily-logs`).then(({ data }) => setLogs(data)).catch(() => setLogs([]));
   };
 
   useEffect(load, [project.id]);
+
+  // `files` must already be a plain array here, not the input's live FileList:
+  // clearing e.target.value right after this call (to allow re-picking the same
+  // file) empties that FileList in place, and setPhotoFiles's updater can run
+  // after that clear already happened.
+  const addPhotos = (files) => setPhotoFiles((p) => [...p, ...files]);
+  const removePhoto = (i) => setPhotoFiles((p) => p.filter((_, idx) => idx !== i));
 
   const submit = async (e) => {
     e.preventDefault();
@@ -36,10 +64,24 @@ export default function ProjectTrackingTab({ project, onProjectUpdated }) {
     }
     setSaving(true);
     try {
-      await api.post(`/projects/${project.id}/daily-logs`, form);
+      // Photos ride the project itself (it already exists) — the log row they'll belong
+      // to doesn't exist until the POST below succeeds, so there's nothing to attach them to yet.
+      const site_photos = [];
+      for (const file of photoFiles) {
+        const body = new FormData();
+        body.append("entity_type", "project");
+        body.append("entity_id", project.id);
+        body.append("category", PHOTO_CATEGORY);
+        body.append("caption", form.work_completed_today);
+        body.append("file", file);
+        const { data } = await api.post("/documents", body);
+        site_photos.push(data.id);
+      }
+      await api.post(`/projects/${project.id}/daily-logs`, { ...form, project_id: project.id, site_photos });
       toast.success("Daily log saved");
       setShowForm(false);
       setForm({ ...emptyLog, completion_percentage: project.completion_percentage || 0 });
+      setPhotoFiles([]);
       load();
       const { data } = await api.get("/projects");
       const updated = data.find((p) => p.id === project.id);
@@ -83,10 +125,12 @@ export default function ProjectTrackingTab({ project, onProjectUpdated }) {
               {l.current_milestone && (
                 <span className="px-1.5 py-0.5 rounded bg-[var(--brand-light)] text-[var(--brand)]">{l.current_milestone}</span>
               )}
-              {l.site_photos?.length > 0 && (
-                <span className="flex items-center gap-0.5"><ImageIcon size={11} /> {l.site_photos.length}</span>
-              )}
             </div>
+            {l.site_photos?.length > 0 && (
+              <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                {l.site_photos.map((photoId) => <LogPhotoThumb key={photoId} photoId={photoId} />)}
+              </div>
+            )}
             {l.site_hindrances && (
               <div className="flex items-start gap-1 mt-1.5 text-amber-700">
                 <AlertTriangle size={12} className="shrink-0 mt-0.5" />
@@ -155,6 +199,27 @@ export default function ProjectTrackingTab({ project, onProjectUpdated }) {
                 <textarea rows={2} placeholder="Power cuts, client site delays, water leakage…" value={form.site_hindrances}
                   onChange={(e) => setForm({ ...form, site_hindrances: e.target.value })}
                   className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--border)] outline-none focus:border-[var(--brand)]" />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[var(--ink-2)] mb-1">Photos</label>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {photoFiles.map((f, i) => (
+                    <div key={i} className="relative w-14 h-14 rounded-md overflow-hidden border border-[var(--border-light)]">
+                      <img src={URL.createObjectURL(f)} alt="" className="w-full h-full object-cover" />
+                      <button type="button" onClick={() => removePhoto(i)}
+                        className="absolute top-0.5 right-0.5 p-0.5 rounded bg-black/50 text-white" aria-label="Remove photo">
+                        <Trash2 size={11} />
+                      </button>
+                    </div>
+                  ))}
+                  <button type="button" onClick={() => photoRef.current?.click()}
+                    className="w-14 h-14 rounded-md border border-dashed border-[var(--border)] flex items-center justify-center text-[var(--ink-3)] hover:bg-[var(--surface-2)]"
+                    data-testid="log-add-photo" aria-label="Add photo">
+                    <Camera size={16} />
+                  </button>
+                </div>
+                <input ref={photoRef} type="file" accept="image/*" multiple hidden
+                  onChange={(e) => { addPhotos(Array.from(e.target.files || [])); e.target.value = ""; }} />
               </div>
               <div className="pt-1 flex items-center justify-end gap-2">
                 <button type="button" onClick={() => setShowForm(false)} className="px-4 py-2 text-xs font-semibold rounded-lg border border-[var(--border)] hover:bg-[var(--surface-2)]">
