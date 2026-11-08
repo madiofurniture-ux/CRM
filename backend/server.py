@@ -119,6 +119,7 @@ from models import (
     ProjectDailyLogCreate,
     TenantBusinessProfile, TenantBusinessProfileUpdate, Division,
     Document, DiscussionCreate, Discussion, DirectMessageCreate,
+    WhatsAppNumberCreate,
 )
 from seed import seed_users
 
@@ -16687,16 +16688,29 @@ async def presence_list(user: dict = Depends(get_current_user)):
 
 
 # ------- WhatsApp Cloud API webhook (Phase 4, credential-gated) -------
-# ponytail: single-tenant only — a phone_number_id -> tenant_id lookup table
-# is the upgrade path once more than one tenant's WhatsApp number is live.
-# Meta calls this unauthenticated, so there's no `user` to tenancy.stamp()
-# through; WHATSAPP_TENANT_ID names the one tenant this deployment serves.
+# WHATSAPP_TENANT_ID names the default/only tenant this deployment serves —
+# still required to turn the webhook on at all (fail closed below exactly as
+# before). A second tenant's own WhatsApp number is registered in
+# whatsapp_numbers (POST /whatsapp/numbers, admin-only) and overrides the
+# default per phone_number_id, so onboarding tenant 2 never touches this env
+# var. Meta calls this unauthenticated, so there's no `user` to tenancy.stamp()
+# through until a tenant_id has been resolved for the specific delivery.
 WHATSAPP_VERIFY_TOKEN = os.environ.get("WHATSAPP_VERIFY_TOKEN", "")
 WHATSAPP_WEBHOOK_TENANT_ID = os.environ.get("WHATSAPP_TENANT_ID", "")
 # Meta signs every delivery with the app secret (X-Hub-Signature-256). The URL is
 # public, so without it anyone could write "customer messages" into a journey.
 WHATSAPP_APP_SECRET = os.environ.get("WHATSAPP_APP_SECRET", "")
 MAX_WEBHOOK_BYTES = 1_000_000
+
+
+async def _whatsapp_tenant_for(phone_number_id: str) -> str:
+    """The tenant a delivery belongs to: the WhatsApp number's own registration
+    (whatsapp_numbers) if one exists, else the deployment's default tenant."""
+    if phone_number_id:
+        row = await db.whatsapp_numbers.find_one({"phone_number_id": phone_number_id}, {"_id": 0, "tenant_id": 1})
+        if row and row.get("tenant_id"):
+            return row["tenant_id"]
+    return WHATSAPP_WEBHOOK_TENANT_ID
 
 
 @api.get("/webhooks/whatsapp")
@@ -16711,11 +16725,15 @@ async def whatsapp_webhook_verify(request: Request):
 
 @api.post("/webhooks/whatsapp")
 async def whatsapp_webhook_receive(request: Request):
-    """Stores inbound WhatsApp messages, surfaced in GET /api/journey/{phone}.
+    """Stores inbound WhatsApp messages, surfaced in GET /api/journey/{phone} (and the
+    WhatsApp Inbox to come). Also applies delivery/read status updates to the matching
+    outbound message (notifications.notify stamps every send with its wa_message_id).
 
-    Fails closed: with no app secret (or no tenant to file the messages under) the
+    Fails closed: with no app secret (or no default tenant to fall back to) the
     webhook is off, and a delivery whose signature does not match its body is
-    refused before anything is stored."""
+    refused before anything is stored. Retry-safe: Meta redelivers on anything but
+    a 2xx, so a message already stored (same tenant + wa_message_id) is silently
+    skipped rather than duplicated or treated as an error."""
     if not WHATSAPP_APP_SECRET or not WHATSAPP_WEBHOOK_TENANT_ID:
         raise HTTPException(status_code=503, detail="WhatsApp inbound webhook is not configured")
     raw = await request.body()
@@ -16730,14 +16748,59 @@ async def whatsapp_webhook_receive(request: Request):
         raise HTTPException(status_code=400, detail="Body is not valid JSON")
     for entry in (body.get("entry") or []) if isinstance(body, dict) else []:
         for change in entry.get("changes", []):
-            for msg in change.get("value", {}).get("messages", []):
+            value = change.get("value", {})
+            tenant_id = await _whatsapp_tenant_for(value.get("metadata", {}).get("phone_number_id", ""))
+            for msg in value.get("messages", []):
+                media = next((v for k, v in msg.items()
+                              if k in ("image", "document", "audio", "video", "sticker") and isinstance(v, dict)), None)
                 doc = {
-                    "id": new_id(), "tenant_id": WHATSAPP_WEBHOOK_TENANT_ID,
+                    "id": new_id(), "tenant_id": tenant_id,
                     "phone": msg.get("from", ""), "direction": "inbound",
                     "text": msg.get("text", {}).get("body", ""),
-                    "wa_message_id": msg.get("id", ""), "created_at": now_iso(),
+                    "media_type": msg.get("type", "") if media else "",
+                    "media_id": (media or {}).get("id", ""),
+                    "media_mime_type": (media or {}).get("mime_type", ""),
+                    "media_caption": (media or {}).get("caption", ""),
+                    "wa_message_id": msg.get("id", ""), "status": "received", "created_at": now_iso(),
                 }
-                await db.whatsapp_messages.insert_one(dict(doc))
+                try:
+                    await db.whatsapp_messages.insert_one(dict(doc))
+                except DuplicateKeyError:
+                    pass          # a redelivery of a message already on file — not an error
+            for st in value.get("statuses", []):
+                wa_id = st.get("id", "")
+                new_status = st.get("status", "")
+                if wa_id and new_status:
+                    await db.whatsapp_messages.update_one(
+                        {"tenant_id": tenant_id, "wa_message_id": wa_id}, {"$set": {"status": new_status}})
+    return {"ok": True}
+
+
+@api.get("/whatsapp/numbers")
+async def list_whatsapp_numbers(user: dict = Depends(require_admin)):
+    return await db.whatsapp_numbers.find(tenancy.scope({}, "whatsapp_numbers", user), {"_id": 0}).to_list(50)
+
+
+@api.post("/whatsapp/numbers")
+async def add_whatsapp_number(payload: WhatsAppNumberCreate, user: dict = Depends(require_admin)):
+    # One tenant per phone_number_id globally, not just per-tenant — the inbound
+    # webhook has to resolve a single owner for it before any tenant scoping applies.
+    if await db.whatsapp_numbers.find_one({"phone_number_id": payload.phone_number_id}, {"_id": 1}):
+        raise HTTPException(status_code=400, detail="This WhatsApp phone number id is already registered")
+    doc = payload.model_dump()
+    doc["id"] = new_id()
+    doc["created_at"] = now_iso()
+    tenancy.stamp(doc, "whatsapp_numbers", user)
+    await db.whatsapp_numbers.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+@api.delete("/whatsapp/numbers/{number_id}")
+async def remove_whatsapp_number(number_id: str, user: dict = Depends(require_admin)):
+    result = await db.whatsapp_numbers.delete_one(tenancy.scope({"id": number_id}, "whatsapp_numbers", user))
+    if not result.deleted_count:
+        raise HTTPException(status_code=404, detail="Not found")
     return {"ok": True}
 
 
@@ -19078,6 +19141,21 @@ async def startup():
             db.cashbook_transactions.create_index([("tenant_id", 1), ("needs_review", 1), ("tally_synced", 1)]))
     except Exception as e:
         logger.warning(f"Dashboard/session indexes not created: {e}")
+
+    # WhatsApp: a redelivered webhook (Meta retries anything but a 2xx) must not
+    # duplicate a message already on file — partialFilterExpression so two
+    # messages with no id yet (shouldn't happen, but never fail the whole
+    # webhook over it) don't collide. phone_number_id is looked up on every
+    # inbound delivery before a tenant is even known, so it needs its own index.
+    try:
+        await asyncio.gather(
+            db.whatsapp_messages.create_index(
+                [("tenant_id", 1), ("wa_message_id", 1)], unique=True,
+                partialFilterExpression={"wa_message_id": {"$type": "string", "$gt": ""}}),
+            db.whatsapp_messages.create_index([("tenant_id", 1), ("phone", 1), ("created_at", 1)]),
+            db.whatsapp_numbers.create_index("phone_number_id", unique=True))
+    except Exception as e:
+        logger.warning(f"WhatsApp indexes not created: {e}")
 
     if "pytest" not in sys.modules:
         asyncio.create_task(_warm_thumbnails())

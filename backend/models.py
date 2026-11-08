@@ -2621,3 +2621,13 @@ class ProjectCostingUpdate(BaseModel):
     estimated: Optional[dict] = None
     actual: Optional[dict] = None
     next_payment_due: Optional[str] = None
+
+
+# A tenant's own WhatsApp Business phone number(s) (Meta's phone_number_id),
+# so the inbound webhook — one shared public URL — knows which tenant an
+# incoming message belongs to. See server.py's "WhatsApp Cloud API webhook".
+class WhatsAppNumberCreate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    phone_number_id: str
+    display_phone: Optional[str] = ""
+    label: Optional[str] = ""
