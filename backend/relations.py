@@ -57,6 +57,12 @@ DISPLAY = {
     "payments": (None, "phone", False),
     "manufacturer_orders": (None, None, True),
     "purchase_orders": (None, None, True),
+    # No phone field here (unlike every other entry): `phone` on a conversation
+    # is the WhatsApp thread's own identity (what inbound messages are matched
+    # and deduped on), not a display copy — a live phone_f would get silently
+    # overwritten by the linked customer's own number on every edit, breaking
+    # the thread. Only the display name follows the customer.
+    "whatsapp_conversations": ("contact_name", None, True),
 }
 LINKED = set(DISPLAY)
 # A new record of these kinds for someone not yet in the CRM creates them as
@@ -65,9 +71,10 @@ CREATES_CUSTOMER = {"leads", "quotes", "projects"}
 # Collections whose records also carry project_id.
 VENDOR_DOCS = {"purchase_orders", "manufacturer_orders"}
 # Records whose form always sends the whole link, so a blank customer on edit means "not about a customer".
-CUSTOMER_CLEARABLE = {"tasks"}
+CUSTOMER_CLEARABLE = {"tasks", "whatsapp_conversations"}
 HAS_PROJECT = {"meets", "tasks", "quotes", "sales", "invoices", "payments", "dw_surveys",
-               "site_surveys", "service_tickets", "manufacturer_orders", "purchase_orders", "leads", "calls"}
+               "site_surveys", "service_tickets", "manufacturer_orders", "purchase_orders", "leads", "calls",
+               "whatsapp_conversations"}
 
 
 def norm_phone(value: Any) -> str:
