@@ -119,7 +119,7 @@ from models import (
     ProjectDailyLogCreate,
     TenantBusinessProfile, TenantBusinessProfileUpdate, Division,
     Document, DiscussionCreate, Discussion, DirectMessageCreate,
-    WhatsAppNumberCreate,
+    WhatsAppNumberCreate, WhatsAppConversationUpdate, WhatsAppConversationLink, WhatsAppReplyCreate,
 )
 from seed import seed_users
 
@@ -1562,6 +1562,7 @@ ALL_MODULE_IDS = [
     # Routed pages that were never listed here, so every tenant (admins
     # included) got "No access" on them.
     "audit-trail", "data-health", "discussions", "record-chain", "data-check", "greetings",
+    "whatsapp",
 ]
 
 # Entity/branding config layered onto a tenant doc — additive fields, not a
@@ -1582,7 +1583,7 @@ RETIRED_MODULE_IDS = {"requirements", "configurator"}
 # Every module id added after seen_modules tracking began goes in this tuple.
 MODULES_ADDED_AFTER_TRACKING = ("calls", "analytics", "expenses", "pnl", "flows", "go-live",
                                 "audit-trail", "data-health", "discussions", "record-chain", "forms",
-                                "data-check", "greetings")
+                                "data-check", "greetings", "whatsapp")
 MODULES_BEFORE_SEEN_TRACKING = [m for m in ALL_MODULE_IDS if m not in MODULES_ADDED_AFTER_TRACKING]
 
 
@@ -16788,6 +16789,75 @@ async def _whatsapp_tenant_for(phone_number_id: str) -> str:
     return WHATSAPP_WEBHOOK_TENANT_ID
 
 
+def _whatsapp_system_user(tenant_id: str) -> dict:
+    """Acts in `tenant_id` for writes the webhook makes on its own (opening a
+    conversation, creating a Visitor) — same shape as _tally_connector_user:
+    no person is signed in, so this is what tenancy.stamp and relations.link run as."""
+    return {"id": "whatsapp-webhook", "name": "WhatsApp", "username": "whatsapp-webhook",
+            "tenant_id": tenant_id, "role": "admin"}
+
+
+async def _lead_by_phone(phone: str, user: dict) -> Optional[dict]:
+    """The one lead with this number, or None — same discipline as relations.customer_by_phone
+    (no match, or more than one, is not a match: a person decides)."""
+    p = rel.single_phone(phone)
+    if not p:
+        return None
+    rows = await db.leads.find(tenancy.scope({"phone": {"$regex": re.escape(p) + "$"}}, "leads", user),
+                               {"_id": 0, "id": 1, "name": 1}).to_list(3)
+    return rows[0] if len(rows) == 1 else None
+
+
+async def _create_whatsapp_visitor(phone: str, user: dict) -> dict:
+    """An unmatched number becomes a Visitor (the CRM's own entry point for an
+    anonymous enquiry), not a Lead — Leads require fields (source, reference)
+    nobody has typed yet. division/divisions are left blank: "do not assume"."""
+    from datetime import date
+    doc = {"id": new_id(), "date": date.today().isoformat(), "name": f"WhatsApp {phone[-4:]}",
+           "phone": phone, "source": "WhatsApp", "division": "", "divisions": [],
+           "created_at": now_iso(), "updated_at": now_iso()}
+    doc = await _link("visitors", doc, user)
+    tenancy.stamp(doc, "visitors", user)
+    await db.visitors.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+async def _whatsapp_conversation_for(tenant_id: str, phone: str) -> dict:
+    """The conversation for this tenant+number, opening one — and matching it to
+    an existing customer or lead, or else creating a Visitor — the first time a
+    message from it arrives. Later messages just reuse what's already there:
+    matching only ever runs once, so a human's manual link/unlink always wins."""
+    user = _whatsapp_system_user(tenant_id)
+    owned = tenancy.scope({"phone": phone}, "whatsapp_conversations", user)
+    existing = await db.whatsapp_conversations.find_one(owned, {"_id": 0})
+    if existing:
+        return existing
+    doc = {"id": new_id(), "phone": phone, "contact_name": phone, "status": "open",
+           "assigned_to": "", "division": "", "customer_id": "", "lead_id": "",
+           "project_id": "", "visitor_id": "", "unread_count": 0,
+           "last_message_at": now_iso(), "last_message_text": "", "created_at": now_iso()}
+    customer = await rel.customer_by_phone(db, phone, user)
+    if customer:
+        doc["customer_id"], doc["contact_name"] = customer["id"], customer.get("name") or phone
+    else:
+        lead = await _lead_by_phone(phone, user)
+        if lead:
+            doc["lead_id"], doc["contact_name"] = lead["id"], lead.get("name") or phone
+        else:
+            visitor = await _create_whatsapp_visitor(phone, user)
+            doc["visitor_id"], doc["contact_name"] = visitor["id"], visitor.get("name") or phone
+    tenancy.stamp(doc, "whatsapp_conversations", user)
+    try:
+        await db.whatsapp_conversations.insert_one(dict(doc))
+    except DuplicateKeyError:
+        # Another delivery in the same (or a racing) webhook call opened it first.
+        existing = await db.whatsapp_conversations.find_one(owned, {"_id": 0})
+        return existing
+    doc.pop("_id", None)
+    return doc
+
+
 @api.get("/webhooks/whatsapp")
 async def whatsapp_webhook_verify(request: Request):
     """Meta's one-time webhook verification handshake."""
@@ -16826,12 +16896,17 @@ async def whatsapp_webhook_receive(request: Request):
             value = change.get("value", {})
             tenant_id = await _whatsapp_tenant_for(value.get("metadata", {}).get("phone_number_id", ""))
             for msg in value.get("messages", []):
+                if not tenant_id:
+                    continue      # this specific number isn't registered to anyone — nowhere to file it
+                phone = msg.get("from", "")
                 media = next((v for k, v in msg.items()
                               if k in ("image", "document", "audio", "video", "sticker") and isinstance(v, dict)), None)
+                text = msg.get("text", {}).get("body", "")
+                conversation = await _whatsapp_conversation_for(tenant_id, phone)
                 doc = {
                     "id": new_id(), "tenant_id": tenant_id,
-                    "phone": msg.get("from", ""), "direction": "inbound",
-                    "text": msg.get("text", {}).get("body", ""),
+                    "phone": phone, "direction": "inbound", "conversation_id": conversation["id"],
+                    "text": text,
                     "media_type": msg.get("type", "") if media else "",
                     "media_id": (media or {}).get("id", ""),
                     "media_mime_type": (media or {}).get("mime_type", ""),
@@ -16841,7 +16916,12 @@ async def whatsapp_webhook_receive(request: Request):
                 try:
                     await db.whatsapp_messages.insert_one(dict(doc))
                 except DuplicateKeyError:
-                    pass          # a redelivery of a message already on file — not an error
+                    continue      # a redelivery of a message already on file — not an error, and not a second unread
+                summary = text or (f"📎 {doc['media_type']}" if doc["media_type"] else "")
+                await db.whatsapp_conversations.update_one(
+                    {"id": conversation["id"], "tenant_id": tenant_id},
+                    {"$set": {"last_message_at": doc["created_at"], "last_message_text": summary},
+                     "$inc": {"unread_count": 1}})
             for st in value.get("statuses", []):
                 wa_id = st.get("id", "")
                 new_status = st.get("status", "")
@@ -16877,6 +16957,120 @@ async def remove_whatsapp_number(number_id: str, user: dict = Depends(require_ad
     if not result.deleted_count:
         raise HTTPException(status_code=404, detail="Not found")
     return {"ok": True}
+
+
+WHATSAPP_CONVERSATION_STATUSES = ("open", "pending", "resolved")
+
+
+async def _whatsapp_conversation_or_404(conv_id: str, user: dict) -> dict:
+    row = await db.whatsapp_conversations.find_one(tenancy.scope({"id": conv_id}, "whatsapp_conversations", user), {"_id": 0})
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    return row
+
+
+@api.get("/whatsapp/conversations")
+async def list_whatsapp_conversations(status: str = "", assigned_to: str = "", division: str = "",
+                                      search: str = "", user: dict = Depends(get_current_user)):
+    await _require_permission("whatsapp", "view", user)
+    q: dict = {}
+    if status:
+        q["status"] = status
+    if assigned_to:
+        q["assigned_to"] = assigned_to
+    if division:
+        q["division"] = division
+    if search:
+        q["$or"] = [{"contact_name": {"$regex": re.escape(search), "$options": "i"}},
+                    {"phone": {"$regex": re.escape(search)}}]
+    rows = await db.whatsapp_conversations.find(tenancy.scope(q, "whatsapp_conversations", user), {"_id": 0}) \
+        .sort("last_message_at", -1).to_list(500)
+    return rows
+
+
+@api.get("/whatsapp/conversations/{conv_id}")
+async def get_whatsapp_conversation(conv_id: str, user: dict = Depends(get_current_user)):
+    """The thread plus its conversation record. Opening it is how a conversation
+    gets marked read — the same way opening an email marks it read."""
+    await _require_permission("whatsapp", "view", user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    messages = await db.whatsapp_messages.find(
+        tenancy.scope({"conversation_id": conv_id}, "whatsapp_messages", user), {"_id": 0}) \
+        .sort("created_at", 1).to_list(2000)
+    if conv.get("unread_count"):
+        await db.whatsapp_conversations.update_one(
+            tenancy.scope({"id": conv_id}, "whatsapp_conversations", user), {"$set": {"unread_count": 0}})
+        conv["unread_count"] = 0
+    return {"conversation": conv, "messages": messages}
+
+
+@api.put("/whatsapp/conversations/{conv_id}")
+async def update_whatsapp_conversation(conv_id: str, payload: WhatsAppConversationUpdate,
+                                       user: dict = Depends(get_current_user)):
+    await _require_permission("whatsapp", "edit", user)
+    await _whatsapp_conversation_or_404(conv_id, user)
+    patch = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    if "status" in patch and patch["status"] not in WHATSAPP_CONVERSATION_STATUSES:
+        raise HTTPException(status_code=400, detail="status must be open, pending or resolved")
+    if patch:
+        await db.whatsapp_conversations.update_one(
+            tenancy.scope({"id": conv_id}, "whatsapp_conversations", user), {"$set": patch})
+    return await _whatsapp_conversation_or_404(conv_id, user)
+
+
+@api.put("/whatsapp/conversations/{conv_id}/link")
+async def link_whatsapp_conversation(conv_id: str, payload: WhatsAppConversationLink,
+                                     user: dict = Depends(get_current_user)):
+    """Points a conversation at a customer, lead and/or project by hand —
+    overriding, or filling in after, whatever the webhook matched automatically."""
+    await _require_permission("whatsapp", "edit", user)
+    existing = await _whatsapp_conversation_or_404(conv_id, user)
+    doc = {k: v for k, v in payload.model_dump().items() if v}
+    if not doc:
+        raise HTTPException(status_code=400, detail="Nothing to link")
+    doc = await _link("whatsapp_conversations", doc, user, existing)
+    if doc.get("customer_id"):
+        customer = await db.customers.find_one(tenancy.scope({"id": doc["customer_id"]}, "customers", user),
+                                               {"_id": 0, "name": 1})
+        if customer and customer.get("name"):
+            doc["contact_name"] = customer["name"]
+    await db.whatsapp_conversations.update_one(
+        tenancy.scope({"id": conv_id}, "whatsapp_conversations", user), {"$set": doc})
+    return await _whatsapp_conversation_or_404(conv_id, user)
+
+
+@api.put("/whatsapp/conversations/{conv_id}/unlink")
+async def unlink_whatsapp_conversation(conv_id: str, user: dict = Depends(get_current_user)):
+    await _require_permission("whatsapp", "edit", user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    patch = {"customer_id": "", "lead_id": "", "project_id": "", "visitor_id": "", "contact_name": conv["phone"]}
+    await db.whatsapp_conversations.update_one(
+        tenancy.scope({"id": conv_id}, "whatsapp_conversations", user), {"$set": patch})
+    return await _whatsapp_conversation_or_404(conv_id, user)
+
+
+@api.post("/whatsapp/conversations/{conv_id}/messages")
+async def send_whatsapp_reply(conv_id: str, payload: WhatsAppReplyCreate, user: dict = Depends(get_current_user)):
+    """A free-form reply from the Inbox — not one of notifications.EVENTS'
+    templates, so this calls the Cloud API directly rather than notify()."""
+    await _require_permission("whatsapp", "create", user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    if not payload.text.strip():
+        raise HTTPException(status_code=400, detail="Message can't be empty")
+    meta: dict = {}
+    status, error = await asyncio.to_thread(notif._send_whatsapp, conv["phone"], payload.text, meta)
+    doc = {"id": new_id(), "phone": conv["phone"], "direction": "outbound", "conversation_id": conv_id,
+          "text": payload.text, "wa_message_id": meta.get("wa_message_id", ""),
+          "status": "sent" if status == "Sent" else "failed", "created_at": now_iso(), "by_user": user.get("name", "")}
+    tenancy.stamp(doc, "whatsapp_messages", user)
+    if status == "Sent":
+        await db.whatsapp_messages.insert_one(dict(doc))
+        await db.whatsapp_conversations.update_one(
+            tenancy.scope({"id": conv_id}, "whatsapp_conversations", user),
+            {"$set": {"last_message_at": doc["created_at"], "last_message_text": payload.text}})
+        doc.pop("_id", None)
+        return doc
+    raise HTTPException(status_code=502, detail=error or "Could not send the message")
 
 
 # ═════════════ Go-live data load (go_live_import.py) ═════════════
@@ -19228,7 +19422,12 @@ async def startup():
                 [("tenant_id", 1), ("wa_message_id", 1)], unique=True,
                 partialFilterExpression={"wa_message_id": {"$type": "string", "$gt": ""}}),
             db.whatsapp_messages.create_index([("tenant_id", 1), ("phone", 1), ("created_at", 1)]),
-            db.whatsapp_numbers.create_index("phone_number_id", unique=True))
+            db.whatsapp_messages.create_index([("tenant_id", 1), ("conversation_id", 1), ("created_at", 1)]),
+            db.whatsapp_numbers.create_index("phone_number_id", unique=True),
+            # One conversation per number per tenant — a webhook delivery racing its own
+            # retry (or two deliveries in one batch) must not open a second thread for it.
+            db.whatsapp_conversations.create_index([("tenant_id", 1), ("phone", 1)], unique=True),
+            db.whatsapp_conversations.create_index([("tenant_id", 1), ("status", 1), ("last_message_at", -1)]))
     except Exception as e:
         logger.warning(f"WhatsApp indexes not created: {e}")
 

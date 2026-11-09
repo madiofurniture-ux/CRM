@@ -2637,3 +2637,26 @@ class WhatsAppNumberCreate(BaseModel):
     phone_number_id: str
     display_phone: Optional[str] = ""
     label: Optional[str] = ""
+
+
+# One thread per WhatsApp number per tenant (server-created only — the webhook
+# opens one on the first inbound message from a number it hasn't seen; there is
+# no client-facing Create model). WhatsAppConversationUpdate covers everything
+# an authorised user may change by hand.
+class WhatsAppConversationUpdate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    status: Optional[str] = None          # open / pending / resolved
+    assigned_to: Optional[str] = None     # a user's display name, same convention as Lead.assigned_to
+    division: Optional[str] = None        # never guessed — set by a person, or left blank
+
+
+class WhatsAppConversationLink(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    customer_id: Optional[str] = ""
+    lead_id: Optional[str] = ""
+    project_id: Optional[str] = ""
+
+
+class WhatsAppReplyCreate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    text: str

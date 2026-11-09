@@ -5,7 +5,7 @@ and fully tested, and exactly what is still missing before a CRM user can
 work a WhatsApp conversation end to end. See "What's not built yet" below
 before telling anyone this is a working inbox.
 
-## What exists today (Phase 1)
+## What exists today (Phases 1–2)
 
 **Outbound** (`backend/notifications.py`): `notify(db, user, event, to=..., ...)`
 sends a templated text message over the Cloud API (`WHATSAPP_TOKEN` +
@@ -53,27 +53,56 @@ can route to it. A `phone_number_id` can only ever belong to one tenant
 (enforced by a unique index and checked on add) — the webhook has to resolve
 one unambiguous owner for every delivery.
 
-**Where it's visible today**: `GET /api/journey/{phone}` includes
-`whatsapp_messages` for that number — but nothing in the frontend renders
-it yet. There is no Inbox page, no conversation/thread model (only a flat
-message list per phone number), no assignment, no status (open/pending/
-resolved), and incoming messages are not matched to a customer or lead
-beyond this raw phone-string lookup.
+**Conversations (Phase 2)**: every inbound message opens or reuses a thread
+in `whatsapp_conversations` (one per phone number per tenant). The *first*
+message from a number runs it through the same matching discipline the rest
+of the CRM uses (`relations.customer_by_phone` — exactly one customer with
+that number, never a guess among several): a match links `customer_id`;
+failing that, a lead matched the same way links `lead_id`; failing that, a
+**Visitor** is created (`source: "WhatsApp"`, `division` left blank — never
+guessed) and `visitor_id` is set. Every later message from the same number
+reuses that conversation as-is — matching never re-runs, so a person's
+manual link or unlink always wins. `backend/server.py`'s conversation API
+(all tenant-scoped, `whatsapp` module permission):
+
+| Route | What it does |
+|---|---|
+| `GET /api/whatsapp/conversations` | List, filterable by `status`, `assigned_to`, `division`, `search` (name or phone) |
+| `GET /api/whatsapp/conversations/{id}` | The thread (its messages) plus the conversation record — opening it marks it read (`unread_count` → 0) |
+| `PUT /api/whatsapp/conversations/{id}` | Set `status` (open/pending/resolved), `assigned_to`, `division` |
+| `PUT /api/whatsapp/conversations/{id}/link` | Point it at a `customer_id`, `lead_id` and/or `project_id` by hand |
+| `PUT /api/whatsapp/conversations/{id}/unlink` | Clear every link (back to just a phone number) |
+| `POST /api/whatsapp/conversations/{id}/messages` | Send a free-form reply (text only so far) |
+
+A conversation's own `phone` is its thread identity, not a display copy —
+linking it to a customer does **not** overwrite `phone` with the customer's
+own number (that would break matching future messages from the real
+WhatsApp number); only `contact_name` follows the linked record, the same
+"live copy" relations.py already gives leads/calls/visitors.
+
+**Where it's visible today**: the conversation API above, and
+`GET /api/journey/{phone}`'s existing `whatsapp_messages` array (now each
+message also carries `conversation_id`). Nothing in the frontend renders
+any of this yet — there is no Inbox page.
 
 All of the above is tested: `backend/tests/test_whatsapp_cloud_api.py`
 (send, webhook verify/signature/size/malformed, dedup on replay, media
-capture, status updates, multi-tenant routing, the numbers admin API —
-including tenant isolation and admin-only gating) and
-`backend/tests/test_whatsapp_click.py` (click-to-chat logging).
+capture, status updates, multi-tenant routing, the numbers admin API),
+`backend/tests/test_whatsapp_conversations.py` (matching priority,
+re-match-never-runs-twice, tenant isolation, list/detail/update/link/unlink/
+reply, and permission gating), and `backend/tests/test_whatsapp_click.py`
+(click-to-chat logging).
 
 ## What's not built yet
 
-The CRM Inbox module, a conversation/thread model (status, assignment,
-unread count), automatic customer/lead matching and linking, media download
-and outbound media send, convert-to-lead / follow-up-task / quote-sharing
-from a conversation, historical `.txt` import, and the AI-readiness fields.
-These are later phases of the same feature, not this document's subject —
-ask for the current plan rather than assuming any of it exists.
+The CRM Inbox frontend (no screen reads or writes any of the above yet —
+`whatsapp` is flagged `NO_SCREEN_YET` in `tests/test_module_registry.py`,
+so for now only an admin account can reach these routes at all: there's no
+Role Manager row to grant them through), media download and outbound media
+send, convert-to-lead / follow-up-task / quote-sharing from a conversation,
+historical `.txt` import, and the AI-readiness fields. These are later
+phases of the same feature — ask for the current plan rather than assuming
+any of it exists.
 
 ## Setting it up
 
@@ -119,27 +148,43 @@ is deployed.
 
 ## Database
 
-Both collections are in `tenancy.TENANT_COLLECTIONS` and go through
+All three collections are in `tenancy.TENANT_COLLECTIONS` and go through
 `tenancy.scope`/`tenancy.stamp` like every other tenant collection, with two
 reviewed exceptions in `tests/test_tenant_scope_audit.py`: the webhook's own
 `phone_number_id` → tenant lookup, and the numbers-API's global uniqueness
 check — both have to see across tenants by design, the same way the Tally
-connector key does.
+connector key does. Writes the webhook makes on its own (opening a
+conversation, creating a Visitor) run as a synthetic system user
+(`_whatsapp_system_user`, same shape as `_tally_connector_user`) scoped to
+the tenant the delivery was resolved to — no person is signed in for an
+inbound message.
 
-- `whatsapp_messages`: `id`, `tenant_id`, `phone`, `direction`
-  (`inbound`/`outbound`), `text`, `media_type`/`media_id`/`media_mime_type`/
-  `media_caption` (inbound only so far), `wa_message_id`, `status`
-  (`received`/`sent`/`delivered`/`read`/`failed`), `created_at`,
+- `whatsapp_messages`: `id`, `tenant_id`, `phone`, `conversation_id`,
+  `direction` (`inbound`/`outbound`), `text`, `media_type`/`media_id`/
+  `media_mime_type`/`media_caption` (inbound only so far), `wa_message_id`,
+  `status` (`received`/`sent`/`delivered`/`read`/`failed`), `created_at`,
   `by_user` (outbound only).
 - `whatsapp_numbers`: `id`, `tenant_id`, `phone_number_id`, `display_phone`,
   `label`, `created_at`.
+- `whatsapp_conversations`: `id`, `tenant_id`, `phone` (the thread's own
+  identity — never touched by relations.py's "live copy" propagation),
+  `contact_name`, `status` (open/pending/resolved), `assigned_to`,
+  `division`, `customer_id`/`lead_id`/`project_id`/`visitor_id`,
+  `unread_count`, `last_message_at`, `last_message_text`, `created_at`.
+  Registered in `relations.DISPLAY` (live, name only — see above) so
+  `relations.link()` fills `customer_id` from a linked lead/project and
+  `propagate_customer()` keeps `contact_name` current.
 
 ### Indexes (created automatically at startup; see `server.py`'s `startup()`)
 
 - `whatsapp_messages`: unique `(tenant_id, wa_message_id)` where
   `wa_message_id` is a non-empty string — the retry-safety guard; plus
-  `(tenant_id, phone, created_at)` for the per-number thread query.
+  `(tenant_id, phone, created_at)` and `(tenant_id, conversation_id, created_at)`
+  for the per-number and per-conversation thread queries.
 - `whatsapp_numbers`: unique `phone_number_id` — one tenant per number.
+- `whatsapp_conversations`: unique `(tenant_id, phone)` — one thread per
+  number per tenant, race-safe against a webhook retry opening a second one;
+  plus `(tenant_id, status, last_message_at)` for the Inbox list query to come.
 
 No manual migration is needed: these are created idempotently on every
 backend start, the same as every other index in this codebase.
