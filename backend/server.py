@@ -17091,7 +17091,7 @@ async def whatsapp_conversation_task(conv_id: str, payload: WhatsAppTaskCreate,
         ref_type, ref = "project", conv["project_id"]
     else:
         ref_type, ref = "", ""
-    due_time = str(payload.due_time or "").strip()
+    due_time = _schedule_time(payload.due_time)
     doc = TaskCreate(
         title=title, priority=_schedule_priority(payload.priority),
         due_date=_canon_date(payload.due_date, "due_date"), due_time=due_time,
