@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 
 import requests
 
@@ -75,25 +76,53 @@ def _whatsapp_number(to: str) -> str:
     return "91" + digits if len(digits) == 10 else digits
 
 
-def _send_whatsapp(to: str, message: str, meta: dict | None = None) -> tuple[str, str]:
-    """`meta`, when passed, is filled with the Graph API's own message id on success
-    (`meta["wa_message_id"]`) — the raw thread (whatsapp_messages) and later status
+GRAPH = "https://graph.facebook.com/v20.0"
+# WhatsApp's own "more than 24 hours since the customer last wrote" refusal: only an approved template
+# message may be sent then, which the Inbox doesn't do yet.
+_OUTSIDE_WINDOW = 131047
+OUTSIDE_WINDOW_TEXT = ("WhatsApp didn't send this: it has been more than 24 hours since this customer last "
+                       "wrote, and WhatsApp then allows only an approved template message. Ask them to "
+                       "message you, or call them.")
+NOT_CONNECTED_TEXT = ("WhatsApp isn't connected (WHATSAPP_TOKEN and WHATSAPP_PHONE_ID are not set), "
+                      "so no message left the CRM.")
+IMAGE_MAX_BYTES = 5 * 1024 * 1024          # WhatsApp's limit for a picture sent as a picture
+IMAGE_TYPES = ("image/jpeg", "image/png")
+
+
+class WhatsAppMediaError(RuntimeError):
+    """A file could not be fetched from WhatsApp; the message is fit to show staff."""
+
+
+def _credentials() -> tuple[str, str]:
+    return os.environ.get("WHATSAPP_TOKEN") or "", os.environ.get("WHATSAPP_PHONE_ID") or ""
+
+
+def _refusal(resp) -> str:
+    """Why the Cloud API refused, in words staff can act on where WhatsApp gives a known reason."""
+    try:
+        if int((resp.json().get("error") or {}).get("code") or 0) == _OUTSIDE_WINDOW:
+            return OUTSIDE_WINDOW_TEXT
+    except Exception:
+        pass
+    return str(getattr(resp, "text", "") or "")[:300]
+
+
+def _post_message(to: str, body: dict, meta: dict | None = None) -> tuple[str, str]:
+    """One Cloud API message to `to`. `meta`, when passed, is filled with the Graph API's own message
+    id on success (`meta["wa_message_id"]`) — the raw thread (whatsapp_messages) and later status
     webhooks (sent/delivered/read) match an outbound send back to this id."""
-    token = os.environ.get("WHATSAPP_TOKEN")
-    phone_id = os.environ.get("WHATSAPP_PHONE_ID")
+    token, phone_id = _credentials()
     if not token or not phone_id:
-        return ("Not sent", "WhatsApp isn't connected (WHATSAPP_TOKEN and WHATSAPP_PHONE_ID are not set), "
-                            "so no message left the CRM.")
+        return ("Not sent", NOT_CONNECTED_TEXT)
     try:
         resp = requests.post(
-            f"https://graph.facebook.com/v20.0/{phone_id}/messages",
+            f"{GRAPH}/{phone_id}/messages",
             headers={"Authorization": f"Bearer {token}"},
-            json={"messaging_product": "whatsapp", "to": _whatsapp_number(to), "type": "text",
-                  "text": {"body": message}},
+            json={"messaging_product": "whatsapp", "to": _whatsapp_number(to), **body},
             timeout=10,
         )
         if resp.status_code >= 400:
-            return ("Failed", resp.text[:300])
+            return ("Failed", _refusal(resp))
         if meta is not None:
             try:
                 meta["wa_message_id"] = (resp.json().get("messages") or [{}])[0].get("id", "")
@@ -102,6 +131,84 @@ def _send_whatsapp(to: str, message: str, meta: dict | None = None) -> tuple[str
         return ("Sent", "")
     except Exception as e:
         return ("Failed", str(e))
+
+
+def _send_whatsapp(to: str, message: str, meta: dict | None = None) -> tuple[str, str]:
+    return _post_message(to, {"type": "text", "text": {"body": message}}, meta)
+
+
+def media_kind(mime: str, size: int) -> str:
+    """How WhatsApp is asked to show a file: a JPEG / PNG within its picture limit as a picture,
+    everything else as a document (which keeps its file name)."""
+    return "image" if mime in IMAGE_TYPES and size <= IMAGE_MAX_BYTES else "document"
+
+
+def send_whatsapp_file(to: str, data: bytes, mime: str, filename: str, caption: str = "",
+                       meta: dict | None = None) -> tuple[str, str]:
+    """Send a file: upload it to WhatsApp (POST /{phone id}/media), then send a message that points at
+    the uploaded media id. Same answers as _send_whatsapp. `meta["media_type"]` says how it was sent."""
+    token, phone_id = _credentials()
+    if not token or not phone_id:
+        return ("Not sent", NOT_CONNECTED_TEXT)
+    try:
+        resp = requests.post(
+            f"{GRAPH}/{phone_id}/media",
+            headers={"Authorization": f"Bearer {token}"},
+            data={"messaging_product": "whatsapp", "type": mime},
+            files={"file": (filename, data, mime)},
+            timeout=60,
+        )
+        if resp.status_code >= 400:
+            return ("Failed", _refusal(resp))
+        media_id = str(resp.json().get("id") or "")
+    except Exception as e:
+        return ("Failed", str(e))
+    if not media_id:
+        return ("Failed", "WhatsApp did not accept the file.")
+    kind = media_kind(mime, len(data))
+    part: dict = {"id": media_id}
+    if caption:
+        part["caption"] = caption
+    if kind == "document":
+        part["filename"] = filename
+    if meta is not None:
+        meta["media_type"] = kind
+    return _post_message(to, {"type": kind, kind: part}, meta)
+
+
+def fetch_whatsapp_media(media_id: str, max_bytes: int) -> tuple[bytes, str]:
+    """(bytes, mime type) of a file a customer sent. WhatsApp gives a short-lived download address for
+    a media id (GET /{media id}); that address is read with the same token. Raises WhatsAppMediaError."""
+    token, _ = _credentials()
+    if not token:
+        raise WhatsAppMediaError("WhatsApp isn't connected, so the file can't be fetched.")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,200}", str(media_id or "")):
+        raise WhatsAppMediaError("This message has no file to fetch.")
+    auth = {"Authorization": f"Bearer {token}"}
+    try:
+        info = requests.get(f"{GRAPH}/{media_id}", headers=auth, timeout=15)
+        if info.status_code >= 400:
+            raise WhatsAppMediaError("WhatsApp no longer has this file (it keeps files for a limited time).")
+        body = info.json()
+        url = str(body.get("url") or "")
+        if not url.startswith("https://"):
+            raise WhatsAppMediaError("WhatsApp did not give a download address for this file.")
+        if int(body.get("file_size") or 0) > max_bytes:
+            raise WhatsAppMediaError("This file is too large to open in the CRM.")
+        resp = requests.get(url, headers=auth, timeout=60, stream=True)
+        if resp.status_code >= 400:
+            raise WhatsAppMediaError("The file could not be downloaded from WhatsApp.")
+        chunks, size = [], 0
+        for chunk in resp.iter_content(chunk_size=65536):
+            size += len(chunk)
+            if size > max_bytes:
+                raise WhatsAppMediaError("This file is too large to open in the CRM.")
+            chunks.append(chunk)
+        return b"".join(chunks), str(body.get("mime_type") or "").split(";")[0].strip().lower()
+    except WhatsAppMediaError:
+        raise
+    except Exception:
+        raise WhatsAppMediaError("The file could not be fetched from WhatsApp. Try again in a moment.")
 
 
 def _send_sms(to: str, message: str, meta: dict | None = None) -> tuple[str, str]:

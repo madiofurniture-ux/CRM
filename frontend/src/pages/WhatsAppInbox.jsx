@@ -3,14 +3,23 @@ import { Link } from "react-router-dom";
 import Topbar from "@/components/Topbar";
 import StaffPicker from "@/components/StaffPicker";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
+import PdfPreviewModal from "@/components/PdfPreviewModal";
 import api, { formatApiError } from "@/lib/api";
-import { fmtRelativeDateTime, todayIST } from "@/lib/format";
+import { downloadFile } from "@/lib/pdf";
+import { fmtDate, fmtRelativeDateTime, inrFull, todayIST } from "@/lib/format";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import { toast } from "sonner";
-import { Send, Link2, Unlink, Search, Image as ImageIcon, X, ExternalLink, ChevronLeft, UserPlus, ListTodo } from "lucide-react";
+import {
+  Send, Link2, Unlink, Search, X, ExternalLink, ChevronLeft, UserPlus, ListTodo, Paperclip, FileText, Mic, Download,
+} from "lucide-react";
 
 const POLL_MS = 15000;
+// What the server accepts for a file sent from here (see WHATSAPP_SEND_TYPES in server.py).
+const SEND_ACCEPT = ".pdf,.jpg,.jpeg,.png,.xlsx,.docx";
+const MAX_SEND_BYTES = 20 * 1024 * 1024;
+const mediaPath = (m) => `/whatsapp/messages/${m.id}/media`;
+const baseType = (m) => String(m.media_mime_type || "").split(";")[0].trim().toLowerCase();
 
 const STATUSES = ["open", "pending", "resolved"];
 const STATUS_TONE = {
@@ -45,6 +54,8 @@ export default function WhatsAppInbox() {
   const canReply = canDo("whatsapp", "create");
   const canMakeLead = canEdit && canDo("leads", "create");
   const canMakeTask = canEdit && canDo("tasks", "create");
+  const canSeeQuotes = canDo("quotes", "view");
+  const canSendQuote = canReply && canSeeQuotes;
 
   const [rows, setRows] = useState([]);
   const [search, setSearch] = useState("");
@@ -55,8 +66,11 @@ export default function WhatsAppInbox() {
   const [detail, setDetail] = useState(null); // { conversation, messages }
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
-  const [panel, setPanel] = useState(null); // null | "link" | "lead" | "task"
+  const [panel, setPanel] = useState(null); // null | "link" | "lead" | "task" | "quote"
+  const [attachment, setAttachment] = useState(null); // a File picked to send with the next reply
+  const [pdfView, setPdfView] = useState(null); // a message whose PDF is open in the preview
   const bottomRef = useRef(null);
+  const fileRef = useRef(null);
 
   const loadRows = async () => {
     const params = {};
@@ -103,7 +117,7 @@ export default function WhatsAppInbox() {
 
   const assignees = useMemo(() => [...new Set(rows.map((r) => r.assigned_to).filter(Boolean))].sort(), [rows]);
 
-  const openConversation = (id) => { setActiveId(id); setPanel(null); };
+  const openConversation = (id) => { setActiveId(id); setPanel(null); setAttachment(null); setText(""); };
   const togglePanel = (name) => setPanel((p) => (p === name ? null : name));
   const applyConversation = (updated) => {
     setDetail((d) => (d ? { ...d, conversation: updated } : d));
@@ -121,14 +135,35 @@ export default function WhatsAppInbox() {
     }
   };
 
+  const addSent = (msg, summary) => {
+    setDetail((d) => (d ? { ...d, messages: [...d.messages, msg] } : d));
+    setRows((p) => p.map((r) => (r.id === msg.conversation_id ? { ...r, last_message_text: summary, last_message_at: msg.created_at } : r)));
+  };
+
+  const pickFile = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";                 // picking the same file again still fires onChange
+    if (!file) return;
+    if (file.size > MAX_SEND_BYTES) { toast.error("That file is over 20 MB. Send a smaller one."); return; }
+    setAttachment(file);
+  };
+
   const send = async () => {
     const body = text.trim();
-    if (!body || !activeId || sending) return;
+    if ((!body && !attachment) || !activeId || sending) return;
     setSending(true);
     try {
-      const { data: msg } = await api.post(`/whatsapp/conversations/${activeId}/messages`, { text: body });
-      setDetail((d) => (d ? { ...d, messages: [...d.messages, msg] } : d));
-      setRows((p) => p.map((r) => (r.id === activeId ? { ...r, last_message_text: body, last_message_at: msg.created_at } : r)));
+      if (attachment) {
+        const form = new FormData();
+        form.append("file", attachment);
+        form.append("caption", body);
+        const { data: msg } = await api.post(`/whatsapp/conversations/${activeId}/media`, form);
+        addSent(msg, `📎 ${msg.media_file_name}`);
+        setAttachment(null);
+      } else {
+        const { data: msg } = await api.post(`/whatsapp/conversations/${activeId}/messages`, { text: body });
+        addSent(msg, body);
+      }
       setText("");
     } catch (e) {
       toast.error(formatApiError(e.response?.data?.detail) || "Could not send the message");
@@ -256,6 +291,13 @@ export default function WhatsAppInbox() {
                       <UserPlus size={12} /> Make lead
                     </button>
                   )}
+                  {canSendQuote && (
+                    <button onClick={() => togglePanel("quote")}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-[var(--border)] hover:bg-[var(--surface-2)]"
+                      data-testid="whatsapp-quote-toggle">
+                      <FileText size={12} /> Send quotation
+                    </button>
+                  )}
                   {canMakeTask && (
                     <button onClick={() => togglePanel("task")}
                       className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-[var(--border)] hover:bg-[var(--surface-2)]"
@@ -275,6 +317,10 @@ export default function WhatsAppInbox() {
               {panel === "task" && canMakeTask && (
                 <TaskPanel key={conv.id} conv={conv} onClose={() => setPanel(null)} />
               )}
+              {panel === "quote" && canSendQuote && (
+                <QuotePanel key={conv.id} conv={conv} onClose={() => setPanel(null)}
+                  onSent={(msg) => addSent(msg, `📎 ${msg.media_file_name}`)} />
+              )}
 
               <div className="flex-1 overflow-y-auto p-4 space-y-2 bg-[var(--surface-2)]/40">
                 {detail.messages.length === 0 && (
@@ -289,9 +335,7 @@ export default function WhatsAppInbox() {
                           ? "bg-[var(--brand)] text-white rounded-2xl rounded-br-sm"
                           : "bg-white border border-[var(--border-light)] text-[var(--ink)] rounded-2xl rounded-bl-sm"}`}>
                         {m.media_type && (
-                          <div className={`flex items-center gap-1.5 text-xs mb-1 ${mine ? "text-white/80" : "text-[var(--ink-3)]"}`}>
-                            <ImageIcon size={12} /> {m.media_type}{m.media_caption ? `: ${m.media_caption}` : ""}
-                          </div>
+                          <MessageFile m={m} mine={mine} onOpenPdf={setPdfView} canSeeQuotes={canSeeQuotes} />
                         )}
                         {m.text}
                         <div className={`text-[10px] mt-1 ${mine ? "text-white/70" : "text-[var(--ink-3)]"}`}>
@@ -306,15 +350,33 @@ export default function WhatsAppInbox() {
 
               <div className="border-t border-[var(--border)] p-3">
                 {canReply ? (
-                  <div className="flex gap-2">
-                    <input value={text} onChange={(e) => setText(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
-                      placeholder={`Message ${conv.contact_name || conv.phone}`}
-                      className="flex-1 border border-[var(--border)] rounded-lg px-3 py-2 text-sm" data-testid="whatsapp-reply-input" />
-                    <button onClick={send} disabled={sending} className="btn-primary px-3 disabled:opacity-60" data-testid="whatsapp-reply-send">
-                      <Send size={15} />
-                    </button>
-                  </div>
+                  <>
+                    {attachment && (
+                      <div className="mb-2 inline-flex max-w-full items-center gap-1.5 px-2 py-1 rounded-md bg-[var(--surface-2)] text-xs text-[var(--ink-2)]"
+                        data-testid="whatsapp-attachment">
+                        <Paperclip size={12} className="shrink-0" />
+                        <span className="truncate">{attachment.name}</span>
+                        <button onClick={() => setAttachment(null)} className="p-0.5 rounded hover:bg-[var(--surface-hover)] shrink-0"
+                          aria-label="Remove the file" data-testid="whatsapp-attachment-remove"><X size={12} /></button>
+                      </div>
+                    )}
+                    <div className="flex gap-2">
+                      <input ref={fileRef} type="file" accept={SEND_ACCEPT} onChange={pickFile} className="hidden" data-testid="whatsapp-file-input" />
+                      <button onClick={() => fileRef.current?.click()} disabled={sending}
+                        className="px-2.5 rounded-lg border border-[var(--border)] text-[var(--ink-2)] hover:bg-[var(--surface-2)] disabled:opacity-60"
+                        aria-label="Attach a file" title="Attach a PDF, picture, Excel or Word file" data-testid="whatsapp-attach">
+                        <Paperclip size={15} />
+                      </button>
+                      <input value={text} onChange={(e) => setText(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
+                        placeholder={attachment ? "Add a line to go with the file (optional)" : `Message ${conv.contact_name || conv.phone}`}
+                        className="flex-1 min-w-0 border border-[var(--border)] rounded-lg px-3 py-2 text-sm" data-testid="whatsapp-reply-input" />
+                      <button onClick={send} disabled={sending} className="btn-primary px-3 disabled:opacity-60" data-testid="whatsapp-reply-send"
+                        aria-label={attachment ? "Send the file" : "Send"}>
+                        <Send size={15} />
+                      </button>
+                    </div>
+                  </>
                 ) : (
                   <div className="text-xs text-[var(--ink-3)] text-center">You don't have permission to reply.</div>
                 )}
@@ -323,6 +385,162 @@ export default function WhatsAppInbox() {
           )}
         </div>
       </div>
+      {pdfView && (
+        <PdfPreviewModal path={mediaPath(pdfView)} filename={String(pdfView.media_file_name || "document").replace(/\.pdf$/i, "")}
+          onClose={() => setPdfView(null)} />
+      )}
+    </div>
+  );
+}
+
+/** The file on a message. A picture shows in the bubble; a voice note plays there; a PDF opens in the preview;
+ * anything else is saved to the device. Every one is read through the signed-in API, never from a public address. */
+function MessageFile({ m, mine, onOpenPdf, canSeeQuotes }) {
+  const [src, setSrc] = useState(null);       // object URL of a picture or a voice note
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const type = baseType(m);
+  const picture = (m.media_type === "image" || m.media_type === "sticker") && m.has_file;
+  const audio = m.media_type === "audio" && m.has_file;
+  const name = m.media_file_name || m.media_type;
+  const soft = mine ? "text-white/80" : "text-[var(--ink-3)]";
+
+  const load = async (as) => {
+    const { data } = await api.get(mediaPath(m), { skipCache: true, responseType: "blob" });
+    // The server sends anything but a checked picture or PDF as a plain download; a voice note is only ever
+    // given back to the audio player, under the type WhatsApp reported for it.
+    return URL.createObjectURL(as ? new Blob([data], { type: as }) : data);
+  };
+
+  useEffect(() => {
+    if (!picture) return undefined;
+    let url;
+    let gone = false;
+    load().then((u) => { url = u; if (gone) URL.revokeObjectURL(u); else setSrc(u); }).catch(() => { if (!gone) setFailed(true); });
+    return () => { gone = true; if (url) URL.revokeObjectURL(url); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [m.id, picture]);
+
+  useEffect(() => () => { if (!picture && src) URL.revokeObjectURL(src); }, [src, picture]);
+
+  const run = async (work) => {
+    if (busy) return;
+    setBusy(true);
+    try { await work(); }
+    catch (e) {
+      let detail = "";
+      try { detail = JSON.parse(await e.response?.data?.text?.())?.detail || ""; } catch { /* not a JSON answer */ }
+      toast.error(detail || "Couldn't open this file");
+    } finally { setBusy(false); }
+  };
+  const save = () => run(() => downloadFile(mediaPath(m), name));
+  const play = () => run(async () => setSrc(await load(type.startsWith("audio/") ? type : "audio/ogg")));
+  const open = () => (type === "application/pdf" ? onOpenPdf(m) : save());
+
+  return (
+    <div className="mb-1" data-testid={`whatsapp-file-${m.id}`}>
+      {picture && !failed ? (
+        src ? (
+          <button onClick={save} className="block" title="Save this picture" aria-label={`Save ${name}`}>
+            <img src={src} alt={m.media_caption || name} onError={() => setFailed(true)}
+              className="max-h-60 max-w-full rounded-lg bg-white" data-testid="whatsapp-file-image" />
+          </button>
+        ) : (
+          <div className={`h-24 w-40 max-w-full rounded-lg flex items-center justify-center text-xs ${mine ? "bg-white/15" : "bg-[var(--surface-2)]"} ${soft}`}>
+            Loading picture…
+          </div>
+        )
+      ) : audio && src ? (
+        <audio controls autoPlay src={src} className="max-w-full h-9" data-testid="whatsapp-file-audio" />
+      ) : m.has_file ? (
+        <button onClick={audio ? play : open} disabled={busy}
+          className={`inline-flex max-w-full items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium disabled:opacity-60 ${
+            mine ? "bg-white/15 hover:bg-white/25 text-white" : "bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-[var(--ink)]"}`}
+          data-testid="whatsapp-file-open">
+          {audio ? <Mic size={13} className="shrink-0" /> : type === "application/pdf"
+            ? <FileText size={13} className="shrink-0" /> : <Download size={13} className="shrink-0" />}
+          <span className="truncate">{busy ? "Opening…" : audio ? "Play voice note" : name}</span>
+        </button>
+      ) : (
+        <div className={`flex items-center gap-1.5 text-xs ${soft}`}>
+          <Paperclip size={12} className="shrink-0" /> <span className="truncate">{name}</span> <span>(no copy kept)</span>
+        </div>
+      )}
+      {m.media_caption && <div className="mt-1">{m.media_caption}</div>}
+      {m.ref_type === "quote" && m.ref_id && canSeeQuotes && (
+        <Link to={`/quotes/ws/${m.ref_id}`} className={`mt-1 inline-flex items-center gap-0.5 text-xs underline ${soft}`}
+          data-testid="whatsapp-file-quote">
+          Open the quotation <ExternalLink size={10} />
+        </Link>
+      )}
+    </div>
+  );
+}
+
+/** Send one of this person's quotations as a PDF: the same file Preview / Export downloads. */
+function QuotePanel({ conv, onClose, onSent }) {
+  const [quotes, setQuotes] = useState(null);   // null = loading
+  const [note, setNote] = useState("");
+  const [sendingId, setSendingId] = useState("");
+
+  useEffect(() => {
+    let gone = false;
+    api.get(`/whatsapp/conversations/${conv.id}/quotations`, { skipCache: true })
+      .then(({ data }) => { if (!gone) setQuotes(data || []); })
+      .catch(() => { if (!gone) setQuotes([]); });
+    return () => { gone = true; };
+  }, [conv.id, conv.customer_id, conv.lead_id]);
+
+  const send = async (q) => {
+    if (sendingId) return;
+    setSendingId(q.id);
+    try {
+      const { data } = await api.post(`/whatsapp/conversations/${conv.id}/quotation`, { quote_id: q.id, caption: note.trim() });
+      onSent(data);
+      toast.success(`Quotation ${q.display_no || q.quote_no} sent`);
+      onClose();
+    } catch (e) {
+      toast.error(formatApiError(e.response?.data?.detail) || "Could not send the quotation");
+    } finally {
+      setSendingId("");
+    }
+  };
+
+  return (
+    <div className="border-b border-[var(--border)] bg-[var(--surface)] p-3 space-y-2" data-testid="whatsapp-quote-panel">
+      <div className="flex items-center justify-between">
+        <div className="text-xs font-semibold text-[var(--ink-2)]">Send a quotation as a PDF</div>
+        <button onClick={onClose} className="p-1 rounded-md hover:bg-[var(--surface-2)]" aria-label="Close"><X size={14} /></button>
+      </div>
+      {quotes === null ? (
+        <div className="text-xs text-[var(--ink-3)]">Looking for quotations…</div>
+      ) : quotes.length === 0 ? (
+        <div className="text-xs text-[var(--ink-3)]">
+          No quotations for this person yet. Link the conversation to their customer or lead, or make the quotation first.
+        </div>
+      ) : (
+        <>
+          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="A line to go with it (optional)" maxLength={1000}
+            className="w-full px-2.5 py-1.5 text-sm border border-[var(--border)] rounded-lg" data-testid="whatsapp-quote-note" />
+          <div className="border border-[var(--border)] rounded-lg max-h-48 overflow-y-auto divide-y divide-[var(--border-light)]">
+            {quotes.map((q) => (
+              <div key={q.id} className="flex items-center gap-2 px-2.5 py-1.5" data-testid={`whatsapp-quote-${q.id}`}>
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-medium text-[var(--ink)] truncate">{q.display_no || q.quote_no || "Quotation"}</div>
+                  <div className="text-xs text-[var(--ink-3)] truncate">
+                    {[q.division, q.date ? fmtDate(q.date) : "", inrFull(q.grand_total), q.stage].filter(Boolean).join(" · ")}
+                  </div>
+                </div>
+                <button onClick={() => send(q)} disabled={!!sendingId} className="btn-primary px-3 py-1.5 text-xs disabled:opacity-60 shrink-0"
+                  data-testid={`whatsapp-quote-send-${q.id}`}>
+                  {sendingId === q.id ? "Sending…" : "Send"}
+                </button>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+      <div className="text-[11px] text-[var(--ink-3)]">Goes to {conv.phone} as the PDF from Preview / Export.</div>
     </div>
   );
 }
