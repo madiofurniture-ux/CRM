@@ -50,10 +50,16 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   thread too, not just `GET /journey/{phone}`. From a conversation: Make
   lead (`POST …/convert-to-lead`, once; a Visitor goes through
   `visitor_to_lead`) and a follow-up task (`POST …/tasks`, never category
-  "Follow-up"); each also needs that module's create grant. Not live for any
-  tenant yet (no real Meta credentials configured) — see
+  "Follow-up"); each also needs that module's create grant. Files: a
+  customer's photo / document / voice note opens through
+  `GET /whatsapp/messages/{id}/media` (fetched from WhatsApp, a copy kept in
+  storage.py, never a public address; `media_file_url` stays server-side);
+  staff attach a PDF / picture / Excel / Word file (`POST …/media`) or send a
+  quotation's PDF (`POST …/quotation`, only to the person it was made for).
+  Not live for any tenant yet (no real Meta credentials configured) — see
   `docs/WHATSAPP.md` for exactly what's built vs. planned before assuming
-  more exists (media, historical import and AI fields are still unbuilt).
+  more exists (template messages, historical import and AI fields are still
+  unbuilt).
 - Finance: money requests (`backend/expenses.py`,
   `frontend/src/pages/MoneyRequests.jsx`) paid out of Cashbook wallets;
   visitor-to-profit lineage, Deal P&L and Company P&L

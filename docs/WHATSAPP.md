@@ -5,7 +5,7 @@ and fully tested, and exactly what is still missing before a CRM user can
 work a WhatsApp conversation end to end. See "What's not built yet" below
 before telling anyone this is a working inbox.
 
-## What exists today (Phases 1–4)
+## What exists today (Phases 1–5)
 
 **Outbound** (`backend/notifications.py`): `notify(db, user, event, to=..., ...)`
 sends a templated text message over the Cloud API (`WHATSAPP_TOKEN` +
@@ -25,7 +25,8 @@ off the event loop (`asyncio.to_thread`) so it never blocks the request that
 triggered it (a quote created, a payment cleared, …). `WhatsAppButton`
 (click-to-chat, `wa.me` links) is a separate, older path — it never calls
 the Cloud API, and logs to `notification_logs` only (`log_manual_click`,
-status "Opened in WhatsApp"). Neither path sends media yet.
+status "Opened in WhatsApp"). Neither of these two paths sends a file; files
+go out from the Inbox (see "Files" below).
 
 **Inbound** (`backend/server.py`, "WhatsApp Cloud API webhook"):
 `GET /api/webhooks/whatsapp` is Meta's one-time verification handshake
@@ -41,8 +42,9 @@ status-update deliveries:
   already on file (same tenant + Cloud API message id — a unique index) is
   silently skipped on replay, never duplicated;
 - **media-aware on receipt**: an inbound image/document/audio/video/sticker
-  records its `media_type`, `media_id`, `media_mime_type` and caption — but
-  nothing downloads the bytes yet (see below);
+  records its `media_type`, `media_id`, `media_mime_type`, caption and (for a
+  document) its file name, and the file itself is copied into file storage in
+  the background (see "Files" below);
 - **status updates** (`sent`/`delivered`/`read`/`failed`) are applied to the
   matching outbound message by its Cloud API id;
 - **multi-tenant ready**: `WHATSAPP_TENANT_ID` is the deployment's default
@@ -79,7 +81,11 @@ manual link or unlink always wins. `backend/server.py`'s conversation API
 | `PUT /api/whatsapp/conversations/{id}` | Set `status` (open/pending/resolved), `assigned_to`, `division` |
 | `PUT /api/whatsapp/conversations/{id}/link` | Point it at a `customer_id`, `lead_id` and/or `project_id` by hand |
 | `PUT /api/whatsapp/conversations/{id}/unlink` | Clear every link (back to just a phone number) |
-| `POST /api/whatsapp/conversations/{id}/messages` | Send a free-form reply (text only so far) |
+| `POST /api/whatsapp/conversations/{id}/messages` | Send a free-form text reply |
+| `POST /api/whatsapp/conversations/{id}/media` | Send a file with an optional line of text (multipart `file`, `caption`) |
+| `GET /api/whatsapp/conversations/{id}/quotations` | The quotations that may be sent into this conversation |
+| `POST /api/whatsapp/conversations/{id}/quotation` | Send a quotation's PDF (`quote_id`, `caption`) |
+| `GET /api/whatsapp/messages/{id}/media` | The file on a message (a customer's, or the copy of one staff sent) |
 | `POST /api/whatsapp/conversations/{id}/convert-to-lead` | Make the enquiry a lead and link the conversation to it (`{name}` optional) |
 | `POST /api/whatsapp/conversations/{id}/tasks` | Add a follow-up task (`title`, `due_date`, `due_time`, `remind_minutes`, `assigned_to`, `priority`, `notes`) |
 
@@ -114,6 +120,64 @@ Inbox hides a button the person couldn't use:
 
 Both are written to the activity trail (`record_activity`, entity
 `whatsapp_conversation`, actions `convert` / `task`).
+
+**Files (Phase 5)** — `notifications.py` (`send_whatsapp_file`,
+`fetch_whatsapp_media`), the "WhatsApp files" block in `server.py`, tests in
+`backend/tests/test_whatsapp_media.py`.
+
+- **What a customer sends.** `GET /whatsapp/messages/{id}/media` (the
+  `whatsapp` view grant, the company's own scope) returns the photo, document
+  or voice note. The first time, the server asks WhatsApp for the media id's
+  short-lived download address, reads it with the same token (at most
+  `MAX_DOCUMENT_BYTES`, 20 MB), and keeps a copy through `storage.py`
+  (`<tenant>/whatsapp/`); after that the copy is served and WhatsApp is not
+  asked again. WhatsApp keeps a customer's file only for a limited time, so
+  the webhook also starts that copy in the background as soon as the message
+  arrives (`_whatsapp_keep_media_later`: never makes Meta's delivery wait,
+  never raises; skipped when `WHATSAPP_TOKEN` is unset or file storage would
+  not survive a restart). If storage cannot keep it, the file still opens,
+  fetched from WhatsApp each time, for as long as WhatsApp has it; once
+  WhatsApp has let go of it the answer is a 502 that says so.
+- **Nothing is trusted because of its label.** A file is shown inline only
+  when it is a picture or a PDF *and* its bytes really begin that way
+  (`_upload_content_type`, the rule uploaded documents already follow);
+  anything else — a voice note, a video, a file that is not what it claims —
+  is a plain download (`_private_file_headers`: `nosniff`, never cached). The
+  screen plays a voice note by handing those bytes to the audio player only.
+- **Where a file is kept never leaves the server.** Message rows carry
+  `media_file_url` (a SharePoint reference or a path under the private upload
+  folder); the thread and `GET /journey/{phone}` return `has_file` instead
+  (`_whatsapp_message_view`).
+- **Attach a file to a reply** (`POST …/media`, the `whatsapp` create grant):
+  a PDF, a JPG / PNG picture, an Excel (.xlsx) or a Word (.docx) file, up to
+  20 MB, checked by extension *and* by how the bytes begin
+  (`WHATSAPP_SEND_TYPES`). The server uploads it to WhatsApp
+  (`POST /{phone id}/media`) and sends a message that points at the returned
+  media id: a JPG / PNG within WhatsApp's 5 MB picture limit goes as a
+  picture, everything else as a document that keeps its file name. The
+  outbound row keeps a copy of exactly what went out. Nothing is recorded
+  when WhatsApp refuses the send.
+- **Send a quotation** (`POST …/quotation`): the same PDF Preview / Export
+  downloads (`_quote_document`), so it needs the `quotes` view grant, the
+  caller's own / team scope and the Role's divisions as well as `whatsapp`
+  create. It is sent **only to the person it was made for**: the
+  conversation's customer, its lead, or the same phone number
+  (`_quote_is_for_conversation`); a quotation for someone else is refused
+  (400) rather than sent to the wrong number — link the conversation first.
+  `GET …/quotations` lists exactly those. The send is written on the
+  quotation's own timeline (`log`, kind `whatsapp`), which counts as activity
+  for Follow-ups → Going cold, and on the activity trail (action `share`).
+- **Invoices** have no server-built PDF (they print in the browser), so an
+  invoice is sent by attaching its saved PDF.
+- **The 24-hour rule.** WhatsApp lets a business send a free-form message or
+  file only within 24 hours of the customer's last message; after that only
+  an approved template message is allowed, which the Inbox does not send yet.
+  WhatsApp's refusal (error 131047) is shown to staff in plain words
+  (`notifications.OUTSIDE_WINDOW_TEXT`).
+- **One token.** Files are sent and fetched with the deployment's
+  `WHATSAPP_TOKEN` / `WHATSAPP_PHONE_ID`, the same as text replies. A second
+  company whose number sits under a different Meta business account would
+  need its own token stored per number; that is not built.
 
 **WhatsApp Inbox (Phase 3)**: `frontend/src/pages/WhatsAppInbox.jsx`
 (`/whatsapp`, nav: Sales → WhatsApp Inbox), gated by the `whatsapp` Role
@@ -151,16 +215,27 @@ runner wired to this page) — verified by hand against a local server:
 webhook-seeded messages matching a lead and opening new Visitors, list
 filters, read-on-open, status/assignment changes, linking to a lead
 (and the display name correctly following it), the phone-width
-single-pane layout, and the Make lead / Follow-up panels (blank name
-refused, lead made once, task saved with its reminder).
+single-pane layout, the Make lead / Follow-up panels (blank name
+refused, lead made once, task saved with its reminder), and files with the
+Cloud API faked: a customer's photo shown in the bubble, a PDF opened in the
+preview, a voice note played, a PDF attached with a line of text, a
+disallowed file type refused, and a quotation sent and reopened.
+
+In the Inbox a message's file shows in its bubble: a picture inline (click
+to save), a PDF in the same preview quotations use (`PdfPreviewModal`), a
+voice note as "Play voice note", anything else as a named download. The
+paperclip beside the reply box attaches a file; the reply text becomes its
+caption. "Send quotation" lists this person's quotations with a Send button
+each; the sent bubble links back to the quotation.
 
 ## What's not built yet
 
-Media download and outbound media send, sharing a quotation or invoice
-from a conversation (it needs the document send), linking a conversation
-to a quotation, historical `.txt` import, the
-AI-readiness fields, and showing a conversation's thread inline on the
-customer/lead 360 pages. The outbound bridge added in Phase 4 only fires
+Approved template messages (needed to write first, or after the 24-hour
+window, including a template that carries a document), a per-number token
+for a second company on its own Meta business account, a server-built
+invoice PDF to send in one click, linking a conversation to a quotation,
+historical `.txt` import, the AI-readiness fields, and showing a
+conversation's thread inline on the customer/lead 360 pages. The outbound bridge added in Phase 4 only fires
 for `notify()` (templated CRM events sent over the whatsapp channel) —
 `WhatsAppButton`'s click-to-chat path still never touches `whatsapp_messages`
 or a conversation at all. These are later phases of the same feature — ask
@@ -223,7 +298,10 @@ inbound message.
 
 - `whatsapp_messages`: `id`, `tenant_id`, `phone`, `conversation_id`,
   `direction` (`inbound`/`outbound`), `text`, `media_type`/`media_id`/
-  `media_mime_type`/`media_caption` (inbound only so far), `wa_message_id`,
+  `media_mime_type`/`media_caption`/`media_file_name`, `media_file_url`
+  (where the copy is kept: server-side only), `media_content_type` (what the
+  bytes were checked to be), `media_size`, `ref_type`/`ref_id` (a sent
+  quotation), `wa_message_id`,
   `status` (`received`/`sent`/`delivered`/`read`/`failed`), `created_at`,
   `by_user` (outbound only).
 - `whatsapp_numbers`: `id`, `tenant_id`, `phone_number_id`, `display_phone`,

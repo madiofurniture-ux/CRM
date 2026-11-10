@@ -121,7 +121,7 @@ from models import (
     TenantBusinessProfile, TenantBusinessProfileUpdate, Division,
     Document, DiscussionCreate, Discussion, DirectMessageCreate,
     WhatsAppNumberCreate, WhatsAppConversationUpdate, WhatsAppConversationLink, WhatsAppReplyCreate,
-    WhatsAppConvertToLead, WhatsAppTaskCreate,
+    WhatsAppConvertToLead, WhatsAppTaskCreate, WhatsAppQuotationSend,
 )
 from seed import seed_users
 
@@ -14878,9 +14878,9 @@ async def journey(phone: str, user: dict = Depends(get_current_user)):
         tasks=await rows("tasks", open_["tasks"]),
         projects=projects, customers=customers,
     )
-    out["whatsapp_messages"] = (await db.whatsapp_messages.find(
+    out["whatsapp_messages"] = [_whatsapp_message_view(m) for m in await db.whatsapp_messages.find(
         tenancy.scope({"phone": phone}, "whatsapp_messages", user), {"_id": 0}
-    ).sort("created_at", 1).to_list(500)) if open_["whatsapp"] else []
+    ).sort("created_at", 1).to_list(500)] if open_["whatsapp"] else []
     # Record Chain screen needs the raw linked records, not just journey's
     # flattened timeline strings — one of each, phone-matched (a customer
     # only ever has one visitor/project/survey record in this data model).
@@ -15319,15 +15319,21 @@ async def download_document(doc_id: str, user: dict = Depends(get_current_user))
                                        d.get("content_type") or "application/octet-stream")
 
 
-async def _stored_file_response(url: str, file_name: str, content_type: str, *, download: bool = False):
-    """Stream a file saved by storage.py (SharePoint or the server's disk),
-    privately. Shared by documents and catalogues."""
+def _private_file_headers(file_name: str, content_type: str, download: bool = False) -> tuple:
+    """(content type, headers) for a private file: shown inline only when it is a picture or a PDF,
+    otherwise a plain download; never cached, never sniffed."""
     content_type = str(content_type or "").split(";")[0].strip().lower()
     if content_type not in INLINE_SAFE_TYPES:
         content_type, download = "application/octet-stream", True
     safe_name = re.sub(r'[^A-Za-z0-9._ -]+', "_", file_name or "file")
-    private = {"Content-Disposition": f'{"attachment" if download else "inline"}; filename="{safe_name}"',
-               "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    return content_type, {"Content-Disposition": f'{"attachment" if download else "inline"}; filename="{safe_name}"',
+                          "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+
+
+async def _stored_file_response(url: str, file_name: str, content_type: str, *, download: bool = False):
+    """Stream a file saved by storage.py (SharePoint or the server's disk),
+    privately. Shared by documents and catalogues."""
+    content_type, private = _private_file_headers(file_name, content_type, download)
     if url.startswith(storage.SHAREPOINT_PREFIX):
         try:
             data = await asyncio.to_thread(storage.read, url)
@@ -17088,6 +17094,7 @@ async def whatsapp_webhook_receive(request: Request):
                     "media_id": (media or {}).get("id", ""),
                     "media_mime_type": (media or {}).get("mime_type", ""),
                     "media_caption": (media or {}).get("caption", ""),
+                    "media_file_name": _whatsapp_file_name((media or {}).get("filename", "")) if media else "",
                     "wa_message_id": msg.get("id", ""), "status": "received", "created_at": now_iso(),
                 }
                 try:
@@ -17099,6 +17106,8 @@ async def whatsapp_webhook_receive(request: Request):
                     {"id": conversation["id"], "tenant_id": tenant_id},
                     {"$set": {"last_message_at": doc["created_at"], "last_message_text": summary},
                      "$inc": {"unread_count": 1}})
+                if doc["media_id"]:
+                    _whatsapp_keep_media_later(tenant_id, doc["id"])
             for st in value.get("statuses", []):
                 wa_id = st.get("id", "")
                 new_status = st.get("status", "")
@@ -17178,7 +17187,7 @@ async def get_whatsapp_conversation(conv_id: str, user: dict = Depends(get_curre
         await db.whatsapp_conversations.update_one(
             tenancy.scope({"id": conv_id}, "whatsapp_conversations", user), {"$set": {"unread_count": 0}})
         conv["unread_count"] = 0
-    return {"conversation": conv, "messages": messages}
+    return {"conversation": conv, "messages": [_whatsapp_message_view(m) for m in messages]}
 
 
 @api.put("/whatsapp/conversations/{conv_id}")
@@ -17261,6 +17270,235 @@ async def send_whatsapp_reply(conv_id: str, payload: WhatsAppReplyCreate, user: 
         doc.pop("_id", None)
         return doc
     raise HTTPException(status_code=502, detail=error or "Could not send the message")
+
+
+# ---------- WhatsApp files: what a customer sends, and what staff send back ----------
+# A file is never handed out by address. Where it is kept (`media_file_url`: SharePoint or the server's
+# disk, storage.py) stays on the server; it is read only through GET /whatsapp/messages/{id}/media, behind
+# the whatsapp grant and the company's own scope, the same rule as GET /documents/{id}/file.
+WHATSAPP_SEND_TYPES = {
+    "application/pdf": (".pdf",), "image/jpeg": (".jpg", ".jpeg"), "image/png": (".png",),
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": (".xlsx",),
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": (".docx",),
+}
+_OFFICE_SIGNATURE = (b"PK\x03\x04",)          # .xlsx and .docx are zip files
+_WHATSAPP_EXTENSIONS = {
+    "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "application/pdf": ".pdf",
+    "audio/ogg": ".ogg", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/aac": ".aac", "audio/amr": ".amr",
+    "video/mp4": ".mp4", "video/3gpp": ".3gp",
+}
+_WA_MEDIA_LOCKS: dict = {}       # message id -> [lock, requests holding or waiting for it]
+_WA_MEDIA_TASKS: set = set()     # background fetches in flight (kept so they aren't garbage-collected)
+
+
+def _whatsapp_file_name(name: str) -> str:
+    """A file name fit to store, show and send: no folders, no characters a file system or a header refuses."""
+    cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", os.path.basename(str(name or "").replace("\\", "/"))).strip(" .")
+    return cleaned[:120]
+
+
+def _whatsapp_send_type(file_name: str, data: bytes) -> str:
+    """The type a file is sent as, from its name, and only when its bytes really begin that way."""
+    ext = os.path.splitext(file_name)[1].lower()
+    mime = next((m for m, exts in WHATSAPP_SEND_TYPES.items() if ext in exts), "")
+    if not mime:
+        raise HTTPException(status_code=400, detail="Send a PDF, a JPG or PNG picture, an Excel (.xlsx) or a Word (.docx) file.")
+    if not any(data.startswith(sig) for sig in _FILE_SIGNATURES.get(mime, _OFFICE_SIGNATURE)):
+        raise HTTPException(status_code=400, detail=f"This doesn't look like a real {ext} file. Save it again and retry.")
+    return mime
+
+
+def _whatsapp_media_name(msg: dict) -> str:
+    """What to call a customer's file that came without a name (photos, voice notes)."""
+    ext = _WHATSAPP_EXTENSIONS.get(str(msg.get("media_mime_type") or "").split(";")[0].strip().lower(), "")
+    return msg.get("media_file_name") or f"{msg.get('media_type') or 'file'}-{str(msg.get('created_at') or '')[:10]}{ext}"
+
+
+def _whatsapp_message_view(msg: dict) -> dict:
+    """A message as the screens get it: `has_file` says whether there is a file to open, never where it is."""
+    out = {k: v for k, v in msg.items() if k not in ("_id", "media_file_url")}
+    if out.get("media_type"):
+        out["has_file"] = bool(msg.get("media_file_url") or (msg.get("direction") == "inbound" and msg.get("media_id")))
+        out["media_file_name"] = _whatsapp_media_name(msg)
+    return out
+
+
+async def _whatsapp_keep_file(tenant_id: str, file_name: str, data: bytes) -> str:
+    """Save a WhatsApp file in the company's file storage. "" when storage can't keep it (not set up, or
+    SharePoint unreachable): the message still stands, there is just no copy to open later."""
+    try:
+        return await asyncio.to_thread(storage.save, tenant_id or "__no_tenant__", "whatsapp",
+                                       storage.safe_filename(file_name or "file", new_id()), data)
+    except Exception as e:
+        logger.warning(f"WhatsApp file not kept: {e}")
+        return ""
+
+
+@contextlib.asynccontextmanager
+async def _whatsapp_media_turn(message_id: str):
+    """One fetch of a message's file at a time (the background copy and someone opening it can coincide)."""
+    entry = _WA_MEDIA_LOCKS.setdefault(message_id, [asyncio.Lock(), 0])
+    entry[1] += 1
+    try:
+        async with entry[0]:
+            yield
+    finally:
+        entry[1] -= 1
+        if not entry[1]:
+            _WA_MEDIA_LOCKS.pop(message_id, None)
+
+
+async def _whatsapp_pull_media(msg: dict, user: dict) -> tuple:
+    """(bytes, content type) of a file a customer sent, fetched from WhatsApp, and a copy kept in file
+    storage so it still opens after WhatsApp has let go of it. The content type is one the browser may show
+    inline only when the bytes really are that (a picture or a PDF); anything else is a plain download."""
+    try:
+        data, mime = await asyncio.to_thread(notif.fetch_whatsapp_media, msg.get("media_id", ""), MAX_DOCUMENT_BYTES)
+    except notif.WhatsAppMediaError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    content_type = _upload_content_type(mime or msg.get("media_mime_type", ""), data)
+    patch = {"media_content_type": content_type, "media_size": len(data)}
+    url = await _whatsapp_keep_file(tenancy.tenant_of(user), _whatsapp_media_name(msg), data)
+    if url:
+        patch["media_file_url"] = url
+    await db.whatsapp_messages.update_one(
+        tenancy.scope({"id": msg["id"]}, "whatsapp_messages", user), {"$set": patch})
+    return data, content_type
+
+
+async def _whatsapp_keep_media(tenant_id: str, message_id: str) -> None:
+    """Background copy of a customer's file. Never raises: a file not copied now is fetched when opened."""
+    user = _whatsapp_system_user(tenant_id)
+    try:
+        async with _whatsapp_media_turn(message_id):
+            msg = await db.whatsapp_messages.find_one(
+                tenancy.scope({"id": message_id}, "whatsapp_messages", user), {"_id": 0})
+            if msg and msg.get("media_id") and not msg.get("media_file_url"):
+                await _whatsapp_pull_media(msg, user)
+    except Exception as e:
+        logger.warning(f"WhatsApp file not fetched: {getattr(e, 'detail', e)}")
+
+
+def _whatsapp_keep_media_later(tenant_id: str, message_id: str) -> None:
+    """Copy a customer's file as soon as it arrives, because WhatsApp keeps it only for a limited time,
+    without making Meta's delivery wait for it. Skipped when WhatsApp or file storage isn't connected."""
+    if not os.environ.get("WHATSAPP_TOKEN") or storage.persistence_problem():
+        return
+    task = asyncio.create_task(_whatsapp_keep_media(tenant_id, message_id))
+    _WA_MEDIA_TASKS.add(task)
+    task.add_done_callback(_WA_MEDIA_TASKS.discard)
+
+
+@api.get("/whatsapp/messages/{message_id}/media")
+async def whatsapp_message_media(message_id: str, user: dict = Depends(get_current_user)):
+    """The file on a message: a photo, document or voice note the customer sent, or the copy of one staff sent."""
+    await _require_permission("whatsapp", "view", user)
+    owned = tenancy.scope({"id": message_id}, "whatsapp_messages", user)
+    msg = await db.whatsapp_messages.find_one(owned, {"_id": 0})
+    if not msg or not msg.get("media_type"):
+        raise HTTPException(status_code=404, detail="Not found")
+    if not msg.get("media_file_url") and msg.get("direction") == "inbound" and msg.get("media_id"):
+        async with _whatsapp_media_turn(message_id):
+            msg = await db.whatsapp_messages.find_one(owned, {"_id": 0}) or msg
+            if not msg.get("media_file_url"):
+                data, content_type = await _whatsapp_pull_media(msg, user)
+                content_type, headers = _private_file_headers(_whatsapp_media_name(msg), content_type)
+                return Response(content=data, media_type=content_type, headers=headers)
+    if not msg.get("media_file_url"):
+        raise HTTPException(status_code=404, detail="A copy of this file wasn't kept.")
+    return await _stored_file_response(msg["media_file_url"], _whatsapp_media_name(msg),
+                                       msg.get("media_content_type") or msg.get("media_mime_type") or "")
+
+
+async def _whatsapp_send_file(conv: dict, data: bytes, mime: str, file_name: str, caption: str, user: dict,
+                              *, ref_type: str = "", ref_id: str = "") -> dict:
+    """Send a file into a conversation and record it in the thread, with a copy of exactly what went out."""
+    caption = str(caption or "").strip()[:1000]
+    meta: dict = {}
+    status, error = await asyncio.to_thread(notif.send_whatsapp_file, conv["phone"], data, mime, file_name, caption, meta)
+    if status != "Sent":
+        raise HTTPException(status_code=502, detail=error or "Could not send the file")
+    doc = {"id": new_id(), "phone": conv["phone"], "direction": "outbound", "conversation_id": conv["id"],
+           "text": "", "media_type": meta.get("media_type") or notif.media_kind(mime, len(data)), "media_id": "",
+           "media_mime_type": mime, "media_content_type": mime if mime in INLINE_SAFE_TYPES else "application/octet-stream",
+           "media_caption": caption, "media_file_name": file_name, "media_size": len(data),
+           "media_file_url": await _whatsapp_keep_file(tenancy.tenant_of(user), file_name, data),
+           "ref_type": ref_type, "ref_id": ref_id, "wa_message_id": meta.get("wa_message_id", ""),
+           "status": "sent", "created_at": now_iso(), "by_user": user.get("name", "")}
+    tenancy.stamp(doc, "whatsapp_messages", user)
+    await db.whatsapp_messages.insert_one(dict(doc))
+    await db.whatsapp_conversations.update_one(
+        tenancy.scope({"id": conv["id"]}, "whatsapp_conversations", user),
+        {"$set": {"last_message_at": doc["created_at"], "last_message_text": f"📎 {file_name}"}})
+    return _whatsapp_message_view(doc)
+
+
+@api.post("/whatsapp/conversations/{conv_id}/media")
+async def send_whatsapp_media(conv_id: str, file: UploadFile = File(...), caption: str = Form(""),
+                              user: dict = Depends(get_current_user)):
+    """Attach a file to a reply: a PDF (an invoice, a drawing), a picture, an Excel or a Word file."""
+    await _require_permission("whatsapp", "create", user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    raw = await _read_capped(file, MAX_DOCUMENT_BYTES)
+    if not raw:
+        raise HTTPException(status_code=400, detail="This file is empty")
+    name = _whatsapp_file_name(file.filename) or "file"
+    return await _whatsapp_send_file(conv, raw, _whatsapp_send_type(name, raw), name, caption, user)
+
+
+def _quote_is_for_conversation(quote: dict, conv: dict) -> bool:
+    """Is this the person the quotation was made for? The same customer, the same lead, or the same number."""
+    if conv.get("customer_id") and quote.get("customer_id") == conv["customer_id"]:
+        return True
+    if conv.get("lead_id") and quote.get("lead_id") == conv["lead_id"]:
+        return True
+    key = lc.phone_key(conv.get("phone"))
+    return len(key) == 10 and lc.phone_key(quote.get("phone")) == key
+
+
+@api.get("/whatsapp/conversations/{conv_id}/quotations")
+async def whatsapp_conversation_quotations(conv_id: str, user: dict = Depends(get_current_user)):
+    """The quotations that can be sent into this conversation: this customer's, this lead's, or ones on this
+    number, and only those the caller may open (quotes grant, own / team scope, the Role's divisions)."""
+    await _require_permission("whatsapp", "view", user)
+    roles = await _require_permission("quotes", "view", user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    who = [{f: conv[f]} for f in ("customer_id", "lead_id") if conv.get(f)]
+    key = lc.phone_key(conv.get("phone"))
+    if len(key) == 10:
+        who.append({"phone": {"$regex": re.escape(key) + "$"}})
+    if not who:
+        return []
+    query = await _in_scope(tenancy.scope({"$or": who}, "quotes", user), user, roles, "quotes", "by_user")
+    rows = await db.quotes.find(query, {"_id": 0}).sort("created_at", -1).to_list(30)
+    return [{"id": q["id"], "quote_no": q.get("quote_no", ""), "display_no": _quote_display_no(q),
+             "division": q.get("division", ""), "date": q.get("date", ""), "stage": q.get("stage", ""),
+             "customer_name": q.get("customer_name", ""),
+             "grand_total": lc.money(q.get("grand_total") or q.get("value"))} for q in rows]
+
+
+@api.post("/whatsapp/conversations/{conv_id}/quotation")
+async def send_whatsapp_quotation(conv_id: str, payload: WhatsAppQuotationSend,
+                                  user: dict = Depends(get_current_user)):
+    """Send a quotation's PDF (the same file Preview / Export downloads) into the conversation. Only to the
+    person it was made for: a quotation for someone else is refused rather than sent to the wrong number."""
+    await _require_permission("whatsapp", "create", user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    quote = await _quote_or_404(payload.quote_id, user)
+    if not _quote_is_for_conversation(quote, conv):
+        raise HTTPException(status_code=400, detail="This quotation was made for someone else. Link the conversation "
+                                                    "to its customer or lead first.")
+    quote, pdf = await _quote_document(payload.quote_id, user)
+    number = _quote_display_no(quote) or "quotation"
+    msg = await _whatsapp_send_file(conv, pdf, "application/pdf", f"Quotation {_quote_file_name(quote)}.pdf",
+                                    payload.caption, user, ref_type="quote", ref_id=quote["id"])
+    # On the quotation's own timeline too: sending it is activity on the deal (Follow-ups → Going cold).
+    entry = {"at": now_iso(), "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "whatsapp",
+             "text": f"Quotation {number} sent on WhatsApp to {conv['phone']}"}
+    await db.quotes.update_one(tenancy.scope({"id": quote["id"]}, "quotes", user), {"$push": {"log": entry}})
+    await record_activity("whatsapp_conversation", conv_id, "share", user,
+                          after={"quote_id": quote["id"]}, note=f"Quotation {number}")
+    return msg
 
 
 async def _lead_from_whatsapp(conv: dict, name: str, user: dict) -> dict:

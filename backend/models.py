@@ -2668,6 +2668,12 @@ class WhatsAppReplyCreate(BaseModel):
     text: str
 
 
+class WhatsAppQuotationSend(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    quote_id: str
+    caption: Optional[str] = ""           # a line of text sent with the PDF
+
+
 class WhatsAppConvertToLead(BaseModel):
     model_config = ConfigDict(extra="ignore")
     name: Optional[str] = ""              # the person's real name, when the thread only has "WhatsApp 1234"
