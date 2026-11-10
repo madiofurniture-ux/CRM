@@ -324,7 +324,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   workspace lines carry `group` (printed with subtotals) and `image_url`
   (typology / product picture). Money rules per division/company:
   `tax_transport` (D&W: GST on transport too), `gst_extra` (MAP: printed
-  total before GST; stored `grand_total` still includes it), `discount_pct`,
+  total before GST; stored `grand_total` still includes it), a quotation's own
+  `tax_pct` (any rate 0–28, `_quote_gst_rate`; the standard GST term is restated at
+  it, `retarget_gst_terms`), `discount_pct`,
   `markup` (D&W rate = line `cost_rate` × 1.6; `cost_rate` is a landing price,
   redacted for non-cost staff, never on the sale), `validity_days`,
   `payment_plans`, `quote_fields` (aluminium rate term). Stored quote totals

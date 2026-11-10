@@ -108,8 +108,11 @@ def test_new_madio_quote_starts_at_18_percent_and_gst_can_be_changed_on_save():
                                                 "qty": 400, "rate": 185, "created_at": "x"})
         saved = await server.quote_save_total("q2", {"discount": 0, "tax_pct": 5}, user=ADMIN)
         assert (saved["tax_pct"], saved["tax_total"], saved["grand_total"]) == (5, 3700, 77700)
+        # Any rate up to the highest slab can be typed (a part-billed order is quoted at 9%); beyond it is refused.
+        saved = await server.quote_save_total("q2", {"discount": 0, "tax_pct": 7}, user=ADMIN)
+        assert (saved["tax_pct"], saved["tax_total"]) == (7, 5180)
         with pytest.raises(server.HTTPException):
-            await server.quote_save_total("q2", {"discount": 0, "tax_pct": 7}, user=ADMIN)
+            await server.quote_save_total("q2", {"discount": 0, "tax_pct": 29}, user=ADMIN)
     run(go())
 
 

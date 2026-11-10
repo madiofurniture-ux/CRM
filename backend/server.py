@@ -3608,6 +3608,18 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
             doc["terms"], doc["remarks"] = lc.quote_terms(list(preset["terms"]), None)
         if not doc.get("tax_pct") and preset.get("tax_pct"):
             doc["tax_pct"] = preset["tax_pct"]
+        doc["tax_pct"] = _quote_gst_rate(doc.get("tax_pct"))
+        if doc.get("terms"):
+            # The standard GST term states this quotation's own rate, not the division's usual one.
+            doc["terms"], doc["remarks"] = lc.quote_terms(
+                quotation_templates.retarget_gst_terms(doc["terms"], preset, doc["tax_pct"]), None)
+    elif "tax_pct" in doc and lc.money(doc.get("tax_pct")) != lc.money(existing.get("tax_pct")):
+        doc["tax_pct"] = _quote_gst_rate(doc.get("tax_pct"))
+        terms_now = doc["terms"] if "terms" in doc else list(existing.get("terms") or [])
+        restated = quotation_templates.retarget_gst_terms(
+            terms_now, await _quote_preset_for({**existing, **doc}, user), doc["tax_pct"])
+        if restated != terms_now:
+            doc["terms"], doc["remarks"] = lc.quote_terms(restated, None)
     if existing is None and doc.get("template_id") and not doc.get("sections"):
         template = quotation_templates.get_template(doc["template_id"])
         if template:
@@ -12308,7 +12320,7 @@ from models import (
     QuoteLineCreate, QuoteLine, DWOpeningCreate, DWOpening,
     CommissionRuleCreate, CommissionRule,
     CommissionPayoutCreate, CommissionPayout,
-    CustomerCreate, Customer, GST_DOC_DEFAULT, GST_SLABS,
+    CustomerCreate, Customer, GST_DOC_DEFAULT,
 )
 
 async def _auto_price(line: dict, gst_default, user: dict) -> None:
@@ -13145,6 +13157,21 @@ async def quote_workspace(quote_id: str, user: dict = Depends(get_current_user))
     return view
 
 
+def _quote_gst_rate(value) -> float:
+    """A quotation's GST rate: any % from 0 to 28 (the highest slab), not only the slabs themselves. A part-billed
+    order is quoted at an effective rate (18% on half the value is 9%), so the rate is typed, to 2 decimals."""
+    try:
+        rate = float(value if value not in (None, "") else 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="GST % must be a number")
+    if not 0 <= rate <= QUOTE_GST_MAX:
+        raise HTTPException(status_code=400, detail=f"GST % must be between 0 and {QUOTE_GST_MAX:g}")
+    return round(rate, 2)
+
+
+QUOTE_GST_MAX = 28.0
+
+
 @api.post("/quotes/{quote_id}/save-total")
 async def quote_save_total(quote_id: str, payload: dict,
                            user: dict = Depends(get_current_user)):
@@ -13163,12 +13190,17 @@ async def quote_save_total(quote_id: str, payload: dict,
         if not 0 <= pct <= 100:
             raise HTTPException(status_code=400, detail="Discount % must be between 0 and 100")
         q = {**q, "discount_pct": round(pct, 2)}
+    preset = await _quote_preset_for(q, user)
+    terms = None
     if "tax_pct" in payload:
-        tax = lc.money(payload.get("tax_pct"))
-        if tax not in GST_SLABS:
-            raise HTTPException(status_code=400, detail=f"GST must be one of {GST_SLABS}")
+        tax = _quote_gst_rate(payload.get("tax_pct"))
+        if tax != lc.money(q.get("tax_pct")):
+            # The quotation's standard GST term is restated at the new rate, so the PDF never says 18% beside 9%.
+            restated = quotation_templates.retarget_gst_terms(q.get("terms") or [], preset, tax)
+            if restated != list(q.get("terms") or []):
+                terms = lc.quote_terms(restated, None)
         q = {**q, "tax_pct": tax}
-    totals = _quote_totals(q, lines, await _quote_preset_for(q, user), discount=discount, transport=transport)
+    totals = _quote_totals(q, lines, preset, discount=discount, transport=transport)
 
     # A discount past the threshold needs an admin. An existing approval only
     # survives if the discount is unchanged (the same % in % mode, else the
@@ -13192,6 +13224,8 @@ async def quote_save_total(quote_id: str, payload: dict,
            "value": totals["value"], "approval": approval}
     if lines:
         upd["priced_by_lines"] = True
+    if terms:
+        upd["terms"], upd["remarks"] = terms
     if approval != "approved":
         upd["approved_by"] = ""
         upd["approved_at"] = ""

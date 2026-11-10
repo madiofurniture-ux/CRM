@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback, useRef } from "react";
 import { DivisionLogo } from "@/components/BrandLogo";
 import { Link, useParams, useNavigate } from "react-router-dom";
 import Topbar from "@/components/Topbar";
+import GstRateInput from "@/components/GstRateInput";
 import StageBadge from "@/components/StageBadge";
 import StageProgressBar from "@/components/StageProgressBar";
 import LogTimeline from "@/components/LogTimeline";
@@ -792,7 +793,7 @@ function TotalsBar({ ws, preset, onSave, busy, transportLabel }) {
   useEffect(() => { setTransport(ws.quote.transport || 0); }, [ws.quote.transport]);
   const t = ws.totals;
   const box = "w-24 px-2 py-1.5 rounded border border-[var(--border)] bg-white text-sm text-right font-mono outline-none focus:border-[var(--brand)]";
-  const save = () => onSave(mode === "pct" ? { discount_pct: pct, discount: 0 } : { discount, discount_pct: 0 }, transport, taxPct);
+  const save = () => onSave(mode === "pct" ? { discount_pct: pct, discount: 0 } : { discount, discount_pct: 0 }, transport, Number(taxPct) || 0);
   return (
     <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-5 flex flex-col md:flex-row md:items-end gap-4 justify-between" data-testid="quote-totals">
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 text-sm">
@@ -819,10 +820,7 @@ function TotalsBar({ ws, preset, onSave, busy, transportLabel }) {
         </div>
         <div>
           <label className="text-[10px] uppercase tracking-widest font-semibold text-[var(--ink-3)] block mb-1">GST{preset.gst_extra ? " (extra)" : ""}</label>
-          <select value={taxPct} onChange={(e) => setTaxPct(Number(e.target.value))} data-testid="quote-gst"
-                  className="px-2 py-1.5 rounded border border-[var(--border)] bg-white text-sm">
-            {[0, 5, 12, 18, 28].map((r) => <option key={r} value={r}>{r}%</option>)}
-          </select>
+          <GstRateInput value={taxPct} onChange={setTaxPct} />
           <div className="text-[11px] font-mono text-[var(--ink-2)] mt-0.5">{inrFull(t.tax_total)} at {ws.quote.tax_pct ?? 18}%</div>
         </div>
         {preset.gst_extra ? (

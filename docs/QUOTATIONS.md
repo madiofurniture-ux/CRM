@@ -17,8 +17,10 @@ The formats follow MADIO's own quotations:
 | Discount | "Less : Discount (10%)", then Taxable Value | "After Discount" | — |
 | Transport | Transport / Handling, **GST charged on it** | H&T, untaxed | H & T Charges |
 | GST | GST @ 18% on taxable value + transport | GST 18% on the value after discount | "GST (18%) Extra" — not in the printed total |
+| GST rate | 18% unless changed on the quotation (see "GST rate on a quotation") | same | same |
 | Closing line | NET AMOUNT PAYABLE (rounded to ₹100) | TOTAL | GRAND TOTAL (before GST) |
 | Validity | 3 days (aluminium prices) | 7 days | 30 days (CRM default) |
+| Standard terms | 14, as on AF-2610-194 (Nov 2026), plus the aluminium rate | 16, as on AF-2610-181 (Oct 2026): payment & pricing, customised orders, delivery / installation / warranty | 6, as on AF-2610-178 |
 | Payment schedule | > ₹1,00,000: 70% with PO, 20% before dispatch, 10% after delivery; else 100% advance | > ₹1,00,000: 80% with PO, 20% before dispatch; else 100% before dispatch | 100% before delivery |
 | Extras | Project summary, executive highlights ("integrates {glass} as requested" from the lines' glass), aluminium 6063 rate term | Bank details | Area includes wastage (wastage % per line) |
 
@@ -40,6 +42,23 @@ The formats follow MADIO's own quotations:
     charges"); MAP's didn't, until this line was added.
 - `markup_rate(cost_rate, markup)` and `line_cost(line, unit_cost)` give the D&W rate and the margin figures.
 - `payment_schedule(total, plans)` picks the plan whose "above" threshold the total passes. Stages round to rupees and the last stage takes the remainder.
+
+## GST rate on a quotation (2026-11-10)
+
+A quotation starts at its division's rate (18% at MADIO) and the rate can be changed on it:
+
+- **Any rate from 0 to 28** can be chosen: the usual slabs (0, 5, 12, 18, 28) or "Other %" typed to 2 decimals.
+  A part-billed order is quoted at an effective rate (18% on half the value is 9%, as on MADIO Furniture's
+  AF-2610-181), which the slabs alone could not express. `_quote_gst_rate` refuses anything else with a 400.
+- **Where:** the workspace totals bar and the New Quotation form (`components/GstRateInput.jsx`; on a new
+  quotation "Division's rate" sends nothing, so the division's own rate applies). `POST /quotes/{id}/save-total`
+  and the quotation save both take `tax_pct`.
+- **The printed GST term follows the rate.** A division's standard term that names the rate is its preset's
+  `gst_term` ("GST @ {gst}% will be applied on all applicable charges." for D&W, "GST ({gst}%) is extra…" for MAP;
+  Furniture's terms name no rate). `division_preset` fills `{gst}` with the division's rate, a new quotation's
+  terms are written at its own rate, and when the rate changes `quotation_templates.retarget_gst_terms` rewrites
+  that one term in place (also the wording used before this change, `gst_term_legacy`). A term someone worded
+  themselves is never touched. The PDF's GST row already printed the quotation's rate.
 
 ## Totals follow the lines
 

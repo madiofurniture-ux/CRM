@@ -226,7 +226,7 @@ def test_revision_number_and_aluminium_rate_term(monkeypatch):
         assert ws["quote"]["display_no"] == f"{q['quote_no']} /1"
         await server.quote_pdf("q1", user=ADMIN)
         assert seen["quote"]["quote_no"] == f"{q['quote_no']} /1"
-        assert seen["terms"][-1] == "Aluminium alloy 6063 price at the time of quotation: ₹480/kg plus GST."
+        assert seen["terms"][-1] == "Aluminium Alloy 6063 price at the time of quotation: ₹480/kg plus GST."
         assert seen["quote"]["by_user"] == "GK"                   # printed as "Prepared by"
     run(go())
 
@@ -425,3 +425,72 @@ def test_payment_schedule_and_validity_rules():
         other = await _quote("D&W", user=OTHER, qid="q9")
         assert other["valid_until"] == (date(2026, 10, 7) + timedelta(days=lc.QUOTE_VALIDITY_DAYS)).isoformat()
     run(go())
+
+
+# ---------- GST: any rate from 0 to 28 can be typed, and the printed GST term follows it ----------
+
+def test_gst_rate_can_be_typed_and_the_totals_follow():
+    async def go():
+        await _quote("Furniture")
+        await _line("q1", description="Sofa", qty=1, rate=100000)
+        # 18% on half the value of a part-billed order is quoted as 9%.
+        saved = await server.quote_save_total("q1", {"discount": 0, "tax_pct": 9}, user=ADMIN)
+        assert (saved["tax_pct"], saved["tax_total"], saved["grand_total"]) == (9, 9000, 109000)
+        saved = await server.quote_save_total("q1", {"discount": 0, "tax_pct": "7.5"}, user=ADMIN)
+        assert (saved["tax_pct"], saved["tax_total"]) == (7.5, 7500)
+        saved = await server.quote_save_total("q1", {"discount": 0, "tax_pct": 0}, user=ADMIN)
+        assert (saved["tax_pct"], saved["grand_total"]) == (0, 100000)
+        for bad in (28.5, -1, "eighteen"):
+            with pytest.raises(HTTPException) as e:
+                await server.quote_save_total("q1", {"discount": 0, "tax_pct": bad}, user=ADMIN)
+            assert e.value.status_code == 400
+        assert (await server.db.quotes.find_one({"id": "q1"}))["tax_pct"] == 0          # a refused rate changes nothing
+    run(go())
+
+
+def test_the_standard_gst_term_states_the_quotations_own_rate():
+    dw_18 = "GST @ 18% will be applied on all applicable charges."
+
+    async def go():
+        q = await _quote("D&W")
+        assert dw_18 in q["terms"] and q["tax_pct"] == 18
+        await _line("q1", dim_unit="mm", w=1800, h=1200, rate=1720)
+        saved = await server.quote_save_total("q1", {"discount": 0, "tax_pct": 12}, user=ADMIN)
+        assert "GST @ 12% will be applied on all applicable charges." in saved["terms"] and dw_18 not in saved["terms"]
+        assert saved["terms"].index("GST @ 12% will be applied on all applicable charges.") == q["terms"].index(dw_18)
+        assert "GST @ 12%" in saved["remarks"]                      # the text block older screens read stays in step
+        # A quotation made at its own rate says so from the start; MAP's "GST extra" term too.
+        q2 = await _quote("D&W", qid="q2", tax_pct=5)
+        assert "GST @ 5% will be applied on all applicable charges." in q2["terms"]
+        q3 = await _quote("MAP", qid="q3", tax_pct=12)
+        assert "GST (12%) is extra and will be added to the invoice: the amount above is before GST." in q3["terms"]
+        # Changing the rate from the quotation form restates it as well.
+        out = await update_quote("q3", {"tax_pct": 18}, user=ADMIN)
+        assert "GST (18%) is extra and will be added to the invoice: the amount above is before GST." in out["terms"]
+    run(go())
+
+
+def test_older_and_hand_written_gst_terms():
+    async def go():
+        q = await _quote("D&W")
+        own = "GST as per Government norms at the time of billing."
+        legacy = "18% GST will be applied on all applicable charges."        # how the term read before Nov 2026
+        await server.db.quotes.update_one({"id": "q1"}, {"$set": {"terms": [q["terms"][0], legacy, own]}})
+        await _line("q1", dim_unit="mm", w=1800, h=1200, rate=1720)
+        saved = await server.quote_save_total("q1", {"discount": 0, "tax_pct": 9}, user=ADMIN)
+        # the old standard wording is restated; a term someone worded themselves is theirs
+        assert saved["terms"] == [q["terms"][0], "GST @ 9% will be applied on all applicable charges.", own]
+        # Furniture's terms name no rate, so nothing is rewritten there.
+        f = await _quote("Furniture", qid="q5")
+        await _line("q5", description="Chair", qty=1, rate=1000)
+        assert (await server.quote_save_total("q5", {"discount": 0, "tax_pct": 9}, user=ADMIN))["terms"] == f["terms"]
+    run(go())
+
+
+def test_new_furniture_and_dw_quotations_start_with_the_sheets_terms():
+    furn = qt.division_preset("madio", "Furniture")["terms"]
+    assert len(furn) == 16 and furn[0].startswith("Individual product prices quoted are exclusive of GST")
+    assert any("90% advance" in t for t in furn) and furn[-1] == "All disputes are subject to Hyderabad jurisdiction."
+    dw = qt.division_preset("madio", "D&W")["terms"]
+    assert len(dw) == 14 and "GST @ 18% will be applied on all applicable charges." in dw
+    assert not any("{gst}" in t for d in ("Furniture", "D&W", "MAP") for t in qt.division_preset("madio", d)["terms"])
