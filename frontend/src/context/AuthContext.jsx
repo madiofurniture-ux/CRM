@@ -18,7 +18,7 @@ const GATED_MODULES = [
   // not server.py's own "attendance" module — Sites CRUD, GPS regularize/
   // mark-absent approval) is the narrow grant for logging someone else's
   // attendance (a kiosk) without the rest of payroll.
-  "payroll", "leave", "hr-attendance",
+  "payroll", "leave", "hr-attendance", "whatsapp",
 ];
 
 // api_hr.py's _can_hr() bypasses the role-permission check entirely for
