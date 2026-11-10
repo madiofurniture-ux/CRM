@@ -29,6 +29,7 @@ const Sales = lazy(() => import("@/pages/Sales"));
 const DeliveryChallans = lazy(() => import("@/pages/DeliveryChallans"));
 const Visitors = lazy(() => import("@/pages/Visitors"));
 const Calls = lazy(() => import("@/pages/Calls"));
+const WhatsAppInbox = lazy(() => import("@/pages/WhatsAppInbox"));
 const Analytics = lazy(() => import("@/pages/Analytics"));
 const SalesTracker = lazy(() => import("@/pages/SalesTracker"));
 const Leads = lazy(() => import("@/pages/Leads"));
@@ -202,6 +203,7 @@ function App() {
           <Route path="/delivery-challans" element={<ProtectedRoute page="sales"><Layout><DeliveryChallans /></Layout></ProtectedRoute>} />
           <Route path="/visitors" element={<ProtectedRoute page="visitors"><Layout><Visitors /></Layout></ProtectedRoute>} />
           <Route path="/calls" element={<ProtectedRoute page="calls"><Layout><Calls /></Layout></ProtectedRoute>} />
+          <Route path="/whatsapp" element={<ProtectedRoute page="whatsapp"><Layout><WhatsAppInbox /></Layout></ProtectedRoute>} />
           <Route path="/analytics" element={<ProtectedRoute page="analytics"><Layout><Analytics /></Layout></ProtectedRoute>} />
           <Route path="/sales-tracker" element={<ProtectedRoute page="analytics"><Layout><SalesTracker /></Layout></ProtectedRoute>} />
           <Route path="/leads" element={<ProtectedRoute page="leads"><Layout><Leads /></Layout></ProtectedRoute>} />

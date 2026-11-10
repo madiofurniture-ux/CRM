@@ -1139,7 +1139,7 @@ ROLE_MODULES = [
     "leads", "customers", "quotes", "sales", "inventory",
     "visitors", "architects", "tasks", "invoice-gen", "meetplan", "petty", "calls", "analytics",
     "commissions", "cashbook", "record-contacts", "documents", "discussions", "projects",
-    "payroll", "leave", "hr-attendance",
+    "payroll", "leave", "hr-attendance", "whatsapp",
 ]
 
 
@@ -16954,11 +16954,18 @@ async def link_whatsapp_conversation(conv_id: str, payload: WhatsAppConversation
     if not doc:
         raise HTTPException(status_code=400, detail="Nothing to link")
     doc = await _link("whatsapp_conversations", doc, user, existing)
+    # A linked customer always wins the display name (relations.link's own "live copy"
+    # rule) — checked first so a lead that also resolved a customer still shows the
+    # customer's name, not the lead's.
     if doc.get("customer_id"):
         customer = await db.customers.find_one(tenancy.scope({"id": doc["customer_id"]}, "customers", user),
                                                {"_id": 0, "name": 1})
         if customer and customer.get("name"):
             doc["contact_name"] = customer["name"]
+    elif doc.get("lead_id"):
+        lead = await db.leads.find_one(tenancy.scope({"id": doc["lead_id"]}, "leads", user), {"_id": 0, "name": 1})
+        if lead and lead.get("name"):
+            doc["contact_name"] = lead["name"]
     await db.whatsapp_conversations.update_one(
         tenancy.scope({"id": conv_id}, "whatsapp_conversations", user), {"$set": doc})
     return await _whatsapp_conversation_or_404(conv_id, user)

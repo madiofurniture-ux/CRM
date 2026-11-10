@@ -12,7 +12,7 @@ const MODULES = [
   "leads", "customers", "quotes", "sales", "inventory",
   "visitors", "architects", "tasks", "invoice-gen", "meetplan", "petty", "calls", "analytics",
   "commissions", "cashbook", "record-contacts", "documents", "discussions", "projects",
-  "payroll", "leave", "hr-attendance",
+  "payroll", "leave", "hr-attendance", "whatsapp",
 ];
 const ACTIONS = ["view", "create", "edit", "delete", "approve", "export"];
 const SCOPES = ["own", "team", "all"];

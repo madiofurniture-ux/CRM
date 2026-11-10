@@ -38,15 +38,16 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`GET /api/analytics/tracker`, `analytics.division_tracker`,
   `frontend/src/pages/SalesTracker.jsx`). See `docs/ANALYTICS_AND_CALLS.md`.
 - WhatsApp Business Cloud API (`backend/notifications.py`, webhook +
-  `/whatsapp/conversations` in `server.py`): credentialed outbound send +
+  `/whatsapp/conversations` in `server.py`, Inbox at `/whatsapp` —
+  `frontend/src/pages/WhatsAppInbox.jsx`): credentialed outbound send +
   signature-verified, dedup'd, multi-tenant-ready inbound webhook; inbound
   messages open a `whatsapp_conversations` thread auto-matched to an
-  existing customer/lead (else a new Visitor), with manual link/unlink,
-  status/assignment and a reply endpoint. Not live for any tenant yet, and
-  there is no Inbox UI — `whatsapp` is flagged `NO_SCREEN_YET` in
-  `tests/test_module_registry.py` (admin-only until the screen ships). See
+  existing customer/lead (else a new Visitor), with manual link/unlink
+  (Customer/Project via `CustomerProjectPicker`, or a Lead), status/
+  assignment and a reply endpoint, all behind the `whatsapp` Role grant.
+  Not live for any tenant yet (no real Meta credentials configured) — see
   `docs/WHATSAPP.md` for exactly what's built vs. planned before assuming
-  more exists.
+  more exists (media, historical import and AI fields are still unbuilt).
 - Finance: money requests (`backend/expenses.py`,
   `frontend/src/pages/MoneyRequests.jsx`) paid out of Cashbook wallets;
   visitor-to-profit lineage, Deal P&L and Company P&L

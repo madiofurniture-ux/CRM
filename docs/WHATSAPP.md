@@ -5,7 +5,7 @@ and fully tested, and exactly what is still missing before a CRM user can
 work a WhatsApp conversation end to end. See "What's not built yet" below
 before telling anyone this is a working inbox.
 
-## What exists today (Phases 1–2)
+## What exists today (Phases 1–3)
 
 **Outbound** (`backend/notifications.py`): `notify(db, user, event, to=..., ...)`
 sends a templated text message over the Cloud API (`WHATSAPP_TOKEN` +
@@ -80,29 +80,48 @@ own number (that would break matching future messages from the real
 WhatsApp number); only `contact_name` follows the linked record, the same
 "live copy" relations.py already gives leads/calls/visitors.
 
-**Where it's visible today**: the conversation API above, and
+**WhatsApp Inbox (Phase 3)**: `frontend/src/pages/WhatsAppInbox.jsx`
+(`/whatsapp`, nav: Sales → WhatsApp Inbox), gated by the `whatsapp` Role
+grant like any other module — a Role Manager row now exists for it. A
+WhatsApp-style two-pane layout (mirrors `Discussions.jsx`'s DM view): a
+conversation list on the left (search, status/division/assigned-to filters,
+unread badges), a thread panel on the right (bubbles, a reply box, a
+status/assign bar, and a Link panel that switches between "Customer /
+Project" — via the existing `CustomerProjectPicker` — and "Lead" — a small
+inline name/phone search, since no generic lead picker exists elsewhere in
+the app yet). Both panes poll every 15s, same as Discussions; there is no
+websocket anywhere in this codebase. Responsive: below `sm` only one pane
+shows at a time, with a back chevron to return to the list — the fixed
+two-column layout this was modeled on doesn't fit a phone screen.
+
+**Where it's visible today**: the Inbox page above, plus
 `GET /api/journey/{phone}`'s existing `whatsapp_messages` array (now each
-message also carries `conversation_id`). Nothing in the frontend renders
-any of this yet — there is no Inbox page.
+message also carries `conversation_id`). The customer/lead 360 pages
+themselves do not yet surface a conversation's thread inline — open it from
+the Inbox, or follow a conversation's own "Open →" link to the linked
+record.
 
 All of the above is tested: `backend/tests/test_whatsapp_cloud_api.py`
 (send, webhook verify/signature/size/malformed, dedup on replay, media
 capture, status updates, multi-tenant routing, the numbers admin API),
 `backend/tests/test_whatsapp_conversations.py` (matching priority,
 re-match-never-runs-twice, tenant isolation, list/detail/update/link/unlink/
-reply, and permission gating), and `backend/tests/test_whatsapp_click.py`
-(click-to-chat logging).
+reply, permission gating, and the contact-name-follows-whichever-record-is-
+actually-linked regression), and `backend/tests/test_whatsapp_click.py`
+(click-to-chat logging). The frontend has no automated tests yet (no test
+runner wired to this page) — verified by hand against a local server:
+webhook-seeded messages matching a lead and opening new Visitors, list
+filters, read-on-open, status/assignment changes, linking to a lead
+(and the display name correctly following it), and the phone-width
+single-pane layout.
 
 ## What's not built yet
 
-The CRM Inbox frontend (no screen reads or writes any of the above yet —
-`whatsapp` is flagged `NO_SCREEN_YET` in `tests/test_module_registry.py`,
-so for now only an admin account can reach these routes at all: there's no
-Role Manager row to grant them through), media download and outbound media
-send, convert-to-lead / follow-up-task / quote-sharing from a conversation,
-historical `.txt` import, and the AI-readiness fields. These are later
-phases of the same feature — ask for the current plan rather than assuming
-any of it exists.
+Media download and outbound media send, convert-to-lead / follow-up-task /
+quote-sharing from a conversation, historical `.txt` import, the
+AI-readiness fields, and showing a conversation's thread inline on the
+customer/lead 360 pages. These are later phases of the same feature — ask
+for the current plan rather than assuming any of it exists.
 
 ## Setting it up
 

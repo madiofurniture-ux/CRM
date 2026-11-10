@@ -197,6 +197,19 @@ def test_manual_link_overrides_the_automatic_match_and_unlink_clears_it():
     asyncio.run(run())
 
 
+def test_manual_link_to_a_lead_updates_the_display_name_too():
+    # Regression: contact_name only ever followed a linked customer, so linking
+    # a conversation to a lead instead left the stale Visitor-derived name showing.
+    async def run():
+        await _make_lead(phone="9123456780", name="Deepa Iyer", lid="l9")
+        await server.whatsapp_webhook_receive(_inbound("9222333444"))   # opens as a Visitor, no match
+        conv = await _conv("9222333444")
+        assert conv["contact_name"] == "WhatsApp 3444"
+        linked = await server.link_whatsapp_conversation(conv["id"], WhatsAppConversationLink(lead_id="l9"), user=ADMIN)
+        assert linked["lead_id"] == "l9" and linked["contact_name"] == "Deepa Iyer"
+    asyncio.run(run())
+
+
 def test_link_refuses_a_customer_from_another_tenant():
     OTHER_TENANT_ADMIN = {"id": "u3", "tenant_id": "globex", "name": "Globex Admin", "role": "admin"}
 
