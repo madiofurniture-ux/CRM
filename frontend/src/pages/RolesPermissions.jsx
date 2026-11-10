@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import Topbar from "@/components/Topbar";
 import api, { formatApiError } from "@/lib/api";
+import { useTenantConfig } from "@/context/TenantConfigContext";
+import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
 import { Save, Plus, Trash2 } from "lucide-react";
 
@@ -26,6 +28,10 @@ export default function RolesPermissions() {
   const [selectedId, setSelectedId] = useState(null);
   const [perms, setPerms] = useState([]);
   const [name, setName] = useState("");
+  // The divisions the Role works in: none ticked = every division.
+  const [roleDivisions, setRoleDivisions] = useState([]);
+  const { divisions } = useTenantConfig();
+  const { refreshRoles } = useAuth();
   const [saving, setSaving] = useState(false);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
@@ -40,6 +46,7 @@ export default function RolesPermissions() {
   const select = (role) => {
     setSelectedId(role.id);
     setName(role.name);
+    setRoleDivisions((role.divisions || []).filter(Boolean));
     setPerms(MODULES.map((m) => role.permissions.find((p) => p.module === m) || emptyPerm(m)));
   };
 
@@ -51,9 +58,11 @@ export default function RolesPermissions() {
     if (!selectedId || saving) return;
     setSaving(true);
     try {
-      await api.put(`/roles/${selectedId}`, { name, permissions: perms.filter((p) => ACTIONS.some((a) => p[a])) });
+      await api.put(`/roles/${selectedId}`, { name, divisions: roleDivisions,
+                                              permissions: perms.filter((p) => ACTIONS.some((a) => p[a])) });
       toast.success("Role saved");
       load();
+      refreshRoles?.();
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); }
     finally { setSaving(false); }
   };
@@ -115,6 +124,27 @@ export default function RolesPermissions() {
             <div className="mb-4">
               <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Role Name</label>
               <input value={name} onChange={(e) => setName(e.target.value)} className="px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)] w-64" />
+            </div>
+            <div className="mb-4" data-testid="role-divisions">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] mb-1">Divisions this role works in</div>
+              <div className="flex flex-wrap gap-2">
+                {divisions.map((d) => {
+                  const on = roleDivisions.includes(d.slug);
+                  return (
+                    <label key={d.id} className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-sm cursor-pointer ${on
+                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand)]" : "border-[var(--border)] bg-white"}`}>
+                      <input type="checkbox" checked={on} className="accent-[var(--brand)]" data-testid={`role-division-${d.slug}`}
+                             onChange={() => setRoleDivisions((p) => (on ? p.filter((x) => x !== d.slug) : [...p, d.slug]))} />
+                      {d.name || d.slug}
+                    </label>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-[var(--ink-3)] mt-1.5">
+                {roleDivisions.length === 0
+                  ? "None ticked: people with this role see every division."
+                  : `People with this role see and make visitors, leads, quotations and sales orders for ${roleDivisions.join(", ")} only (and ones with no division yet). Tick several for a team that covers more than one.`}
+              </p>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-sm">

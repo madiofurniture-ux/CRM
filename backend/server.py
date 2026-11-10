@@ -1201,7 +1201,31 @@ async def _in_scope(query: dict, user: dict, roles: list, module: str, owner_fie
     id: a record outside your scope (own / team) reads exactly as one that does not
     exist, as it does on the make_crud routes."""
     owners = await _scope_owners(user, roles, module)
-    return query if owners is None else {**query, owner_field: {"$in": owners}}
+    scoped = query if owners is None else {**query, owner_field: {"$in": owners}}
+    return _merge_visibility(scoped, _division_clause(user, roles, module))
+
+
+# The sales records a Role's divisions limit (docs/ROLE_DIVISIONS.md). Module and collection share a name for all
+# four. Anything else a division touches (projects, stock, finance, analytics) is not limited by it.
+DIVISION_LIMITED = frozenset({"visitors", "leads", "quotes", "sales"})
+
+
+def _division_clause(user: dict, roles: list, module: str) -> dict:
+    """{} when there is nothing to limit, else the filter that keeps `module`'s records to the divisions the
+    caller's Role works in (records with no division yet stay open to all)."""
+    return perm.division_query(perm.divisions_for(user, roles)) if module in DIVISION_LIMITED else {}
+
+
+def _division_ok(record: dict, user: dict, roles: list, module: str) -> bool:
+    return module not in DIVISION_LIMITED or perm.division_ok(record, perm.divisions_for(user, roles))
+
+
+def _require_division(doc: dict, user: dict, roles: list, module: str) -> None:
+    """A record being made, or moved to another division, must sit in one the caller's Role works in."""
+    if not _division_ok(doc, user, roles, module):
+        allowed = ", ".join(perm.divisions_for(user, roles) or [])
+        raise HTTPException(status_code=403,
+                            detail=f"Your Role works in {allowed} only: pick {'that division' if ',' not in allowed else 'one of those divisions'}.")
 
 
 async def _visible_rows(user: dict, roles: list, coll: str, module: str, owner_field: str = "",
@@ -1215,6 +1239,8 @@ async def _visible_rows(user: dict, roles: list, coll: str, module: str, owner_f
     query = tenancy.scope({}, coll, user)
     if owner_field:
         query = await _in_scope(query, user, roles, module, owner_field)
+    else:
+        query = _merge_visibility(query, _division_clause(user, roles, module))
     return await db[coll].find(query, projection or {"_id": 0}).to_list(limit)
 
 
@@ -1410,6 +1436,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             owners = await _scope_owners(user, roles, module)
             if owners is not None and owner_field:
                 q[owner_field] = {"$in": owners}
+            q = _merge_visibility(q, _division_clause(user, roles, module))
         if personal:
             q = _merge_visibility(q, personal_visibility_query(user, collection))
         items = await db[collection].find(q, {"_id": 0}).sort("created_at", -1).to_list(3000)
@@ -1420,8 +1447,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
     @router.post(f"/{base}")
     async def _create(payload: create_model, user: dict = Depends(get_current_user)):
         await _check_writer(user, "create")
-        if module:
-            await _require_permission(module, "create", user)
+        roles = await _require_permission(module, "create", user) if module else []
         doc = payload.model_dump()
         doc["id"] = new_id()
         doc["created_at"] = now_iso()
@@ -1435,6 +1461,8 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             doc["created_by_id"] = user.get("id", "")
         if normalize:
             await normalize(doc, None, user)
+        if module:
+            _require_division(doc, user, roles, module)
         await _check_picklists(collection, doc, None, user)
         if collection in rel.LINKED:
             await _link(collection, doc, user)
@@ -1473,11 +1501,14 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             raise HTTPException(status_code=404, detail="Not found")
         if personal and not can_see_personal(existing, user, collection):
             raise HTTPException(status_code=404, detail="Not found")
+        roles = []
         if module:
             roles = await _require_permission(module, "edit", user)
             owners = await _scope_owners(user, roles, module)
             if owners is not None and owner_field and existing.get(owner_field) not in owners:
                 raise HTTPException(status_code=404, detail="Not found")
+            if not _division_ok(existing, user, roles, module):
+                raise HTTPException(status_code=404, detail="Not found")       # another division's record
         if personal:
             # created_by/created_by_id are the visibility keys — a PUT must
             # not be able to rewrite them.
@@ -1485,6 +1516,8 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             payload.pop("created_by_id", None)
         if normalize:
             await normalize(payload, existing, user)
+        if module and ("division" in payload or "divisions" in payload):
+            _require_division({**existing, **payload}, user, roles, module)    # it may not be moved out of reach
         await _check_picklists(collection, payload, existing, user)
         if collection in rel.LINKED:
             await _link(collection, payload, user, existing)
@@ -1531,6 +1564,8 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             roles = await _require_permission(module, "delete", user)
             owners = await _scope_owners(user, roles, module)
             if owners is not None and owner_field and existing.get(owner_field) not in owners:
+                raise HTTPException(status_code=404, detail="Not found")
+            if not _division_ok(existing, user, roles, module):
                 raise HTTPException(status_code=404, detail="Not found")
         if delete_guard:
             await delete_guard(existing, user)
@@ -8867,7 +8902,7 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
         # The lead timeline writes to the lead: the same view / edit rights and own-or-team scope as the lead itself.
         roles = await _require_permission("leads", "view", user)
         owners = await _scope_owners(user, roles, "leads")
-        if owners is not None and record.get("assigned_to") not in owners:
+        if (owners is not None and record.get("assigned_to") not in owners) or not _division_ok(record, user, roles, "leads"):
             raise HTTPException(status_code=404, detail="Not found")
         if payload.get("next_follow_up"):
             await _require_permission("leads", "edit", user)
@@ -8875,7 +8910,7 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
         # Same rights and own/team scope as the quote itself; changing its follow-up date or confidence is an edit.
         roles = await _require_permission("quotes", "view", user)
         owners = await _scope_owners(user, roles, "quotes")
-        if owners is not None and record.get("by_user") not in owners:
+        if (owners is not None and record.get("by_user") not in owners) or not _division_ok(record, user, roles, "quotes"):
             raise HTTPException(status_code=404, detail="Not found")
         if "next_follow_up" in payload or payload.get("confidence_level") not in (None, ""):
             await _require_permission("quotes", "edit", user)
@@ -11694,6 +11729,7 @@ async def followups_summary(assigned_to: str = "", division: str = "", inactive_
         q["assigned_to"] = assigned_to
     if division:
         q["division"] = ops.normalize_division(division)
+    q = _merge_visibility(q, _division_clause(user, roles, "leads"))
     leads = await db.leads.find(tenancy.scope(q, "leads", user), {"_id": 0}).to_list(5000)
     b = ops.followup_buckets(leads, inactive_days=max(1, min(inactive_days, 365)))
     no_action = [l for l in leads if not str(l.get("next_action") or "").strip()]
@@ -11792,6 +11828,7 @@ async def _going_cold(user: dict, *, division: str = "", owner: str = "", includ
         owners = await _scope_owners(user, roles, "leads")
         if owners is not None:
             lead_scope["assigned_to"] = {"$in": owners}
+        lead_scope = _merge_visibility(lead_scope, _division_clause(user, roles, "leads"))
         leads = await db.leads.find(
             tenancy.scope({**lead_scope, "stage": {"$nin": sorted(ops.CLOSED_LEAD_STAGES | lc.LEAD_CLOSED)}}, "leads", user),
             _COLD_LEAD_FIELDS).to_list(5000)
@@ -11944,6 +11981,7 @@ async def _context_records(match: dict, user: dict, skip: tuple = ()) -> dict:
             owners = await _scope_owners(user, roles, module)
             if owners is not None and owner_field:
                 q = {"$and": [q, {owner_field: {"$in": owners}}]}
+            q = _merge_visibility(q, _division_clause(user, roles, module))
         if personal:
             q = _merge_visibility(q, personal_visibility_query(user, coll))
         rows = await db[coll].find(tenancy.scope(q, coll, user), _CONTEXT_FIELDS.get(key, {"_id": 0})) \
@@ -12561,8 +12599,9 @@ async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> 
     if quote and user.get("role_id") and user.get("role") != "admin":
         # A line belongs to its quote: a Role limited to its own / team's quotes
         # cannot add to or re-price someone else's.
-        owners = await _scope_owners(user, await _roles_for(user), "quotes")
-        if owners is not None and quote.get("by_user") not in owners:
+        line_roles = await _roles_for(user)
+        owners = await _scope_owners(user, line_roles, "quotes")
+        if (owners is not None and quote.get("by_user") not in owners) or not _division_ok(quote, user, line_roles, "quotes"):
             raise HTTPException(status_code=404, detail="Quote not found")
     settings = await _quote_settings(user)
     preset = await _quote_preset_for(quote, user, settings)
@@ -12617,11 +12656,12 @@ async def _quote_line_delete_guard(existing: dict, user: dict) -> None:
     if not existing or not user.get("role_id") or user.get("role") == "admin":
         return
     quote = await db.quotes.find_one(
-        tenancy.scope({"id": existing.get("quote_id")}, "quotes", user), {"_id": 0, "by_user": 1})
+        tenancy.scope({"id": existing.get("quote_id")}, "quotes", user), {"_id": 0, "by_user": 1, "division": 1})
     if not quote:
         return
-    owners = await _scope_owners(user, await _roles_for(user), "quotes")
-    if owners is not None and quote.get("by_user") not in owners:
+    line_roles = await _roles_for(user)
+    owners = await _scope_owners(user, line_roles, "quotes")
+    if (owners is not None and quote.get("by_user") not in owners) or not _division_ok(quote, user, line_roles, "quotes"):
         raise HTTPException(status_code=404, detail="Not found")
 
 
@@ -12928,7 +12968,22 @@ async def list_roles(user: dict = Depends(get_current_user)):
     return seeded
 
 
-make_crud(api, "roles", "roles", RoleCreate, Role, admin_writes=True,
+async def normalize_role(doc: dict, existing: dict | None, user: dict) -> None:
+    """A Role's divisions are ones the company has, spelt as it spells them, each once."""
+    if "divisions" in doc:
+        raw = doc.get("divisions") or []
+        raw = [raw] if isinstance(raw, str) else list(raw)
+        out = []
+        for value in raw:
+            if not str(value or "").strip():
+                continue
+            name = await _division_name(value, user)
+            if name not in out:
+                out.append(name)
+        doc["divisions"] = out
+
+
+make_crud(api, "roles", "roles", RoleCreate, Role, admin_writes=True, normalize=normalize_role,
           after_write=lambda doc, user: _audit("role_changed", user, doc.get("name", "")))
 
 
@@ -14720,7 +14775,7 @@ async def csv_export(entity: str, user: dict = Depends(get_current_user)):
     owners = await _scope_owners(user, roles, entity)
     filename = f"{entity}_{lc.today_iso()}.csv"
     return StreamingResponse(
-        csv_engine.stream_csv_rows(db, entity, user, owners=owners),
+        csv_engine.stream_csv_rows(db, entity, user, owners=owners, also=_division_clause(user, roles, entity) or None),
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
@@ -14744,6 +14799,9 @@ async def csv_import_commit(entity: str, file: UploadFile = File(...), mapping: 
     # overwrite existing records via a CSV's id column.
     await _require_permission(entity, "create", user)
     roles = await _require_permission(entity, "edit", user)
+    if _division_clause(user, roles, entity):
+        # A file can carry any division and any record's id: a Role limited to its divisions leaves imports to an admin.
+        raise HTTPException(status_code=403, detail="Your Role works in certain divisions only, so it can't import a file. Ask an administrator.")
     owners = await _scope_owners(user, roles, entity)
     raw = await _read_capped(file)
     try:
@@ -14780,7 +14838,7 @@ async def journey(phone: str, user: dict = Depends(get_current_user)):
             query = await _in_scope(query, user, roles, module, owner_field)
         return await db[coll].find(query, {"_id": 0}).to_list(5000)
 
-    visitors = await rows("visitors", open_["visitors"])
+    visitors = [v for v in await rows("visitors", open_["visitors"]) if _division_ok(v, user, roles, "visitors")]
     leads = await rows("leads", open_["leads"], "leads", "assigned_to")
     quotes = await rows("quotes", open_["quotes"], "quotes", "by_user")
     sales = await rows("sales", open_["sales"], "sales", "by_user")
@@ -14838,10 +14896,10 @@ async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user
     (a lead with this phone can already exist independently of this visitor —
     walked in AND enquired some other way, or messy pre-existing data;
     converting should link to it rather than duplicate it)."""
-    await _require_permission("visitors", "edit", user)          # the visitor is marked Qualified
+    roles = await _require_permission("visitors", "edit", user)  # the visitor is marked Qualified
     await _require_permission("leads", "create", user)
     visitor = await db.visitors.find_one(tenancy.scope({"id": visitor_id}, "visitors", user), {"_id": 0})
-    if not visitor:
+    if not visitor or not _division_ok(visitor, user, roles, "visitors"):
         raise HTTPException(status_code=404, detail="Visitor not found")
     phone = visitor.get("phone", "")
     existing = await db.leads.find_one(tenancy.scope({"visitor_id": visitor_id}, "leads", user), {"_id": 0})
@@ -14924,7 +14982,9 @@ async def lead_to_quote(lead_id: str, user: dict = Depends(get_current_user)):
         "id": new_id(), "created_at": now_iso(),
         "quote_no": lc.next_quote_no(existing), "date": lc.today_iso(),
         "customer": lead.get("name", ""), "phone": lead.get("phone", ""),
-        "reference": lead.get("source", ""), "division": (lead.get("division") or "Furniture"),
+        "reference": lead.get("source", ""),
+        # The lead's division; for a lead with none yet, the first one the caller's Role works in.
+        "division": lead.get("division") or (perm.divisions_for(user, roles) or ["Furniture"])[0],
         "by_user": user.get("name", ""), "stage": "Quoted", "status": "Sent",
         "value": 0, "version": 1, "lead_id": lead_id,
         "customer_id": lead.get("customer_id", ""), "project_id": lead.get("project_id", ""),
@@ -15144,10 +15204,12 @@ async def _document_record_access(entity_type: str, entity_id: str, user: dict) 
     owner = DOCUMENT_ENTITY_OWNER.get(entity_type)
     if owner and user.get("role_id") and user.get("role") != "admin":
         owners = await _scope_owners(user, roles, owner[0])
-        if owners is not None:
+        limit = _division_clause(user, roles, owner[0])
+        if owners is not None or limit:
             collection = DOCUMENT_ENTITY_COLLECTION[entity_type]
+            query = {"id": entity_id, **({owner[1]: {"$in": owners}} if owners is not None else {})}
             return await db[collection].find_one(
-                tenancy.scope({"id": entity_id, owner[1]: {"$in": owners}}, collection, user), {"_id": 1}) is not None
+                tenancy.scope(_merge_visibility(query, limit), collection, user), {"_id": 1}) is not None
     # Projects (and the records that hang off one: service tickets, site surveys)
     # aren't owned by a single field — they follow _visible_project_ids, the same
     # scope every other project-linked route in this file already uses. Without
@@ -16284,7 +16346,7 @@ async def _shortlist_record(kind: str, record_id: str, user: dict, action: str =
         raise HTTPException(status_code=404, detail="Not found")
     roles = await _require_permission(module, action, user)
     owners = await _scope_owners(user, roles, module)
-    if owners is not None and owner_field and rec.get(owner_field) not in owners:
+    if (owners is not None and owner_field and rec.get(owner_field) not in owners) or not _division_ok(rec, user, roles, module):
         raise HTTPException(status_code=404, detail="Not found")
     return collection, owned, rec
 
@@ -16316,6 +16378,7 @@ async def shortlist_clients(q: str = "", user: dict = Depends(get_current_user))
             {"stage": {"$nin": ["Won", "Lost"]}}
         if owners is not None:
             query["assigned_to"] = {"$in": owners}
+        query = _merge_visibility(query, _division_clause(user, roles, "leads"))
         async for r in db.leads.find(tenancy.scope(query, "leads", user), {"_id": 0, "log": 0, "remarks_history": 0}) \
                 .sort("date", -1).limit(15):
             out.append({"kind": "lead", "id": r["id"], "name": r.get("name", ""), "phone": r.get("phone", ""),
@@ -16325,9 +16388,10 @@ async def shortlist_clients(q: str = "", user: dict = Depends(get_current_user))
     except HTTPException:
         pass
     try:
-        await _require_permission("visitors", "view", user)
+        visitor_roles = await _require_permission("visitors", "view", user)
         query = {"$or": [{"name": rx}, {"phone": rx}]} if rx else {"date": {"$gte": (_d.today() - _td(days=7)).isoformat()}}
         query["converted_lead_id"] = {"$in": [None, ""]}       # a converted walk-in shows as its lead
+        query = _merge_visibility(query, _division_clause(user, visitor_roles, "visitors"))
         async for r in db.visitors.find(tenancy.scope(query, "visitors", user), {"_id": 0}).sort("date", -1).limit(15):
             out.append({"kind": "visitor", "id": r["id"], "name": r.get("name", ""), "phone": r.get("phone", ""),
                         "lead_id": "", "customer_id": r.get("customer_id", ""), "stage": r.get("stage", ""),

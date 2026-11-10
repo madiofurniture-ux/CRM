@@ -107,6 +107,37 @@ def scope_query(scope: str, owner_field: Optional[str], user: dict, team_member_
     return {}
 
 
+# ---- Divisions a Role works in (sales records: visitors, leads, quotations, sales orders) ----
+
+def divisions_for(user: dict, roles: list[dict]) -> Optional[list]:
+    """The divisions this person's Role is limited to, or None for every division. An administrator, an account
+    without a Role, and a Role with no division ticked are not limited."""
+    if user.get("role") == "admin" or not user.get("role_id"):
+        return None
+    role = find_role(roles, user["role_id"])
+    divisions = [str(d).strip() for d in (role or {}).get("divisions") or [] if str(d or "").strip()]
+    return divisions or None
+
+
+def division_query(divisions: Optional[list]) -> dict:
+    """Mongo filter for records inside `divisions`: the record's main division, or any of the divisions a
+    walk-in / lead wants, is one of them. A record with no division yet is everyone's to pick up."""
+    if divisions is None:
+        return {}
+    return {"$or": [{"division": {"$in": [*divisions, "", None]}}, {"divisions": {"$in": list(divisions)}}]}
+
+
+def division_ok(record: dict, divisions: Optional[list]) -> bool:
+    """The same rule as division_query, for a record already in hand."""
+    if divisions is None:
+        return True
+    main = str((record or {}).get("division") or "").strip()
+    wanted = [str(d).strip() for d in (record or {}).get("divisions") or [] if str(d or "").strip()]
+    if not main and not wanted:
+        return True
+    return main in divisions or any(d in divisions for d in wanted)
+
+
 def is_last_active_admin(user_id: str, users: list[dict]) -> bool:
     """True if `user_id` is the only active role=="admin" account left —
     demoting/deactivating/deleting them would leave the entity unmanageable."""

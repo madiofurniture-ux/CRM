@@ -2299,6 +2299,9 @@ class RoleBase(BaseModel):
     name: str
     permissions: List[ModulePermission] = Field(default_factory=list)
     active: bool = True
+    # The divisions this Role works in (one or several). Empty = every division. Limits the sales records
+    # (visitors, leads, quotations, sales orders) its people see, make and change: permissions.divisions_for.
+    divisions: List[str] = Field(default_factory=list)
 
 
 class RoleCreate(RoleBase):

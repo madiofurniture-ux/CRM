@@ -349,7 +349,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `STRICT_ROLES = True`. Projects: cost, margin, incentive and petty-cash budget only for
   `_may_see_project_financials`; own/team scope = projects the person takes part in plus unassigned ones
   (`_projects_scoped`). Leads: own/team scope also covers unassigned leads (the team's pool,
-  `UNASSIGNED_IN_SCOPE` in `_scope_owners`), so imported leads and shared division logins (MF, MAP) see them. Quote conversion takes turns per company (`_ORDER_LOCKS`). Backups: `tools/db_backup.py`,
+  `UNASSIGNED_IN_SCOPE` in `_scope_owners`), so imported leads and shared division logins (MF, MAP) see them.
+  A Role can be limited to one or several divisions (`roles.divisions`, empty = all; `docs/ROLE_DIVISIONS.md`):
+  visitors, leads, quotations and sales orders outside them read as not found and can't be made
+  (`perm.divisions_for`, `_division_clause` / `_division_ok` / `_require_division`, `DIVISION_LIMITED`); records
+  with no division stay open to all; other modules and analytics are not limited by it. Quote conversion takes turns per company (`_ORDER_LOCKS`). Backups: `tools/db_backup.py`,
   `tools/restore_drill.py`, `docs/BACKUP_RESTORE.md`. Never commit a secret, a backup, or business data.
 
 ## End-to-end flow (the spine)
