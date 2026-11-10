@@ -143,9 +143,9 @@ async def notify(db, user: dict, event: str, *, to: str, customer_name: str = ""
         await db.notification_logs.insert_one(doc)
     except Exception:
         pass
-    # The raw bidirectional thread (GET /journey/{phone}, and the WhatsApp Inbox to
-    # come) reads whatsapp_messages, not notification_logs — an outbound send
-    # belongs there too, the same way an inbound webhook delivery is stored, so the
+    # The raw bidirectional thread (GET /journey/{phone}, and the WhatsApp Inbox)
+    # reads whatsapp_messages, not notification_logs — an outbound send belongs
+    # there too, the same way an inbound webhook delivery is stored, so the
     # thread is never inbound-only.
     if channel == "whatsapp" and status == "Sent":
         wa_doc = {
@@ -154,8 +154,20 @@ async def notify(db, user: dict, event: str, *, to: str, customer_name: str = ""
             "created_at": m.now_iso(), "by_user": user.get("name", ""),
         }
         tenancy.stamp(wa_doc, "whatsapp_messages", user)
+        # If this number already has an Inbox conversation, attach the message to it
+        # (same fields the reply endpoint sets) so a quote/payment notification shows
+        # up in that thread instead of only in GET /journey/{phone}. Never create a
+        # conversation here — an outbound-only CRM notification to a number nobody
+        # has ever messaged in from is not a WhatsApp conversation.
         try:
+            conv = await db.whatsapp_conversations.find_one(tenancy.scope({"phone": to}, "whatsapp_conversations", user), {"_id": 0, "id": 1})
+            if conv:
+                wa_doc["conversation_id"] = conv["id"]
             await db.whatsapp_messages.insert_one(wa_doc)
+            if conv:
+                await db.whatsapp_conversations.update_one(
+                    tenancy.scope({"id": conv["id"]}, "whatsapp_conversations", user),
+                    {"$set": {"last_message_at": wa_doc["created_at"], "last_message_text": message}})
         except Exception:
             pass
 

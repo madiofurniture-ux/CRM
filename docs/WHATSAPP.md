@@ -5,7 +5,7 @@ and fully tested, and exactly what is still missing before a CRM user can
 work a WhatsApp conversation end to end. See "What's not built yet" below
 before telling anyone this is a working inbox.
 
-## What exists today (Phases 1–3)
+## What exists today (Phases 1–4)
 
 **Outbound** (`backend/notifications.py`): `notify(db, user, event, to=..., ...)`
 sends a templated text message over the Cloud API (`WHATSAPP_TOKEN` +
@@ -13,12 +13,19 @@ sends a templated text message over the Cloud API (`WHATSAPP_TOKEN` +
 `Failed` / `Not sent` — never silently nothing), and — only on a real `Sent`
 — also writes the message into `whatsapp_messages` (`direction: "outbound"`,
 the Cloud API's own message id, `status: "sent"`) so the raw thread is
-bidirectional, not inbound-only. The HTTP call itself runs off the event loop
-(`asyncio.to_thread`) so it never blocks the request that triggered it (a
-quote created, a payment cleared, …). `WhatsAppButton` (click-to-chat,
-`wa.me` links) is a separate, older path — it never calls the Cloud API, and
-logs to `notification_logs` only (`log_manual_click`, status "Opened in
-WhatsApp"). Neither path sends media yet.
+bidirectional, not inbound-only. If that phone number already has an Inbox
+conversation, the message is also stamped with that `conversation_id` and
+the conversation's `last_message_at`/`last_message_text` are updated, the
+same fields `POST /whatsapp/conversations/{id}/messages` sets — so a
+quote-created or payment-cleared notification shows up in the Inbox thread
+itself, not only in `GET /journey/{phone}`. `notify()` never creates a
+conversation: an outbound-only CRM notification to a number nobody has ever
+messaged in from is not a WhatsApp conversation. The HTTP call itself runs
+off the event loop (`asyncio.to_thread`) so it never blocks the request that
+triggered it (a quote created, a payment cleared, …). `WhatsAppButton`
+(click-to-chat, `wa.me` links) is a separate, older path — it never calls
+the Cloud API, and logs to `notification_logs` only (`log_manual_click`,
+status "Opened in WhatsApp"). Neither path sends media yet.
 
 **Inbound** (`backend/server.py`, "WhatsApp Cloud API webhook"):
 `GET /api/webhooks/whatsapp` is Meta's one-time verification handshake
@@ -103,7 +110,8 @@ record.
 
 All of the above is tested: `backend/tests/test_whatsapp_cloud_api.py`
 (send, webhook verify/signature/size/malformed, dedup on replay, media
-capture, status updates, multi-tenant routing, the numbers admin API),
+capture, status updates, multi-tenant routing, the numbers admin API, and
+`notify()` attaching to — never creating — an existing conversation),
 `backend/tests/test_whatsapp_conversations.py` (matching priority,
 re-match-never-runs-twice, tenant isolation, list/detail/update/link/unlink/
 reply, permission gating, and the contact-name-follows-whichever-record-is-
@@ -120,7 +128,10 @@ single-pane layout.
 Media download and outbound media send, convert-to-lead / follow-up-task /
 quote-sharing from a conversation, historical `.txt` import, the
 AI-readiness fields, and showing a conversation's thread inline on the
-customer/lead 360 pages. These are later phases of the same feature — ask
+customer/lead 360 pages. The outbound bridge added in Phase 4 only fires
+for `notify()` (templated CRM events sent over the whatsapp channel) —
+`WhatsAppButton`'s click-to-chat path still never touches `whatsapp_messages`
+or a conversation at all. These are later phases of the same feature — ask
 for the current plan rather than assuming any of it exists.
 
 ## Setting it up

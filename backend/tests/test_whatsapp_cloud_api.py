@@ -244,6 +244,53 @@ def test_a_successful_send_is_recorded_in_whatsapp_messages_with_its_id(monkeypa
     asyncio.run(run())
 
 
+def test_a_crm_outbound_notification_attaches_to_an_existing_conversation(monkeypatch):
+    # A quote/payment notify() call for a number that already has an Inbox thread
+    # must land in that thread (conversation_id + last_message_at/text), not only
+    # in GET /journey/{phone} via notification_logs.
+    monkeypatch.setenv("WHATSAPP_TOKEN", "fake-token")
+    monkeypatch.setenv("WHATSAPP_PHONE_ID", "12345")
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        return SimpleNamespace(status_code=200, text="",
+                                json=lambda: {"messages": [{"id": "wamid.OUT2"}]})
+    monkeypatch.setattr(notif.requests, "post", fake_post)
+
+    async def run():
+        conv = {"id": "conv-1", "tenant_id": "acme", "phone": "9876543210",
+                "contact_name": "Asha", "status": "open", "last_message_at": "2026-01-01T00:00:00Z",
+                "last_message_text": "hi"}
+        await server.db.whatsapp_conversations.insert_one(dict(conv))
+        await notif.notify(server.db, ADMIN, "quote_created", to="9876543210", customer_name="Asha",
+                           ref_type="quote", ref_id="Q-1")
+        row = await server.db.whatsapp_messages.find_one({"phone": "9876543210"}, {"_id": 0})
+        assert row["conversation_id"] == "conv-1"
+        updated = await server.db.whatsapp_conversations.find_one({"id": "conv-1"}, {"_id": 0})
+        assert updated["last_message_text"] == row["text"]
+        assert updated["last_message_at"] == row["created_at"]
+    asyncio.run(run())
+
+
+def test_a_crm_outbound_notification_never_creates_a_new_conversation(monkeypatch):
+    # No existing thread for this number — a CRM notification must not fabricate
+    # one; it's just an outbound send with no conversation_id, same as before.
+    monkeypatch.setenv("WHATSAPP_TOKEN", "fake-token")
+    monkeypatch.setenv("WHATSAPP_PHONE_ID", "12345")
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        return SimpleNamespace(status_code=200, text="",
+                                json=lambda: {"messages": [{"id": "wamid.OUT3"}]})
+    monkeypatch.setattr(notif.requests, "post", fake_post)
+
+    async def run():
+        await notif.notify(server.db, ADMIN, "quote_created", to="9876500000", customer_name="Priya",
+                           ref_type="quote", ref_id="Q-2")
+        row = await server.db.whatsapp_messages.find_one({"phone": "9876500000"}, {"_id": 0})
+        assert "conversation_id" not in row
+        assert await server.db.whatsapp_conversations.count_documents({}) == 0
+    asyncio.run(run())
+
+
 def test_an_unsent_message_is_not_recorded_in_whatsapp_messages(monkeypatch):
     # No credentials: notify() still logs to notification_logs ("Not sent"), but
     # nothing actually went out, so the raw thread must not gain a phantom row.
