@@ -215,7 +215,10 @@ MAP_SPEC_FIELDS = [
 _BLANK = {"tax_pct": None, "spec_fields": [], "spec_defaults": {}, "terms": [], "highlights": [], "bank": [], "contact": "",
           "note": "", "logo": "", "tagline": "", "invocation": "", "tax_transport": False, "gst_extra": False,
           "discount_style": "less", "total_label": "NET AMOUNT PAYABLE (₹)", "markup": 0, "validity_days": 0,
-          "payment_plans": [], "quote_fields": [], "wastage": False, "typologies": False, "catalogue_markup": 0}
+          "payment_plans": [], "quote_fields": [], "wastage": False, "typologies": False, "catalogue_markup": 0,
+          # The standard term that states the GST rate ("{gst}" = the quotation's rate). It sits in `terms` too;
+          # when a quotation's rate changes, retarget_gst_terms rewrites it. `gst_term_legacy`: earlier wordings.
+          "gst_term": "", "gst_term_legacy": []}
 GENERIC = {
     "Furniture": {**_BLANK, "layout": "catalogue", "dims": "ft", "round_to": 1, "line_label": "Items",
                   "transport_label": "H&T", "spec_fields": FURNITURE_SPEC_FIELDS, "discount_style": "after",
@@ -276,7 +279,9 @@ COMPANY_PRESETS = {
                 {"above": 0, "stages": [{"label": "Advance with confirmed order", "pct": 100}]},
             ],
             "quote_fields": [{"key": "aluminium_rate", "label": "Aluminium 6063 rate (₹/kg)", "type": "number",
-                              "term": "Aluminium alloy 6063 price at the time of quotation: ₹{value}/kg plus GST."}],
+                              "term": "Aluminium Alloy 6063 price at the time of quotation: ₹{value}/kg plus GST."}],
+            "gst_term": "GST @ {gst}% will be applied on all applicable charges.",
+            "gst_term_legacy": ["{gst}% GST will be applied on all applicable charges."],
             "highlights": [
                 "6063 Virgin Aluminium — Certified premium grade, produced from primary aluminium for purity and consistency.",
                 "T6 Temper — Heat-treated for maximum strength and rigidity, ensuring structural reliability.",
@@ -293,10 +298,10 @@ COMPANY_PRESETS = {
                 "Payment for orders up to ₹1,00,000: 100% advance with confirmed order.",
                 "All payments to be made in favour of MADIO DOORS & WINDOWS.",
                 "Materials will be delivered within 30 days from receipt of advance payment.",
-                "Scaffolding, security, water and electricity at site to be provided free of cost by client.",
+                "Scaffolding, security, water and electricity at site to be provided free of cost by the client.",
                 "Transport / handling is charged as shown above; installation or re-delivery, if required, will be charged extra.",
                 "This rate is valid for 3 days from the date of quotation due to aluminium price fluctuation.",
-                "18% GST will be applied on all applicable charges.",
+                "GST @ {gst}% will be applied on all applicable charges.",
                 "After installation, any glass breakage at site is entirely the client’s liability.",
                 "Our liability is limited to rectifying or replacing materials with manufacturing defects only.",
             ],
@@ -307,6 +312,7 @@ COMPANY_PRESETS = {
         "MAP": {"name": "MAP — Madio Architectural Plasters", "logo": "map.png",
                 "tagline": "Premium Architectural Plasters", "transport_label": "H & T Charges",
                 "gst_extra": True, "tax_transport": True,
+                "gst_term": "GST ({gst}%) is extra and will be added to the invoice: the amount above is before GST.",
                 "payment_plans": [{"above": 0, "stages": [{"label": "Before delivery", "pct": 100}]}],
                 "terms": [
                     "Scaffolding / stools / ladders, power and water on site are in the customer's scope.",
@@ -315,7 +321,7 @@ COMPANY_PRESETS = {
                     "the company is not responsible for changes after that.",
                     "100% payment before delivery (cheque payments after clearance only).",
                     "Area includes wastage.",
-                    "GST (18%) is extra and will be added to the invoice: the amount above is before GST.",
+                    "GST ({gst}%) is extra and will be added to the invoice: the amount above is before GST.",
                 ]},
         # Subtotal → After Discount → H&T (untaxed) → GST 18% on the value
         # after discount → TOTAL (Sohini Builders, AF-2602-100).
@@ -332,17 +338,37 @@ COMPANY_PRESETS = {
                               {"key": "pricelist", "label": "Picture price list (MRP / offer price)"}],
             "note": "Thank you for considering Madio Furniture. We appreciate the opportunity to collaborate on "
                     "your project and remain committed to delivering exceptional craftsmanship, quality, and service.",
+            # As on MADIO Furniture's quotation sheet (AF-2610-181, Oct 2026): payment & pricing, customised
+            # orders, then delivery, installation & warranty.
             "terms": [
-                "Quotation valid for 7 days from date of issue.",
-                "Customized products are manufactured as per approved specifications; changes after confirmation may affect price and delivery timelines.",
-                "Orders once under production are non-cancellable and non-refundable.",
-                "Full payment must be completed before dispatch/delivery.",
-                "Customer must inspect products upon delivery; any visible damage or shortage must be reported within 24 hours.",
-                "Minor variations in color, texture, grain, weave, or finish are inherent to the materials and are not defects.",
-                "Warranty covers manufacturing defects only and excludes misuse, mishandling, normal wear and tear, or unauthorized modifications.",
-                "Delivery timelines are indicative and subject to material availability, logistics, site readiness, and force majeure events.",
-                "Customized products manufactured against approved specifications are non-cancellable, non-returnable, and non-refundable once production has commenced.",
-                "Payment for orders above ₹1,00,000: 80% advance with PO, 20% before dispatch.",
+                "Individual product prices quoted are exclusive of GST, which will be charged extra at the applicable rate.",
+                "Unloading, handling and transportation charges are extra and in the customer's scope.",
+                "Customised orders are confirmed only on receipt of a 90% advance. The balance must be paid in full "
+                "before delivery; cheque payments are treated as received only after clearance.",
+                "Quoted prices are valid until the date stated above, after which they are subject to revision.",
+                "Designs and prices for customised items are indicative until final design approval and may vary "
+                "based on actual site measurements and the accessories selected.",
+                "Final design, dimensions, fabric/leather, colour and finish must be approved in writing by the "
+                "customer before production. Changes after approval may incur additional cost and time.",
+                "Once production has started, customised orders cannot be cancelled, returned or exchanged, and the "
+                "advance paid is non-refundable.",
+                "Slight variations in colour, shade, texture and grain of fabric, leather, wood and other natural "
+                "materials compared with samples or images are natural and are not defects.",
+                "Handcrafted items may vary by up to ±1 inch from the specified dimensions. Product images are for "
+                "reference only.",
+                "Delivery timelines for customised items are indicative and start from the date of final design "
+                "approval and receipt of the advance.",
+                "The customer must ensure clear site access (doorways, lifts, staircases). The company is not "
+                "responsible if items cannot be moved in due to site constraints.",
+                "For ceiling-mounted items such as the Jhula, the customer is responsible for the structural suitability "
+                "of the ceiling/slab. Installation hardware and fixing charges are extra unless stated.",
+                "The customer must check furniture colour, finish and any damage at the time of delivery. The company "
+                "is not responsible for claims raised after delivery is accepted.",
+                "Goods not taken within 7 days of being ready may attract storage charges and are held at the "
+                "customer's risk.",
+                "Warranty covers manufacturing defects only and excludes normal wear and tear, misuse, moisture, "
+                "direct sunlight and fading.",
+                "All disputes are subject to Hyderabad jurisdiction.",
             ],
             "bank": ["Name: MADIO FURNITURE", "Ac no: 99927276363999", "Bank: HDFC BANK", "Branch: Hitech City",
                      "IFSC: HDFC0000545"],
@@ -384,7 +410,29 @@ def division_preset(tenant_id: str, division: str, settings: dict | None = None)
                 out[field] = max(0.0, float(saved))
             except (TypeError, ValueError):
                 pass
+    out["terms"] = [gst_text(t, out.get("tax_pct")) for t in out.get("terms") or []]
     return out
+
+
+def gst_text(template: str, pct) -> str:
+    """A term with "{gst}" filled by a rate: 18 -> "18", 9.5 -> "9.5" (no rate given = 18)."""
+    try:
+        rate = float(pct) if pct not in (None, "") else 18.0
+    except (TypeError, ValueError):
+        rate = 18.0
+    return str(template).replace("{gst}", f"{rate:g}")
+
+
+def retarget_gst_terms(terms: list, preset: dict, pct) -> list:
+    """`terms` with the division's standard GST term restated at `pct`. Only the standard wording (current or
+    an earlier one, at whatever rate it was written) is rewritten: a term someone worded themselves is theirs."""
+    current = preset.get("gst_term") or ""
+    if not current:
+        return list(terms or [])
+    shapes = [re.compile(re.escape(t).replace(re.escape("{gst}"), r"\d+(?:\.\d+)?"))
+              for t in [current, *(preset.get("gst_term_legacy") or [])] if "{gst}" in t]
+    wanted = gst_text(current, pct)
+    return [wanted if any(sh.fullmatch(str(t)) for sh in shapes) else t for t in terms or []]
 
 
 def glass_highlight(text: str, lines: list) -> str:

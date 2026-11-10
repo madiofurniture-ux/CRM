@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
+import GstRateInput from "@/components/GstRateInput";
 import StageBadge from "@/components/StageBadge";
 import api from "@/lib/api";
 import useWorkflow from "@/hooks/useWorkflow";
@@ -290,6 +291,7 @@ export default function Quotes() {
     const terms = (form.terms || []).map((t) => t.trim()).filter(Boolean);
     const payload = { ...form, terms, remarks: terms.join("\n"),
                       line_items: form.line_items.map(({ thumb, ...it }) => it) };     // pictures stay on the stock item
+    if (payload.tax_pct === "" || payload.tax_pct == null) delete payload.tax_pct;     // blank = the division's own rate
     try {
       if (editing && formLineIds.length && !form.line_items.length) {
         // Every form line was removed: take them off the quotation (the server rebuilds them only from a non-empty list).
@@ -530,6 +532,11 @@ export default function Quotes() {
                     onChange={(e) => setForm({ ...form, reference: e.target.value })}
                     className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--color-border)] outline-none focus:border-[var(--color-primary)]"
                   />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">GST %</label>
+                  <GstRateInput value={form.tax_pct ?? ""} onChange={(v) => setForm({ ...form, tax_pct: v })}
+                                defaultLabel={editing ? "" : "Division's rate"} testId="quote-form-gst" />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">Quote Stage</label>
