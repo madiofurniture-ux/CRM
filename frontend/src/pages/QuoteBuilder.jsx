@@ -538,7 +538,7 @@ export default function QuoteBuilder() {
         </div>
       )}
       {showPdfPreview && quote && (
-        <PdfPreviewModal path={`/quotes/${quote.id}/pdf`} filename={`Quotation ${quote.quote_no || quote.id}`}
+        <PdfPreviewModal path={`/quotes/${quote.id}/pdf`} excelPath={`/quotes/${quote.id}/xlsx`} filename={`Quotation ${quote.quote_no || quote.id}`}
           onClose={() => setShowPdfPreview(false)} />
       )}
     </>

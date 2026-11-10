@@ -334,7 +334,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   own `discount_pct` keeps the list price in `mrp` and the discounted one in `rate`
   (server-side); past the company's `line_discount_limit` (Master Data → Quotations, 45)
   it needs the same admin sign-off as the 10% rule (`_quote_approval`). Stored quote totals
-  follow the lines (`_refresh_quote_totals`). Typologies + markup live in
+  follow the lines (`_refresh_quote_totals`). Preview / Export (`PdfPreviewModal`, PDF.js) shows the
+  quotation, then downloads the PDF or an Excel workbook (`GET /quotes/{id}/xlsx`, `quote_xlsx.py`, same data
+  and `quote_pdf.totals_rows` as the PDF). Typologies + markup live in
   Master Data → Quotations (`/quote-settings`); MADIO's D&W typology library
   is 84 designs (`T-01`…`T-84`, `server.QUOTE_TYPOLOGY_DEFAULTS`, diagrams
   from `backend/tools/gen_typologies.py`), each with an optional `category`

@@ -2,34 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Camera, ChevronLeft, ChevronRight, Crop, Loader2, Minus, Plus, Trash2, X } from "lucide-react";
 import api from "@/lib/api";
+import { loadPdfJs } from "@/lib/pdfjs";
 
-// PDF.js 3.11.174, served from the CRM (public/vendor/pdfjs, see its README).
-const PDFJS_BASE = `${process.env.PUBLIC_URL || ""}/vendor/pdfjs/3.11.174`;
 const MAX_CAPTURES = 100;
 const BLANK = { name: "", vendor_item_code: "", vendor_price: "", dimensions: "", lead_time: "" };
 const field = "w-full px-2.5 py-1.5 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-sm";
-
-let pdfjsPromise = null;
-/** PDF.js, loaded the first time a PDF is opened here. */
-export function loadPdfJs() {
-  if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
-  if (!pdfjsPromise) {
-    pdfjsPromise = new Promise((resolve, reject) => {
-      const s = document.createElement("script");
-      s.src = `${PDFJS_BASE}/pdf.min.js`;
-      s.async = true;
-      s.onload = () => {
-        const lib = window.pdfjsLib;
-        if (!lib) { pdfjsPromise = null; reject(new Error("The PDF viewer didn't start")); return; }
-        lib.GlobalWorkerOptions.workerSrc = `${PDFJS_BASE}/pdf.worker.min.js`;
-        resolve(lib);
-      };
-      s.onerror = () => { pdfjsPromise = null; reject(new Error("Couldn't load the PDF viewer")); };
-      document.head.appendChild(s);
-    });
-  }
-  return pdfjsPromise;
-}
 
 async function pageLines(page) {
   const tc = await page.getTextContent();
