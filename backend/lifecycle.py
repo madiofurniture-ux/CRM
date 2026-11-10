@@ -690,6 +690,47 @@ def needs_approval(subtotal: float, discount: float) -> bool:
     return subtotal > 0 and money(discount) > subtotal * APPROVAL_DISC_PCT / 100
 
 
+# ---- A line's own discount (Furniture: unit price, discount %, "After Discount") ----
+# The line keeps its list price in `mrp` and the discounted price in `rate`, so its amount, the quotation's
+# subtotal and everything made from it (order, invoice, P&L) are already after the discount.
+
+def discounted_rate(list_rate: Any, discount_pct: Any) -> float:
+    return round(money(list_rate) * (1 - min(max(money(discount_pct), 0), 100) / 100), 2)
+
+
+def line_list_amount(line: dict) -> float:
+    """What the line comes to at its list price (its amount before its own discount)."""
+    if money(line.get("discount_pct")) <= 0 or money(line.get("mrp")) <= 0:
+        return money(line.get("amount"))
+    return calc_line({**line, "rate": money(line["mrp"])})["amount"]
+
+
+def lines_list_total(lines: Iterable[dict]) -> float:
+    return round(sum(line_list_amount(l) for l in lines), 2)
+
+
+def lines_over_discount(lines: Iterable[dict], limit: Any) -> list:
+    """[(line id, discount %)] for lines discounted past the company's limit, in a stable order."""
+    cap = money(limit)
+    return sorted((str(l.get("id") or ""), round(money(l.get("discount_pct")), 2))
+                  for l in lines if money(l.get("discount_pct")) > cap)
+
+
+def discount_sig(over: list) -> str:
+    return ";".join(f"{i}:{p:g}" for i, p in over)
+
+
+def discounts_covered(approved_sig: str, over: list) -> bool:
+    """Was every over-limit line discount signed off at this % or more? (Lowering one needs no new sign-off;
+    raising one, or discounting another line, does.)"""
+    ok = {}
+    for part in str(approved_sig or "").split(";"):
+        line_id, _, pct = part.rpartition(":")
+        if line_id:
+            ok[line_id] = money(pct)
+    return all(ok.get(i, 0) >= p for i, p in over)
+
+
 # A purchase order committing more than this needs admin/accountant sign-off
 # before it can leave Draft — same shape as the quote discount gate above,
 # but keyed on absolute spend rather than a discount percentage since a PO

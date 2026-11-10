@@ -60,6 +60,48 @@ A quotation starts at its division's rate (18% at MADIO) and the rate can be cha
   that one term in place (also the wording used before this change, `gst_term_legacy`). A term someone worded
   themselves is never touched. The PDF's GST row already printed the quotation's rate.
 
+## Each division's own line table (2026-11-10)
+
+The Quote Workspace shows the columns a division's quotation prints, not one table for all
+(`preset.layout`, `pages/QuoteWorkspace.jsx`):
+
+| Division (layout) | Columns | Under the line |
+|---|---|---|
+| Furniture, Kitchens, Wardrobes (`catalogue`) | Description, Model no., the preset's column field (Colour / Finish), Unit price, Disc %, Qty, After discount | Picture, other specification fields, group |
+| MAP (`finish`) | Description, Finish, Colour code, Rate / sft, Area (sft), Amount | Measured W × H ft and number of walls, wastage %, picture, group |
+| Doors & Windows (`openings`) | Description, W mm, H mm, Sft, Qty, Total sft, MFG / sft, Rate / sft, Amount | Typology, specification, own picture, group |
+
+- **MAP area:** typed straight into Area (it is the line's quantity), or measured under the line. Once W and H
+  are both filled the Area cell shows the computed area, and the quantity becomes the number of such walls
+  (starting to measure a line whose quantity was a typed area resets it to one wall).
+- **Doors & Windows** prints its specification as on its own quotation: "Section" and "Finish" (the screen's
+  "Section Company" and "Color Type"; `print` on the spec field).
+- On a phone the line cards carry the same fields.
+
+## A line's own discount (2026-11-10)
+
+MADIO Furniture's quotation gives every line a unit price, a discount and "After Discount" (AF-2610-181:
+30–45% off). A quote line now carries `discount_pct`:
+
+- **How it is stored:** the unit (list) price in `mrp`, the discounted price in `rate`
+  (`lc.discounted_rate`, worked out on the server in `normalize_quote_line`, never trusted from the screen).
+  A line with no list price yet takes the rate it had as one; removing the discount puts the rate back at
+  the list price. So a line's `amount`, the quotation's `subtotal` and everything made from it (order,
+  invoice, P&L) are already after the discount: nothing downstream changed.
+- **What prints:** when any line has a discount the catalogue PDF adds the columns Unit Price, Qty, Amount
+  (at the list price) and After Discount ("(30% off)"), and the totals read Sub Total (at list prices) then
+  After Discount. Without one it prints as before.
+- **Workspace:** `discounts` in `GET /quotes/{id}/workspace` gives `list_total`, `saved`, the company's `limit`,
+  the lines `over` it and whether the whole-quotation rule applies (`by_total`).
+- **Sign-off:** a line discounted by more than the company's limit needs an admin's approval, the same
+  approval the 10% rule on the whole quotation uses (`_quote_approval`). The limit is
+  `line_discount_limit` in Master Data → Quotations (`PUT /quote-settings`, admin; 45 until a company sets its
+  own). A sign-off stands while every over-limit line is at the % signed or less (`line_discount_sig`,
+  `lc.discounts_covered`): lowering one keeps it, raising one or discounting another line asks again, and so
+  does any change after a rejection.
+- The Quotations form keeps a line's discount when it saves the line again; form lines sent with
+  `discount_pct` are stored the same way.
+
 ## Totals follow the lines
 
 `_refresh_quote_totals` re-totals a line-priced quotation and stores the result:

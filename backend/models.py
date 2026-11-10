@@ -1871,6 +1871,9 @@ class QuoteLineBase(BaseModel):
     model_no: Optional[str] = ""
     # MAP: billed area = measured area plus this much ("area includes wastage").
     wastage_pct: Optional[float] = 0
+    # The line's own discount off its list price (Furniture's "After Discount"): `mrp` is then the unit price and
+    # `rate` the discounted one, worked out on the server. Past the company's limit it needs an admin's sign-off.
+    discount_pct: Optional[float] = 0
 
 class DWOpeningBase(BaseModel):
     model_config = ConfigDict(extra="ignore")

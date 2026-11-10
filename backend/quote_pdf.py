@@ -197,6 +197,8 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
     # Picture price list (Furniture, e.g. the Ar Swathi quote): a large photo,
     # MRP beside the offer price and what the customer saves.
     pricelist = layout == "pricelist"
+    # Lines carrying their own discount off a list price (Furniture): the catalogue prints both.
+    line_discounts = any(float(l.get("discount_pct") or 0) > 0 and float(l.get("mrp") or 0) > 0 for l in lines)
     spec_fields = preset.get("spec_fields") or []
     # Specification printed in its own column (Furniture colour, MAP finish)
     # when any line has it; the rest print under the description.
@@ -215,9 +217,16 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
         cw = [.05, .30, .21, .11, .12, .06, .15]
     elif catalogue:
         extra = [f["label"] for f in col_fields]
-        hdr = ["Sl No", "Product Picture", "Model Number"] + extra + ["Description", "Unit Price", "Qty", "Amount"]
-        desc_w = .30 - .11 * len(extra)
-        cw = [.06, .18, .12] + [.11] * len(extra) + [max(desc_w, .16), .13, .07, .14]
+        if line_discounts:
+            # Unit price, quantity and amount at the list price, then what the line comes to after its discount.
+            hdr = ["Sl No", "Product Picture", "Model Number"] + extra + ["Description", "Unit Price", "Qty", "Amount",
+                                                                           "After Discount"]
+            desc_w = .25 - .09 * len(extra)
+            cw = [.05, .15, .10] + [.09] * len(extra) + [max(desc_w, .14), .11, .05, .13, .16]
+        else:
+            hdr = ["Sl No", "Product Picture", "Model Number"] + extra + ["Description", "Unit Price", "Qty", "Amount"]
+            desc_w = .30 - .11 * len(extra)
+            cw = [.06, .18, .12] + [.11] * len(extra) + [max(desc_w, .16), .13, .07, .14]
     elif finish_layout:
         hdr = ["Sl No", "Product Picture", (col_fields[0]["label"] if col_fields else "Finish"), "Description",
                "Rate\n(₹/Sft)", "Area\n(Sft)", "Amount (₹)"]
@@ -236,7 +245,7 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
     def row_for(n: int, l: dict) -> list:
         desc = e(l.get("description"))
         specs = l.get("specs") or {}
-        spec_lines = [f"{e(f['label'])}: {e(specs.get(f['key']))}" for f in desc_fields
+        spec_lines = [f"{e(f.get('print') or f['label'])}: {e(specs.get(f['key']))}" for f in desc_fields
                       if str(specs.get(f["key"]) or "").strip()]
         if l.get("finish"):
             spec_lines.append(f"Finish: {e(l['finish'])}")
@@ -258,7 +267,15 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
                     P(inr(l.get("amount"), 2), right)]
         if catalogue:
             img = _image(l.get("image_url"), cw[1] * width - 4, 32 * mm)
-            return [P(str(n), centre), img or P("", centre), P(e(l.get("model_no") or l.get("sku")), centre)] + cols + [
+            lead = [P(str(n), centre), img or P("", centre), P(e(l.get("model_no") or l.get("sku")), centre)] + cols
+            if line_discounts:
+                off = float(l.get("discount_pct") or 0) if float(l.get("mrp") or 0) > 0 else 0
+                unit = float(l.get("mrp") or 0) if off else float(l.get("rate") or 0)
+                at_list = float(l.get("list_amount") or l.get("amount") or 0)
+                after = f"<b>{inr(l.get('amount'), 2)}</b>" + (f"<br/>({off:g}% off)" if off else "")
+                return lead + [P(cell, small), P(inr(unit, 2), right), P(_num(l.get("qty"), 0), centre),
+                               P(inr(at_list, 2), right), P(after, right)]
+            return lead + [
                     P(cell, small), P(inr(l.get("rate"), 2), right), P(_num(l.get("qty"), 0), centre),
                     P(inr(l.get("amount"), 2), right)]
         if finish_layout:
@@ -342,14 +359,20 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
     gst_extra = bool(preset.get("gst_extra"))
     disc = float(totals.get("discount") or 0)
     pct = float(totals.get("discount_pct") or 0)
-    tot = [("Sub Total", inr(totals.get("subtotal")), True)]
-    if disc > 0 and preset.get("discount_style") == "after":
-        tot.append(("After Discount", inr(totals.get("value")), True))
+    listed = float(totals.get("list_total") or 0)
+    if line_discounts and listed > float(totals.get("subtotal") or 0):
+        # Sub Total at the list prices, then the value after the lines' discounts (and any on the whole quotation).
+        tot = [("Sub Total", inr(listed), True), ("After Discount", inr(totals.get("value")), True)]
+    elif disc > 0 and preset.get("discount_style") == "after":
+        tot = [("Sub Total", inr(totals.get("subtotal")), True), ("After Discount", inr(totals.get("value")), True)]
     elif disc > 0:
-        tot += [(f"Less : Discount{f' ({pct:g}%)' if pct else ''}", "-" + inr(disc), False),
-                ("Taxable Value (After Discount)", inr(totals.get("value")), True)]
+        tot = [("Sub Total", inr(totals.get("subtotal")), True),
+               (f"Less : Discount{f' ({pct:g}%)' if pct else ''}", "-" + inr(disc), False),
+               ("Taxable Value (After Discount)", inr(totals.get("value")), True)]
     elif not gst_extra:
-        tot.append(("Taxable Value", inr(totals.get("value")), True))
+        tot = [("Sub Total", inr(totals.get("subtotal")), True), ("Taxable Value", inr(totals.get("value")), True)]
+    else:
+        tot = [("Sub Total", inr(totals.get("subtotal")), True)]
     if float(totals.get("transport") or 0) > 0:
         tot.append((f"Add : {e(preset.get('transport_label') or 'Transport / Handling')}",
                     inr(totals.get("transport")), False))

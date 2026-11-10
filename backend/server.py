@@ -3929,6 +3929,7 @@ async def _branded_quote_pdf(quote: dict, lines: list, user: dict) -> bytes:
     customer = await _quote_customer(quote, user)
     totals = _quote_totals(quote, lines, preset)
     view = _quote_view(quote, lines, preset)
+    totals["list_total"] = view["discounts"]["list_total"]          # the lines at their list prices (line discounts)
     preset["highlights"] = [quotation_templates.glass_highlight(h, view["lines"]) for h in preset.get("highlights") or []]
     terms, _ = lc.quote_terms(quote.get("terms") or None, quote.get("remarks"))
     terms = terms + [t for t in quotation_templates.quote_field_terms(preset, quote.get("extra")) if t not in terms]
@@ -4013,11 +4014,12 @@ async def _form_lines_to_quote_lines(doc: dict, user: dict) -> None:
             continue                                       # an empty row left in the form
         disc = min(max(lc.money(i.get("discount_pct")), 0), 100)
         rate = lc.money(i.get("unit_price"))
-        if disc:
-            rate = round(rate * (1 - disc / 100), 2)
         auto = bool(sku) and i.get("price_auto") is not False and not disc
+        # A discounted line keeps its list price (normalize_quote_line works the rate out), so the quotation prints
+        # the unit price beside "After Discount" and the company's line discount limit applies to it.
         line = await create_line(QuoteLineCreate(quote_id=doc["id"], version=version, description=name, sku=sku,
                                                  qty=lc.money(i.get("qty")) or 1, rate=rate, price_auto=auto,
+                                                 mrp=rate if disc else 0, discount_pct=disc,
                                                  group=str(i.get("group") or "").strip()[:60],
                                                  specs=_form_line_specs(i.get("specs")),
                                                  image_url=_form_line_picture(i.get("image_url"))),
@@ -12459,8 +12461,15 @@ async def _quote_settings(user: dict) -> dict:
     if typologies is None:
         typologies = [{**t, "image": _default_typology_image(tid, t["code"])}
                       for t in QUOTE_TYPOLOGY_DEFAULTS.get(tid, [])]
+    limit = saved.get("line_discount_limit")
     return {"markup": dict(saved.get("markup") or {}), "catalogue_markup": dict(saved.get("catalogue_markup") or {}),
-            "typologies": list(typologies), "aluminium_rate": str(saved.get("aluminium_rate") or "")}
+            "typologies": list(typologies), "aluminium_rate": str(saved.get("aluminium_rate") or ""),
+            "line_discount_limit": lc.money(limit) if limit is not None else DEFAULT_LINE_DISCOUNT_LIMIT}
+
+
+# A quotation line discounted by more than this % of its list price needs an admin's sign-off (Master Data →
+# Quotations sets the company's own). 45: MADIO Furniture's quotations run to 45% off the list price.
+DEFAULT_LINE_DISCOUNT_LIMIT = 45.0
 
 
 async def _quote_preset_for(q: dict, user: dict, settings: dict | None = None) -> dict:
@@ -12557,6 +12566,22 @@ async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> 
             raise HTTPException(status_code=404, detail="Quote not found")
     settings = await _quote_settings(user)
     preset = await _quote_preset_for(quote, user, settings)
+    if existing is None or "discount_pct" in doc:
+        pct = lc.money(merged.get("discount_pct"))
+        if not 0 <= pct <= 100:
+            raise HTTPException(status_code=400, detail="A line's discount % is between 0 and 100")
+        doc["discount_pct"] = merged["discount_pct"] = round(pct, 2)
+    if lc.money(merged.get("discount_pct")) > 0:
+        # The list price stays in `mrp`; the rate is what it comes to after the line's discount. A line with no
+        # list price yet takes the rate it had as one.
+        list_rate = lc.money(merged.get("mrp")) or lc.money(merged.get("rate"))
+        doc["mrp"] = merged["mrp"] = list_rate
+        doc["rate"] = merged["rate"] = lc.discounted_rate(list_rate, merged["discount_pct"])
+        doc["price_auto"] = merged["price_auto"] = False
+        doc["rate_auto"] = merged["rate_auto"] = False
+    elif existing and lc.money(existing.get("discount_pct")) > 0 and "discount_pct" in doc \
+            and lc.money(doc.get("rate", existing.get("rate"))) == lc.money(existing.get("rate")):
+        doc["rate"] = merged["rate"] = lc.money(merged.get("mrp")) or lc.money(merged.get("rate"))   # discount removed
     if merged.get("price_auto") and merged.get("sku"):
         await _auto_price(merged, quote.get("tax_pct") if quote.get("tax_pct") is not None else 18, user)
         doc["rate"] = merged["rate"]
@@ -13040,7 +13065,8 @@ def _quote_display_no(q: dict) -> str:
 
 
 def _quote_view(q: dict, all_lines: list, preset: dict | None = None, *, can_cost: bool = False,
-                stock_costs: dict | None = None, quote_stages: list | None = None) -> dict:
+                stock_costs: dict | None = None, quote_stages: list | None = None,
+                line_discount_limit: float | None = None) -> dict:
     """
     Assemble what the workspace screen renders.
 
@@ -13056,6 +13082,9 @@ def _quote_view(q: dict, all_lines: list, preset: dict | None = None, *, can_cos
     version = int(q.get("version") or 1)
     lines = [lc.calc_line(dict(l)) for l in all_lines
              if int(l.get("version") or 1) == version]
+    for l in lines:
+        if lc.money(l.get("discount_pct")) > 0:
+            l["list_amount"] = lc.line_list_amount(l)          # the line at its list price, before its own discount
     subtotal = lc.lines_subtotal(lines)
     preset = preset or quotation_templates.division_preset("", q.get("division") or "Furniture")
     totals = _quote_totals(q, lines, preset)
@@ -13087,6 +13116,12 @@ def _quote_view(q: dict, all_lines: list, preset: dict | None = None, *, can_cos
     out = {"quote": q, "lines": lines, "subtotal": subtotal, "totals": totals, "versions": versions,
            "summary": summary, "preset": view_preset,
            "payment_schedule": lc.payment_schedule(totals["grand_total"], preset.get("payment_plans") or [])}
+    # Lines with their own discount: what the list prices come to, and which lines are past the company's limit.
+    list_total = lc.lines_list_total(lines)
+    limit = DEFAULT_LINE_DISCOUNT_LIMIT if line_discount_limit is None else line_discount_limit
+    out["discounts"] = {"list_total": list_total, "saved": round(list_total - subtotal, 2), "limit": limit,
+                        "over": [{"id": i, "pct": p} for i, p in lc.lines_over_discount(lines, limit)],
+                        "by_total": lc.needs_approval(totals["subtotal"], totals["discount"])}
     if can_cost:
         view_preset["markup"] = preset.get("markup") or 0
         costs = [lc.line_cost(l, (stock_costs or {}).get(l.get("sku"))) for l in lines]
@@ -13106,6 +13141,29 @@ async def _stock_costs(lines: list, user: dict) -> dict:
             (await _products_by_sku([l.get("sku") for l in lines], user, ("cost",))).items()}
 
 
+def _quote_approval(q: dict, lines: list, totals: dict, limit: float, *, resaved: bool = False,
+                    discount_kept: bool = True) -> dict:
+    """The quotation's sign-off fields. An admin's sign-off is needed when the discount on the whole quotation is
+    past the policy threshold (lc.needs_approval), or a line's own discount is past the company's limit.
+
+    A sign-off stands while what was signed off still covers the quotation: the same discount on the whole
+    (`discount_kept`), and no line discounted further than it was then. `resaved` (Save totals) asks again after a
+    rejection; a line change does too once the over-limit discounts are different from the ones rejected."""
+    over = lc.lines_over_discount(lines, limit)
+    sig = lc.discount_sig(over)
+    approval, signed = str(q.get("approval") or ""), str(q.get("line_discount_sig") or "")
+    if not over and not lc.needs_approval(totals["subtotal"], totals["discount"]):
+        approval, sig = "", ""
+    elif approval == "approved" and discount_kept and lc.discounts_covered(signed, over):
+        sig = signed                                    # still what the admin signed
+    elif resaved or approval in ("", "approved") or sig != signed:
+        approval = "pending"
+    out = {"approval": approval, "line_discount_sig": sig}
+    if approval != "approved":
+        out.update(approved_by="", approved_at="")
+    return out
+
+
 async def _refresh_quote_totals(quote_id: str, user: dict) -> dict | None:
     """Keep a line-priced quotation's stored totals in step with its lines
     (every line add / edit / delete, a revision, before conversion), so the
@@ -13123,20 +13181,14 @@ async def _refresh_quote_totals(quote_id: str, user: dict) -> dict | None:
              if int(l.get("version") or 1) == version]
     if not lines and not q.get("priced_by_lines"):
         return q
-    totals = _quote_totals(q, lines, await _quote_preset_for(q, user))
+    settings = await _quote_settings(user)
+    totals = _quote_totals(q, lines, await _quote_preset_for(q, user, settings))
     upd = {"subtotal": totals["subtotal"], "discount": totals["discount"], "tax_total": totals["tax_total"],
            "transport": totals["transport"], "round_off": totals["round_off"],
            "grand_total": totals["grand_total"], "value": totals["value"], "priced_by_lines": True}
     # The discount threshold is rechecked as lines change: a discount that
     # needed no sign-off can come to need one when the subtotal shrinks.
-    approval = str(q.get("approval") or "")
-    if not lc.needs_approval(totals["subtotal"], totals["discount"]):
-        approval = ""
-    elif not approval:
-        approval = "pending"
-    upd["approval"] = approval
-    if approval != "approved":
-        upd.update(approved_by="", approved_at="")
+    upd.update(_quote_approval(q, lines, totals, settings["line_discount_limit"]))
     if any(q.get(k) != v for k, v in upd.items()):
         await db.quotes.update_one(owned, {"$set": upd})
         q = {**q, **upd}
@@ -13148,9 +13200,11 @@ async def quote_workspace(quote_id: str, user: dict = Depends(get_current_user))
     q = await _quote_or_404(quote_id, user)
     lines = await _quote_lines(quote_id, user)
     can_cost = _can_see_cost_prices(user)
-    view = _quote_view(q, lines, await _quote_preset_for(q, user), can_cost=can_cost,
+    settings = await _quote_settings(user)
+    view = _quote_view(q, lines, await _quote_preset_for(q, user, settings), can_cost=can_cost,
                        stock_costs=await _stock_costs(lines, user) if can_cost else None,
-                       quote_stages=(await workflow_for("quote", user))[0])
+                       quote_stages=(await workflow_for("quote", user))[0],
+                       line_discount_limit=settings["line_discount_limit"])
     # Already converted: the screen offers the sale instead of converting again.
     view["sale"] = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user),
                                            {"_id": 0, "id": 1, "sale_no": 1}) or None
@@ -13209,26 +13263,18 @@ async def quote_save_total(quote_id: str, payload: dict,
     prev = lc.money(q.get("discount"))
     pct_now = lc.money(q.get("discount_pct"))
     unchanged = abs(pct_now - prev_pct) < 0.005 if pct_now else abs(totals["discount"] - prev) < 0.005
-    approval = str(q.get("approval") or "")
-    if not lc.needs_approval(subtotal, totals["discount"]):
-        approval = ""
-    elif approval == "approved" and unchanged:
-        approval = "approved"
-    else:
-        approval = "pending"
+    limit = (await _quote_settings(user))["line_discount_limit"]
 
     upd = {"discount": totals["discount"], "discount_pct": pct_now, "subtotal": totals["subtotal"],
            "tax_total": totals["tax_total"], "grand_total": totals["grand_total"],
            "transport": totals["transport"], "round_off": totals["round_off"],
            "tax_pct": q.get("tax_pct") if q.get("tax_pct") is not None else 18.0,
-           "value": totals["value"], "approval": approval}
+           "value": totals["value"],
+           **_quote_approval(q, lines, totals, limit, resaved=True, discount_kept=unchanged)}
     if lines:
         upd["priced_by_lines"] = True
     if terms:
         upd["terms"], upd["remarks"] = terms
-    if approval != "approved":
-        upd["approved_by"] = ""
-        upd["approved_at"] = ""
     owned = tenancy.scope({"id": quote_id}, "quotes", user)
     await db.quotes.update_one(owned, {"$set": upd})
     out = await db.quotes.find_one(owned, {"_id": 0})
@@ -13241,7 +13287,8 @@ async def get_quote_settings(user: dict = Depends(get_current_user)):
     """Typology library and aluminium rate for everyone who quotes; the
     markup only for people who can see landing prices."""
     st = await _quote_settings(user)
-    out = {"typologies": st["typologies"], "aluminium_rate": st["aluminium_rate"]}
+    out = {"typologies": st["typologies"], "aluminium_rate": st["aluminium_rate"],
+           "line_discount_limit": st["line_discount_limit"]}
     if _can_see_cost_prices(user):
         for field in ("markup", "catalogue_markup"):
             out[field] = {div: quotation_templates.division_preset(tenancy.tenant_of(user), div, st).get(field) or 0
@@ -13295,6 +13342,14 @@ async def put_quote_settings(payload: dict, user: dict = Depends(require_admin))
         if rate and not re.fullmatch(r"\d{1,6}(\.\d{1,2})?", rate):
             raise HTTPException(status_code=400, detail="Aluminium rate is ₹ per kg, e.g. 480")
         upd["aluminium_rate"] = rate
+    if "line_discount_limit" in (payload or {}):
+        try:
+            limit = float(payload.get("line_discount_limit"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="The line discount limit is a % between 0 and 100")
+        if not 0 <= limit <= 100:
+            raise HTTPException(status_code=400, detail="The line discount limit is a % between 0 and 100")
+        upd["line_discount_limit"] = round(limit, 2)
     if "typologies" in (payload or {}):
         rows, seen = [], set()
         for t in (payload.get("typologies") or [])[:MAX_TYPOLOGIES + 1]:
