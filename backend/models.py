@@ -2654,3 +2654,19 @@ class WhatsAppConversationLink(BaseModel):
 class WhatsAppReplyCreate(BaseModel):
     model_config = ConfigDict(extra="ignore")
     text: str
+
+
+class WhatsAppConvertToLead(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    name: Optional[str] = ""              # the person's real name, when the thread only has "WhatsApp 1234"
+
+
+class WhatsAppTaskCreate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    title: str
+    due_date: Optional[str] = ""
+    due_time: Optional[str] = ""
+    remind_minutes: Optional[int] = None
+    assigned_to: Optional[str] = ""       # blank = whoever the conversation is assigned to, else the creator
+    priority: str = "Medium"
+    notes: Optional[str] = ""

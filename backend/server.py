@@ -120,6 +120,7 @@ from models import (
     TenantBusinessProfile, TenantBusinessProfileUpdate, Division,
     Document, DiscussionCreate, Discussion, DirectMessageCreate,
     WhatsAppNumberCreate, WhatsAppConversationUpdate, WhatsAppConversationLink, WhatsAppReplyCreate,
+    WhatsAppConvertToLead, WhatsAppTaskCreate,
 )
 from seed import seed_users
 
@@ -16953,6 +16954,12 @@ async def link_whatsapp_conversation(conv_id: str, payload: WhatsAppConversation
     doc = {k: v for k, v in payload.model_dump().items() if v}
     if not doc:
         raise HTTPException(status_code=400, detail="Nothing to link")
+    return await _whatsapp_set_links(conv_id, existing, doc, user)
+
+
+async def _whatsapp_set_links(conv_id: str, existing: dict, doc: dict, user: dict) -> dict:
+    """Saves a conversation's customer / lead / project links (relations.link fills in
+    the customer a lead or project belongs to) and the display name that follows them."""
     doc = await _link("whatsapp_conversations", doc, user, existing)
     # A linked customer always wins the display name (relations.link's own "live copy"
     # rule) — checked first so a lead that also resolved a customer still shows the
@@ -17003,6 +17010,109 @@ async def send_whatsapp_reply(conv_id: str, payload: WhatsAppReplyCreate, user: 
         doc.pop("_id", None)
         return doc
     raise HTTPException(status_code=502, detail=error or "Could not send the message")
+
+
+async def _lead_from_whatsapp(conv: dict, name: str, user: dict) -> dict:
+    """A lead for a conversation with no walk-in record behind it (a known customer
+    asking about something new, or an unlinked thread): the one lead already on this
+    number if there is one, else a new one — the same record visitor_to_lead makes."""
+    found = await _lead_by_phone(conv["phone"], user)
+    if found:
+        return await db.leads.find_one(tenancy.scope({"id": found["id"]}, "leads", user), {"_id": 0})
+    lead = {
+        "id": new_id(), "created_at": now_iso(), "date": lc.today_iso(),
+        "name": name or conv.get("contact_name") or conv["phone"], "phone": conv["phone"],
+        "source": "WhatsApp", "stage": "New", "follow_up_date": "", "remarks": "",
+        "assigned_to": conv.get("assigned_to", ""), "value": 0,
+        "customer_id": conv.get("customer_id", ""), "project_id": conv.get("project_id", ""),
+        "divisions": [conv["division"]] if conv.get("division") else [],
+        "division": conv.get("division", ""),
+    }
+    await _link("leads", lead, user)
+    stamp_fy(lead, "leads")
+    tenancy.stamp(lead, "leads", user)
+    await db.leads.insert_one(dict(lead))
+    lead.pop("_id", None)
+    await record_activity("lead", lead["id"], "convert", user,
+                          after={"customer_id": lead.get("customer_id", ""), "project_id": lead.get("project_id", "")},
+                          note=f"From WhatsApp conversation {conv['id']}")
+    await run_stage_automation("leads", None, lead, user, created=True)
+    return lead
+
+
+@api.post("/whatsapp/conversations/{conv_id}/convert-to-lead")
+async def whatsapp_conversation_to_lead(conv_id: str, payload: WhatsAppConvertToLead,
+                                        user: dict = Depends(get_current_user)):
+    """Turns a WhatsApp enquiry into a lead and points the conversation at it.
+    Idempotent: a conversation already on a lead returns that lead. An unknown
+    number's Visitor goes through the normal visitor-to-lead conversion (so it is
+    marked Qualified and never converted twice); anything else adopts the one lead
+    already on this number, or makes a new one."""
+    await _require_permission("whatsapp", "edit", user)
+    await _require_permission("leads", "create", user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    name = (payload.name or "").strip()[:200]
+    lead = None
+    if conv.get("lead_id"):
+        lead = await db.leads.find_one(tenancy.scope({"id": conv["lead_id"]}, "leads", user), {"_id": 0})
+    if not lead:
+        visitor_q = tenancy.scope({"id": conv.get("visitor_id") or "__none__"}, "visitors", user)
+        visitor = await db.visitors.find_one(visitor_q, {"_id": 0, "id": 1, "name": 1})
+        if visitor:
+            if name and name != visitor.get("name"):
+                # The webhook could only call them "WhatsApp 1234": the name a person types is the real one.
+                await db.visitors.update_one(visitor_q, {"$set": {"name": name, "updated_at": now_iso()}})
+            lead = await visitor_to_lead(visitor["id"], user)
+        else:
+            lead = await _lead_from_whatsapp(conv, name, user)
+        await record_activity("whatsapp_conversation", conv_id, "convert", user,
+                              after={"customer_id": lead.get("customer_id", ""), "project_id": lead.get("project_id", "")},
+                              note=f"To lead {lead['id']}")
+    conv = await _whatsapp_set_links(conv_id, conv, {"lead_id": lead["id"]}, user)
+    return {"conversation": conv, "lead": _lead_out(lead, user)}
+
+
+@api.post("/whatsapp/conversations/{conv_id}/tasks")
+async def whatsapp_conversation_task(conv_id: str, payload: WhatsAppTaskCreate,
+                                     user: dict = Depends(get_current_user)):
+    """A follow-up task made from a conversation: an ordinary task (Tasks, Daily
+    Planner, reminders) that carries the conversation's customer / project and points
+    at its lead, so it also counts as activity on that deal. Its category is never
+    "Follow-up": that one task per lead belongs to the lead's own follow-up date."""
+    await _require_permission("whatsapp", "edit", user)
+    await _require_permission("tasks", "create", user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    title = payload.title.strip()[:200]
+    if not title:
+        raise HTTPException(status_code=400, detail="Write what is to be done")
+    if conv.get("lead_id"):
+        ref_type, ref = "lead", conv["lead_id"]
+    elif conv.get("project_id"):
+        ref_type, ref = "project", conv["project_id"]
+    else:
+        ref_type, ref = "", ""
+    due_time = str(payload.due_time or "").strip()
+    doc = TaskCreate(
+        title=title, priority=_schedule_priority(payload.priority),
+        due_date=_canon_date(payload.due_date, "due_date"), due_time=due_time,
+        remind_minutes=payload.remind_minutes if due_time and payload.remind_minutes is not None else None,
+        assigned_to=(payload.assigned_to or "").strip() or conv.get("assigned_to", ""),
+        division=conv.get("division", ""), ref=ref, ref_type=ref_type,
+        linked_entity_name=conv.get("contact_name", ""), notes=str(payload.notes or "")[:2000],
+        customer_id=conv.get("customer_id", ""), project_id=conv.get("project_id", ""),
+    ).model_dump()
+    doc.update({"id": new_id(), "created_at": now_iso(), "created_by": user.get("name", ""),
+                "created_by_id": user.get("id", ""), "whatsapp_conversation_id": conv_id})
+    await normalize_task(doc, None, user)
+    await _link("tasks", doc, user)
+    stamp_fy(doc, "tasks")
+    tenancy.stamp(doc, "tasks", user)
+    await db.tasks.insert_one(dict(doc))
+    doc.pop("_id", None)
+    await record_activity("whatsapp_conversation", conv_id, "task", user,
+                          after={"customer_id": doc.get("customer_id", ""), "project_id": doc.get("project_id", "")},
+                          note=title)
+    return doc
 
 
 # ═════════════ Go-live data load (go_live_import.py) ═════════════
