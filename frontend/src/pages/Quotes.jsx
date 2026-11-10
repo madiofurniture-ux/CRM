@@ -83,7 +83,8 @@ export default function Quotes() {
   // discount_pct from a plain save, POST /quotes/{id}/save-total is the only path that sets it, since that's
   // also where the admin-approval threshold is checked). Optional: left at 0, no save-total call is made.
   const [overallDiscountPct, setOverallDiscountPct] = useState(0);
-  const lineAmount = (it) => (Number(it.unit_price) || 0) * (Number(it.qty) || 0);
+  // A line's own discount (set in the Quote Workspace) is kept when the form saves it again.
+  const lineAmount = (it) => (Number(it.unit_price) || 0) * (Number(it.qty) || 0) * (1 - (Number(it.discount_pct) || 0) / 100);
 
   const empty = {
     quote_no: "",
@@ -210,7 +211,9 @@ export default function Quotes() {
       setFormLineIds(mine.map((l) => l.id));
       if (mine.length) {
         setForm((f) => ({ ...f, line_items: mine.map((l) => {
-          const it = { sku: l.sku || "", name: l.description || "", qty: l.qty || 1, unit_price: l.rate || 0,
+          const off = Number(l.discount_pct) > 0 && Number(l.mrp) > 0 ? Number(l.discount_pct) : 0;
+          const it = { sku: l.sku || "", name: l.description || "", qty: l.qty || 1, unit_price: (off ? l.mrp : l.rate) || 0,
+                       discount_pct: off,
                        price_auto: Boolean(l.price_auto), specs: l.specs || {}, group: l.group || "" };
           return { ...it, total_amount: lineAmount(it) };
         }) }));

@@ -494,3 +494,139 @@ def test_new_furniture_and_dw_quotations_start_with_the_sheets_terms():
     dw = qt.division_preset("madio", "D&W")["terms"]
     assert len(dw) == 14 and "GST @ 18% will be applied on all applicable charges." in dw
     assert not any("{gst}" in t for d in ("Furniture", "D&W", "MAP") for t in qt.division_preset("madio", d)["terms"])
+
+
+# ---------- A line's own discount (Furniture: unit price, discount %, After Discount) ----------
+
+def _pdf_text(body: bytes) -> str:
+    import io
+    from pypdf import PdfReader
+    return "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(body)).pages)
+
+
+def test_a_line_discount_keeps_the_list_price_and_bills_the_discounted_one():
+    async def go():
+        await _quote("Furniture")
+        sofa = await _line("q1", description="Sofa", qty=1, rate=480000, mrp=480000, discount_pct=30)
+        assert (sofa["mrp"], sofa["rate"], sofa["discount_pct"]) == (480000, 336000, 30)
+        # No list price given: the rate typed is the list price.
+        chair = await _line("q1", description="Chair", qty=6, rate=28000, discount_pct=40)
+        assert (chair["mrp"], chair["rate"]) == (28000, 16800)
+        plain = await _line("q1", description="Stool", qty=1, rate=28500)
+        assert (plain["rate"], plain["discount_pct"]) == (28500, 0)
+        ws = await server.quote_workspace("q1", user=ADMIN)
+        by = {l["description"]: l for l in ws["lines"]}
+        assert (by["Sofa"]["amount"], by["Sofa"]["list_amount"]) == (336000, 480000)
+        assert (by["Chair"]["amount"], by["Chair"]["list_amount"]) == (100800, 168000)
+        assert "list_amount" not in by["Stool"]
+        # The quotation's subtotal, and so the order value, is after the lines' discounts.
+        assert ws["subtotal"] == 336000 + 100800 + 28500
+        assert ws["discounts"]["list_total"] == 480000 + 168000 + 28500
+        assert ws["discounts"]["saved"] == 144000 + 67200
+        assert (await _stored())["subtotal"] == 465300
+        # Saving the line again (the screen sends the whole line) changes nothing; a new unit price re-prices it.
+        again = await update_line(sofa["id"], {**sofa, "qty": 1}, user=ADMIN)
+        assert (again["mrp"], again["rate"]) == (480000, 336000)
+        dearer = await update_line(sofa["id"], {"mrp": 500000}, user=ADMIN)
+        assert dearer["rate"] == 350000
+        # Taking the discount off puts the line back at its list price.
+        cleared = await update_line(chair["id"], {"discount_pct": 0}, user=ADMIN)
+        assert (cleared["rate"], cleared["discount_pct"]) == (28000, 0)
+        for bad in (101, -5):
+            with pytest.raises(HTTPException) as e:
+                await update_line(chair["id"], {"discount_pct": bad}, user=ADMIN)
+            assert e.value.status_code == 400
+    run(go())
+
+
+def test_a_line_discount_past_the_limit_needs_sign_off():
+    async def go():
+        await _quote("Furniture")
+        a = await _line("q1", description="Sofa", qty=1, rate=100000, discount_pct=45)
+        b = await _line("q1", description="Chair", qty=2, rate=10000)
+        assert (await _stored())["approval"] == ""                       # 45% is the limit, not past it
+        await update_line(a["id"], {"discount_pct": 50}, user=ADMIN)
+        ws = await server.quote_workspace("q1", user=FLOOR)
+        assert ws["quote"]["approval"] == "pending"
+        assert ws["discounts"]["over"] == [{"id": a["id"], "pct": 50}] and ws["discounts"]["limit"] == 45
+        assert ws["discounts"]["by_total"] is False
+        # Signed off at 50%: a smaller discount on that line still stands, a bigger one or another line does not.
+        await server.db.quotes.update_one({"id": "q1"}, {"$set": {"approval": "approved", "approved_by": "admin"}})
+        await update_line(a["id"], {"discount_pct": 48}, user=ADMIN)
+        assert (await _stored())["approval"] == "approved"
+        await update_line(b["id"], {"qty": 3}, user=ADMIN)                # an ordinary edit keeps the sign-off
+        assert (await _stored())["approval"] == "approved"
+        await update_line(a["id"], {"discount_pct": 55}, user=ADMIN)
+        assert (await _stored())["approval"] == "pending" and (await _stored())["approved_by"] == ""
+        await server.db.quotes.update_one({"id": "q1"}, {"$set": {"approval": "approved"}})
+        await update_line(b["id"], {"discount_pct": 60}, user=ADMIN)       # a second line past the limit
+        assert (await _stored())["approval"] == "pending"
+        # Rejected, then changed: it is asked again. Back within the limit: nothing to sign.
+        await server.db.quotes.update_one({"id": "q1"}, {"$set": {"approval": "rejected"}})
+        await update_line(b["id"], {"discount_pct": 50}, user=ADMIN)
+        assert (await _stored())["approval"] == "pending"
+        await update_line(a["id"], {"discount_pct": 40}, user=ADMIN)
+        await update_line(b["id"], {"discount_pct": 0}, user=ADMIN)
+        st = await _stored()
+        assert (st["approval"], st["line_discount_sig"]) == ("", "")
+    run(go())
+
+
+def test_the_line_discount_limit_is_the_companys_own():
+    async def go():
+        assert (await server.get_quote_settings(user=FLOOR))["line_discount_limit"] == 45
+        await _quote("Furniture")
+        a = await _line("q1", description="Sofa", qty=1, rate=100000, discount_pct=50)
+        assert (await _stored())["approval"] == "pending"
+        out = await server.put_quote_settings({"line_discount_limit": "60"}, user=ADMIN)
+        assert out["line_discount_limit"] == 60
+        await update_line(a["id"], {"qty": 1}, user=ADMIN)
+        assert (await _stored())["approval"] == ""
+        for bad in (101, -1, "lots"):
+            with pytest.raises(HTTPException) as e:
+                await server.put_quote_settings({"line_discount_limit": bad}, user=ADMIN)
+            assert e.value.status_code == 400
+        # Another company keeps its own limit.
+        assert (await server.get_quote_settings(user=OTHER))["line_discount_limit"] == 45
+    run(go())
+
+
+def test_the_whole_quotation_discount_rule_still_applies_beside_line_discounts():
+    async def go():
+        await _quote("Furniture")
+        await _line("q1", description="Sofa", qty=1, rate=100000, discount_pct=20)       # within the line limit
+        saved = await server.quote_save_total("q1", {"discount": 9000}, user=ADMIN)       # > 10% of 80,000
+        assert saved["approval"] == "pending"
+        ws = await server.quote_workspace("q1", user=ADMIN)
+        assert ws["discounts"]["by_total"] is True and ws["discounts"]["over"] == []
+        saved = await server.quote_save_total("q1", {"discount": 8000}, user=ADMIN)
+        assert saved["approval"] == ""
+    run(go())
+
+
+def test_the_furniture_quotation_prints_unit_price_amount_and_after_discount():
+    async def go():
+        await _quote("Furniture")
+        await _line("q1", description="Sofa", qty=1, rate=480000, discount_pct=30, model_no="MFWC")
+        await _line("q1", description="Chair", qty=6, rate=28000)
+        text = _pdf_text((await server.quote_pdf("q1", user=ADMIN)).body)
+        assert "After Discount" in text and "(30% off)" in text
+        flat = text.replace(",", "")
+        assert "480000" in flat and "336000" in flat          # the unit price and what it comes to
+        assert "648000" in flat and "504000" in flat          # Sub Total at list prices, then After Discount
+        # Without any line discount the catalogue prints as before: no extra column.
+        await _quote("Furniture", qid="q2")
+        await _line("q2", description="Chair", qty=6, rate=28000)
+        assert "After Discount" not in _pdf_text((await server.quote_pdf("q2", user=ADMIN)).body)
+    run(go())
+
+
+def test_doors_and_windows_prints_section_and_finish_as_on_its_quotation():
+    async def go():
+        await _quote("D&W")
+        await _line("q1", dim_unit="mm", w=2440, h=1830, qty=2, rate=2635,
+                    specs={"pattern": "2 Track 2 Shutter", "section": "CPHN REGULAR", "color_type": "Akzonobel Coating"})
+        text = _pdf_text((await server.quote_pdf("q1", user=ADMIN)).body)
+        assert "Section: CPHN REGULAR" in text and "Finish: Akzonobel Coating" in text
+        assert "Section Company:" not in text and "Color Type:" not in text
+    run(go())

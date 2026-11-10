@@ -166,13 +166,14 @@ def get_template(template_id: str) -> dict | None:
 # Specification printed under each line. `list` names the Master Data list
 # the value comes from; `strict` lists refuse other values (the others only
 # suggest); `column` prints the value in its own column rather than in the
-# description (Furniture's colour, MAP's finish).
+# description (Furniture's colour, MAP's finish); `print` is the label the
+# quotation prints when it differs from the screen's ("Finish: Akzonobel Coating").
 DW_SPEC_FIELDS = [
     {"key": "pattern", "label": "Pattern"},
     {"key": "series", "label": "Series", "list": "dw_series", "strict": True},
-    {"key": "section", "label": "Section Company", "list": "dw_sections", "strict": True},
+    {"key": "section", "label": "Section Company", "print": "Section", "list": "dw_sections", "strict": True},
     {"key": "glass", "label": "Glass", "list": "dw_spec_glass", "strict": True},
-    {"key": "color_type", "label": "Color Type", "list": "dw_color_types", "strict": True},
+    {"key": "color_type", "label": "Color Type", "print": "Finish", "list": "dw_color_types", "strict": True},
     {"key": "color_name", "label": "Color Name", "list": "dw_color_names"},
     {"key": "location", "label": "Location", "list": "dw_locations"},
     {"key": "make", "label": "Make", "list": "dw_makes", "strict": True},

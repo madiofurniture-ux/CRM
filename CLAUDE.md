@@ -325,7 +325,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   it, `retarget_gst_terms`), `discount_pct`,
   `markup` (D&W rate = line `cost_rate` × 1.6; `cost_rate` is a landing price,
   redacted for non-cost staff, never on the sale), `validity_days`,
-  `payment_plans`, `quote_fields` (aluminium rate term). Stored quote totals
+  `payment_plans`, `quote_fields` (aluminium rate term). The workspace shows each
+  division's own line columns (`preset.layout`: catalogue / finish / openings). A line's
+  own `discount_pct` keeps the list price in `mrp` and the discounted one in `rate`
+  (server-side); past the company's `line_discount_limit` (Master Data → Quotations, 45)
+  it needs the same admin sign-off as the 10% rule (`_quote_approval`). Stored quote totals
   follow the lines (`_refresh_quote_totals`). Typologies + markup live in
   Master Data → Quotations (`/quote-settings`); MADIO's D&W typology library
   is 84 designs (`T-01`…`T-84`, `server.QUOTE_TYPOLOGY_DEFAULTS`, diagrams
