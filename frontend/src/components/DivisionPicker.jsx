@@ -1,5 +1,6 @@
 import { Check, Star } from "lucide-react";
 import { useTenantConfig } from "@/context/TenantConfigContext";
+import { useAuth } from "@/context/AuthContext";
 
 /**
  * Pick one or more divisions a customer wants (MAP, Furniture, Doors & Windows…), in order: the first is the main one
@@ -7,8 +8,11 @@ import { useTenantConfig } from "@/context/TenantConfigContext";
  * picked one the main. `value` is the list of division slugs.
  */
 export default function DivisionPicker({ value = [], onChange, testId = "division-picker" }) {
-  const { divisions } = useTenantConfig();
+  const { divisions: all } = useTenantConfig();
+  const { allowedDivisions } = useAuth();
   const picked = (value || []).filter(Boolean);
+  // A Role limited to some divisions is offered those (and whatever the record already has).
+  const divisions = allowedDivisions ? all.filter((d) => allowedDivisions.includes(d.slug) || picked.includes(d.slug)) : all;
   const toggle = (slug) => onChange(picked.includes(slug) ? picked.filter((d) => d !== slug) : [...picked, slug]);
   const makeMain = (slug) => onChange([slug, ...picked.filter((d) => d !== slug)]);
   return (

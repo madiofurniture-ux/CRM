@@ -213,9 +213,18 @@ export function AuthProvider({ children }) {
   // Role Manager — the same rule as the server's _can_see_cost_prices.
   const canSeeCost = !!user && (user.role === "admin" || user.role === "accountant" || !!user.can_view_cost);
 
+  // The divisions this person's Role works in, or null for every division: the same rule as the server's
+  // permissions.divisions_for (it limits visitors, leads, quotations and sales orders). The screens use it to
+  // offer only those divisions; the server refuses the rest whatever a screen sends.
+  const allowedDivisions = (() => {
+    if (!user || user.role === "admin" || !user.role_id) return null;
+    const own = (roles.find((r) => r.id === user.role_id)?.divisions || []).filter(Boolean);
+    return own.length ? own : null;
+  })();
+
   return (
     <AuthContext.Provider value={{ user, loading, tenant, roles, refreshTenant: loadTenant, refreshRoles: loadRoles, login, loginWithGoogle, setPassword, hasPendingSecret, signOutOtherDevices, session, logout, canAccess, canDo,
-      canCompanyWide, canSeeCost, rolesReady }}>
+      canCompanyWide, canSeeCost, rolesReady, allowedDivisions }}>
       {children}
     </AuthContext.Provider>
   );

@@ -104,7 +104,8 @@ def _row_values(doc: dict, fields: list[str], custom_keys: set[str]) -> list[str
     return [lc.csv_cell(value(f)) for f in fields]
 
 
-async def stream_csv_rows(db, entity: str, user: dict, owners: Optional[list] = None) -> AsyncGenerator[str, None]:
+async def stream_csv_rows(db, entity: str, user: dict, owners: Optional[list] = None,
+                          also: Optional[dict] = None) -> AsyncGenerator[str, None]:
     cfg = ENTITY_CONFIG[entity]
     defs = await _custom_defs(db, entity, user)
     custom_keys = {d["key"] for d in defs}
@@ -115,6 +116,8 @@ async def stream_csv_rows(db, entity: str, user: dict, owners: Optional[list] = 
     yield header_buf.getvalue()
 
     q = _owner_scoped(tenancy.scope({}, cfg["collection"], user), cfg, owners)
+    if also:
+        q = {"$and": [q, also]}          # a further limit from the caller's Role (its divisions)
     cursor = db[cfg["collection"]].find(q, {"_id": 0}).batch_size(500)
     async for doc in cursor:
         buf = io.StringIO()

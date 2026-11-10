@@ -55,8 +55,10 @@ export default function Quotes() {
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
-  const { divisions } = useTenantConfig();
-  const { canDo, user } = useAuth();
+  const { divisions: allDivisions } = useTenantConfig();
+  const { canDo, user, allowedDivisions } = useAuth();
+  // A Role limited to some divisions quotes in those only.
+  const divisions = allowedDivisions ? allDivisions.filter((d) => allowedDivisions.includes(d.slug)) : allDivisions;
   const isAdmin = user?.role === "admin";
   const canCreate = canDo("quotes", "create");
   const canEdit = canDo("quotes", "edit");
@@ -94,7 +96,7 @@ export default function Quotes() {
     project_id: "",
     reference: "",
     phone: "",
-    division: "Furniture",
+    division: allowedDivisions?.[0] || "Furniture",
     by_user: "",
     stage: "Quoted",
     value: 0,
@@ -518,6 +520,7 @@ export default function Quotes() {
                     onChange={(e) => setForm({ ...form, division: e.target.value })}
                     className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--color-border)] outline-none focus:border-[var(--color-primary)] bg-[var(--color-surface)] font-semibold text-[var(--color-primary)]"
                   >
+                    {form.division && !divisions.some((d) => d.slug === form.division) && <option value={form.division}>{form.division}</option>}
                     {divisions.map((d) => (
                       <option key={d.id} value={d.slug}>{d.name}</option>
                     ))}
