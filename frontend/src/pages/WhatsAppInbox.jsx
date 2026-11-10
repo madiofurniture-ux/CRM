@@ -4,11 +4,11 @@ import Topbar from "@/components/Topbar";
 import StaffPicker from "@/components/StaffPicker";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import api, { formatApiError } from "@/lib/api";
-import { fmtRelativeDateTime } from "@/lib/format";
+import { fmtRelativeDateTime, todayIST } from "@/lib/format";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import { toast } from "sonner";
-import { Send, Link2, Unlink, Search, Image as ImageIcon, X, ExternalLink, ChevronLeft } from "lucide-react";
+import { Send, Link2, Unlink, Search, Image as ImageIcon, X, ExternalLink, ChevronLeft, UserPlus, ListTodo } from "lucide-react";
 
 const POLL_MS = 15000;
 
@@ -43,6 +43,8 @@ export default function WhatsAppInbox() {
   const { divisions } = useTenantConfig();
   const canEdit = canDo("whatsapp", "edit");
   const canReply = canDo("whatsapp", "create");
+  const canMakeLead = canEdit && canDo("leads", "create");
+  const canMakeTask = canEdit && canDo("tasks", "create");
 
   const [rows, setRows] = useState([]);
   const [search, setSearch] = useState("");
@@ -53,7 +55,7 @@ export default function WhatsAppInbox() {
   const [detail, setDetail] = useState(null); // { conversation, messages }
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
-  const [showLink, setShowLink] = useState(false);
+  const [panel, setPanel] = useState(null); // null | "link" | "lead" | "task"
   const bottomRef = useRef(null);
 
   const loadRows = async () => {
@@ -101,7 +103,12 @@ export default function WhatsAppInbox() {
 
   const assignees = useMemo(() => [...new Set(rows.map((r) => r.assigned_to).filter(Boolean))].sort(), [rows]);
 
-  const openConversation = (id) => { setActiveId(id); setShowLink(false); };
+  const openConversation = (id) => { setActiveId(id); setPanel(null); };
+  const togglePanel = (name) => setPanel((p) => (p === name ? null : name));
+  const applyConversation = (updated) => {
+    setDetail((d) => (d ? { ...d, conversation: updated } : d));
+    setRows((p) => p.map((r) => (r.id === updated.id ? { ...r, ...updated } : r)));
+  };
 
   const patchConversation = async (patch) => {
     if (!activeId) return;
@@ -236,18 +243,37 @@ export default function WhatsAppInbox() {
                       placeholder="Assign to…" testId="whatsapp-assign" />
                   </div>
                   {canEdit && (
-                    <button onClick={() => setShowLink((v) => !v)}
+                    <button onClick={() => togglePanel("link")}
                       className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-[var(--border)] hover:bg-[var(--surface-2)]"
                       data-testid="whatsapp-link-toggle">
                       <Link2 size={12} /> Link
                     </button>
                   )}
+                  {canMakeLead && !conv.lead_id && (
+                    <button onClick={() => togglePanel("lead")}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-[var(--border)] hover:bg-[var(--surface-2)]"
+                      data-testid="whatsapp-lead-toggle">
+                      <UserPlus size={12} /> Make lead
+                    </button>
+                  )}
+                  {canMakeTask && (
+                    <button onClick={() => togglePanel("task")}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-[var(--border)] hover:bg-[var(--surface-2)]"
+                      data-testid="whatsapp-task-toggle">
+                      <ListTodo size={12} /> Follow-up
+                    </button>
+                  )}
                 </div>
               </div>
 
-              {showLink && canEdit && (
-                <LinkPanel conv={conv} onClose={() => setShowLink(false)}
-                  onLinked={(updated) => { setDetail((d) => ({ ...d, conversation: updated })); setRows((p) => p.map((r) => (r.id === updated.id ? { ...r, ...updated } : r))); }} />
+              {panel === "link" && canEdit && (
+                <LinkPanel conv={conv} onClose={() => setPanel(null)} onLinked={applyConversation} />
+              )}
+              {panel === "lead" && canMakeLead && !conv.lead_id && (
+                <LeadPanel key={conv.id} conv={conv} onClose={() => setPanel(null)} onConverted={applyConversation} />
+              )}
+              {panel === "task" && canMakeTask && (
+                <TaskPanel key={conv.id} conv={conv} onClose={() => setPanel(null)} />
               )}
 
               <div className="flex-1 overflow-y-auto p-4 space-y-2 bg-[var(--surface-2)]/40">
@@ -389,6 +415,112 @@ function LinkPanel({ conv, onClose, onLinked }) {
         </button>
         <button onClick={save} disabled={saving} className="btn-primary px-3 py-1.5 text-xs disabled:opacity-60" data-testid="whatsapp-link-save">
           {saving ? "Saving…" : "Save link"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** "WhatsApp 1234" (an unknown number's Visitor) or the bare number is a
+ * placeholder, not a name — the lead form starts blank for those. */
+function knownName(conv) {
+  const n = (conv.contact_name || "").trim();
+  return !n || n === conv.phone || /^WhatsApp \d+$/.test(n) ? "" : n;
+}
+
+function LeadPanel({ conv, onClose, onConverted }) {
+  const [name, setName] = useState(knownName(conv));
+  const [saving, setSaving] = useState(false);
+
+  const save = async () => {
+    if (saving) return;
+    if (!name.trim()) { toast.error("Type the customer's name first"); return; }
+    setSaving(true);
+    try {
+      const { data } = await api.post(`/whatsapp/conversations/${conv.id}/convert-to-lead`, { name: name.trim() });
+      onConverted(data.conversation);
+      toast.success(`Lead ready: ${data.lead.name}`);
+      onClose();
+    } catch (e) {
+      toast.error(formatApiError(e.response?.data?.detail) || "Could not make a lead from this conversation");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="border-b border-[var(--border)] bg-[var(--surface)] p-3 space-y-2" data-testid="whatsapp-lead-panel">
+      <div className="flex items-center justify-between">
+        <div className="text-xs font-semibold text-[var(--ink-2)]">Make this enquiry a lead</div>
+        <button onClick={onClose} className="p-1 rounded-md hover:bg-[var(--surface-2)]" aria-label="Close"><X size={14} /></button>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Customer's name"
+          onKeyDown={(e) => { if (e.key === "Enter") save(); }}
+          className="flex-1 min-w-[10rem] px-2.5 py-1.5 text-sm border border-[var(--border)] rounded-lg" data-testid="whatsapp-lead-name" />
+        <button onClick={save} disabled={saving} className="btn-primary px-3 py-1.5 text-xs disabled:opacity-60" data-testid="whatsapp-lead-save">
+          {saving ? "Saving…" : "Make lead"}
+        </button>
+      </div>
+      <div className="text-[11px] text-[var(--ink-3)]">
+        Uses {conv.phone}. If a lead already has this number, the conversation is linked to it instead of making a second one.
+      </div>
+    </div>
+  );
+}
+
+function TaskPanel({ conv, onClose }) {
+  const who = knownName(conv) || conv.phone;
+  const [title, setTitle] = useState(`Follow up with ${who}`);
+  const [dueDate, setDueDate] = useState(todayIST());
+  const [dueTime, setDueTime] = useState("");
+  const [assignee, setAssignee] = useState(conv.assigned_to || "");
+  const [notes, setNotes] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const save = async () => {
+    if (saving) return;
+    if (!title.trim()) { toast.error("Write what is to be done"); return; }
+    setSaving(true);
+    try {
+      await api.post(`/whatsapp/conversations/${conv.id}/tasks`, {
+        title: title.trim(), due_date: dueDate, due_time: dueTime, remind_minutes: dueTime ? 15 : null,
+        assigned_to: assignee, notes: notes.trim(),
+      });
+      toast.success("Follow-up task added");
+      onClose();
+    } catch (e) {
+      toast.error(formatApiError(e.response?.data?.detail) || "Could not add the task");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="border-b border-[var(--border)] bg-[var(--surface)] p-3 space-y-2" data-testid="whatsapp-task-panel">
+      <div className="flex items-center justify-between">
+        <div className="text-xs font-semibold text-[var(--ink-2)]">Follow-up task</div>
+        <button onClick={onClose} className="p-1 rounded-md hover:bg-[var(--surface-2)]" aria-label="Close"><X size={14} /></button>
+      </div>
+      <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="What needs doing?"
+        className="w-full px-2.5 py-1.5 text-sm border border-[var(--border)] rounded-lg" data-testid="whatsapp-task-title" />
+      <div className="flex flex-wrap gap-2">
+        <input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} aria-label="Due date"
+          className="px-2 py-1.5 text-sm border border-[var(--border)] rounded-lg" data-testid="whatsapp-task-date" />
+        <input type="time" value={dueTime} onChange={(e) => setDueTime(e.target.value)} aria-label="Time (optional)"
+          className="px-2 py-1.5 text-sm border border-[var(--border)] rounded-lg" data-testid="whatsapp-task-time" />
+        <div className="w-44">
+          <StaffPicker value={assignee} onChange={setAssignee} placeholder="Assign to…" testId="whatsapp-task-assign" />
+        </div>
+      </div>
+      <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Notes (optional)"
+        className="w-full px-2.5 py-1.5 text-sm border border-[var(--border)] rounded-lg" data-testid="whatsapp-task-notes" />
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-[11px] text-[var(--ink-3)]">
+          {dueTime ? "A reminder pops up 15 minutes before." : "Add a time to get a reminder."}
+        </div>
+        <button onClick={save} disabled={saving} className="btn-primary px-3 py-1.5 text-xs disabled:opacity-60" data-testid="whatsapp-task-save">
+          {saving ? "Saving…" : "Add task"}
         </button>
       </div>
     </div>

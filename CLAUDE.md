@@ -47,8 +47,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   assignment and a reply endpoint, all behind the `whatsapp` Role grant.
   `notify()`'s own outbound sends (quote created, payment cleared, …) attach
   to an existing conversation (never create one) so they show in the Inbox
-  thread too, not just `GET /journey/{phone}`. Not live for any tenant yet
-  (no real Meta credentials configured) — see
+  thread too, not just `GET /journey/{phone}`. From a conversation: Make
+  lead (`POST …/convert-to-lead`, once; a Visitor goes through
+  `visitor_to_lead`) and a follow-up task (`POST …/tasks`, never category
+  "Follow-up"); each also needs that module's create grant. Not live for any
+  tenant yet (no real Meta credentials configured) — see
   `docs/WHATSAPP.md` for exactly what's built vs. planned before assuming
   more exists (media, historical import and AI fields are still unbuilt).
 - Finance: money requests (`backend/expenses.py`,

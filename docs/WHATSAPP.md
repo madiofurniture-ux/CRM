@@ -80,12 +80,40 @@ manual link or unlink always wins. `backend/server.py`'s conversation API
 | `PUT /api/whatsapp/conversations/{id}/link` | Point it at a `customer_id`, `lead_id` and/or `project_id` by hand |
 | `PUT /api/whatsapp/conversations/{id}/unlink` | Clear every link (back to just a phone number) |
 | `POST /api/whatsapp/conversations/{id}/messages` | Send a free-form reply (text only so far) |
+| `POST /api/whatsapp/conversations/{id}/convert-to-lead` | Make the enquiry a lead and link the conversation to it (`{name}` optional) |
+| `POST /api/whatsapp/conversations/{id}/tasks` | Add a follow-up task (`title`, `due_date`, `due_time`, `remind_minutes`, `assigned_to`, `priority`, `notes`) |
 
 A conversation's own `phone` is its thread identity, not a display copy —
 linking it to a customer does **not** overwrite `phone` with the customer's
 own number (that would break matching future messages from the real
 WhatsApp number); only `contact_name` follows the linked record, the same
 "live copy" relations.py already gives leads/calls/visitors.
+
+**Actions from a conversation (Phase 4)** — both need the `whatsapp` edit
+grant *and* the other module's own create grant (`leads` / `tasks`); the
+Inbox hides a button the person couldn't use:
+
+- **Make lead** (`convert-to-lead`). Pressing it twice gives the same lead.
+  A conversation already on a lead returns that lead. An unknown number's
+  Visitor goes through the normal `visitor_to_lead` conversion (so it needs
+  the `visitors` edit grant too, the Visitor is marked Qualified with
+  `converted_lead_id`, and the name typed here replaces "WhatsApp 1234" on
+  it). Anything else — a known customer asking about something new, or an
+  unlinked thread — adopts the one lead already on that number, or makes a
+  new one (`source: "WhatsApp"`, on the conversation's customer, its
+  division only if a person set one). The conversation is then linked to the
+  lead, and to the customer the lead belongs to.
+- **Follow-up** (`tasks`). An ordinary task: it shows in Tasks, Daily
+  Planner and Work Scheduler, and pops up as a reminder when it has a time.
+  It carries the conversation's `customer_id` / `project_id` / `division`,
+  points at its lead (`ref_type: "lead"`, else the project), is assigned to
+  whoever the conversation is assigned to unless told otherwise, and keeps
+  `whatsapp_conversation_id`. Its category is never "Follow-up": that one
+  task per lead belongs to the lead's own follow-up date
+  (`_sync_lead_followup_task`) and would be rewritten by it.
+
+Both are written to the activity trail (`record_activity`, entity
+`whatsapp_conversation`, actions `convert` / `task`).
 
 **WhatsApp Inbox (Phase 3)**: `frontend/src/pages/WhatsAppInbox.jsx`
 (`/whatsapp`, nav: Sales → WhatsApp Inbox), gated by the `whatsapp` Role
@@ -114,19 +142,23 @@ capture, status updates, multi-tenant routing, the numbers admin API, and
 `notify()` attaching to — never creating — an existing conversation),
 `backend/tests/test_whatsapp_conversations.py` (matching priority,
 re-match-never-runs-twice, tenant isolation, list/detail/update/link/unlink/
-reply, permission gating, and the contact-name-follows-whichever-record-is-
-actually-linked regression), and `backend/tests/test_whatsapp_click.py`
+reply, permission gating, the contact-name-follows-whichever-record-is-
+actually-linked regression, and the Phase 4 actions: convert once / for a
+known customer / adopting an existing lead, the follow-up task's links, and
+both staying inside the tenant and the Role), and `backend/tests/test_whatsapp_click.py`
 (click-to-chat logging). The frontend has no automated tests yet (no test
 runner wired to this page) — verified by hand against a local server:
 webhook-seeded messages matching a lead and opening new Visitors, list
 filters, read-on-open, status/assignment changes, linking to a lead
-(and the display name correctly following it), and the phone-width
-single-pane layout.
+(and the display name correctly following it), the phone-width
+single-pane layout, and the Make lead / Follow-up panels (blank name
+refused, lead made once, task saved with its reminder).
 
 ## What's not built yet
 
-Media download and outbound media send, convert-to-lead / follow-up-task /
-quote-sharing from a conversation, historical `.txt` import, the
+Media download and outbound media send, sharing a quotation or invoice
+from a conversation (it needs the document send), linking a conversation
+to a quotation, historical `.txt` import, the
 AI-readiness fields, and showing a conversation's thread inline on the
 customer/lead 360 pages. The outbound bridge added in Phase 4 only fires
 for `notify()` (templated CRM events sent over the whatsapp channel) —

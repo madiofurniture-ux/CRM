@@ -20,7 +20,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import server  # noqa: E402
 import notifications as notif  # noqa: E402
-from models import WhatsAppConversationUpdate, WhatsAppConversationLink, WhatsAppReplyCreate  # noqa: E402
+from models import (  # noqa: E402
+    WhatsAppConversationUpdate, WhatsAppConversationLink, WhatsAppReplyCreate,
+    WhatsAppConvertToLead, WhatsAppTaskCreate,
+)
 from tenancy import stamp  # noqa: E402
 
 ADMIN = {"id": "u1", "tenant_id": "acme", "name": "Admin", "role": "admin"}
@@ -287,4 +290,114 @@ def test_conversation_routes_require_the_whatsapp_module_grant():
         with pytest.raises(HTTPException) as e:
             await server.send_whatsapp_reply(conv["id"], WhatsAppReplyCreate(text="hi"), user=viewer)
         assert e.value.status_code == 403
+    asyncio.run(run())
+
+
+# ------- actions from a conversation: convert to a lead, make a follow-up task -------
+
+def test_convert_turns_the_visitor_into_a_lead_once_and_links_the_conversation():
+    async def run():
+        await server.whatsapp_webhook_receive(_inbound("9444400001"))     # unknown number: a Visitor
+        conv = await _conv("9444400001")
+        out = await server.whatsapp_conversation_to_lead(conv["id"], WhatsAppConvertToLead(name="Meera Nair"), user=ADMIN)
+        lead = out["lead"]
+        assert lead["name"] == "Meera Nair" and lead["phone"] == "9444400001" and lead["source"] == "WhatsApp"
+        assert lead["visitor_id"] == conv["visitor_id"]
+        assert out["conversation"]["lead_id"] == lead["id"]
+        assert out["conversation"]["contact_name"] == "Meera Nair"
+        assert out["conversation"]["phone"] == "9444400001"            # the thread's own number never moves
+        visitor = await server.db.visitors.find_one({"id": conv["visitor_id"]}, {"_id": 0})
+        assert visitor["stage"] == "Qualified" and visitor["converted_lead_id"] == lead["id"]
+        assert visitor["name"] == "Meera Nair"
+        # a second press (double-tap, retry) adopts the same lead
+        again = await server.whatsapp_conversation_to_lead(conv["id"], WhatsAppConvertToLead(), user=ADMIN)
+        assert again["lead"]["id"] == lead["id"]
+        assert await server.db.leads.count_documents({}) == 1
+    asyncio.run(run())
+
+
+def test_convert_for_a_known_customer_makes_a_lead_on_that_customer():
+    async def run():
+        await _make_customer(phone="9444400002", name="Asha Rao", cid="c7")
+        await server.whatsapp_webhook_receive(_inbound("9444400002"))
+        conv = await _conv("9444400002")
+        assert conv["customer_id"] == "c7" and not conv["visitor_id"]
+        out = await server.whatsapp_conversation_to_lead(conv["id"], WhatsAppConvertToLead(), user=ADMIN)
+        assert out["lead"]["customer_id"] == "c7" and out["lead"]["name"] == "Asha Rao"
+        assert out["conversation"]["lead_id"] == out["lead"]["id"]
+        assert out["conversation"]["customer_id"] == "c7" and out["conversation"]["contact_name"] == "Asha Rao"
+        assert await server.db.customers.count_documents({}) == 1       # no second customer card
+    asyncio.run(run())
+
+
+def test_convert_adopts_the_lead_already_on_this_number_after_an_unlink():
+    async def run():
+        await _make_lead(phone="9444400003", name="Vijay Kumar", lid="l3")
+        await server.whatsapp_webhook_receive(_inbound("9444400003"))
+        conv = await _conv("9444400003")
+        await server.unlink_whatsapp_conversation(conv["id"], user=ADMIN)
+        out = await server.whatsapp_conversation_to_lead(conv["id"], WhatsAppConvertToLead(), user=ADMIN)
+        assert out["lead"]["id"] == "l3" and out["conversation"]["lead_id"] == "l3"
+        assert await server.db.leads.count_documents({}) == 1
+    asyncio.run(run())
+
+
+def test_follow_up_task_carries_the_conversations_links():
+    async def run():
+        await _make_lead(phone="9444400004", name="Deepa Iyer", lid="l4")
+        await server.whatsapp_webhook_receive(_inbound("9444400004"))
+        conv = await _conv("9444400004")
+        await server.update_whatsapp_conversation(
+            conv["id"], WhatsAppConversationUpdate(assigned_to="Ravi", division="Furniture"), user=ADMIN)
+        task = await server.whatsapp_conversation_task(
+            conv["id"], WhatsAppTaskCreate(title="  Send the sofa catalogue  ", due_date="2026-11-12", due_time="11:00",
+                                           remind_minutes=15), user=ADMIN)
+        assert task["title"] == "Send the sofa catalogue" and task["due_date"] == "2026-11-12"
+        assert task["ref_type"] == "lead" and task["ref"] == "l4"
+        assert task["assigned_to"] == "Ravi" and task["division"] == "Furniture"
+        assert task["whatsapp_conversation_id"] == conv["id"]
+        assert task["status"] == "Pending" and task["done"] is False and task["remind_minutes"] == 15
+        assert task["category"] != "Follow-up"          # never the lead's own single follow-up task
+        assert task["tenant_id"] == "acme" and task["created_by"] == "Admin"
+        stored = await server.db.tasks.find_one({"id": task["id"]}, {"_id": 0})
+        assert stored["linked_entity_name"] == "Deepa Iyer"
+    asyncio.run(run())
+
+
+def test_follow_up_task_needs_a_title_and_a_real_time():
+    async def run():
+        await server.whatsapp_webhook_receive(_inbound("9444400005"))
+        conv = await _conv("9444400005")
+        with pytest.raises(HTTPException) as e:
+            await server.whatsapp_conversation_task(conv["id"], WhatsAppTaskCreate(title="   "), user=ADMIN)
+        assert e.value.status_code == 400
+        with pytest.raises(HTTPException) as e:
+            await server.whatsapp_conversation_task(
+                conv["id"], WhatsAppTaskCreate(title="Call back", due_time="half past"), user=ADMIN)
+        assert e.value.status_code == 400
+        assert await server.db.tasks.count_documents({}) == 0
+    asyncio.run(run())
+
+
+def test_conversation_actions_stay_inside_the_tenant_and_the_role():
+    OTHER = {"id": "u3", "tenant_id": "globex", "name": "Globex Admin", "role": "admin"}
+
+    async def run():
+        await server.whatsapp_webhook_receive(_inbound("9444400006"))
+        conv = await _conv("9444400006")
+        for call in (server.whatsapp_conversation_to_lead(conv["id"], WhatsAppConvertToLead(), user=OTHER),
+                     server.whatsapp_conversation_task(conv["id"], WhatsAppTaskCreate(title="x"), user=OTHER)):
+            with pytest.raises(HTTPException) as e:
+                await call
+            assert e.value.status_code == 404
+        # whatsapp alone is not enough: making a lead or a task needs that module's own create grant
+        await server.db.roles.insert_one({"id": "r2", "tenant_id": "acme", "permissions": [
+            {"module": "whatsapp", "view": True, "create": True, "edit": True}]})
+        inbox_only = {"id": "u8", "tenant_id": "acme", "name": "Inbox Only", "role": "user", "role_id": "r2"}
+        for call in (server.whatsapp_conversation_to_lead(conv["id"], WhatsAppConvertToLead(), user=inbox_only),
+                     server.whatsapp_conversation_task(conv["id"], WhatsAppTaskCreate(title="x"), user=inbox_only)):
+            with pytest.raises(HTTPException) as e:
+                await call
+            assert e.value.status_code == 403
+        assert await server.db.leads.count_documents({}) == 0 and await server.db.tasks.count_documents({}) == 0
     asyncio.run(run())
