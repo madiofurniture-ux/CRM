@@ -72,6 +72,7 @@ import tally
 import workflow_rules as wf
 import tally_import as ti
 import quote_pdf as qpdf
+import quote_xlsx as qxlsx
 import delivery_challans as dcx
 import hashlib
 import hmac
@@ -3897,7 +3898,7 @@ def _builder_lines(quote: dict, preset: dict, settings: dict) -> tuple[list, dic
                                    if terms_text else [])
 
 
-async def _branded_builder_pdf(quote: dict, user: dict) -> bytes:
+async def _branded_builder_pdf(quote: dict, user: dict, render=None) -> bytes:
     # The quote's own division layout (catalogue / finish / openings / …) —
     # a Quote Builder quote is still a Furniture, MAP or D&W quote, so it
     # prints the same per-division table the Quote Workspace does, not a
@@ -3912,7 +3913,7 @@ async def _branded_builder_pdf(quote: dict, user: dict) -> bytes:
     office = await _get_settings(user)
     customer = await _quote_customer(quote, user)
     return await asyncio.to_thread(
-        qpdf.render, quote=quote, lines=lines, totals=totals, summary={}, preset=preset, office=office,
+        render or qpdf.render, quote=quote, lines=lines, totals=totals, summary={}, preset=preset, office=office,
         customer=customer, tenant_id=tenancy.tenant_of(user), terms=terms, extras=extras)
 
 
@@ -3927,7 +3928,8 @@ async def _quote_customer(quote: dict, user: dict) -> dict | None:
     return customer
 
 
-async def _branded_quote_pdf(quote: dict, lines: list, user: dict) -> bytes:
+async def _branded_quote_pdf(quote: dict, lines: list, user: dict, render=None) -> bytes:
+    """The quotation as a document: the PDF by default, or whatever `render` makes of the same data (quote_xlsx)."""
     settings = await _quote_settings(user)
     preset = await _quote_preset_for(quote, user, settings)
     if quote.get("print_layout") in quotation_templates.PRINT_LAYOUTS:
@@ -3959,34 +3961,55 @@ async def _branded_quote_pdf(quote: dict, lines: list, user: dict) -> bytes:
     office = await _get_settings(user)
     printed = {**quote, "quote_no": _quote_display_no(quote)}
     return await asyncio.to_thread(
-        qpdf.render, quote=printed, lines=view["lines"], totals=totals, summary=view["summary"],
+        render or qpdf.render, quote=printed, lines=view["lines"], totals=totals, summary=view["summary"],
         preset=preset, office=office, customer=customer, tenant_id=tenancy.tenant_of(user), terms=terms,
         schedule=view["payment_schedule"])
 
 
-@api.get("/quotes/{quote_id}/pdf")
-async def quote_pdf(quote_id: str, user: dict = Depends(get_current_user)):
+async def _quote_document(quote_id: str, user: dict, render=None) -> tuple:
+    """(quote, bytes) of a quotation in its division's branded layout: the PDF, or with `render` another format
+    made from exactly the same data."""
     quote = await _quote_or_404(quote_id, user)
-    tenant = await db.tenants.find_one({"id": tenancy.tenant_of(user)}, {"_id": 0}) or {}
     version = int(quote.get("version") or 1)
     lines = [lc.calc_line(dict(l)) for l in await _quote_lines(quote_id, user)
              if int(l.get("version") or 1) == version]
     if not lines and quote.get("sections"):
-        pdf_bytes = await _branded_builder_pdf(quote, user)
-    else:
-        if not lines:
-            # Old flat lines, or Quotations-form lines saved before they became priced lines (name / unit_price).
-            lines = [lc.calc_line({"description": i.get("description") or i.get("name", ""), "w": i.get("w", 0),
-                                   "h": i.get("h", 0), "qty": i.get("qty", 1),
-                                   "rate": i.get("rate") if i.get("rate") is not None else
-                                   lc.money(i.get("unit_price")) * (1 - min(max(lc.money(i.get("discount_pct")), 0), 100) / 100),
-                                   "sku": i.get("sku", ""), "version": version})
-                     for i in quote.get("line_items") or []]
-        pdf_bytes = await _branded_quote_pdf(quote, lines, user)
+        return quote, await _branded_builder_pdf(quote, user, render)
+    if not lines:
+        # Old flat lines, or Quotations-form lines saved before they became priced lines (name / unit_price).
+        lines = [lc.calc_line({"description": i.get("description") or i.get("name", ""), "w": i.get("w", 0),
+                               "h": i.get("h", 0), "qty": i.get("qty", 1),
+                               "rate": i.get("rate") if i.get("rate") is not None else
+                               lc.money(i.get("unit_price")) * (1 - min(max(lc.money(i.get("discount_pct")), 0), 100) / 100),
+                               "sku": i.get("sku", ""), "version": version})
+                 for i in quote.get("line_items") or []]
+    return quote, await _branded_quote_pdf(quote, lines, user, render)
+
+
+def _quote_file_name(quote: dict) -> str:
+    return re.sub(r'[\\/:*?"<>|\s]+', "-", _quote_display_no(quote) or "quote").strip("-") or "quote"
+
+
+@api.get("/quotes/{quote_id}/pdf")
+async def quote_pdf(quote_id: str, user: dict = Depends(get_current_user)):
+    quote, pdf_bytes = await _quote_document(quote_id, user)
     return Response(
         content=pdf_bytes, media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="{quote.get("quote_no", "quote")}.pdf"'},
     )
+
+
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+@api.get("/quotes/{quote_id}/xlsx")
+async def quote_xlsx_export(quote_id: str, user: dict = Depends(get_current_user)):
+    """The quotation as an Excel workbook: the same header, line table, totals, payment schedule and terms as
+    the PDF, with the amounts as numbers. Same access as the PDF (the quotes grant, own / team scope, the Role's
+    divisions); the manufacturer's rate and landing prices are in neither."""
+    quote, body = await _quote_document(quote_id, user, qxlsx.render)
+    return Response(content=body, media_type=XLSX_MEDIA_TYPE,
+                    headers={"Content-Disposition": f'attachment; filename="{_quote_file_name(quote)}.xlsx"'})
 
 
 def _is_form_line(item) -> bool:

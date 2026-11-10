@@ -10,7 +10,7 @@ import AttachmentPanel from "@/components/AttachmentPanel";
 import ProductPicker, { StockSplit, rateFromMrp } from "@/components/ProductPicker";
 import useStockCheck from "@/lib/useStockCheck";
 import ProductGallery from "@/components/ProductGallery";
-import { downloadPdf } from "@/lib/pdf";
+import PdfPreviewModal from "@/components/PdfPreviewModal";
 import api, { formatApiError } from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import { shrinkImage } from "@/lib/image";
@@ -26,6 +26,8 @@ export default function QuoteWorkspace() {
   const nav = useNavigate();
   const { user } = useAuth();
   const [ws, setWs] = useState(null);
+  // Preview first: the quotation is shown as it will print, then saved as a PDF or an Excel workbook.
+  const [exporting, setExporting] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [pipeline, setPipeline] = useState(null);
   const [tab, setTab] = useState("lines");
@@ -199,10 +201,6 @@ export default function QuoteWorkspace() {
     catch { toast.error("Couldn't change the layout"); }
   };
 
-  const getPdf = async () => {
-    try { await downloadPdf(`/quotes/${id}/pdf`, `Quotation ${ws?.quote?.quote_no || id}`); }
-    catch { toast.error("Couldn't build the PDF"); }
-  };
 
   // discount: { discount } in rupees or { discount_pct } as % of the subtotal.
   const saveTotal = async (discount, transport, tax_pct) => {
@@ -258,7 +256,8 @@ export default function QuoteWorkspace() {
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <span className="hidden md:inline-flex mr-1"><DivisionLogo division={q.division} className="h-7" /></span>
             <span className="hidden sm:inline-flex"><StageBadge stage={q.derived_status} /></span>
-            <button onClick={getPdf} className="btn-ghost" data-testid="quote-pdf" aria-label="PDF"><FileDown size={14} /><span className="hidden sm:inline"> PDF</span></button>
+            <button onClick={() => setExporting(true)} className="btn-ghost" data-testid="quote-pdf" aria-label="Preview and export"
+                    title="Preview the quotation, then download it as PDF or Excel"><FileDown size={14} /><span className="hidden sm:inline"> Preview / Export</span></button>
             <button onClick={revise} disabled={busy} className="btn-ghost disabled:opacity-60" aria-label="Revise"><GitBranch size={14} /><span className="hidden sm:inline"> Revise</span></button>
             {ws.sale ? (
               <button onClick={() => nav(`/sales?q=${encodeURIComponent(ws.sale.sale_no || "")}`)} className="btn-primary" data-testid="quote-open-sale"
@@ -270,6 +269,10 @@ export default function QuoteWorkspace() {
             )}
           </div>
         } />
+      {exporting && (
+        <PdfPreviewModal path={`/quotes/${id}/pdf`} excelPath={`/quotes/${id}/xlsx`}
+                         filename={`Quotation ${q.display_no || q.quote_no || id}`} onClose={() => setExporting(false)} />
+      )}
       <div className="p-3 sm:p-6 space-y-4" data-testid="quote-workspace">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           <button onClick={() => nav("/quotes")} className="text-[var(--ink-2)] inline-flex items-center gap-1"><ChevronLeft size={14} /> All deals</button>

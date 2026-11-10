@@ -630,3 +630,84 @@ def test_doors_and_windows_prints_section_and_finish_as_on_its_quotation():
         assert "Section: CPHN REGULAR" in text and "Finish: Akzonobel Coating" in text
         assert "Section Company:" not in text and "Color Type:" not in text
     run(go())
+
+
+# ---------- Export: the quotation as an Excel workbook, from the same data as the PDF ----------
+
+def _sheet(body: bytes):
+    import io
+    import openpyxl
+    return openpyxl.load_workbook(io.BytesIO(body)).active
+
+
+def _cells(ws) -> list:
+    return [[v for v in row if v not in (None, "")] for row in ws.iter_rows(values_only=True)]
+
+
+def test_excel_export_carries_each_divisions_table_and_the_pdfs_totals():
+    async def go():
+        await _quote("Furniture")
+        await _line("q1", description="Sofa", qty=1, rate=480000, discount_pct=30, model_no="MFWC", specs={"colour": "Tan"})
+        await _line("q1", description="Chair", qty=6, rate=28000)
+        resp = await server.quote_xlsx_export("q1", user=ADMIN)
+        assert resp.media_type == server.XLSX_MEDIA_TYPE and resp.headers["content-disposition"].endswith('.xlsx"')
+        rows = _cells(_sheet(resp.body))
+        assert ["Sl No", "Product Picture", "Model Number", "Colour / Finish", "Description", "Unit Price", "Qty", "Amount",
+                "Disc %", "After Discount"] in rows
+        assert [1, "MFWC", "Tan", "Sofa", 480000, 1, 480000, 30, 336000] in rows       # numbers, not text
+        assert ["Sub Total", 648000] in rows and ["After Discount", 504000] in rows
+        assert ["GST @ 18%", 90720] in rows and ["TOTAL", 594720] in rows
+        assert any(r and str(r[0]).startswith("16. All disputes") for r in rows)       # the terms, numbered
+        # the rows between table and total are the PDF's own, so the two can't disagree
+        ws = await server.quote_workspace("q1", user=ADMIN)
+        preset = qt.division_preset("madio", "Furniture")
+        expect = quote_pdf.totals_rows(ws["quote"], {**ws["totals"], "list_total": ws["discounts"]["list_total"]}, preset, True)
+        assert [[label, amount] for label, amount, _ in expect if amount is not None] == \
+            [r for r in rows if r and r[0] in {label for label, _, _ in expect}]
+
+        await _quote("MAP", qid="q2")
+        await _line("q2", description="GBR wall", qty=113, rate=220, specs={"finish": "Cimento - WS", "colour": "Pending"})
+        rows = _cells(_sheet((await server.quote_xlsx_export("q2", user=ADMIN)).body))
+        assert ["Sl No", "Product Picture", "Finish", "Description", "Rate (₹/Sft)", "Area (Sft)", "Amount (₹)"] in rows
+        assert [1, "Cimento - WS\nColour code: Pending", "GBR wall", 220, 113, 24860] in rows
+        assert ["GST (18%) Extra"] in rows and ["GRAND TOTAL", 24860] in rows          # before GST, as the PDF says
+
+        await _quote("D&W", qid="q3")
+        await _line("q3", dim_unit="mm", w=2440, h=1830, qty=2, rate=2635, specs={"pattern": "2 Track 2 Shutter"})
+        sheet = _sheet((await server.quote_xlsx_export("q3", user=ADMIN)).body)
+        rows = _cells(sheet)
+        assert rows[0] == ["|| Shree Ganeshaya Namah ||"] and sheet.page_setup.orientation == "landscape"
+        assert ["S.No", "Typology", "Description of Goods", "Width (mm)", "Height (mm)", "Sft", "Qty", "Total Sft",
+                "Rate (₹/Sft)", "Amount (₹)"] in rows
+        assert ["NET AMOUNT PAYABLE (₹)", 308500] in rows
+    run(go())
+
+
+def test_excel_export_keeps_the_pdfs_access_rules_and_hides_landing_prices():
+    async def go():
+        await _quote("D&W")
+        await _line("q1", dim_unit="mm", w=1800, h=1200, qty=1, cost_rate=1075, rate_auto=True)
+        body = (await server.quote_xlsx_export("q1", user=ADMIN)).body
+        flat = [v for row in _cells(_sheet(body)) for v in row]
+        assert 1720 in flat and 1075 not in flat                    # the customer rate; never the MFG rate
+        with pytest.raises(HTTPException) as e:                     # another company's quotation
+            await server.quote_xlsx_export("q1", user=OTHER)
+        assert e.value.status_code == 404
+    run(go())
+
+
+def test_excel_export_places_a_lines_picture():
+    import base64
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 30), (200, 30, 30)).save(buf, format="PNG")
+    src = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+    async def go():
+        await _quote("Furniture")
+        await _line("q1", description="Sofa", qty=1, rate=1000, image_url=src)
+        await _line("q1", description="No picture", qty=1, rate=1000)
+        sheet = _sheet((await server.quote_xlsx_export("q1", user=ADMIN)).body)
+        assert len(sheet._images) == 1
+    run(go())

@@ -102,6 +102,25 @@ MADIO Furniture's quotation gives every line a unit price, a discount and "After
 - The Quotations form keeps a line's discount when it saves the line again; form lines sent with
   `discount_pct` are stored the same way.
 
+## Preview, then export as PDF or Excel (2026-11-10)
+
+The workspace's **Preview / Export** button (and the Quote Builder's Preview) opens the quotation as it will
+print, with **Download PDF** and **Download Excel** in the same window (`components/PdfPreviewModal.jsx`).
+
+- **Preview:** the PDF from `GET /quotes/{id}/pdf`, drawn page by page with the self-hosted PDF.js
+  (`lib/pdfjs.js`), so it also shows on a phone, where a browser will not display a PDF inside a page. If
+  PDF.js cannot load, the browser's own viewer is used. Nothing is saved until a download is pressed.
+- **Excel:** `GET /quotes/{id}/xlsx` (`backend/quote_xlsx.py`) builds a workbook from exactly the data the PDF
+  is built from (`_quote_document(quote_id, user, render)`): who it is for, the division's own line table,
+  totals, project summary, payment schedule, highlights, terms, bank details. Amounts are numbers, pictures a
+  line carries are placed in the sheet, the heading row repeats when printed, and wide tables print landscape.
+  The rows between the table and the amount payable come from `quote_pdf.totals_rows`, shared by both, so the
+  PDF and the workbook cannot disagree.
+- **Access** is the PDF's: the quotes grant, own / team scope and the Role's divisions (`_quote_or_404`). The
+  manufacturer's rate and landing prices are in neither file.
+- The PDF is the copy for the customer (logo, layout). The workbook is for the team's own working; it carries
+  no logo.
+
 ## Totals follow the lines
 
 `_refresh_quote_totals` re-totals a line-priced quotation and stores the result:
