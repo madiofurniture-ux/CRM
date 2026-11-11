@@ -91,7 +91,9 @@ TENANT_COLLECTIONS = {
     "projects", "payments", "stock_movements", "customers", "activities",
     "settings", "workflows", "attendance", "vendors", "floors",
     # Flows (flows.py): definitions and their run log.
-    "flows", "flow_runs",
+    "flows", "flow_runs", "rr_cursors",
+    # Approval processes (approvals.py, docs/APPROVALS.md): definitions and the requests sent through them.
+    "approval_processes", "approval_requests",
     # Goods receipts (docs/STOCK_FLOW.md): one per issued purchase order, Expected -> Received.
     "goods_receipts",
     # Stock counts (stock_counts.py, docs/STOCK_FLOW.md): Draft -> Counted -> Approved, variances to the ledger.

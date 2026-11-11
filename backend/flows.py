@@ -26,13 +26,21 @@ import workflow_rules as wf
 EVENT_TRIGGERS = ("created", "updated", "stage_enter", "field_changed")
 SCHEDULED_TRIGGERS = ("date_relative", "stage_stale")
 TRIGGERS = EVENT_TRIGGERS + SCHEDULED_TRIGGERS
-STEP_TYPES = ("create_task", "alert_user", "set_field", "assign_owner", "notify_customer", "wait")
+STEP_TYPES = ("create_task", "alert_user", "set_field", "set_stage", "update_related", "assign_owner",
+              "notify_customer", "decision", "submit_for_approval", "wait")
 OPERATORS = ("equals", "not_equals", "contains", "gt", "gte", "lt", "lte", "is_empty", "is_not_empty")
 NO_VALUE_OPS = ("is_empty", "is_not_empty")
 MAX_FLOWS = 50
 MAX_CONDITIONS = 10
 MAX_STEPS = 10
 MAX_WAIT_DAYS = 90
+# A Decision (if / else) holds up to this many branches, each with up to this many steps. A branch can't hold a wait
+# or another Decision, so one run is always a short, flat list.
+MAX_BRANCHES = 5
+MAX_BRANCH_STEPS = 5
+MAX_POOL = 20
+# One save can start flows that move a record's stage, which starts more flows. Stop the chain here.
+MAX_CHAIN_DEPTH = 3
 # A scheduled flow catches up on days the server was down, but not forever.
 CATCH_UP_DAYS = 3
 
@@ -48,10 +56,24 @@ STEP_LABELS = {
     "create_task": "Create a task",
     "alert_user": "Alert a teammate",
     "set_field": "Set a field",
+    "set_stage": "Move to a stage",
+    "update_related": "Update a related record",
     "assign_owner": "Assign the owner",
     "notify_customer": "Message the customer (WhatsApp)",
+    "decision": "Decision (if / else)",
+    "submit_for_approval": "Submit for approval",
     "wait": "Wait N days",
 }
+# What a Decision branch (and an approval's finishing actions) may hold: everything except a wait or another Decision.
+BRANCH_STEP_TYPES = tuple(k for k in STEP_TYPES if k not in ("wait", "decision"))
+ASSIGN_MODES = ("user", "round_robin")
+# "Update a related record": the record this one points at (its link field) and the kind of record it is.
+RELATED_TARGETS = {
+    "customer": ("customer", "customer_id"), "project": ("project", "project_id"), "lead": ("lead", "lead_id"),
+    "quote": ("quote", "quote_id"), "sale": ("sale", "sale_id"),
+}
+RELATED_LABELS = {"customer": "Customer", "project": "Project", "lead": "Lead", "quote": "Quotation",
+                  "sale": "Sales Order"}
 OPERATOR_LABELS = {
     "equals": "is", "not_equals": "is not", "contains": "contains",
     "gt": ">", "gte": "≥", "lt": "<", "lte": "≤",
@@ -87,6 +109,15 @@ def date_fields(entity: str) -> list[str]:
                                         or f["key"] in ("next_follow_up",))]
 
 
+def related_options(entity: str) -> list[str]:
+    """The kinds of record this entity points at (it carries the link field and isn't that kind itself)."""
+    model = wf.ENTITY_MODELS.get(entity)
+    if not model:
+        return []
+    return [k for k, (target, link) in RELATED_TARGETS.items()
+            if target != entity and link in model.model_fields and target in tenancy.ENTITY_COLLECTION]
+
+
 def entity_meta(entity: str, stages: list) -> dict:
     """Everything the builder needs to offer valid choices for one entity."""
     return {
@@ -95,6 +126,9 @@ def entity_meta(entity: str, stages: list) -> dict:
         "fields": wf.field_catalog(entity), "date_fields": date_fields(entity),
         "stages": [{"key": s["key"], "label": s["label"]} for s in stages],
         "owner_field": wf.OWNER_FIELD.get(entity, ""),
+        "related": [{"key": k, "label": RELATED_LABELS[k],
+                     "fields": [f for f in wf.field_catalog(RELATED_TARGETS[k][0]) if f["settable"]]}
+                    for k in related_options(entity)],
     }
 
 
@@ -107,12 +141,15 @@ def builder_meta() -> dict:
         "message_templates": sorted(notifications.EVENTS),
         "priorities": list(wf.TASK_PRIORITIES),
         "limits": {"flows": MAX_FLOWS, "conditions": MAX_CONDITIONS, "steps": MAX_STEPS,
-                   "wait_days": MAX_WAIT_DAYS},
+                   "wait_days": MAX_WAIT_DAYS, "branches": MAX_BRANCHES, "branch_steps": MAX_BRANCH_STEPS,
+                   "pool": MAX_POOL},
+        "branch_steps": list(BRANCH_STEP_TYPES),
+        "assign_modes": [{"key": "user", "label": "One person"}, {"key": "round_robin", "label": "Take turns (round robin)"}],
     }
 
 
 # ── validation ─────────────────────────────────────────────────────────────
-def validate_flow(raw: Any, stages: list) -> dict:
+def validate_flow(raw: Any, stages: list, approval_ids: Optional[set] = None) -> dict:
     """Normalise a flow definition from the builder. Raises ValueError with a
     message fit to show the person building it."""
     if not isinstance(raw, dict):
@@ -152,23 +189,7 @@ def validate_flow(raw: Any, stages: list) -> dict:
         trigger["field"] = field
         trigger["offset_days"] = _int(t.get("offset_days"), "Days before/after", -365, 365)
 
-    conds_raw = raw.get("conditions") or []
-    if not isinstance(conds_raw, list):
-        raise ValueError("conditions must be a list")
-    if len(conds_raw) > MAX_CONDITIONS:
-        raise ValueError(f"At most {MAX_CONDITIONS} conditions")
-    conditions = []
-    for c in conds_raw:
-        if not isinstance(c, dict):
-            raise ValueError("Each condition must be an object")
-        field = str(c.get("field") or "")
-        if field not in catalog and field != "stage":
-            raise ValueError(f"Unknown field '{field}' in a condition")
-        op = str(c.get("op") or "equals")
-        if op not in OPERATORS:
-            raise ValueError(f"Unknown comparison '{op}'")
-        conditions.append({"field": field, "op": op,
-                           "value": "" if op in NO_VALUE_OPS else _s(c.get("value"), 200)})
+    conditions = validate_conditions(raw.get("conditions"), catalog)
     match = "any" if raw.get("match") == "any" else "all"
 
     steps_raw = raw.get("steps") or []
@@ -176,7 +197,7 @@ def validate_flow(raw: Any, stages: list) -> dict:
         raise ValueError("Add at least one step")
     if len(steps_raw) > MAX_STEPS:
         raise ValueError(f"At most {MAX_STEPS} steps")
-    steps = [_validate_step(s, i, entity, catalog) for i, s in enumerate(steps_raw, 1)]
+    steps = [_validate_step(s, i, entity, catalog, stages, approval_ids) for i, s in enumerate(steps_raw, 1)]
     if steps[-1]["type"] == "wait":
         raise ValueError("A flow can't end with a wait; add the step to run after it")
 
@@ -188,11 +209,37 @@ def validate_flow(raw: Any, stages: list) -> dict:
     }
 
 
-def _validate_step(raw: Any, i: int, entity: str, catalog: dict) -> dict:
+def validate_conditions(raw: Any, catalog: dict) -> list:
+    """Field comparisons, shared by flows, decision branches and approval entry conditions."""
+    raw = raw or []
+    if not isinstance(raw, list):
+        raise ValueError("conditions must be a list")
+    if len(raw) > MAX_CONDITIONS:
+        raise ValueError(f"At most {MAX_CONDITIONS} conditions")
+    out = []
+    for c in raw:
+        if not isinstance(c, dict):
+            raise ValueError("Each condition must be an object")
+        field = str(c.get("field") or "")
+        if field not in catalog and field != "stage":
+            raise ValueError(f"Unknown field '{field}' in a condition")
+        op = str(c.get("op") or "equals")
+        if op not in OPERATORS:
+            raise ValueError(f"Unknown comparison '{op}'")
+        out.append({"field": field, "op": op, "value": "" if op in NO_VALUE_OPS else _s(c.get("value"), 200)})
+    return out
+
+
+def _validate_step(raw: Any, i: int, entity: str, catalog: dict, stages: Optional[list] = None,
+                   approval_ids: Optional[set] = None, label: str = "", allowed: Optional[tuple] = None) -> dict:
+    """One step. `stages` lets Move-to-a-stage check its target; `approval_ids` (when given) lets
+    Submit-for-approval check its process exists. `allowed` narrows the kinds (branches, approval actions)."""
+    label = label or f"Step {i}"
     if not isinstance(raw, dict):
-        raise ValueError(f"Step {i} must be an object")
+        raise ValueError(f"{label} must be an object")
     kind = raw.get("type")
-    label = f"Step {i}"
+    if allowed is not None and kind not in allowed:
+        raise ValueError(f"{label}: this step can't be used here")
     if kind in ("create_task", "set_field", "notify_customer"):
         # Same shape and checks as a workflow automation action.
         return wf._validate_action(raw, label, catalog, entity)
@@ -207,13 +254,105 @@ def _validate_step(raw: Any, i: int, entity: str, catalog: dict) -> dict:
     if kind == "assign_owner":
         if not wf.OWNER_FIELD.get(entity):
             raise ValueError(f"{label}: this record type has no owner field")
+        mode = str(raw.get("mode") or "user")
+        if mode not in ASSIGN_MODES:
+            raise ValueError(f"{label}: pick one person or take turns")
+        if mode == "round_robin":
+            pool = []
+            for u in raw.get("users") or []:
+                u = _s(u, 120)
+                if u and u not in pool:
+                    pool.append(u)
+            if len(pool) < 2:
+                raise ValueError(f"{label}: pick at least two people to take turns")
+            if len(pool) > MAX_POOL:
+                raise ValueError(f"{label}: at most {MAX_POOL} people take turns")
+            return {"type": kind, "mode": mode, "users": pool}
         user = _s(raw.get("user"), 120)
         if not user:
             raise ValueError(f"{label}: pick who becomes the owner")
-        return {"type": kind, "user": user}
+        return {"type": kind, "mode": "user", "user": user}
+    if kind == "set_stage":
+        stage = tenancy.stage_key(raw.get("stage") or "")
+        if stages is not None and stage not in {s["key"] for s in stages}:
+            raise ValueError(f"{label}: pick the stage to move the record to")
+        if not stage:
+            raise ValueError(f"{label}: pick the stage to move the record to")
+        return {"type": kind, "stage": stage}
+    if kind == "update_related":
+        rel = str(raw.get("related") or "")
+        if rel not in related_options(entity):
+            raise ValueError(f"{label}: pick which related record to change")
+        target = RELATED_TARGETS[rel][0]
+        field = str(raw.get("field") or "")
+        info = {f["key"]: f for f in wf.field_catalog(target)}.get(field)
+        if not info or not info["settable"]:
+            raise ValueError(f"{label}: that field can't be set on a {RELATED_LABELS[rel]}")
+        value = raw.get("value")
+        if info["type"] == "bool":
+            value = str(value).strip().lower() in ("true", "yes", "1") if not isinstance(value, bool) else value
+        else:
+            value = _s(value, 500)
+        return {"type": kind, "related": rel, "field": field, "value": value}
+    if kind == "submit_for_approval":
+        pid = _s(raw.get("process_id"), 64)
+        if not pid:
+            raise ValueError(f"{label}: pick the approval process")
+        if approval_ids is not None and pid not in approval_ids:
+            raise ValueError(f"{label}: that approval process doesn't exist for this record type")
+        return {"type": kind, "process_id": pid}
+    if kind == "decision":
+        branches_raw = raw.get("branches") or []
+        if not isinstance(branches_raw, list) or not branches_raw:
+            raise ValueError(f"{label}: add at least one branch")
+        if len(branches_raw) > MAX_BRANCHES:
+            raise ValueError(f"{label}: at most {MAX_BRANCHES} branches")
+        branches = []
+        for j, b in enumerate(branches_raw, 1):
+            if not isinstance(b, dict):
+                raise ValueError(f"{label}, branch {j} must be an object")
+            conds = validate_conditions(b.get("conditions"), catalog)
+            if not conds:
+                raise ValueError(f"{label}, branch {j}: add a condition (the else path catches everything else)")
+            branches.append({
+                "name": _s(b.get("name"), 80) or f"Branch {j}", "conditions": conds,
+                "match": "any" if b.get("match") == "any" else "all",
+                "steps": _branch_steps(b.get("steps"), f"{label}, branch {j}", entity, catalog, stages, approval_ids),
+            })
+        return {"type": kind, "name": _s(raw.get("name"), 80), "branches": branches,
+                "else_steps": _branch_steps(raw.get("else_steps"), f"{label}, otherwise", entity, catalog, stages,
+                                            approval_ids)}
     if kind == "wait":
         return {"type": kind, "days": _int(raw.get("days"), f"{label}: wait days", 1, MAX_WAIT_DAYS)}
     raise ValueError(f"{label}: step type must be one of {', '.join(STEP_LABELS.values())}")
+
+
+def _branch_steps(raw: Any, label: str, entity: str, catalog: dict, stages: Optional[list],
+                  approval_ids: Optional[set]) -> list:
+    raw = raw or []
+    if not isinstance(raw, list) or len(raw) > MAX_BRANCH_STEPS:
+        raise ValueError(f"{label}: at most {MAX_BRANCH_STEPS} steps")
+    return [_validate_step(s, k, entity, catalog, stages, approval_ids, label=f"{label}, step {k}",
+                           allowed=BRANCH_STEP_TYPES) for k, s in enumerate(raw, 1)]
+
+
+def validate_step(raw: Any, label: str, entity: str, catalog: dict, stages: Optional[list],
+                  allowed: Optional[tuple] = None, approval_ids: Optional[set] = None) -> dict:
+    """A single step checked outside a flow (an approval process's finishing actions)."""
+    return _validate_step(raw, 0, entity, catalog, stages, approval_ids, label=label, allowed=allowed)
+
+
+def pick_branch(step: dict, record: dict, stage_field: str = "stage") -> Optional[dict]:
+    """The first branch of a Decision whose conditions hold for this record, else None (-> the else path)."""
+    for b in step.get("branches") or []:
+        if conditions_met(b, record, stage_field):
+            return b
+    return None
+
+
+def round_robin_pick(pool: list, counter: int) -> str:
+    """`counter` is the 1-based count of assignments so far including this one."""
+    return pool[(max(int(counter), 1) - 1) % len(pool)] if pool else ""
 
 
 # ── conditions ─────────────────────────────────────────────────────────────

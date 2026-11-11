@@ -78,6 +78,8 @@ import delivery_challans as dcx
 import hashlib
 import hmac
 import secrets
+import contextvars
+import approvals as approvalslib
 import flows as flowlib
 import analytics as an
 import expenses as ex
@@ -1600,7 +1602,7 @@ ALL_MODULE_IDS = [
     # Routed pages that were never listed here, so every tenant (admins
     # included) got "No access" on them.
     "audit-trail", "data-health", "discussions", "record-chain", "data-check", "greetings",
-    "whatsapp", "staff-import",
+    "whatsapp", "staff-import", "approvals",
 ]
 
 # Entity/branding config layered onto a tenant doc — additive fields, not a
@@ -1621,7 +1623,7 @@ RETIRED_MODULE_IDS = {"requirements", "configurator"}
 # Every module id added after seen_modules tracking began goes in this tuple.
 MODULES_ADDED_AFTER_TRACKING = ("calls", "analytics", "expenses", "pnl", "flows", "go-live",
                                 "audit-trail", "data-health", "discussions", "record-chain", "forms",
-                                "data-check", "greetings", "whatsapp", "staff-import")
+                                "data-check", "greetings", "whatsapp", "staff-import", "approvals")
 MODULES_BEFORE_SEEN_TRACKING = [m for m in ALL_MODULE_IDS if m not in MODULES_ADDED_AFTER_TRACKING]
 
 
@@ -1972,6 +1974,8 @@ async def _stage_history_and_rules(collection: str, before_stage, record: dict, 
 # ── Flows (flows.py): tenant-built multi-step automations ─────────────────
 FLOW_SCHEDULE_EVERY_S = 600       # scheduled flows are checked every 10 minutes
 _last_flow_schedule = 0.0
+# How many flow-started stage moves deep this save is (flows.MAX_CHAIN_DEPTH stops A -> B -> A loops).
+_FLOW_DEPTH: contextvars.ContextVar = contextvars.ContextVar("flow_depth", default=0)
 
 
 def _flow_engine_user(tenant_id: str) -> dict:
@@ -1986,6 +1990,9 @@ async def run_flows(collection: str, before: dict, record: dict, user: dict, *,
     """Start every active event-triggered flow this save matches. Never raises."""
     entity = tenancy.COLLECTION_ENTITY.get(collection)
     if not entity or not record or not record.get("id"):
+        return
+    if _FLOW_DEPTH.get() >= flowlib.MAX_CHAIN_DEPTH:
+        logger.warning(f"Flows stopped: chain deeper than {flowlib.MAX_CHAIN_DEPTH} ({collection}/{record.get('id')})")
         return
     try:
         defs = await db.flows.find(tenancy.scope(
@@ -2024,18 +2031,8 @@ async def _continue_flow_run(flow: dict, run: dict, record: dict, user: dict) ->
     owned = tenancy.scope({"id": record["id"]}, collection, user)
     steps = flow.get("steps") or []
     now_steps, resume_index, wait_days = flowlib.split_at_wait(steps, int(run.get("next_step") or 0))
-    log, failed = list(run.get("log") or []), False
-    stage_label = str(record.get(tenancy.stage_field(entity)) or "")
-    for step in now_steps:
-        try:
-            log.append({"at": now_iso(), "step": flowlib.STEP_LABELS.get(step["type"], step["type"]),
-                        "result": await _run_flow_step(step, entity, collection, owned, record, stage_label, user),
-                        "ok": True})
-        except Exception as e:
-            failed = True
-            log.append({"at": now_iso(), "step": flowlib.STEP_LABELS.get(step["type"], step["type"]),
-                        "result": str(e)[:300], "ok": False})
-            logger.warning(f"Flow step failed ({flow.get('name')}/{step.get('type')}): {e}")
+    log = list(run.get("log") or [])
+    failed = await _run_steps_logged(now_steps, entity, collection, owned, record, user, log)
     upd = {"log": log[-50:], "updated_at": now_iso()}
     if resume_index is not None:
         from datetime import timedelta as _td
@@ -2047,6 +2044,100 @@ async def _continue_flow_run(flow: dict, run: dict, record: dict, user: dict) ->
         upd.update(status="failed" if failed else "completed", next_step=len(steps), finished_at=now_iso())
     await db.flow_runs.update_one(tenancy.scope({"id": run["id"]}, "flow_runs", user), {"$set": upd})
     return {**run, **upd}
+
+
+async def _run_steps_logged(steps: list, entity: str, collection: str, owned: dict, record: dict, user: dict,
+                            log: list, *, prefix: str = "") -> bool:
+    """Run steps in order, adding one log line per step (a Decision logs the branch it took, then that branch's
+    steps). A failing step is logged and the rest still run. Returns True when any step failed."""
+    failed = False
+    stage_field = tenancy.stage_field(entity)
+    for step in steps:
+        name = prefix + flowlib.STEP_LABELS.get(step["type"], step["type"])
+        try:
+            if step["type"] == "decision":
+                branch = flowlib.pick_branch(step, record, stage_field)
+                title = branch["name"] if branch else "Otherwise"
+                log.append({"at": now_iso(), "step": name + (f" ({step['name']})" if step.get("name") else ""),
+                            "result": f"took '{title}'", "ok": True})
+                sub = (branch or {}).get("steps") if branch else step.get("else_steps")
+                if await _run_steps_logged(sub or [], entity, collection, owned, record, user, log,
+                                           prefix=f"{prefix}{title} › "):
+                    failed = True
+                continue
+            result = await _run_flow_step(step, entity, collection, owned, record,
+                                          str(record.get(stage_field) or ""), user)
+            log.append({"at": now_iso(), "step": name, "result": result, "ok": True})
+        except Exception as e:
+            failed = True
+            log.append({"at": now_iso(), "step": name, "result": str(e)[:300], "ok": False})
+            logger.warning(f"Flow step failed ({entity}/{step.get('type')}): {e}")
+    return failed
+
+
+async def _flow_pick_round_robin(entity: str, pool: list, user: dict) -> str:
+    """The next person in the pool, in turn, skipping accounts that are switched off. One counter per company and
+    pool, moved with a single atomic update so two saves at once never get the same person."""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    active = {u["name"] async for u in db.users.find({"tenant_id": tid, "name": {"$in": pool},
+                                                       "active": {"$ne": False}}, {"_id": 0, "name": 1})}
+    key = f"{entity}:{'|'.join(sorted(pool))}"
+    for _ in range(len(pool)):
+        cur = await db.rr_cursors.find_one_and_update(
+            tenancy.scope({"key": key}, "rr_cursors", user), {"$inc": {"n": 1}},
+            upsert=True, return_document=ReturnDocument.AFTER, projection={"_id": 0})
+        pick = flowlib.round_robin_pick(pool, int(cur.get("n") or 1))
+        if pick in active:
+            return pick
+    return ""
+
+
+async def _flow_move_stage(entity: str, collection: str, owned: dict, record: dict, stage_key: str,
+                           user: dict) -> str:
+    """Move the record to a stage the way a person would: through the company's own stage rules (allowed next
+    stages, required fields, the reason a lost deal needs). A move those rules refuse is skipped, never forced.
+    The move starts the stage's automations and flows, to a limited depth."""
+    stages, _ = await workflow_for(entity, user)
+    match = tenancy.resolve_stage(stages, stage_key)
+    if not match:
+        return f"skipped: no stage '{stage_key}' any more"
+    field = tenancy.stage_field(entity)
+    before_stage = record.get(field)
+    prev = tenancy.resolve_stage(stages, str(before_stage or ""))
+    if prev and prev["key"] == match["key"]:
+        return f"already at {match['label']}"
+    change = {field: match["label"]}
+    try:
+        await validate_stage(collection, change, user, record)
+    except HTTPException as e:
+        d = e.detail
+        return "skipped: " + str(d.get("message") if isinstance(d, dict) else d)
+    before = {k: v for k, v in record.items() if k != "_id"}
+    await db[collection].update_one(owned, {"$set": change})
+    record.update(change)
+    token = _FLOW_DEPTH.set(_FLOW_DEPTH.get() + 1)
+    try:
+        await run_stage_automation(collection, before_stage, record, user, before=before)
+    finally:
+        _FLOW_DEPTH.reset(token)
+    return f"moved to {match['label']}"
+
+
+async def _flow_update_related(step: dict, entity: str, record: dict, user: dict) -> str:
+    target, link = flowlib.RELATED_TARGETS[step["related"]]
+    label = flowlib.RELATED_LABELS[step["related"]]
+    rid = str(record.get(link) or "")
+    if not rid:
+        return f"skipped: no {label.lower()} linked"
+    coll = tenancy.ENTITY_COLLECTION[target]
+    rel_owned = tenancy.scope({"id": rid}, coll, user)
+    rel = await db[coll].find_one(rel_owned, {"_id": 0, "id": 1})
+    if not rel:
+        return f"skipped: the linked {label.lower()} was not found"
+    await db[coll].update_one(rel_owned, {"$set": {step["field"]: step["value"], "updated_at": now_iso()}})
+    await record_activity(target, rid, "automation", user, after={step["field"]: step["value"]},
+                          note=f"{step['field']} set by automation from {tenancy.ENTITY_LABELS.get(entity, entity)}")
+    return f"{label} {step['field']} set to {step['value']}"
 
 
 async def _run_flow_step(step: dict, entity: str, collection: str, owned: dict, record: dict,
@@ -2065,12 +2156,34 @@ async def _run_flow_step(step: dict, entity: str, collection: str, owned: dict, 
         tenancy.stamp(task, "tasks", user)
         await db.tasks.insert_one(dict(task))
         return f"task '{task['title']}' for {task['assigned_to'] or 'unassigned'}"
-    if kind in ("set_field", "assign_owner"):
+    if kind == "set_field" or (kind == "assign_owner" and step.get("mode") != "round_robin"):
         field = step["field"] if kind == "set_field" else wf.OWNER_FIELD[entity]
         value = step["value"] if kind == "set_field" else step["user"]
         await db[collection].update_one(owned, {"$set": {field: value}})
         record[field] = value
         return f"{field} set to {value}"
+    if kind == "assign_owner":
+        pick = await _flow_pick_round_robin(entity, step["users"], user)
+        if not pick:
+            return "skipped: none of the people in the rotation can take it"
+        field = wf.OWNER_FIELD[entity]
+        await db[collection].update_one(owned, {"$set": {field: pick}})
+        record[field] = pick
+        return f"{field} set to {pick} (turn)"
+    if kind == "set_stage":
+        return await _flow_move_stage(entity, collection, owned, record, step["stage"], user)
+    if kind == "update_related":
+        return await _flow_update_related(step, entity, record, user)
+    if kind == "submit_for_approval":
+        process = await db.approval_processes.find_one(
+            tenancy.scope({"id": step["process_id"], "entity": entity}, "approval_processes", user), {"_id": 0})
+        if not process or not process.get("active", True):
+            return "skipped: that approval process is not available"
+        try:
+            req = await _approval_submit(process, entity, record, user, "Submitted by a flow")
+        except ValueError as e:
+            return f"skipped: {e}"
+        return f"sent for approval to {', '.join(e['name'] for e in req['eligible'])}"
     if kind == "notify_customer":
         phone = wf.record_phone(record)
         if not phone:
@@ -2209,8 +2322,10 @@ async def _flow_or_404(flow_id: str, user: dict) -> dict:
 async def _validated_flow(payload: dict, user: dict) -> dict:
     entity = str((payload or {}).get("entity") or "")
     stages = (await workflow_for(entity, user))[0] if entity in tenancy.ENTITY_COLLECTION else []
+    approval_ids = {p["id"] async for p in db.approval_processes.find(
+        tenancy.scope({"entity": entity}, "approval_processes", user), {"_id": 0, "id": 1})}
     try:
-        return flowlib.validate_flow(payload, stages)
+        return flowlib.validate_flow(payload, stages, approval_ids)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -2290,6 +2405,18 @@ async def flow_runs_list(flow_id: str = "", status: str = "", limit: int = 100,
         .sort("started_at", -1).to_list(max(1, min(int(limit or 100), 500)))
 
 
+def _dry_run_step(step: dict, record: dict, stage_field: str) -> str:
+    label = flowlib.STEP_LABELS[step["type"]]
+    if step["type"] != "decision":
+        return label
+    branch = flowlib.pick_branch(step, record, stage_field)
+    if branch:
+        inner = ", ".join(flowlib.STEP_LABELS[x["type"]] for x in branch["steps"]) or "nothing"
+        return f"{label} → '{branch['name']}': {inner}"
+    inner = ", ".join(flowlib.STEP_LABELS[x["type"]] for x in step.get("else_steps") or []) or "nothing"
+    return f"{label} → otherwise: {inner}"
+
+
 @api.post("/flows/{flow_id}/test")
 async def flow_test(flow_id: str, payload: dict, user: dict = Depends(require_admin)):
     """Dry run against one record: would the conditions pass, and what would
@@ -2309,7 +2436,7 @@ async def flow_test(flow_id: str, payload: dict, user: dict = Depends(require_ad
             "checks": checks,
             "scheduled_key": flowlib.scheduled_fire_key(flow, rec, _ist_today(), stage_field)
             if flow["trigger"]["type"] in flowlib.SCHEDULED_TRIGGERS else None,
-            "steps": [flowlib.STEP_LABELS[s["type"]] for s in flow.get("steps") or []]}
+            "steps": [_dry_run_step(s, rec, stage_field) for s in flow.get("steps") or []]}
 
 
 @api.post("/flows/run-scheduled")
@@ -2319,6 +2446,397 @@ async def flows_run_scheduled(user: dict = Depends(require_admin)):
     if not tid:
         raise HTTPException(status_code=403, detail="No company on this account")
     return await run_scheduled_flows(tenant_id=tid)
+
+
+# ---------- Approval processes (approvals.py, docs/APPROVALS.md) ----------
+# A process is built by an administrator (Flows -> Approval processes). Anyone who can see a record may send it
+# for approval; the people the current step names decide it in the Approvals inbox, one step at a time. When the
+# last step approves (or any step rejects) the process's own actions run: move the stage, set a field, update a
+# related record, make a task ... through the same step runner the flows use.
+async def _users_named(names: list, tid: str) -> list:
+    return await db.users.find({"tenant_id": tid, "name": {"$in": names}, "active": {"$ne": False}},
+                               {"_id": 0, "id": 1, "name": 1, "reports_to": 1, "role": 1}).to_list(200)
+
+
+async def _manager_of(person: dict, tid: str) -> list:
+    boss = person.get("reports_to") if person else ""
+    if not boss:
+        return []
+    row = await db.users.find_one({"tenant_id": tid, "id": boss, "active": {"$ne": False}},
+                                  {"_id": 0, "id": 1, "name": 1})
+    return [row] if row else []
+
+
+async def _approvers_for(approver: dict, entity: str, record: dict, submitter: dict) -> tuple[list, str]:
+    """([{id, name}], note) — who may decide a step. Nobody found falls back to the administrators, and the note
+    says so, so a step never becomes a dead end."""
+    tid = tenancy.tenant_of(submitter) or "__no_tenant__"
+    kind = approver.get("type")
+    people: list = []
+    if kind == "user":
+        people = await _users_named([approver.get("user", "")], tid)
+    elif kind == "role":
+        people = await db.users.find({"tenant_id": tid, "role_id": approver.get("role_id"), "active": {"$ne": False}},
+                                     {"_id": 0, "id": 1, "name": 1}).to_list(200)
+    elif kind == "submitter_manager":
+        me = await db.users.find_one({"tenant_id": tid, "id": submitter.get("id")}, {"_id": 0, "reports_to": 1})
+        people = await _manager_of(me or {}, tid)
+    elif kind == "owner_manager":
+        owner_field = wf.OWNER_FIELD.get(entity)
+        owners = await _users_named([str(record.get(owner_field) or "")], tid) if owner_field else []
+        people = await _manager_of(owners[0], tid) if owners else []
+    elif kind == "admin":
+        people = await db.users.find({"tenant_id": tid, "role": "admin", "active": {"$ne": False}},
+                                     {"_id": 0, "id": 1, "name": 1}).to_list(50)
+    note = ""
+    if not people:
+        people = await db.users.find({"tenant_id": tid, "role": "admin", "active": {"$ne": False}},
+                                     {"_id": 0, "id": 1, "name": 1}).to_list(50)
+        note = f"No one was found for '{approvalslib.APPROVER_LABELS.get(kind, kind)}', so the administrators were asked."
+    seen, out = set(), []
+    for p in people:
+        if p["id"] not in seen:
+            seen.add(p["id"])
+            out.append({"id": p["id"], "name": p["name"]})
+    return out, note
+
+
+async def _approval_tasks(req: dict, eligible: list, user: dict, step_name: str) -> None:
+    """A task for each person who may decide, so the request shows in their Daily Planner."""
+    for person in eligible:
+        task = {
+            "id": new_id(), "title": f"Approve: {req['record_title'] or req['entity']} ({req['process_name']})",
+            "assigned_to": person["name"], "category": "Approval", "priority": "High", "done": False,
+            "status": "Open", "due_date": _ist_today().isoformat(), "created_at": now_iso(),
+            "ref": req["record_id"], "ref_type": req["entity"], "approval_request_id": req["id"],
+            "notes": f"{step_name or 'Approval'} — submitted by {req['submitted_by']}. Decide it in Approvals.",
+            "created_by": req["submitted_by"],
+        }
+        stamp_fy(task, "tasks")
+        tenancy.stamp(task, "tasks", user)
+        await db.tasks.insert_one(task)
+
+
+async def _close_approval_tasks(req_id: str, user: dict) -> None:
+    await db.tasks.update_many(
+        tenancy.scope({"approval_request_id": req_id, "done": {"$ne": True}}, "tasks", user),
+        {"$set": {"done": True, "status": "Completed", "completed_at": now_iso(), "updated_at": now_iso()}})
+
+
+async def _approval_submit(process: dict, entity: str, record: dict, user: dict, comment: str) -> dict:
+    """Start a request for one record. Raises ValueError (fit to show) when it can't be sent."""
+    if not process.get("active", True):
+        raise ValueError("That approval process is switched off.")
+    if process.get("entity") != entity:
+        raise ValueError("That approval process is for a different kind of record.")
+    if await db.approval_requests.find_one(tenancy.scope(
+            {"record_id": record["id"], "entity": entity, "status": "pending"}, "approval_requests", user)):
+        raise ValueError("This record is already waiting for approval.")
+    if not approvalslib.entry_met(process, record, tenancy.stage_field(entity)):
+        raise ValueError("This record doesn't meet the conditions for this approval.")
+    eligible, note = await _approvers_for(process["steps"][0]["approver"], entity, record, user)
+    if not eligible:
+        raise ValueError("No one is set up to approve this. Ask an administrator to check the process.")
+    req = approvalslib.new_request(process, record=record, entity=entity, submitter=user, comment=comment,
+                                   now=now_iso(), eligible=eligible, notes=[note] if note else [])
+    req["record_updated_at"] = str(record.get("updated_at") or "")
+    tenancy.stamp(req, "approval_requests", user)
+    await db.approval_requests.insert_one(dict(req))
+    req.pop("_id", None)
+    await _approval_tasks(req, eligible, user, req["steps"][0].get("name", ""))
+    await record_activity(entity, record["id"], "approval", user,
+                          note=f"Sent for approval ({process.get('name')}) to {', '.join(e['name'] for e in eligible)}")
+    return req
+
+
+def _approval_view(req: dict, user: dict) -> dict:
+    out = {k: v for k, v in req.items() if k not in ("tenant_id", "on_approve", "on_reject")}
+    out["progress"] = approvalslib.progress(req)
+    out["can_decide"] = approvalslib.may_decide(req, user)
+    out["can_recall"] = approvalslib.may_recall(req, user)
+    out["step_name"] = ((req.get("steps") or [{}])[min(int(req.get("step_index") or 0),
+                                                       max(len(req.get("steps") or []) - 1, 0))]).get("name", "")
+    return out
+
+
+def _approval_actor(tid: str, decider: str, process: str) -> dict:
+    """Finishing actions run as the automation engine in the company, named for who decided."""
+    return {**_flow_engine_user(tid), "name": f"{decider} (approval: {process})"[:120]}
+
+
+async def _run_approval_actions(req: dict, outcome: str, decider: dict) -> dict:
+    entity = req["entity"]
+    collection = tenancy.ENTITY_COLLECTION[entity]
+    tid = req.get("tenant_id") or tenancy.tenant_of(decider)
+    actor = _approval_actor(tid, decider.get("name", ""), req.get("process_name", ""))
+    owned = tenancy.scope({"id": req["record_id"]}, collection, actor)
+    record = await db[collection].find_one(owned, {"_id": 0})
+    log: list = []
+    if not record:
+        return {"action_log": [{"at": now_iso(), "step": "Actions", "result": "skipped: the record no longer exists",
+                                "ok": False}], "actions_failed": True}
+    steps = req.get("on_approve" if outcome == "approved" else "on_reject") or []
+    failed = await _run_steps_logged(steps, entity, collection, owned, record, actor, log)
+    return {"action_log": log[-30:], "actions_failed": failed}
+
+
+async def _approval_or_404(req_id: str, user: dict) -> dict:
+    req = await db.approval_requests.find_one(tenancy.scope({"id": req_id}, "approval_requests", user), {"_id": 0})
+    if not req:
+        raise HTTPException(status_code=404, detail="Approval request not found")
+    return req
+
+
+async def _process_or_404(pid: str, user: dict) -> dict:
+    doc = await db.approval_processes.find_one(tenancy.scope({"id": pid}, "approval_processes", user), {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Approval process not found")
+    return doc
+
+
+async def _validated_process(payload: dict, user: dict) -> dict:
+    entity = str((payload or {}).get("entity") or "")
+    stages = (await workflow_for(entity, user))[0] if entity in tenancy.ENTITY_COLLECTION else []
+    role_ids = {r["id"] for r in await _roles_for(user)}
+    try:
+        return approvalslib.validate_process(payload, stages, role_ids)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+def _process_view(doc: dict) -> dict:
+    return {**doc, "summary": approvalslib.process_summary(doc)}
+
+
+@api.get("/approval-processes/meta")
+async def approval_processes_meta(user: dict = Depends(require_admin)):
+    roles = [{"id": r["id"], "name": r.get("name", "")} for r in await _roles_for(user)]
+    return {**approvalslib.builder_meta(), "roles": roles}
+
+
+@api.get("/approval-processes")
+async def approval_processes_list(user: dict = Depends(require_admin)):
+    rows = await db.approval_processes.find(tenancy.scope({}, "approval_processes", user), {"_id": 0}) \
+        .sort("created_at", -1).to_list(approvalslib.MAX_PROCESSES)
+    return [_process_view(r) for r in rows]
+
+
+@api.post("/approval-processes")
+async def approval_process_create(payload: dict, user: dict = Depends(require_admin)):
+    if await db.approval_processes.count_documents(tenancy.scope({}, "approval_processes", user)) \
+            >= approvalslib.MAX_PROCESSES:
+        raise HTTPException(status_code=400, detail=f"At most {approvalslib.MAX_PROCESSES} approval processes")
+    doc = await _validated_process({**(payload or {}), "id": ""}, user)
+    doc.update(created_at=now_iso(), updated_at=now_iso(), created_by=user.get("name", ""), request_count=0)
+    tenancy.stamp(doc, "approval_processes", user)
+    await db.approval_processes.insert_one(dict(doc))
+    doc.pop("_id", None)
+    await record_activity("approval_process", doc["id"], "create", user, note=f"Approval process '{doc['name']}' created")
+    return _process_view(doc)
+
+
+@api.put("/approval-processes/{pid}")
+async def approval_process_update(pid: str, payload: dict, user: dict = Depends(require_admin)):
+    existing = await _process_or_404(pid, user)
+    doc = await _validated_process({**existing, **(payload or {}), "id": pid}, user)
+    doc.update(updated_at=now_iso(), updated_by=user.get("name", ""))
+    owned = tenancy.scope({"id": pid}, "approval_processes", user)
+    await db.approval_processes.update_one(owned, {"$set": doc})
+    await record_activity("approval_process", pid, "update", user, note=f"Approval process '{doc['name']}' edited")
+    return _process_view(await db.approval_processes.find_one(owned, {"_id": 0}))
+
+
+@api.post("/approval-processes/{pid}/toggle")
+async def approval_process_toggle(pid: str, payload: dict, user: dict = Depends(require_admin)):
+    await _process_or_404(pid, user)
+    owned = tenancy.scope({"id": pid}, "approval_processes", user)
+    await db.approval_processes.update_one(
+        owned, {"$set": {"active": bool((payload or {}).get("active")), "updated_at": now_iso()}})
+    return _process_view(await db.approval_processes.find_one(owned, {"_id": 0}))
+
+
+@api.delete("/approval-processes/{pid}")
+async def approval_process_delete(pid: str, user: dict = Depends(require_admin)):
+    """Requests already sent keep going: each carries a copy of its steps and actions."""
+    doc = await _process_or_404(pid, user)
+    await db.approval_processes.delete_one(tenancy.scope({"id": pid}, "approval_processes", user))
+    await record_activity("approval_process", pid, "delete", user, note=f"Approval process '{doc.get('name')}' deleted")
+    return {"ok": True}
+
+
+async def _approvable_record(entity: str, record_id: str, user: dict) -> tuple[dict, str]:
+    """The record, if this person may see it (their Role's module, scope and divisions)."""
+    module = approvalslib.ENTITY_MODULE.get(entity)
+    if not module or entity not in tenancy.ENTITY_COLLECTION:
+        raise HTTPException(status_code=404, detail="That kind of record can't be sent for approval")
+    roles = await _require_permission(module, "view", user)
+    collection = tenancy.ENTITY_COLLECTION[entity]
+    rec = await db[collection].find_one(tenancy.scope({"id": record_id}, collection, user), {"_id": 0})
+    if not rec:
+        raise HTTPException(status_code=404, detail="Record not found")
+    _require_division(rec, user, roles, module)
+    owners = await _scope_owners(user, roles, module)
+    owner_field = wf.OWNER_FIELD.get(entity)
+    if owners is not None and owner_field and rec.get(owner_field) not in owners:
+        raise HTTPException(status_code=404, detail="Record not found")
+    return rec, collection
+
+
+@api.get("/approvals/record/{entity}/{record_id}")
+async def approvals_for_record(entity: str, record_id: str, user: dict = Depends(get_current_user)):
+    """What the record's page shows: its approval history, and the processes it could be sent through now."""
+    rec, _ = await _approvable_record(entity, record_id, user)
+    reqs = await db.approval_requests.find(
+        tenancy.scope({"record_id": record_id, "entity": entity}, "approval_requests", user), {"_id": 0}) \
+        .sort("submitted_at", -1).to_list(20)
+    pending = next((r for r in reqs if r["status"] == "pending"), None)
+    procs = await db.approval_processes.find(
+        tenancy.scope({"entity": entity, "active": True}, "approval_processes", user), {"_id": 0}).to_list(30)
+    stage_field = tenancy.stage_field(entity)
+    available = []
+    for p in procs:
+        met = approvalslib.entry_met(p, rec, stage_field)
+        available.append({"id": p["id"], "name": p["name"], "description": p.get("description", ""),
+                          "steps": [s["name"] for s in p["steps"]], "can_submit": met and not pending,
+                          "why": "" if met else "This record doesn't meet the conditions."})
+    return {"requests": [_approval_view(r, user) for r in reqs], "pending": bool(pending), "processes": available}
+
+
+@api.post("/approvals/submit")
+async def approval_submit(payload: dict, user: dict = Depends(get_current_user)):
+    entity = str((payload or {}).get("entity") or "")
+    rec, _ = await _approvable_record(entity, str((payload or {}).get("record_id") or ""), user)
+    process = await db.approval_processes.find_one(tenancy.scope(
+        {"id": str((payload or {}).get("process_id") or ""), "entity": entity}, "approval_processes", user), {"_id": 0})
+    if not process:
+        raise HTTPException(status_code=404, detail="Approval process not found")
+    try:
+        req = await _approval_submit(process, entity, rec, user, str((payload or {}).get("comment") or ""))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await db.approval_processes.update_one(tenancy.scope({"id": process["id"]}, "approval_processes", user),
+                                           {"$inc": {"request_count": 1}})
+    return _approval_view(req, user)
+
+
+@api.get("/approvals/mine")
+async def approvals_mine(view: str = "waiting", status: str = "", limit: int = 200,
+                         user: dict = Depends(get_current_user)):
+    """view: waiting (I may decide them now) | submitted (I sent them) | all (mine, in any role; an administrator
+    sees the company's). status narrows to pending / approved / rejected / recalled."""
+    uid = user.get("id")
+    q: dict
+    if view == "waiting":
+        q = {"status": "pending", "eligible.id": uid}
+    elif view == "submitted":
+        q = {"submitted_by_id": uid}
+    elif user.get("role") == "admin":
+        q = {}
+    else:
+        q = {"$or": [{"eligible.id": uid}, {"submitted_by_id": uid}, {"history.by_id": uid}]}
+    if status in approvalslib.STATUSES and view != "waiting":
+        q["status"] = status
+    rows = await db.approval_requests.find(tenancy.scope(q, "approval_requests", user), {"_id": 0}) \
+        .sort("submitted_at", -1).to_list(max(1, min(int(limit or 200), 500)))
+    # Which records were edited after they were sent: the decision may no longer be about what was submitted.
+    by_coll: dict = {}
+    for r in rows:
+        if r["status"] == "pending":
+            by_coll.setdefault(tenancy.ENTITY_COLLECTION.get(r["entity"], ""), []).append(r["record_id"])
+    seen: dict = {}
+    for coll, ids in by_coll.items():
+        if not coll:
+            continue
+        async for d in db[coll].find(tenancy.scope({"id": {"$in": ids}}, coll, user), {"_id": 0, "id": 1, "updated_at": 1}):
+            seen[d["id"]] = str(d.get("updated_at") or "")
+    out = []
+    for r in rows:
+        v = _approval_view(r, user)
+        if r["status"] == "pending":
+            v["record_missing"] = r["record_id"] not in seen
+            v["edited_since"] = bool(r.get("record_updated_at")) and seen.get(r["record_id"], "") not in (
+                "", r.get("record_updated_at"))
+        out.append(v)
+    return out
+
+
+@api.get("/approvals/count")
+async def approvals_count(user: dict = Depends(get_current_user)):
+    n = await db.approval_requests.count_documents(
+        tenancy.scope({"status": "pending", "eligible.id": user.get("id")}, "approval_requests", user))
+    return {"waiting": n}
+
+
+@api.post("/approvals/{req_id}/decide")
+async def approval_decide(req_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    req = await _approval_or_404(req_id, user)
+    if req["status"] != "pending":
+        raise HTTPException(status_code=409, detail="This request has already been decided.")
+    if not approvalslib.may_decide(req, user):
+        raise HTTPException(status_code=403, detail="This step isn't waiting for you.")
+    decision = str((payload or {}).get("decision") or "")
+    comment = str((payload or {}).get("comment") or "")
+    entity = req["entity"]
+    collection = tenancy.ENTITY_COLLECTION[entity]
+    record = await db[collection].find_one(tenancy.scope({"id": req["record_id"]}, collection, user), {"_id": 0})
+    if not record:
+        upd = approvalslib.recall(req, {"role": "admin", "id": user.get("id"), "name": user.get("name")},
+                                  "The record no longer exists.", now_iso())
+        await db.approval_requests.update_one(tenancy.scope({"id": req_id}, "approval_requests", user),
+                                              {"$set": upd})
+        await _close_approval_tasks(req_id, user)
+        raise HTTPException(status_code=409, detail="The record no longer exists, so the request was closed.")
+    next_eligible, note = None, ""
+    step = int(req.get("step_index") or 0)
+    if decision == "approve" and step + 1 < len(req["steps"]):
+        next_eligible, note = await _approvers_for(req["steps"][step + 1]["approver"], entity, record,
+                                                   {"id": req["submitted_by_id"], "tenant_id": req.get("tenant_id")})
+        if not next_eligible:
+            raise HTTPException(status_code=400, detail="No one is set up for the next step. Ask an administrator.")
+    try:
+        upd = approvalslib.decide(req, user, decision, comment, now_iso(), next_eligible)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if decision == "approve" and user.get("id") == req.get("submitted_by_id"):
+        upd["history"][-1]["self_approved"] = True
+    if note:
+        upd["notes"] = list(upd.get("notes") or []) + [note]
+    # One writer wins: a second click, or someone else deciding at the same moment, finds the step already moved.
+    res = await db.approval_requests.update_one(
+        tenancy.scope({"id": req_id, "status": "pending", "step_index": step}, "approval_requests", user),
+        {"$set": {k: upd[k] for k in ("status", "step_index", "eligible", "history", "finished_at", "notes")}})
+    if not res.matched_count:
+        raise HTTPException(status_code=409, detail="This request has already been decided.")
+    await _close_approval_tasks(req_id, user)
+    if upd["status"] == "pending":
+        await _approval_tasks(upd, upd["eligible"], user, upd["steps"][upd["step_index"]].get("name", ""))
+    else:
+        extra = await _run_approval_actions({**upd, "tenant_id": req.get("tenant_id")}, upd["status"], user)
+        await db.approval_requests.update_one(tenancy.scope({"id": req_id}, "approval_requests", user),
+                                              {"$set": extra})
+        upd.update(extra)
+    await record_activity(entity, req["record_id"], "approval", user,
+                          note=f"{req.get('process_name')}: {upd['history'][-1]['action']}"
+                               + (f" — {comment.strip()}" if comment.strip() else ""))
+    return _approval_view({**req, **upd}, user)
+
+
+@api.post("/approvals/{req_id}/recall")
+async def approval_recall(req_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    req = await _approval_or_404(req_id, user)
+    try:
+        upd = approvalslib.recall(req, user, str((payload or {}).get("comment") or ""), now_iso())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    res = await db.approval_requests.update_one(
+        tenancy.scope({"id": req_id, "status": "pending"}, "approval_requests", user),
+        {"$set": {k: upd[k] for k in ("status", "eligible", "history", "finished_at")}})
+    if not res.matched_count:
+        raise HTTPException(status_code=409, detail="This request has already been decided.")
+    await _close_approval_tasks(req_id, user)
+    await record_activity(req["entity"], req["record_id"], "approval", user,
+                          note=f"{req.get('process_name')}: recalled")
+    return _approval_view({**req, **upd}, user)
 
 
 def _require_workflow_entity(entity: str):

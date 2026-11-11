@@ -25,7 +25,7 @@ export const ITEM_FLAG = {
 // setup) come after. A person only sees the sections they can open, so an accounts login gets My Day → Accounts.
 // `ids` fixes the order inside a section (most used first). Every page is in exactly one section.
 export const SECTIONS = [
-  { id: "today", label: "My Day", ids: ["dashboard", "daily-planner", "start-here"] },
+  { id: "today", label: "My Day", ids: ["dashboard", "daily-planner", "start-here", "approvals"] },
   { id: "sell", label: "Sales", ids: ["leads", "store-walk", "quotes", "quote-followups", "visitors", "calls", "whatsapp",
     "customers", "architects", "pipeline", "quote-builder"] },
   { id: "orders", label: "Orders & Delivery", ids: ["sales", "delivery-challans", "projects", "dwsurvey", "service",

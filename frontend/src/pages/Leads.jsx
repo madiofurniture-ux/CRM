@@ -11,6 +11,7 @@ import AttachmentPanel from "@/components/AttachmentPanel";
 import LinkedTasksPanel from "@/components/LinkedTasksPanel";
 import StageProgressBar from "@/components/StageProgressBar";
 import StagePath from "@/components/StagePath";
+import ApprovalBar from "@/components/ApprovalBar";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import { leadLifecycleStages } from "@/lib/lifecycle";
 import CustomerResolver from "@/components/CustomerResolver";
@@ -1084,6 +1085,7 @@ export default function Leads() {
               }} />
               <StagePath wf={lw} value={logLead.stage} record={logLead} canEdit={canEdit}
                          onChange={(stage) => updateStage(logLead, stage)} />
+              <ApprovalBar entity="lead" recordId={logLead.id} />
               {logLead.lost_reason && (
                 <p className="text-sm rounded border border-[var(--color-border)] px-3 py-2" data-testid="lead-lost-reason">
                   <span className="font-medium">Lost: {logLead.lost_reason}</span>

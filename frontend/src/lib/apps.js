@@ -17,7 +17,7 @@ export const APPS = [
   { id: "stock", label: "Stock", blurb: "Inventory and purchasing", color: "#8A5A3B",
     tabs: ["inventory", "stock-ledger", "purchase-orders", "goods-receipts", "stock-counts", "manufacturer-orders", "inv-analytics"] },
   { id: "people", label: "People", blurb: "Your day, attendance and payroll", color: "#C98A1B",
-    tabs: ["daily-planner", "tasks", "work-schedule", "meetplan", "attendance", "payroll", "discussions"] },
+    tabs: ["daily-planner", "approvals", "tasks", "work-schedule", "meetplan", "attendance", "payroll", "discussions"] },
   { id: "insights", label: "Insights", blurb: "Analytics and reports", color: "#5867E8",
     tabs: ["dashboard", "analytics", "sales-tracker", "alerts", "reports", "executive", "record-chain"] },
   { id: "admin", label: "Setup", blurb: "Users, workflows and data", color: "#706E6B",

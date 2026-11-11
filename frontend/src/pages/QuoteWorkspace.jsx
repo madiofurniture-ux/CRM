@@ -11,6 +11,7 @@ import ProductPicker, { StockSplit, rateFromMrp } from "@/components/ProductPick
 import useStockCheck from "@/lib/useStockCheck";
 import ProductGallery from "@/components/ProductGallery";
 import PdfPreviewModal from "@/components/PdfPreviewModal";
+import ApprovalBar from "@/components/ApprovalBar";
 import api, { formatApiError } from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import { shrinkImage } from "@/lib/image";
@@ -292,6 +293,7 @@ export default function QuoteWorkspace() {
           </div>
         )}
         {pipeline && <StageProgressBar stages={pipeline} />}
+        <ApprovalBar entity="quote" recordId={id} />
         {q.moodboard_id && (
           <div className="rounded border border-[var(--border)] bg-[var(--surface-2,#f7f7f7)] px-3 py-2 text-sm" data-testid="quote-from-moodboard">
             Drafted from Architect Studio moodboard{" "}

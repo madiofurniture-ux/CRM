@@ -9,6 +9,7 @@ import PettyCashBurnWidget from "@/components/PettyCashBurnWidget";
 import LinkedTasksPanel from "@/components/LinkedTasksPanel";
 import StageProgressBar from "@/components/StageProgressBar";
 import StagePath from "@/components/StagePath";
+import ApprovalBar from "@/components/ApprovalBar";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import StakeholdersCard from "@/components/StakeholdersCard";
 import ProjectTrackingTab from "@/components/ProjectTrackingTab";
@@ -732,6 +733,7 @@ export default function Projects() {
               </Link>
               <StagePath wf={pw} value={logProject.stage} record={logProject}
                          onChange={(stage) => advanceStage(logProject, stage)} />
+              <ApprovalBar entity="project" recordId={logProject.id} />
               <StageProgressBar stages={projectLifecycleStages(logProject, pnlByProject[logProject.id])} />
               <StakeholdersCard
                 project={logProject}

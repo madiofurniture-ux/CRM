@@ -58,6 +58,7 @@ REVIEWED = {
     ("server.py", "run_scheduled_flows", "flow_runs", "find"): "scheduler: waiting runs, narrowed to a tenant when given",
     # `owned` is the scoped filter returned by the lookup that found the row.
     ("server.py", "_run_flow_step", "<dynamic>", "update_one"): "owned = scoped lookup",
+    ("server.py", "_flow_move_stage", "<dynamic>", "update_one"): "owned = scoped lookup (passed in by the step runner)",
     ("server.py", "_run_rule", "<dynamic>", "update_one"): "owned = scoped lookup",
     ("server.py", "add_to_shortlist", "<dynamic>", "update_one"): "owned from _shortlist_record (scoped)",
     ("server.py", "remove_from_shortlist", "<dynamic>", "update_one"): "owned from _shortlist_record (scoped)",
