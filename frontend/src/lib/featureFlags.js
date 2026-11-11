@@ -11,12 +11,14 @@ const RAW_UI_THEME = (process.env.REACT_APP_UI_THEME || "").trim().toLowerCase()
 export const UI_THEME = RAW_UI_THEME === "baseplate" ? "baseplate" : "light";
 export const IS_LIGHT_THEME = UI_THEME === "light";
 
-// Shell inside the light theme: "modern" (default), "lightning" or "sidebar", see below.
-// "modern" = the grouped, collapsible left sidebar with a global top bar (components/modern/*), the
-// current default. REACT_APP_UI_SHELL=lightning restores the Lightning-style shell, =sidebar the earlier
-// sidebar shell; rebuild after changing it. Pages are the same under every shell.
+// Shell inside the light theme: "lightning" (default), "modern" or "sidebar", see below.
+// "lightning" = the Salesforce Lightning-style shell (components/lightning/*): app launcher, the app's tabs
+// along the top (lib/apps.js), global search; chosen because the staff are Salesforce-trained.
+// REACT_APP_UI_SHELL=modern gives the grouped left sidebar with a global top bar (components/modern/*, the
+// previous default), =sidebar the earlier sidebar shell; rebuild after changing it. Pages are the same
+// under every shell.
 const RAW_SHELL = (process.env.REACT_APP_UI_SHELL || "").trim().toLowerCase();
-export const UI_SHELL = RAW_SHELL === "sidebar" ? "sidebar" : RAW_SHELL === "lightning" ? "lightning" : "modern";
+export const UI_SHELL = RAW_SHELL === "sidebar" ? "sidebar" : RAW_SHELL === "modern" ? "modern" : "lightning";
 export const IS_LIGHTNING = IS_LIGHT_THEME && UI_SHELL === "lightning";
 export const IS_MODERN = IS_LIGHT_THEME && UI_SHELL === "modern";
 

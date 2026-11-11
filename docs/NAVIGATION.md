@@ -56,7 +56,7 @@ What each role sees:
 - **Accounts login:** My Day, then Accounts.
 - **Sales login:** My Day, Sales, Catalogues & Studio, and Orders & Delivery where granted.
 
-The Lightning shell (`REACT_APP_UI_SHELL=lightning`, `lib/apps.js`) uses the same order for its tabs. Its launcher lists Finance second.
+The Lightning shell (the default since 2026-11-12, `lib/apps.js`; `REACT_APP_UI_SHELL=modern` restores the sidebar) uses the same order for its tabs. Its launcher lists Finance second.
 
 ## Screen sizes (`components/modern/*`)
 
