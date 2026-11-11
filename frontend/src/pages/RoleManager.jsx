@@ -122,6 +122,11 @@ export default function RoleManager() {
                   <div>
                     <div className="font-heading font-semibold text-[var(--ink)]">{u.name}</div>
                     <div className="text-xs font-mono text-[var(--ink-3)]">@{u.username}</div>
+                    {u.employee?.designation && (
+                      <div className="text-xs text-[var(--ink-2)]" data-testid={`user-designation-${u.id}`}>
+                        {u.employee.designation}{u.employee.employee_id ? ` · ${u.employee.employee_id}` : ""}
+                      </div>
+                    )}
                   </div>
                 </div>
                 <div className="flex flex-col items-end gap-1">

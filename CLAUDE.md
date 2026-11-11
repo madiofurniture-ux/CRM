@@ -301,6 +301,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   never `updated_at`) for 3 / 7 / 14 days (needs attention / going cold / at risk, `settings` key `going_cold`); a
   lead and its open quotes are one deal; booked or lapsed ones only on request; suggested next step; totals by step,
   owner, division (money once); 90-day lost reasons apart. Follow-ups tab `GoingColdPanel`, Daily Planner `going_cold`.
+- Staff import (`docs/STAFF_IMPORT.md`, Admin → Staff import): reads the Employee Data sheet (helpers never imported;
+  the main table and the ID-number list are joined by name + designation + ID month), previews, then saves
+  `users.employee` (employee ID, designation, birth / joining dates, blood group), makes the Role for each designation
+  if the company has none (`staff_import.ROLE_FOR`; an existing Role is never rewritten) and gives it, and makes
+  logins with a one-time temporary password. A current Role changes only where ticked. `backend/staff_import.py`.
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 

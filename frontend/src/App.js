@@ -75,6 +75,7 @@ const Workflows = lazy(() => import("@/pages/Workflows"));
 const FormBuilder = lazy(() => import("@/pages/FormBuilder"));
 const Flows = lazy(() => import("@/pages/Flows"));
 const GoLiveData = lazy(() => import("@/pages/GoLiveData"));
+const StaffImport = lazy(() => import("@/pages/StaffImport"));
 const DataCheck = lazy(() => import("@/pages/DataCheck"));
 const Greetings = lazy(() => import("@/pages/Greetings"));
 const StartHere = lazy(() => import("@/pages/StartHere"));
@@ -260,6 +261,7 @@ function App() {
           <Route path="/admin/forms" element={<ProtectedRoute page="forms"><Layout><FormBuilder /></Layout></ProtectedRoute>} />
           <Route path="/admin/flows" element={<ProtectedRoute page="flows"><Layout><Flows /></Layout></ProtectedRoute>} />
           <Route path="/admin/go-live" element={<ProtectedRoute page="go-live"><Layout><GoLiveData /></Layout></ProtectedRoute>} />
+          <Route path="/admin/staff-import" element={<ProtectedRoute page="staff-import"><Layout><StaffImport /></Layout></ProtectedRoute>} />
           {/* Start here (docs/GUIDANCE.md) rides grants people already have, so nobody needs re-permissioning. */}
           <Route path="/start" element={<ProtectedRoute page={["dashboard", "leads", "quotes", "visitors", "tasks", "calls", "customers", "attendance", "invoice-gen", "cashbook", "finance-payments", "inventory", "purchase-orders", "projects"]}><Layout><StartHere /></Layout></ProtectedRoute>} />
           <Route path="/admin/data-check" element={<ProtectedRoute page="data-check"><Layout><DataCheck /></Layout></ProtectedRoute>} />

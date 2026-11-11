@@ -2668,6 +2668,27 @@ class WhatsAppReplyCreate(BaseModel):
     text: str
 
 
+class StaffImportRow(BaseModel):
+    """One person on the Staff import screen, as the admin leaves it after the preview. Re-checked by the server."""
+    model_config = ConfigDict(extra="ignore")
+    name: str
+    designation: str
+    employee_id: Optional[str] = ""
+    birth_date: Optional[str] = ""
+    joining_date: Optional[str] = ""
+    blood_group: Optional[str] = ""
+    documents: List[str] = Field(default_factory=list)
+    user_id: Optional[str] = ""           # the account to update ("" = none chosen)
+    apply: bool = False                   # save the profile details on that account
+    set_role: bool = False                # give that account the Role for the designation
+    create_login: bool = False            # no account: make one (with a temporary password) and the Role
+
+
+class StaffImportApply(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    rows: List[StaffImportRow] = Field(default_factory=list, max_length=200)
+
+
 class WhatsAppQuotationSend(BaseModel):
     model_config = ConfigDict(extra="ignore")
     quote_id: str

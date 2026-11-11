@@ -52,6 +52,7 @@ import vendor_catalogue as vcat
 import pictures as picmod
 import po_reader
 import data_check
+import staff_import as si
 import attendance_rules as ar
 import work_schedule as ws
 import stock_flow as stockflow
@@ -121,7 +122,7 @@ from models import (
     TenantBusinessProfile, TenantBusinessProfileUpdate, Division,
     Document, DiscussionCreate, Discussion, DirectMessageCreate,
     WhatsAppNumberCreate, WhatsAppConversationUpdate, WhatsAppConversationLink, WhatsAppReplyCreate,
-    WhatsAppConvertToLead, WhatsAppTaskCreate, WhatsAppQuotationSend,
+    WhatsAppConvertToLead, WhatsAppTaskCreate, WhatsAppQuotationSend, StaffImportRow, StaffImportApply,
 )
 from seed import seed_users
 
@@ -1599,7 +1600,7 @@ ALL_MODULE_IDS = [
     # Routed pages that were never listed here, so every tenant (admins
     # included) got "No access" on them.
     "audit-trail", "data-health", "discussions", "record-chain", "data-check", "greetings",
-    "whatsapp",
+    "whatsapp", "staff-import",
 ]
 
 # Entity/branding config layered onto a tenant doc — additive fields, not a
@@ -1620,7 +1621,7 @@ RETIRED_MODULE_IDS = {"requirements", "configurator"}
 # Every module id added after seen_modules tracking began goes in this tuple.
 MODULES_ADDED_AFTER_TRACKING = ("calls", "analytics", "expenses", "pnl", "flows", "go-live",
                                 "audit-trail", "data-health", "discussions", "record-chain", "forms",
-                                "data-check", "greetings", "whatsapp")
+                                "data-check", "greetings", "whatsapp", "staff-import")
 MODULES_BEFORE_SEEN_TRACKING = [m for m in ALL_MODULE_IDS if m not in MODULES_ADDED_AFTER_TRACKING]
 
 
@@ -17897,6 +17898,205 @@ async def admin_data_check_fix(payload: DataCheckFix, user: dict = Depends(requi
     n = done["architects_created"] + sum(done["customer_links"].values()) + sum(done["architect_links"].values())
     await _audit("data_check_fix", user, f"Data check: {n} change(s) — {done}")
     return {"done": done, "report": await data_check.report(db, user)}
+
+
+# ── Staff import: the Employee Data sheet -> staff profiles and Roles (staff_import.py, docs/STAFF_IMPORT.md) ──
+# Admin only. The preview writes nothing; the save takes the list the admin left on screen, re-checks every row, and
+# records what it changed on the activity trail. The profile lives on the account as `employee`, outside the user
+# models, so an ordinary user form save never changes it.
+_STAFF_IMPORT_LOCKS: dict = {}
+_STAFF_FIELDS = ("employee_id", "designation", "birth_date", "joining_date", "blood_group")
+
+
+async def _staff_people_and_roles(user: dict) -> tuple:
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    users = await db.users.find(
+        {"tenant_id": tid, "active": {"$ne": False}, "shared_login": {"$ne": True}},
+        {"_id": 0, "id": 1, "name": 1, "username": 1, "role": 1, "role_id": 1, "employee": 1}).to_list(500)
+    roles = await db.roles.find({"tenant_id": tid, "active": {"$ne": False}}, {"_id": 0, "id": 1, "name": 1}).to_list(200)
+    return users, roles
+
+
+@api.post("/admin/staff-import/preview")
+async def staff_import_preview(file: Optional[UploadFile] = File(None), extra: str = Form(""),
+                               user: dict = Depends(require_admin)):
+    """What saving would do: every non-helper in the sheet (and anyone added by hand), the account that is theirs,
+    and the Role each designation gets. Writes nothing."""
+    people, helpers, warnings = [], 0, []
+    if file is not None and (file.filename or ""):
+        raw = await _read_capped(file, 5 * 1024 * 1024)
+        try:
+            read = await asyncio.to_thread(si.read_workbook, raw)
+        except si.SheetError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        people, helpers, warnings = read["people"], read["helpers_skipped"], read["warnings"]
+    try:
+        typed = json.loads(extra) if extra.strip() else []
+    except ValueError:
+        raise HTTPException(status_code=400, detail="The people added by hand couldn't be read.")
+    if not isinstance(typed, list) or len(typed) > 50:
+        raise HTTPException(status_code=400, detail="Add up to 50 people by hand.")
+    for raw_person in typed:
+        try:
+            person = si.clean_person(raw_person if isinstance(raw_person, dict) else {})
+        except si.SheetError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if any(si._tokens(person["name"]) == si._tokens(p["name"]) and
+               si._family(person["designation"]) == si._family(p["designation"]) for p in people):
+            warnings.append(f"{person['name']} is already in the sheet, so the one added by hand was left out.")
+            continue
+        people.append(person)
+    if not people:
+        raise HTTPException(status_code=400, detail="Choose the Employee Data sheet, or add a person by hand.")
+    users, roles = await _staff_people_and_roles(user)
+    rows = si.build_plan(people, users, roles)
+    have = {si._plain(r["name"]) for r in roles}
+    role_names = {r["id"]: r.get("name", "") for r in roles}
+    # Every active staff account, so a person the sheet could not be matched to can be pointed at theirs by hand.
+    accounts = sorted(({"id": u["id"], "name": u.get("name", ""), "username": u.get("username", ""),
+                        "role": role_names.get(u.get("role_id") or "", ""), "admin": u.get("role") == "admin"} for u in users),
+                      key=lambda a: a["name"].lower())
+    return {"rows": rows, "accounts": accounts, "helpers_skipped": helpers, "warnings": warnings,
+            "roles_to_create": sorted({r["role"]["name"] for r in rows if r["role"]["name"] and si._plain(r["role"]["name"]) not in have})}
+
+
+def _generated_password(username: str, name: str) -> str:
+    """A temporary password the person must change at first sign-in: 12 letters and digits, no look-alikes."""
+    alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
+    for _ in range(50):
+        pw = "".join(secrets.choice(alphabet) for _ in range(12))
+        if re.search(r"[A-Za-z]", pw) and re.search(r"\d", pw) and not auth_mod.password_problem(pw, username, name):
+            return pw
+    raise HTTPException(status_code=500, detail="Couldn't make a temporary password. Try again.")
+
+
+@api.post("/admin/staff-import/apply")
+async def staff_import_apply(payload: StaffImportApply, user: dict = Depends(require_admin)):
+    """Saves the staff import. Per row: update the chosen account's profile and/or give it the designation's Role,
+    or make a new login. A Role the company lacks is made first (permissions copied from the closest standard Role,
+    see staff_import.ROLE_FOR); one it has is used as it is. Never touches an administrator's Role, an existing
+    password, or anything but the profile and Role. New logins get a temporary password, shown once in the answer."""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    people = []
+    for row in payload.rows:
+        try:
+            people.append((row, si.clean_person(row.model_dump(), "import")))
+        except si.SheetError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    out: dict = {"updated": [], "created": [], "roles_created": [], "skipped": []}
+    async with _tenant_turn(_STAFF_IMPORT_LOCKS, user):
+        roles = await db.roles.find({"tenant_id": tid}, {"_id": 0}).to_list(500)
+        reserved_usernames: set = set()
+
+        async def free_username(name: str) -> str:
+            # Usernames are unique across companies (as in create_user), so each candidate is looked up, never listed.
+            base = si.username_base(name)
+            for n in range(1, 500):
+                candidate = base if n == 1 else f"{base}{n}"
+                if candidate not in reserved_usernames and not await db.users.find_one({"username": candidate}, {"_id": 1}):
+                    reserved_usernames.add(candidate)
+                    return candidate
+            raise HTTPException(status_code=400, detail="Couldn't find a free username.")
+        claimed: set = set()
+
+        async def role_for(designation: str):
+            """(role, why not): the company's Role for a designation, made from the template if it has none."""
+            if designation not in si.ROLE_FOR:
+                return None, f"there is no Role for “{designation}”"
+            found = next((r for r in roles if si._plain(r.get("name")) == si._plain(designation)), None)
+            if found:
+                return (found, "") if found.get("active") is not False else (None, f"the Role “{found['name']}” is switched off")
+            doc = {"id": new_id(), "created_at": now_iso(), "name": designation, "active": True, "divisions": [],
+                   "permissions": si.role_permissions(designation, DEFAULT_ROLES) or []}
+            tenancy.stamp(doc, "roles", user)
+            await db.roles.insert_one(dict(doc))
+            doc.pop("_id", None)
+            roles.append(doc)
+            out["roles_created"].append(designation)
+            return doc, ""
+
+        def merged_profile(existing: dict, person: dict) -> dict:
+            emp = dict(existing or {})
+            for k in _STAFF_FIELDS:
+                if person.get(k):
+                    emp[k] = person[k]
+            if person.get("documents"):
+                emp["documents"] = person["documents"]
+            return emp
+
+        async def id_held_elsewhere(eid: str, user_id: str = "") -> Optional[dict]:
+            if not eid:
+                return None
+            return await db.users.find_one({"tenant_id": tid, "employee.employee_id": eid, "id": {"$ne": user_id}},
+                                           {"_id": 0, "name": 1})
+
+        for row, person in people:
+            who = person["name"]
+            try:
+                if row.user_id and (row.apply or row.set_role):
+                    account = await db.users.find_one({"id": row.user_id, "tenant_id": tid})
+                    if not account or account.get("shared_login") or account.get("active") is False:
+                        out["skipped"].append({"name": who, "reason": "that account isn't one of your active staff"})
+                        continue
+                    if account["id"] in claimed:
+                        out["skipped"].append({"name": who, "reason": "that account was already used for someone else in this list"})
+                        continue
+                    claimed.add(account["id"])
+                    patch, before, after, notes = {}, {}, {}, []
+                    if row.apply:
+                        held = await id_held_elsewhere(person["employee_id"], account["id"])
+                        if held:
+                            out["skipped"].append({"name": who, "reason": f"employee ID {person['employee_id']} already belongs to {held.get('name', 'someone else')}"})
+                            continue
+                        emp = merged_profile(account.get("employee"), person)
+                        if emp != (account.get("employee") or {}):
+                            before["employee"], after["employee"], patch["employee"] = account.get("employee") or {}, emp, emp
+                            notes.append("details")
+                    if row.set_role and account.get("role") != "admin":
+                        role, why = await role_for(person["designation"])
+                        if role is None:
+                            notes.append(f"Role not set: {why}")
+                        elif account.get("role_id") != role["id"]:
+                            before["role_id"], after["role_id"], patch["role_id"] = account.get("role_id", ""), role["id"], role["id"]
+                            notes.append(f"Role {role['name']}")
+                    if patch:
+                        await db.users.update_one({"id": account["id"], "tenant_id": tid}, {"$set": patch})
+                        await record_activity("user", account["id"], "staff_import", user, before=before, after=after,
+                                              note="Staff import: " + ", ".join(notes))
+                        out["updated"].append({"name": account.get("name", who), "changes": notes})
+                    else:
+                        out["skipped"].append({"name": who, "reason": "nothing to change" + (f" ({'; '.join(notes)})" if notes else "")})
+                elif row.create_login and not row.user_id:
+                    held = await id_held_elsewhere(person["employee_id"])
+                    if held:
+                        out["skipped"].append({"name": who, "reason": f"{held.get('name', 'someone')} already has employee ID {person['employee_id']}"})
+                        continue
+                    role, why = await role_for(person["designation"])
+                    if role is None:
+                        out["skipped"].append({"name": who, "reason": f"no login made: {why}"})
+                        continue
+                    username = await free_username(who)
+                    password = _generated_password(username, who)
+                    doc = {
+                        "id": new_id(), "username": username, "name": who, **_temporary_password(password, username, who),
+                        "role": "user", "icon": who[:1].upper(), "color": "#C85A32", "pages": None, "reports_to": "",
+                        "team_id": "", "role_id": role["id"], "phone": "", "email": "", "active": True,
+                        "shared_login": False, "can_view_cost": False, "landing_page": "", "division": "",
+                        "pay_model": "monthly", "base_pay_rate": 0.0, "overtime_eligible": False,
+                        "overtime_rate_multiplier": 1.0, "created_at": now_iso(),
+                        "employee": merged_profile({}, person), "tenant_id": tenancy.tenant_of(user) or DEFAULT_TENANT,
+                    }
+                    await db.users.insert_one(doc)
+                    await record_activity("user", doc["id"], "staff_import", user, after={"role_id": role["id"], "employee": doc["employee"]},
+                                          note="Staff import: login made")
+                    out["created"].append({"name": who, "username": username, "temporary_password": password, "role": role["name"]})
+                else:
+                    out["skipped"].append({"name": who, "reason": "nothing was ticked for this person"})
+            except HTTPException as e:
+                out["skipped"].append({"name": who, "reason": str(e.detail)})
+    await _audit("staff_import", user, f"Staff import: {len(out['updated'])} account(s) updated, {len(out['created'])} login(s) made, "
+                                       f"Roles made: {', '.join(out['roles_created']) or 'none'}, {len(out['skipped'])} skipped")
+    return JSONResponse(content=out, headers={"Cache-Control": "no-store"})
 
 
 @api.post("/admin/go-live/load")
