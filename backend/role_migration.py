@@ -24,7 +24,7 @@ PAGE_TO_MODULE = {
 }
 # Pages that need no Role grant at all: reference screens every signed-in person reads.
 OPEN_PAGES = {"dashboard", "alerts", "attendance", "workflows", "master-data", "business", "custom-fields",
-              "calls-log", "record-chain", "financial-year", "data-centre"}
+              "calls-log", "record-chain", "financial-year", "data-centre", "approvals"}
 # Pages only an administrator may use. Never proposed.
 ADMIN_PAGES = {"roles", "teams", "roles-permissions", "audit-trail", "go-live", "flows", "forms", "staff-import"}
 

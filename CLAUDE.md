@@ -68,6 +68,14 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Flows (tenant-built automations: triggers incl. scheduled, conditions,
   multi-step actions, waits, run log): `backend/flows.py`, "Flows" section of
   `server.py`, `frontend/src/pages/Flows.jsx`. See `docs/FLOWS.md`.
+- Approval processes (`docs/APPROVALS.md`): admin-built sign-off chains per record type (Flows → Approval processes;
+  `backend/approvals.py`, "Approval processes" block of `server.py`, `approval_processes` / `approval_requests`). Up to 5
+  steps (person / Role / submitter's manager / owner's manager / administrator), entry conditions, actions on approve and
+  reject through the flow step runner. Record page `ApprovalBar`, inbox `/items-to-approve` (`pages/Approvals.jsx`, module
+  `approvals`, an open page); one decision wins (409 otherwise); the fixed quote-discount / PO approvals are separate.
+  Flows also gained Decision (if / else), Move to a stage, Update a related record, round-robin owner and Submit for
+  approval (`docs/FLOWS.md`; `components/FlowSteps.jsx`). The GET cache in `lib/api.js` ignores `params`: put query
+  strings in the URL or use `skipCache`.
 - New module ids must also go in `MODULES_ADDED_AFTER_TRACKING` in
   `server.py` (tenants with a saved module list then see them switched on).
 - Delivery go-live (`backend/operations.py`, routes in server.py's "Delivery

@@ -8,7 +8,7 @@ import {
   Layers, Database, Contact, PhoneCall, TrendingUp, Wallet, LineChart, CalendarCheck2, HandCoins,
   LayoutTemplate, CalendarClock, PackageCheck, Footprints, Landmark, ShoppingCart, Factory, MessageSquare, PhoneOutgoing,
   AlarmClock, ClipboardList, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette, Truck, Link2, Compass,
-  PartyPopper, MessageCircle,
+  PartyPopper, MessageCircle, CheckCircle2,
 } from "lucide-react";
 
 // app: the switcher group · id: unique key · to: route · label/icon: display
@@ -26,6 +26,7 @@ export const NAV = [
   { app: "overview", id: "analytics", to: "/analytics", label: "Analytics", icon: BarChart3, pinned: true },
   { app: "overview", id: "sales-tracker", perm: "analytics", to: "/sales-tracker", label: "Sales Tracker", icon: TrendingUp, pinned: true },
   { app: "overview", id: "alerts", to: "/alerts", label: "Follow-Up Alerts", icon: Bell, pinned: true },
+  { app: "overview", id: "approvals", to: "/items-to-approve", label: "Items to Approve", icon: CheckCircle2, pinned: true },
 
   // Sell
   { app: "sell", id: "leads", to: "/leads", label: "Leads", icon: Sparkles },

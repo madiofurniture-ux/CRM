@@ -29,8 +29,11 @@ each condition holds and what would run, without writing anything.
 - Event flows run after every successful save, through the same hook as
   stage history and workflow rules (`run_stage_automation`). That covers
   screens, imports through the API, Convert buttons and quote approval.
-- Steps write directly, so a flow's own changes never trigger flows again
-  (no loops).
+- Most steps write directly, so a flow's own changes never trigger flows
+  again. **Move to a stage** is the exception: it goes through the stage rules
+  and starts the new stage's automations and flows, to a depth of 3
+  (`flows.MAX_CHAIN_DEPTH`); a flow that would send a record back and forth
+  stops there instead of looping.
 - Scheduled flows and waits are checked every 10 minutes on the server's
   background loop; **Run scheduled now** checks this company's at once.
   Each record fires once per occasion. After downtime, a date flow catches
@@ -42,7 +45,42 @@ each condition holds and what would run, without writing anything.
 - Scheduled runs act as "Flow automation" inside the flow's own company. The
   company comes from the stored flow, never from a request.
 
-Limits: 50 flows per company, 10 conditions, 10 steps, waits up to 90 days.
+Limits: 50 flows per company, 10 conditions, 10 steps, waits up to 90 days,
+5 branches of 5 steps in a Decision.
+
+## Decisions, stages, related records, turns and approvals (2026-11-11)
+Five more steps, for the things a Salesforce Flow does with its Decision,
+Update Records and Assignment elements:
+
+- **Decision (if / else)**: up to 5 branches, each with its own conditions
+  (all / any) and up to 5 steps, then an **Otherwise** path. The first branch
+  whose conditions hold runs; the rest are skipped. A branch can't hold a wait
+  or another Decision, so a run stays a short flat list; a wait *after* the
+  Decision works as before. The run log shows the branch taken and each step as
+  `Branch name › Create a task`. **Test on a record** names the branch that
+  would be taken.
+- **Move to a stage**: the record changes stage the way a person would,
+  through the company's own stage rules (allowed next stages, required fields,
+  the reason a lost deal needs). A move those rules refuse is skipped and
+  logged ("skipped: Say why this lead was lost ..."), never forced. Stage
+  history, workflow rules and flows for the new stage run as for any move.
+- **Update a related record**: sets one field on the record this one points at
+  (its customer, project, lead, quotation or sales order, where the record
+  carries that link), e.g. a lead over ₹5,00,000 marks its customer
+  "Big-ticket buyer". Only fields a flow may set. A missing link, or a record
+  that isn't this company's, is skipped. It does not start the related record's
+  own flows.
+- **Assign the owner: take turns** (`mode: "round_robin"`): a pool of two or
+  more people; each new record goes to the next, skipping accounts switched
+  off. One counter per company and pool (`rr_cursors`), moved with a single
+  atomic update so two saves at once never get the same person.
+- **Submit for approval**: sends the record through an Approval process
+  (`docs/APPROVALS.md`) and carries on; the process's own actions run when it
+  is decided. Skipped, with the reason, when the process is off, the record
+  doesn't meet its conditions, or it is already waiting.
+
+The step editors are shared (`components/FlowSteps.jsx`) with the Approval
+process builder. Tests: `backend/tests/test_flow_branching.py`.
 
 API (admin only): `GET /api/flows/meta`, `GET/POST /api/flows`,
 `PUT/DELETE /api/flows/{id}`, `POST /api/flows/{id}/toggle`,

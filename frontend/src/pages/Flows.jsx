@@ -4,6 +4,10 @@ import api, { formatApiError } from "@/lib/api";
 import { fmtDateTime } from "@/lib/format";
 import { toast } from "sonner";
 import {
+  fieldCls, inputCls, labelCls, blankStep, ConditionsEditor, StepEditor,
+} from "@/components/FlowSteps";
+import ApprovalProcesses from "@/components/ApprovalProcesses";
+import {
   Plus, Trash2, ChevronUp, ChevronDown, Save, Play, Zap, Clock, Edit2, X, FlaskConical, CheckCircle2, AlertCircle,
 } from "lucide-react";
 
@@ -15,10 +19,6 @@ import {
  * quote expires", "stuck in Negotiation for 7 days") are checked every 10
  * minutes. Every run is logged with what each step did.
  */
-const fieldCls = "px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--color-border-strong,var(--color-border))] bg-[var(--color-surface)] text-sm outline-none focus:border-[var(--color-primary)]";
-const inputCls = `${fieldCls} w-full`;
-const labelCls = "block text-[11px] font-semibold uppercase tracking-wide text-[var(--color-text-muted)] mb-1";
-
 // Where each record type lists its records, for the dry-run picker.
 const LIST_PATH = {
   visitor: "/visitors", lead: "/leads", customer: "/customers", quote: "/quotes", sale: "/sales",
@@ -27,15 +27,6 @@ const LIST_PATH = {
 };
 const recordLabel = (r) => r.quote_no || r.sale_no || r.invoice_no || r.project_no || r.order_code
   || r.po_no || r.name || r.customer || r.title || r.id;
-
-const blankStep = (type) => ({
-  create_task: { type, title: "Follow up on {record}", due_in_days: 1, priority: "Medium", assign_to: "owner" },
-  alert_user: { type, user: "", message: "{record} needs your attention" },
-  set_field: { type, field: "", value: "" },
-  assign_owner: { type, user: "" },
-  notify_customer: { type, event: "follow_up" },
-  wait: { type, days: 1 },
-}[type]);
 
 const blankFlow = (entity = "lead") => ({
   name: "", description: "", entity, active: true,
@@ -87,6 +78,7 @@ const STATUS_TONE = {
 export default function Flows() {
   const [meta, setMeta] = useState(null);
   const [flows, setFlows] = useState([]);
+  const [processes, setProcesses] = useState([]);
   const [users, setUsers] = useState([]);
   const [tab, setTab] = useState("flows");
   const [editing, setEditing] = useState(null);   // a flow draft, or null
@@ -95,11 +87,13 @@ export default function Flows() {
 
   const load = useCallback(async () => {
     try {
-      const [m, f] = await Promise.all([
+      const [m, f, p] = await Promise.all([
         api.get("/flows/meta", { skipCache: true }), api.get("/flows", { skipCache: true }),
+        api.get("/approval-processes", { skipCache: true }),
       ]);
       setMeta(m.data);
       setFlows(f.data);
+      setProcesses(p.data);
     } catch (err) {
       toast.error(formatApiError(err.response?.data?.detail) || "Couldn't load flows");
     } finally { setLoading(false); }
@@ -159,7 +153,7 @@ export default function Flows() {
       />
       <div className="p-4 md:p-6 space-y-4" data-testid="flows-page">
         <div role="tablist" className="flex gap-1 border-b border-[var(--color-border)]">
-          {[["flows", `Flows (${flows.length})`], ["runs", "Run log"]].map(([k, l]) => (
+          {[["flows", `Flows (${flows.length})`], ["approvals", `Approval processes (${processes.length})`], ["runs", "Run log"]].map(([k, l]) => (
             <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} data-testid={`flows-tab-${k}`}
                     className={`px-3 py-2 text-sm -mb-px border-b-2 ${tab === k ? "border-[var(--color-primary)] font-semibold" : "border-transparent text-[var(--color-text-muted)]"}`}>
               {l}
@@ -167,7 +161,9 @@ export default function Flows() {
           ))}
         </div>
 
-        {tab === "runs" ? <RunLog flows={flows} /> : loading ? (
+        {tab === "runs" ? <RunLog flows={flows} /> : tab === "approvals" ? (
+          meta && <ApprovalProcesses processes={processes} setProcesses={setProcesses} flowMeta={meta} users={users} />
+        ) : loading ? (
           <div className="text-sm text-[var(--color-text-muted)]">Loading flows…</div>
         ) : (
           <>
@@ -216,7 +212,7 @@ export default function Flows() {
       </div>
       {editing && meta && (
         <FlowEditor
-          initial={editing} meta={meta} users={users}
+          initial={editing} meta={meta} users={users} processes={processes}
           onClose={() => setEditing(null)}
           onSaved={(saved) => {
             setFlows((fs) => (fs.some((f) => f.id === saved.id) ? fs.map((f) => (f.id === saved.id ? saved : f)) : [saved, ...fs]));
@@ -228,25 +224,15 @@ export default function Flows() {
   );
 }
 
-function FlowEditor({ initial, meta, users, onClose, onSaved }) {
+function FlowEditor({ initial, meta, users, processes, onClose, onSaved }) {
   const [draft, setDraft] = useState(() => JSON.parse(JSON.stringify(initial)));
   const [saving, setSaving] = useState(false);
   const ent = useMemo(() => meta.entities.find((e) => e.entity === draft.entity) || meta.entities[0], [meta, draft.entity]);
   const fields = ent?.fields || [];
-  const settable = fields.filter((f) => f.settable);
   const scheduled = meta.triggers.find((t) => t.key === draft.trigger.type)?.scheduled;
 
   const set = (patch) => setDraft((d) => ({ ...d, ...patch }));
   const setTrigger = (patch) => setDraft((d) => ({ ...d, trigger: { ...d.trigger, ...patch } }));
-  const setCond = (i, patch) => setDraft((d) => ({ ...d, conditions: d.conditions.map((c, j) => (j === i ? { ...c, ...patch } : c)) }));
-  const setStep = (i, patch) => setDraft((d) => ({ ...d, steps: d.steps.map((s, j) => (j === i ? { ...s, ...patch } : s)) }));
-  const moveStep = (i, by) => setDraft((d) => {
-    const steps = [...d.steps];
-    const j = i + by;
-    if (j < 0 || j >= steps.length) return d;
-    [steps[i], steps[j]] = [steps[j], steps[i]];
-    return { ...d, steps };
-  });
 
   const changeTriggerType = (type) => {
     const t = { type };
@@ -274,13 +260,7 @@ function FlowEditor({ initial, meta, users, onClose, onSaved }) {
     } finally { setSaving(false); }
   };
 
-  const userOptions = (value) => (
-    <>
-      <option value="">Pick a person…</option>
-      {users.map((u) => <option key={u.id} value={u.name}>{u.name}</option>)}
-      {value && !users.some((u) => u.name === value) && <option value={value}>{value}</option>}
-    </>
-  );
+  const ctx = { meta, ent, users, processes };
 
   return (
     <div className="fixed inset-0 bg-black/40 z-50 flex justify-end" onClick={onClose}>
@@ -379,61 +359,15 @@ function FlowEditor({ initial, meta, users, onClose, onSaved }) {
                 </select>
               )}
             </div>
-            <div className="space-y-2">
-              {draft.conditions.map((c, i) => {
-                const op = meta.operators.find((o) => o.key === c.op);
-                return (
-                  <div key={i} className="flex flex-wrap gap-2 items-center" data-testid={`flow-cond-${i}`}>
-                    <select className={`${fieldCls} flex-1 min-w-[8rem]`} value={c.field} onChange={(e) => setCond(i, { field: e.target.value })} aria-label="Field">
-                      <option value="stage">Stage</option>
-                      {fields.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
-                    </select>
-                    <select className={fieldCls} value={c.op} onChange={(e) => setCond(i, { op: e.target.value })} aria-label="Comparison">
-                      {meta.operators.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
-                    </select>
-                    {op?.needs_value !== false && (
-                      <input className={`${fieldCls} flex-1 min-w-[6rem]`} value={c.value} onChange={(e) => setCond(i, { value: e.target.value })} aria-label="Value" />
-                    )}
-                    <button type="button" aria-label="Remove condition" className="p-1.5 text-[var(--color-danger)]"
-                            onClick={() => set({ conditions: draft.conditions.filter((_, j) => j !== i) })}><Trash2 size={14} /></button>
-                  </div>
-                );
-              })}
-              {draft.conditions.length < meta.limits.conditions && (
-                <button type="button" className="btn-ghost text-xs" data-testid="flow-add-cond"
-                        onClick={() => set({ conditions: [...draft.conditions, { field: fields[0]?.key || "stage", op: "equals", value: "" }] })}>
-                  <Plus size={12} /> Add condition
-                </button>
-              )}
-            </div>
+            <ConditionsEditor conditions={draft.conditions} onChange={(conditions) => set({ conditions })} fields={fields}
+                              operators={meta.operators} max={meta.limits.conditions} prefix="flow" />
           </section>
 
           <section>
             <h3 className="font-semibold text-sm mb-1">3. Then, in order</h3>
             <p className="text-xs text-[var(--color-text-muted)] mb-2">Use {"{name}"}, {"{record}"}, {"{stage}"} or any field like {"{customer}"} in titles and messages.</p>
-            <ol className="space-y-2">
-              {draft.steps.map((s, i) => (
-                <li key={i} className="rounded-[var(--radius-sm)] border border-[var(--color-border)] p-3" data-testid={`flow-step-${i}`}>
-                  <div className="flex items-center gap-1 mb-2">
-                    <span className="text-xs font-mono text-[var(--color-text-muted)]">{i + 1}</span>
-                    <select className={`${fieldCls} flex-1 min-w-0`} value={s.type} onChange={(e) => setStep(i, blankStep(e.target.value))} aria-label={`Step ${i + 1} type`}>
-                      {meta.steps.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
-                    </select>
-                    <button type="button" aria-label="Move up" className="p-1" onClick={() => moveStep(i, -1)} disabled={i === 0}><ChevronUp size={14} /></button>
-                    <button type="button" aria-label="Move down" className="p-1" onClick={() => moveStep(i, 1)} disabled={i === draft.steps.length - 1}><ChevronDown size={14} /></button>
-                    <button type="button" aria-label="Remove step" className="p-1 text-[var(--color-danger)]" disabled={draft.steps.length === 1}
-                            onClick={() => set({ steps: draft.steps.filter((_, j) => j !== i) })}><Trash2 size={14} /></button>
-                  </div>
-                  <StepFields step={s} onChange={(patch) => setStep(i, patch)} meta={meta} settable={settable} userOptions={userOptions} />
-                </li>
-              ))}
-            </ol>
-            {draft.steps.length < meta.limits.steps && (
-              <button type="button" className="btn-ghost text-xs mt-2" data-testid="flow-add-step"
-                      onClick={() => set({ steps: [...draft.steps, blankStep("create_task")] })}>
-                <Plus size={12} /> Add step
-              </button>
-            )}
+            <StepEditor steps={draft.steps} onChange={(steps) => set({ steps })} types={meta.steps.map((t) => t.key)}
+                        min={1} max={meta.limits.steps} ctx={ctx} prefix="flow-step" />
           </section>
 
           {draft.id && <DryRun flow={draft} />}
@@ -452,70 +386,6 @@ function FlowEditor({ initial, meta, users, onClose, onSaved }) {
       </div>
     </div>
   );
-}
-
-function StepFields({ step, onChange, meta, settable, userOptions }) {
-  if (step.type === "create_task") {
-    return (
-      <div className="grid gap-2 sm:grid-cols-4">
-        <input className={`${inputCls} sm:col-span-4`} value={step.title} onChange={(e) => onChange({ title: e.target.value })} aria-label="Task title" />
-        <label className="text-xs">Due in (days)
-          <input type="number" min="0" className={inputCls} value={step.due_in_days} onChange={(e) => onChange({ due_in_days: parseInt(e.target.value, 10) || 0 })} />
-        </label>
-        <label className="text-xs">Priority
-          <select className={inputCls} value={step.priority} onChange={(e) => onChange({ priority: e.target.value })}>
-            {meta.priorities.map((p) => <option key={p}>{p}</option>)}
-          </select>
-        </label>
-        <label className="text-xs sm:col-span-2">Assign to
-          <select className={inputCls} value={step.assign_to} onChange={(e) => onChange({ assign_to: e.target.value })}>
-            <option value="owner">The record's owner</option>
-            <option value="actor">Whoever made the change</option>
-            {userOptions(["owner", "actor"].includes(step.assign_to) ? "" : step.assign_to)}
-          </select>
-        </label>
-      </div>
-    );
-  }
-  if (step.type === "alert_user") {
-    return (
-      <div className="grid gap-2 sm:grid-cols-3">
-        <select className={inputCls} value={step.user} onChange={(e) => onChange({ user: e.target.value })} aria-label="Who to alert">{userOptions(step.user)}</select>
-        <input className={`${inputCls} sm:col-span-2`} value={step.message} onChange={(e) => onChange({ message: e.target.value })} aria-label="Alert message" />
-        <p className="sm:col-span-3 text-xs text-[var(--color-text-muted)]">Arrives as a high-priority task due today in their task list.</p>
-      </div>
-    );
-  }
-  if (step.type === "set_field") {
-    return (
-      <div className="grid gap-2 sm:grid-cols-2">
-        <select className={inputCls} value={step.field} onChange={(e) => onChange({ field: e.target.value })} aria-label="Field">
-          <option value="">Pick a field…</option>
-          {settable.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
-        </select>
-        <input className={inputCls} value={step.value ?? ""} onChange={(e) => onChange({ value: e.target.value })} aria-label="New value" />
-      </div>
-    );
-  }
-  if (step.type === "assign_owner") {
-    return <select className={inputCls} value={step.user} onChange={(e) => onChange({ user: e.target.value })} aria-label="New owner">{userOptions(step.user)}</select>;
-  }
-  if (step.type === "notify_customer") {
-    return (
-      <select className={inputCls} value={step.event} onChange={(e) => onChange({ event: e.target.value })} aria-label="Message template">
-        {meta.message_templates.map((t) => <option key={t} value={t}>{t.replace(/_/g, " ")}</option>)}
-      </select>
-    );
-  }
-  if (step.type === "wait") {
-    return (
-      <label className="text-xs flex items-center gap-2">Wait
-        <input type="number" min="1" max={meta.limits.wait_days} className={`${fieldCls} w-24`} value={step.days}
-               onChange={(e) => onChange({ days: parseInt(e.target.value, 10) || 1 })} /> days, then carry on with the next step
-      </label>
-    );
-  }
-  return null;
 }
 
 function DryRun({ flow }) {

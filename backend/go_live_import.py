@@ -42,7 +42,7 @@ MAX_FILE_BYTES = 40 * 1024 * 1024   # the Receipts & Payments book is ~30 MB (pi
 DIVISIONS = ("Furniture", "MAP", "D&W")
 
 # Business collections a go-live reset clears for the tenant. Configuration
-# (users, roles, teams, settings, workflows, flows, custom fields, saved
+# (users, roles, teams, settings, workflows, flows, approval processes, custom fields, saved
 # views, business profile, floors, Tally connection/key) and the audit log
 # are kept.
 WIPE_COLLECTIONS = (
@@ -50,7 +50,7 @@ WIPE_COLLECTIONS = (
     "inventory", "stock_movements", "vendors", "purchase_orders", "manufacturer_orders",
     "invoices", "payments", "finance_payments", "projects", "project_daily_logs",
     "tasks", "meets", "calls", "activities", "record_contacts", "documents", "discussions",
-    "whatsapp_messages", "notification_logs", "flow_runs", "service_tickets",
+    "whatsapp_messages", "notification_logs", "flow_runs", "approval_requests", "service_tickets",
     "site_surveys", "dw_openings", "dw_surveys", "sites",
     "commission_payouts", "money_requests", "petty_cash", "cashbooks", "cashbook_entries",
     "cashbook_transactions", "wallets", "wallet_transactions",

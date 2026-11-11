@@ -11,6 +11,7 @@ import SortTh from "@/components/SortTh";
 import useTableSort from "@/hooks/useTableSort";
 import ReceiveGoodsDialog from "@/components/purchasing/ReceiveGoodsDialog";
 import PoInvoiceDialog from "@/components/purchasing/PoInvoiceDialog";
+import ApprovalBar from "@/components/ApprovalBar";
 import { toast } from "sonner";
 import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
@@ -330,6 +331,7 @@ export default function PurchaseOrders() {
             </div>
 
             <div className="p-5 space-y-4">
+              {editingId && <ApprovalBar entity="purchase_order" recordId={editingId} />}
               {readNote && !editingId && (
                 <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900" data-testid="po-read-note">
                   <div className="font-semibold">

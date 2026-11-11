@@ -76,6 +76,7 @@ const FormBuilder = lazy(() => import("@/pages/FormBuilder"));
 const Flows = lazy(() => import("@/pages/Flows"));
 const GoLiveData = lazy(() => import("@/pages/GoLiveData"));
 const StaffImport = lazy(() => import("@/pages/StaffImport"));
+const Approvals = lazy(() => import("@/pages/Approvals"));
 const DataCheck = lazy(() => import("@/pages/DataCheck"));
 const Greetings = lazy(() => import("@/pages/Greetings"));
 const StartHere = lazy(() => import("@/pages/StartHere"));
@@ -246,6 +247,7 @@ function App() {
           {/* Recovered parity modules */}
           <Route path="/reports" element={<ProtectedRoute page="reports"><Layout><Reports /></Layout></ProtectedRoute>} />
           <Route path="/executive" element={<ProtectedRoute page="executive"><Layout><ExecutiveDashboard /></Layout></ProtectedRoute>} />
+          <Route path="/items-to-approve" element={<ProtectedRoute page="approvals"><Layout><Approvals /></Layout></ProtectedRoute>} />
           <Route path="/alerts" element={<ProtectedRoute page="alerts"><Layout><Alerts /></Layout></ProtectedRoute>} />
           <Route path="/discussions" element={<ProtectedRoute page="discussions"><Layout><Discussions /></Layout></ProtectedRoute>} />
           <Route path="/dw-survey" element={<ProtectedRoute page="dwsurvey"><Layout><DWSurvey /></Layout></ProtectedRoute>} />
