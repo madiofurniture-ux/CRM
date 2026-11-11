@@ -79,6 +79,7 @@ export default function PurchaseOrders() {
     payment_terms: "", delivery_address: "", expected_date: todayIST(), status: "Draft",
     remarks: "", line_items: [emptyLine()],
     billing_pct: 50,          // half billing is the usual case (docs/PURCHASE_RECEIPT.md); 100 = fully billed
+    extra_costs: [], cost_split: "value",
   };
   const [form, setForm] = useState(empty);
 
@@ -114,6 +115,7 @@ export default function PurchaseOrders() {
   // Half billing: the vendor bills `billing_pct` %, the rest is paid in cash (server-computed on save, lc.po_cash_part).
   const billing = +form.billing_pct || 100;
   const cashPart = canSeeCost && billing > 0 && billing < 100 ? +(totals.subtotal * (100 / billing - 1)).toFixed(2) : 0;
+  const extraTotal = canSeeCost ? +(form.extra_costs || []).reduce((a, c) => a + Math.max(+c.amount || 0, 0), 0).toFixed(2) : 0;
   const editingPo = editingId ? rows.find((r) => r.id === editingId) : null;
 
   const openNew = () => { setForm(empty); setEditingId(null); setReadNote(null); setShow(true); };
@@ -146,6 +148,7 @@ export default function PurchaseOrders() {
       remarks: po.remarks || "",
       line_items: (po.line_items || []).length ? po.line_items : [emptyLine()],
       billing_pct: po.billing_pct ?? 100,
+      extra_costs: po.extra_costs || [], cost_split: po.cost_split || "value",
     });
     setEditingId(po.id);
     setReadNote(null);
@@ -155,6 +158,9 @@ export default function PurchaseOrders() {
     setShow(true);
   };
 
+  const setExtra = (i, key, value) => setForm((f) => ({
+    ...f, extra_costs: (f.extra_costs || []).map((c, idx) => (idx === i ? { ...c, [key]: value } : c)),
+  }));
   const setLine = (i, key, value) => setForm((f) => ({
     ...f, line_items: f.line_items.map((l, idx) => (idx === i ? { ...l, [key]: value } : l)),
   }));
@@ -431,6 +437,45 @@ export default function PurchaseOrders() {
                     </div>
                   </div>
                 )}
+                {canSeeCost && (
+                  <div className="col-span-2" data-testid="po-extra-costs">
+                    <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">
+                      Other costs of getting the goods here
+                    </label>
+                    <div className="space-y-1.5">
+                      {(form.extra_costs || []).map((c, i) => (
+                        <div key={i} className="flex items-center gap-2">
+                          <input value={c.label} onChange={(e) => setExtra(i, "label", e.target.value)} placeholder="Transport, unloading, packing…"
+                            aria-label={`Extra cost ${i + 1}`} className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-white text-sm"
+                            data-testid={`po-extra-label-${i}`} />
+                          <input type="number" min="0" value={c.amount} onChange={(e) => setExtra(i, "amount", parseFloat(e.target.value) || 0)}
+                            aria-label={`Extra cost ${i + 1} amount`} className="w-28 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-white text-sm text-right font-mono"
+                            data-testid={`po-extra-amount-${i}`} />
+                          <button type="button" className="p-1 rounded hover:bg-red-50 text-red-600" aria-label={`Remove extra cost ${i + 1}`}
+                            onClick={() => setForm((f) => ({ ...f, extra_costs: f.extra_costs.filter((_, j) => j !== i) }))}><Trash2 size={13} /></button>
+                        </div>
+                      ))}
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button type="button" className="btn-ghost text-xs" data-testid="po-extra-add"
+                          onClick={() => setForm((f) => ({ ...f, extra_costs: [...(f.extra_costs || []), { label: "", amount: 0 }] }))}>
+                          + Add a cost
+                        </button>
+                        <label className="text-xs text-[var(--ink-3)] flex items-center gap-1.5">Spread over the products by
+                          <select value={form.cost_split || "value"} onChange={(e) => setForm({ ...form, cost_split: e.target.value })}
+                            className="px-2 py-1 rounded border border-[var(--border)] bg-white text-xs" data-testid="po-cost-split">
+                            <option value="value">their value</option>
+                            <option value="qty">quantity</option>
+                            <option value="equal">equally per line</option>
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-[var(--ink-3)] mt-1">
+                      Counted in each stock item's landing cost with any line marked as a charge. They don't change this PO's total or what is
+                      owed to the vendor: pay and book them as usual (Money requests).
+                    </div>
+                  </div>
+                )}
                 <div>
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Status</label>
                   <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}
@@ -471,6 +516,13 @@ export default function PurchaseOrders() {
                               {l.thumb && <img src={l.thumb} alt="" className="w-9 h-9 rounded object-cover shrink-0" data-testid={`po-line-thumb-${i}`} />}
                               <LineInput v={l.description} oc={(v) => setLine(i, "description", v)} testId={`po-line-desc-${i}`} />
                             </div>
+                            {canSeeCost && (
+                              <label className="mt-0.5 ml-1 inline-flex items-center gap-1 text-[11px] text-[var(--ink-3)] cursor-pointer"
+                                title="Transport, packing, loading… billed by the vendor: not stock; its cost is spread over the products">
+                                <input type="checkbox" checked={!!l.is_charge} onChange={(e) => setLine(i, "is_charge", e.target.checked)}
+                                  data-testid={`po-line-charge-${i}`} /> Charge, spread over the products
+                              </label>
+                            )}
                           </td>
                           <td className="p-1"><LineInput v={l.hsn} oc={(v) => setLine(i, "hsn", v)} testId={`po-line-hsn-${i}`} /></td>
                           <td className="p-1"><LineInput t="number" right v={l.qty} oc={(v) => setLine(i, "qty", parseFloat(v) || 0)} /></td>
@@ -519,6 +571,12 @@ export default function PurchaseOrders() {
                         <span>Real cost before GST</span><span className="font-mono" data-testid="po-landing-total">{inrFull(totals.subtotal + cashPart)}</span>
                       </div>
                     </>
+                  )}
+                  {canSeeCost && extraTotal > 0 && (
+                    <div className="flex justify-between text-[var(--ink-3)] text-xs" data-testid="po-stock-cost">
+                      <span>Stock cost, with {inrFull(extraTotal)} other costs</span>
+                      <span className="font-mono">{inrFull(totals.subtotal + cashPart + extraTotal)}</span>
+                    </div>
                   )}
                   <div className="text-[10px] text-[var(--ink-3)] pt-1">Recalculated server-side on save.</div>
                 </div>

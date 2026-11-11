@@ -662,6 +662,59 @@ def po_cash_part(subtotal, billing_pct) -> float:
     return round(money(subtotal) * (100 / b - 1), 2)
 
 
+COST_SPLITS = ("value", "qty", "equal")
+
+
+def po_extra_total(po: dict) -> float:
+    """Costs on top of the vendor's bill that belong in the stock's landing cost (transport, unloading, ...)."""
+    return round(sum(max(money(c.get("amount")), 0) for c in (po.get("extra_costs") or []) if isinstance(c, dict)), 2)
+
+
+def _cost_parts(po: dict) -> tuple:
+    """(lines, each line's real value, which lines are charges, the pool the charges and extra costs make)."""
+    lines = [ln for ln in (po.get("line_items") or [])]
+    share = money(po.get("billing_pct")) or 100
+    gross = (lambda v: v * 100 / share) if 0 < share < 100 else (lambda v: v)
+    amounts = [gross(po_line_amount(ln)) for ln in lines]
+    charge = [bool(ln.get("is_charge")) for ln in lines]
+    if all(charge):
+        charge = [False] * len(lines)
+    return lines, amounts, charge, sum(a for a, c in zip(amounts, charge) if c) + po_extra_total(po)
+
+
+def po_spread_pool(po: dict) -> float:
+    """What gets spread over the products: the charge lines (real value) plus the extra costs."""
+    return round(_cost_parts(po)[3], 2)
+
+
+def po_landing_units(po: dict) -> list:
+    """One unit's real cost before GST for every PO line, in line order (0 for a charge line, which is not stock).
+
+    - A product line costs its billed value grossed up by the PO's billed share (billed at 50% -> x 2).
+    - A line marked as a charge (`is_charge`: the vendor billed transport, packing, loading ...) is not stock: its
+      value, grossed up the same way, and the PO's own extra costs (`extra_costs`, real amounts) are one pool,
+      spread over the product lines by `cost_split`: "value" (each line's share of the products' real value, the
+      default), "qty" (per unit) or "equal" (the same amount for every product line). The per-unit figure divides a
+      line's share by its qty.
+    With no product line at all (everything is a charge) the lines are all treated as products: nothing to spread over.
+    Over the product lines, qty x unit adds up to the PO's real cost (`landing_total`) plus the extra costs, to the paisa
+    per unit. docs/PURCHASE_RECEIPT.md"""
+    lines, amounts, charge, pool = _cost_parts(po)
+    products = [i for i, c in enumerate(charge) if not c]
+    split = po.get("cost_split") if po.get("cost_split") in COST_SPLITS else "value"
+    weights = {"value": [amounts[i] for i in products],
+               "qty": [money(lines[i].get("qty")) or 1 for i in products],
+               "equal": [1.0 for _ in products]}[split]
+    if sum(weights) <= 0:                         # products with no value: spread by quantity instead
+        weights = [money(lines[i].get("qty")) or 1 for i in products]
+    total_w = sum(weights) or 1.0
+    out = [0.0] * len(lines)
+    for i, w in zip(products, weights):
+        qty = money(lines[i].get("qty")) or 1
+        out[i] = round((amounts[i] + pool * w / total_w) / qty, 2)
+    return out
+
+
 def po_net(po: dict) -> float:
     """A purchase order's cost before GST: the billed value plus its cash part."""
     cash = money(po.get("cash_part"))
