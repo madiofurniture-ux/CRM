@@ -6,11 +6,12 @@ import { downloadPdf } from "@/lib/pdf";
 import api, { formatApiError } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
-import { X, Plus, Trash2, FileText, ScanText, Loader2, PackageCheck, Receipt } from "lucide-react";
+import { X, Plus, Trash2, FileText, ScanText, Loader2, PackageCheck, Receipt, Upload } from "lucide-react";
 import SortTh from "@/components/SortTh";
 import useTableSort from "@/hooks/useTableSort";
 import ReceiveGoodsDialog from "@/components/purchasing/ReceiveGoodsDialog";
 import PoInvoiceDialog from "@/components/purchasing/PoInvoiceDialog";
+import PoImportDialog from "@/components/purchasing/PoImportDialog";
 import ApprovalBar from "@/components/ApprovalBar";
 import { toast } from "sonner";
 import ColumnFilters from "@/components/ColumnFilters";
@@ -61,7 +62,8 @@ async function openPoPdf(po) {
 const PO_SORT = { po_no: { first: "desc" }, date: { first: "desc" }, subtotal: { first: "desc" }, tax_total: { first: "desc" }, grand_total: { first: "desc" } };
 
 export default function PurchaseOrders() {
-  const { canAccess, canDo, canSeeCost } = useAuth();
+  const { user, canAccess, canDo, canSeeCost } = useAuth();
+  const [showImport, setShowImport] = useState(false);
   const [rows, setRows] = useState([]);
   const [vendors, setVendors] = useState([]);
   const [projects, setProjects] = useState([]);
@@ -233,6 +235,12 @@ export default function PurchaseOrders() {
         addLabel="New PO"
         actions={canDo("inventory", "create") && (
           <>
+            {user?.role === "admin" && (
+              <button type="button" onClick={() => setShowImport(true)} className="btn-ghost text-sm" data-testid="po-import-open"
+                title="Add the purchase orders in MADIO's Purchase Order book">
+                <Upload size={15} /><span className="hidden sm:inline">Import from book</span>
+              </button>
+            )}
             <button type="button" onClick={() => fileRef.current?.click()} disabled={reading}
               className="btn-ghost text-sm disabled:opacity-60" data-testid="po-read-document"
               title="Upload the vendor's PO, proforma or invoice (PDF, Excel or photo) to fill a new PO">
@@ -320,6 +328,7 @@ export default function PurchaseOrders() {
         </div>
       </div>
 
+      {showImport && <PoImportDialog onClose={() => setShowImport(false)} onDone={load} />}
       {show && (
         <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => setShow(false)}>
           <div className="bg-white rounded-xl border w-full max-w-4xl max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>

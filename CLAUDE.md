@@ -254,6 +254,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   .xls, .csv: `po_reader.sheet_rows` + `read_sheet`, heading row or PDF-style text) / photo into a draft PO
   (nothing saved; `po_reader.py`). Text PDFs on the server (pypdf); photos/scans via Claude only when
   `ANTHROPIC_API_KEY` is set. Vendor matched within the tenant by GSTIN, then printed name.
+- Purchase order import (`docs/PO_IMPORT.md`, Purchase Orders → Import from book, admin): adds the POs in MADIO's Purchase Order
+  workbook without replacing anything (`backend/po_import.py`, `POST /purchase-orders/import/preview|apply`): preview first, a PO
+  number already there is skipped, vendors matched by name else made, stock ignored. New POs then continue the book's own series
+  (`lifecycle.next_po_no`: `AF/26-27/179`), else `PO-YYMM-NNN`.
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a
   draft `po_invoices` compared line by line (`po_reader.compare_invoice`); attach applies only ticked rows through the
   PO's own PUT; kept in `vendor_invoices` + a Document (`entity_type=purchase_order`). `PoInvoiceDialog`.

@@ -427,7 +427,40 @@ def _next_dated_id(items: Iterable[dict], field: str, tag: str) -> str:
     return f"{prefix}{_max_suffix(items, field, prefix) + 1:03d}"
 
 
-def next_po_no(pos):         return _next_dated_id(pos, "po_no", "PO")
+# A company's own purchase-order series, as MADIO's book numbers them: "AF/25-26/174" = prefix / financial year /
+# a running number that carries on across years (AF/25-26/174 is followed by AF/26-27/175). Once any PO is numbered
+# like this, new POs carry on that series instead of starting PO-YYMM-001 (docs/PO_IMPORT.md). A tail like "/2"
+# (a split) counts as its base number; anything that doesn't fit the pattern is ignored.
+_PO_SERIES = re.compile(r"^\s*([A-Za-z]{1,6})\s*/\s*\d{2}\s*-\s*\d{2}\s*/\s*0*(\d{1,6})(?:\s*/\s*\d+)?\s*$")
+
+
+def fin_year_short(when: Optional[date] = None) -> str:
+    """Indian financial year as printed in PO numbers: 2026-11-12 -> "26-27"."""
+    d = when or date.today()
+    start = d.year if d.month >= 4 else d.year - 1
+    return f"{start % 100:02d}-{(start + 1) % 100:02d}"
+
+
+def po_series(pos: Iterable[dict]) -> Optional[tuple]:
+    """(prefix, highest running number) of the company's own series, or None when none of its POs follow one.
+    When several prefixes appear (a typo in an old book), the one with the highest number wins."""
+    best: Optional[tuple] = None
+    for p in pos:
+        m = _PO_SERIES.match(str(p.get("po_no") or ""))
+        if m:
+            cand = (m.group(1).upper(), int(m.group(2)))
+            if best is None or cand[1] > best[1]:
+                best = cand
+    return best
+
+
+def next_po_no(pos, when: Optional[date] = None):
+    pos = list(pos)
+    series = po_series(pos)
+    if series:
+        prefix, top = series
+        return f"{prefix}/{fin_year_short(when)}/{top + 1:03d}"
+    return _next_dated_id(pos, "po_no", "PO")
 def next_lead_id(leads):     return _next_dated_id(leads, "lead_id", "LD")
 def next_payment_id(pays):   return _next_dated_id(pays, "payment_id", "PY")
 def next_project_id(projs):  return _next_dated_id(projs, "id", "PM")
