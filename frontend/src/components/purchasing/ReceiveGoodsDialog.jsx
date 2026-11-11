@@ -77,6 +77,8 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
           Enter what arrived. Each line goes into stock: to the item it's linked to, an existing item, or a new item made
           from the line with the vendor's pictures.
           {plan?.billing_pct && plan.billing_pct < 100 ? ` Landing cost includes the cash part (billed at ${plan.billing_pct}%).` : ""}
+          {plan?.spread_total > 0 ? ` It also carries its share of ${inrFull(plan.spread_total)} in charges and other costs, spread by ${
+            { value: "value", qty: "quantity", equal: "line" }[plan.cost_split] || "value"}.` : ""}
         </p>
         {!plan ? (
           <div className="p-10 flex justify-center"><Loader2 className="animate-spin" /></div>

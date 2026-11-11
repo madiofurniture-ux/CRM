@@ -123,7 +123,7 @@ def test_text_pdf_becomes_a_draft_po_and_nothing_is_saved(api):
     assert po["remarks"] == "From Proforma Invoice SW/PI/2026-117 dated 2026-10-14"
     assert po["line_items"][0] == {"sku": "", "description": "Oslo Dining Chair Walnut", "hsn": "9403", "qty": 4,
                                    "rate": 12500, "unit": "Nos", "discount_pct": 0, "tax_pct": 18,
-                                   "picture_id": "", "thumb": ""}
+                                   "is_charge": False, "picture_id": "", "thumb": ""}
     assert asyncio.run(db.purchase_orders.count_documents({})) == 0
     # The draft saves through the normal create route.
     saved = client.post("/api/purchase-orders", headers=ADMIN, json=po)

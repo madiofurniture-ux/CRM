@@ -250,6 +250,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a
   draft `po_invoices` compared line by line (`po_reader.compare_invoice`); attach applies only ticked rows through the
   PO's own PUT; kept in `vendor_invoices` + a Document (`entity_type=purchase_order`). `PoInvoiceDialog`.
+- Landing cost (`docs/PURCHASE_RECEIPT.md` "Landing cost", `lifecycle.po_landing_units`): PO lines marked `is_charge`
+  (transport, packing, loading … billed by the vendor; not stock) plus the PO's `extra_costs` are spread over the product
+  lines by `cost_split` (value / qty / equal) into each new stock item's cost; none of it changes the PO's money. The vendor
+  invoice dialog flags half-billed invoices (`po_reader.suggest_billing_pct`), marks charge rows and previews landing prices
+  (`POST …/invoice/{inv}/preview`) before attaching (`docs/PO_INVOICES.md`).
 - Purchase receipt (`docs/PURCHASE_RECEIPT.md`): half billing: PO `billing_pct` (form default 50, saved default
   100) → server-computed `cash_part`, `landing_total`, `payable_total` (cost-viewers only, `redact_purchase_order`);
   `lc.po_net` includes the cash part (P&L), `lc.po_payable` is the PO balance / approval amount. Vendor PDF row

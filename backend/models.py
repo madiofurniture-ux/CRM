@@ -761,6 +761,17 @@ class LineItem(BaseModel):
     picture_id: Optional[str] = ""
     thumb: Optional[str] = ""
     price_auto: Optional[bool] = False   # rate follows the stock item's quantity price breaks
+    # A cost the vendor billed on the PO (transport, packing, loading ...), not a product: never a stock item; its
+    # value is spread over the product lines' landing cost (lifecycle.po_landing_units).
+    is_charge: Optional[bool] = False
+
+
+class PurchaseExtraCost(BaseModel):
+    """A cost of getting the goods here that is not on the vendor's bill (transport paid in cash, unloading ...).
+    Counted in the stock's landing cost only: pay and book it through Money requests / Cashbook as usual."""
+    model_config = ConfigDict(extra="ignore")
+    label: str = ""
+    amount: float = 0
 
 
 # ------- Purchase Orders (outbound: what WE buy from a vendor) -------
@@ -802,6 +813,13 @@ class PurchaseOrderBase(BaseModel):
     cash_part: float = 0
     landing_total: float = 0
     payable_total: float = 0
+    # Landing cost of the stock (docs/PURCHASE_RECEIPT.md): costs beyond the vendor's bill and how they (and the
+    # lines marked as charges) are spread over the products. extra_total and stock_cost_total are server-computed;
+    # all four are for people who may see landing prices, and none of them changes the PO's money (lc.po_net / po_payable).
+    extra_costs: List[PurchaseExtraCost] = Field(default_factory=list)
+    cost_split: Optional[str] = None      # value (default) | qty | equal
+    extra_total: float = 0
+    stock_cost_total: float = 0
     payment_terms: Optional[str] = ""
     delivery_address: Optional[str] = ""
     expected_date: Optional[str] = ""

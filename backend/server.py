@@ -26,7 +26,7 @@ import logging
 import time
 import asyncio
 import contextlib
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, UploadFile, File, Form, Header
 from fastapi.responses import JSONResponse, StreamingResponse, Response, FileResponse
@@ -122,7 +122,7 @@ from models import (
     TenantBusinessProfile, TenantBusinessProfileUpdate, Division,
     Document, DiscussionCreate, Discussion, DirectMessageCreate,
     WhatsAppNumberCreate, WhatsAppConversationUpdate, WhatsAppConversationLink, WhatsAppReplyCreate,
-    WhatsAppConvertToLead, WhatsAppTaskCreate, WhatsAppQuotationSend, StaffImportRow, StaffImportApply,
+    WhatsAppConvertToLead, WhatsAppTaskCreate, WhatsAppQuotationSend, StaffImportRow, StaffImportApply, PurchaseExtraCost,
 )
 from seed import seed_users
 
@@ -4377,6 +4377,27 @@ async def inventory_price_tag(item_id: str, user: dict = Depends(get_current_use
         headers={"Content-Disposition": f'inline; filename="price-tag-{item.get("sku", item_id)}.pdf"'},
     )
 # ---------- Purchase Orders ----------
+MAX_PO_EXTRA_COSTS = 20
+
+
+def _clean_extra_costs(raw) -> list:
+    """The PO's extra costs as stored: a label and a positive amount each, blanks dropped."""
+    if raw in (None, ""):
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_PO_EXTRA_COSTS:
+        raise HTTPException(status_code=400, detail=f"Add up to {MAX_PO_EXTRA_COSTS} extra costs")
+    out = []
+    for c in raw:
+        c = c if isinstance(c, dict) else {}
+        label = re.sub(r"\s+", " ", str(c.get("label") or "")).strip()[:60]
+        amount = lc.money(c.get("amount"))
+        if amount < 0 or amount > 100_000_000:
+            raise HTTPException(status_code=400, detail="An extra cost must be an amount of 0 or more")
+        if label or amount:
+            out.append({"label": label or "Extra cost", "amount": round(amount, 2)})
+    return out
+
+
 async def normalize_purchase_order(doc: dict, existing: dict | None, user: dict) -> None:
     """Vendor identity and every money figure are derived server-side.
 
@@ -4436,6 +4457,24 @@ async def normalize_purchase_order(doc: dict, existing: dict | None, user: dict)
     doc["cash_part"] = lc.po_cash_part(doc["subtotal"], billing)
     doc["landing_total"] = round(doc["subtotal"] + doc["cash_part"], 2)
     doc["payable_total"] = round(doc["grand_total"] + doc["cash_part"], 2)
+    # Landing cost: extra costs and how the charges are spread. Same rule as the billed share: only people who may see
+    # landing prices set them; anyone else's save keeps what is there. None of it touches the PO's money above.
+    for f in ("extra_total", "stock_cost_total"):
+        doc.pop(f, None)
+    if _can_see_cost_prices(user):
+        if "extra_costs" in doc:
+            doc["extra_costs"] = _clean_extra_costs(doc.get("extra_costs"))
+        if "cost_split" in doc and doc["cost_split"] not in (None, ""):
+            if doc["cost_split"] not in lc.COST_SPLITS:
+                raise HTTPException(status_code=400, detail="Spread the extra costs by value, quantity or equally")
+        else:
+            doc.pop("cost_split", None)
+    else:
+        doc.pop("extra_costs", None)
+        doc.pop("cost_split", None)
+    kept = {"extra_costs": doc.get("extra_costs", (existing or {}).get("extra_costs") or [])}
+    doc["extra_total"] = lc.po_extra_total(kept)
+    doc["stock_cost_total"] = round(doc["landing_total"] + doc["extra_total"], 2)
 
     # Approval gate: same shape as normalize applied to quote discounts — an
     # existing approval only survives if the amount is unchanged, otherwise
@@ -4494,13 +4533,13 @@ async def purchase_order_approve(po_id: str, payload: dict, user: dict = Depends
     return out
 
 
-def _po_landing_unit(po: dict, line: dict) -> float:
-    """One unit's real cost before GST: the billed rate after discount, grossed up by the PO's billed share
-    (billed at 50% → × 2). docs/PURCHASE_RECEIPT.md"""
-    qty = lc.money(line.get("qty")) or 1
-    billed = lc.po_line_amount(line) / qty
-    share = lc.money(po.get("billing_pct")) or 100
-    return round(billed * 100 / share if 0 < share < 100 else billed, 2)
+def _po_received(po: dict) -> list:
+    """Received qty per line. A charge line (transport, packing ...) is not stock: it counts as received, so the PO can
+    be Received when every product has arrived."""
+    lines = po.get("line_items") or []
+    received = list(po.get("received_qty") or [])
+    received += [0.0] * (len(lines) - len(received))
+    return [lc.money(ln.get("qty")) if ln.get("is_charge") else received[i] for i, ln in enumerate(lines)]
 
 
 async def _sku_series(user: dict) -> tuple[str, set]:
@@ -4530,7 +4569,8 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
     if not po:
         raise HTTPException(status_code=404, detail="Not found")
     lines = po.get("line_items") or []
-    received = list(po.get("received_qty") or []) + [0.0] * len(lines)
+    received = _po_received(po)
+    units = lc.po_landing_units(po)
     items = await db.inventory.find(tenancy.scope({}, "inventory", user),
                                     {"_id": 0, "id": 1, "sku": 1, "name": 1, "model_no": 1, "qty": 1}).to_list(50000)
     by_sku = {str(i.get("sku") or "").lower(): i for i in items}
@@ -4551,7 +4591,7 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
         hint = picmod.name_key(sug.pop("category_hint", ""))
         cat = next((c for c in cats if picmod.name_key(c) == hint), "") or \
             next((c for c in cats if hint and picmod.name_key(c) and (picmod.name_key(c) in hint or hint in picmod.name_key(c))), "")
-        landing = _po_landing_unit(po, line)
+        landing = units[idx]
         sku = ""
         if not linked and remaining > 0:
             sku = _next_free_sku(series, taken)
@@ -4559,6 +4599,7 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
             series = sku
         match = (by_model.get(picmod.name_key(sug.get("model_no"))) or [None])[0] if sug.get("model_no") else None
         row = {"index": idx, "description": line.get("description", ""), "qty": lc.money(line.get("qty")),
+               "is_charge": bool(line.get("is_charge")),
                "received": lc.money(received[idx]), "remaining": max(remaining, 0), "unit": line.get("unit") or "",
                "thumb": line.get("thumb") or "", "picture_id": line.get("picture_id") or "",
                "linked": {"id": linked["id"], "sku": linked["sku"], "name": linked.get("name", ""),
@@ -4571,10 +4612,12 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
         out.append(row)
     return {"po_id": po_id, "po_no": po.get("po_no", ""), "status": po.get("status", ""),
             "billing_pct": po.get("billing_pct") or 100 if see_cost else None, "markup": markup,
+            "spread_total": lc.po_spread_pool(po) if see_cost else None,
+            "cost_split": (po.get("cost_split") or "value") if see_cost else None,
             "categories": cats, "lines": out}
 
 
-async def _stock_item_from_po(po: dict, line: dict, spec: dict, user: dict) -> dict:
+async def _stock_item_from_po(po: dict, line: dict, spec: dict, user: dict, landing: float = 0.0) -> dict:
     """A new stock item for a received purchase order line: the person's code, name, model no, category and MRP
     (checked like any Stock form save), the vendor and division from the PO, sizes and finish read from the line,
     the line's pictures, and the landing cost (billed rate grossed up by the PO's billed share). Starts at qty 0:
@@ -4596,7 +4639,7 @@ async def _stock_item_from_po(po: dict, line: dict, spec: dict, user: dict) -> d
     doc["updated_at"] = doc["created_at"]
     await normalize_inventory(doc, None, user)
     await _check_picklists("inventory", doc, None, user)
-    doc["cost"] = _po_landing_unit(po, line)           # server-derived, never typed: set after the form rules
+    doc["cost"] = landing                              # server-derived, never typed: set after the form rules
     mrp = lc.money(doc.get("mrp"))
     doc["margin"] = round((mrp - doc["cost"]) / doc["cost"] * 100, 2) if doc["cost"] > 0 and mrp else 0
     tenancy.stamp(doc, "inventory", user)
@@ -4638,8 +4681,8 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
         raise HTTPException(status_code=400, detail="This purchase order is still pending approval")
 
     lines = [dict(ln) for ln in po.get("line_items") or []]
-    received = list(po.get("received_qty") or [])
-    received += [0.0] * (len(lines) - len(received))
+    received = _po_received(po)
+    units = lc.po_landing_units(po)
 
     warehouse = str(payload.get("warehouse") or "Main")
     entries = payload.get("lines") or []
@@ -4677,7 +4720,7 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
             if target:
                 line["sku"] = target["sku"]
             elif isinstance(entry.get("new_item"), dict):
-                item = await _stock_item_from_po(po, line, entry["new_item"], user)
+                item = await _stock_item_from_po(po, line, entry["new_item"], user, units[idx])
                 line["sku"] = item["sku"]
                 created.append({"id": item["id"], "sku": item["sku"], "name": item.get("name", "")})
 
@@ -4923,6 +4966,15 @@ async def purchase_order_invoice_read(po_id: str, file: UploadFile = File(...), 
            "source": got["source"], "file_name": file.filename or "", "rows": rows, "warnings": warnings,
            "po_totals": {k: lc.money(po.get(k)) for k in ("subtotal", "tax_total", "grand_total")},
            "document_id": "", "created_at": now_iso(), "created_by": user.get("name", "")}
+    if _can_see_cost_prices(user):
+        # Half billing: what share of the real price this PO is billed at, and what the invoice implies (docs/PO_INVOICES.md).
+        inv["po_billing_pct"] = lc.money(po.get("billing_pct")) or 100
+        inv["suggested_billing_pct"] = po_reader.suggest_billing_pct(po.get("line_items") or [], rows, po.get("billing_pct"))
+        charges = [ln for ln in inv["lines"] if ln.get("is_charge")]
+        if charges:
+            inv["warnings"].append(
+                f"{len(charges)} line(s) look like charges, not products ({', '.join(ln['description'][:30] for ln in charges[:3])}): "
+                "they are spread over the products' landing cost instead of becoming stock.")
     # The file is kept with the PO (Documents → purchase order). Without file storage the invoice is still read.
     try:
         tenant_id = tenancy.tenant_of(user) or "__no_tenant__"
@@ -4945,6 +4997,11 @@ async def purchase_order_invoice_read(po_id: str, file: UploadFile = File(...), 
 
 class PoInvoiceAttach(BaseModel):
     use_invoice: List[int] = []          # comparison rows whose invoice figures go onto the PO
+    charge: Dict[int, bool] = {}         # comparison row -> its line is a charge (True) or a product (False)
+    # Landing cost, for people who may see landing prices (anyone else's are ignored, as on the PO form):
+    billing_pct: Optional[float] = None  # the share of the real price the vendor billed
+    extra_costs: Optional[List[PurchaseExtraCost]] = None
+    cost_split: Optional[str] = None
 
 
 def _po_endpoint(method: str):
@@ -4952,23 +5009,13 @@ def _po_endpoint(method: str):
     return next(r.endpoint for r in api.routes if getattr(r, "path", "") == path and method in getattr(r, "methods", ()))
 
 
-@api.post("/purchase-orders/{po_id}/invoice/{invoice_id}/attach")
-async def purchase_order_invoice_attach(po_id: str, invoice_id: str, payload: PoInvoiceAttach,
-                                        user: dict = Depends(get_current_user)):
-    """Keep the invoice on the PO. Rows ticked in `use_invoice` change the PO: a different qty / rate / GST takes
-    the invoice's, an item only on the invoice is added, an item missing from it is removed (never one already
-    received). Empty HSN codes are filled from the invoice either way."""
-    po = await _po_for_invoice(po_id, user)
-    inv = await db.po_invoices.find_one(tenancy.scope({"id": invoice_id, "po_id": po_id}, "po_invoices", user),
-                                        {"_id": 0})
-    if not inv:
-        raise HTTPException(status_code=404, detail="That invoice reading has expired: read the invoice again.")
-    if inv["status"] == "attached":
-        raise HTTPException(status_code=409, detail="This invoice is already attached.")
+def _invoice_changes(po: dict, inv: dict, payload: PoInvoiceAttach) -> dict:
+    """What attaching would do to the PO's lines: {lines, remove, added, changed}. Pure: the attach and the preview
+    both use it, so what is shown is what is saved."""
     lines = [dict(ln) for ln in (po.get("line_items") or [])]
     received = list(po.get("received_qty") or [])
     rows, chosen = inv.get("rows") or [], set(payload.use_invoice)
-    if any(i < 0 or i >= len(rows) for i in chosen):
+    if any(i < 0 or i >= len(rows) for i in chosen) or any(i < 0 or i >= len(rows) for i in payload.charge):
         raise HTTPException(status_code=400, detail="Unknown comparison row")
     remove, added, changed = set(), [], 0
     for i, row in enumerate(rows):
@@ -4976,6 +5023,8 @@ async def purchase_order_invoice_attach(po_id: str, invoice_id: str, payload: Po
         inv_line = inv["lines"][ii] if ii is not None else None
         if pi is not None and inv_line and not lines[pi].get("hsn") and inv_line.get("hsn"):
             lines[pi]["hsn"] = inv_line["hsn"]
+        if i in payload.charge and pi is not None:
+            lines[pi]["is_charge"] = bool(payload.charge[i])
         if i not in chosen or row["status"] == "same":
             continue
         if row["status"] == "different":
@@ -4983,7 +5032,10 @@ async def purchase_order_invoice_attach(po_id: str, invoice_id: str, payload: Po
                 lines[pi][k] = inv_line[k]
             changed += 1
         elif row["status"] == "invoice_only":
-            added.append({**inv_line, "picture_id": "", "thumb": ""})
+            line = {**inv_line, "picture_id": "", "thumb": ""}
+            if i in payload.charge:
+                line["is_charge"] = bool(payload.charge[i])
+            added.append(line)
         elif row["status"] == "po_only":
             if pi < len(received) and received[pi] > 0:
                 raise HTTPException(status_code=400, detail=f"“{lines[pi].get('description', 'This item')}” has "
@@ -4992,10 +5044,89 @@ async def purchase_order_invoice_attach(po_id: str, invoice_id: str, payload: Po
     new_lines = [ln for k, ln in enumerate(lines) if k not in remove] + added
     if not new_lines:
         raise HTTPException(status_code=400, detail="That would leave the PO with no items.")
+    return {"lines": new_lines, "remove": remove, "added": added, "changed": changed, "received": received}
+
+
+def _proposed_po(po: dict, changes: dict, payload: PoInvoiceAttach) -> dict:
+    """The PO as it would be after attaching, for the landing-cost figures."""
+    proposed = {**po, "line_items": changes["lines"]}
+    if payload.billing_pct is not None:
+        proposed["billing_pct"] = payload.billing_pct
+    if payload.extra_costs is not None:
+        proposed["extra_costs"] = [c.model_dump() for c in payload.extra_costs]
+    if payload.cost_split:
+        proposed["cost_split"] = payload.cost_split
+    return proposed
+
+
+@api.post("/purchase-orders/{po_id}/invoice/{invoice_id}/preview")
+async def purchase_order_invoice_preview(po_id: str, invoice_id: str, payload: PoInvoiceAttach,
+                                         user: dict = Depends(get_current_user)):
+    """The landing cost the PO's stock would carry after attaching this invoice with these choices: each line's
+    real cost per unit with its share of the charges and extra costs. Saves nothing. Needs landing-price access."""
+    po = await _po_for_invoice(po_id, user)
+    if not _can_see_cost_prices(user):
+        raise HTTPException(status_code=403, detail="Landing prices are for people who may see them.")
+    inv = await db.po_invoices.find_one(tenancy.scope({"id": invoice_id, "po_id": po_id}, "po_invoices", user), {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="That invoice reading has expired: read the invoice again.")
+    changes = _invoice_changes(po, inv, payload)
+    proposed = _proposed_po(po, changes, payload)
+    share = lc.money(proposed["billing_pct"]) if payload.billing_pct is not None else (lc.money(po.get("billing_pct")) or 100)
+    if not 1 <= share <= 100:
+        raise HTTPException(status_code=400, detail="Billed share must be between 1% and 100%")
+    proposed["billing_pct"] = share
+    if proposed.get("cost_split") not in (None, "") and proposed["cost_split"] not in lc.COST_SPLITS:
+        raise HTTPException(status_code=400, detail="Spread the extra costs by value, quantity or equally")
+    totals = lc.po_totals(changes["lines"])
+    units = lc.po_landing_units(proposed)
+    cash = lc.po_cash_part(totals["subtotal"], share)
+    extra = lc.po_extra_total(proposed)
+    return {
+        "lines": [{"description": ln.get("description", ""), "qty": lc.money(ln.get("qty")), "unit": ln.get("unit") or "",
+                   "billed_rate": round(lc.po_line_amount(ln) / (lc.money(ln.get("qty")) or 1), 2),
+                   "tax_pct": lc.money(ln.get("tax_pct")), "is_charge": bool(ln.get("is_charge")), "landing_unit": units[k]}
+                  for k, ln in enumerate(changes["lines"])],
+        "billing_pct": share, "cost_split": proposed.get("cost_split") or "value",
+        "subtotal": totals["subtotal"], "tax_total": totals["tax_total"], "grand_total": totals["grand_total"],
+        "cash_part": cash, "landing_total": round(totals["subtotal"] + cash, 2),
+        "extra_total": extra, "spread_pool": lc.po_spread_pool(proposed),
+        "stock_cost_total": round(totals["subtotal"] + cash + extra, 2),
+        "payable_total": round(totals["grand_total"] + cash, 2),
+    }
+
+
+@api.post("/purchase-orders/{po_id}/invoice/{invoice_id}/attach")
+async def purchase_order_invoice_attach(po_id: str, invoice_id: str, payload: PoInvoiceAttach,
+                                        user: dict = Depends(get_current_user)):
+    """Keep the invoice on the PO. Rows ticked in `use_invoice` change the PO: a different qty / rate / GST takes
+    the invoice's, an item only on the invoice is added, an item missing from it is removed (never one already
+    received). Empty HSN codes are filled from the invoice either way. For people who may see landing prices the
+    billed share, the extra costs and how charges are spread are saved with it (docs/PURCHASE_RECEIPT.md)."""
+    po = await _po_for_invoice(po_id, user)
+    inv = await db.po_invoices.find_one(tenancy.scope({"id": invoice_id, "po_id": po_id}, "po_invoices", user),
+                                        {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="That invoice reading has expired: read the invoice again.")
+    if inv["status"] == "attached":
+        raise HTTPException(status_code=409, detail="This invoice is already attached.")
+    rows = inv.get("rows") or []
+    changes = _invoice_changes(po, inv, payload)
+    new_lines, remove, added, changed, received = (changes[k] for k in ("lines", "remove", "added", "changed", "received"))
     if remove:
         received = [q for k, q in enumerate(received) if k not in remove]
+    patch: dict = {}
     if new_lines != (po.get("line_items") or []):
-        await _po_endpoint("PUT")(po_id, {"line_items": new_lines}, user=user)
+        patch["line_items"] = new_lines
+    if _can_see_cost_prices(user):
+        if payload.billing_pct is not None:
+            patch["billing_pct"] = payload.billing_pct
+        if payload.extra_costs is not None:
+            patch["extra_costs"] = [c.model_dump() for c in payload.extra_costs]
+        if payload.cost_split:
+            patch["cost_split"] = payload.cost_split
+    if patch:
+        await _po_endpoint("PUT")(po_id, patch, user=user)
         if remove:
             await db.purchase_orders.update_one(tenancy.scope({"id": po_id}, "purchase_orders", user),
                                                 {"$set": {"received_qty": received}})
@@ -5011,8 +5142,13 @@ async def purchase_order_invoice_attach(po_id: str, invoice_id: str, payload: Po
                                               "applied": summary["applied"]}})
     await db.purchase_orders.update_one(tenancy.scope({"id": po_id}, "purchase_orders", user),
                                         {"$push": {"vendor_invoices": summary}})
+    note = ""
+    if "billing_pct" in patch or "extra_costs" in patch:
+        note = f", billed at {lc.money(patch.get('billing_pct') or po.get('billing_pct') or 100):g}%"
+        if patch.get("extra_costs"):
+            note += f", extra costs {lc.po_extra_total({'extra_costs': patch['extra_costs']}):,.2f}"
     await _audit("po_invoice_attached", user, f"{po.get('po_no', '')}: invoice {summary['invoice_no'] or '(no number)'}"
-                                              f", {changed} changed, {len(added)} added, {len(remove)} removed")
+                                              f", {changed} changed, {len(added)} added, {len(remove)} removed{note}")
     out = await db.purchase_orders.find_one(tenancy.scope({"id": po_id}, "purchase_orders", user), {"_id": 0})
     return {"po": redact_purchase_order(out, user), "invoice": summary}
 
@@ -5050,7 +5186,8 @@ async def _po_after_delete(po: dict, user: dict) -> None:
                                              {"$set": {"po_id": ""}})
 
 
-PO_CASH_FIELDS = ("billing_pct", "cash_part", "landing_total", "payable_total")
+PO_CASH_FIELDS = ("billing_pct", "cash_part", "landing_total", "payable_total",
+                  "extra_costs", "cost_split", "extra_total", "stock_cost_total")
 
 
 def redact_purchase_order(po: dict, user: dict) -> dict:
