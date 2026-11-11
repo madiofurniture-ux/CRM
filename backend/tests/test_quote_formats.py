@@ -254,8 +254,9 @@ def test_furniture_sohini_builders_quote(monkeypatch):
         assert saved["subtotal"] == 169920 and saved["value"] == 120000          # After Discount
         assert saved["tax_total"] == 21600 and saved["grand_total"] == 145600    # H&T untaxed
         ws = await server.quote_workspace("q1", user=ADMIN)
-        assert [(s["label"], s["amount"]) for s in ws["payment_schedule"]] == [("Advance with PO", 116480),
-                                                                              ("Before dispatch", 29120)]
+        # 90% / 10%, the split the Furniture terms themselves state.
+        assert [(s["label"], s["amount"]) for s in ws["payment_schedule"]] == [("Advance with PO", 131040),
+                                                                              ("Before delivery", 14560)]
         resp = await server.quote_pdf("q1", user=ADMIN)
         assert resp.body[:4] == b"%PDF"
         assert seen["preset"]["discount_style"] == "after" and seen["lines"][0]["model_no"] == "FRN-1012"

@@ -329,10 +329,11 @@ COMPANY_PRESETS = {
         "Furniture": {
             "name": "Madio Furniture", "logo": "furniture.png", "tagline": "Madio Furniture",
             "validity_days": 7,
-            # 80% advance with PO, 20% before dispatch above ₹1,00,000 (Sumadhura Homes / Elementz quotes, Jul 2026).
+            # 90% advance with PO, the balance before delivery above ₹1,00,000: the same split the terms below
+            # state (owner's decision, Nov 2026; it was 80% / 20% on the Jul 2026 quotes).
             "payment_plans": [
-                {"above": 100000, "stages": [{"label": "Advance with PO", "pct": 80},
-                                             {"label": "Before dispatch", "pct": 20}]},
+                {"above": 100000, "stages": [{"label": "Advance with PO", "pct": 90},
+                                             {"label": "Before delivery", "pct": 10}]},
                 {"above": 0, "stages": [{"label": "Before dispatch / delivery", "pct": 100}]},
             ],
             "print_layouts": [{"key": "", "label": "Catalogue (standard)"},
