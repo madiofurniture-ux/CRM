@@ -50,6 +50,7 @@ import studio_catalogue as sc
 import mockups
 import vendor_catalogue as vcat
 import pictures as picmod
+import po_import
 import po_reader
 import data_check
 import staff_import as si
@@ -5393,6 +5394,58 @@ def _vendor_doc_ref(draft: dict) -> str:
     """"Tax Invoice NM/OCT/110/26-27": the kind of document and its number, for remarks and lists."""
     return " ".join(x for x in (str(draft.get("document_type") or "").title() if draft.get("document_type") != "other"
                                 else "Vendor document", draft.get("document_no") or "") if x)
+
+
+# ---------- Purchase order import (po_import.py, docs/PO_IMPORT.md) ----------
+# Adds the POs in MADIO's Purchase Order book to a company that already has data. Nothing is replaced: a PO number the
+# company has is left alone, vendors already in Master Data are reused, stock and everything else in the workbook is
+# ignored. Administrators only (the book's big POs carry their sign-off, like a go-live load).
+_PO_IMPORT_LOCKS: dict = {}
+
+
+async def _po_import_plan(raw: bytes, user: dict) -> dict:
+    try:
+        book = await asyncio.to_thread(po_import.read_book, raw)
+    except po_import.BookError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    existing = await db.purchase_orders.find(tenancy.scope({}, "purchase_orders", user),
+                                             {"_id": 0, "po_no": 1}).to_list(20000)
+    vendors = await db.vendors.find(tenancy.scope({}, "vendors", user),
+                                    {"_id": 0, "id": 1, "name": 1, "code": 1}).to_list(5000)
+    return {**po_import.plan(book, existing, vendors, by_user=user.get("name", "")), "notes": book["notes"]}
+
+
+@api.post("/purchase-orders/import/preview")
+async def po_import_preview(file: UploadFile = File(...), user: dict = Depends(require_admin)):
+    """What importing would add. Writes nothing."""
+    plan = await _po_import_plan(await _read_capped(file, 15 * 1024 * 1024), user)
+    return {"summary": plan["summary"], "rows": plan["rows"], "notes": plan["notes"]}
+
+
+@api.post("/purchase-orders/import/apply")
+async def po_import_apply(file: UploadFile = File(...), user: dict = Depends(require_admin)):
+    """Add the purchase orders the company doesn't have yet (and the vendors they need). Running it again with the
+    same book adds nothing."""
+    raw = await _read_capped(file, 15 * 1024 * 1024)
+    async with _tenant_turn(_PO_IMPORT_LOCKS, user):
+        plan = await _po_import_plan(raw, user)         # read inside the turn: two imports never double-add
+        for v in plan["new_vendors"]:
+            tenancy.stamp(v, "vendors", user)
+        for po in plan["new_pos"]:
+            tenancy.stamp(po, "purchase_orders", user)
+            stamp_fy(po, "purchase_orders")
+        if plan["new_vendors"]:
+            await db.vendors.insert_many([dict(v) for v in plan["new_vendors"]])
+        if plan["new_pos"]:
+            await db.purchase_orders.insert_many([dict(p) for p in plan["new_pos"]])
+    s = plan["summary"]
+    await _audit("po_import", user, f"{s['new']} purchase orders added, {s['already_there']} already there, "
+                                    f"{len(plan['new_vendors'])} vendors added")
+    return {"added": s["new"], "already_there": s["already_there"], "vendors_added": plan["new_vendors"] and
+            [v["name"] for v in plan["new_vendors"]] or [], "new_value": s["new_value"],
+            "next_number": po_import.next_number(
+                await db.purchase_orders.find(tenancy.scope({}, "purchase_orders", user), {"_id": 0, "po_no": 1})
+                .to_list(20000), [])}
 
 
 @api.post("/purchase-orders/read")
