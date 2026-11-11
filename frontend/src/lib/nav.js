@@ -99,6 +99,7 @@ export const NAV = [
   { app: "command", id: "flows", to: "/admin/flows", label: "Flows", icon: Zap, adminOnly: true },
   { app: "command", id: "forms", to: "/admin/forms", label: "Form Builder", icon: LayoutList, adminOnly: true },
   { app: "command", id: "go-live", to: "/admin/go-live", label: "Go-live Data", icon: Database, adminOnly: true },
+  { app: "command", id: "staff-import", to: "/admin/staff-import", label: "Staff import", icon: Users, adminOnly: true },
   { app: "command", id: "data-check", to: "/admin/data-check", label: "Data check", icon: Link2, adminOnly: true },
   { app: "command", id: "greetings", to: "/admin/greetings", label: "Greetings", icon: PartyPopper, adminOnly: true },
 ];

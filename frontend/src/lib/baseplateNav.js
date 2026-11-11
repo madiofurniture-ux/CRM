@@ -98,6 +98,7 @@ export const ALL_BASEPLATE_SUBNAV = {
     { code: "FL", label: "Flows", to: "/admin/flows", page: "flows", adminOnly: true },
     { code: "FB", label: "Form Builder", to: "/admin/forms", page: "forms", adminOnly: true },
     { code: "GL", label: "Go-live Data", to: "/admin/go-live", page: "go-live", adminOnly: true },
+    { code: "SI", label: "Staff import", to: "/admin/staff-import", page: "staff-import", adminOnly: true },
     { code: "BS", label: "Business Settings", to: "/admin/business", page: "business", adminOnly: true },
     { code: "CX", label: "Custom Fields", to: "/admin/custom-fields", page: "custom-fields", adminOnly: true },
     { code: "RP2", label: "Roles & Permissions", to: "/admin/roles-permissions", page: "roles-permissions", adminOnly: true },
