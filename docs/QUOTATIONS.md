@@ -21,7 +21,7 @@ The formats follow MADIO's own quotations:
 | Closing line | NET AMOUNT PAYABLE (rounded to ₹100) | TOTAL | GRAND TOTAL (before GST) |
 | Validity | 3 days (aluminium prices) | 7 days | 30 days (CRM default) |
 | Standard terms | 14, as on AF-2610-194 (Nov 2026), plus the aluminium rate | 16, as on AF-2610-181 (Oct 2026): payment & pricing, customised orders, delivery / installation / warranty | 6, as on AF-2610-178 |
-| Payment schedule | > ₹1,00,000: 70% with PO, 20% before dispatch, 10% after delivery; else 100% advance | > ₹1,00,000: 80% with PO, 20% before dispatch; else 100% before dispatch | 100% before delivery |
+| Payment schedule | > ₹1,00,000: 70% with PO, 20% before dispatch, 10% after delivery; else 100% advance | > ₹1,00,000: 90% with PO, 10% before delivery; else 100% before dispatch | 100% before delivery |
 | Extras | Project summary, executive highlights ("integrates {glass} as requested" from the lines' glass), aluminium 6063 rate term | Bank details | Area includes wastage (wastage % per line) |
 
 ## Calculations (`lifecycle.py`)
@@ -256,6 +256,14 @@ The Furniture preset's `payment_plans` and terms text said 70% advance with PO /
 above ₹1,00,000, but MADIO's real Furniture quotes (Sumadhura Homes, Elementz, Jul 2026) run 80% / 20%. Corrected
 in `COMPANY_PRESETS["madio"]["Furniture"]` (both the `payment_plans` stages and the matching terms line). The
 ₹1,00,000-and-below tier (100% before dispatch/delivery) and every other division are unchanged.
+
+## Furniture's payment split above ₹1,00,000 is 90 / 10 (2026-11-11)
+
+The Furniture terms taken from MADIO's quotation sheet say customised orders are confirmed on a 90% advance, with
+the balance before delivery, while the printed payment schedule still showed 80% / 20%. The owner chose the terms:
+`payment_plans` is now 90% "Advance with PO" and 10% "Before delivery". The schedule is worked out from the preset
+each time a quotation is opened or printed, so Furniture quotations above ₹1,00,000 that were already raised also
+print 90 / 10 from now on. The ₹1,00,000-and-below tier and every other division are unchanged.
 
 ## Choosing products by picture (2026-10-19)
 
