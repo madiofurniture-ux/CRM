@@ -4,35 +4,43 @@ Made for people new to software: every screen says what to do next, in plain Eng
 
 ## Start here (`/start`)
 
-Big cards for the jobs of a sales day, shown only when the person can open the screen they need:
+**Your first week**, for the kind of person you are (2026-11-12). The page opens with a guide chosen from what the
+person can open (`guideRole` in `lib/guides.js`; Roles are the company's own, so their names don't decide it):
 
-1. A customer walked in
-2. Add a new lead
-3. Quote while walking the showroom
-4. Make a quotation at the desk
-5. Do today's follow-ups
-6. Write down a phone call
-7. Check in when you arrive
-8. Plan my work
-9. Find a customer
-10. Share a catalogue
-11. Record a customer payment
-12. Check a vendor's invoice against the PO
+| Guide | Who | Picked when |
+|---|---|---|
+| Administrator | owner, administrators | `role = admin` |
+| Accounts | accountant, finance executive | accountant login, or Invoices / Cashbook without leads or quotations |
+| Manager | manager, team lead | leads or quotations **with the approve grant** |
+| Sales | sales executive, associate | leads or quotations |
+| Reception | receptionist | visitors or calls, no leads / quotations |
+| Store and delivery | store keeper | inventory |
+| Everyone else | anyone | none of the above |
 
-Each card has:
-- **Steps**: numbered, one action each;
-- **Show me**: a walkthrough on the real screen;
-- **Open**: goes to the screen.
+Each guide is a few **stages** (Day 1, First week, When you are ready) of task cards, a short intro and its own "Good
+habits". A card the person can't open is left out, so one guide fits Roles with more or fewer modules; setup cards
+(Role Manager, Staff import, Data check, Flows, approvals) are for administrators only. **Guide for** lets anyone read
+another guide (a manager coaching a new salesperson); the choice is remembered in that browser. Below the stages,
+**Other things you can do** lists every other task the person can open. Progress ("3 of 9 learnt") counts the guide's own
+cards.
 
-A card is ticked "learnt" when its walkthrough is finished or it is opened from here. Below the cards are four good
-habits (phone number first, a follow-up date on every lead, link the customer to every quotation, check in and out).
+**Find your way around** (open until the first card is learnt) explains the layout: the app launcher, the tabs, search,
+the bell, the Help button, and Items to Approve.
 
-**Who lands there:** sales logins open Start here once after signing in. Sales logins are people who can open
-leads, quotes or visitors and are not admin or accounts. **My dashboard** goes on to the usual home. Each person can
-untick *Open this page when I sign in*. Everyone else finds Start here in the menu (My Day).
+The task cards (each with **Steps**, **Show me**, **Open**; learnt when its walkthrough is finished or it is opened here):
+walk-in, new lead, Store Walk, quotation, follow-ups, phone call, check in, plan my work, find a customer, share a
+catalogue, record a payment, check a vendor's invoice, **approve or reject a request**, **send something for approval**,
+**see and plan the team's day**, **see how the team is selling**, **Accounts Desk**, **money requests**, **receive goods**,
+**count the stock**, **send goods to a customer**, and for administrators **Role Manager**, **Staff import**, **Data
+check**, **set up an approval** and **automate a repeated job**.
 
-**Permissions:** it rides the grants people already have (any of dashboard, leads, quotes, visitors, tasks, calls,
-customers, attendance and a few others), so nobody needs re-permissioning. It is not a new module id.
+**Who lands there:** sales logins open Start here once after signing in (unchanged: people who can open leads, quotes or
+visitors and are not admin or accounts). **My dashboard** goes on to the usual home. Each person can untick *Open this
+page when I sign in*. Everyone else finds Start here in the menu (My Day).
+
+**Permissions:** it rides the grants people already have, so nobody needs re-permissioning. A task needs its page grant
+(`perm`), plus where the page is open to everyone, the Role module it really needs (`grant`), plus `adminOnly` for setup.
+It is not a new module id. No backend change: progress is the same `users.guide`.
 
 ## Help on every screen
 
@@ -53,7 +61,7 @@ Esc closes):
   that opens;
 - a button that isn't on the screen (no access, form closed) is said plainly, and the walkthrough carries on.
 
-Walkthroughs exist for walk-in, lead, store walk, quotation, follow-ups, call, check-in and task. They point at the
+Walkthroughs exist for walk-in, lead, store walk, quotation, follow-ups, call, check-in, task and approve. They point at the
 screens' `data-testid` attributes, so renaming one means updating `lib/guides.js` (`guides.test.js` checks the
 content is consistent).
 
@@ -74,4 +82,6 @@ switch tips off on Start here.
 - Tests: `frontend/src/lib/guides.test.js`, `backend/tests/test_guide.py`.
 
 To add a guide for another screen, add an entry to `SCREENS` (and a task and walkthrough in `TASKS` / `TOURS` when
-it is a job people do often).
+it is a job people do often). To change who learns what, edit `PATHS` (task ids per stage) or `guideRole`.
+Tests: `frontend/src/lib/guides.test.js` (every path names real tasks; the guide is chosen from grants; setup and money
+tasks are gated).
