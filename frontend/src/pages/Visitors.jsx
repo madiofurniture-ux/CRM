@@ -10,6 +10,8 @@ import { fmtDate, inrFull, todayIST } from "@/lib/format";
 import { validateIndianPhone } from "@/lib/phone";
 import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
+import SortTh from "@/components/SortTh";
+import useTableSort from "@/hooks/useTableSort";
 import ColumnFilters from "@/components/ColumnFilters";
 import DivisionPicker, { divisionsOf } from "@/components/DivisionPicker";
 import useColumnFilters from "@/hooks/useColumnFilters";
@@ -35,6 +37,9 @@ import ShortlistPanel from "@/components/products/ShortlistPanel";
 // Fallback only: the live list is the tenant's visitor workflow (Admin → Workflows).
 const DEFAULT_STAGES = ["New", "Qualified", "Quoted", "Negotiation", "Won", "Lost", "Delivered"];
 const CUSTOMER_TYPES = ["Male", "Female", "Company"];
+
+// Heading clicks (useTableSort): dates, numbers and amounts start newest / biggest first.
+const VISITORS_SORT = { date: { first: "desc" }, ticket_value: { first: "desc" } };
 
 export default function Visitors() {
   const vw = useWorkflow("visitor", DEFAULT_STAGES);
@@ -145,6 +150,8 @@ export default function Visitors() {
         (!q || [r.name, r.requirement, r.reference, r.phone].some((v) => String(v || "").toLowerCase().includes(q)));
     }));
   }, [rows, search, fStage, applyColumns, view, leadByVisitor, today]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sorter = useTableSort("visitors", VISITORS_SORT);
+  const sorted = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
 
   const phoneCheck = useMemo(() => validateIndianPhone(form.phone), [form.phone]);
 
@@ -236,19 +243,19 @@ export default function Visitors() {
             <table className="w-full text-sm">
               <thead className="bg-[var(--surface-2)]">
                 <tr className="text-[11px] uppercase tracking-wider text-[var(--ink-3)]">
-                  <th className="text-left font-semibold px-4 py-2.5">Date</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Name</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Phone</th>
+                  <SortTh sorter={sorter} k="date" className="text-left font-semibold px-4 py-2.5">Date</SortTh>
+                  <SortTh sorter={sorter} k="name" className="text-left font-semibold px-4 py-2.5">Name</SortTh>
+                  <SortTh sorter={sorter} k="phone" className="text-left font-semibold px-4 py-2.5">Phone</SortTh>
                   <th className="text-left font-semibold px-4 py-2.5">Reference</th>
                   <th className="text-left font-semibold px-4 py-2.5">Requirement</th>
                   <th className="text-left font-semibold px-4 py-2.5">Attended by</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Stage</th>
-                  <th className="text-right font-semibold px-4 py-2.5">Ticket</th>
+                  <SortTh sorter={sorter} k="stage" className="text-left font-semibold px-4 py-2.5">Stage</SortTh>
+                  <SortTh sorter={sorter} k="ticket_value" right className="text-right font-semibold px-4 py-2.5">Ticket</SortTh>
                   <th className="w-28"></th>
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((v) => (
+                {sorted.map((v) => (
                   <tr key={v.id} className={`border-t border-[var(--border-light)] ${isConverted(v)
                     ? "bg-emerald-50/70 hover:bg-emerald-50 shadow-[inset_3px_0_0_#059669]" : "hover:bg-[var(--surface-2)]/50"}`}
                       data-converted={isConverted(v) ? "yes" : "no"}>

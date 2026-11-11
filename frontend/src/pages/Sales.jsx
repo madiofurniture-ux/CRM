@@ -5,6 +5,8 @@ import WhatsAppButton from "@/components/WhatsAppButton";
 import api from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import { Link, useNavigate } from "react-router-dom";
+import SortTh from "@/components/SortTh";
+import useTableSort from "@/hooks/useTableSort";
 import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
 
@@ -25,6 +27,9 @@ import { FileText, IndianRupee, Truck } from "lucide-react";
 import RecordPaymentModal from "@/components/RecordPaymentModal";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
+
+// Heading clicks (useTableSort): dates, numbers and amounts start newest / biggest first.
+const SALES_SORT = { sale_no: { first: "desc" }, date: { first: "desc" }, value: { first: "desc" }, paid: { first: "desc" }, balance: { first: "desc" } };
 
 export default function Sales() {
   const cf = useColumnFilters("sales", COLUMNS);
@@ -84,6 +89,8 @@ export default function Sales() {
       (!q || [r.customer, r.sale_no, r.quote_ref, r.phone].some((v) => String(v || "").toLowerCase().includes(q)))
     ));
   }, [rows, search, fDiv, applyColumns]);
+  const sorter = useTableSort("sales", SALES_SORT);
+  const sorted = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
 
   const totals = useMemo(() => ({
     value: filtered.reduce((a, b) => a + (b.value || 0), 0),
@@ -108,20 +115,20 @@ export default function Sales() {
             <table className="w-full text-sm">
               <thead className="bg-[var(--surface-2)]">
                 <tr className="text-[11px] uppercase tracking-wider text-[var(--ink-3)]">
-                  <th className="text-left font-semibold px-4 py-2.5">Sale No</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Date</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Customer</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Division</th>
-                  <th className="text-left font-semibold px-4 py-2.5">By</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Stage</th>
-                  <th className="text-right font-semibold px-4 py-2.5">Value</th>
-                  <th className="text-right font-semibold px-4 py-2.5">Paid</th>
-                  <th className="text-right font-semibold px-4 py-2.5">Balance</th>
+                  <SortTh sorter={sorter} k="sale_no" className="text-left font-semibold px-4 py-2.5">Sale No</SortTh>
+                  <SortTh sorter={sorter} k="date" className="text-left font-semibold px-4 py-2.5">Date</SortTh>
+                  <SortTh sorter={sorter} k="customer" className="text-left font-semibold px-4 py-2.5">Customer</SortTh>
+                  <SortTh sorter={sorter} k="division" className="text-left font-semibold px-4 py-2.5">Division</SortTh>
+                  <SortTh sorter={sorter} k="by_user" className="text-left font-semibold px-4 py-2.5">By</SortTh>
+                  <SortTh sorter={sorter} k="stage" className="text-left font-semibold px-4 py-2.5">Stage</SortTh>
+                  <SortTh sorter={sorter} k="value" right className="text-right font-semibold px-4 py-2.5">Value</SortTh>
+                  <SortTh sorter={sorter} k="paid" right className="text-right font-semibold px-4 py-2.5">Paid</SortTh>
+                  <SortTh sorter={sorter} k="balance" right className="text-right font-semibold px-4 py-2.5">Balance</SortTh>
                   <th className="relative px-2 py-2.5"><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((s) => (
+                {sorted.map((s) => (
                   <tr key={s.id} className="border-t border-[var(--border-light)] hover:bg-[var(--surface-2)]/50">
                     <td className="px-4 py-3 font-mono text-xs">{s.sale_no}</td>
                     <td className="px-4 py-3 text-[var(--ink-2)]">{fmtDate(s.date)}</td>

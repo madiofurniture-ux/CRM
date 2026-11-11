@@ -4,6 +4,8 @@ import api from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import { X, Trash2, ArrowDownCircle, ArrowUpCircle, Repeat, SlidersHorizontal } from "lucide-react";
+import SortTh from "@/components/SortTh";
+import useTableSort from "@/hooks/useTableSort";
 import { newRequestId } from "@/lib/requestId";
 import { FloorBadge } from "@/components/LocationsManager";
 
@@ -13,6 +15,9 @@ const TYPE_COLOR = {
   Receipt: "text-[var(--moss)]", Return: "text-[var(--moss)]",
   Issue: "text-[var(--danger)]", Transfer: "text-[var(--brand)]", Adjustment: "text-[var(--warn)]",
 };
+
+// Heading clicks (useTableSort): dates, numbers and amounts start newest / biggest first.
+const MOVES_SORT = { movement_no: { first: "desc" }, date: { first: "desc" }, qty: { first: "desc" } };
 
 export default function StockLedger() {
   const [moves, setMoves] = useState([]);
@@ -46,6 +51,8 @@ export default function StockLedger() {
     if (!selectedFloor) return moves;
     return moves.filter((m) => m.warehouse === selectedFloor || m.to_warehouse === selectedFloor);
   }, [moves, selectedFloor]);
+  const sorter = useTableSort("moves", MOVES_SORT);
+  const sorted = useMemo(() => sorter.apply(visibleMoves), [sorter, visibleMoves]);
   const floorByName = useMemo(() => Object.fromEntries(floors.map((f) => [f.name, f])), [floors]);
 
   const save = async () => {
@@ -126,18 +133,18 @@ export default function StockLedger() {
               <table className="w-full text-sm">
                 <thead className="bg-[var(--surface-2)]">
                   <tr className="text-[11px] uppercase tracking-wider text-[var(--ink-3)]">
-                    <th className="text-left font-semibold px-4 py-2.5">Ref</th>
-                    <th className="text-left font-semibold px-4 py-2.5">Date</th>
-                    <th className="text-left font-semibold px-4 py-2.5">Type</th>
+                    <SortTh sorter={sorter} k="movement_no" className="text-left font-semibold px-4 py-2.5">Ref</SortTh>
+                    <SortTh sorter={sorter} k="date" className="text-left font-semibold px-4 py-2.5">Date</SortTh>
+                    <SortTh sorter={sorter} k="type" className="text-left font-semibold px-4 py-2.5">Type</SortTh>
                     <th className="text-left font-semibold px-4 py-2.5">Product</th>
-                    <th className="text-right font-semibold px-4 py-2.5">Qty</th>
-                    <th className="text-left font-semibold px-4 py-2.5">Warehouse</th>
+                    <SortTh sorter={sorter} k="qty" right className="text-right font-semibold px-4 py-2.5">Qty</SortTh>
+                    <SortTh sorter={sorter} k="warehouse" className="text-left font-semibold px-4 py-2.5">Warehouse</SortTh>
                     <th className="text-left font-semibold px-4 py-2.5">Reason</th>
                     <th className="w-8"></th>
                   </tr>
                 </thead>
                 <tbody>
-                  {visibleMoves.map((m) => {
+                  {sorted.map((m) => {
                     const Icon = TYPE_ICON[m.type] || SlidersHorizontal;
                     return (
                       <tr key={m.id} className="border-t border-[var(--border-light)]">

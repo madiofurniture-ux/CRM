@@ -662,6 +662,49 @@ def po_cash_part(subtotal, billing_pct) -> float:
     return round(money(subtotal) * (100 / b - 1), 2)
 
 
+# ── The order every list comes in ───────────────────────────────────────────
+# A list shows the record's own date (newest first), then its document number, so quotation AF-2611-012 sits above
+# AF-2611-011 and today's work above last month's. Then when it was made and its id, so records of one day, or a batch
+# loaded in one go (the go-live import stamps every record of a day alike), come in a steady order instead of however
+# the database held them. Lists with no date are in code / name order. A record missing the field sorts last.
+LIST_ORDER = {
+    "visitors": [("date", -1)],
+    "leads": [("date", -1), ("lead_id", -1)],
+    "calls": [("date", -1)],
+    "quotes": [("date", -1), ("quote_no", -1)],
+    "sales": [("date", -1), ("sale_no", -1)],
+    "invoices": [("date", -1), ("invoice_no", -1)],
+    "purchase_orders": [("date", -1), ("po_no", -1)],
+    "manufacturer_orders": [("date", -1), ("order_code", -1)],
+    "delivery_challans": [("date", -1), ("dc_no", -1)],
+    "payments": [("date", -1), ("payment_id", -1)],
+    "finance_payments": [("date", -1)],
+    "stock_movements": [("date", -1), ("movement_no", -1)],
+    "petty_cash": [("date", -1)],
+    "cashbook_entries": [("date", -1)],
+    "cashbook_transactions": [("date", -1)],
+    "meets": [("date", -1), ("start_time", -1)],
+    "projects": [("project_no", -1)],
+    "service_tickets": [("visit_date", -1)],
+    "site_surveys": [("survey_date", -1)],
+    "customers": [("code", -1)],
+    "vendors": [("code", 1)],
+    "inventory": [("sku", 1)],
+    "architects": [("name", 1)],
+    "teams": [("name", 1)],
+    "roles": [("name", 1)],
+    "sites": [("name", 1)],
+    "floors": [("name", 1)],
+}
+
+
+def list_order(collection: str) -> list:
+    """The sort for a collection's list: LIST_ORDER, then newest made first, then id (a fixed last word)."""
+    spec = list(LIST_ORDER.get(collection, []))
+    have = {f for f, _ in spec}
+    return spec + [(f, -1) for f in ("created_at", "id") if f not in have]
+
+
 COST_SPLITS = ("value", "qty", "equal")
 
 
