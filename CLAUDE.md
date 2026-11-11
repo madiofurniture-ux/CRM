@@ -157,14 +157,13 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   delivery challans) and `backend/assets/brand/madio/` (quotation, delivery challan, catalogue and PO PDFs via the
   division preset `logo`; `madio.png` when a PO has no division). `lib/brand.js` + `components/BrandLogo.jsx`: another
   company shows its own `logo_url` (Business Settings, also per division) or a letter mark, never MADIO's.
-- UI shell: the "modern" shell by default (`components/modern/*`: top bar with search + reminders over a grouped
+- UI shell: since 2026-11-12 the Salesforce Lightning-style shell is the default (`components/lightning/*`, tabs from `lib/apps.js`; staff are Salesforce-trained); `REACT_APP_UI_SHELL=modern` restores the previous "modern" shell (`components/modern/*`: top bar with search + reminders over a grouped
   sidebar whose order is set by daily use, `lib/navModel.js` `SECTIONS`; below 1024px a drawer plus a bottom tab bar
   `MobileTabBar` with the person's four most-used pages, `QUICK_IDS`). A page can be folded into another screen
   instead of keeping its own sidebar row (`navModel.js` `HIDDEN_FROM_SIDEBAR` — Follow-Up Alerts into Daily
   Planner's own panel; Tasks, Meet Planner, Lead Follow-ups and Work Scheduler behind Daily Planner's shared tab
   strip, `components/PlannerTabs.jsx`) — still its own route, tests and permission grant, just not a separate
   menu click. See `docs/NAVIGATION.md`.
-  `REACT_APP_UI_SHELL=lightning` gives the Lightning-style shell (`components/lightning/*`, tabs from `lib/apps.js`),
   `=sidebar` the older one. `Topbar` renders each page's header.
 - Master data lists: `PICKLISTS` in server.py (lead sources, project types,
   task categories, service types, architect types, D&W opening types /
