@@ -1441,7 +1441,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             q = _merge_visibility(q, _division_clause(user, roles, module))
         if personal:
             q = _merge_visibility(q, personal_visibility_query(user, collection))
-        items = await db[collection].find(q, {"_id": 0}).sort("created_at", -1).to_list(3000)
+        items = await db[collection].find(q, {"_id": 0}).sort(lc.list_order(collection)).to_list(3000)
         if mask and mask_other:
             items = [mask(i) for i in items]
         return [redact(i, user) for i in items] if redact else items
@@ -6619,7 +6619,7 @@ async def list_delivery_challans(sale_id: str = "", status: str = "", user: dict
     if owners is not None:
         q["by_user"] = {"$in": owners}
     rows = await db.delivery_challans.find(tenancy.scope(q, "delivery_challans", user), {"_id": 0}) \
-        .sort("created_at", -1).to_list(2000)
+        .sort(lc.list_order("delivery_challans")).to_list(2000)
     return [_dc_out(r) for r in rows]
 
 
@@ -7426,7 +7426,7 @@ async def list_cashbook_entries(cashbook_id: str, mask_other: bool = True,
     client that sends no flag fails closed."""
     await _require_permission("cashbook", "view", user)
     q = tenancy.scope({"cashbook_id": cashbook_id}, "cashbook_entries", user)
-    rows = await db.cashbook_entries.find(q, {"_id": 0}).sort("created_at", -1).to_list(2000)
+    rows = await db.cashbook_entries.find(q, {"_id": 0}).sort(lc.list_order("cashbook_entries")).to_list(2000)
     return [csv_engine.mask_cashbook_entry(r) for r in rows] if mask_other else rows
 
 
@@ -8831,7 +8831,7 @@ async def list_cashbook_transactions(
         q["date"] = date_range
     return await db.cashbook_transactions.find(
         tenancy.scope(q, "cashbook_transactions", user), {"_id": 0}
-    ).sort("created_at", -1).to_list(2000)
+    ).sort(lc.list_order("cashbook_transactions")).to_list(2000)
 
 
 @api.post("/finance/cashbook")
@@ -11105,7 +11105,7 @@ async def get_projects(user=Depends(get_current_user)):
     # {"_id": 0} is essential: without it Mongo's ObjectId reaches the JSON
     # encoder and the whole page 500s with "Unable to serialize ObjectId".
     q = await _projects_scoped(await fy_query("projects", user=user), user, roles)
-    rows = await db.projects.find(q, {"_id": 0}).sort("created_at", -1).to_list(1000)
+    rows = await db.projects.find(q, {"_id": 0}).sort(lc.list_order("projects")).to_list(1000)
     may_fin = await _may_see_project_financials(user, roles)
     return [_shape_project(r, user, may_fin) for r in rows]
 
@@ -11587,7 +11587,7 @@ async def list_service_tickets(status: str = "", project_id: str = "", customer_
     if visible is not None:
         q = {"$and": [q, {"project_id": {"$in": visible}}]}
     return await db.service_tickets.find(tenancy.scope(q, "service_tickets", user), {"_id": 0}) \
-        .sort("created_at", -1).to_list(3000)
+        .sort(lc.list_order("service_tickets")).to_list(3000)
 
 
 async def _ticket_or_404(ticket_id: str, user: dict) -> dict:
@@ -11716,7 +11716,7 @@ async def list_site_surveys(project_id: str = "", division: str = "",
     if visible is not None:
         q = {"$and": [q, {"project_id": {"$in": visible}}]}
     return await db.site_surveys.find(tenancy.scope(q, "site_surveys", user), {"_id": 0}) \
-        .sort("created_at", -1).to_list(2000)
+        .sort(lc.list_order("site_surveys")).to_list(2000)
 
 
 async def _site_survey_or_404(survey_id: str, user: dict) -> dict:
@@ -13948,14 +13948,13 @@ async def list_leads(user: dict = Depends(get_current_user)):
     # a CSV with its own dates, would otherwise look shuffled against the
     # visible column. created_at as the tiebreaker for same-date leads.
     rows = await db.leads.find(
-        tenancy.scope({}, "leads", user), {"_id": 0}).sort(
-        [("date", -1), ("created_at", -1)]).to_list(5000)
+        tenancy.scope({}, "leads", user), {"_id": 0}).sort(lc.list_order("leads")).to_list(5000)
     return [_lead_out(r, user) for r in rows]
 @api.get("/payments")
 async def list_payments(user: dict = Depends(get_current_user)):
     await _require_any_permission(RECEIPT_MODULES, "view", user, company_wide=True)
     q = await fy_query("payments", user=user)
-    return await db.payments.find(q, {"_id": 0}).sort("created_at", -1).to_list(5000)
+    return await db.payments.find(q, {"_id": 0}).sort(lc.list_order("payments")).to_list(5000)
 
 
 async def _settle_sale_balance(sale: dict, user: dict) -> dict:
@@ -14235,7 +14234,7 @@ async def list_split_payments(mask_other: bool = True, user: dict = Depends(get_
     subtracting the still-visible bank-transfer leg from it."""
     await _require_any_permission(FINANCE_MODULES, "view", user, company_wide=True)
     rows = await db.finance_payments.find(
-        tenancy.scope({}, "finance_payments", user), {"_id": 0}).sort("created_at", -1).to_list(5000)
+        tenancy.scope({}, "finance_payments", user), {"_id": 0}).sort(lc.list_order("finance_payments")).to_list(5000)
     rows = [normalize_settlement(r) for r in rows]
     if mask_other:
         rows = [mask_settlement(r) for r in rows]
@@ -14314,14 +14313,14 @@ async def create_order_payment(payload: PaymentCreate, user: dict = Depends(get_
 @api.get("/projects")
 async def list_projects(user: dict = Depends(get_current_user)):
     return await db.projects.find(
-        tenancy.scope({}, "projects", user), {"_id": 0}).sort("created_at", -1).to_list(5000)
+        tenancy.scope({}, "projects", user), {"_id": 0}).sort(lc.list_order("projects")).to_list(5000)
 
 
 @api.get("/stock-movements")
 async def list_stock_movements(user: dict = Depends(get_current_user)):
     await _require_permission("inventory", "view", user)
     q = await fy_query("stock_movements", user=user)
-    return await db.stock_movements.find(q, {"_id": 0}).sort("created_at", -1).to_list(5000)
+    return await db.stock_movements.find(q, {"_id": 0}).sort(lc.list_order("stock_movements")).to_list(5000)
 
 
 _STOCK_MOVE_LOCKS: dict = {}     # company -> [lock, requests holding or waiting for it]

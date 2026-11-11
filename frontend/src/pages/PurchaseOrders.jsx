@@ -7,6 +7,8 @@ import api, { formatApiError } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
 import { X, Plus, Trash2, FileText, ScanText, Loader2, PackageCheck, Receipt } from "lucide-react";
+import SortTh from "@/components/SortTh";
+import useTableSort from "@/hooks/useTableSort";
 import ReceiveGoodsDialog from "@/components/purchasing/ReceiveGoodsDialog";
 import PoInvoiceDialog from "@/components/purchasing/PoInvoiceDialog";
 import { toast } from "sonner";
@@ -53,6 +55,9 @@ async function openPoPdf(po) {
     toast.error("Could not generate the purchase order PDF");
   }
 }
+
+// Heading clicks (useTableSort): dates, numbers and amounts start newest / biggest first.
+const PO_SORT = { po_no: { first: "desc" }, date: { first: "desc" }, subtotal: { first: "desc" }, tax_total: { first: "desc" }, grand_total: { first: "desc" } };
 
 export default function PurchaseOrders() {
   const { canAccess, canDo, canSeeCost } = useAuth();
@@ -110,6 +115,8 @@ export default function PurchaseOrders() {
         (r.vendor_code || "").toLowerCase().includes(q))
     ));
   }, [rows, fStatus, search, applyColumns]);
+  const sorter = useTableSort("po", PO_SORT);
+  const sorted = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
 
   const totals = totalsOf(form.line_items || []);
   // Half billing: the vendor bills `billing_pct` %, the rest is paid in cash (server-computed on save, lc.po_cash_part).
@@ -258,19 +265,19 @@ export default function PurchaseOrders() {
             <table className="w-full text-sm">
               <thead className="bg-[var(--surface-2)]">
                 <tr className="text-[11px] uppercase tracking-wider text-[var(--ink-3)]">
-                  <th className="text-left font-semibold px-4 py-2.5">PO #</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Date</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Vendor</th>
+                  <SortTh sorter={sorter} k="po_no" className="text-left font-semibold px-4 py-2.5">PO #</SortTh>
+                  <SortTh sorter={sorter} k="date" className="text-left font-semibold px-4 py-2.5">Date</SortTh>
+                  <SortTh sorter={sorter} k="vendor_name" className="text-left font-semibold px-4 py-2.5">Vendor</SortTh>
                   <th className="text-left font-semibold px-4 py-2.5">Project</th>
-                  <th className="text-right font-semibold px-4 py-2.5">Subtotal</th>
-                  <th className="text-right font-semibold px-4 py-2.5">GST</th>
-                  <th className="text-right font-semibold px-4 py-2.5">Total</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Status</th>
+                  <SortTh sorter={sorter} k="subtotal" right className="text-right font-semibold px-4 py-2.5">Subtotal</SortTh>
+                  <SortTh sorter={sorter} k="tax_total" right className="text-right font-semibold px-4 py-2.5">GST</SortTh>
+                  <SortTh sorter={sorter} k="grand_total" right className="text-right font-semibold px-4 py-2.5">Total</SortTh>
+                  <SortTh sorter={sorter} k="status" className="text-left font-semibold px-4 py-2.5">Status</SortTh>
                   <th className="w-12"></th>
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((po) => (
+                {sorted.map((po) => (
                   <tr key={po.id} onClick={() => openEdit(po)}
                     className="border-t border-[var(--border-light)] hover:bg-[var(--surface-2)]/50 cursor-pointer"
                     data-testid={`po-${po.id}`}>

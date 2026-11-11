@@ -30,6 +30,8 @@ import { validateIndianPhone, validatePhoneForCountry, COUNTRY_CODES } from "@/l
 import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
 import { Phone, Calendar, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks, LayoutGrid, List, GripVertical } from "lucide-react";
+import SortTh from "@/components/SortTh";
+import useTableSort from "@/hooks/useTableSort";
 import WhatsAppButton from "@/components/WhatsAppButton";
 import FormDialog from "@/components/forms/FormDialog";
 import usePicklists from "@/hooks/usePicklists";
@@ -85,6 +87,9 @@ const baseColumns = (divisionLabel) => [
   { key: "location", label: "Location", type: "text" },
   { key: "value", label: "Value", type: "number" },
 ];
+
+// Heading clicks (useTableSort): dates, numbers and amounts start newest / biggest first.
+const LEADS_SORT = { date: { first: "desc" }, follow_up_date: { first: "desc" }, value: { first: "desc" } };
 
 export default function Leads() {
   const [rows, setRows] = useState([]);
@@ -299,6 +304,8 @@ export default function Leads() {
       return true;
     }));
   }, [rows, search, fStage, fDivision, customFilters, applyColumns]);
+  const sorter = useTableSort("leads", LEADS_SORT);
+  const sortedLeads = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
 
   // Same filter as `filtered`, minus the stage check — the board's columns ARE the stage split,
   // so narrowing to one stage first would leave every other column empty for no reason.
@@ -688,14 +695,14 @@ export default function Leads() {
             <table className="w-full text-sm">
               <thead className="bg-[var(--color-surface-muted)]">
                 <tr className="text-[11px] uppercase tracking-wider text-[var(--color-text-muted)]">
-                  <th className="hidden lg:table-cell text-center font-semibold px-4 py-2.5">Date</th>
-                  <th className="text-center font-semibold px-4 py-2.5">Name</th>
+                  <SortTh sorter={sorter} k="date" className="hidden lg:table-cell text-center font-semibold px-4 py-2.5">Date</SortTh>
+                  <SortTh sorter={sorter} k="name" className="text-center font-semibold px-4 py-2.5">Name</SortTh>
                   <th className="hidden md:table-cell text-center font-semibold px-4 py-2.5">Phone</th>
                   <th className="hidden lg:table-cell text-center font-semibold px-4 py-2.5">Reference</th>
-                  <th className="text-center font-semibold px-4 py-2.5">Stage</th>
-                  <th className="hidden md:table-cell text-center font-semibold px-4 py-2.5">Follow up</th>
+                  <SortTh sorter={sorter} k="stage" className="text-center font-semibold px-4 py-2.5">Stage</SortTh>
+                  <SortTh sorter={sorter} k="follow_up_date" className="hidden md:table-cell text-center font-semibold px-4 py-2.5">Follow up</SortTh>
                   <th className="hidden lg:table-cell text-center font-semibold px-4 py-2.5">Attended by</th>
-                  <th className="text-center font-semibold px-4 py-2.5">Value</th>
+                  <SortTh sorter={sorter} k="value" className="text-center font-semibold px-4 py-2.5">Value</SortTh>
                   {customFieldDefs.filter((d) => d.show_table).map((d) => (
                     <th key={d.key} className="hidden lg:table-cell text-center font-semibold px-4 py-2.5">{d.label}</th>
                   ))}
@@ -720,7 +727,7 @@ export default function Leads() {
                     <td className="px-2 py-3"><Skeleton className="h-6 w-14" /></td>
                   </tr>
                 ))}
-                {!loading && filtered.map((l) => {
+                {!loading && sortedLeads.map((l) => {
                   const overdue = l.follow_up_date && l.follow_up_date < today && !["Won", "Lost"].includes(l.stage);
                   return (
                     <tr key={l.id} className="border-t border-[var(--color-border)] hover:bg-[var(--color-surface-muted)]/50">

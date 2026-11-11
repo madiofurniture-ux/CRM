@@ -307,6 +307,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `users.employee` (employee ID, designation, birth / joining dates, blood group), makes the Role for each designation
   if the company has none (`staff_import.ROLE_FOR`; an existing Role is never rewritten) and gives it, and makes
   logins with a one-time temporary password. A current Role changes only where ticked. `backend/staff_import.py`.
+- List order (`docs/LIST_ORDER.md`): every list is sent date newest-first then by document number (`lifecycle.LIST_ORDER`,
+  `list_order(collection)`: used by `make_crud` and the custom list routes; code / name order where a list has no date);
+  the main list headings sort on click (`SortTh`, `useTableSort`). Add a new list's order to `LIST_ORDER`.
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 

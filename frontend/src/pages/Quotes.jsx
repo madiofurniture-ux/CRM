@@ -17,6 +17,8 @@ import ErrorState from "@/components/ErrorState";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Link, useSearchParams } from "react-router-dom";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
+import SortTh from "@/components/SortTh";
+import useTableSort from "@/hooks/useTableSort";
 import ColumnFilters from "@/components/ColumnFilters";
 import ProductPicker, { StockSplit, rateFromMrp } from "@/components/ProductPicker";
 import PicklistSelect from "@/components/PicklistSelect";
@@ -44,6 +46,9 @@ const COLUMNS = [
 ];
 
 // The New Quotation form's lines as the stock check reads them (the form shows them only while it is open).
+// Heading clicks: dates and amounts start newest / biggest first.
+const QUOTE_SORT = { quote_no: { first: "desc" }, date: { first: "desc" }, value: { first: "desc" } };
+
 const showFormLines = (form) => (form?.line_items || []).map((it) => ({ sku: it.sku || "", qty: it.qty }));
 
 export default function Quotes() {
@@ -154,6 +159,9 @@ export default function Quotes() {
         (!q || [r.customer, r.quote_no, r.reference, r.phone].some((v) => String(v || "").toLowerCase().includes(q)))
     ));
   }, [rows, search, fDiv, fStage, applyColumns]);
+
+  const sorter = useTableSort("quotes", QUOTE_SORT);
+  const sorted = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
 
   const openNew = (prefill = {}) => {
     setEditing(null);
@@ -393,12 +401,12 @@ export default function Quotes() {
             <table className="w-full text-sm">
               <thead className="bg-[var(--color-surface-muted)] text-[11px] uppercase tracking-wider text-[var(--color-text-muted)] border-b border-[var(--color-border)]">
                 <tr>
-                  <th className="text-left font-semibold px-4 py-3">Quote #</th>
-                  <th className="text-left font-semibold px-4 py-3">Date</th>
-                  <th className="text-left font-semibold px-4 py-3">Customer</th>
-                  <th className="text-left font-semibold px-4 py-3">Division</th>
-                  <th className="text-left font-semibold px-4 py-3">Stage</th>
-                  <th className="text-right font-semibold px-4 py-3">Quote Value</th>
+                  <SortTh sorter={sorter} k="quote_no" className="text-left font-semibold px-4 py-3">Quote #</SortTh>
+                  <SortTh sorter={sorter} k="date" className="text-left font-semibold px-4 py-3">Date</SortTh>
+                  <SortTh sorter={sorter} k="customer" className="text-left font-semibold px-4 py-3">Customer</SortTh>
+                  <SortTh sorter={sorter} k="division" className="text-left font-semibold px-4 py-3">Division</SortTh>
+                  <SortTh sorter={sorter} k="stage" className="text-left font-semibold px-4 py-3">Stage</SortTh>
+                  <SortTh sorter={sorter} k="value" right className="text-right font-semibold px-4 py-3">Quote Value</SortTh>
                   <th className="text-right font-semibold px-4 py-3">Actions</th>
                 </tr>
               </thead>
@@ -408,7 +416,7 @@ export default function Quotes() {
                     <td className="px-4 py-3" colSpan={7}><Skeleton className="h-5 w-full" /></td>
                   </tr>
                 ))}
-                {!loading && filtered.map((r) => (
+                {!loading && sorted.map((r) => (
                   <tr key={r.id} className="hover:bg-[var(--color-surface-muted)]/50 transition">
                     <td className="px-4 py-3 font-mono text-xs font-semibold"><Link to={`/quotes/ws/${r.id}`} className="text-[var(--color-text)] hover:text-[var(--color-primary)] hover:underline">{r.quote_no}</Link></td>
                     <td className="px-4 py-3 font-mono text-xs text-[var(--color-text-muted)]">{r.date}</td>

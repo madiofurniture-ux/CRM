@@ -4,6 +4,8 @@ import Topbar from "@/components/Topbar";
 import JourneyDrawer from "@/components/JourneyDrawer";
 import CustomerOverviewDrawer from "@/components/CustomerOverviewDrawer";
 import { Link, useSearchParams } from "react-router-dom";
+import SortTh from "@/components/SortTh";
+import useTableSort from "@/hooks/useTableSort";
 import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
 import StarRating from "@/components/StarRating";
@@ -45,6 +47,9 @@ const COLUMNS = [
   { key: "lifetime_value", label: "Lifetime value", type: "number" },
   { key: "balance", label: "Balance", type: "number" },
 ];
+
+// Heading clicks (useTableSort): dates, numbers and amounts start newest / biggest first.
+const CUSTOMERS_SORT = { code: { first: "desc" }, customer_since: { first: "desc" }, lifetime_value: { first: "desc" }, balance: { first: "desc" } };
 
 export default function Customers() {
   const [rows, setRows] = useState([]);
@@ -149,6 +154,8 @@ export default function Customers() {
       return true;
     }));
   }, [rows, search, fStage, customFilters, applyColumns]);
+  const sorter = useTableSort("customers", CUSTOMERS_SORT);
+  const sorted = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
 
   // /customers?edit=<id> (from the customer page) opens the edit form.
   useEffect(() => {
@@ -215,12 +222,12 @@ export default function Customers() {
             <table className="w-full text-sm">
               <thead className="bg-[var(--color-surface-muted)]">
                 <tr className="text-left text-[11px] uppercase tracking-wider text-[var(--color-text-muted)]">
-                  <th className="px-4 py-3">Name</th>
-                  <th className="hidden md:table-cell px-4 py-3">Phone</th>
-                  <th className="px-4 py-3">Stage</th>
-                  <th className="hidden lg:table-cell px-4 py-3">Customer since</th>
-                  <th className="hidden md:table-cell px-4 py-3 text-right">Lifetime value</th>
-                  <th className="hidden lg:table-cell px-4 py-3 text-right">Balance</th>
+                  <SortTh sorter={sorter} k="name" className="px-4 py-3">Name</SortTh>
+                  <SortTh sorter={sorter} k="phone" className="hidden md:table-cell px-4 py-3">Phone</SortTh>
+                  <SortTh sorter={sorter} k="stage" className="px-4 py-3">Stage</SortTh>
+                  <SortTh sorter={sorter} k="customer_since" className="hidden lg:table-cell px-4 py-3">Customer since</SortTh>
+                  <SortTh sorter={sorter} k="lifetime_value" right className="hidden md:table-cell px-4 py-3 text-right">Lifetime value</SortTh>
+                  <SortTh sorter={sorter} k="balance" right className="hidden lg:table-cell px-4 py-3 text-right">Balance</SortTh>
                   {customFieldDefs.filter((d) => d.show_table).map((d) => (
                     <th key={d.key} className="hidden lg:table-cell px-4 py-3 text-left">{d.label}</th>
                   ))}
@@ -242,7 +249,7 @@ export default function Customers() {
                     <td className="px-4 py-3"><Skeleton className="h-6 w-20 ml-auto" /></td>
                   </tr>
                 ))}
-                {!loading && filtered.map((c) => (
+                {!loading && sorted.map((c) => (
                   <tr key={c.id} className="border-t border-[var(--color-border)] hover:bg-[var(--color-surface-muted)]" data-testid={`customer-${c.id}`}>
                     <td className="px-4 py-3">
                       <Link to={`/customers/${c.public_id || c.id}`} className="font-medium text-[var(--color-text)] hover:text-[var(--color-primary)] hover:underline" data-testid={`customer-open-${c.id}`}>{c.name}</Link>
