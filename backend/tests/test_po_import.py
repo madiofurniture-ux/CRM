@@ -207,3 +207,82 @@ def test_the_routes_are_admin_only():
     for path in ("/api/purchase-orders/import/preview", "/api/purchase-orders/import/apply"):
         r = next(r for r in server.api.routes if getattr(r, "path", None) == path)
         assert "require_admin" in [d.call.__name__ for d in r.dependant.dependencies], path
+
+
+# ── the MAP stock register's "Purchase order" sheet (a running log in its own layout) ──────────────────────────
+REG_HEAD = [None, "DATE", "Q.NO", "Purchase   No", "Stock/Customer", "Vendor Details", "Product Details", "Qty",
+            "Used Site", "Used QTY", "Stcok ", "Stock QTY", "Value", "Invoice No", "Invoice Date"]
+REG_ROWS = [
+    [None, "6-4-26", "ZQ-01", "ZZ/26-27/201", "ZZ Site A", "ZZ Aarka", "Marmarino 20 kg", 5, "ZZ Site A", 1, "Madio", 0, 81781, "ZI/88", "6-4-26"],
+    [None, None, None, None, None, None, None, None, "ZZ Site B", 4, "Madio", 0, None, None, None],       # where it was used
+    [None, None, None, None, None, None, "PU Gloss 1 ltr", 2, "ZZ Site A", 1, "Madio", 0, None, None, None],
+    [None, "18-5-26", None, "ZZ/26-27/202", "ZZ Villa", "ZZ Windows Co", "Windows", None, None, None, None, None, None, None, None],
+    [None, "15-05-26", "ZQ-01", "ZZ/25-26/201", "ZZ Site A", "ZZ Aarka", "Decor matt 1kg", 3, "ZZ Site C", 2, "Madio", 0, None, None, None],
+    [None, "14/7/26", None, "ZZ/26/27/203", "Madio", "ZZ Aarka", "Pearl polo", 3, "ZZ Site D", 2, "Madio", 0, None, None, None],
+    [None, " 29- 7 -26 ", None, "ZZ/26-27/204", "DISPLAY", None, "Oyester Silver 1 kg", "20kg", None, None, "Madio", "20kg", None, None, None],
+    [None, None, None, None, None, None, "Cimento WS 5 kg", 3, None, None, "Madio", 3, None, None, None],
+    [None, "4-6-26", None, "ZZ/26-27/205", "stock", "ZZ Sofa Makers pvt ltd", None, None, None, None, None, None, None, None, None],
+    [None, "6-6-26", "ZQ-09", None, "ZZ Site E", "ZZ Aarka", "Oyester", 32, "ZZ Site E", 32, "Madio", 0, None, None, None],  # no PO number
+    [None, None, None, None, None, None, "Thinner", 50, "ZZ Site E", 50, "Madio", 0, None, None, None],
+    [None, "30-6-26", None, "ZZ/26-27/206", None, "ZZ Chairs Global", "Rope chair", 10, None, None, None, None, None, None, None],
+    [None, None, None, None, None, "ZZ Other Maker", "End Table", 1, None, None, None, None, None, None, None],   # another vendor
+]
+
+
+def register() -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Purchase order"
+    ws.append([None, " "])
+    ws.append(REG_HEAD)
+    for r in REG_ROWS:
+        ws.append(r)
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def test_the_map_register_layout_is_read():
+    read = pi.read_book(register())
+    by_no = {p["po_no"]: p for p in read["pos"]}
+    assert list(by_no) == ["ZZ/26-27/201", "ZZ/26-27/202", "ZZ/26-27/203", "ZZ/26-27/204", "ZZ/26-27/205", "ZZ/26-27/206"]
+    first = by_no["ZZ/26-27/201"]
+    # Its two products, plus the line typed in May under last year's label for the same order; "used at" rows add nothing.
+    assert [ln["description"] for ln in first["line_items"]] == ["Marmarino 20 kg", "PU Gloss 1 ltr", "Decor matt 1kg"]
+    assert first["grand_total"] == 81781 and first["status"] == "Received" and first["date"] == "2026-04-06"
+    assert first["division"] == "MAP" and "ZI/88" in first["remarks"]
+    assert by_no["ZZ/26-27/202"]["division"] == "D&W" and by_no["ZZ/26-27/202"]["status"] == "Issued"
+    assert "ZZ/26/27/203" not in by_no                                  # the year's dash typed as a slash
+    assert by_no["ZZ/26-27/204"]["date"] == "2026-07-29"                # a date typed with spaces
+    assert by_no["ZZ/26-27/204"]["division"] == "MAP"                   # no vendor: judged from all its lines
+    assert by_no["ZZ/26-27/204"]["status"] == "Received"                # 20 kg of it is in stock, so it arrived
+    assert by_no["ZZ/26-27/204"]["line_items"][0]["qty"] == 20 and by_no["ZZ/26-27/204"]["line_items"][0]["unit"] == "kg"
+
+
+def test_register_entries_without_a_po_number_are_not_glued_onto_the_po_above():
+    read = pi.read_book(register())
+    by_no = {p["po_no"]: p for p in read["pos"]}
+    # The un-numbered paint entry dated 6-6-26 follows the sofa maker's order: neither it nor its second row is a line of it.
+    assert [ln["description"] for ln in by_no["ZZ/26-27/205"]["line_items"]] == ["As per order"]
+    # A row naming another vendor is not a line of the chair maker's order.
+    assert [ln["description"] for ln in by_no["ZZ/26-27/206"]["line_items"]] == ["Rope chair"]
+    notes = read["notes"][0]["notes"]
+    assert notes["entry without a PO number (not loaded)"] == 2
+    assert notes["PO number typed with last year's label, read as this year's"] == 1
+
+
+def test_the_register_imports_like_the_book(monkeypatch):
+    run(server.db.purchase_orders.insert_one({"id": "p0", "tenant_id": "acme", "po_no": "ZZ/26-27/201", "grand_total": 5}))
+    preview = run(server.po_import_preview(upload(register()), user=ADMIN))
+    assert preview["summary"]["new"] == 5 and preview["summary"]["already_there"] == 1
+    done = run(server.po_import_apply(upload(register()), user=ADMIN))
+    assert done["added"] == 5
+    assert run(server.db.purchase_orders.count_documents({"tenant_id": "acme"})) == 6
+    assert run(server.db.purchase_orders.count_documents({"tenant_id": "globex"})) == 0
+
+
+def test_the_book_layout_still_attaches_a_dated_row_without_a_number():
+    """The register's rule is for the register only: in the PO book a row without a number is a line of the PO above."""
+    rows = ROWS[:2] + [[None, "3/5/26", None, None, None, "ZZ Beta Hardware", "Screws", "100 NOS", 1500.0, None, None, None]]
+    read = pi.read_book(book(rows))
+    assert [ln["description"] for ln in read["pos"][1]["line_items"]] == ["Handles", "Screws"]
