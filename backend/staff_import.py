@@ -18,6 +18,8 @@ from __future__ import annotations
 import copy
 import io
 import re
+
+import role_access
 import zipfile
 from datetime import date, datetime
 from typing import Iterable, Optional
@@ -338,12 +340,20 @@ def role_permissions(designation: str, default_roles: Iterable[dict]) -> Optiona
         return None
     if "from" in spec:
         source = next((r for r in default_roles if r["name"] == spec["from"]), None)
-        return copy.deepcopy(source["permissions"]) if source else []
+        return _sales_open(designation, copy.deepcopy(source["permissions"]) if source else [])
     out = []
     for module, actions, scope in spec["own"]:
         row = {"module": module, **{a: a in actions.split() for a in _ACTIONS}, "scope": scope}
         out.append(row)
-    return out
+    return _sales_open(designation, out)
+
+
+def _sales_open(designation: str, perms: Optional[list]) -> Optional[list]:
+    """The sales designations' Roles are made open from the start: everyone's records in the sales modules, plus Stock
+    (view), Catalogues and the WhatsApp Inbox (role_access.py, docs/ROLE_ACCESS.md)."""
+    if perms is None or designation not in ("Manager", "Sales Executive", "Associate"):
+        return perms
+    return role_access.open_up({"name": designation, "permissions": perms})[0]
 
 
 # ── matching people to accounts, and planning ──────────────────────────────

@@ -4,7 +4,8 @@ import api, { formatApiError } from "@/lib/api";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
-import { Save, Plus, Trash2 } from "lucide-react";
+import { Save, Plus, Trash2, Users } from "lucide-react";
+import SalesAccessDialog from "@/components/SalesAccessDialog";
 
 // The modules the backend enforces this matrix against (server.py's
 // make_crud module= calls and _require_permission) — matches AuthContext's
@@ -35,6 +36,7 @@ export default function RolesPermissions() {
   const [saving, setSaving] = useState(false);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
+  const [salesAccess, setSalesAccess] = useState(false);
 
   const load = async () => {
     const { data } = await api.get("/roles");
@@ -92,7 +94,21 @@ export default function RolesPermissions() {
 
   return (
     <>
-      <Topbar title="Roles & Permissions" subtitle="Module access, per role" />
+      <Topbar title="Roles & Permissions" subtitle="Module access, per role"
+        actions={(
+          <button type="button" className="btn-ghost text-sm" onClick={() => setSalesAccess(true)} data-testid="sales-access-open"
+            title="Let the sales team see everyone's sales records, and give them Stock, Catalogues and the WhatsApp Inbox">
+            <Users size={15} /><span className="hidden sm:inline">Open up sales access</span>
+          </button>
+        )} />
+      {salesAccess && <SalesAccessDialog onClose={() => setSalesAccess(false)} onDone={async () => {
+        // Show the widened grants (and never let a later Save write the old ones back).
+        const { data } = await api.get("/roles", { skipCache: true });
+        setRoles(data);
+        const cur = data.find((r) => r.id === selectedId);
+        if (cur) select(cur);
+        refreshRoles?.();
+      }} />}
       <div className="p-6 grid grid-cols-1 lg:grid-cols-[220px_1fr] gap-6" data-testid="roles-permissions-page">
         <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-3 space-y-1 h-fit">
           {roles.map((r) => (

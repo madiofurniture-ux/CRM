@@ -318,6 +318,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   never `updated_at`) for 3 / 7 / 14 days (needs attention / going cold / at risk, `settings` key `going_cold`); a
   lead and its open quotes are one deal; booked or lapsed ones only on request; suggested next step; totals by step,
   owner, division (money once); 90-day lost reasons apart. Follow-ups tab `GoingColdPanel`, Daily Planner `going_cold`.
+- Sales access (`docs/ROLE_ACCESS.md`): the sales Roles (Sales Executive / Associate / Manager / Salesperson / Sales Manager) can be opened so the
+  sales team sees everyone's sales records plus Stock (view), Catalogues and the WhatsApp Inbox: Roles & Permissions → Open up sales access
+  (`backend/role_access.py`, admin routes `/admin/role-access/sales[/apply]`); only widens, never delete/approve/export, tasks stay personal. New
+  Roles from the staff import start open. "Own" scope needs the owner name to equal the login name exactly, "team" needs a `team_id`.
 - Staff import (`docs/STAFF_IMPORT.md`, Admin → Staff import): reads the Employee Data sheet (helpers never imported;
   the main table and the ID-number list are joined by name + designation + ID month), previews, then saves
   `users.employee` (employee ID, designation, birth / joining dates, blood group), makes the Role for each designation

@@ -51,6 +51,7 @@ import mockups
 import vendor_catalogue as vcat
 import pictures as picmod
 import po_import
+import role_access
 import tenant_cache
 import po_reader
 import data_check
@@ -13779,6 +13780,42 @@ async def _role_after_delete(existing: dict, user: dict) -> None:
 
 make_crud(api, "roles", "roles", RoleCreate, Role, admin_writes=True, normalize=normalize_role,
           after_write=_role_after_write, after_delete=_role_after_delete)
+
+
+# ---------- Open up the sales Roles (role_access.py, docs/ROLE_ACCESS.md) ----------
+@api.get("/admin/role-access/sales")
+async def role_access_sales_preview(user: dict = Depends(require_admin)):
+    """The company's sales Roles and what opening them up would change. Writes nothing."""
+    roles = await db.roles.find(tenancy.scope({}, "roles", user), {"_id": 0}).to_list(200)
+    counts: dict = {}
+    async for u in db.users.find({"tenant_id": tenancy.tenant_of(user) or "__no_tenant__", "active": {"$ne": False}},
+                                 {"_id": 0, "role_id": 1}):
+        if u.get("role_id"):
+            counts[u["role_id"]] = counts.get(u["role_id"], 0) + 1
+    return {"roles": role_access.plan(roles, counts),
+            "everyone_sees": [role_access.LABELS[m] for m in role_access.OPEN_MODULES],
+            "added": [role_access.LABELS[m] for m in role_access.ADD_MODULES]}
+
+
+@api.post("/admin/role-access/sales/apply")
+async def role_access_sales_apply(user: dict = Depends(require_admin)):
+    """Widen the sales Roles (only widen; see role_access.open_up). Running it again changes nothing."""
+    roles = await db.roles.find(tenancy.scope({}, "roles", user), {"_id": 0}).to_list(200)
+    changed, unchanged = [], []
+    for r in roles:
+        if not role_access.is_sales_role(r.get("name")):
+            continue
+        perms, changes = role_access.open_up(r)
+        if not changes:
+            unchanged.append(r.get("name", ""))
+            continue
+        await db.roles.update_one(tenancy.scope({"id": r["id"]}, "roles", user),
+                                  {"$set": {"permissions": perms, "updated_at": now_iso()}})
+        changed.append({"name": r.get("name", ""), "changes": changes})
+    _roles_changed(user)
+    if changed:
+        await _audit("role_changed", user, "Sales Roles opened up: " + ", ".join(c["name"] for c in changed))
+    return {"changed": changed, "unchanged": unchanged}
 
 
 @api.get("/customers/search")
