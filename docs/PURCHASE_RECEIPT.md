@@ -108,3 +108,11 @@ API:
   category, mrp}}]}` and returns the PO plus `created_items`.
 
 It needs Stock edit rights, plus Stock create rights to make new items.
+
+## Sign-off on a large purchase order
+A PO whose payable total is above the sign-off limit (`lifecycle.PO_APPROVAL_AMOUNT`, ₹1,00,000) carries
+`approval: "pending"`: it can be saved as Draft but not Issued. The PO form shows a **Needs sign-off** banner with
+**Approve** / **Reject** for people with the Stock *approve* grant (administrators, the accountant); everyone else is told
+to ask them. The list shows a "needs sign-off" mark beside the status. After Approve, set the status to Issued and save.
+Changing the total afterwards asks for sign-off again. (`POST /purchase-orders/{id}/approve`; the button was missing until
+2026-11-12, so a large PO could not be issued from the website. Approval *processes* built in Flows are separate.)

@@ -5038,7 +5038,8 @@ async def normalize_purchase_order(doc: dict, existing: dict | None, user: dict)
     if doc["approval"] == "pending" and effective_status in ("Issued", "Received"):
         raise HTTPException(
             status_code=400,
-            detail="This purchase order exceeds the approval threshold and needs sign-off before it can be issued",
+            detail="This purchase order is above the sign-off limit and needs sign-off before it can be issued. "
+                   "Save it as Draft, open it and press Approve (an administrator or the accountant), then set it to Issued.",
         )
 
     if existing is None:
