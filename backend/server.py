@@ -52,6 +52,7 @@ import vendor_catalogue as vcat
 import pictures as picmod
 import po_import
 import role_access
+import tenant_cache
 import po_reader
 import data_check
 import staff_import as si
@@ -885,6 +886,7 @@ async def role_migration_apply(payload: RoleMigrationApply, user: dict = Depends
                     "active": True, "migrated": True, "created_at": now_iso()}
             tenancy.stamp(role, "roles", user)
             await db.roles.insert_one(dict(role))
+            _roles_changed(user)
             role_id = made[a["proposed_role"]] = role["id"]
             await _audit("role_changed", user, f"{a['proposed_role']} created by role migration")
         await db.users.update_one({"id": a["user_id"], "tenant_id": tid},
@@ -1008,7 +1010,9 @@ async def visibility_settings(user: dict) -> dict:
     """This company's hide rules (hidden financial years, auto-hide of closed
     business). Per tenant: one company hiding a year must never hide it for
     another. No tenant reads as nothing configured."""
-    doc = await db.settings.find_one(tenancy.scope({"key": "fy"}, "settings", user), {"_id": 0}) or {}
+    doc = await tenant_cache.get(
+        db, tenancy.tenant_of(user) or "__no_tenant__", "fy",
+        lambda: db.settings.find_one(tenancy.scope({"key": "fy"}, "settings", user), {"_id": 0})) or {}
     return {
         "hidden_fys": list(doc.get("hidden_fys") or []),
         "auto_hide_enabled": bool(doc.get("auto_hide_enabled", False)),
@@ -1097,7 +1101,15 @@ async def _raise_duplicate(collection: str, doc: dict, user: dict):
 
 
 async def _roles_for(user: dict) -> list:
-    return await db.roles.find(tenancy.scope({}, "roles", user), {"_id": 0}).to_list(200)
+    # Remembered for a few seconds per company (tenant_cache.py): read on nearly every request, changed rarely.
+    return await tenant_cache.get(
+        db, tenancy.tenant_of(user) or "__no_tenant__", "roles",
+        lambda: db.roles.find(tenancy.scope({}, "roles", user), {"_id": 0}).to_list(200))
+
+
+def _roles_changed(user: dict) -> None:
+    """Call after anything writes this company's Roles: the next request reads them afresh."""
+    tenant_cache.drop(tenancy.tenant_of(user) or "__no_tenant__", "roles")
 
 
 async def _team_member_names(user: dict) -> list:
@@ -3076,6 +3088,7 @@ async def _save_fy_settings(patch: dict, user: dict) -> None:
     await db.settings.update_one(
         tenancy.scope({"key": "fy"}, "settings", user),
         {"$set": tenancy.stamp({"key": "fy", **patch}, "settings", user)}, upsert=True)
+    tenant_cache.drop(tenancy.tenant_of(user), "fy")
 
 
 # ---------- Phone validation shared by Visitors + Leads ----------
@@ -7804,38 +7817,46 @@ async def my_day(date: str = "", user: dict = Depends(get_current_user)):
     me = next((s for s in await _attendance_staff(user) if s["id"] == user.get("id")), None) \
         or {"id": user.get("id", ""), "name": user.get("name", "")}
     day = _schedule_day(date)
-    board = await _day_board(user, roles, day, "own", [me])
+    name = user.get("name", "")
+    today = lc.today_iso()
+
+    async def _due_quotes() -> list:
+        if not perm.can(user, roles, "quotes", "view"):
+            return []
+        q = {"by_user": name, "next_follow_up": day if day != today else {"$lte": day, "$nin": ["", None]},
+             "stage": {"$nin": ["Won", "Lost"]}}
+        return await db.quotes.find(tenancy.scope(q, "quotes", user), {"_id": 0, "id": 1, "quote_no": 1, "customer": 1,
+                                                                       "next_follow_up": 1, "grand_total": 1}).to_list(200)
+
+    async def _cold() -> dict:
+        if perm.can(user, roles, "leads", "view") or perm.can(user, roles, "quotes", "view"):
+            return await _going_cold(user, owner=name)                 # their own deals only, nothing assigned to them
+        return {"thresholds": ops.COLD_THRESHOLDS, "rows": [], "counts": {"total": 0, "value": 0}}
+
+    # Follow-Up Alerts, folded in here too: their own leads/sales/quotes only (same "my day, not everyone's"
+    # rule as quote_followups and going_cold), so Daily Planner is the one screen for "what's due today",
+    # without a separate click into /alerts. Dead-stock alerts stay on the full Alerts page.
+    async def _mine(coll: str, field: str, module: str) -> list:
+        if not perm.can(user, roles, module, "view"):
+            return []
+        return await db[coll].find(tenancy.scope({field: name}, coll, user), {"_id": 0}).to_list(500)
+
+    # The six reads don't depend on each other: ask for them together, so the wait is the longest one, not the sum.
+    board, due_quotes, cold, alert_leads, alert_sales, alert_quotes = await asyncio.gather(
+        _day_board(user, roles, day, "own", [me]), _due_quotes(), _cold(),
+        _mine("leads", "assigned_to", "leads"), _mine("sales", "by_user", "sales"), _mine("quotes", "by_user", "quotes"))
     row = next((p for p in board["people"] if p["id"] == me["id"]), None) or \
         {"id": me["id"], "name": me.get("name", ""), "tasks": [], "meetings": [], "overdue": [], "attendance": "",
          "stats": {"total": 0, "done": 0, "open": 0, "meetings": 0, "overdue": 0}}
     quotes = []
-    if perm.can(user, roles, "quotes", "view"):
-        today = lc.today_iso()
-        q = {"by_user": user.get("name", ""), "next_follow_up": day if day != today else {"$lte": day, "$nin": ["", None]},
-             "stage": {"$nin": ["Won", "Lost"]}}
-        for x in await db.quotes.find(tenancy.scope(q, "quotes", user), {"_id": 0, "id": 1, "quote_no": 1, "customer": 1,
-                                                                         "next_follow_up": 1, "grand_total": 1}).to_list(200):
-            nf = str(x.get("next_follow_up") or "")[:10]
-            quotes.append({"id": x["id"], "quote_no": x.get("quote_no", ""), "customer": x.get("customer", ""),
-                           "date": nf, "time": ws.hhmm(str(x.get("next_follow_up") or "")[11:16]),
-                           "late": nf < day, "link": "/quote-followups"})
+    for x in due_quotes:
+        nf = str(x.get("next_follow_up") or "")[:10]
+        quotes.append({"id": x["id"], "quote_no": x.get("quote_no", ""), "customer": x.get("customer", ""),
+                       "date": nf, "time": ws.hhmm(str(x.get("next_follow_up") or "")[11:16]),
+                       "late": nf < day, "link": "/quote-followups"})
     quotes.sort(key=lambda x: (x["date"], x["quote_no"]))
-    cold = {"thresholds": ops.COLD_THRESHOLDS, "rows": [], "counts": {"total": 0, "value": 0}}
-    if perm.can(user, roles, "leads", "view") or perm.can(user, roles, "quotes", "view"):
-        cold = await _going_cold(user, owner=user.get("name", ""))     # their own deals only, nothing assigned to them
     going_cold = {"thresholds": cold["thresholds"], "count": cold["counts"]["total"], "value": cold["counts"]["value"],
                   "rows": cold["rows"][:8]}
-    # Follow-Up Alerts, folded in here too: their own leads/sales/quotes only (same "my day, not everyone's"
-    # rule as quote_followups and going_cold above), so Daily Planner is the one screen for "what's due today",
-    # without a separate click into /alerts. Dead-stock alerts stay on the full Alerts page — not personal to a
-    # salesperson's day.
-    name = user.get("name", "")
-    alert_leads = await db.leads.find(tenancy.scope({"assigned_to": name}, "leads", user), {"_id": 0}).to_list(500) \
-        if perm.can(user, roles, "leads", "view") else []
-    alert_sales = await db.sales.find(tenancy.scope({"by_user": name}, "sales", user), {"_id": 0}).to_list(500) \
-        if perm.can(user, roles, "sales", "view") else []
-    alert_quotes = await db.quotes.find(tenancy.scope({"by_user": name}, "quotes", user), {"_id": 0}).to_list(500) \
-        if perm.can(user, roles, "quotes", "view") else []
     alert_items = lc.build_alerts(alert_leads, alert_sales, alert_quotes, [])
     alert_counts: dict = {}
     for a in alert_items:
@@ -13654,6 +13675,7 @@ async def list_roles(user: dict = Depends(get_current_user)):
         await db.roles.insert_one(dict(doc))
         doc.pop("_id", None)
         seeded.append(doc)
+    _roles_changed(user)
     return seeded
 
 
@@ -13672,8 +13694,17 @@ async def normalize_role(doc: dict, existing: dict | None, user: dict) -> None:
         doc["divisions"] = out
 
 
+async def _role_after_write(doc: dict, user: dict) -> None:
+    _roles_changed(user)
+    await _audit("role_changed", user, doc.get("name", ""))
+
+
+async def _role_after_delete(existing: dict, user: dict) -> None:
+    _roles_changed(user)
+
+
 make_crud(api, "roles", "roles", RoleCreate, Role, admin_writes=True, normalize=normalize_role,
-          after_write=lambda doc, user: _audit("role_changed", user, doc.get("name", "")))
+          after_write=_role_after_write, after_delete=_role_after_delete)
 
 
 # ---------- Open up the sales Roles (role_access.py, docs/ROLE_ACCESS.md) ----------
@@ -13706,6 +13737,7 @@ async def role_access_sales_apply(user: dict = Depends(require_admin)):
         await db.roles.update_one(tenancy.scope({"id": r["id"]}, "roles", user),
                                   {"$set": {"permissions": perms, "updated_at": now_iso()}})
         changed.append({"name": r.get("name", ""), "changes": changes})
+    _roles_changed(user)
     if changed:
         await _audit("role_changed", user, "Sales Roles opened up: " + ", ".join(c["name"] for c in changed))
     return {"changed": changed, "unchanged": unchanged}
@@ -18709,6 +18741,7 @@ async def staff_import_apply(payload: StaffImportApply, user: dict = Depends(req
                    "permissions": si.role_permissions(designation, DEFAULT_ROLES) or []}
             tenancy.stamp(doc, "roles", user)
             await db.roles.insert_one(dict(doc))
+            _roles_changed(user)
             doc.pop("_id", None)
             roles.append(doc)
             out["roles_created"].append(designation)
