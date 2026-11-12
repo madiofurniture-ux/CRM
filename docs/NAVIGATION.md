@@ -86,3 +86,11 @@ on the Accounts Desk (`/`).
 - Each page is in exactly one section, and nothing was removed. Store Walk Quote now has its own place under Sales; before, it was only appended at the end.
 - Deep links keep the page and its section marked (`aria-current="page"`, `data-current-section`).
 - Role visibility is the existing rule (`makeVisible`).
+
+### One row for the planner in the Lightning shell (2026-11-12)
+Tasks, Meet Planner and Work Scheduler used to be app tabs **and** tabs on Daily Planner's strip, so the People app showed
+the same three pages in two rows. They are now only on the strip (`PLANNER_FOLDED` in `lib/apps.js`); Sales and Delivery
+carry one *Daily Planner* tab in place of *Tasks* and *Meet Planner*. While you are on any of them the *Daily Planner* tab
+stays lit (`activeTabId`), and Daily Planner opens in the People app unless you chose another app that has it
+(`appForPage`). Lead Follow-ups is on the strip too and keeps its own Sales tab. Someone who can't open Daily Planner has
+no strip, so they get the pages as tabs instead (`tabsFor`). Routes, permissions and the pages themselves are unchanged.

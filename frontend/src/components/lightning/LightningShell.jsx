@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ChevronDown, LogOut, Search, X, Grip, Settings2 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
-import { APPS, NAV_BY_ID, OBJECT_COLOR, navItemForPath, splitTabs } from "@/lib/apps";
+import { APPS, NAV_BY_ID, OBJECT_COLOR, activeTabId, appForPage, navItemForPath, splitTabs, tabsFor } from "@/lib/apps";
 import {
   SHOW_DELIVERY, SHOW_INVENTORY, SHOW_FINANCE, SHOW_REPORTS, SHOW_RECORD_CHAIN, SHOW_INCENTIVES,
 } from "@/lib/featureFlags";
@@ -51,18 +51,14 @@ export default function LightningShell({ children }) {
     if (item.costOnly && !canSeeCost) return false;
     return canAccess(item.perm || item.id);
   };
-  const apps = useMemo(() => APPS.map((a) => ({ ...a, items: a.tabs.filter(visible).map((id) => NAV_BY_ID[id]) }))
+  const apps = useMemo(() => APPS.map((a) => ({ ...a, items: tabsFor(a, visible).map((id) => NAV_BY_ID[id]) }))
     .filter((a) => a.items.length), [user]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const current = navItemForPath(pathname);
   // The app stays what the person chose while its tabs cover this page;
   // otherwise it follows the page.
   const [appId, setAppId] = useState(() => { try { return window.localStorage.getItem(APP_KEY) || ""; } catch { return ""; } });
-  const app = useMemo(() => {
-    const chosen = apps.find((a) => a.id === appId);
-    if (chosen && chosen.items.some((i) => i.id === current?.id)) return chosen;
-    return apps.find((a) => a.items.some((i) => i.id === current?.id)) || chosen || apps[0];
-  }, [apps, appId, current]);
+  const app = useMemo(() => appForPage(apps, appId, current?.id), [apps, appId, current]);
   const chooseApp = (a) => {
     setAppId(a.id);
     try { window.localStorage.setItem(APP_KEY, a.id); } catch { /* per-browser convenience only */ }
@@ -128,7 +124,7 @@ export default function LightningShell({ children }) {
             <Grip size={18} />
           </button>
           <span className="lx-appname" data-testid="lx-app-name">{app?.label}</span>
-          <AppTabs items={app?.items || []} currentId={current?.id} />
+          <AppTabs items={app?.items || []} currentId={activeTabId(current?.id, app?.items || [])} />
         </nav>
       </header>
 
