@@ -276,6 +276,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   pictures → `po_pictures` + line `picture_id`/`thumb`. Receive goods (`/purchase-orders/{id}/receive-plan`, `/receive`
   with `item_id` or `new_item`) puts each line into an existing or new stock item (pictures, landing cost, MRP =
   landing × catalogue markup).
+- PO sign-off: a PO above `lc.PO_APPROVAL_AMOUNT` (₹1,00,000) is `approval: "pending"` and can't be Issued until someone with the Stock
+  approve grant presses Approve on the PO form (`po-signoff` banner → `POST /purchase-orders/{id}/approve`); a changed total asks again.
 - Data check (`docs/DATA_CHECK.md`, Admin → Data check): `data_check.report` / `fix` tie leads and walk-ins to their
   customer (relations.backfill) and architect (reference text → leads `architect_id`, visitors `reference_id`,
   projects `architect_id`; unique matches only, empty links only); also run after every go-live load.

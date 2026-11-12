@@ -6,7 +6,7 @@ import { downloadPdf } from "@/lib/pdf";
 import api, { formatApiError } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
-import { X, Plus, Trash2, FileText, ScanText, Loader2, PackageCheck, Receipt, Upload } from "lucide-react";
+import { X, Plus, Trash2, FileText, ScanText, Loader2, PackageCheck, Receipt, Upload, ShieldCheck } from "lucide-react";
 import SortTh from "@/components/SortTh";
 import useTableSort from "@/hooks/useTableSort";
 import ReceiveGoodsDialog from "@/components/purchasing/ReceiveGoodsDialog";
@@ -129,6 +129,7 @@ export default function PurchaseOrders() {
   const cashPart = canSeeCost && billing > 0 && billing < 100 ? +(totals.subtotal * (100 / billing - 1)).toFixed(2) : 0;
   const extraTotal = canSeeCost ? +(form.extra_costs || []).reduce((a, c) => a + Math.max(+c.amount || 0, 0), 0).toFixed(2) : 0;
   const editingPo = editingId ? rows.find((r) => r.id === editingId) : null;
+  const [signing, setSigning] = useState(false);
 
   const loadNextNo = () => {
     if (user?.role === "admin") api.get("/purchase-orders/next-number", { skipCache: true }).then(({ data }) => setNextNo(data.next)).catch(() => setNextNo(""));
@@ -220,6 +221,20 @@ export default function PurchaseOrders() {
     } finally { setSaving(false); }
   };
 
+  // Sign-off on a PO above the approval limit (the server's fixed rule, not an approval process): until it is
+  // approved the PO can be saved as Draft but not Issued.
+  const signOff = async (approved) => {
+    if (!editingId || signing) return;
+    setSigning(true);
+    try {
+      await api.post(`/purchase-orders/${editingId}/approve`, { approved });
+      toast.success(approved ? "Approved. Set the status to Issued and save." : "Rejected");
+      await load();
+    } catch (e) {
+      toast.error(formatApiError(e.response?.data?.detail) || "Couldn't save the sign-off");
+    } finally { setSigning(false); }
+  };
+
   const remove = async () => {
     if (!editingId) return;
     if (!window.confirm("Delete this purchase order? This cannot be undone.")) return;
@@ -307,6 +322,11 @@ export default function PurchaseOrders() {
                     <td className="px-4 py-3 text-right font-mono font-semibold">{inrFull(po.grand_total)}</td>
                     <td className="px-4 py-3">
                       <StageBadge stage={po.status} />
+                      {po.approval === "pending" && (
+                        <span className="ml-1 inline-flex items-center gap-0.5 text-[10px] text-amber-700" title="Above the sign-off limit: open it to approve" data-testid={`po-needs-signoff-${po.id}`}>
+                          <ShieldCheck size={11} /> needs sign-off
+                        </span>
+                      )}
                       {po.vendor_invoices?.length > 0 && (
                         <span className="ml-1 inline-flex items-center gap-0.5 text-[10px] text-emerald-700" title="Vendor invoice attached">
                           <Receipt size={11} /> invoice
@@ -346,6 +366,36 @@ export default function PurchaseOrders() {
             </div>
 
             <div className="p-5 space-y-4">
+              {editingPo && ["pending", "rejected"].includes(editingPo.approval) && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 flex flex-wrap items-center gap-3" data-testid="po-signoff">
+                  <ShieldCheck size={18} className="shrink-0" />
+                  <div className="flex-1 min-w-[14rem]">
+                    <div className="font-semibold">
+                      {editingPo.approval === "rejected" ? "Sign-off was refused" : "Needs sign-off before it can be issued"}
+                    </div>
+                    <div className="text-xs">
+                      This order is {inrFull(editingPo.payable_total ?? editingPo.grand_total)}, above the sign-off limit. It can stay
+                      a Draft. Once it is approved, set the status to Issued and save.
+                      {!canDo("inventory", "approve") && " Ask an administrator or the accountant to approve it."}
+                    </div>
+                  </div>
+                  {canDo("inventory", "approve") && (
+                    <>
+                      <button type="button" className="btn-primary text-sm disabled:opacity-60" disabled={signing} onClick={() => signOff(true)} data-testid="po-approve">
+                        {signing ? "Saving…" : "Approve"}
+                      </button>
+                      {editingPo.approval === "pending" && (
+                        <button type="button" className="btn-ghost text-sm text-red-700" disabled={signing} onClick={() => signOff(false)} data-testid="po-reject">Reject</button>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+              {editingPo?.approval === "approved" && (
+                <div className="text-xs text-emerald-700 flex items-center gap-1.5" data-testid="po-signed-off">
+                  <ShieldCheck size={14} /> Signed off{editingPo.approved_by ? ` by ${editingPo.approved_by}` : ""}
+                </div>
+              )}
               {editingId && <ApprovalBar entity="purchase_order" recordId={editingId} />}
               {readNote && !editingId && (
                 <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900" data-testid="po-read-note">
