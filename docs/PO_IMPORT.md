@@ -46,3 +46,20 @@ An order raised outside the CRM keeps its number: on **New Purchase Order**, an 
 a number that already exists, however it is typed, is refused (409); anyone else's typed number is ignored and the next
 number is used. Nothing can change a PO's number afterwards. `GET /api/purchase-orders/next-number` gives the next one. After
 `AF/26-27/213` and `AF/26-27/216` are entered, the next order is `AF/26-27/217`.
+
+## The MAP stock register's "Purchase order" sheet
+The same import also reads the MAP stock list workbook, whose *Purchase order* sheet is a running log in its own layout
+(`DATE, Q.NO, Purchase No, Stock/Customer, Vendor Details, Product Details, Qty, Used Site, Used QTY, Stock, Stock QTY,
+Value, Invoice No, Invoice Date`). It is recognised by its *Used Site* column, and only then:
+
+- a number typed `AF/26/27/187` is read as `AF/26-27/187`; a number typed with last year's label for an order that is in
+  the sheet under this year's (`AF/25-26/167` in May 2026) adds its lines to that order;
+- an entry with **its own date and no PO number**, or a row naming **another vendor** than the PO above, is not glued onto
+  that PO. With no number it can't be a PO either, so it is left out and counted in the preview's notes
+  ("entry without a PO number");
+- "used at …" rows add nothing (where the goods went is not part of a PO); an order the register shows used on site or in
+  stock is **Received**, otherwise Issued;
+- a PO with no vendor takes its division from all of its lines, not just the first.
+
+Most rows of the register carry no value, so those POs load at ₹0 (the preview counts them as "no value"). Stock itself,
+and the *Map stock* sheet, are not loaded by this import.
