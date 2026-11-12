@@ -61,3 +61,8 @@ landing-price holders), `POST /purchase-orders/{id}/invoice/{inv}/preview` and `
 charge: {row: bool}, billing_pct, extra_costs: [{label, amount}], cost_split}`), `GET /purchase-orders/{id}/invoices`, `DELETE /purchase-orders/{id}/invoices/{inv}`.
 Code: "Vendor invoice against an existing PO" block in `server.py`, `po_reader.compare_invoice`,
 `components/purchasing/PoInvoiceDialog.jsx`. Tests: `tests/test_po_invoice.py`.
+
+## An Issued PO and the sign-off limit
+Attaching an invoice changes the PO through its own save, so the approval rule applies: a PO that is already **Issued**
+can't be raised past the sign-off limit. The refusal tells the person to set the PO back to Draft, attach the invoice, get
+it approved, then issue it again. To load stock without a PO see `docs/STOCK_DOCUMENT_IMPORT.md`.
