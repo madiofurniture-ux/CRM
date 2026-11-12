@@ -7,9 +7,10 @@ export const APPS = [
   { id: "sales", label: "Sales", blurb: "Leads, deals and orders", color: "#0B827C",
     // Most-used pages first (production usage, Oct 2026), so on a narrow screen it's the occasional ones
     // (catalogues, the builder) that go under "More". Same order as the sidebar (lib/navModel.js).
-    tabs: ["start-here", "dashboard", "leads", "followups", "store-walk", "quotes", "quote-followups", "daily-planner", "customers",
-           "sales", "visitors", "calls", "pipeline", "architects", "catalogues", "virtual-catalogue", "architect-studio",
-           "vendor-brochures", "quote-builder"] },
+    // Ten tabs, along the way a sale goes. Each of Leads, Quotes, Customers, Catalogues and Daily Planner also
+    // stands for the screens on its strip (TAB_GROUPS below), so nothing sits under "More".
+    tabs: ["dashboard", "visitors", "leads", "store-walk", "quotes", "sales", "customers", "catalogues", "daily-planner",
+           "start-here"] },
   { id: "finance", label: "Finance", blurb: "Money, invoices and P&L", color: "#2E6E73",
     tabs: ["outstanding", "invoice-gen", "finance-payments", "expenses", "cashbook", "pnl", "project-pnl", "incentives", "petty"] },
   { id: "service", label: "Delivery", blurb: "Projects, surveys and service", color: "#3BA755",
@@ -44,27 +45,35 @@ export const OBJECT_COLOR = {
 
 export const NAV_BY_ID = Object.fromEntries(NAV.map((n) => [n.id, n]));
 
-// Tasks, Meet Planner and Work Scheduler are reached from Daily Planner's own strip (components/PlannerTabs.jsx:
-// Today · Tasks · Meetings · Follow-ups · Team), so they have no app tab of their own: with both, the same three
-// pages sat in two rows, one above the other. Lead Follow-ups is on the strip too and keeps its Sales tab.
-export const PLANNER_FOLDED = ["tasks", "meetplan", "work-schedule"];
-const PLANNER_STRIP = [...PLANNER_FOLDED, "followups"];
+// One job, one tab. Each key is a tab that also stands for the screens listed with it: they are reached from the strip
+// under that page's header (components/SectionTabs.jsx; Daily Planner's is components/PlannerTabs.jsx), not from tabs
+// of their own. Before this the Sales app had 19 tabs, 8 of them under "More", and People showed Tasks, Meet Planner
+// and Work Scheduler in two rows, one above the other.
+export const TAB_GROUPS = {
+  "daily-planner": ["tasks", "meetplan", "work-schedule"],
+  leads: ["followups", "calls"],
+  quotes: ["pipeline", "quote-followups", "quote-builder"],
+  customers: ["architects"],
+  catalogues: ["virtual-catalogue", "architect-studio", "vendor-brochures"],
+};
+export const PLANNER_FOLDED = TAB_GROUPS["daily-planner"];
+const LEAD_OF = Object.fromEntries(Object.entries(TAB_GROUPS).flatMap(([lead, pages]) => pages.map((p) => [p, lead])));
 
-/** The ids of an app's tabs for this person. Someone who can't open Daily Planner has no strip to reach the folded
- * pages from, so they get those pages as tabs in its place. */
+/** The ids of an app's tabs for this person. Someone who can't open a group's first page has no strip to reach the
+ * others from, so they get those pages as tabs in its place. */
 export function tabsFor(app, visible) {
   return app.tabs.flatMap((id) => {
-    if (id === "daily-planner" && !visible(id)) return PLANNER_FOLDED.filter((f) => !app.tabs.includes(f) && visible(f));
-    return visible(id) ? [id] : [];
+    if (visible(id)) return [id];
+    return (TAB_GROUPS[id] || []).filter((f) => !app.tabs.includes(f) && visible(f));
   });
 }
 
-/** Which of `items` (an app's tabs) is lit for the page `pageId`: its own tab, else Daily Planner for a page on the
- * planner strip, else none. */
+/** Which of `items` (an app's tabs) is lit for the page `pageId`: its own tab, else the tab whose strip it is on,
+ * else none. */
 export function activeTabId(pageId, items) {
   if (items.some((i) => i.id === pageId)) return pageId;
-  if (PLANNER_STRIP.includes(pageId) && items.some((i) => i.id === "daily-planner")) return "daily-planner";
-  return null;
+  const lead = LEAD_OF[pageId];
+  return lead && items.some((i) => i.id === lead) ? lead : null;
 }
 
 // Routes that aren't nav items but belong to one (record pages and editors).

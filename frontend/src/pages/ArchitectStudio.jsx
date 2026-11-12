@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { Layers, Search, Sparkles, X } from "lucide-react";
 import api from "@/lib/api";
 import Topbar from "@/components/Topbar";
+import SectionTabs from "@/components/SectionTabs";
 import EmptyState from "@/components/EmptyState";
 import ErrorState from "@/components/ErrorState";
 import ProductCard from "@/components/studio/ProductCard";
@@ -127,6 +128,7 @@ export default function ArchitectStudio() {
   return (
     <>
       <Topbar title="Architect Studio" subtitle="Browse the catalogue and build moodboards for your projects" />
+      <SectionTabs group="catalogues" />
       <div className="p-4 sm:p-6 space-y-5 pb-24" data-testid="architect-studio-page">
 
       <section className="rounded-lg overflow-hidden border border-[var(--color-border)] bg-gradient-to-br from-[var(--color-navy)] via-[#1f2f63] to-[var(--color-primary)] text-white p-5 md:p-7">

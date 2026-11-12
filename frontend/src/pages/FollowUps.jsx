@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import Topbar from "@/components/Topbar";
-import PlannerTabs from "@/components/PlannerTabs";
+import SectionTabs from "@/components/SectionTabs";
 import EmptyState from "@/components/EmptyState";
 import api from "@/lib/api";
 import { fmtDate, inrFull, isoDateIST } from "@/lib/format";
@@ -65,7 +65,7 @@ export default function FollowUps() {
   return (
     <>
       <Topbar title="Follow-ups" subtitle={data ? `${data.counts.overdue} overdue · ${data.counts.today} today · ${data.counts.upcoming} upcoming` : "Loading…"} />
-      <PlannerTabs />
+      <SectionTabs group="leads" />
       <div className="p-3 sm:p-6" data-testid="followups-page">
         {failed && (
           <div className="text-center py-10">

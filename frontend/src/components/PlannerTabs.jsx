@@ -3,14 +3,15 @@ import { NAV } from "@/lib/nav";
 import { useAuth } from "@/context/AuthContext";
 
 /**
- * Daily Planner, Tasks, Meet Planner, Lead Follow-ups and Work Scheduler are one workflow — planning the
- * day, for yourself or (Work Scheduler) for the team — wearing five separate sidebar rows. This strip ties
+ * Daily Planner, Tasks, Meet Planner and Work Scheduler are one workflow — planning the
+ * day, for yourself or (Work Scheduler) for the team — wearing separate sidebar rows. This strip ties
  * them together without touching any of their own logic: each stays its own route, own tests, own
  * permission grant (their sidebar rows are hidden in navModel.js's HIDDEN_FROM_SIDEBAR); this is only how
  * you move between them.
  */
-const TAB_IDS = ["daily-planner", "tasks", "meetplan", "followups", "work-schedule"];
-const SHORT_LABEL = { "daily-planner": "Today", meetplan: "Meetings", followups: "Follow-ups", "work-schedule": "Team" };
+// Lead Follow-ups used to be here too; it is on the Leads strip now (Leads · Follow-ups · Call Log, SectionTabs).
+const TAB_IDS = ["daily-planner", "tasks", "meetplan", "work-schedule"];
+const SHORT_LABEL = { "daily-planner": "Today", meetplan: "Meetings", "work-schedule": "Team" };
 
 export default function PlannerTabs() {
   const { canAccess } = useAuth();

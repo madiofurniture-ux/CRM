@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import Topbar from "@/components/Topbar";
+import SectionTabs from "@/components/SectionTabs";
 import api, { formatApiError } from "@/lib/api";
 import { inr, inrFull, fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
@@ -168,6 +169,7 @@ export default function Pipeline() {
   return (
     <>
       <Topbar title="Pipeline" subtitle="Drag deals between stages" onAdd={canCreate ? openNew : undefined} addLabel="New Deal" />
+      <SectionTabs group="quotes" />
       <div className="p-6" data-testid="pipeline-page">
         {loadError ? (
           <ErrorState

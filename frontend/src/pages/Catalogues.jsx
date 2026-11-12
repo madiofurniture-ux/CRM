@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import Topbar from "@/components/Topbar";
+import SectionTabs from "@/components/SectionTabs";
 import PicklistSelect from "@/components/PicklistSelect";
 import VendorSelect from "@/components/VendorSelect";
 import ShareDialog, { openCatalogueFile } from "@/components/CatalogueShare";
@@ -101,6 +102,7 @@ export default function Catalogues({ vendorMode = false }) {
               subtitle={rows ? `${shown.length} ${status === "Current" ? "current" : "archived"}${vendorMode ? " · internal, landing-price holders only" : ""}` : "Loading…"}
               onAdd={can("create") && (!vendorMode || canSeeCost) ? () => setPublishing({}) : undefined}
               addLabel={vendorMode ? "Add vendor brochure" : "Publish catalogue"} />
+      <SectionTabs group="catalogues" />
       <div className="p-4 sm:p-6 space-y-4" data-testid={vendorMode ? "vendor-brochures-page" : "catalogues-page"}>
         {vendorMode && (
           <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted,#f7f7f7)] px-4 py-3 text-sm flex flex-wrap items-center gap-x-3 gap-y-1">
