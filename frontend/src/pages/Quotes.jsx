@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
+import SectionTabs from "@/components/SectionTabs";
 import GstRateInput from "@/components/GstRateInput";
 import StageBadge from "@/components/StageBadge";
 import api from "@/lib/api";
@@ -353,6 +354,7 @@ export default function Quotes() {
   return (
     <>
       <Topbar title="Quotations Engine" subtitle={`${filtered.length} quotes · Total Value ${inrFull(total)}`} onAdd={canCreate ? () => openNew() : undefined} addLabel="New Quotation" />
+      <SectionTabs group="quotes" />
 
       <div className="p-6" data-testid="quotes-page">
         {canCreate && (

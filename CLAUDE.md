@@ -163,8 +163,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   instead of keeping its own sidebar row (`navModel.js` `HIDDEN_FROM_SIDEBAR` — Follow-Up Alerts into Daily
   Planner's own panel; Tasks, Meet Planner, Lead Follow-ups and Work Scheduler behind Daily Planner's shared tab
   strip, `components/PlannerTabs.jsx`) — still its own route, tests and permission grant, just not a separate
-  menu click. In the Lightning shell the same three (Tasks, Meet Planner, Work Scheduler) have no app tab either
-  (`lib/apps.js` `PLANNER_FOLDED`, `tabsFor`, `activeTabId`, `appForPage`): one Daily Planner tab, lit on all of them.
+  menu click. In the Lightning shell a tab stands for a whole job (`lib/apps.js` `TAB_GROUPS`, `tabsFor`, `activeTabId`,
+  `appForPage`): Daily Planner (Tasks, Meet Planner, Work Scheduler), Leads (Lead Follow-ups, Call Log), Quotes (Pipeline,
+  Quote Follow-ups, Quote Builder), Customers (Architects), Catalogues (Virtual Catalogue, Architect Studio, Vendor
+  Brochures); the others are reached from the strip under the page header (`components/SectionTabs.jsx`, mounted on each
+  page of a group) and keep the tab lit. Sales is ten tabs; a new page in a group needs the strip mounted on it.
   See `docs/NAVIGATION.md`.
   `=sidebar` the older one. `Topbar` renders each page's header.
 - Master data lists: `PICKLISTS` in server.py (lead sources, project types,

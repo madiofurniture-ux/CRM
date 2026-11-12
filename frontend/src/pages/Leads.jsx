@@ -4,6 +4,7 @@ import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
 import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
+import SectionTabs from "@/components/SectionTabs";
 import StageBadge from "@/components/StageBadge";
 import SearchSelect from "@/components/SearchSelect";
 import LogTimeline from "@/components/LogTimeline";
@@ -515,6 +516,7 @@ export default function Leads() {
           </>
         }
       />
+      <SectionTabs group="leads" />
       <div className="p-3 sm:p-6" data-testid="leads-page">
         <div className="flex flex-wrap gap-2 mb-3">
           <input placeholder="Search name, phone, email, remarks…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm outline-none focus:border-[var(--color-primary)] w-full sm:w-72" data-testid="leads-search" />

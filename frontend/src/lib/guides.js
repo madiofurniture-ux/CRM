@@ -75,7 +75,7 @@ export const TASKS = [
     id: "call", title: "Write down a phone call", blurb: "Every call in or out, so nothing is forgotten.",
     perm: "calls", to: "/calls", tour: "call",
     steps: [
-      "Open Call Log.",
+      "Open Leads, then Call Log on the strip under the title.",
       "Type the phone number. If the person is in the CRM, their name comes up.",
       "Tap what happened (answered, no answer, call back…).",
       "Add a short note and tap Save.",
@@ -429,6 +429,7 @@ export const TOURS = {
 export const LAYOUT = [
   ["Top left: the nine dots", "App Launcher. Tap it to switch between Sales, Finance, Delivery, Stock, People, Insights and Setup."],
   ["Along the top: tabs", "The screens of the app you are in. On a phone, slide the tabs sideways."],
+  ["Under a screen's title: the strip", "More screens for the same job. Leads has Follow-ups and Call Log; Quotes has the Pipeline board, Follow-ups and Quote Builder; Customers has Architects; Daily Planner has Tasks, Meetings and Team."],
   ["Top middle: search", "Type a name or phone number (or press Ctrl + K) to find a customer, lead, quotation or project."],
   ["Top right: bell and your letter", "Reminders for timed tasks and meetings; your account, other devices and sign out."],
   ["Help button on every screen", "Says what the screen is for, the steps, and “Show me on this screen”."],

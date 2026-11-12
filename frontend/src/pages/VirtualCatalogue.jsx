@@ -7,6 +7,7 @@ import {
   Ruler, ScanSearch, Scissors, Share2, Sparkles, Square, Star, Trash2, Truck, UserPlus, UserRound, Wand2, X, ZoomIn,
 } from "lucide-react";
 import Topbar from "@/components/Topbar";
+import SectionTabs from "@/components/SectionTabs";
 import PicklistSelect from "@/components/PicklistSelect";
 import ShareDialog, { openCatalogueFile } from "@/components/CatalogueShare";
 import VendorSelect from "@/components/VendorSelect";
@@ -177,6 +178,7 @@ export default function VirtualCatalogue() {
       <Topbar title="Virtual Catalogue"
               subtitle={rows ? `${shown.length} product${shown.length === 1 ? "" : "s"} · made to order` : "Loading…"}
               onAdd={canSeeCost ? () => setImporting({}) : undefined} addLabel="Import vendor catalogue" />
+      <SectionTabs group="catalogues" />
       <div className="p-4 sm:p-6 space-y-4 pb-24" data-testid="virtual-catalogue-page">
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted,#f7f7f7)] px-4 py-3 text-sm flex flex-wrap items-center gap-x-3 gap-y-2">
           <Sparkles size={16} className="text-[var(--color-primary)] shrink-0" />

@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import Topbar from "@/components/Topbar";
+import SectionTabs from "@/components/SectionTabs";
 import api from "@/lib/api";
 import { starsFromPct } from "@/components/StarRating";
 import { inrFull, fmtDate } from "@/lib/format";
@@ -50,6 +51,7 @@ export default function QuoteFollowups() {
   return (
     <>
       <Topbar title="Sales Follow-ups" subtitle={data ? `${Object.values(data).flat().length} quotes with a scheduled follow-up` : "Loading…"} />
+      <SectionTabs group="quotes" />
       <div className="p-6" data-testid="quote-followups-page">
         <div className="flex flex-wrap gap-2 mb-4">
           {BUCKETS.map((b) => (

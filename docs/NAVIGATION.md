@@ -94,3 +94,29 @@ carry one *Daily Planner* tab in place of *Tasks* and *Meet Planner*. While you 
 stays lit (`activeTabId`), and Daily Planner opens in the People app unless you chose another app that has it
 (`appForPage`). Lead Follow-ups is on the strip too and keeps its own Sales tab. Someone who can't open Daily Planner has
 no strip, so they get the pages as tabs instead (`tabsFor`). Routes, permissions and the pages themselves are unchanged.
+
+### Sales in ten tabs (2026-11-12)
+The Sales app had 19 tabs, 8 of them under "More", and several were views of the same thing. It is now ten, along the way
+a sale goes, with nothing under "More":
+
+| Tab | On the strip under its title |
+|---|---|
+| Dashboard | |
+| Visitors | |
+| Leads | Follow-ups (Lead Follow-ups), Call Log |
+| Store Walk Quote | (its own tab: it is used on the showroom floor) |
+| Deals / Quotes | Pipeline board, Follow-ups (Quote Follow-ups), Quote Builder |
+| Sales Register | |
+| Customers | Architects |
+| Catalogues | Virtual Catalogue, Architect Studio, Vendor Brochures (landing-price holders) |
+| Daily Planner | Tasks, Meetings, Team |
+| Start here | |
+
+- The groups are `TAB_GROUPS` in `lib/apps.js`; the strip is `components/SectionTabs.jsx` (Daily Planner's stays
+  `PlannerTabs.jsx`), mounted under the header of every page in a group. Lead Follow-ups moved from Daily Planner's strip
+  to Leads': it is leads work, and Daily Planner already shows what is due and going cold.
+- The tab stays lit on every page of its strip (`activeTabId`); a page with no tab in the chosen app opens in the app
+  that has it (`appForPage`). Someone who can't open a group's first page gets its other pages as tabs (`tabsFor`).
+- Nothing was deleted: every page keeps its address, permission grant, tests and screen. The strips are in the pages, so
+  they also show in the modern (sidebar) shell, whose own rows are unchanged.
+

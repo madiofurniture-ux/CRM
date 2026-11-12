@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo } from "react";
 import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
+import SectionTabs from "@/components/SectionTabs";
 import JourneyDrawer from "@/components/JourneyDrawer";
 import CustomerOverviewDrawer from "@/components/CustomerOverviewDrawer";
 import { Link, useSearchParams } from "react-router-dom";
@@ -182,6 +183,7 @@ export default function Customers() {
           </>
         }
       />
+      <SectionTabs group="customers" />
       <div className="p-6" data-testid="customers-page">
         <div className="flex flex-wrap gap-2 mb-4">
           <input
