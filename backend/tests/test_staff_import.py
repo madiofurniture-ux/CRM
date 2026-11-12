@@ -18,6 +18,7 @@ from starlette.datastructures import UploadFile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import auth as auth_mod  # noqa: E402
+import role_access as ra  # noqa: E402
 import server  # noqa: E402
 import staff_import as si  # noqa: E402
 from models import StaffImportApply, StaffImportRow  # noqa: E402
@@ -211,8 +212,12 @@ def test_the_plan_defaults_are_the_careful_ones():
 
 def test_roles_start_from_the_closest_standard_role():
     manager = si.role_permissions("Manager", server.DEFAULT_ROLES)
-    assert manager == next(r for r in server.DEFAULT_ROLES if r["name"] == "Sales Manager")["permissions"]
-    assert manager is not next(r for r in server.DEFAULT_ROLES if r["name"] == "Sales Manager")["permissions"]   # a copy
+    base = next(r for r in server.DEFAULT_ROLES if r["name"] == "Sales Manager")["permissions"]
+    # The Sales Manager's grants, opened up for the sales team (role_access.py): everyone's records, plus Stock (view),
+    # Catalogues and the WhatsApp Inbox; every grant it already had is kept.
+    assert manager == ra.open_up({"name": "Manager", "permissions": base})[0]
+    assert manager is not base                                                                  # a copy
+    assert {p["module"] for p in manager} - {p["module"] for p in base} == {"inventory", "documents", "whatsapp"}
     assert si.role_permissions("Accountant", server.DEFAULT_ROLES) == si.role_permissions("Finance Executive", server.DEFAULT_ROLES)
     assert si.role_permissions("Watchman", server.DEFAULT_ROLES) == []
     reception = {p["module"]: p for p in si.role_permissions("Receptionist", server.DEFAULT_ROLES)}
@@ -288,8 +293,8 @@ def test_saving_updates_accounts_makes_roles_and_one_new_login_with_a_temporary_
         assert [u["name"] for u in out["updated"]] == ["ZZ Anil Mehra", "ZZ Bina Rao", "ZZ Boss"]
         assert out["roles_created"] == ["Manager"]                                  # "sales executive" already existed
         manager = await server.db.roles.find_one({"name": "Manager"})
-        assert manager["tenant_id"] == "acme" and manager["permissions"] == \
-            next(r for r in server.DEFAULT_ROLES if r["name"] == "Sales Manager")["permissions"]
+        assert manager["tenant_id"] == "acme" and manager["permissions"] == ra.open_up(
+            {"name": "Manager", "permissions": next(r for r in server.DEFAULT_ROLES if r["name"] == "Sales Manager")["permissions"]})[0]
         anil = await server.db.users.find_one({"id": "a1"})
         assert anil["role_id"] == manager["id"] and anil["employee"] == {
             "employee_id": "MF2412007", "designation": "Manager", "birth_date": "1990-06-30",
