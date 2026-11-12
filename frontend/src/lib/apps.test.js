@@ -25,3 +25,52 @@ test("the page you're on keeps its tab in the bar", () => {
 test("shows everything until widths are measured", () => {
   expect(splitTabs(items, null, 0, "a").shown).toHaveLength(5);
 });
+
+// ── Tasks, Meet Planner and Work Scheduler live on Daily Planner's strip, not in the app's tab row ──
+const { APPS, PLANNER_FOLDED, activeTabId, tabsFor } = require("@/lib/apps");
+const app = (id) => APPS.find((a) => a.id === id);
+const everything = () => true;
+
+test("no app shows the planner's pages as tabs beside Daily Planner", () => {
+  APPS.forEach((a) => {
+    const ids = tabsFor(a, everything);
+    PLANNER_FOLDED.forEach((f) => expect(ids).not.toContain(f));
+  });
+  expect(tabsFor(app("people"), everything)).toEqual(["daily-planner", "approvals", "attendance", "payroll", "discussions"]);
+  expect(tabsFor(app("sales"), everything)).toContain("daily-planner");
+  expect(tabsFor(app("sales"), everything)).toContain("followups");          // Lead Follow-ups keeps its Sales tab
+});
+
+test("someone who can't open Daily Planner gets the pages as tabs instead", () => {
+  const noPlanner = (id) => id !== "daily-planner";
+  expect(tabsFor(app("people"), noPlanner)).toEqual(["tasks", "meetplan", "work-schedule", "approvals", "attendance", "payroll", "discussions"]);
+  const onlyTasks = (id) => id === "tasks" || id === "attendance";
+  expect(tabsFor(app("people"), onlyTasks)).toEqual(["tasks", "attendance"]);
+});
+
+test("Daily Planner's tab is lit on the pages reached from its strip", () => {
+  const people = tabsFor(app("people"), everything).map((id) => ({ id }));
+  ["tasks", "meetplan", "work-schedule", "followups"].forEach((page) => expect(activeTabId(page, people)).toBe("daily-planner"));
+  expect(activeTabId("attendance", people)).toBe("attendance");
+  expect(activeTabId("leads", people)).toBeNull();
+  const sales = tabsFor(app("sales"), everything).map((id) => ({ id }));
+  expect(activeTabId("followups", sales)).toBe("followups");                  // its own tab wins where it has one
+  expect(activeTabId("tasks", sales)).toBe("daily-planner");
+  // Without Daily Planner the page's own tab is the one lit.
+  const fallback = tabsFor(app("people"), (id) => id !== "daily-planner").map((id) => ({ id }));
+  expect(activeTabId("tasks", fallback)).toBe("tasks");
+});
+
+test("the app follows the page, and Daily Planner's home is People", () => {
+  const { appForPage } = require("@/lib/apps");
+  const apps = APPS.map((a) => ({ id: a.id, items: tabsFor(a, everything).map((id) => ({ id })) }));
+  // Nothing chosen yet: Daily Planner and the pages on its strip open in People, as before, not in Sales.
+  ["daily-planner", "tasks", "meetplan", "work-schedule"].forEach((page) => expect(appForPage(apps, "", page).id).toBe("people"));
+  expect(appForPage(apps, "", "followups").id).toBe("sales");                 // its own Sales tab comes first
+  expect(appForPage(apps, "", "customers").id).toBe("sales");                 // other shared pages: first app, unchanged
+  // The app the person chose stays while it covers the page.
+  expect(appForPage(apps, "sales", "tasks").id).toBe("sales");
+  expect(appForPage(apps, "service", "daily-planner").id).toBe("service");
+  expect(appForPage(apps, "stock", "tasks").id).toBe("people");               // Stock has no planner tab: follow the page
+  expect(appForPage(apps, "stock", "nowhere").id).toBe("stock");              // a page no app lists keeps the chosen app
+});
