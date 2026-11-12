@@ -939,4 +939,28 @@ def to_po_lines(draft: dict) -> list:
                     "tax_pct": money(ln.get("gst_pct")),
                     "is_charge": is_charge_description(ln.get("description")),
                     "picture_id": str(ln.get("picture_id") or ""), "thumb": str(ln.get("thumb") or "")})
+    if any(ln.get("rate_incl_gst") for ln in draft.get("lines") or []):
+        out = _settle_pennies(out, money(draft.get("grand_total")))
     return out
+
+
+def _settle_pennies(lines: list, target: float) -> list:
+    """Rates quoted with GST included are divided by 1.18 to get the rate before GST, and rounding each to paise can
+    leave the PO a paisa or two off the vendor's own total (76,899.98 for 76,900.00), which would then show as a balance.
+    When one line's rate moved by a few paise makes the PO's total exactly the document's, do that. Nothing larger than
+    a rupee is ever adjusted, and a document with no total is left alone."""
+    import lifecycle as lc
+    if not target or not lines:
+        return lines
+    now = lc.po_totals(lines)["grand_total"]
+    diff = round(target - now, 2)
+    if diff == 0 or abs(diff) > 1.0:
+        return lines
+    steps = [d / 100 for d in (1, -1, 2, -2, 3, -3, 4, -4, 5, -5)]
+    for i in range(len(lines) - 1, -1, -1):
+        for d in steps:
+            trial = [dict(x) for x in lines]
+            trial[i]["rate"] = round(trial[i]["rate"] + d, 2)
+            if lc.po_totals(trial)["grand_total"] == round(target, 2):
+                return trial
+    return lines

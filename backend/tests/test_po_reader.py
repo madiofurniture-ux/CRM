@@ -522,3 +522,31 @@ def test_qr_codes_are_not_product_pictures():
     drawing.paste(0, (10, 10, 12, 90))
     assert po_reader._looks_like_code(qr.convert("RGB"))
     assert not po_reader._looks_like_code(photo) and not po_reader._looks_like_code(drawing.convert("RGB"))
+
+
+def _incl(lines, grand):
+    return {"lines": [{"description": f"ZZ item {i}", "qty": q, "rate": round(g / 1.18, 2), "gst_pct": 18.0, "rate_incl_gst": g}
+                      for i, (q, g) in enumerate(lines, 1)], "grand_total": grand}
+
+
+def test_rates_quoted_with_gst_settle_to_the_documents_own_total():
+    import lifecycle as lc
+    # A proforma whose rates include GST: each divided by 1.18 and rounded drifts from the printed total by paise.
+    draft = _incl([(2, 5750), (1, 11000), (2, 7000), (1, 8000), (6, 5400)], 76900.0)
+    plain = [{"qty": l["qty"], "rate": l["rate"], "tax_pct": l["gst_pct"]} for l in draft["lines"]]
+    assert lc.po_totals(plain)["grand_total"] != 76900.0                        # the drift is real
+    lines = po_reader.to_po_lines(draft)
+    assert lc.po_totals(lines)["grand_total"] == 76900.0
+    changed = [(a["rate"], b["rate"]) for a, b in zip(plain, lines) if a["rate"] != b["rate"]]
+    assert len(changed) == 1 and abs(changed[0][0] - changed[0][1]) <= 0.05      # one line, a few paise
+
+
+def test_settling_never_moves_more_than_a_rupee_and_needs_a_total():
+    import lifecycle as lc
+    far = _incl([(1, 5750), (1, 11000)], 99999.0)
+    assert [l["rate"] for l in po_reader.to_po_lines(far)] == [l["rate"] for l in far["lines"]]
+    none = _incl([(2, 5750), (1, 11000)], 0)
+    assert lc.po_totals(po_reader.to_po_lines(none))["grand_total"] == lc.po_totals(
+        [{"qty": l["qty"], "rate": l["rate"], "tax_pct": 18.0} for l in none["lines"]])["grand_total"]
+    exact = {"lines": [{"description": "x", "qty": 2, "rate": 100.0, "gst_pct": 18.0}], "grand_total": 236.0}
+    assert po_reader.to_po_lines(exact)[0]["rate"] == 100.0                             # rates before GST are never touched

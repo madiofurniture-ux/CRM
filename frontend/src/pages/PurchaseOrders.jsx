@@ -64,6 +64,7 @@ const PO_SORT = { po_no: { first: "desc" }, date: { first: "desc" }, subtotal: {
 export default function PurchaseOrders() {
   const { user, canAccess, canDo, canSeeCost } = useAuth();
   const [showImport, setShowImport] = useState(false);
+  const [nextNo, setNextNo] = useState("");
   const [rows, setRows] = useState([]);
   const [vendors, setVendors] = useState([]);
   const [projects, setProjects] = useState([]);
@@ -85,6 +86,7 @@ export default function PurchaseOrders() {
   const empty = {
     date: todayIST(), vendor_id: "", project_id: "", sale_id: "",
     payment_terms: "", delivery_address: "", expected_date: todayIST(), status: "Draft",
+    po_no: "",                // an administrator may type the number of an order raised outside the CRM
     remarks: "", line_items: [emptyLine()],
     billing_pct: 50,          // half billing is the usual case (docs/PURCHASE_RECEIPT.md); 100 = fully billed
     extra_costs: [], cost_split: "value",
@@ -128,7 +130,10 @@ export default function PurchaseOrders() {
   const extraTotal = canSeeCost ? +(form.extra_costs || []).reduce((a, c) => a + Math.max(+c.amount || 0, 0), 0).toFixed(2) : 0;
   const editingPo = editingId ? rows.find((r) => r.id === editingId) : null;
 
-  const openNew = () => { setForm(empty); setEditingId(null); setReadNote(null); setShow(true); };
+  const loadNextNo = () => {
+    if (user?.role === "admin") api.get("/purchase-orders/next-number", { skipCache: true }).then(({ data }) => setNextNo(data.next)).catch(() => setNextNo(""));
+  };
+  const openNew = () => { loadNextNo(); setForm(empty); setEditingId(null); setReadNote(null); setShow(true); };
 
   // A vendor's PO / proforma / invoice (PDF or photo) → a new PO form filled for review; saved only by "Create".
   // docs/PO_READER.md
@@ -140,6 +145,7 @@ export default function PurchaseOrders() {
       fd.append("file", file);
       const { data } = await api.post("/purchase-orders/read", fd, { timeout: 180000 });
       const lines = data.po.line_items || [];
+      loadNextNo();
       setForm({ ...empty, ...data.po, expected_date: empty.expected_date, line_items: lines.length ? lines : [emptyLine()] });
       setEditingId(null);
       setReadNote({ file: data.file_name || file.name, source: data.source, vendor: data.vendor, ...data.draft });
@@ -359,6 +365,15 @@ export default function PurchaseOrders() {
                   {(readNote.notes || []).length > 0 && (
                     <ul className="text-xs mt-1 list-disc pl-4">{readNote.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>
                   )}
+                </div>
+              )}
+              {user?.role === "admin" && !editingId && (
+                <div data-testid="po-number-field">
+                  <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1" htmlFor="po-no-input">PO number</label>
+                  <input id="po-no-input" value={form.po_no || ""} onChange={(e) => setForm({ ...form, po_no: e.target.value })}
+                    placeholder={nextNo ? `Leave blank for ${nextNo}` : "Leave blank for the next number"}
+                    className="w-full px-3 py-2 text-sm border border-[var(--border)] rounded-lg font-mono" data-testid="po-no-input" />
+                  <p className="text-xs text-[var(--ink-3)] mt-1">Only for an order that already has its own number (for example AF/26-27/213). It must not exist yet.</p>
                 </div>
               )}
               <div className="grid grid-cols-2 gap-4">

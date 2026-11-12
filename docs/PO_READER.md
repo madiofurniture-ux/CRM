@@ -123,3 +123,9 @@ When neither matches, the vendor is left blank and the note asks the person to p
 - A password-protected PDF is refused.
 - A numbered item longer than 8 lines, or a row whose qty × rate doesn't equal its amount (other than by a
   discount on a one-line row), is missed. The total check in the note shows this.
+
+## GST-inclusive rates and the vendor's own total
+A document whose rates include GST (a proforma that says "Tax Inclusive") is read with each rate taken before GST
+(5,750.00 → 4,872.88), so the PO adds the GST once. Rounding each rate to paise can leave the PO a paisa or two off the
+document's total. When moving one line's rate by a few paise makes the PO's total exactly the document's, the reader does
+that (`po_reader._settle_pennies`); it never adjusts more than a rupee and leaves a document with no total alone.
