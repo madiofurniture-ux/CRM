@@ -326,6 +326,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - List order (`docs/LIST_ORDER.md`): every list is sent date newest-first then by document number (`lifecycle.LIST_ORDER`,
   `list_order(collection)`: used by `make_crud` and the custom list routes; code / name order where a list has no date);
   the main list headings sort on click (`SortTh`, `useTableSort`). Add a new list's order to `LIST_ORDER`.
+- Performance (`docs/PERFORMANCE.md`): production's API is on Render's **free plan, in Oregon** (sleeps when idle, 0.15 CPU) — the main
+  cause of "slow"; the owner's fixes are in that doc. In code, `tenant_cache.py` remembers a company's Roles and hide rules for 10 s
+  (`TENANT_CACHE_SECONDS`, 0 = off; dropped by `_roles_changed` / `_save_fy_settings`; never the user's own record), and
+  independent reads in one request should run together (`asyncio.gather`, as `/my-day` does). A write to Roles or the `fy` settings must
+  drop the cache.
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 

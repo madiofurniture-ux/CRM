@@ -1,33 +1,55 @@
-# Performance (2026-10-21)
+# Why the CRM feels slow, and what to do (2026-11-12)
 
-## What makes the CRM slow, measured
-Production API (`madio-crm-api`, Render):
-- **Free plan.** 0.15 of one CPU and 512 MB, and the service **sleeps after ~15 idle minutes**. On 20 Oct it
-  started 10+ times between 08:50 and 16:00 IST; whoever opened the CRM next waited for it to wake.
-- **Far from its database.** Startup made ~145 database calls in ~33 s: about **225 ms per call**. The service runs
-  in Oregon (US); the MongoDB Atlas cluster is evidently in Asia. Every screen pays this per call (4–6 calls for a
-  list = ~1 s of waiting before any work).
-- People are in Hyderabad, so the browser → Oregon leg adds ~250 ms to every request as well.
+Measured on the live Render service and on the app itself (`backend/tests` can count database reads per request; the
+script used is described at the end).
 
-## Fixed in code
-| | Before | After (simulated 225 ms per database call) |
-|---|---|---|
-| Server start (`startup`) | 212 s (979 calls one after another) | 3.9 s |
-| First picture-gallery page (thumbnails made one by one, 2 calls each) | ~13 s on production for 30 items | 1.2 s |
-| Lists (quotes, visitors…: settings and Role read together) | 0.91 s | 0.68 s |
-- `backfill_tenant`, `backfill_fy` (one write per financial year), the role-login seeding and the index creation run
-  side by side instead of one call at a time.
-- `_fill_thumbs`: the missing pictures in one read, the thumbnails written together; `_warm_thumbnails` makes the
-  rest in the background after a start (40 at a time, pausing between batches), so nobody waits for them.
-- `make_crud` lists read the company's hide rules and the caller's Role at the same time.
-- Measured with a harness that delays every database call by the production round trip (`latency.py` in the
-  session notes); the website itself is small (main script 143 KB compressed, screens load on demand) and API
-  responses are already gzip-compressed.
+## What was found
 
-## What only the Render / Atlas settings can fix (owner decisions)
-1. **Starter plan for `madio-crm-api`** (Render → service → Settings → Instance type): no sleeping, ~3× the CPU.
-   The single biggest change for staff: no 30–60 s wake-ups.
-2. **Server next to the database, near India.** Check the Atlas cluster's region (Atlas → Database → cluster). Render
-   cannot move a service between regions; a new service in **Singapore** (same repo, `main`, same environment
-   variables) then pointing the Cloudflare `BACKEND_URL` / Pages project at it, and retiring the Oregon one. With
-   Atlas in Mumbai or Singapore that turns ~225 ms per database call into ~5–35 ms and the browser leg into ~60 ms.
+1. **The API runs on Render's free plan** (`madio-crm-api`, plan `free`). It gets **0.15 of a CPU and 512 MB**, and it
+   **goes to sleep after 15 minutes without a request**; the first person to open the CRM after a quiet spell waits
+   for it to start again (typically 30 to 60 seconds). Render's metrics show six different server instances in the last
+   14 hours, which is that sleeping and waking (plus our own deploys). Memory use is 160 to 340 MB of 512, CPU is low on
+   average but the 0.15 limit makes every busy moment slow.
+2. **The API is in Oregon (US West); the staff are in Hyderabad.** Every click is one or more requests across the world
+   (very roughly a quarter of a second each way before any work is done). A screen that makes several calls in a row
+   multiplies it. **Where the MongoDB Atlas cluster is, was not visible from here** (Atlas access is switched off for
+   the assistant). If it is in a different region from the API, every database read inside a request pays the same
+   delay again, which is the single biggest multiplier.
+3. **Each request read the database four times, one after another**: the signed-in person, the company's hide rules, the
+   company's Roles, then the data. The Daily Planner (`/api/my-day`) made 22 reads in a row.
+
+## What changed in the code (this release)
+
+- `backend/tenant_cache.py`: a company's **Roles** and **hide rules** are remembered for 10 seconds
+  (`TENANT_CACHE_SECONDS`, `0` switches it off) and forgotten the moment this server changes them, so a Role edit shows
+  at once. A list screen now makes **2 reads instead of 4**. The person's own record is never remembered: deactivating
+  someone, a changed password or "sign out everywhere" still end access on the next request.
+- `/api/my-day` asks for its six independent reads together (22 → about 20 reads, but the wait is now the longest one,
+  not the sum).
+
+## What only the owner can do (biggest first)
+
+1. **Move off the free plan.** Render dashboard → madio-crm-api → Settings → Instance type. *Starter* (about US$7 a
+   month) is always on, so no more waking-up waits. *Standard* (about US$25 a month, 1 CPU and 2 GB) is what to choose
+   if it is still slow for several people at once. Check the current prices on Render's pricing page.
+   - **Free stopgap until then:** a monitor (for example UptimeRobot, free) that opens
+     `https://madio-crm-api.onrender.com/api/` every 5 minutes keeps it awake during working hours. It does not
+     remove the 0.15 CPU limit.
+2. **Put the API and the database in the same region, near Hyderabad.** In Atlas: the cluster's *Cloud provider and
+   region*. Render's nearest region is **Singapore**; Atlas offers AWS Singapore (ap-southeast-1) and Mumbai
+   (ap-south-1). Best is API and database both in Singapore (or database in Mumbai with the API in Singapore).
+   A Render service's region can't be changed, so this means creating a new service in Singapore, pointing it at
+   the same repository and environment variables, then switching the Cloudflare API address (`BACKEND_URL` /
+   `functions/api`) to it; the old one stays as the rollback. Moving an Atlas cluster to another region is an Atlas
+   setting (live migration). Do both in a quiet window and tell me before you start.
+3. **Check Atlas's size.** A free (M0) or shared tier is slow for sorting and counting on larger lists; the Performance
+   Advisor in Atlas lists missing indexes (the app creates the main ones at start-up).
+
+## How to see the effect
+After the plan change, open the CRM after 30 minutes of nobody using it: the first page should load in a few seconds,
+not a minute. In Render → madio-crm-api → Metrics, HTTP latency and instance count show the improvement.
+
+## The measuring script
+It runs the real FastAPI app on an in-memory database with every collection call counted, signs in as an administrator
+and opens the common screens twice (the second visit is what a person sees after the first). Reads per screen after this
+release: lists 2, Alerts 5, Lead follow-ups 4, Daily Planner about 20 (in parallel).
