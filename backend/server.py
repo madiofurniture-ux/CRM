@@ -4930,6 +4930,20 @@ def _clean_extra_costs(raw) -> list:
     return out
 
 
+_PO_NO_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 /._-]{0,38}[A-Za-z0-9]$")
+
+
+def _typed_po_no(raw, user: dict) -> str:
+    """The PO number an administrator typed on a new PO, tidied ("AF / 26-27 / 213" -> "AF/26-27/213"), else "".
+    Anyone else's is ignored: numbering is the server's. Raises 400 for something that isn't a plausible number."""
+    typed = re.sub(r"\s*/\s*", "/", str(raw or "").strip())
+    if not typed or user.get("role") != "admin":
+        return ""
+    if not _PO_NO_OK.match(typed):
+        raise HTTPException(status_code=400, detail="A PO number is letters, digits and / - . _ only, for example AF/26-27/213.")
+    return typed
+
+
 async def normalize_purchase_order(doc: dict, existing: dict | None, user: dict) -> None:
     """Vendor identity and every money figure are derived server-side.
 
@@ -4965,8 +4979,16 @@ async def normalize_purchase_order(doc: dict, existing: dict | None, user: dict)
         # Sequence is assigned here, not client-side: two people drafting a PO
         # at once must never be handed the same number.
         existing_pos = await db.purchase_orders.find(
-            tenancy.scope({}, "purchase_orders", user), {"po_no": 1, "_id": 0}).to_list(5000)
-        doc["po_no"] = lc.next_po_no(existing_pos)
+            tenancy.scope({}, "purchase_orders", user), {"po_no": 1, "_id": 0}).to_list(20000)
+        typed = _typed_po_no(doc.get("po_no"), user)
+        if typed:
+            # An administrator entering an order that was raised outside the CRM keeps its own number (the paper
+            # series); it must not already exist. Everyone else, and a blank, gets the next number.
+            if po_import.po_key(typed) in {po_import.po_key(p.get("po_no")) for p in existing_pos}:
+                raise HTTPException(status_code=409, detail=f"Purchase order {typed} already exists.")
+            doc["po_no"] = typed
+        else:
+            doc["po_no"] = lc.next_po_no(existing_pos)
     else:
         doc.pop("po_no", None)  # a PO number is immutable once issued
 
@@ -5459,6 +5481,15 @@ async def po_import_apply(file: UploadFile = File(...), user: dict = Depends(req
             "next_number": po_import.next_number(
                 await db.purchase_orders.find(tenancy.scope({}, "purchase_orders", user), {"_id": 0, "po_no": 1})
                 .to_list(20000), [])}
+
+
+@api.get("/purchase-orders/next-number")
+async def purchase_order_next_number(user: dict = Depends(get_current_user)):
+    """The number the next purchase order will get (shown on the form; an administrator may type another)."""
+    await _require_permission("inventory", "create", user)
+    existing = await db.purchase_orders.find(tenancy.scope({}, "purchase_orders", user),
+                                             {"_id": 0, "po_no": 1}).to_list(20000)
+    return {"next": lc.next_po_no(existing)}
 
 
 @api.post("/purchase-orders/read")

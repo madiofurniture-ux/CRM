@@ -39,3 +39,10 @@ on across years) gets new POs in the **same series**: `lifecycle.next_po_no` tak
 uses the current financial year's label (after `AF/26-27/178` comes `AF/26-27/179`; after 1 April 2027, `AF/27-28/179`). A
 split such as `AF/24-25/027/2` counts as 27; numbers that don't fit the pattern are ignored; if several prefixes appear
 (a typo in an old book) the one with the highest number wins. A company with no such POs keeps `PO-YYMM-NNN`.
+
+## Entering one order under its own number (administrators)
+An order raised outside the CRM keeps its number: on **New Purchase Order**, an administrator sees a **PO number** box
+(placeholder: the number the next order will get). Type for example `AF/26-27/213` (spaces around the slashes are tidied);
+a number that already exists, however it is typed, is refused (409); anyone else's typed number is ignored and the next
+number is used. Nothing can change a PO's number afterwards. `GET /api/purchase-orders/next-number` gives the next one. After
+`AF/26-27/213` and `AF/26-27/216` are entered, the next order is `AF/26-27/217`.
