@@ -7,12 +7,13 @@ import { downloadPdf } from "@/lib/pdf";
 import api from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import { shrinkImage } from "@/lib/image";
-import { Package, Grid3x3, List, X, Tag, Camera, History, Images } from "lucide-react";
+import { Package, Grid3x3, List, X, Tag, Camera, History, Images, FileUp } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import TallyStockCompare from "@/components/TallyStockCompare";
 import StockPictures from "@/components/stock/StockPictures";
 import BulkPicturesDialog from "@/components/stock/BulkPicturesDialog";
+import StockDocumentDialog from "@/components/stock/StockDocumentDialog";
 import PicklistSelect from "@/components/PicklistSelect";
 import CurrencyInput from "@/components/CurrencyInput";
 
@@ -129,6 +130,7 @@ export default function Inventory() {
   const { user: authUser, canDo } = useAuth();
   const canEditStock = canDo("inventory", "edit");
   const [bulkPics, setBulkPics] = useState(false);
+  const [stockDoc, setStockDoc] = useState(false);
   const isAdmin = authUser?.role === "admin";
   const [rows, setRows] = useState([]);
   const [vendors, setVendors] = useState([]);
@@ -320,6 +322,11 @@ export default function Inventory() {
         addLabel="Add Item"
         actions={
           <div className="flex items-center gap-2">
+          {canDo("inventory", "create") && (
+            <button type="button" onClick={() => setStockDoc(true)} className="btn-ghost text-sm" data-testid="inv-stock-document">
+              <FileUp size={15} /> <span className="hidden sm:inline">Add from vendor document</span>
+            </button>
+          )}
           {canEditStock && (
             <button type="button" onClick={() => setBulkPics(true)} className="btn-ghost text-sm" data-testid="inv-bulk-pictures">
               <Images size={15} /> <span className="hidden sm:inline">Upload pictures</span>
@@ -333,6 +340,7 @@ export default function Inventory() {
         }
       />
       {bulkPics && <BulkPicturesDialog onClose={() => setBulkPics(false)} onDone={load} />}
+      {stockDoc && <StockDocumentDialog onClose={() => setStockDoc(false)} onDone={load} />}
       <div className="p-6" data-testid="inventory-page">
         <TallyStockCompare onChanged={load} />
         <div className="flex flex-wrap gap-2 mb-4">

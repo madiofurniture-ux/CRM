@@ -258,6 +258,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   workbook without replacing anything (`backend/po_import.py`, `POST /purchase-orders/import/preview|apply`): preview first, a PO
   number already there is skipped, vendors matched by name else made, stock ignored. New POs then continue the book's own series
   (`lifecycle.next_po_no`: `AF/26-27/179`), else `PO-YYMM-NNN`.
+- Add stock from a vendor document (`docs/STOCK_DOCUMENT_IMPORT.md`, Inventory → Add from vendor document): reads a vendor's PDF / Excel /
+  photo into a preview of stock items (code, name, category, picture, qty, landing cost, MRP = landing × catalogue markup), then
+  creates the ticked ones and puts their quantities on the shelf (`POST /inventory/import-document/read|apply`, same reader and
+  `_stock_item_from_po` as Receive goods; no PO). Not for goods already on a PO (use Receive goods). `StockDocumentDialog`.
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a
   draft `po_invoices` compared line by line (`po_reader.compare_invoice`); attach applies only ticked rows through the
   PO's own PUT; kept in `vendor_invoices` + a Document (`entity_type=purchase_order`). `PoInvoiceDialog`.

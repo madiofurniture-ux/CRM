@@ -5432,6 +5432,189 @@ def _vendor_doc_ref(draft: dict) -> str:
                                 else "Vendor document", draft.get("document_no") or "") if x)
 
 
+# ---------- Add stock from a vendor document (docs/STOCK_DOCUMENT_IMPORT.md) ----------
+# Read a vendor's quotation / proforma / invoice into a preview of stock items (code, name, category, picture, quantity,
+# landing cost, MRP), then create the ticked ones. No purchase order is made: this is for loading what is already in
+# the showroom or on its way so it can be quoted. Items are made by the same builder Receive goods uses.
+_STOCK_DOC_LOCKS: dict = {}
+STOCK_DOC_MAX_LINES = 300
+
+
+class StockDocLine(BaseModel):
+    description: str = Field("", max_length=300)
+    qty: float = 0
+    rate: float = 0
+    unit: str = Field("", max_length=12)
+    hsn: str = Field("", max_length=12)
+    tax_pct: float = 0
+    discount_pct: float = 0
+    is_charge: bool = False
+    picture_id: str = ""
+    include: bool = True
+    item_id: str = ""                    # an item already in stock: only its quantity goes up
+    sku: str = ""
+    name: str = ""
+    model_no: str = ""
+    category: str = ""
+    mrp: float = 0
+
+
+class StockDocApply(BaseModel):
+    vendor_id: str = ""
+    division: str = ""
+    billing_pct: float = 100
+    add_stock: bool = True               # also put the quantities on the shelf (a Receipt in the stock ledger)
+    warehouse: str = "Main"
+    reference: str = Field("", max_length=80)
+    lines: list[StockDocLine] = Field(default_factory=list, max_length=STOCK_DOC_MAX_LINES)
+
+
+def _stock_doc_po(vendor: dict | None, division: str, billing_pct: float, lines: list, ref: str = "") -> dict:
+    """The document as a PO-shaped dict, only so the landing-cost and item builders can be reused."""
+    return {"po_no": ref, "vendor_id": (vendor or {}).get("id", ""), "vendor_code": (vendor or {}).get("code") or "-",
+            "division": division, "billing_pct": billing_pct, "extra_costs": [], "line_items": lines}
+
+
+@api.post("/inventory/import-document/read")
+async def stock_document_read(file: UploadFile = File(...), vendor_id: str = Form(""), division: str = Form(""),
+                              billing_pct: float = Form(100), user: dict = Depends(get_current_user)):
+    """A vendor's document read into a preview of stock items. Saves nothing (the pictures it finds are kept for a day,
+    like the PO reader's). Each line shows a suggested code (continuing the company's series), name, category, MRP
+    (landing cost x the catalogue markup) and any item already in stock it looks like."""
+    await _require_permission("inventory", "create", user)
+    share = lc.money(billing_pct) or 100
+    if not 1 <= share <= 100:
+        raise HTTPException(status_code=400, detail="Billed share must be between 1% and 100%")
+    got = await _read_vendor_upload(file, user)
+    draft, vendor = got["draft"], got["vendor"]
+    if vendor_id:
+        vendor = await db.vendors.find_one(tenancy.scope({"id": vendor_id}, "vendors", user), {"_id": 0}) or vendor
+    elif vendor:
+        vendor = await db.vendors.find_one(tenancy.scope({"id": vendor["id"]}, "vendors", user), {"_id": 0}) or vendor
+    lines = po_reader.to_po_lines(draft)
+    if not lines:
+        raise HTTPException(status_code=422, detail="No item rows could be read from this document.")
+    if len(lines) > STOCK_DOC_MAX_LINES:
+        raise HTTPException(status_code=400, detail=f"The document has {len(lines)} rows; load at most "
+                                                    f"{STOCK_DOC_MAX_LINES} at a time.")
+    division = division or (vendor or {}).get("division") or "Furniture"
+    units = lc.po_landing_units(_stock_doc_po(vendor, division, share, lines))
+    items = await db.inventory.find(tenancy.scope({}, "inventory", user),
+                                    {"_id": 0, "id": 1, "sku": 1, "name": 1, "model_no": 1, "qty": 1}).to_list(50000)
+    by_model: dict = {}
+    for i in items:
+        if i.get("model_no"):
+            by_model.setdefault(picmod.name_key(i["model_no"]), []).append(i)
+    by_name = {picmod.name_key(i.get("name")): i for i in items if i.get("name")}
+    cats = (await _picklists(user)).get("inventory_categories", {}).get("values") or []
+    markup = await _catalogue_markup(division, user)
+    series, taken = await _sku_series(user)
+    see_cost = _can_see_cost_prices(user)
+    out = []
+    for idx, line in enumerate(lines):
+        sug = po_reader.item_from_line(line.get("description", ""))
+        hint = picmod.name_key(sug.pop("category_hint", ""))
+        cat = next((c for c in cats if picmod.name_key(c) == hint), "") or \
+            next((c for c in cats if hint and picmod.name_key(c) and (picmod.name_key(c) in hint or hint in picmod.name_key(c))), "")
+        landing = units[idx]
+        match = (by_model.get(picmod.name_key(sug.get("model_no"))) or [None])[0] if sug.get("model_no") else None
+        match = match or by_name.get(picmod.name_key(sug.get("name")))
+        sku = ""
+        if not line.get("is_charge") and not match:
+            sku = _next_free_sku(series, taken)
+            taken.add(sku)
+            series = sku
+        row = {"index": idx, "description": line.get("description", ""), "qty": lc.money(line.get("qty")),
+               "rate": lc.money(line.get("rate")), "unit": line.get("unit") or "", "hsn": line.get("hsn") or "",
+               "tax_pct": lc.money(line.get("tax_pct")), "discount_pct": lc.money(line.get("discount_pct")),
+               "is_charge": bool(line.get("is_charge")), "thumb": line.get("thumb") or "",
+               "picture_id": line.get("picture_id") or "",
+               "match": {"id": match["id"], "sku": match["sku"], "name": match.get("name", ""),
+                         "qty": match.get("qty", 0)} if match else None,
+               "new_item": {**sug, "sku": sku, "category": cat,
+                            "mrp": float(math.ceil(landing * markup / 100) * 100) if markup and landing else 0.0}}
+        if see_cost:
+            row["landing_cost"] = landing
+        out.append(row)
+    ref = _vendor_doc_ref(draft)
+    return {"reference": ref, "date": draft.get("date") or "", "source": got["source"], "file_name": file.filename or "",
+            "vendor": {"id": vendor["id"], "name": vendor.get("name", ""), "code": vendor.get("code", "")} if vendor else None,
+            "division": division, "billing_pct": share, "markup": markup, "categories": cats,
+            "document_total": lc.money(draft.get("grand_total")), "notes": list(draft.get("notes") or []), "lines": out}
+
+
+@api.post("/inventory/import-document/apply")
+async def stock_document_apply(payload: StockDocApply, user: dict = Depends(get_current_user)):
+    """Create the ticked items (and put their quantities on the shelf). Everything is checked first, so a bad line
+    saves nothing. Landing cost is worked out here from the document's own figures, never taken from the screen."""
+    await _require_permission("inventory", "create", user)
+    if not payload.lines:
+        raise HTTPException(status_code=400, detail="Nothing to load.")
+    share = lc.money(payload.billing_pct) or 100
+    if not 1 <= share <= 100:
+        raise HTTPException(status_code=400, detail="Billed share must be between 1% and 100%")
+    vendor = None
+    if payload.vendor_id:
+        vendor = await db.vendors.find_one(tenancy.scope({"id": payload.vendor_id}, "vendors", user), {"_id": 0})
+        if not vendor:
+            raise HTTPException(status_code=400, detail="That vendor was not found.")
+    division = payload.division or (vendor or {}).get("division") or "Furniture"
+    ref = payload.reference.strip() or "Stock import"
+    lines = [{"description": ln.description, "qty": ln.qty, "rate": ln.rate, "unit": ln.unit, "hsn": ln.hsn,
+              "tax_pct": ln.tax_pct, "discount_pct": ln.discount_pct, "is_charge": ln.is_charge,
+              "picture_id": ln.picture_id} for ln in payload.lines]
+    po_like = _stock_doc_po(vendor, division, share, lines, ref)
+    units = lc.po_landing_units(po_like)
+    async with _tenant_turn(_STOCK_DOC_LOCKS, user):
+        existing = await db.inventory.find(tenancy.scope({}, "inventory", user),
+                                           {"_id": 0, "id": 1, "sku": 1}).to_list(50000)
+        taken = {str(i.get("sku") or "").lower() for i in existing}
+        seen: set = set()
+        plan = []
+        for idx, ln in enumerate(payload.lines):
+            if not ln.include or ln.is_charge:
+                continue
+            label = (ln.name or ln.description or f"Line {idx + 1}")[:40]
+            target = None
+            if ln.item_id:
+                target = await db.inventory.find_one(tenancy.scope({"id": ln.item_id}, "inventory", user),
+                                                     {"_id": 0, "id": 1, "sku": 1})
+                if not target:
+                    raise HTTPException(status_code=400, detail=f"{label}: that stock item was not found")
+            else:
+                key = ln.sku.strip().lower()
+                if not key or not ln.name.strip():
+                    raise HTTPException(status_code=400, detail=f"{label}: a new item needs a code and a name")
+                if key in taken:
+                    raise HTTPException(status_code=400, detail=f"{label}: the code {ln.sku.strip()} is already in stock")
+                if key in seen:
+                    raise HTTPException(status_code=400, detail="Two new items have the same code")
+                seen.add(key)
+            if ln.qty < 0:
+                raise HTTPException(status_code=400, detail=f"{label}: the quantity can't be negative")
+            plan.append((idx, ln, target))
+        if not plan:
+            raise HTTPException(status_code=400, detail="Nothing is ticked to load.")
+        created, topped_up = [], []
+        for idx, ln, target in plan:
+            if target:
+                sku = target["sku"]
+                topped_up.append({"id": target["id"], "sku": sku, "name": ln.description[:80]})
+            else:
+                spec = {"sku": ln.sku.strip(), "name": ln.name.strip(), "model_no": ln.model_no, "category": ln.category,
+                        "mrp": ln.mrp}
+                item = await _stock_item_from_po(po_like, lines[idx], spec, user, units[idx])
+                sku = item["sku"]
+                created.append({"id": item["id"], "sku": sku, "name": item.get("name", "")})
+            if payload.add_stock and ln.qty > 0:
+                await _post_stock_move({"type": "Receipt", "product_id": sku, "qty": ln.qty,
+                                        "unit": ln.unit or "pc", "warehouse": payload.warehouse or "Main",
+                                        "to_warehouse": "", "source_doc": ref, "reason": f"Stock import: {ref}"}, user)
+    await _audit("stock_document_import", user, f"{ref}: {len(created)} new items, {len(topped_up)} topped up"
+                                                f"{'' if payload.add_stock else ' (no quantities added)'}")
+    return {"created": created, "topped_up": topped_up, "stock_added": bool(payload.add_stock)}
+
+
 # ---------- Purchase order import (po_import.py, docs/PO_IMPORT.md) ----------
 # Adds the POs in MADIO's Purchase Order book to a company that already has data. Nothing is replaced: a PO number the
 # company has is left alone, vendors already in Master Data are reused, stock and everything else in the workbook is
@@ -5742,7 +5925,15 @@ async def purchase_order_invoice_attach(po_id: str, invoice_id: str, payload: Po
         if payload.cost_split:
             patch["cost_split"] = payload.cost_split
     if patch:
-        await _po_endpoint("PUT")(po_id, patch, user=user)
+        try:
+            await _po_endpoint("PUT")(po_id, patch, user=user)
+        except HTTPException as e:
+            if e.status_code == 400 and "needs sign-off" in str(e.detail) and po.get("status") in ("Issued", "Received"):
+                # The invoice takes the PO past the approval limit while the PO is already Issued: say what to do.
+                raise HTTPException(status_code=400, detail=(
+                    "This invoice raises the PO to a total that needs sign-off, but the PO is already Issued. Set the PO "
+                    "back to Draft, attach the invoice, have it approved, then set it to Issued again."))
+            raise
         if remove:
             await db.purchase_orders.update_one(tenancy.scope({"id": po_id}, "purchase_orders", user),
                                                 {"$set": {"received_qty": received}})
