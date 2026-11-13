@@ -52,6 +52,7 @@ import vendor_catalogue as vcat
 import pictures as picmod
 import po_import
 import role_access
+import stock_categories
 import tenant_cache
 import po_reader
 import data_check
@@ -5135,6 +5136,9 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
         hint = picmod.name_key(sug.pop("category_hint", ""))
         cat = next((c for c in cats if picmod.name_key(c) == hint), "") or \
             next((c for c in cats if hint and picmod.name_key(c) and (picmod.name_key(c) in hint or hint in picmod.name_key(c))), "")
+        if not cat:                                   # nothing on the list reads like it: what the name itself says
+            named = stock_categories.suggest(line.get("description", ""))
+            cat = next((c for c in cats if c.lower() == named.lower()), "") if named else ""
         landing = units[idx]
         sku = ""
         if not linked and remaining > 0:
@@ -5505,6 +5509,9 @@ async def stock_document_read(file: UploadFile = File(...), vendor_id: str = For
         hint = picmod.name_key(sug.pop("category_hint", ""))
         cat = next((c for c in cats if picmod.name_key(c) == hint), "") or \
             next((c for c in cats if hint and picmod.name_key(c) and (picmod.name_key(c) in hint or hint in picmod.name_key(c))), "")
+        if not cat:                                   # nothing on the list reads like it: what the name itself says
+            named = stock_categories.suggest(line.get("description", ""))
+            cat = next((c for c in cats if c.lower() == named.lower()), "") if named else ""
         landing = units[idx]
         match = (by_model.get(picmod.name_key(sug.get("model_no"))) or [None])[0] if sug.get("model_no") else None
         match = match or by_name.get(picmod.name_key(sug.get("name")))
@@ -10429,6 +10436,95 @@ async def put_picklist(key: str, payload: dict, user: dict = Depends(require_adm
                                  upsert=True)
     await _audit("picklist_changed", user, f"{PICKLISTS[key][0]}: {len(values)} values")
     return (await _picklists(user))[key]
+
+
+# ---------- Stock categories: review and fix in bulk (stock_categories.py, docs/STOCK_CATEGORIES.md) ----------
+_STOCK_CATEGORY_LOCKS: dict = {}
+STOCK_CATEGORY_MAX = 3000
+
+
+class StockCategoryChange(BaseModel):
+    id: str
+    category: str = Field("", max_length=80)
+
+
+class StockCategoryApply(BaseModel):
+    changes: list[StockCategoryChange] = Field(default_factory=list, max_length=STOCK_CATEGORY_MAX)
+    prune: bool = True                      # drop categories no item uses any more from the list
+
+
+@api.get("/inventory/categories/review")
+async def stock_categories_review(user: dict = Depends(require_admin)):
+    """The stock items whose category wants a look (none, a model name in its place, or not in the list), each with
+    the category its name suggests, and how the stock splits by category today. Changes nothing."""
+    items = await db.inventory.find(tenancy.scope({}, "inventory", user),
+                                    {"_id": 0, "id": 1, "sku": 1, "name": 1, "model_no": 1, "division": 1,
+                                     "category": 1}).to_list(50000)
+    current = (await _picklists(user))["inventory_categories"]
+    # Until the list is customised it is simply the categories in stock, so every category in use is "known": an item
+    # is then listed only when it has none, carries a model name, or its own name says it is filed in the wrong one.
+    known = current["values"]
+    rows = stock_categories.review(items, known)
+    counts: dict = {}
+    for it in items:
+        key = str(it.get("category") or "").strip() or ""
+        counts[key] = counts.get(key, 0) + 1
+    return {"total": len(items), "rows": rows, "with_suggestion": sum(1 for r in rows if r["suggested"]),
+            "standard": stock_categories.STANDARD, "list": current["values"], "list_customised": current["customised"],
+            "counts": [{"category": k, "items": n} for k, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]}
+
+
+@api.post("/inventory/categories/apply")
+async def stock_categories_apply(payload: StockCategoryApply, user: dict = Depends(require_admin)):
+    """Set the category of the listed items and bring the Stock categories list in step with them: every category now
+    in use is on the list, the standard ones are offered, and (with `prune`) ones no item uses any more are dropped.
+    Only the category changes: stock, prices and history are untouched."""
+    wanted = {}
+    for ch in payload.changes:
+        cat = stock_categories.clean_name(ch.category)
+        if not cat:
+            raise HTTPException(status_code=400, detail="Pick a category for every ticked item.")
+        wanted[ch.id] = cat
+    if not wanted:
+        raise HTTPException(status_code=400, detail="Nothing is ticked to change.")
+    async with _tenant_turn(_STOCK_CATEGORY_LOCKS, user):
+        found = await db.inventory.find(tenancy.scope({"id": {"$in": list(wanted)}}, "inventory", user),
+                                        {"_id": 0, "id": 1, "category": 1}).to_list(STOCK_CATEGORY_MAX)
+        if len(found) != len(wanted):
+            raise HTTPException(status_code=400, detail="Some of those stock items were not found. Open the list again.")
+        current = (await _picklists(user))["inventory_categories"]
+        # One spelling per category: the list's own, else the standard one, else as typed.
+        spell = {v.lower(): v for v in [*stock_categories.STANDARD, *current["values"]]}
+        by_category: dict = {}
+        for it in found:
+            cat = spell.get(wanted[it["id"]].lower(), wanted[it["id"]])
+            spell.setdefault(cat.lower(), cat)
+            if cat != str(it.get("category") or "").strip():
+                by_category.setdefault(cat, []).append(it["id"])
+        at = now_iso()
+        changed = 0
+        for cat, ids in by_category.items():
+            res = await db.inventory.update_many(tenancy.scope({"id": {"$in": ids}}, "inventory", user),
+                                                 {"$set": {"category": cat, "updated_at": at}})
+            changed += res.modified_count
+        in_use = await db.inventory.distinct("category", tenancy.scope({}, "inventory", user))
+        in_use = {str(c).strip() for c in in_use if str(c or "").strip()}
+        keep = set(in_use) | set(stock_categories.FURNITURE)
+        if not payload.prune and current["customised"]:
+            keep |= set(current["values"])
+        seen, values = set(), []
+        for v in sorted(keep, key=str.lower):
+            if v.lower() not in seen:
+                seen.add(v.lower())
+                values.append(v)
+        saved = await db.settings.find_one(tenancy.scope({"key": "picklists"}, "settings", user), {"_id": 0}) or {}
+        lists = {**(saved.get("lists") or {}), "inventory_categories": values[:300]}
+        await db.settings.update_one(tenancy.scope({"key": "picklists"}, "settings", user),
+                                     {"$set": tenancy.stamp({"key": "picklists", "lists": lists}, "settings", user)},
+                                     upsert=True)
+    await _audit("stock_categories_fixed", user, f"{changed} stock items re-categorised into "
+                                                 f"{len(by_category)} categories; list now {len(values)} values")
+    return {"changed": changed, "categories": sorted(by_category, key=str.lower), "list": values[:300]}
 
 
 async def _feature_flags(user: dict) -> dict[str, bool]:
