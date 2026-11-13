@@ -267,6 +267,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   photo into a preview of stock items (code, name, category, picture, qty, landing cost, MRP = landing × catalogue markup), then
   creates the ticked ones and puts their quantities on the shelf (`POST /inventory/import-document/read|apply`, same reader and
   `_stock_item_from_po` as Receive goods; no PO). Not for goods already on a PO (use Receive goods). `StockDocumentDialog`.
+- Stock categories (`docs/STOCK_CATEGORIES.md`): Inventory filters by division / status / category (with counts and "No category") /
+  location; Inventory → Fix categories (admin) lists items with no category, a model name in its place, or a name that reads as
+  another category, each with a suggestion in the company's own names (`backend/stock_categories.py`: `suggest`, `own_name`,
+  `acceptable`), and applies the ticked ones, bringing the `inventory_categories` list in step
+  (`GET /inventory/categories/review`, `POST /inventory/categories/apply`). `StockCategoriesDialog`.
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a
   draft `po_invoices` compared line by line (`po_reader.compare_invoice`); attach applies only ticked rows through the
   PO's own PUT; kept in `vendor_invoices` + a Document (`entity_type=purchase_order`). `PoInvoiceDialog`.

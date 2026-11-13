@@ -1,0 +1,44 @@
+# Stock categories and the Inventory filters
+
+## What was wrong
+- Stock was filed under too few, too broad categories, and many items sat in the wrong one: beds and dining chairs under
+  "Decor", beds, centre tables and single chairs under "Sofa Sets". The go-live load also took a furniture item's category
+  from the sheet's *Model no* column, so some items carry a model name there or nothing at all.
+- The Inventory category filter listed whatever was typed on the items, with no counts, no "No category" choice and no
+  division filter, so misfiled stock could not be found.
+- There was no way to correct categories in bulk.
+
+## Inventory filters
+- **Division** (shown when the stock spans more than one), **status**, **category** and **location** narrow each other.
+- The category list is that of the division chosen, each with its number of items, plus **No category (N)**.
+- Filters are remembered per browser; a remembered choice that no longer exists is cleared.
+
+## Fix categories (administrators)
+Inventory → **Fix categories** lists only the items that want a look, with why:
+
+| Why | Example |
+|---|---|
+| no category | blank |
+| model name used as the category | category "Milano", model no "MILANO" |
+| the name reads as … | "BED" filed under "Sofa Sets" |
+| not in the category list | once the list has been edited in Master Data |
+
+Each row carries a suggestion read from the item's own name (`stock_categories.suggest`). The company's own names are
+kept: an item that reads as a sofa is suggested "Sofa Sets" where that is what the company calls them
+(`own_name`, `_ALIASES`), and an item already under an acceptable name is not listed at all (`acceptable`). A new name
+(for example "Beds") is suggested only when the company has none for it.
+
+Rows with a suggestion come ticked. Untick or change any row, add a category of your own, then apply:
+- only the items' `category` changes (stock, prices, pictures and history are untouched);
+- the Stock categories list (Master Data → Lists) is brought in step: every category in use, the standard furniture
+  ones on offer, and categories no item uses any more dropped.
+
+Suggestions come from names, so read the list before applying: a figurine called "Boy & Girl on Bench" reads as a
+bench. Running it again lists only what still wants a look.
+
+New items proposed by Receive goods and Add from vendor document use the same reading when nothing on the list matches.
+
+## Where
+`backend/stock_categories.py` (pure), `GET /api/inventory/categories/review`, `POST /api/inventory/categories/apply`
+(admin; `server.py` "Stock categories"), `frontend/src/components/stock/StockCategoriesDialog.jsx`, filters in
+`pages/Inventory.jsx`. Tests: `backend/tests/test_stock_categories.py`, `StockCategoriesDialog.test.jsx`.

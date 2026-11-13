@@ -14,6 +14,7 @@ import TallyStockCompare from "@/components/TallyStockCompare";
 import StockPictures from "@/components/stock/StockPictures";
 import BulkPicturesDialog from "@/components/stock/BulkPicturesDialog";
 import StockDocumentDialog from "@/components/stock/StockDocumentDialog";
+import StockCategoriesDialog from "@/components/stock/StockCategoriesDialog";
 import PicklistSelect from "@/components/PicklistSelect";
 import CurrencyInput from "@/components/CurrencyInput";
 
@@ -86,6 +87,7 @@ const canSeeCost = (rows) => rows.some((r) => "cost" in r);
 // A row's `vendor` (name) key is only present at all when the API decided this
 // viewer may see it (admin/accountant) — see server.py's redact_vendor_field.
 // So display logic never needs its own role check; it just shows what's there.
+const NO_CATEGORY = "__none__";          // the category filter's "No category" choice
 const vendorLabel = (r) => [r.vendor_code, r.vendor].filter(Boolean).join(" · ");
 
 // The barcode price tag is a server-rendered PDF and the API is bearer-token
@@ -139,6 +141,8 @@ export default function Inventory() {
   const [fStatus, setFStatus] = usePersistedState("inventory.status", "All");
   const [fCat, setFCat] = usePersistedState("inventory.category", "All");
   const [fLoc, setFLoc] = usePersistedState("inventory.location", "All");
+  const [fDiv, setFDiv] = usePersistedState("inventory.division", "All");
+  const [fixCats, setFixCats] = useState(false);
   const [view, setView] = usePersistedState("inventory.view", "grid");
   const [show, setShow] = useState(false);
   const [editingId, setEditingId] = useState(null); // null = creating, else the item id being edited
@@ -226,7 +230,17 @@ export default function Inventory() {
     api.get("/floors").then(({ data }) => setFloors(data));
   }, []);
 
-  const categories = useMemo(() => Array.from(new Set(rows.map((r) => r.category).filter(Boolean))).sort(), [rows]);
+  // The filters narrow each other: the category list (with how many items each holds) is that of the division
+  // chosen, and "No category" is a choice of its own, so uncategorised stock can be found and fixed.
+  const divisions = useMemo(() => Array.from(new Set(rows.map((r) => r.division).filter(Boolean))).sort(), [rows]);
+  const inDivision = useMemo(() => (fDiv === "All" ? rows : rows.filter((r) => (r.division || "") === fDiv)), [rows, fDiv]);
+  const categoryCounts = useMemo(() => {
+    const m = {};
+    inDivision.forEach((r) => { const c = (r.category || "").trim(); m[c] = (m[c] || 0) + 1; });
+    return m;
+  }, [inDivision]);
+  const categories = useMemo(() => Object.keys(categoryCounts).filter(Boolean).sort((a, b) => a.localeCompare(b)), [categoryCounts]);
+  const uncategorised = categoryCounts[""] || 0;
 
   // Locations come from the data plus the tenant's own Floor records — this
   // app has no fixed warehouse list, floors are configurable on Stock Ledger.
@@ -239,23 +253,25 @@ export default function Inventory() {
     const q = search.toLowerCase();
     return rows.filter((r) =>
       (fStatus === "All" || r.status === fStatus) &&
-      (fCat === "All" || r.category === fCat) &&
+      (fDiv === "All" || (r.division || "") === fDiv) &&
+      (fCat === "All" || (fCat === NO_CATEGORY ? !(r.category || "").trim() : (r.category || "").trim() === fCat)) &&
       (fLoc === "All" || (r.location || "") === fLoc) &&
       (!q || (r.name || "").toLowerCase().includes(q) || (r.sku || "").toLowerCase().includes(q) ||
         (r.model_no || "").toLowerCase().includes(q) || vendorLabel(r).toLowerCase().includes(q))
     );
-  }, [rows, search, fStatus, fCat, fLoc]);
+  }, [rows, search, fStatus, fCat, fLoc, fDiv]);
 
   // Filters are remembered between visits, so a stale pair (say In Stock +
   // a category whose items are all on Display) can hide every item. Say so.
   useEffect(() => {
     if (!rows.length) return;
-    if (fCat !== "All" && !categories.includes(fCat)) setFCat("All");
+    if (fDiv !== "All" && !divisions.includes(fDiv)) setFDiv("All");
+    if (fCat === NO_CATEGORY ? !uncategorised : (fCat !== "All" && !categories.includes(fCat))) setFCat("All");
     if (fLoc !== "All" && !locations.includes(fLoc)) setFLoc("All");
-  }, [rows.length, categories, locations, fCat, fLoc, setFCat, setFLoc]);
+  }, [rows.length, categories, divisions, uncategorised, locations, fCat, fLoc, fDiv, setFCat, setFLoc, setFDiv]);
 
-  const filtersOn = !!search || fStatus !== "All" || fCat !== "All" || fLoc !== "All";
-  const clearFilters = () => { setSearch(""); setFStatus("All"); setFCat("All"); setFLoc("All"); };
+  const filtersOn = !!search || fStatus !== "All" || fCat !== "All" || fLoc !== "All" || fDiv !== "All";
+  const clearFilters = () => { setSearch(""); setFStatus("All"); setFCat("All"); setFLoc("All"); setFDiv("All"); };
 
   // One signal for the whole page: whether the API is sending cost at all.
   // An empty inventory has nothing to reveal either way, so it falls through
@@ -341,17 +357,25 @@ export default function Inventory() {
       />
       {bulkPics && <BulkPicturesDialog onClose={() => setBulkPics(false)} onDone={load} />}
       {stockDoc && <StockDocumentDialog onClose={() => setStockDoc(false)} onDone={load} />}
+      {fixCats && <StockCategoriesDialog onClose={() => setFixCats(false)} onDone={load} />}
       <div className="p-6" data-testid="inventory-page">
         <TallyStockCompare onChanged={load} />
         <div className="flex flex-wrap gap-2 mb-4">
           <input placeholder="Search SKU, name, model no, vendor, vendor code…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-72" data-testid="inv-search" />
+          {divisions.length > 1 && (
+            <select aria-label="Filter by division" value={fDiv} onChange={(e) => setFDiv(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm" data-testid="inv-division-filter">
+              <option value="All">All divisions</option>
+              {divisions.map((d) => <option key={d} value={d}>{d}</option>)}
+            </select>
+          )}
           <select aria-label="Filter by status" value={fStatus} onChange={(e) => setFStatus(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm">
-            <option>All</option>
+            <option value="All">All statuses</option>
             {STATUSES.map((s) => <option key={s}>{s}</option>)}
           </select>
-          <select aria-label="Filter by category" value={fCat} onChange={(e) => setFCat(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm">
-            <option>All</option>
-            {categories.map((c) => <option key={c}>{c}</option>)}
+          <select aria-label="Filter by category" value={fCat} onChange={(e) => setFCat(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm" data-testid="inv-category-filter">
+            <option value="All">All categories</option>
+            {categories.map((c) => <option key={c} value={c}>{c} ({categoryCounts[c]})</option>)}
+            {uncategorised > 0 && <option value={NO_CATEGORY}>No category ({uncategorised})</option>}
           </select>
           <select value={fLoc} onChange={(e) => setFLoc(e.target.value)} aria-label="Filter by location"
             className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm" data-testid="inv-location-filter">
@@ -361,6 +385,11 @@ export default function Inventory() {
           {filtersOn && (
             <button type="button" onClick={clearFilters} className="btn-ghost text-sm" data-testid="inv-clear-filters">
               Clear filters
+            </button>
+          )}
+          {authUser?.role === "admin" && (
+            <button type="button" onClick={() => setFixCats(true)} className="btn-ghost text-sm ml-auto" data-testid="inv-fix-categories">
+              <Tag size={15} /> Fix categories{uncategorised > 0 ? ` (${uncategorised} with none)` : ""}
             </button>
           )}
         </div>
