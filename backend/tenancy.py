@@ -142,7 +142,7 @@ TENANT_COLLECTIONS = {
     # Delivery challans (delivery_challans.py): goods sent against a sales order.
     "delivery_challans",
     # Go-live data load (go_live_import.py): each load and the records it archived.
-    "data_resets", "data_reset_archive",
+    "data_resets", "data_reset_archive", "access_backups",
     # Product pictures added to already-loaded stock from the same books.
     "go_live_picture_runs",
     # Catalogues (catalogues.py): versions, and the links shared outside.

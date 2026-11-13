@@ -6,6 +6,7 @@ import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
 import { Save, Plus, Trash2, Users } from "lucide-react";
 import SalesAccessDialog from "@/components/SalesAccessDialog";
+import AccessPanel from "@/components/AccessPanel";
 
 // The modules the backend enforces this matrix against (server.py's
 // make_crud module= calls and _require_permission) — matches AuthContext's
@@ -19,6 +20,7 @@ const MODULES = [
 ];
 const ACTIONS = ["view", "create", "edit", "delete", "approve", "export"];
 const SCOPES = ["own", "team", "all"];
+const SCOPE_LABELS = { own: "Own records only", team: "Their team's", all: "Everyone's" };
 
 function emptyPerm(module) {
   return { module, view: false, create: false, edit: false, delete: false, approve: false, export: false, scope: "own" };
@@ -37,6 +39,7 @@ export default function RolesPermissions() {
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
   const [salesAccess, setSalesAccess] = useState(false);
+  const [accessVersion, setAccessVersion] = useState(0);     // bumps when Roles change, so the people panel re-reads
 
   const load = async () => {
     const { data } = await api.get("/roles");
@@ -65,6 +68,7 @@ export default function RolesPermissions() {
       toast.success("Role saved");
       load();
       refreshRoles?.();
+      setAccessVersion((v) => v + 1);
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); }
     finally { setSaving(false); }
   };
@@ -182,7 +186,7 @@ export default function RolesPermissions() {
                       ))}
                       <td className="py-2 pl-3">
                         <select value={row.scope} onChange={(e) => setScope(row.module, e.target.value)} className="px-2 py-1 rounded-md border border-[var(--border)] bg-white text-xs">
-                          {SCOPES.map((s) => <option key={s} value={s}>{s}</option>)}
+                          {SCOPES.map((s) => <option key={s} value={s}>{SCOPE_LABELS[s]}</option>)}
                         </select>
                       </td>
                     </tr>
@@ -190,11 +194,20 @@ export default function RolesPermissions() {
                 </tbody>
               </table>
             </div>
+            <p className="text-xs text-[var(--ink-3)] mt-3" data-testid="role-scope-help">
+              Scope decides whose records the ticks cover. <b>Own records only</b> shows a person just the leads, quotations, orders
+              and tasks in their own name, which is why a Role can have every box ticked and still show an almost empty list.
+              Choose <b>Everyone's</b> for people who must see the whole company's records, or <b>Their team's</b> once they are in a team.
+            </p>
             <button onClick={save} disabled={saving} className="btn-primary mt-4 disabled:opacity-60" data-testid="roles-save">
               <Save size={14} /> {saving ? "Saving…" : "Save"}
             </button>
           </div>
         )}
+        <div className="lg:col-start-2">
+          <AccessPanel roleId={selectedId} roleName={name} version={accessVersion}
+            onChanged={async () => { const { data } = await api.get("/roles", { skipCache: true }); setRoles(data); refreshRoles?.(); }} />
+        </div>
       </div>
     </>
   );

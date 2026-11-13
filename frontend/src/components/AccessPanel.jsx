@@ -1,0 +1,161 @@
+import { useEffect, useMemo, useState } from "react";
+import { AlertTriangle, CheckCircle2, Download, History, Loader2, ShieldCheck } from "lucide-react";
+import { toast } from "sonner";
+import api, { formatApiError } from "@/lib/api";
+
+/**
+ * Roles & Permissions → People and access (administrators). Who holds the selected Role, give it to more people,
+ * what each person can actually do and why not (GET /admin/access/review), and the backup / restore of Roles and
+ * each person's Role, team and pages (no passwords). docs/ROLE_ACCESS.md "People and access"
+ */
+export default function AccessPanel({ roleId, roleName, version = 0, onChanged }) {
+  const [data, setData] = useState(null);
+  const [backups, setBackups] = useState([]);
+  const [adding, setAdding] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [onlyProblems, setOnlyProblems] = useState(false);
+
+  const load = async () => {
+    try {
+      const [r, b] = await Promise.all([api.get("/admin/access/review", { skipCache: true }),
+                                        api.get("/admin/access/backups", { skipCache: true })]);
+      setData(r.data);
+      setBackups(b.data || []);
+    } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't read people's access"); }
+  };
+  useEffect(() => { load(); }, [version]); // eslint-disable-line react-hooks/exhaustive-deps -- on open and after a Role is saved
+
+  const holders = useMemo(() => (data ? data.people.filter((p) => p.role_id === roleId) : []), [data, roleId]);
+  const others = useMemo(() => (data ? data.people.filter((p) => p.role_id !== roleId && !p.admin && p.active)
+    .sort((a, b) => a.name.localeCompare(b.name)) : []), [data, roleId]);
+  const shown = useMemo(() => (data ? data.people.filter((p) => !onlyProblems || p.problems.length) : []), [data, onlyProblems]);
+
+  const run = async (fn, okText) => {
+    if (busy) return;
+    setBusy(true);
+    try { await fn(); if (okText) toast.success(okText); await load(); onChanged?.(); }
+    catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "That didn't save"); }
+    finally { setBusy(false); }
+  };
+  const give = () => adding.length && run(async () => {
+    await api.post("/admin/access/assign", { user_ids: adding, role_id: roleId });
+    setAdding([]);
+  }, `${adding.length} ${adding.length === 1 ? "person now has" : "people now have"} the Role ${roleName}`);
+  const backup = () => run(() => api.post("/admin/access/backups", { reason: "Made by hand" }), "Backup kept");
+  const restore = (b) => {
+    if (!window.confirm(`Put the Roles and everyone's Role, team and pages back as they were on ${fmt(b.created_at)}?\n\nToday's set-up is kept as a backup first, so you can come back to it. No account is added or removed and no password changes.`)) return;
+    run(() => api.post(`/admin/access/backups/${b.id}/restore`), "Roles and people's access put back");
+  };
+  const download = async (b) => {
+    try {
+      const { data: blob } = await api.get(`/admin/access/backups/${b.id}/file`, { skipCache: true, responseType: "blob" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `roles-and-accounts-${String(b.created_at || "").slice(0, 10)}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } catch (e) { toast.error("Couldn't download the backup"); }
+  };
+
+  if (!data) return <div className="p-6 flex justify-center"><Loader2 className="animate-spin" /></div>;
+  return (
+    <div className="space-y-6" data-testid="access-panel">
+      {roleId && (
+        <section className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-5" data-testid="role-people">
+          <h3 className="font-heading font-semibold">People with the Role {roleName}</h3>
+          <p className="text-xs text-[var(--ink-3)] mt-0.5">A person has one Role. Giving this one replaces the Role they have now.</p>
+          <div className="flex flex-wrap gap-2 mt-3">
+            {holders.map((p) => (
+              <span key={p.id} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--brand-soft)] text-[var(--brand)] text-sm" data-testid={`role-holder-${p.username}`}>
+                {p.name}{!p.active && " (off)"}
+              </span>
+            ))}
+            {holders.length === 0 && <span className="text-sm text-[var(--ink-3)]">Nobody has this Role yet.</span>}
+          </div>
+          <div className="mt-4">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] mb-1">Give this Role to</div>
+            <div className="max-h-44 overflow-auto border border-[var(--border)] rounded-lg divide-y divide-[var(--border-light)]">
+              {others.map((p) => (
+                <label key={p.id} className="flex items-center gap-2 px-3 py-1.5 text-sm cursor-pointer hover:bg-[var(--surface-hover)]">
+                  <input type="checkbox" className="accent-[var(--brand)]" checked={adding.includes(p.id)} data-testid={`role-give-${p.username}`}
+                    onChange={(e) => setAdding((a) => (e.target.checked ? [...a, p.id] : a.filter((x) => x !== p.id)))} />
+                  <span className="flex-1">{p.name} <span className="text-xs text-[var(--ink-3)]">@{p.username}</span></span>
+                  <span className="text-xs text-[var(--ink-3)]">{p.role_name ? `now: ${p.role_name}` : "no Role"}</span>
+                </label>
+              ))}
+              {others.length === 0 && <div className="px-3 py-3 text-sm text-[var(--ink-3)]">Everyone else is an administrator or already has it.</div>}
+            </div>
+            <button type="button" className="btn-primary text-sm mt-3 disabled:opacity-50" disabled={busy || !adding.length} onClick={give} data-testid="role-give-apply">
+              {adding.length ? `Give ${roleName} to ${adding.length} ${adding.length === 1 ? "person" : "people"}` : "Tick people above"}
+            </button>
+          </div>
+        </section>
+      )}
+
+      <section className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-5" data-testid="access-check">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-heading font-semibold flex items-center gap-2"><ShieldCheck size={16} /> Check people's access</h3>
+            <p className="text-xs text-[var(--ink-3)] mt-0.5">
+              {data.with_problems ? `${data.with_problems} ${data.with_problems === 1 ? "person has" : "people have"} something in the way.` : "Nothing is in anyone's way."}
+              {" "}Settings, Roles, imports and other Admin screens need the Administrator account type (People → Role Manager); a Role cannot open them.
+            </p>
+          </div>
+          <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-3)]">
+            <input type="checkbox" className="accent-[var(--brand)]" checked={onlyProblems} onChange={(e) => setOnlyProblems(e.target.checked)} data-testid="access-only-problems" />
+            Only people with a problem
+          </label>
+        </div>
+        <div className="mt-3 divide-y divide-[var(--border-light)] border border-[var(--border)] rounded-lg">
+          {shown.map((p) => (
+            <div key={p.id} className="px-3 py-2.5 text-sm" data-testid={`access-person-${p.username}`}>
+              <div className="flex flex-wrap items-center gap-2">
+                {p.problems.length ? <AlertTriangle size={14} className="text-amber-600" /> : <CheckCircle2 size={14} className="text-emerald-600" />}
+                <span className="font-medium">{p.name}</span>
+                <span className="text-xs text-[var(--ink-3)]">@{p.username}</span>
+                <span className="text-xs px-1.5 py-0.5 rounded bg-[var(--surface-2)]">{p.admin ? "Administrator" : p.role_name || "No Role"}</span>
+                {p.team && <span className="text-xs text-[var(--ink-3)]">Team {p.team}</span>}
+              </div>
+              {p.problems.map((x) => <div key={x} className="text-xs text-amber-700 mt-1 pl-6">{x}</div>)}
+              {p.notes.map((x) => <div key={x} className="text-xs text-[var(--ink-3)] mt-1 pl-6">{x}</div>)}
+              {p.opens.length > 0 && (
+                <div className="text-xs text-[var(--ink-3)] mt-1 pl-6">
+                  Opens: {p.opens.map((o) => `${o.module} (${o.actions.join(", ")}; ${o.scope})`).join(" · ")}
+                </div>
+              )}
+            </div>
+          ))}
+          {shown.length === 0 && <div className="px-3 py-6 text-center text-sm text-[var(--ink-3)]">Nobody to show.</div>}
+        </div>
+      </section>
+
+      <section className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-5" data-testid="access-backups">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-heading font-semibold flex items-center gap-2"><History size={16} /> Backups of Roles and accounts</h3>
+            <p className="text-xs text-[var(--ink-3)] mt-0.5">The Roles, the teams, and each person's Role, team and pages. Never a password. Keep one before a round of changes.</p>
+          </div>
+          <button type="button" className="btn-primary text-sm disabled:opacity-50" disabled={busy} onClick={backup} data-testid="access-backup-make">Back up now</button>
+        </div>
+        <div className="mt-3 divide-y divide-[var(--border-light)] border border-[var(--border)] rounded-lg">
+          {backups.map((b) => (
+            <div key={b.id} className="px-3 py-2 text-sm flex flex-wrap items-center gap-2" data-testid="access-backup-row">
+              <span className="font-medium">{fmt(b.created_at)}</span>
+              <span className="text-xs text-[var(--ink-3)] flex-1">{b.reason} · {b.roles} Roles, {b.users} accounts · by {b.by_user}</span>
+              <button type="button" className="btn-ghost text-xs" onClick={() => download(b)}><Download size={13} /> Download</button>
+              <button type="button" className="btn-ghost text-xs disabled:opacity-50" disabled={busy} onClick={() => restore(b)} data-testid="access-backup-restore">Put back</button>
+            </div>
+          ))}
+          {backups.length === 0 && <div className="px-3 py-6 text-center text-sm text-[var(--ink-3)]">No backup yet.</div>}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+const fmt = (iso) => {
+  try {
+    return new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  } catch { return String(iso || ""); }
+};

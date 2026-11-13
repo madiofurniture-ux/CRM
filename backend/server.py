@@ -52,6 +52,7 @@ import vendor_catalogue as vcat
 import pictures as picmod
 import po_import
 import role_access
+import access_review
 import stock_categories
 import price_tags
 import tenant_cache
@@ -14053,6 +14054,137 @@ async def _role_after_delete(existing: dict, user: dict) -> None:
 
 make_crud(api, "roles", "roles", RoleCreate, Role, admin_writes=True, normalize=normalize_role,
           after_write=_role_after_write, after_delete=_role_after_delete)
+
+
+# ---------- People and access: who can do what, assign a Role, back the set-up up (access_review.py) ----------
+ACCESS_BACKUPS_KEPT = 30
+_ACCESS_LOCKS: dict = {}
+
+
+async def _access_parts(user: dict) -> tuple:
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    users, roles, teams = await asyncio.gather(
+        db.users.find({"tenant_id": tid}, auth_mod.NO_SECRETS).to_list(1000),
+        db.roles.find(tenancy.scope({}, "roles", user), {"_id": 0}).to_list(500),
+        db.teams.find(tenancy.scope({}, "teams", user), {"_id": 0}).to_list(500))
+    return users, roles, teams
+
+
+@api.get("/admin/access/review")
+async def access_review_people(user: dict = Depends(require_admin)):
+    """Every account with its Role, what that Role opens, and what stands in the way. Reads only."""
+    users, roles, teams = await _access_parts(user)
+    people = access_review.review(users, roles, teams)
+    return {"people": people, "with_problems": sum(1 for p in people if p["problems"]),
+            "roles": [{"id": r["id"], "name": r.get("name", ""), "active": r.get("active") is not False} for r in roles]}
+
+
+class AccessAssign(BaseModel):
+    user_ids: List[str] = Field(min_length=1, max_length=200)
+    role_id: str = Field(min_length=1, max_length=80)
+
+
+@api.post("/admin/access/assign")
+async def access_assign_role(payload: AccessAssign, user: dict = Depends(require_admin)):
+    """Give one Role to several people at once (Roles & Permissions → People with this Role)."""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    await _check_role_assignment(payload.role_id, tid)
+    people = await db.users.find({"tenant_id": tid, "id": {"$in": payload.user_ids}},
+                                 {"_id": 0, "id": 1, "name": 1, "role_id": 1}).to_list(200)
+    if len(people) != len(set(payload.user_ids)):
+        raise HTTPException(status_code=400, detail="Some of those people were not found. Open the list again.")
+    changed = [p for p in people if p.get("role_id") != payload.role_id]
+    if changed:
+        await db.users.update_many({"tenant_id": tid, "id": {"$in": [p["id"] for p in changed]}},
+                                   {"$set": {"role_id": payload.role_id}})
+        for p in changed:
+            await _audit("user_role_assigned", user, f"{p.get('name')} -> role {payload.role_id}")
+    return {"changed": len(changed)}
+
+
+async def _access_backup(user: dict, reason: str) -> dict:
+    users, roles, teams = await _access_parts(user)
+    doc = {"id": new_id(), "created_at": now_iso(), "by_user": user.get("name", ""), "reason": reason[:120],
+           **access_review.snapshot(users, roles, teams)}
+    tenancy.stamp(doc, "access_backups", user)
+    await db.access_backups.insert_one(dict(doc))
+    old = await db.access_backups.find(tenancy.scope({}, "access_backups", user), {"_id": 0, "id": 1}) \
+        .sort("created_at", -1).skip(ACCESS_BACKUPS_KEPT).to_list(500)
+    if old:
+        await db.access_backups.delete_many(tenancy.scope({"id": {"$in": [o["id"] for o in old]}}, "access_backups", user))
+    return doc
+
+
+def _access_backup_row(doc: dict) -> dict:
+    return {"id": doc["id"], "created_at": doc.get("created_at"), "by_user": doc.get("by_user", ""),
+            "reason": doc.get("reason", ""), "roles": len(doc.get("roles") or []), "users": len(doc.get("users") or [])}
+
+
+@api.get("/admin/access/backups")
+async def access_backups_list(user: dict = Depends(require_admin)):
+    rows = await db.access_backups.find(tenancy.scope({}, "access_backups", user), {"_id": 0}) \
+        .sort("created_at", -1).to_list(ACCESS_BACKUPS_KEPT)
+    return [_access_backup_row(r) for r in rows]
+
+
+class AccessBackupMake(BaseModel):
+    reason: str = Field("", max_length=120)
+
+
+@api.post("/admin/access/backups")
+async def access_backups_make(payload: AccessBackupMake, user: dict = Depends(require_admin)):
+    """Keep a copy of the Roles, teams and each person's Role / team / pages as they are now. No passwords."""
+    doc = await _access_backup(user, payload.reason.strip() or "Made by hand")
+    await _audit("access_backup_made", user, doc["reason"])
+    return _access_backup_row(doc)
+
+
+@api.get("/admin/access/backups/{backup_id}/file")
+async def access_backups_file(backup_id: str, user: dict = Depends(require_admin)):
+    doc = await db.access_backups.find_one(tenancy.scope({"id": backup_id}, "access_backups", user), {"_id": 0, "tenant_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="That backup was not found.")
+    body = json.dumps(doc, indent=1, default=str).encode()
+    return Response(content=body, media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="roles-and-accounts-{str(doc.get("created_at", ""))[:10]}.json"'})
+
+
+@api.post("/admin/access/backups/{backup_id}/restore")
+async def access_backups_restore(backup_id: str, user: dict = Depends(require_admin)):
+    """Put the Roles, and each person's Role / team / pages, back as a backup has them. A copy of today's set-up is
+    kept first, so this can itself be undone. Accounts are never made, removed, renamed or switched between
+    administrator and user here, and no sign-in changes; a Role made since the backup stays."""
+    async with _tenant_turn(_ACCESS_LOCKS, user):
+        doc = await db.access_backups.find_one(tenancy.scope({"id": backup_id}, "access_backups", user), {"_id": 0})
+        if not doc:
+            raise HTTPException(status_code=404, detail="That backup was not found.")
+        before = await _access_backup(user, f"Before restoring the backup of {str(doc.get('created_at', ''))[:16]}")
+        tid = tenancy.tenant_of(user) or "__no_tenant__"
+        roles_done = 0
+        for r in doc.get("roles") or []:
+            if not r.get("id"):
+                continue
+            fields = {k: r[k] for k in ("name", "permissions", "divisions", "active") if k in r}
+            if await db.roles.find_one(tenancy.scope({"id": r["id"]}, "roles", user), {"_id": 0, "id": 1}):
+                await db.roles.update_one(tenancy.scope({"id": r["id"]}, "roles", user), {"$set": fields})
+            else:
+                new = {"id": r["id"], "created_at": now_iso(), **fields}
+                tenancy.stamp(new, "roles", user)
+                await db.roles.insert_one(new)
+            roles_done += 1
+        role_ids = {r["id"] async for r in db.roles.find(tenancy.scope({}, "roles", user), {"_id": 0, "id": 1})}
+        people_done = 0
+        for u in doc.get("users") or []:
+            fields = {k: u[k] for k in access_review.RESTORE_USER_FIELDS if k in u}
+            if fields.get("role_id") and fields["role_id"] not in role_ids:
+                fields.pop("role_id")
+            if not u.get("id") or not fields:
+                continue
+            res = await db.users.update_one({"tenant_id": tid, "id": u["id"]}, {"$set": fields})
+            people_done += res.matched_count
+        _roles_changed(user)
+        await _audit("access_backup_restored", user, f"backup of {str(doc.get('created_at', ''))[:16]}: {roles_done} roles, {people_done} people")
+    return {"roles": roles_done, "people": people_done, "kept_before": _access_backup_row(before)}
 
 
 # ---------- Open up the sales Roles (role_access.py, docs/ROLE_ACCESS.md) ----------
