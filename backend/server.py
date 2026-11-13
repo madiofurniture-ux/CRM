@@ -10518,7 +10518,7 @@ async def stock_categories_review(user: dict = Depends(require_admin)):
     the category its name suggests, and how the stock splits by category today. Changes nothing."""
     items = await db.inventory.find(tenancy.scope({}, "inventory", user),
                                     {"_id": 0, "id": 1, "sku": 1, "name": 1, "model_no": 1, "division": 1,
-                                     "category": 1}).to_list(50000)
+                                     "category": 1, "vendor_id": 1, "vendor_code": 1}).to_list(50000)
     current = (await _picklists(user))["inventory_categories"]
     # Until the list is customised it is simply the categories in stock, so every category in use is "known": an item
     # is then listed only when it has none, carries a model name, or its own name says it is filed in the wrong one.
@@ -10529,6 +10529,7 @@ async def stock_categories_review(user: dict = Depends(require_admin)):
         key = str(it.get("category") or "").strip() or ""
         counts[key] = counts.get(key, 0) + 1
     return {"total": len(items), "rows": rows, "with_suggestion": sum(1 for r in rows if r["suggested"]),
+            "uncategorised": sum(1 for r in rows if not r["category"]),
             "standard": stock_categories.STANDARD, "list": current["values"], "list_customised": current["customised"],
             "counts": [{"category": k, "items": n} for k, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]}
 

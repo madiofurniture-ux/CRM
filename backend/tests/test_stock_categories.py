@@ -142,3 +142,28 @@ def test_another_company_and_non_admins_are_kept_out(api):
     assert client.get("/api/inventory/categories/review", headers=STAFF).status_code == 403
     assert client.post("/api/inventory/categories/apply", headers=STAFF,
                        json={"changes": [{"id": "i1", "category": "Sofas"}]}).status_code == 403
+
+
+def test_an_item_already_where_its_name_says_is_not_listed_again():
+    """A category that is also the model number, on an item whose name agrees with it: nothing to change."""
+    items = [{"id": "1", "name": "ZZ Sofa 3 str", "model_no": "Sofas", "category": "Sofas"},
+             {"id": "2", "name": "ZZ Sofa corner", "model_no": "S-2", "category": "Sofas"}]
+    assert sc.review(items, ["Sofas"]) == []
+
+
+def test_an_item_with_no_category_takes_its_vendors_usual_one():
+    filed = [{"id": f"f{i}", "name": f"ZZ piece {i}", "model_no": f"M{i}", "category": "Decor", "vendor_id": "v5"} for i in range(4)]
+    items = [*filed,
+             {"id": "n1", "name": "ZZ Cook skate board", "model_no": "K1", "category": "", "vendor_id": "v5"},
+             {"id": "n2", "name": "ZZ Thing", "model_no": "K2", "category": "", "vendor_id": "v9"},
+             {"id": "n3", "name": "ZZ Bed king", "model_no": "K3", "category": "", "vendor_id": "v5"}]
+    rows = {r["id"]: r for r in sc.review(items, ["Decor"])}
+    assert (rows["n1"]["suggested"], rows["n1"]["basis"]) == ("Decor", "vendor")
+    assert (rows["n2"]["suggested"], rows["n2"]["basis"]) == ("", "")            # that vendor has nothing filed
+    assert (rows["n3"]["suggested"], rows["n3"]["basis"]) == ("Beds", "name")    # the name wins over the vendor
+
+
+def test_a_vendor_with_mixed_stock_suggests_nothing():
+    items = [{"id": "a", "name": "ZZ a", "category": "Decor", "vendor_id": "v1"}, {"id": "b", "name": "ZZ b", "category": "Lights", "vendor_id": "v1"},
+             {"id": "c", "name": "ZZ c", "category": "Rugs", "vendor_id": "v1"}, {"id": "n", "name": "ZZ n", "category": "", "vendor_id": "v1"}]
+    assert [r["suggested"] for r in sc.review(items, ["Decor", "Lights", "Rugs"])] == [""]
