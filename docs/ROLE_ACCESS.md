@@ -39,3 +39,23 @@ second scope in the permission model and isn't built.
 (`GET /api/admin/role-access/sales`, `POST /api/admin/role-access/sales/apply`, admin only),
 `frontend/src/components/SalesAccessDialog.jsx`, the button on `pages/RolesPermissions.jsx`.
 Tests: `backend/tests/test_role_access.py`.
+
+## People and access (Roles & Permissions)
+
+Under the permission grid, for administrators (`components/AccessPanel.jsx`, `backend/access_review.py`):
+
+- **People with this Role**: who holds the selected Role, and a tick list to give it to more people at once
+  (`POST /admin/access/assign`). A person has one Role; giving a new one replaces the old. Role Manager's own
+  person form still works too.
+- **Check people's access** (`GET /admin/access/review`): every account with its Role, what the Role opens, and what
+  stands in the way: no Role, a deleted or switched-off Role, a Role with nothing ticked, boxes ticked without View,
+  scope "team" for someone in no team, two accounts with the same name. It also says where a person sees only their
+  own records (scope "own"), the usual reason a Role "with every box ticked" shows an empty list.
+- **Scope** is now labelled Own records only / Their team's / Everyone's.
+- Admin screens (settings, Roles, imports) need the Administrator account type; no Role opens them.
+- **Backups of Roles and accounts** (`access_backups`, 30 kept): Back up now keeps the Roles, teams and each
+  person's Role / team / pages / landing-price flag, never a password or PIN. Download gives the same as a file.
+  **Put back** restores the Roles and those four things per person, after keeping today's set-up as another backup.
+  It never adds, removes or renames an account, never changes administrator / user, and leaves Roles made since.
+
+Reception: the walk-in form's "Attended by" list no longer depends on the Architects or Leads grant.

@@ -96,16 +96,20 @@ export default function Visitors() {
   const load = async () => {
     const { data } = await api.get("/visitors");
     setRows(data);
-    const { data: leads } = await api.get("/leads");
+    // A login without the Leads grant (Reception) still logs walk-ins: it just has no lead links to show.
+    const leads = await api.get("/leads").then((r) => r.data || []).catch(() => []);
     setLeadByVisitor(Object.fromEntries(leads.filter((l) => l.visitor_id).map((l) => [l.visitor_id, l])));
     const byPhone = {};
     for (const l of leads) if (l.phone) byPhone[l.phone] = l;
     setLeadsByPhone(byPhone);
   };
   const loadRefs = async () => {
-    const [a, s] = await Promise.all([api.get("/architects"), api.get("/staff")]);
-    setArchitects(a.data);
-    setStaff(s.data);
+    // Each list on its own: a login without the Architects grant (Reception) was refused that list, and the
+    // refusal used to take the staff list down with it, leaving "Attended by" empty.
+    const [a, s] = await Promise.allSettled([api.get("/architects"), api.get("/staff")]);
+    setArchitects(a.status === "fulfilled" ? a.value.data || [] : []);
+    // People only: a shared role login or a deactivated account did not attend anyone.
+    setStaff(s.status === "fulfilled" ? (s.value.data || []).filter((u) => u.active !== false && !u.shared_login) : []);
   };
   useEffect(() => { load(); loadRefs(); }, []);
 

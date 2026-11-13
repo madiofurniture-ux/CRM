@@ -342,7 +342,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Sales access (`docs/ROLE_ACCESS.md`): the sales Roles (Sales Executive / Associate / Manager / Salesperson / Sales Manager) can be opened so the
   sales team sees everyone's sales records plus Stock (view), Catalogues and the WhatsApp Inbox: Roles & Permissions → Open up sales access
   (`backend/role_access.py`, admin routes `/admin/role-access/sales[/apply]`); only widens, never delete/approve/export, tasks stay personal. New
-  Roles from the staff import start open. "Own" scope needs the owner name to equal the login name exactly, "team" needs a `team_id`.
+  Roles from the staff import start open. People and access on the same screen (`access_review.py`, `components/AccessPanel.jsx`): give a Role to several people
+  (`POST /admin/access/assign`), per-person access check (`GET /admin/access/review`), backups of Roles + people's access (`access_backups`,
+  `/admin/access/backups[/{id}/file|restore]`; never secrets, never account type). "Own" scope needs the owner name to equal the login name exactly, "team" needs a `team_id`.
 - Staff import (`docs/STAFF_IMPORT.md`, Admin → Staff import): reads the Employee Data sheet (helpers never imported;
   the main table and the ID-number list are joined by name + designation + ID month), previews, then saves
   `users.employee` (employee ID, designation, birth / joining dates, blood group), makes the Role for each designation
