@@ -272,6 +272,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   another category, each with a suggestion in the company's own names (`backend/stock_categories.py`: `suggest`, `own_name`,
   `acceptable`), and applies the ticked ones, bringing the `inventory_categories` list in step
   (`GET /inventory/categories/review`, `POST /inventory/categories/apply`). `StockCategoriesDialog`.
+- Price tags (`docs/PRICE_TAGS.md`): Inventory → Print price tags prints the listed items on A4, six to a page (picture, Product Code =
+  `model_no` else `sku`, Product Type = `name`, Material = `material_finish`, Dimensions = free-text `dimensions` else the `*_mm` sizes,
+  Price = `mrp`; `backend/price_tags.py`, `POST /inventory/price-tags.pdf`; never the cost). Receive goods and Add from vendor document
+  take Material, Dimensions and a multiplier typed at loading: MRP = landing × multiplier, worked out on the server
+  (`mrp_auto` + `markup`, `_mrp_from_landing`; a typed MRP is kept).
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a
   draft `po_invoices` compared line by line (`po_reader.compare_invoice`); attach applies only ticked rows through the
   PO's own PUT; kept in `vendor_invoices` + a Document (`entity_type=purchase_order`). `PoInvoiceDialog`.

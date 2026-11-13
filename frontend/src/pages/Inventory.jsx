@@ -3,7 +3,7 @@ import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
 import SearchSelect from "@/components/SearchSelect";
-import { downloadPdf } from "@/lib/pdf";
+import { downloadPdf, downloadFile } from "@/lib/pdf";
 import api from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import { shrinkImage } from "@/lib/image";
@@ -87,6 +87,7 @@ const canSeeCost = (rows) => rows.some((r) => "cost" in r);
 // A row's `vendor` (name) key is only present at all when the API decided this
 // viewer may see it (admin/accountant) — see server.py's redact_vendor_field.
 // So display logic never needs its own role check; it just shows what's there.
+const MAX_TAGS = 300;                    // price tags per print (the server's limit too)
 const NO_CATEGORY = "__none__";          // the category filter's "No category" choice
 const vendorLabel = (r) => [r.vendor_code, r.vendor].filter(Boolean).join(" · ");
 
@@ -173,7 +174,7 @@ export default function Inventory() {
   const empty = {
     sku: "", name: "", category: "", vendor_id: "", vendor: "", vendor_code: "", model_no: "",
     qty: 1, cost: 0, mrp: 0, margin: 0, status: "In Stock", location: "", image_url: "",
-    width_mm: "", height_mm: "", depth_mm: "", dimension_unit: "mm", material_finish: "",
+    width_mm: "", height_mm: "", depth_mm: "", dimension_unit: "mm", material_finish: "", dimensions: "",
     price_tiers: [],
   };
   const [form, setForm] = useState(empty);
@@ -199,7 +200,7 @@ export default function Inventory() {
       mrp: item.mrp ?? 0,
       status: item.status || "In Stock", location: item.location || "", image_url: item.image_url || "",
       width_mm: item.width_mm ?? "", height_mm: item.height_mm ?? "", depth_mm: item.depth_mm ?? "",
-      dimension_unit: item.dimension_unit || "mm", material_finish: item.material_finish || "",
+      dimension_unit: item.dimension_unit || "mm", material_finish: item.material_finish || "", dimensions: item.dimensions || "",
       price_tiers: item.price_tiers || [],
     });
     setEditingId(item.id);
@@ -269,6 +270,19 @@ export default function Inventory() {
     if (fCat === NO_CATEGORY ? !uncategorised : (fCat !== "All" && !categories.includes(fCat))) setFCat("All");
     if (fLoc !== "All" && !locations.includes(fLoc)) setFLoc("All");
   }, [rows.length, categories, divisions, uncategorised, locations, fCat, fLoc, fDiv, setFCat, setFLoc, setFDiv]);
+
+  // Price tags for what is listed (use the filters or the search to choose): A4, six to a page, the showroom's layout.
+  const [printing, setPrinting] = useState(false);
+  const printTags = async () => {
+    if (printing || !filtered.length) return;
+    if (filtered.length > MAX_TAGS) toast.message(`Printing the first ${MAX_TAGS} of ${filtered.length}. Narrow the list with the filters to choose others.`);
+    setPrinting(true);
+    try {
+      await downloadFile("/inventory/price-tags.pdf", "Price tags.pdf", { ids: filtered.slice(0, MAX_TAGS).map((r) => r.id) });
+    } catch {
+      toast.error("Couldn't make the price tags");
+    } finally { setPrinting(false); }
+  };
 
   const filtersOn = !!search || fStatus !== "All" || fCat !== "All" || fLoc !== "All" || fDiv !== "All";
   const clearFilters = () => { setSearch(""); setFStatus("All"); setFCat("All"); setFLoc("All"); setFDiv("All"); };
@@ -387,8 +401,12 @@ export default function Inventory() {
               Clear filters
             </button>
           )}
+          <button type="button" onClick={printTags} disabled={printing || !filtered.length} className="btn-ghost text-sm ml-auto disabled:opacity-50"
+            title="A4 sheets, six tags to a page, for the items listed below" data-testid="inv-print-tags">
+            <Tag size={15} /> {printing ? "Preparing…" : `Print price tags (${Math.min(filtered.length, MAX_TAGS)})`}
+          </button>
           {authUser?.role === "admin" && (
-            <button type="button" onClick={() => setFixCats(true)} className="btn-ghost text-sm ml-auto" data-testid="inv-fix-categories">
+            <button type="button" onClick={() => setFixCats(true)} className="btn-ghost text-sm" data-testid="inv-fix-categories">
               <Tag size={15} /> Fix categories{uncategorised > 0 ? ` (${uncategorised} with none)` : ""}
             </button>
           )}
@@ -594,6 +612,7 @@ export default function Inventory() {
                 </div>
               </div>
               <F l="Material / Finish" v={form.material_finish} oc={(v) => setForm({ ...form, material_finish: v })} cls="col-span-2" placeholder="e.g. Walnut veneer, matte" />
+              <F l="Dimensions on the price tag" v={form.dimensions} oc={(v) => setForm({ ...form, dimensions: v })} cls="col-span-2" placeholder="e.g. L-8.9*W-3.2*H-1.7, or 141 x 52 x 77 cm" />
 
               {editingId ? (
                 <div className="col-span-2">

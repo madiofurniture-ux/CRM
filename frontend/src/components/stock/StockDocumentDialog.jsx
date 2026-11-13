@@ -5,6 +5,9 @@ import api, { formatApiError } from "@/lib/api";
 import SearchSelect from "@/components/SearchSelect";
 import { inrFull } from "@/lib/format";
 
+// MRP = landing price × the multiplier, rounded up to the next hundred (the server works out the same figure).
+const mrpFrom = (landing, markup) => (landing > 0 && markup > 0 ? Math.ceil((landing * markup) / 100) * 100 : 0);
+
 /**
  * Inventory → Add from vendor document: a vendor's quotation, proforma or invoice (PDF, Excel or photo) is read into
  * a preview of stock items — code, name, category, picture, quantity, landing cost and MRP — and the ticked ones are
@@ -22,6 +25,7 @@ export default function StockDocumentDialog({ onClose, onDone }) {
   const [stock, setStock] = useState([]);
   const [addStock, setAddStock] = useState(true);
   const [result, setResult] = useState(null);
+  const [markup, setMarkup] = useState("");
 
   useEffect(() => {
     api.get("/inventory").then(({ data }) => setStock(data || [])).catch(() => setStock([]));
@@ -39,14 +43,17 @@ export default function StockDocumentDialog({ onClose, onDone }) {
       fd.append("billing_pct", String(+share || 100));
       const { data } = await api.post("/inventory/import-document/read", fd, { timeout: 180000 });
       setPlan(data);
+      setMarkup(data.markup || "");
       setVendorId(data.vendor?.id || "");
       setRows(data.lines.map((l) => ({
         include: !l.is_charge,
         qty: l.qty,
         mode: l.match ? "existing" : "new",
         item_id: l.match?.id || "",
+        mrpTyped: false,
         item: { sku: l.new_item.sku, name: l.new_item.name || l.description, model_no: l.new_item.model_no || "",
-                category: l.new_item.category || "", mrp: l.new_item.mrp || 0 },
+                category: l.new_item.category || "", mrp: l.new_item.mrp || 0,
+                material_finish: l.new_item.material_finish || "", dimensions: l.new_item.dimensions || "" },
       })));
       setStep("preview");
     } catch (e) {
@@ -57,6 +64,16 @@ export default function StockDocumentDialog({ onClose, onDone }) {
   const set = (i, patch) => setRows((rs) => rs.map((r, k) => (k === i ? { ...r, ...patch } : r)));
   const setItem = (i, patch) => setRows((rs) => rs.map((r, k) => (k === i ? { ...r, item: { ...r.item, ...patch } } : r)));
   const ticked = rows.filter((r, i) => r.include && !plan.lines[i].is_charge).length;
+  // A new multiplier re-prices every new item whose MRP wasn't typed by hand.
+  const changeMarkup = (v) => {
+    setMarkup(v);
+    const m = +v || 0;
+    setRows((rs) => rs.map((r, k) => {
+      const landing = plan?.lines[k]?.landing_cost;
+      return r.mrpTyped || landing == null || !m ? r : { ...r, item: { ...r.item, mrp: mrpFrom(landing, m) } };
+    }));
+  };
+  const markupBad = markup !== "" && !(+markup >= 1 && +markup <= 20);
 
   const load = async () => {
     const lines = [];
@@ -72,12 +89,15 @@ export default function StockDocumentDialog({ onClose, onDone }) {
         discount_pct: l.discount_pct, is_charge: l.is_charge, picture_id: l.picture_id, include,
         item_id: r.mode === "existing" ? r.item_id : "",
         sku: r.item.sku, name: r.item.name, model_no: r.item.model_no, category: r.item.category, mrp: +r.item.mrp || 0,
+        mrp_auto: !r.mrpTyped && +markup > 0, material_finish: r.item.material_finish, dimensions: r.item.dimensions,
       });
     }
+    if (markupBad) { toast.error("The multiplier must be between 1 and 20"); return; }
     setBusy(true);
     try {
       const { data } = await api.post("/inventory/import-document/apply", {
         vendor_id: vendorId, division: plan.division, billing_pct: plan.billing_pct, add_stock: addStock,
+        markup: +markup || null,
         reference: plan.reference || "", lines,
       }, { timeout: 180000 });
       setResult(data);
@@ -127,6 +147,11 @@ export default function StockDocumentDialog({ onClose, onDone }) {
                 <SearchSelect options={vendorOptions} value={vendorId} onChange={setVendorId} placeholder="Pick the vendor…"
                               emptyLabel="No vendors" testId="stock-doc-vendor" />
               </div>
+              <label className="text-xs text-[var(--ink-3)]">MRP = landing price ×
+                <input type="number" min="1" max="20" step="0.05" value={markup} onChange={(e) => changeMarkup(e.target.value)}
+                       className={`ml-1 w-20 px-2 py-1 rounded border text-sm text-[var(--ink)] text-right font-mono ${markupBad ? "border-red-500" : "border-[var(--border)]"}`}
+                       data-testid="stock-doc-markup" />
+              </label>
             </div>
             {(plan.notes || []).length > 0 && (
               <ul className="mx-5 mt-2 text-xs text-[var(--warn)] list-disc ml-9">{plan.notes.map((n) => <li key={n}>{n}</li>)}</ul>
@@ -172,7 +197,8 @@ export default function StockDocumentDialog({ onClose, onDone }) {
                             <Field label="Code" value={rows[i].item.sku} onChange={(v) => setItem(i, { sku: v })} testId={`stock-doc-sku-${i}`} />
                             <Field label="Name" value={rows[i].item.name} onChange={(v) => setItem(i, { name: v })} cls="md:col-span-2" testId={`stock-doc-name-${i}`} />
                             <Field label="Model no" value={rows[i].item.model_no} onChange={(v) => setItem(i, { model_no: v })} />
-                            <Field label="MRP" type="number" value={rows[i].item.mrp} onChange={(v) => setItem(i, { mrp: v })} testId={`stock-doc-mrp-${i}`} />
+                            <Field label={rows[i].mrpTyped ? "MRP (typed)" : "MRP"} type="number" value={rows[i].item.mrp}
+                                   onChange={(v) => { setItem(i, { mrp: v }); set(i, { mrpTyped: true }); }} testId={`stock-doc-mrp-${i}`} />
                             <label className="text-[11px] text-[var(--ink-3)] md:col-span-2">Category
                               <select value={rows[i].item.category} onChange={(e) => setItem(i, { category: e.target.value })}
                                       className="mt-0.5 w-full px-2 py-1 rounded border border-[var(--border)] text-sm text-[var(--ink)]">
@@ -180,6 +206,8 @@ export default function StockDocumentDialog({ onClose, onDone }) {
                                 {plan.categories.map((c) => <option key={c}>{c}</option>)}
                               </select>
                             </label>
+                            <Field label="Material (on the price tag)" value={rows[i].item.material_finish} onChange={(v) => setItem(i, { material_finish: v })} cls="md:col-span-2" testId={`stock-doc-material-${i}`} />
+                            <Field label="Dimensions (on the price tag)" value={rows[i].item.dimensions} onChange={(v) => setItem(i, { dimensions: v })} cls="col-span-2 md:col-span-1" testId={`stock-doc-dimensions-${i}`} />
                           </div>
                         )}
                       </>

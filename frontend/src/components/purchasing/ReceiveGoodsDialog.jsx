@@ -5,6 +5,9 @@ import api, { formatApiError } from "@/lib/api";
 import SearchSelect from "@/components/SearchSelect";
 import { inrFull } from "@/lib/format";
 
+// MRP = landing price × the multiplier, rounded up to the next hundred (the server works out the same figure).
+const mrpFrom = (landing, markup) => (landing > 0 && markup > 0 ? Math.ceil((landing * markup) / 100) * 100 : 0);
+
 /**
  * Purchase Orders → Receive goods: what arrived, line by line, into stock. A line already linked to a stock item
  * just adds to it; otherwise it goes to an existing item (a same-model item is suggested) or to a new one made from
@@ -16,16 +19,20 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
   const [rows, setRows] = useState([]);
   const [stock, setStock] = useState([]);
   const [busy, setBusy] = useState(false);
+  const [markup, setMarkup] = useState("");
 
   useEffect(() => {
     api.get(`/purchase-orders/${poId}/receive-plan`, { skipCache: true }).then(({ data }) => {
       setPlan(data);
+      setMarkup(data.markup || "");
       setRows(data.lines.map((l) => ({
         qty: l.remaining,
         mode: l.linked ? "linked" : l.match ? "existing" : "new",
         item_id: l.match?.id || "",
+        mrpTyped: false,
         item: { sku: l.new_item.sku, name: l.new_item.name, model_no: l.new_item.model_no || "",
-                category: l.new_item.category || "", mrp: l.new_item.mrp || 0 },
+                category: l.new_item.category || "", mrp: l.new_item.mrp || 0,
+                material_finish: l.new_item.material_finish || "", dimensions: l.new_item.dimensions || "" },
       })));
     }).catch((e) => { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't open the receipt"); onClose(); });
     api.get("/inventory").then(({ data }) => setStock(data || [])).catch(() => setStock([]));
@@ -34,6 +41,16 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
   const stockOptions = useMemo(() => stock.map((s) => ({ id: s.id, label: `${s.sku} — ${s.name}`, sub: s.model_no || "" })), [stock]);
   const set = (i, patch) => setRows((rs) => rs.map((r, k) => (k === i ? { ...r, ...patch } : r)));
   const setItem = (i, patch) => setRows((rs) => rs.map((r, k) => (k === i ? { ...r, item: { ...r.item, ...patch } } : r)));
+  // A new multiplier re-prices every new item whose MRP wasn't typed by hand.
+  const changeMarkup = (v) => {
+    setMarkup(v);
+    const m = +v || 0;
+    setRows((rs) => rs.map((r, k) => {
+      const landing = plan?.lines[k]?.landing_cost;
+      return r.mrpTyped || landing == null || !m ? r : { ...r, item: { ...r.item, mrp: mrpFrom(landing, m) } };
+    }));
+  };
+  const markupBad = markup !== "" && !(+markup >= 1 && +markup <= 20);
 
   const receive = async () => {
     const lines = [];
@@ -48,14 +65,15 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
         entry.item_id = r.item_id;
       } else if (r.mode === "new") {
         if (!r.item.sku.trim() || !r.item.name.trim()) { toast.error(`Line ${i + 1}: a new item needs a code and a name`); return; }
-        entry.new_item = { ...r.item, mrp: +r.item.mrp || 0 };
+        entry.new_item = { ...r.item, mrp: +r.item.mrp || 0, mrp_auto: !r.mrpTyped && +markup > 0 };
       }
       lines.push(entry);
     }
     if (!lines.length) { toast.error("Enter what arrived"); return; }
+    if (markupBad) { toast.error("The multiplier must be between 1 and 20"); return; }
     setBusy(true);
     try {
-      const { data } = await api.post(`/purchase-orders/${poId}/receive`, { lines }, { timeout: 180000 });
+      const { data } = await api.post(`/purchase-orders/${poId}/receive`, { lines, markup: +markup || null }, { timeout: 180000 });
       const made = data.created_items?.length || 0;
       toast.success(`Received into stock${made ? `: ${made} new item${made === 1 ? "" : "s"} added` : ""}`);
       onDone?.(data);
@@ -80,6 +98,15 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
           {plan?.spread_total > 0 ? ` It also carries its share of ${inrFull(plan.spread_total)} in charges and other costs, spread by ${
             { value: "value", qty: "quantity", equal: "line" }[plan.cost_split] || "value"}.` : ""}
         </p>
+        {plan && open.length > 0 && (
+          <label className="mx-5 mt-3 text-xs text-[var(--ink-3)] flex flex-wrap items-center gap-2" data-testid="receive-markup-row">
+            MRP = landing price ×
+            <input type="number" min="1" max="20" step="0.05" value={markup} onChange={(e) => changeMarkup(e.target.value)}
+                   className={`w-20 px-2 py-1 rounded border text-sm text-[var(--ink)] text-right font-mono ${markupBad ? "border-red-500" : "border-[var(--border)]"}`}
+                   data-testid="receive-markup" />
+            <span>for every new item below. A price you type on an item is kept.</span>
+          </label>
+        )}
         {!plan ? (
           <div className="p-10 flex justify-center"><Loader2 className="animate-spin" /></div>
         ) : !open.length ? (
@@ -124,7 +151,8 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
                       <Field label="Code" value={rows[i].item.sku} onChange={(v) => setItem(i, { sku: v })} testId={`receive-sku-${i}`} />
                       <Field label="Name" value={rows[i].item.name} onChange={(v) => setItem(i, { name: v })} cls="md:col-span-2" testId={`receive-name-${i}`} />
                       <Field label="Model no" value={rows[i].item.model_no} onChange={(v) => setItem(i, { model_no: v })} />
-                      <Field label="MRP" type="number" value={rows[i].item.mrp} onChange={(v) => setItem(i, { mrp: v })} testId={`receive-mrp-${i}`} />
+                      <Field label={rows[i].mrpTyped ? "MRP (typed)" : "MRP"} type="number" value={rows[i].item.mrp}
+                             onChange={(v) => { setItem(i, { mrp: v }); set(i, { mrpTyped: true }); }} testId={`receive-mrp-${i}`} />
                       <label className="text-[11px] text-[var(--ink-3)] md:col-span-2">Category
                         <select value={rows[i].item.category} onChange={(e) => setItem(i, { category: e.target.value })}
                                 className="mt-0.5 w-full px-2 py-1 rounded border border-[var(--border)] text-sm text-[var(--ink)]">
@@ -132,6 +160,8 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
                           {plan.categories.map((c) => <option key={c}>{c}</option>)}
                         </select>
                       </label>
+                      <Field label="Material (on the price tag)" value={rows[i].item.material_finish} onChange={(v) => setItem(i, { material_finish: v })} cls="md:col-span-2" testId={`receive-material-${i}`} />
+                      <Field label="Dimensions (on the price tag)" value={rows[i].item.dimensions} onChange={(v) => setItem(i, { dimensions: v })} cls="col-span-2 md:col-span-1" testId={`receive-dimensions-${i}`} />
                     </div>
                   )}
                 </div>

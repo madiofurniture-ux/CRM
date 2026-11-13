@@ -75,3 +75,37 @@ test("unticking every line leaves nothing to load", async () => {
   await act(async () => { $("[data-testid=stock-doc-include-0]").click(); });
   expect($("[data-testid=stock-doc-load]").disabled).toBe(true);
 });
+
+test("a multiplier typed at loading re-prices the items, except a price typed by hand", async () => {
+  await mount();
+  await chooseFile();
+  const type = async (sel, v) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call($(sel), v);
+    $(sel).dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect($("[data-testid=stock-doc-markup]").value).toBe("2.6");
+  await type("[data-testid=stock-doc-markup]", "3");
+  expect($("[data-testid=stock-doc-mrp-0]").value).toBe("103500");                 // 34,500 landing x 3
+  await type("[data-testid=stock-doc-material-0]", "Pure leather");
+  await type("[data-testid=stock-doc-dimensions-0]", "L-8.9*W-3.2*H-1.7");
+  api.post.mockResolvedValueOnce({ data: { created: [], topped_up: [], stock_added: true } });
+  await act(async () => { $("[data-testid=stock-doc-load]").click(); });
+  let body = api.post.mock.calls[1][1];
+  expect(body.markup).toBe(3);
+  expect(body.lines[0]).toMatchObject({ mrp_auto: true, mrp: 103500, material_finish: "Pure leather", dimensions: "L-8.9*W-3.2*H-1.7" });
+});
+
+test("typing an MRP keeps it when the multiplier changes", async () => {
+  await mount();
+  await chooseFile();
+  const type = async (sel, v) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call($(sel), v);
+    $(sel).dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await type("[data-testid=stock-doc-mrp-0]", "99999");
+  await type("[data-testid=stock-doc-markup]", "4");
+  expect($("[data-testid=stock-doc-mrp-0]").value).toBe("99999");
+  api.post.mockResolvedValueOnce({ data: { created: [], topped_up: [], stock_added: true } });
+  await act(async () => { $("[data-testid=stock-doc-load]").click(); });
+  expect(api.post.mock.calls[1][1].lines[0]).toMatchObject({ mrp_auto: false, mrp: 99999 });
+});
