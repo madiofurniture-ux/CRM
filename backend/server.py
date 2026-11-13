@@ -53,6 +53,7 @@ import pictures as picmod
 import po_import
 import role_access
 import stock_categories
+import price_tags
 import tenant_cache
 import po_reader
 import data_check
@@ -4898,6 +4899,30 @@ async def inventory_price_tag(item_id: str, user: dict = Depends(get_current_use
         content=pdf_bytes, media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="price-tag-{item.get("sku", item_id)}.pdf"'},
     )
+class PriceTagRequest(BaseModel):
+    ids: List[str] = Field(default_factory=list, max_length=price_tags.MAX_TAGS)
+
+
+@api.post("/inventory/price-tags.pdf")
+async def inventory_price_tag_sheet(payload: PriceTagRequest, user: dict = Depends(get_current_user)):
+    """A4 sheets of showroom price tags, six to a page, for the chosen stock items in the order given: picture,
+    Product Code, Product Type, Material, Dimensions, Price (docs/PRICE_TAGS.md). Landing prices are never printed."""
+    await _require_permission("inventory", "view", user)
+    if not payload.ids:
+        raise HTTPException(status_code=400, detail="Choose the stock items to print tags for.")
+    found = await db.inventory.find(
+        tenancy.scope({"id": {"$in": payload.ids}}, "inventory", user),
+        {"_id": 0, "id": 1, "sku": 1, "name": 1, "model_no": 1, "material_finish": 1, "dimensions": 1, "width_mm": 1,
+         "depth_mm": 1, "height_mm": 1, "dimension_unit": 1, "mrp": 1, "images": 1, "image_url": 1}).to_list(price_tags.MAX_TAGS)
+    by_id = {it["id"]: it for it in found}
+    items = [by_id[i] for i in payload.ids if i in by_id]
+    if not items:
+        raise HTTPException(status_code=404, detail="Those stock items were not found.")
+    pdf = await asyncio.to_thread(price_tags.render, items)
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": 'inline; filename="price-tags.pdf"'})
+
+
 # ---------- Purchase Orders ----------
 MAX_PO_EXTRA_COSTS = 20
 
@@ -5165,6 +5190,24 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
             "categories": cats, "lines": out}
 
 
+STOCK_MARKUP_MIN, STOCK_MARKUP_MAX = 1.0, 20.0
+
+
+def _mrp_from_landing(landing: float, markup: float) -> float:
+    """Selling price from the landing price and a multiplier, rounded up to the next hundred."""
+    return float(math.ceil(lc.money(landing) * lc.money(markup) / 100) * 100) if landing and markup else 0.0
+
+
+def _stock_markup(value) -> Optional[float]:
+    """The multiplier typed when loading (None = not given). Raises 400 outside 1 to 20."""
+    if value in (None, ""):
+        return None
+    m = lc.money(value)
+    if not STOCK_MARKUP_MIN <= m <= STOCK_MARKUP_MAX:
+        raise HTTPException(status_code=400, detail="The multiplier must be between 1 and 20")
+    return m
+
+
 async def _stock_item_from_po(po: dict, line: dict, spec: dict, user: dict, landing: float = 0.0) -> dict:
     """A new stock item for a received purchase order line: the person's code, name, model no, category and MRP
     (checked like any Stock form save), the vendor and division from the PO, sizes and finish read from the line,
@@ -5173,8 +5216,14 @@ async def _stock_item_from_po(po: dict, line: dict, spec: dict, user: dict, land
     await _require_permission("inventory", "create", user)
     sug = po_reader.item_from_line(line.get("description", ""))
     sug.pop("category_hint", None)
-    payload = {**sug, **{k: spec.get(k) for k in ("sku", "name", "model_no", "category", "mrp", "location")
+    payload = {**sug, **{k: spec.get(k) for k in ("sku", "name", "model_no", "category", "mrp", "location",
+                                                  "material_finish", "dimensions")
                          if spec.get(k) not in (None, "")}}
+    for k in ("material_finish", "dimensions"):          # cleared on the screen: don't fall back to what was read
+        if k in spec and not str(spec.get(k) or "").strip():
+            payload[k] = ""
+    if spec.get("mrp_auto") and spec.get("markup") and landing:
+        payload["mrp"] = _mrp_from_landing(landing, spec["markup"])   # worked out here: landing price x the multiplier
     payload.update(vendor_id=po.get("vendor_id", ""), vendor_code=po.get("vendor_code") or "-", qty=0,
                    division=po.get("division") or "Furniture", hsn=line.get("hsn") or "",
                    gst_pct=lc.money(line.get("tax_pct")) or None, unit=line.get("unit") or "pcs", image_url="")
@@ -5233,6 +5282,7 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
     units = lc.po_landing_units(po)
 
     warehouse = str(payload.get("warehouse") or "Main")
+    typed_markup = _stock_markup(payload.get("markup"))
     entries = payload.get("lines") or []
     plan, seen = [], set()
     for entry in entries:                                   # check everything first: a bad line saves nothing
@@ -5268,7 +5318,7 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
             if target:
                 line["sku"] = target["sku"]
             elif isinstance(entry.get("new_item"), dict):
-                item = await _stock_item_from_po(po, line, entry["new_item"], user, units[idx])
+                item = await _stock_item_from_po(po, line, {**entry["new_item"], "markup": typed_markup}, user, units[idx])
                 line["sku"] = item["sku"]
                 created.append({"id": item["id"], "sku": item["sku"], "name": item.get("name", "")})
 
@@ -5450,9 +5500,13 @@ class StockDocLine(BaseModel):
     model_no: str = ""
     category: str = ""
     mrp: float = 0
+    mrp_auto: bool = False               # MRP = landing price x the multiplier, worked out on the server
+    material_finish: Optional[str] = Field(None, max_length=120)
+    dimensions: Optional[str] = Field(None, max_length=160)
 
 
 class StockDocApply(BaseModel):
+    markup: Optional[float] = None       # the multiplier typed when loading
     vendor_id: str = ""
     division: str = ""
     billing_pct: float = 100
@@ -5549,6 +5603,7 @@ async def stock_document_apply(payload: StockDocApply, user: dict = Depends(get_
     share = lc.money(payload.billing_pct) or 100
     if not 1 <= share <= 100:
         raise HTTPException(status_code=400, detail="Billed share must be between 1% and 100%")
+    typed_markup = _stock_markup(payload.markup)
     vendor = None
     if payload.vendor_id:
         vendor = await db.vendors.find_one(tenancy.scope({"id": payload.vendor_id}, "vendors", user), {"_id": 0})
@@ -5598,7 +5653,11 @@ async def stock_document_apply(payload: StockDocApply, user: dict = Depends(get_
                 topped_up.append({"id": target["id"], "sku": sku, "name": ln.description[:80]})
             else:
                 spec = {"sku": ln.sku.strip(), "name": ln.name.strip(), "model_no": ln.model_no, "category": ln.category,
-                        "mrp": ln.mrp}
+                        "mrp": ln.mrp, "mrp_auto": ln.mrp_auto, "markup": typed_markup}
+                if ln.material_finish is not None:
+                    spec["material_finish"] = ln.material_finish
+                if ln.dimensions is not None:
+                    spec["dimensions"] = ln.dimensions
                 item = await _stock_item_from_po(po_like, lines[idx], spec, user, units[idx])
                 sku = item["sku"]
                 created.append({"id": item["id"], "sku": sku, "name": item.get("name", "")})

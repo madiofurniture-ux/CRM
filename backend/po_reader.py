@@ -744,6 +744,7 @@ def item_from_line(description: str) -> dict:
         out.update(width_mm=round(w * 25.4), depth_mm=round(d * 25.4), dimension_unit="in")
         if h:
             out["height_mm"] = round(h * 25.4)
+        out["dimensions"] = re.sub(r"\s+", " ", size.group(0)).strip(" :-")[:160]      # as the vendor wrote it, for the tag
         rest = (rest[:size.start()] + " " + rest[size.end():])
     out["material_finish"] = re.sub(r"\s{2,}", " ", re.sub(r"(^|\s)[:\-]+(?=\s|$)", " ", rest)).strip(" :-")[:120]
     return out

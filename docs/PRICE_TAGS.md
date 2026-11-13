@@ -1,0 +1,39 @@
+# Price tags, and what loading stock carries for them
+
+## The tag
+Stock → Inventory → **Print price tags (N)** prints the items listed on screen (use the search and filters to choose;
+up to 300 at a time) on A4, **six tags to a page, three across and two down**, in the showroom's own layout:
+
+| On the tag | From the stock item |
+|---|---|
+| Picture | the item's main picture |
+| Product Code | `model_no` (the vendor's code); our own code (`sku`) when it has none |
+| Product Type | `name` |
+| Material | `material_finish` |
+| DIMENSIONS | `dimensions` as typed ("L-8.9*W-3.2*H-1.7", "141 x 52 x 77 cm"); else the measured width × depth × height |
+| PRICE | `mrp`, Indian grouping, "4,80,000/-" |
+
+A line with nothing to print is left out. The landing price is never on a tag. Anyone who may view Stock can print.
+The single small label with a barcode (the tag icon on an item) is unchanged.
+
+`dimensions` is a new free-text field on a stock item (Inventory form: "Dimensions on the price tag"), because a sofa set
+or a recliner is not three numbers. The measured `*_mm` fields stay as they were.
+
+## Loading with the tag details and a multiplier
+Both ways of loading stock from a vendor's document — **Receive goods** on a purchase order and **Add from vendor
+document** on Inventory — now show, for every new item:
+- **Material** and **Dimensions** for the tag, pre-filled with what was read from the line and editable;
+- an **MRP** worked out as **landing price × a multiplier typed at the top of the dialog** (it starts at the company's
+  catalogue markup, MADIO 2.6), rounded up to the next hundred. Changing the multiplier re-prices every new item; an MRP
+  typed on an item is kept ("MRP (typed)").
+
+The server works the price out itself from the landing price (`_mrp_from_landing`, `mrp_auto` + `markup` on the request),
+so the figure is right even for someone who may not see landing prices. The multiplier must be between 1 and 20.
+Landing price is as before: the billed rate grossed up by the billed share, plus its share of charges and extra costs
+(`docs/PURCHASE_RECEIPT.md`).
+
+## Where
+`backend/price_tags.py` (rendering, pure), `POST /api/inventory/price-tags.pdf`, `_stock_item_from_po`,
+`/purchase-orders/{id}/receive` and `/inventory/import-document/apply` in `server.py`;
+`components/purchasing/ReceiveGoodsDialog.jsx`, `components/stock/StockDocumentDialog.jsx`, `pages/Inventory.jsx`.
+Tests: `backend/tests/test_price_tags.py`, `StockDocumentDialog.test.jsx`.
