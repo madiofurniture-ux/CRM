@@ -42,3 +42,14 @@ New items proposed by Receive goods and Add from vendor document use the same re
 `backend/stock_categories.py` (pure), `GET /api/inventory/categories/review`, `POST /api/inventory/categories/apply`
 (admin; `server.py` "Stock categories"), `frontend/src/components/stock/StockCategoriesDialog.jsx`, filters in
 `pages/Inventory.jsx`. Tests: `backend/tests/test_stock_categories.py`, `StockCategoriesDialog.test.jsx`.
+
+## Items with no category
+
+- The dialog has three views: **With a suggestion**, **No category**, **All**. It opens on No category when nothing
+  has a suggestion.
+- An item with no category whose name says nothing (a model name, a vendor's own wording) is suggested the category
+  most of the **same vendor's** filed stock is under (at least 3 filed items, 60% agreeing; `basis: "vendor"`).
+- **Put all shown into …** gives every row in the current view one category in a single step; single rows can
+  still be changed before applying.
+- An item whose suggestion is the category it already has is no longer listed, so a second run does not show the
+  same rows again and report "0 items moved".

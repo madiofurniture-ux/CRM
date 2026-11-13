@@ -57,3 +57,28 @@ test("an item with no suggestion can be set by hand, and a category can be added
   });
   expect($("[data-testid=stock-cats-apply]").textContent).toBe("Change 3 items");
 });
+
+test("the items with no category can all be given one category together", async () => {
+  await mount();
+  await act(async () => { $("[data-testid=stock-cats-show-none]").click(); });
+  expect($("[data-testid=stock-cats-row-ZZ-2]")).toBeNull();                       // it has a category: not in this view
+  expect($("[data-testid=stock-cats-row-ZZ-3]")).not.toBeNull();
+  const bulk = $("[data-testid=stock-cats-bulk]");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(bulk, "Beds");
+    bulk.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => { $("[data-testid=stock-cats-bulk-set]").click(); });
+  expect($("[data-testid=stock-cats-pick-ZZ-1]").value).toBe("Beds");
+  expect($("[data-testid=stock-cats-pick-ZZ-3]").value).toBe("Beds");
+  expect($("[data-testid=stock-cats-apply]").textContent).toBe("Change 3 items");
+});
+
+test("it opens on the items with no category when nothing has a suggestion", async () => {
+  api.get.mockResolvedValue({ data: { ...REVIEW, with_suggestion: 0, uncategorised: 1, rows: [REVIEW.rows[2]] } });
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<StockCategoriesDialog onClose={jest.fn()} onDone={jest.fn()} />); });
+  expect($("[data-testid=stock-cats-row-ZZ-3]")).not.toBeNull();
+});

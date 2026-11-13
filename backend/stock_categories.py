@@ -150,24 +150,60 @@ def needs_review(item: dict, known: Iterable[str], suggested: str = "") -> str:
     return ""
 
 
+NEIGHBOUR_MIN = 3          # a vendor's stock says something only once a few of its items are filed
+NEIGHBOUR_SHARE = 0.6      # ... and most of them agree
+
+
+def _neighbours(items: list) -> dict:
+    """{vendor key: the category most of that vendor's filed stock is under}, where it is a clear majority.
+    A category that is the item's own model number is nobody's home and is not counted."""
+    tally: dict = {}
+    for it in items:
+        cat = str(it.get("category") or "").strip()
+        vendor = str(it.get("vendor_id") or it.get("vendor_code") or "").strip()
+        if not cat or not vendor or _key(cat) == _key(it.get("model_no")):
+            continue
+        tally.setdefault(vendor, {})
+        tally[vendor][cat] = tally[vendor].get(cat, 0) + 1
+    out = {}
+    for vendor, cats in tally.items():
+        total = sum(cats.values())
+        cat, n = max(cats.items(), key=lambda kv: (kv[1], kv[0]))
+        if total >= NEIGHBOUR_MIN and n / total >= NEIGHBOUR_SHARE:
+            out[vendor] = cat
+    return out
+
+
 def review(items: list, known: Iterable[str]) -> list:
-    """One row per item that wants a look, with the category its name suggests, in the company's own words."""
+    """One row per item that wants a look, with a category to move it to, in the company's own words: the one its
+    name reads as, else (for an item with none) the one most of the same vendor's stock is under (`basis`
+    "name" / "vendor"). An item whose suggestion is the category it already has is not listed: there is nothing
+    to change, and listing it again after every run made the fix look as if it had done nothing."""
     known = list(known)
     in_use: dict = {}
     for it in items:
         c = str(it.get("category") or "").strip()
         if c:
             in_use[c] = in_use.get(c, 0) + 1
+    neighbours = _neighbours(items)
     rows = []
     for it in items:
         std = suggest(it.get("name", ""), it.get("division", ""))
         why = needs_review(it, known, std)
         if not why:
             continue
+        category = str(it.get("category") or "").strip()
+        suggested, basis = own_name(std, in_use), "name" if std else ""
+        if not suggested and not category:
+            suggested = neighbours.get(str(it.get("vendor_id") or it.get("vendor_code") or "").strip(), "")
+            basis = "vendor" if suggested else ""
+        if category and suggested and _key(suggested) == _key(category):
+            if _key(category) in {_key(c) for c in known}:
+                continue                         # already where its name says: nothing to change
+            suggested, basis = "", ""
         rows.append({"id": it.get("id"), "sku": it.get("sku", ""), "name": it.get("name", ""),
                      "model_no": it.get("model_no", ""), "division": it.get("division", ""),
-                     "category": str(it.get("category") or "").strip(), "why": why,
-                     "suggested": own_name(std, in_use)})
+                     "category": category, "why": why, "suggested": suggested, "basis": basis})
     return rows
 
 

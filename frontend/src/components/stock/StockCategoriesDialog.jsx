@@ -12,7 +12,8 @@ import api, { formatApiError } from "@/lib/api";
 export default function StockCategoriesDialog({ onClose, onDone }) {
   const [data, setData] = useState(null);
   const [picks, setPicks] = useState({});          // id -> { on, category }
-  const [show, setShow] = useState("suggested");   // suggested | all
+  const [show, setShow] = useState("suggested");   // suggested | none (no category at all) | all
+  const [bulk, setBulk] = useState("");            // the category to give every row shown
   const [typing, setTyping] = useState("");
   const [extra, setExtra] = useState([]);          // categories the admin added here
   const [busy, setBusy] = useState(false);
@@ -23,6 +24,8 @@ export default function StockCategoriesDialog({ onClose, onDone }) {
       const { data: d } = await api.get("/inventory/categories/review", { skipCache: true });
       setData(d);
       setPicks(Object.fromEntries(d.rows.map((r) => [r.id, { on: !!r.suggested, category: r.suggested || "" }])));
+      // Items with no category are what people come here for: open on them when nothing has a suggestion.
+      if (!d.with_suggestion && d.uncategorised) setShow("none");
     } catch (e) {
       toast.error(formatApiError(e.response?.data?.detail) || "Couldn't open the category review");
       onClose();
@@ -41,7 +44,16 @@ export default function StockCategoriesDialog({ onClose, onDone }) {
     }).sort((a, b) => a.localeCompare(b));
   }, [data, extra]);
 
-  const rows = useMemo(() => (data ? data.rows.filter((r) => show === "all" || r.suggested) : []), [data, show]);
+  const rows = useMemo(() => (data ? data.rows.filter((r) => (
+    show === "all" || (show === "none" ? !r.category : r.suggested))) : []), [data, show]);
+  const setShown = () => {
+    if (!bulk) return;
+    setPicks((p) => {
+      const next = { ...p };
+      rows.forEach((r) => { next[r.id] = { on: true, category: bulk }; });
+      return next;
+    });
+  };
   const set = (id, patch) => setPicks((p) => ({ ...p, [id]: { ...p[id], ...patch } }));
   const chosen = data ? data.rows.filter((r) => picks[r.id]?.on && picks[r.id]?.category) : [];
   const allOn = rows.length > 0 && rows.every((r) => picks[r.id]?.on);
@@ -97,7 +109,8 @@ export default function StockCategoriesDialog({ onClose, onDone }) {
               <>
                 <div className="px-5 mt-3 flex flex-wrap items-center gap-3 text-sm">
                   <div className="inline-flex rounded-lg border border-[var(--border)] overflow-hidden">
-                    {[["suggested", `With a suggestion (${data.with_suggestion})`], ["all", `All (${data.rows.length})`]].map(([k, l]) => (
+                    {[["suggested", `With a suggestion (${data.with_suggestion})`], ["none", `No category (${data.uncategorised || 0})`],
+                      ["all", `All (${data.rows.length})`]].map(([k, l]) => (
                       <button key={k} type="button" onClick={() => setShow(k)} data-testid={`stock-cats-show-${k}`}
                         className={`px-3 py-1.5 ${show === k ? "bg-[var(--brand)] text-white" : "bg-white text-[var(--ink-2)]"}`}>{l}</button>
                     ))}
@@ -108,6 +121,16 @@ export default function StockCategoriesDialog({ onClose, onDone }) {
                       className="px-2 py-1 rounded border border-[var(--border)] text-sm text-[var(--ink)] w-40" data-testid="stock-cats-new" />
                   </label>
                   <button type="button" className="btn-ghost text-xs" onClick={addCategory} data-testid="stock-cats-add">Add to the choices</button>
+                </div>
+                <div className="px-5 mt-2 flex flex-wrap items-center gap-2 text-xs text-[var(--ink-3)]">
+                  <label htmlFor="stock-cats-bulk">Put all {rows.length} shown into</label>
+                  <select id="stock-cats-bulk" value={bulk} onChange={(e) => setBulk(e.target.value)}
+                    className="px-2 py-1 rounded border border-[var(--border)] bg-white text-sm text-[var(--ink)]" data-testid="stock-cats-bulk">
+                    <option value="">Choose…</option>
+                    {options.map((c) => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                  <button type="button" className="btn-ghost text-xs disabled:opacity-50" disabled={!bulk || !rows.length} onClick={setShown} data-testid="stock-cats-bulk-set">Set for all shown</button>
+                  <span>You can still change single rows afterwards.</span>
                 </div>
                 <div className="mt-3 mx-5 overflow-auto border border-[var(--border)] rounded-lg" data-testid="stock-cats-rows">
                   <table className="w-full text-sm">
@@ -130,7 +153,7 @@ export default function StockCategoriesDialog({ onClose, onDone }) {
                           </td>
                           <td className="px-3 py-2 text-xs">
                             <div>{r.category || "—"}</div>
-                            <div className="text-[var(--ink-3)]">{r.why}</div>
+                            <div className="text-[var(--ink-3)]">{r.why}{r.basis === "vendor" ? " · suggestion from the same vendor's other stock" : ""}</div>
                           </td>
                           <td className="px-3 py-2">
                             <select value={picks[r.id]?.category || ""} aria-label={`Category for ${r.sku}`}
@@ -142,7 +165,7 @@ export default function StockCategoriesDialog({ onClose, onDone }) {
                           </td>
                         </tr>
                       ))}
-                      {rows.length === 0 && <tr><td colSpan={4} className="px-3 py-8 text-center text-[var(--ink-3)]">None of these has a suggestion. Choose “All” to set them by hand.</td></tr>}
+                      {rows.length === 0 && <tr><td colSpan={4} className="px-3 py-8 text-center text-[var(--ink-3)]">Nothing here. Choose “No category” or “All” to set the rest by hand, one by one or all together.</td></tr>}
                     </tbody>
                   </table>
                 </div>
