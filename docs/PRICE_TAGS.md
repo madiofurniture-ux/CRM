@@ -7,7 +7,8 @@ up to 300 at a time) on A4, **six tags to a page, three across and two down**, i
 | On the tag | From the stock item |
 |---|---|
 | Picture | the item's main picture |
-| Product Code | `model_no` (the vendor's code); our own code (`sku`) when it has none |
+| Product Code | our own stock code (`sku`), the one Store Walk, the quotation picker and Stock show, so a tag can be typed straight into a search |
+| Model No | `model_no` (the vendor's code), on its own line, only when it has one that differs from the stock code |
 | Product Type | `name` |
 | Material | `material_finish` |
 | DIMENSIONS | `dimensions` as typed ("L-8.9*W-3.2*H-1.7", "141 x 52 x 77 cm"); else the measured width × depth × height |
