@@ -1,5 +1,5 @@
 """Showroom price tags (docs/PRICE_TAGS.md): an A4 sheet of six tags, three across and two down, each with the item's
-picture, Product Code, Product Type, Material, Dimensions and Price, in the layout MADIO's showroom already prints.
+picture, Product Code (our stock code), Model No, Product Type, Material, Dimensions and Price, in the layout MADIO's showroom already prints.
 
 Pure rendering: the caller passes stock items (already scoped to the company). Pictures are the item's own stored
 data: URL, never fetched from an address."""
@@ -43,8 +43,13 @@ def dimensions_text(item: dict) -> str:
 
 
 def tag_fields(item: dict) -> dict:
-    """What one tag prints. Product Code is the vendor's model number where the item has one, else our own code."""
-    return {"code": str(item.get("model_no") or item.get("sku") or "").strip(),
+    """What one tag prints. Product Code is always our own stock code (what Store Walk, the quotation picker and Stock
+    show, so a tag can be typed straight into a search); the vendor's model number, where the item has one and it
+    differs, is printed beneath it as Model No."""
+    sku = str(item.get("sku") or "").strip()
+    model = str(item.get("model_no") or "").strip()
+    return {"code": sku or model,
+            "model": model if sku and model and model.lower() != sku.lower() else "",
             "type": str(item.get("name") or "").strip(),
             "material": str(item.get("material_finish") or "").strip(),
             "dimensions": dimensions_text(item),
@@ -104,8 +109,8 @@ def render(items: Iterable[dict]) -> bytes:
         f = tag_fields(item)
         cursor = top - pic_h - 3.5 * mm
         price_band = 21 * mm
-        for label, value in (("Product Code:", f["code"]), ("Product Type:", f["type"]), ("Material:", f["material"]),
-                             ("DIMENSIONS:", f["dimensions"])):
+        for label, value in (("Product Code:", f["code"]), ("Model No:", f["model"]), ("Product Type:", f["type"]),
+                             ("Material:", f["material"]), ("DIMENSIONS:", f["dimensions"])):
             if not value:
                 continue
             p = Paragraph(f"<b>{label}</b> {escape(value[:140])}", body)

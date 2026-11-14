@@ -31,10 +31,13 @@ def test_indian_grouping_and_tag_fields():
     assert [pt.inr(n) for n in (480000, 46280, 999, 0, 12345678)] == ["4,80,000", "46,280", "999", "0", "1,23,45,678"]
     f = pt.tag_fields({"sku": "ZZ-1", "model_no": "RS-12794-PR", "name": "3+2 recliner sofa set", "material_finish": "Pure leather",
                        "dimensions": "L-8.9*W-3.2*H-1.7", "mrp": 480000, "cost": 100000})
-    assert f == {"code": "RS-12794-PR", "type": "3+2 recliner sofa set", "material": "Pure leather",
+    assert f == {"code": "ZZ-1", "model": "RS-12794-PR", "type": "3+2 recliner sofa set", "material": "Pure leather",
                  "dimensions": "L-8.9*W-3.2*H-1.7", "price": "4,80,000"}
     assert "cost" not in f
-    assert pt.tag_fields({"sku": "ZZ-2", "name": "Bench", "mrp": 1})["code"] == "ZZ-2"          # no model number: our code
+    bench = pt.tag_fields({"sku": "ZZ-2", "name": "Bench", "mrp": 1})
+    assert (bench["code"], bench["model"]) == ("ZZ-2", "")                                      # no model number: just our code
+    assert pt.tag_fields({"sku": "ZZ-3", "model_no": "zz-3", "name": "x"})["model"] == ""        # same as our code: not repeated
+    assert pt.tag_fields({"model_no": "M-9", "name": "x"})["code"] == "M-9"                      # no stock code yet: the model
     assert pt.dimensions_text({"width_mm": 1410, "depth_mm": 520, "height_mm": 770}) == "141 x 52 x 77 cm"
     assert pt.dimensions_text({}) == ""
 
