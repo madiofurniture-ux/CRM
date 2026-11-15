@@ -89,6 +89,7 @@ import approvals as approvalslib
 import flows as flowlib
 import analytics as an
 import analytics_plus as ap
+import voice_lead
 import expenses as ex
 import finance_lineage as fl
 from models import TallyConnectionUpdate
@@ -14219,6 +14220,28 @@ async def _role_after_delete(existing: dict, user: dict) -> None:
 
 make_crud(api, "roles", "roles", RoleCreate, Role, admin_writes=True, normalize=normalize_role,
           after_write=_role_after_write, after_delete=_role_after_delete)
+
+
+# ---------- Speak a lead (voice_lead.py, docs/VOICE_LEAD.md) ----------
+class VoiceLeadText(BaseModel):
+    text: str = Field(min_length=1, max_length=voice_lead.MAX_TEXT)
+    language: str = Field("", max_length=12)
+
+
+@api.post("/voice/lead-draft")
+async def voice_lead_draft(payload: VoiceLeadText, user: dict = Depends(get_current_user)):
+    """Read what was said (the browser has already turned the voice into text) into a DRAFT lead for the person to
+    check. Saves nothing: the lead itself is made through POST /leads, so every lead rule still applies."""
+    await _require_permission("leads", "create", user)
+    sources = ((await _picklists(user)).get("lead_sources") or {}).get("values") or []
+    return await voice_lead.draft(payload.text, _ist_today(), list(sources), payload.language.strip())
+
+
+@api.get("/voice/status")
+async def voice_lead_status(user: dict = Depends(get_current_user)):
+    """Whether the note will be read by Claude (the company set ANTHROPIC_API_KEY) or by plain rules."""
+    await _require_permission("leads", "create", user)
+    return {"ai": po_reader.ai_available()}
 
 
 # ---------- People and access: who can do what, assign a Role, back the set-up up (access_review.py) ----------
