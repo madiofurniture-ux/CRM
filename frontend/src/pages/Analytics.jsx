@@ -27,16 +27,21 @@ const INK_MUTED = "#5c5c5c";
 const GRID = "#e5e5e5";
 
 const TABS = [
+  { key: "overview", label: "Overview", division: true },
   { key: "sales", label: "Sales", division: true },
+  { key: "collections", label: "Collections", division: true },
+  { key: "expenses", label: "Expenses", division: true, companyWide: ["cashbook", "invoice-gen"] },
   { key: "leads", label: "Leads", division: false },
   { key: "walkins", label: "Walk-ins", division: true },
+  { key: "followups", label: "Follow-ups", division: true },
   { key: "calls", label: "Calls", division: true },
+  { key: "projects", label: "Projects", division: true },
   { key: "attendance", label: "Attendance", division: false },
   { key: "vendors", label: "Vendors & Projects", division: true, adminOnly: true },
 ];
 
 // KPIs where a fall is the good direction.
-const LOWER_IS_BETTER = new Set(["outstanding", "out_of_fence", "no_checkout", "overdue_projects", "vendor_balance"]);
+const LOWER_IS_BETTER = new Set(["outstanding", "spent", "overhead_spend", "overdue", "out_of_fence", "no_checkout", "overdue_projects", "vendor_balance"]);
 
 const addDays = (iso, n) => {
   const d = new Date(`${iso}T00:00:00`);
@@ -74,11 +79,11 @@ const fmtValue = (v, format) => {
 const field = "px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--color-border-strong,var(--color-border))] bg-[var(--color-surface)] text-sm outline-none focus:border-[var(--color-primary)]";
 
 export default function Analytics() {
-  const { user } = useAuth();
+  const { user, canCompanyWide } = useAuth();
   const isAdmin = user?.role === "admin";
-  const tabs = TABS.filter((t) => !t.adminOnly || isAdmin);
+  const tabs = TABS.filter((t) => (!t.adminOnly || isAdmin) && (!t.companyWide || canCompanyWide(t.companyWide)));
 
-  const [tab, setTab] = useState("sales");
+  const [tab, setTab] = useState("overview");
   const [preset, setPreset] = useState("30");
   const [[start, end], setRange] = useState(presetRange("30"));
   const [division, setDivision] = useState("");
@@ -107,7 +112,7 @@ export default function Analytics() {
 
   return (
     <>
-      <Topbar title="Analytics" subtitle="Sales, leads, calls, attendance, vendors and projects" />
+      <Topbar title="Analytics" subtitle="Walk-ins, leads, follow-ups, sales, collections, expenses and projects" />
       <div className="p-4 md:p-6 space-y-5" data-testid="analytics-page">
         <div role="tablist" aria-label="Analytics area" className="flex gap-1 border-b border-[var(--color-border)] overflow-x-auto">
           {tabs.map((t) => (
@@ -164,7 +169,12 @@ export default function Analytics() {
         ) : (
           // Hold the previous render at reduced opacity while refetching: no skeleton flash.
           <div className={`space-y-5 transition-opacity ${loading ? "opacity-60" : ""}`} aria-busy={loading}>
-            <KpiRow kpis={data.kpis} span={span} showPrev={data.tab !== "vendors"} />
+            <KpiRow kpis={data.kpis} span={span} showPrev={data.tab !== "vendors" && data.tab !== "projects"} />
+            {data.tab === "overview" && <OverviewTab d={data} />}
+            {data.tab === "collections" && <CollectionsTab d={data} />}
+            {data.tab === "expenses" && <ExpensesTab d={data} />}
+            {data.tab === "followups" && <FollowupsTab d={data} />}
+            {data.tab === "projects" && <ProjectsTab d={data} />}
             {data.tab === "sales" && <SalesTab d={data} />}
             {data.tab === "leads" && <LeadsTab d={data} />}
             {data.tab === "walkins" && <WalkinsTab d={data} />}
@@ -181,7 +191,7 @@ export default function Analytics() {
 // ── KPI tiles ───────────────────────────────────────────────────────────────
 function KpiRow({ kpis, span, showPrev }) {
   return (
-    <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3" data-testid="analytics-kpis">
+    <div className={`grid grid-cols-2 md:grid-cols-3 ${kpis.length === 8 ? "xl:grid-cols-4" : "xl:grid-cols-6"} gap-3`} data-testid="analytics-kpis">
       {kpis.map((k) => {
         const hasPrev = showPrev && k.prev !== null && k.prev !== undefined && k.value !== null;
         const diff = hasPrev ? k.value - k.prev : 0;
@@ -279,7 +289,7 @@ const axisProps = { tick: { fill: INK_MUTED, fontSize: 11 }, tickLine: false, ax
 const legendProps = { iconType: "square", iconSize: 10, wrapperStyle: { fontSize: 12, color: INK_MUTED } };
 
 /** Vertical bars over time. `series` = [{key, name}] stacked when > 1. */
-function TrendChart({ rows, series, format = "number", height = 240 }) {
+function TrendChart({ rows, series, format = "number", height = 240, stacked = true }) {
   const empty = !rows?.some((r) => series.some((s) => r[s.key]));
   if (empty) return <p className="text-sm text-[var(--color-text-muted)] py-16 text-center">Nothing recorded in this range.</p>;
   return (
@@ -293,9 +303,9 @@ function TrendChart({ rows, series, format = "number", height = 240 }) {
           <Tooltip content={<ChartTooltip format={format} />} cursor={{ fill: "rgba(1,118,211,0.06)" }} />
           {series.length > 1 && <Legend {...legendProps} />}
           {series.map((s, i) => (
-            <Bar key={s.key} dataKey={s.key} name={s.name} stackId={series.length > 1 ? "a" : undefined}
-                 fill={SERIES[i]} maxBarSize={24} stroke="#ffffff" strokeWidth={series.length > 1 ? 1 : 0}
-                 radius={i === series.length - 1 ? [4, 4, 0, 0] : [0, 0, 0, 0]} isAnimationActive={false} />
+            <Bar key={s.key} dataKey={s.key} name={s.name} stackId={series.length > 1 && stacked ? "a" : undefined}
+                 fill={SERIES[i]} maxBarSize={stacked ? 24 : 14} stroke="#ffffff" strokeWidth={series.length > 1 && stacked ? 1 : 0}
+                 radius={!stacked || i === series.length - 1 ? [4, 4, 0, 0] : [0, 0, 0, 0]} isAnimationActive={false} />
           ))}
         </BarChart>
       </ResponsiveContainer>
@@ -471,6 +481,145 @@ function VendorsTab({ d }) {
           { key: "stage", label: "Stage" }, { key: "target_date", label: "Target", render: (v) => fmtDate(v) },
           { key: "days_late", label: "Days late", num: true },
         ]} />
+      </ChartCard>
+    </div>
+  );
+}
+
+// ── the second set of tabs (analytics_plus.py) ──────────────────────────────
+const shareCell = (v) => (v === null || v === undefined ? "—" : `${v}%`);
+const changeCell = (v) => (v === null || v === undefined ? "new" : `${v > 0 ? "+" : ""}${v}%`);
+
+/** The business in one screen: how many came in, how far they got, and money in against money out. */
+function OverviewTab({ d }) {
+  const t = d.tables;
+  const cols = [{ key: "label", label: "Period" }, { key: "sales", label: "Orders booked", num: true, render: moneyCell },
+                { key: "collected", label: "Collected", num: true, render: moneyCell },
+                ...(d.has_spend ? [{ key: "spent", label: "Spent", num: true, render: moneyCell }] : [])];
+  const series = [{ key: "sales", name: "Orders booked" }, { key: "collected", name: "Collected" },
+                  ...(d.has_spend ? [{ key: "spent", name: "Spent" }] : [])];
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <ChartCard title="Orders, money in and money out" subtitle={`By ${d.granularity}, side by side`} className="lg:col-span-2"
+                 table={{ columns: cols, rows: d.series.trend }}>
+        <TrendChart rows={d.series.trend} series={series} format="money" stacked={false} />
+      </ChartCard>
+      <ChartCard title="From walk-in to paid" subtitle="Records made in this range at each step"
+                 table={{ columns: [{ key: "name", label: "Step" }, { key: "value", label: "Count", num: true }], rows: t.funnel }}>
+        <RankChart rows={t.funnel} valueKey="value" name="Count" colors={FUNNEL_RAMP.slice(0, t.funnel.length)} />
+      </ChartCard>
+      <ChartCard title="How many move on to the next step" subtitle="Each step against the one before it">
+        <DataTable rows={t.steps} columns={[{ key: "from", label: "From" }, { key: "to", label: "To" }, { key: "rate", label: "Move on", num: true, render: shareCell }]} />
+        {!d.has_spend && <p className="text-xs text-[var(--color-text-muted)] mt-3">Spending is shown only to people who can see all of the company's cash records.</p>}
+      </ChartCard>
+    </div>
+  );
+}
+
+function CollectionsTab({ d }) {
+  const t = d.tables;
+  const groupCols = (label) => [{ key: "name", label }, { key: "value", label: "Collected", num: true, render: moneyCell }, { key: "receipts", label: "Receipts", num: true }, { key: "share", label: "Share", num: true, render: shareCell }];
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <ChartCard title="Money collected" subtitle={`Receipts less refunds, by ${d.granularity}`} className="lg:col-span-2"
+                 table={{ columns: [{ key: "label", label: "Period" }, { key: "collected", label: "Collected", num: true, render: moneyCell }], rows: d.series.trend }}>
+        <TrendChart rows={d.series.trend} series={[{ key: "collected", name: "Collected" }]} format="money" />
+      </ChartCard>
+      <ChartCard title="Who is still to pay, by age of the order" subtitle="Balance on orders today, by order date"
+                 table={{ columns: [{ key: "name", label: "Order age" }, { key: "value", label: "Balance", num: true, render: moneyCell }, { key: "orders", label: "Orders", num: true }], rows: t.outstanding_aging }}>
+        <RankChart rows={t.outstanding_aging} valueKey="value" name="Balance" format="money" colors={FUNNEL_RAMP.slice(2, 6)} />
+      </ChartCard>
+      <ChartCard title="Customers owing the most">
+        <DataTable rows={t.top_outstanding} empty="Nobody owes anything." columns={[{ key: "name", label: "Customer" }, { key: "value", label: "Balance", num: true, render: moneyCell }, { key: "orders", label: "Orders", num: true }, { key: "oldest_days", label: "Oldest (days)", num: true }]} />
+      </ChartCard>
+      <ChartCard title="By payment mode" table={{ columns: groupCols("Mode"), rows: t.by_mode }}>
+        <RankChart rows={t.by_mode} valueKey="value" name="Collected" format="money" />
+      </ChartCard>
+      <ChartCard title="By stage of payment" table={{ columns: groupCols("Kind"), rows: t.by_kind }}>
+        <RankChart rows={t.by_kind} valueKey="value" name="Collected" format="money" />
+      </ChartCard>
+      <ChartCard title="By division" table={{ columns: groupCols("Division"), rows: t.by_division }}>
+        <RankChart rows={t.by_division} valueKey="value" name="Collected" format="money" />
+      </ChartCard>
+      <ChartCard title="By who received it" table={{ columns: groupCols("Received by"), rows: t.by_receiver }}>
+        <RankChart rows={t.by_receiver} valueKey="value" name="Collected" format="money" />
+      </ChartCard>
+    </div>
+  );
+}
+
+function ExpensesTab({ d }) {
+  const t = d.tables;
+  const catCols = [{ key: "name", label: "Category" }, { key: "value", label: "Spent", num: true, render: moneyCell }, { key: "share", label: "Share", num: true, render: shareCell },
+                   { key: "previous", label: "Before", num: true, render: moneyCell }, { key: "change", label: "Change", num: true, render: changeCell }, { key: "entries", label: "Entries", num: true }];
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <ChartCard title="Money spent" subtitle={`On projects and on overheads, by ${d.granularity}`} className="lg:col-span-2"
+                 table={{ columns: [{ key: "label", label: "Period" }, { key: "project", label: "Projects and vendors", num: true, render: moneyCell }, { key: "overhead", label: "Overheads", num: true, render: moneyCell }], rows: d.series.trend }}>
+        <TrendChart rows={d.series.trend} series={[{ key: "project", name: "Projects and vendors" }, { key: "overhead", name: "Overheads" }]} format="money" />
+      </ChartCard>
+      <ChartCard title="By category" subtitle="Where the money went" table={{ columns: catCols, rows: t.by_category }}>
+        <RankChart rows={t.by_category} valueKey="value" name="Spent" format="money" />
+      </ChartCard>
+      <ChartCard title="Category against the period before" subtitle="Biggest first">
+        <DataTable rows={t.by_category} columns={catCols} />
+      </ChartCard>
+      <ChartCard title="Projects, overheads and vendor payments" table={{ columns: [{ key: "name", label: "Kind" }, { key: "value", label: "Spent", num: true, render: moneyCell }, { key: "share", label: "Share", num: true, render: shareCell }], rows: t.by_kind }}>
+        <RankChart rows={t.by_kind} valueKey="value" name="Spent" format="money" />
+      </ChartCard>
+      <ChartCard title="By cashbook wallet" table={{ columns: [{ key: "name", label: "Wallet" }, { key: "value", label: "Spent", num: true, render: moneyCell }], rows: t.by_wallet }}>
+        <RankChart rows={t.by_wallet} valueKey="value" name="Spent" format="money" />
+      </ChartCard>
+      <ChartCard title="Projects that took the most" table={{ columns: [{ key: "name", label: "Project" }, { key: "value", label: "Spent", num: true, render: moneyCell }], rows: t.by_project }}>
+        <RankChart rows={t.by_project} valueKey="value" name="Spent" format="money" />
+      </ChartCard>
+      <ChartCard title="Largest single entries">
+        <DataTable rows={t.largest} columns={[{ key: "date", label: "Date", render: (v) => fmtDate(v) }, { key: "category", label: "Category" }, { key: "amount", label: "Amount", num: true, render: moneyCell }, { key: "project", label: "Project" }, { key: "wallet", label: "Wallet" }]} />
+      </ChartCard>
+    </div>
+  );
+}
+
+function FollowupsTab({ d }) {
+  const t = d.tables;
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <ChartCard title="Follow-ups by due date" subtitle={`Done on time, done late, and not done, by ${d.granularity}`} className="lg:col-span-2"
+                 table={{ columns: [{ key: "label", label: "Period" }, { key: "on_time", label: "On time", num: true }, { key: "late", label: "Late", num: true }, { key: "missed", label: "Not done", num: true }], rows: d.series.trend }}>
+        <TrendChart rows={d.series.trend} series={[{ key: "on_time", name: "Done on time" }, { key: "late", name: "Done late" }, { key: "missed", name: "Not done" }]} />
+      </ChartCard>
+      <ChartCard title="By person" subtitle="Follow-ups that fell due in this range"
+                 table={{ columns: [{ key: "name", label: "Person" }, { key: "due", label: "Due", num: true }, { key: "on_time", label: "On time", num: true }, { key: "late", label: "Late", num: true }, { key: "overdue", label: "Overdue", num: true }, { key: "rate", label: "On time", num: true, render: shareCell }], rows: t.by_owner }}>
+        <RankChart rows={t.by_owner} valueKey="due" name="Follow-ups due" />
+      </ChartCard>
+      <ChartCard title="How long overdue ones have waited" subtitle="Open follow-ups past their date, today"
+                 table={{ columns: [{ key: "name", label: "Overdue by" }, { key: "value", label: "Follow-ups", num: true }], rows: t.overdue_aging }}>
+        <RankChart rows={t.overdue_aging} valueKey="value" name="Follow-ups" colors={FUNNEL_RAMP.slice(2, 6)} />
+      </ChartCard>
+      <ChartCard title="Overdue now, longest first">
+        <DataTable rows={t.overdue} empty="Nothing is overdue." columns={[{ key: "title", label: "Follow-up" }, { key: "about", label: "About" }, { key: "owner", label: "Owner" }, { key: "due", label: "Due", render: (v) => fmtDate(v) }, { key: "days_late", label: "Days late", num: true }]} />
+      </ChartCard>
+      <ChartCard title={`Open leads with no follow-up planned (${t.leads_without_next_count} of ${t.open_leads})`} subtitle="No next date, or the date has passed; longest waiting first">
+        <DataTable rows={t.leads_without_next} empty="Every open lead has a follow-up date ahead." columns={[{ key: "name", label: "Lead" }, { key: "owner", label: "Owner" }, { key: "stage", label: "Stage" }, { key: "state", label: "" }, { key: "since", label: "Days since created", num: true }]} />
+      </ChartCard>
+    </div>
+  );
+}
+
+function ProjectsTab({ d }) {
+  const t = d.tables;
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <ChartCard title="Projects by stage" subtitle="Today"
+                 table={{ columns: [{ key: "name", label: "Stage" }, { key: "value", label: "Projects", num: true }, { key: "worth", label: "Order value", num: true, render: moneyCell }, { key: "balance", label: "Still to collect", num: true, render: moneyCell }], rows: t.by_stage }}>
+        <RankChart rows={t.by_stage} valueKey="value" name="Projects" colors={FUNNEL_RAMP.slice(0, t.by_stage.length)} />
+      </ChartCard>
+      <ChartCard title="Active projects by division"
+                 table={{ columns: [{ key: "name", label: "Division" }, { key: "projects", label: "Projects", num: true }, { key: "value", label: "Order value", num: true, render: moneyCell }, { key: "balance", label: "Still to collect", num: true, render: moneyCell }], rows: t.by_division }}>
+        <RankChart rows={t.by_division} valueKey="value" name="Order value" format="money" />
+      </ChartCard>
+      <ChartCard title="Needs attention" subtitle="Past the target date, due within 14 days, or finishing with a balance still to collect" className="lg:col-span-2">
+        <DataTable rows={t.attention} empty="No project needs attention." columns={[{ key: "name", label: "Customer" }, { key: "project_no", label: "Project" }, { key: "stage", label: "Stage" }, { key: "target_date", label: "Target", render: (v) => fmtDate(v) }, { key: "days_late", label: "Days late", num: true }, { key: "value", label: "Order value", num: true, render: moneyCell }, { key: "balance", label: "To collect", num: true, render: moneyCell }]} />
       </ChartCard>
     </div>
   );

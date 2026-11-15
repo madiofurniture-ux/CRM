@@ -35,6 +35,29 @@ same-length period immediately before.
 | Attendance | Present today, staff, days present, average hours/day, check-ins outside the site, missing check-outs | Present vs absent over time, per-person table |
 | Vendors & Projects | Vendor orders placed, open orders, value in production, owed to vendors, active and overdue projects | Orders by status, projects by stage, top vendors, projects past their target date |
 
+### Overview, Collections, Expenses, Follow-ups, Projects (`backend/analytics_plus.py`)
+
+The same hub, five more tabs, for looking at the whole business and planning from it. Every KPI compares with the
+period just before, except Projects (a snapshot of today).
+
+| Tab | KPIs | Charts and tables |
+|---|---|---|
+| Overview | Walk-ins, new leads, quotations, orders, sales value, collected, spent, collected less spent | Orders, money in and money out side by side over time; walk-in → lead → quotation → order → fully paid funnel and how many move on at each step |
+| Collections | Collected (receipts less refunds), receipts, average receipt, paid share of this period's orders, outstanding now, customers owing | Collected over time; outstanding by age of the order (0–30 / 31–60 / 61–90 / over 90 days); customers owing most; by mode, stage of payment, division and who received it |
+| Expenses | Spent, entries, on projects, overheads, vendor payments with no PO, largest category's share | Spent over time (projects vs overheads); by category with the change against the period before; by kind, wallet and project; the largest entries |
+| Follow-ups | Due, done on time, overdue now, due today, due in 7 days | Done on time / late / not done over time; by person; how long overdue ones have waited; overdue list; open leads with no follow-up planned |
+| Projects | Active, past target date, due in 14 days, value of active projects, still to collect on them | By stage and by division; the ones that need attention |
+
+- **Money out** is the same set the company P&L counts: approved Cashbook cash-outs (the vendor payments a PO already
+  carries are not counted twice, `finance_lineage.costed_elsewhere`) and approved petty cash. Money in is `payments`
+  (In, less Refund; Out is never a receipt). Cancelled orders are not owed.
+- **Follow-ups** are tasks with category "Follow-up" (the system makes one per lead from its follow-up date) or tasks
+  about a lead or a quotation. A task due today and not yet done is not counted as missed. Tasks stay personal: outside
+  the administrator account a person sees only their own.
+- **Who sees what:** like Sales, Overview / Collections / Follow-ups / Projects follow the Role's `analytics` scope
+  (own / team / all). Spending (the Expenses tab, and the Spent figures on the Overview) needs a Cashbook or Invoices
+  grant over all records, as the company P&L does; otherwise the tab is hidden and the Overview leaves spending out.
+
 **Who sees what** (`GET /api/analytics/hub/{tab}?start&end&division`):
 
 - Sales, leads and calls follow the caller's role scope on the `analytics`

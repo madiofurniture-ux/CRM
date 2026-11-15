@@ -88,6 +88,7 @@ import contextvars
 import approvals as approvalslib
 import flows as flowlib
 import analytics as an
+import analytics_plus as ap
 import expenses as ex
 import finance_lineage as fl
 from models import TallyConnectionUpdate
@@ -11876,7 +11877,8 @@ async def inventory_analytics(user: dict = Depends(get_current_user)):
 #   * attendance: admins see everyone, anyone else only themselves — the same
 #     rule as GET /attendance;
 #   * vendors & projects: admin only (vendor names are admin-only elsewhere).
-ANALYTICS_TABS = ("sales", "leads", "walkins", "calls", "attendance", "vendors")
+ANALYTICS_TABS = ("overview", "sales", "collections", "expenses", "leads", "walkins", "followups", "calls",
+                  "projects", "attendance", "vendors")
 _ATTENDANCE_ANALYTICS_FIELDS = {"_id": 0, "user_id": 1, "name": 1, "date": 1, "status": 1,
                                 "check_in_at": 1, "check_out_at": 1, "duration_min": 1,
                                 "check_in_within": 1}
@@ -11915,6 +11917,9 @@ async def analytics_hub(tab: str, start: str = "", end: str = "", division: str 
     async def fetch(coll: str, query: dict = None, projection: dict = None) -> list:
         return await db[coll].find(tenancy.scope(query or {}, coll, user),
                                    projection or {"_id": 0}).to_list(50000)
+
+    if tab in ("overview", "collections", "expenses", "followups", "projects"):
+        return await _analytics_plus(tab, s, e, division, today, user, roles, fetch)
 
     scope = "all"
     if tab in _ANALYTICS_OWNER_FIELD:
@@ -11955,6 +11960,56 @@ async def analytics_hub(tab: str, start: str = "", end: str = "", division: str 
             vendor_label=lambda o: o.get("vendor_name") or o.get("vendor_code") or "Unknown", today=today)
     return {"tab": tab, "start": s.isoformat(), "end": e.isoformat(), "division": division,
             "scope": scope, **out}
+
+
+async def _analytics_plus(tab, s, e, division, today, user, roles, fetch):
+    """Overview, Follow-ups, Collections, Expenses and Projects (analytics_plus.py). Each reads only what the caller's
+    Role scope on `analytics` allows; company spending also needs the Cashbook grant over all records, as the
+    company P&L does, and is left out of the Overview for everyone else."""
+    owners = await _scope_owners(user, roles, "analytics")
+    mine = lambda field: None if owners is None else {field: {"$in": owners}}      # noqa: E731
+    scope = "all" if owners is None else ("mine" if len(owners) == 1 else "team")
+    can_spend = owners is None and any(
+        perm.can(user, roles, m, "view") and perm.scope_for(user, roles, m) == "all" for m in ("cashbook", "invoice-gen"))
+
+    async def spend() -> list:
+        data = await _lineage_data(user)
+        names = {b["id"]: b.get("name") or "Cashbook" for b in data["cashbooks"] if b.get("id")}
+        return ap.spend_rows(data["cashbook_entries"], data["petty_cash"], data["book_project"],
+                             {p["id"]: p for p in data["projects"] if p.get("id")}, names)
+
+    if tab == "overview":
+        quotes_p = {"_id": 0, "date": 1, "division": 1, "divisions": 1}
+        out = ap.overview(
+            await fetch("visitors", mine("attend_person"), {"_id": 0, "date": 1, "division": 1, "divisions": 1}),
+            await fetch("leads", mine("assigned_to"), {"_id": 0, "date": 1, "division": 1, "divisions": 1}),
+            await fetch("quotes", mine("by_user"), quotes_p),
+            await fetch("sales", mine("by_user")),
+            await fetch("payments", mine("received_by")),
+            await spend() if can_spend else None, s, e, division=division)
+    elif tab == "collections":
+        out = ap.collections_summary(await fetch("payments", mine("received_by")), await fetch("sales", mine("by_user")),
+                                     s, e, today=today, division=division)
+    elif tab == "expenses":
+        await _require_any_permission(("cashbook", "invoice-gen"), "view", user, company_wide=True)
+        out = ap.expenses_summary(await spend(), s, e, division=division)
+    elif tab == "followups":
+        stages, _ = await workflow_for("lead", user)
+        # Tasks are personal: a non-administrator sees only the ones they own or made, whatever their scope.
+        tasks = await fetch("tasks", _merge_visibility(mine("assigned_to") or {}, personal_visibility_query(user, "tasks")), {"_id": 0})
+        out = ap.followups_summary(tasks,
+                                   await fetch("leads", mine("assigned_to"), {"_id": 0, "name": 1, "stage": 1, "date": 1,
+                                                                             "assigned_to": 1, "follow_up_date": 1,
+                                                                             "division": 1, "divisions": 1}),
+                                   stages, s, e, today=today, division=division)
+    else:
+        sales = await fetch("sales", mine("by_user"))
+        projects = await fetch("projects")
+        if owners is not None:      # someone else's site isn't theirs to see
+            mine_ids = {x.get("id") for x in sales}
+            projects = [p for p in projects if p.get("sale_id") in mine_ids]
+        out = ap.projects_summary(projects, sales, today=today, division=division)
+    return {"tab": tab, "start": s.isoformat(), "end": e.isoformat(), "division": division, "scope": scope, **out}
 
 
 @api.get("/analytics/tracker")

@@ -36,7 +36,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Analytics hub (`backend/analytics.py`, `GET /api/analytics/hub/{tab}`,
   `frontend/src/pages/Analytics.jsx`), and the division Sales Tracker
   (`GET /api/analytics/tracker`, `analytics.division_tracker`,
-  `frontend/src/pages/SalesTracker.jsx`). See `docs/ANALYTICS_AND_CALLS.md`.
+  `frontend/src/pages/SalesTracker.jsx`). See `docs/ANALYTICS_AND_CALLS.md` The hub's Overview / Collections / Expenses /
+  Follow-ups / Projects tabs are `backend/analytics_plus.py` (`_analytics_plus` in `server.py`; spending needs the Cashbook / Invoices grant over all records).
 - WhatsApp Business Cloud API (`backend/notifications.py`, webhook +
   `/whatsapp/conversations` in `server.py`, Inbox at `/whatsapp` —
   `frontend/src/pages/WhatsAppInbox.jsx`): credentialed outbound send +
