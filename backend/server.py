@@ -6303,7 +6303,7 @@ async def goods_receipt_stage(grn_id: str, payload: dict, user: dict = Depends(g
 # an Adjustment through _post_stock_move. Saves on one company's counts take turns, so two people counting the same
 # sheet don't overwrite each other's lines, and an item is on one open count at a time (else corrected twice).
 _STOCK_COUNT_LOCKS: dict = {}
-_SC_ITEM_FIELDS = {"_id": 0, "id": 1, "sku": 1, "name": 1, "location": 1, "category": 1, "unit": 1, "qty": 1}
+_SC_ITEM_FIELDS = {"_id": 0, "id": 1, "sku": 1, "name": 1, "location": 1, "category": 1, "unit": 1, "qty": 1, "places": 1}
 
 
 async def _sc_or_404(count_id: str, user: dict) -> dict:
@@ -6373,14 +6373,23 @@ async def _apply_stock_count(count_id: str, user: dict) -> dict:
         if not diff or line["inventory_id"] in done:
             continue
         item = await db.inventory.find_one(tenancy.scope({"id": line["inventory_id"]}, "inventory", user),
-                                           {"_id": 0, "id": 1, "sku": 1})
+                                           {"_id": 0, "id": 1, "sku": 1, "location": 1, "qty": 1, "places": 1})
         if not item or not item.get("sku"):
             missing.append(line.get("sku", ""))
             continue
-        move = await _post_stock_move({
-            "type": "Adjustment", "product_id": item["sku"], "qty": diff, "warehouse": "Main",
-            "inventory_id": item["id"], "stock_count_id": sc["id"], "source_doc": sc.get("count_no", ""),
-            "reason": scx.adjustment_reason(sc, line), "movement_no": lc.next_movement_id(existing)}, user)
+        move = {"type": "Adjustment", "product_id": item["sku"], "qty": diff, "warehouse": "Main",
+                "inventory_id": item["id"], "stock_count_id": sc["id"], "source_doc": sc.get("count_no", ""),
+                "reason": scx.adjustment_reason(sc, line), "movement_no": lc.next_movement_id(existing)}
+        if line.get("place") and (item.get("places") or lc.place_of(item, line["place"])):
+            # Counted at one place of an item kept in several: the total and that place's piece move together
+            # (the main location's rest follows the total), so nothing is trimmed off another place.
+            await db.inventory.update_one(
+                tenancy.scope({"id": item["id"]}, "inventory", user),
+                {"$inc": {"qty": round(diff, 3)}, "$set": {"places": lc.move_piece(item, line["place"], diff),
+                                                              "updated_at": now_iso()}})
+            move = await _post_stock_move(move, user, apply_qty=False)
+        else:
+            move = await _post_stock_move(move, user)
         existing.append({"movement_no": move["movement_no"]})
         await record_activity("stock_movement", move["id"], "create", user, after=move)
         posted.append({"inventory_id": item["id"], "sku": item["sku"], "qty": diff, "movement_id": move["id"],
@@ -6434,7 +6443,8 @@ async def stock_count_create(payload: dict, user: dict = Depends(get_current_use
         items = await db.inventory.find(tenancy.scope(q, "inventory", user), _SC_ITEM_FIELDS).sort(
             "sku", 1).to_list(50000)
         # Floors are typed many ways ("GROUND FLOOR", "Ground floor"): matched as Store Walk reads them.
-        items = [i for i in items if scx.same_place(i.get("location"), text["location"], lc.normalize_location)
+        # An item kept in several places is on the sheet of each place it stands in, counted at that place.
+        items = [i for i in items if (lc.in_place(i, text["location"]) if text["location"] else True)
                  and scx.same_place(i.get("category"), text["category"])]
         if len(items) > scx.MAX_LINES:
             raise HTTPException(status_code=400, detail=(
@@ -6443,7 +6453,8 @@ async def stock_count_create(payload: dict, user: dict = Depends(get_current_use
         items = [i for i in items if i.get("sku")]
         skipped = [{"sku": i["sku"], "name": i.get("name", ""), "count_no": busy[i["id"]]}
                    for i in items if i["id"] in busy]
-        lines = [scx.sheet_line(i) for i in items if i["id"] not in busy]
+        lines = [scx.sheet_line(i, lc.place_of(i, text["location"]) if text["location"] and i.get("places") else "")
+                 for i in items if i["id"] not in busy]
         if not lines:
             raise HTTPException(status_code=400, detail=(
                 "Every item here is already on an open stock count" if skipped else "No stock items to count here"))
@@ -6549,7 +6560,8 @@ async def stock_count_lines(count_id: str, payload: dict, user: dict = Depends(g
                 elif n != line.get("counted_qty") or line.get("system_qty") is None:
                     if not item:
                         raise HTTPException(status_code=400, detail=f"{line.get('sku')} is no longer in the stock list")
-                    line.update(counted_qty=n, system_qty=int(round(lc.money(item.get("qty")))),
+                    here = lc.qty_at(item, line["place"]) if line.get("place") else lc.money(item.get("qty"))
+                    line.update(counted_qty=n, system_qty=int(round(here)),
                                 counted_at=now_iso(), counted_by=user.get("name", ""), counted_by_id=user.get("id", ""))
             if "note" in r:
                 line["note"] = str(r.get("note") or "").strip()[:300]

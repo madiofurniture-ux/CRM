@@ -56,10 +56,12 @@ def same_place(value, wanted: str, normalise=lambda v: v) -> bool:
     return key(value) == key(wanted)
 
 
-def sheet_line(item: dict) -> dict:
-    """One row of the count sheet for a stock item, not yet counted. No prices: the sheet is for the counter."""
+def sheet_line(item: dict, place: str = "") -> dict:
+    """One row of the count sheet for a stock item, not yet counted. No prices: the sheet is for the counter.
+    `place`: the place being counted, for an item kept in several places (docs/STOCK_PLACES.md); "" = the whole
+    item, as before."""
     return {"inventory_id": item.get("id", ""), "sku": item.get("sku", ""), "name": item.get("name", ""),
-            "location": item.get("location") or "", "category": item.get("category") or "",
+            "place": place or "", "location": place or item.get("location") or "", "category": item.get("category") or "",
             "unit": item.get("unit") or "pcs", "system_qty": None, "counted_qty": None, "note": "",
             "counted_at": "", "counted_by": "", "counted_by_id": ""}
 
@@ -104,5 +106,6 @@ def counters(count: dict) -> set:
 
 
 def adjustment_reason(count: dict, line: dict) -> str:
-    return (f"Stock count {count.get('count_no', '')}: counted {line['counted_qty']}, "
+    where = f" at {line['place']}" if line.get("place") else ""
+    return (f"Stock count {count.get('count_no', '')}: counted {line['counted_qty']}{where}, "
             f"the CRM showed {line['system_qty']}")

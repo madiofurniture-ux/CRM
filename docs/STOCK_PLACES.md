@@ -17,6 +17,13 @@ A stock item can be in more than one place: 6 dining chairs, 2 on display, 2 on 
   picker find an item on each floor it stands on (`lookup?floor=`, the floor chips come from every place) and show
   "2 Ground Floor · 2 1st Floor · 2 Warehouse" on the card. Stock value by location (Inventory analytics) counts
   the quantity at each place.
-- Items with no split behave exactly as before. Stock counts still find an item by its main Location and count its
-  whole quantity; counting a floor that holds only pieces of an item is not split yet.
+- **Stock counts by place** (docs/STOCK_FLOW.md "Stock counts"): a count for one floor or place lists every item that has
+  something there, an item kept in several places counted *at that place* (the line carries `place`; `system_qty` is the
+  quantity at it, not the whole stock). Approving posts the difference as an Adjustment and moves that place's piece
+  and the total together (`lifecycle.move_piece`): found 1 of the 2 listed on the Ground Floor, and the Ground Floor
+  piece becomes 1 and the total falls by 1, with nothing trimmed off another place. At the main Location the rest
+  follows the total. A piece that reaches 0 goes; a place found with stock not listed before is added. A count of
+  "Everywhere", and any item that is not split, counts the whole item as before. One open count per item still
+  applies, so two floors of the same chair are counted one after the other.
+- Items with no split behave exactly as before.
 - Not the Stock Ledger's `warehouse` field: that records which warehouse a movement was in (`Transfer` rows).

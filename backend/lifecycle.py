@@ -487,6 +487,39 @@ def stock_places(item: dict) -> list:
     return out + [{"location": p.get("location", ""), "qty": p.get("qty")} for p in pieces]
 
 
+def place_of(item: dict, wanted: str) -> str:
+    """The item's own spelling of the place `wanted` (its main location or one of its pieces), or "" if it is not there."""
+    key = _place_key(wanted)
+    for p in stock_places(item):
+        if _place_key(p["location"]) == key:
+            return p["location"]
+    return ""
+
+
+def qty_at(item: dict, place: str) -> float:
+    """How many of the item are at `place` (0 where it is not)."""
+    key = _place_key(place)
+    return round(sum(money(p["qty"]) for p in stock_places(item) if _place_key(p["location"]) == key), 3)
+
+
+def move_piece(item: dict, place: str, diff: float) -> list:
+    """The item's `places` after `diff` more (or fewer) are found at `place`. At the main location nothing changes (it
+    holds the rest, which follows the quantity); at another place that piece grows or shrinks, and goes when it
+    reaches 0; a piece not listed yet is added. Never below 0."""
+    key, out, hit = _place_key(place), [], False
+    for p in item.get("places") or []:
+        if _place_key(p.get("location")) == key:
+            hit = True
+            n = round(max(money(p.get("qty")) + diff, 0.0), 3)
+            if n > 0:
+                out.append({"location": p.get("location", ""), "qty": int(n) if n == int(n) else n})
+        else:
+            out.append({"location": p.get("location", ""), "qty": p.get("qty")})
+    if not hit and key != _place_key(item.get("location")) and diff > 0:
+        out.append({"location": normalize_location(place), "qty": int(diff) if diff == int(diff) else diff})
+    return out
+
+
 def in_place(item: dict, wanted: str) -> bool:
     """Is any of the item at `wanted` (main location or a piece elsewhere)? Case and spacing don't matter."""
     key = _place_key(wanted)
