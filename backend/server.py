@@ -31,7 +31,7 @@ from typing import Dict, List, Optional
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, UploadFile, File, Form, Header
 from fastapi.responses import JSONResponse, StreamingResponse, Response, FileResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError as PydanticValidationError
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -1353,7 +1353,8 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
               after_write=None, module: str = None, owner_field: str = None, on_create=None,
               normalize=None, redact=None, mask=None, personal: bool = False,
               list_filters: tuple = (), entity: str = None, after_delete=None,
-              admin_writes: bool = False, write_module: str = None, delete_guard=None, after_update=None):
+              admin_writes: bool = False, write_module: str = None, delete_guard=None, after_update=None,
+              lean_list=None):
     """`after_write`, when given, runs after a successful create/update with the
     saved document and the acting user — for side effects that must stay in
     lockstep with this collection's own writes (e.g. leads syncing a
@@ -1462,7 +1463,20 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             q = _merge_visibility(q, _division_clause(user, roles, module))
         if personal:
             q = _merge_visibility(q, personal_visibility_query(user, collection))
-        items = await db[collection].find(q, {"_id": 0}).sort(lc.list_order(collection)).to_list(3000)
+        if lean_list:
+            # (stages, row_fn): the list is read without its heaviest fields, which the database drops before the rows
+            # leave it (a stock list used to read every item's full-size pictures only to throw them away).
+            stages, row_fn = lean_list
+            try:
+                items = [row_fn(r) for r in await db[collection].aggregate(
+                    [{"$match": tenancy.scope(q, collection, user)}, *stages,
+                     {"$sort": dict(lc.list_order(collection))}, {"$limit": 3000}]).to_list(3000)]
+            except PyMongoError:
+                # Never let the faster read be the reason a list does not open: read the full rows as before.
+                logger.warning("lean list of %s failed; reading full rows", collection, exc_info=True)
+                items = await db[collection].find(q, {"_id": 0}).sort(lc.list_order(collection)).to_list(3000)
+        else:
+            items = await db[collection].find(q, {"_id": 0}).sort(lc.list_order(collection)).to_list(3000)
         if mask and mask_other:
             items = [mask(i) for i in items]
         return [redact(i, user) for i in items] if redact else items
@@ -3513,6 +3527,7 @@ async def normalize_floor(doc: dict, existing: dict | None, user: dict) -> None:
 
 
 INVENTORY_STATUSES = ("In Stock", "Display", "Sold", "Missing", "Reserved")
+NO_PICTURES = {"_id": 0, "images": 0, "image_url": 0}      # a projection for stock reads that never use the pictures
 MAX_DIMENSION_MM = 100_000  # 100 m — anything above is a typo, not furniture
 
 
@@ -4755,9 +4770,41 @@ async def _inventory_qty_to_ledger(before: dict, saved: dict, user: dict) -> Non
     await record_activity("stock_movement", move["id"], "create", user, after=move)
 
 
+# The Stock list sends a small thumbnail and the number of pictures, never the pictures (redact_inventory). These
+# stages work that out inside the database, so the full-size pictures (up to 8 per item, ~100 KB each) are not read
+# across the network and held in memory for every list view. Same results as redact_inventory gave from full rows.
+def _is_text(field: str, pattern: str) -> dict:
+    return {"$regexMatch": {"input": {"$ifNull": [field, ""]}, "regex": pattern}}
+
+
+INVENTORY_LEAN_STAGES = [
+    {"$addFields": {
+        "_pic_n": {"$size": {"$filter": {"input": {"$cond": [{"$isArray": "$images"}, "$images", []]}, "as": "i",
+                                          "cond": _is_text("$$i", "^data:image/")}}},
+        "_has_images": {"$isArray": "$images"},
+        "_main_data": _is_text("$image_url", "^data:"),
+        "_main_image": _is_text("$image_url", "^data:image/"),
+        "_plain_url": {"$cond": [_is_text("$image_url", "^data:"), "", {"$ifNull": ["$image_url", ""]}]}}},
+    {"$project": {"_id": 0, "images": 0, "image_url": 0}},
+]
+
+
+def _inventory_lean_row(row: dict) -> dict:
+    n, has_images, main_data = row.pop("_pic_n", 0), row.pop("_has_images", False), row.pop("_main_data", False)
+    main_image, plain = row.pop("_main_image", False), row.pop("_plain_url", "")
+    if has_images or main_data:
+        row["picture_count"] = min(picmod.MAX_PICTURES, n) or (1 if main_image else 0)
+        if main_data:
+            row["has_picture"] = True
+    if plain:
+        row["image_url"] = plain
+    return row
+
+
 make_crud(api, "inventory", "inventory", InventoryCreate, InventoryItem, module="inventory",
           normalize=normalize_inventory, redact=redact_inventory, entity="inventory",
-          after_write=_inventory_after_write, after_update=_inventory_qty_to_ledger)
+          after_write=_inventory_after_write, after_update=_inventory_qty_to_ledger,
+          lean_list=(INVENTORY_LEAN_STAGES, _inventory_lean_row))
 
 
 # ── Stock pictures: up to 8 per item, the first is the main one (pictures.py, docs/STOCK_PICTURES.md) ──
@@ -9281,7 +9328,7 @@ async def tally_ingest(payload: dict, x_tally_key: str = Header(default="")):
 
 
 async def _ingest_stock_items(records: list, user: dict, counts: dict, errors: list) -> None:
-    items = await db.inventory.find(tenancy.scope({}, "inventory", user), {"_id": 0}).to_list(50000)
+    items = await db.inventory.find(tenancy.scope({}, "inventory", user), NO_PICTURES).to_list(50000)
     by_sku = {i.get("sku"): i for i in items if i.get("sku")}
     by_name = {}
     for i in items:
@@ -11799,7 +11846,7 @@ async def dashboard_stats(user: dict = Depends(get_current_user)):
 async def data_health_report(user: dict = Depends(get_current_user)):
     await _require_any_permission(REPORT_MODULES, "view", user, company_wide=True)
     inventory, invoices, sales, leads = await asyncio.gather(
-        db.inventory.find(tenancy.scope({}, "inventory", user), {"_id": 0}).to_list(5000),
+        db.inventory.find(tenancy.scope({}, "inventory", user), NO_PICTURES).to_list(5000),
         db.invoices.find(tenancy.scope({}, "invoices", user), {"_id": 0}).to_list(5000),
         db.sales.find(tenancy.scope({}, "sales", user), {"_id": 0}).to_list(5000),
         db.leads.find(tenancy.scope({}, "leads", user), {"_id": 0}).to_list(5000),
@@ -11834,7 +11881,7 @@ async def command_centre_overview_route(user: dict = Depends(get_current_user)):
 @api.get("/analytics/inventory")
 async def inventory_analytics(user: dict = Depends(get_current_user)):
     await _require_permission("inventory", "view", user)
-    items = await db.inventory.find(tenancy.scope({}, "inventory", user), {"_id": 0}).to_list(5000)
+    items = await db.inventory.find(tenancy.scope({}, "inventory", user), NO_PICTURES).to_list(5000)
     see_names = _can_see_vendor_names(user)
     by_category = {}
     by_vendor = {}
