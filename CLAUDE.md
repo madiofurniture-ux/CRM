@@ -61,6 +61,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `docs/WHATSAPP.md` for exactly what's built vs. planned before assuming
   more exists (template messages, historical import and AI fields are still
   unbuilt).
+- Speak a lead (`docs/VOICE_LEAD.md`, Leads → Speak a lead, `/leads/voice`, `pages/VoiceLead.jsx`): the browser's speech-to-text (en / hi / te), then
+  `POST /voice/lead-draft` (`backend/voice_lead.py`: rules always, Claude too when `ANTHROPIC_API_KEY` is set; every value checked) gives a draft the person
+  corrects; the lead is made through the normal `POST /leads`. Audio files are not transcribed.
 - Finance: money requests (`backend/expenses.py`,
   `frontend/src/pages/MoneyRequests.jsx`) paid out of Cashbook wallets;
   visitor-to-profit lineage, Deal P&L and Company P&L
