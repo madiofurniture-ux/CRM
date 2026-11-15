@@ -48,21 +48,41 @@ const _cache = new Map(); // url -> { response, expiry }
 const cloneData = (d) => (typeof structuredClone === "function" ? structuredClone(d) : JSON.parse(JSON.stringify(d ?? null)));
 
 const rawGet = api.get.bind(api);
+// Requests already on their way, by url. Without this a screen whose parts all ask for the same thing at the same
+// moment (the Leads page asked for /notifications/templates 15 times at once, one per row) sent every one of them to
+// the server, because the cache above only fills when a response arrives. Callers that ask while it is in flight
+// share the one answer; each still gets its own copy of the data. `_generation` moves on with every write, so an
+// answer that was already on its way when something was saved is not kept as if it were fresh.
+const _inflight = new Map();
+let _generation = 0;
+const copyOf = (response) => ({ ...response, data: cloneData(response.data) });
 api.get = (url, config) => {
   if (config?.skipCache) return rawGet(url, config);
   const cached = _cache.get(url);
   if (cached) {
     if (Date.now() >= cached.expiry) {
+      const generation = _generation;
       rawGet(url, { ...config, background: true })
-        .then((response) => _cache.set(url, { response, expiry: Date.now() + CACHE_TTL_MS }))
+        .then((response) => { if (generation === _generation) _cache.set(url, { response, expiry: Date.now() + CACHE_TTL_MS }); })
         .catch(() => {}); // stale data is still shown; a failed refresh just tries again next visit
     }
-    return Promise.resolve({ ...cached.response, data: cloneData(cached.response.data) });
+    return Promise.resolve(copyOf(cached.response));
   }
-  return rawGet(url, config).then((response) => {
-    _cache.set(url, { response, expiry: Date.now() + CACHE_TTL_MS });
+  // Only a plain read is shared: one with its own params, headers, type or abort signal is its own request.
+  const shareable = !config || !(config.params || config.responseType || config.signal || config.headers);
+  const joined = shareable ? _inflight.get(url) : null;
+  if (joined) return joined.then(copyOf);
+  const generation = _generation;
+  const request = rawGet(url, config).then((response) => {
+    if (generation === _generation) _cache.set(url, { response, expiry: Date.now() + CACHE_TTL_MS });
     return response;
   });
+  if (shareable) {
+    _inflight.set(url, request);
+    const done = () => { if (_inflight.get(url) === request) _inflight.delete(url); };
+    request.then(done, done);
+  }
+  return request.then(copyOf);
 };
 
 for (const method of ["post", "put", "patch", "delete"]) {
@@ -73,6 +93,8 @@ for (const method of ["post", "put", "patch", "delete"]) {
       // leads, converting a quotation creates an order and a project. So a
       // write clears every cached read, not just its own resource's.
       _cache.clear();
+      _inflight.clear();
+      _generation += 1;
       return response;
     });
 }

@@ -53,3 +53,49 @@ not a minute. In Render → madio-crm-api → Metrics, HTTP latency and instance
 It runs the real FastAPI app on an in-memory database with every collection call counted, signs in as an administrator
 and opens the common screens twice (the second visit is what a person sees after the first). Reads per screen after this
 release: lists 2, Alerts 5, Lead follow-ups 4, Daily Planner about 20 (in parallel).
+
+
+# Second look (2026-11-16)
+
+Live metrics for `madio-crm-api` (Render, plan **free**, region **Oregon**) for the 42 hours to 16 Nov:
+
+- **About 17 different server instances in 42 hours**: the server went to sleep and woke again roughly every 2 to 3 hours,
+  and every wake is a cold start (up to a minute) for whoever opens the CRM first.
+- **CPU is not the problem on average** (about 0.004 of the 0.15 CPU in use). It is the **cold starts and the distance**.
+- **Memory touched 510 MB of the 512 MB limit** on 14 Nov (07:00), otherwise 160 to 250 MB. A server at its memory limit
+  is restarted by Render, which looks like another sleep. The likeliest cause is the Stock list (below).
+- Render's HTTP latency and request logs are empty on the free plan, so per-request times can't be read there.
+
+What a screen costs, measured on the app (calls made when a page is opened; every call is a trip to Oregon):
+
+| Screen | Before | After this release |
+|---|---|---|
+| Leads | 33 | 19 |
+| Quotations | 28 | 14 |
+| Others | 12 to 17 | unchanged |
+
+## What changed in the code
+
+1. **Identical requests made at the same moment are sent once** (`frontend/src/lib/api.js`). The cache only filled when an
+   answer arrived, so a screen whose parts all asked for the same thing together sent every request (Leads asked for
+   `/notifications/templates` 15 times, one per row; Quotations 14 extra). Now a read already on its way is shared, each
+   caller keeps its own copy of the data, a failure reaches everyone waiting and is not kept, and an answer that was
+   already on its way when something was saved is not cached as fresh.
+2. **The Stock list no longer reads every item's full-size pictures** (`INVENTORY_LEAN_STAGES` in `server.py`,
+   `make_crud(lean_list=)`). It used to read up to 8 pictures of about 100 KB per item out of the database and hold them in
+   memory, then discard them and send a small thumbnail. The database now drops them first and works out the picture
+   count and flag itself (same result as `redact_inventory`, tested row for row). If the database ever refuses that
+   read the list falls back to the old one. The stock analytics, data-health report and Tally stock refresh skip pictures
+   too (`NO_PICTURES`).
+3. **The sign-in screen wakes the server** while the person types (`pages/Login.jsx`), so the sign-in itself is not the one
+   that waits.
+
+## Still the biggest wins, and only the owner can do them
+1. **Render plan: Starter or higher** (always on, no cold starts, no 15-minute sleep). Free stopgap: UptimeRobot (free)
+   opening `https://madio-crm-api.onrender.com/api/` every 5 minutes during working hours.
+2. **API and database in the same region, near Hyderabad** (Render Singapore; Atlas AWS Singapore or Mumbai). Where the
+   Atlas cluster is was not visible from here. If it is not next to the API, every database read inside a request pays the
+   distance again.
+3. **Every full page load makes about 12 shell calls** (profile, tenant, Roles, attendance, guide, linked accounts,
+   presence, reminders, custom fields…), each a trip to Oregon. Combining them into one call, or running the ones the screen
+   does not need until it has drawn, is the next code step.

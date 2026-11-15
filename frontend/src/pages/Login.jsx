@@ -74,6 +74,9 @@ export default function Login() {
 
   // A new sign-in opens Start here again for sales logins (App.js Home).
   useEffect(() => { try { sessionStorage.removeItem("madio:start-shown"); } catch { /* storage blocked */ } }, []);
+  // The server sleeps when nobody has used it for a while and takes up to a minute to wake. Asking it to wake as the
+  // sign-in screen opens lets that happen while the person types, so the sign-in itself is not the one that waits.
+  useEffect(() => { api.get("/", { skipCache: true, background: true }).catch(() => {}); }, []);
   useEffect(() => {
     if (user) nav(user.must_set_password ? "/" : (loc.state?.from || "/"), { replace: true });
   }, [user, nav, loc.state]);
