@@ -3583,6 +3583,19 @@ async def normalize_inventory(doc: dict, existing: dict | None, user: dict) -> N
 
     for field, label in (("qty", "Quantity"), ("cost", "Cost"), ("mrp", "MRP")):
         _inv_num(doc, field, label)
+    if any(f in doc for f in ("places", "qty", "location")):
+        # Pieces kept in other places: tidied, and never more than is in stock (docs/STOCK_PLACES.md).
+        main = doc["location"] if doc.get("location") is not None else (existing or {}).get("location", "")
+        qty = doc["qty"] if doc.get("qty") is not None else (existing or {}).get("qty", 0)
+        if "places" in doc:
+            try:
+                doc["places"] = lc.clean_places(doc.get("places"), main, qty)
+            except ValueError as err:
+                raise HTTPException(status_code=400, detail=str(err))
+        elif (existing or {}).get("places"):
+            kept = lc.trim_places(lc.clean_places(existing["places"], main), qty)
+            if kept != existing["places"]:
+                doc["places"] = kept
     for field in ("width_mm", "height_mm", "depth_mm"):
         _inv_num(doc, field, field.split("_")[0].title())
         v = doc.get(field)
@@ -6915,8 +6928,13 @@ async def record_manufacturer_payment(order_id: str, payload: ManufacturerPaymen
 # and never changes it.
 async def _bump_item_qty(sku: str, delta: float, user: dict) -> None:
     if sku and delta:
-        await db.inventory.update_one(tenancy.scope({"sku": sku}, "inventory", user),
-                                      {"$inc": {"qty": round(delta, 3)}})
+        item = await db.inventory.find_one_and_update(
+            tenancy.scope({"sku": sku}, "inventory", user), {"$inc": {"qty": round(delta, 3)}},
+            projection={"_id": 0, "id": 1, "qty": 1, "places": 1}, return_document=True)
+        # Stock fell below what the other places hold: take it off the main location's rest, then the pieces.
+        if item and item.get("places") and sum(lc.money(p.get("qty")) for p in item["places"]) > lc.money(item.get("qty")):
+            await db.inventory.update_one(tenancy.scope({"id": item["id"]}, "inventory", user),
+                                          {"$set": {"places": lc.trim_places(item["places"], item.get("qty"))}})
 
 
 async def _stock_move_links(move: dict, user: dict) -> None:
@@ -7022,7 +7040,8 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
         if in_stock:
             clauses.append({"qty": {"$gt": 0}})
         if floor:
-            clauses.append({"location": {"$regex": f"^{re.escape(floor)}$", "$options": "i"}})
+            rx = {"$regex": f"^{re.escape(floor)}$", "$options": "i"}
+            clauses.append({"$or": [{"location": rx}, {"places.location": rx}]})
         if division:
             # Items from before per-division tagging (no Division field on the Inventory form) carry no
             # division and are shown to every division; one explicitly tagged for another is left out.
@@ -7079,6 +7098,7 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
         **pos.get(i.get("sku"), lc.stock_position(i.get("qty"), 0)),
         "tally_qty": i.get("tally_qty"), "vendor_code": i.get("vendor_code", ""),
         "location": i.get("location", ""),
+        **({"places": lc.stock_places(i)} if i.get("places") else {}),
         **({"thumb": i.get("thumb", "")} if thumbs else {}),
         # Supplier names are admin/accountant only; the vendor code is shown to everyone.
         **({"vendor": i.get("vendor", "")} if see_vendor else {}),
@@ -7126,13 +7146,14 @@ async def inventory_lookup_facets(division: str = "", user: dict = Depends(get_c
     cats, vendors, colours, floors, places = set(), {}, set(), set(), {}
     async for i in db.inventory.find(tenancy.scope(inv_query, "inventory", user),
                                      {"_id": 0, "category": 1, "vendor_code": 1, "vendor": 1, "material_finish": 1,
-                                      "location": 1}):
-        loc = lc.normalize_location(i.get("location") or "")
-        if loc == "Ground Floor" or re.fullmatch(r"\d+(st|nd|rd|th) Floor", loc):
-            floors.add(loc)
-        elif _is_place(loc):
-            # One place however it was typed ("Showroom", "showroom"); shown as its most common spelling.
-            places.setdefault(loc.casefold(), Counter())[loc] += 1
+                                      "location": 1, "places": 1}):
+        for loc in [lc.normalize_location(i.get("location") or ""),
+                    *(lc.normalize_location(p.get("location") or "") for p in i.get("places") or [])]:
+            if loc == "Ground Floor" or re.fullmatch(r"\d+(st|nd|rd|th) Floor", loc):
+                floors.add(loc)
+            elif _is_place(loc):
+                # One place however it was typed ("Showroom", "showroom"); shown as its most common spelling.
+                places.setdefault(loc.casefold(), Counter())[loc] += 1
         if (i.get("category") or "").strip():
             cats.add(i["category"].strip())
         code = (i.get("vendor_code") or "").strip()
@@ -11816,7 +11837,9 @@ async def inventory_analytics(user: dict = Depends(get_current_user)):
         value = (item.get("mrp") or 0) * (item.get("qty") or 0)
         by_category[cat] = by_category.get(cat, 0) + value
         by_vendor[vendor] = by_vendor.get(vendor, 0) + value
-        by_location[loc] = by_location.get(loc, 0) + value
+        for place in lc.stock_places(item):           # an item in several places counts at each, by its quantity there
+            ploc = place["location"] or "Unknown"
+            by_location[ploc] = by_location.get(ploc, 0) + (item.get("mrp") or 0) * lc.money(place["qty"])
         by_status[status] = by_status.get(status, 0) + 1
 
     def top(d, n=10):

@@ -258,7 +258,11 @@ export default function StoreWalk() {
                   {r.thumb ? <img src={r.thumb} alt="" loading="lazy" className="w-full h-full object-cover" />
                     : <Package size={26} className="text-[var(--color-text-muted,#9ca3af)]" aria-hidden="true" />}
                   {n > 0 && <span className="absolute top-1.5 right-1.5 min-w-[22px] h-[22px] px-1 rounded-full bg-[var(--color-primary,#2563eb)] text-white text-xs font-bold grid place-items-center">{n}</span>}
-                  {r.location && !floor && !r.virtual && <span className="absolute bottom-1.5 left-1.5 text-[10px] px-1.5 py-0.5 rounded bg-black/60 text-white">{r.location}</span>}
+                  {!r.virtual && (r.places?.length > 0 || (r.location && !floor)) && (
+                    <span className="absolute bottom-1.5 left-1.5 right-1.5 text-[10px] px-1.5 py-0.5 rounded bg-black/60 text-white leading-snug" data-testid={`walk-places-${r.sku}`}>
+                      {r.places?.length > 0 ? r.places.map((p) => `${p.qty} ${p.location}`).join(" · ") : r.location}
+                    </span>
+                  )}
                   {r.virtual && <span className="absolute bottom-1.5 left-1.5 text-[10px] px-1.5 py-0.5 rounded bg-black/60 text-white">Made to order</span>}
                 </div>
                 <div className="p-2">

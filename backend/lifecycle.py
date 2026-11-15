@@ -422,6 +422,77 @@ def normalize_location(value: str) -> str:
     return f"{n}{suffix} Floor"
 
 
+# ------------------------------------------------- one item, several places
+# An item's `location` is where most of it is; `places` lists the pieces somewhere else
+# ([{location, qty}]: 2 on display, 2 on the floor, the rest in the godown). The rest, qty minus the pieces, is
+# at the main `location`, so the places can never add up to more than what is in stock (docs/STOCK_PLACES.md).
+MAX_PLACES = 12
+
+
+def _place_key(value) -> str:
+    return " ".join(str(normalize_location(value) or "").casefold().split())
+
+
+def clean_places(places, main_location: str = "", qty=None) -> list:
+    """The pieces kept elsewhere, tidied: each place spelt as floors are (normalize_location), a place named twice
+    added up, a blank place, a zero quantity and a piece at the main location (that is just "the rest") dropped.
+    Raises ValueError for a bad quantity, too many places, or pieces that add up to more than `qty`."""
+    if places in (None, ""):
+        return []
+    if not isinstance(places, (list, tuple)):
+        raise ValueError("Places must be a list.")
+    main, merged = _place_key(main_location), {}
+    for p in places:
+        p = p if isinstance(p, dict) else getattr(p, "model_dump", lambda: {})()
+        name = " ".join(str(normalize_location(p.get("location") or "")).split())[:80]
+        try:
+            n = round(float(p.get("qty") or 0), 3)
+        except (TypeError, ValueError):
+            raise ValueError("Each place needs a quantity that is a number.")
+        if n != n or n < 0:
+            raise ValueError("A place's quantity cannot be negative.")
+        if not name or n == 0 or _place_key(name) == main:
+            continue
+        key = _place_key(name)
+        place = merged.setdefault(key, {"location": name, "qty": 0.0})
+        place["qty"] = round(place["qty"] + n, 3)
+    out = [{"location": v["location"], "qty": int(v["qty"]) if v["qty"] == int(v["qty"]) else v["qty"]} for v in merged.values()]
+    if len(out) > MAX_PLACES:
+        raise ValueError(f"An item can be in at most {MAX_PLACES} other places.")
+    total = sum(p["qty"] for p in out)
+    if qty is not None and total > money(qty) + 1e-9:
+        raise ValueError(f"The places add up to {total:g}, but only {money(qty):g} are in stock.")
+    return out
+
+
+def trim_places(places: list, qty) -> list:
+    """Pieces after the stock fell to `qty` (a sale, an issue): the main location's rest goes first, then pieces
+    from the end of the list, so the places never add up to more than is in stock."""
+    left, out = max(money(qty), 0.0), []
+    for p in places or []:
+        take = min(money(p.get("qty")), left)
+        left = round(left - take, 3)
+        if take > 0:
+            out.append({"location": p.get("location", ""), "qty": int(take) if take == int(take) else take})
+    return out
+
+
+def stock_places(item: dict) -> list:
+    """Where an item is, every place with its quantity: the main location with the rest, then the other pieces.
+    An item with no places is simply [{location, qty}]."""
+    qty, pieces = money(item.get("qty")), [p for p in (item.get("places") or []) if money(p.get("qty")) > 0]
+    rest = round(qty - sum(money(p.get("qty")) for p in pieces), 3)
+    main = str(item.get("location") or "").strip()
+    out = [{"location": main, "qty": int(rest) if rest == int(rest) else rest}] if (rest > 0 or not pieces) else []
+    return out + [{"location": p.get("location", ""), "qty": p.get("qty")} for p in pieces]
+
+
+def in_place(item: dict, wanted: str) -> bool:
+    """Is any of the item at `wanted` (main location or a piece elsewhere)? Case and spacing don't matter."""
+    key = _place_key(wanted)
+    return key == _place_key(item.get("location")) or any(_place_key(p.get("location")) == key for p in item.get("places") or [])
+
+
 def _next_dated_id(items: Iterable[dict], field: str, tag: str) -> str:
     prefix = f"{tag}-{yymm()}-"
     return f"{prefix}{_max_suffix(items, field, prefix) + 1:03d}"

@@ -15,6 +15,7 @@ import StockPictures from "@/components/stock/StockPictures";
 import BulkPicturesDialog from "@/components/stock/BulkPicturesDialog";
 import StockDocumentDialog from "@/components/stock/StockDocumentDialog";
 import StockCategoriesDialog from "@/components/stock/StockCategoriesDialog";
+import PlacesEditor, { placesTotal, stockPlaces } from "@/components/stock/PlacesEditor";
 import PicklistSelect from "@/components/PicklistSelect";
 import CurrencyInput from "@/components/CurrencyInput";
 
@@ -118,6 +119,18 @@ function locationBadge(location) {
   return <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full shrink-0" style={{ background: hit.color }} />{loc} <span className="text-[10px] text-[var(--ink-3)]">({hit.code})</span></span>;
 }
 
+// One badge for an item in one place; for an item split across places, each with how many are there.
+function placesBadges(item) {
+  if (!(item.places || []).length) return locationBadge(item.location);
+  return (
+    <span className="inline-flex flex-col gap-0.5" data-testid="item-places">
+      {stockPlaces(item).map((p) => (
+        <span key={p.location} className="inline-flex items-center gap-1"><b className="font-mono">{p.qty}</b>× {locationBadge(p.location)}</span>
+      ))}
+    </span>
+  );
+}
+
 function EmptyNote({ total, filtersOn, onClear }) {
   if (!total) return "No inventory items";
   if (!filtersOn) return "No inventory items";
@@ -175,7 +188,7 @@ export default function Inventory() {
     sku: "", name: "", category: "", vendor_id: "", vendor: "", vendor_code: "", model_no: "",
     qty: 1, cost: 0, mrp: 0, margin: 0, status: "In Stock", location: "", image_url: "",
     width_mm: "", height_mm: "", depth_mm: "", dimension_unit: "mm", material_finish: "", dimensions: "",
-    price_tiers: [],
+    price_tiers: [], places: [],
   };
   const [form, setForm] = useState(empty);
 
@@ -201,7 +214,7 @@ export default function Inventory() {
       status: item.status || "In Stock", location: item.location || "", image_url: item.image_url || "",
       width_mm: item.width_mm ?? "", height_mm: item.height_mm ?? "", depth_mm: item.depth_mm ?? "",
       dimension_unit: item.dimension_unit || "mm", material_finish: item.material_finish || "", dimensions: item.dimensions || "",
-      price_tiers: item.price_tiers || [],
+      price_tiers: item.price_tiers || [], places: item.places || [],
     });
     setEditingId(item.id);
     setShow(true);
@@ -246,7 +259,7 @@ export default function Inventory() {
   // Locations come from the data plus the tenant's own Floor records — this
   // app has no fixed warehouse list, floors are configurable on Stock Ledger.
   const locations = useMemo(() => Array.from(new Set([
-    ...rows.map((r) => r.location).filter(Boolean),
+    ...rows.flatMap((r) => [r.location, ...(r.places || []).map((p) => p.location)]).filter(Boolean),
     ...floors.map((f) => f.name),
   ])).sort(), [rows, floors]);
 
@@ -256,7 +269,7 @@ export default function Inventory() {
       (fStatus === "All" || r.status === fStatus) &&
       (fDiv === "All" || (r.division || "") === fDiv) &&
       (fCat === "All" || (fCat === NO_CATEGORY ? !(r.category || "").trim() : (r.category || "").trim() === fCat)) &&
-      (fLoc === "All" || (r.location || "") === fLoc) &&
+      (fLoc === "All" || (r.location || "") === fLoc || (r.places || []).some((p) => p.location === fLoc)) &&
       (!q || (r.name || "").toLowerCase().includes(q) || (r.sku || "").toLowerCase().includes(q) ||
         (r.model_no || "").toLowerCase().includes(q) || vendorLabel(r).toLowerCase().includes(q))
     );
@@ -300,6 +313,8 @@ export default function Inventory() {
     if (!form.sku.trim() || !form.name.trim()) { toast.error("SKU and Name are required"); return; }
     if (!editingId && !form.vendor_code.trim()) { toast.error("Vendor code is required for new items"); return; }
     if ((form.qty ?? 0) < 0 || (form.mrp ?? 0) < 0 || (showCost && (form.cost ?? 0) < 0)) { toast.error("Qty and prices cannot be negative"); return; }
+    if ((form.places || []).some((p) => !p.location || !(Number(p.qty) > 0))) { toast.error("Give every other place a name and a quantity, or remove it"); return; }
+    if (placesTotal(form.places) > (Number(form.qty) || 0)) { toast.error(`The places add up to ${placesTotal(form.places)}, but only ${form.qty} are in stock`); return; }
     if (showCost && form.cost > 0 && form.mrp > 0 && form.mrp < form.cost &&
         !window.confirm("MRP is below the landing cost — this item would sell at a loss. Save anyway?")) return;
     const unit = form.dimension_unit || "mm";
@@ -447,7 +462,7 @@ export default function Inventory() {
                   {dimsLabel(i) && <div className="text-[11px] text-[var(--ink-3)] mt-2">{dimsLabel(i)}</div>}
                   <div className="mt-auto pt-2 border-t border-[var(--border-light)] flex items-center justify-between gap-2 text-[11px] text-[var(--ink-3)]">
                     <span className="truncate">{vendorLabel(i)}</span>
-                    <span className="shrink-0">{locationBadge(i.location)}</span>
+                    <span className="shrink-0">{placesBadges(i)}</span>
                   </div>
                 </div>
               </div>
@@ -492,7 +507,7 @@ export default function Inventory() {
                       <td className="px-4 py-3 text-right font-mono font-semibold">{inrFull(i.mrp)}</td>
                       {seesCost && <td className="px-4 py-3 text-right font-mono text-[var(--moss)]">{i.margin?.toFixed(0)}%</td>}
                       <td className="px-4 py-3"><StageBadge stage={i.status} /></td>
-                      <td className="px-4 py-3 text-[var(--ink-2)] text-xs">{locationBadge(i.location)}</td>
+                      <td className="px-4 py-3 text-[var(--ink-2)] text-xs">{placesBadges(i)}</td>
                       <td className="px-4 py-3 text-[var(--ink-3)] text-xs whitespace-nowrap">{dimsLabel(i).replace(" (W×H×D)", "") || "—"}</td>
                       <td className="px-2 py-3">
                         <button
@@ -588,6 +603,8 @@ export default function Inventory() {
                   <div className="text-[11px] text-[var(--ink-3)] mt-1">No floors yet — create one on the Master Data page.</div>
                 )}
               </div>
+              <PlacesEditor location={form.location} qty={form.qty} places={form.places} options={floors.map((f) => f.name)}
+                            onChange={(places) => setForm((f) => ({ ...f, places }))} />
               <div className="col-span-2 grid grid-cols-4 gap-3 items-end">
                 <F l={`Width (${form.dimension_unit})`} t="number" v={toDisplay(form.width_mm, form.dimension_unit)}
                    oc={(v) => setForm({ ...form, width_mm: v })} t2="if-width" />

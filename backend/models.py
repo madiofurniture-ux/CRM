@@ -589,7 +589,10 @@ class InventoryBase(BaseModel):
     price_tiers: List[dict] = Field(default_factory=list)   # [{min_qty, price}] — quantity price breaks, MRP basis
     margin: float = 0
     status: str = "In Stock"  # In Stock / Display / Sold / Missing / Reserved
-    location: Optional[str] = "Warehouse"
+    location: Optional[str] = "Warehouse"     # where most of it is; the rest of the quantity (see `places`) is here
+    # Pieces kept somewhere else: [{location, qty}], e.g. 2 on display, 2 on the floor, the rest in the godown
+    # (lifecycle.clean_places keeps them tidy and never above `qty`). docs/STOCK_PLACES.md
+    places: List[dict] = Field(default_factory=list)
     image_url: Optional[str] = ""
     vendor_code: Optional[str] = ""
     division: Optional[str] = ""  # Division.slug, for the price-tag's division logo/brand color
