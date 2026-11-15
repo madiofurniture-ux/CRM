@@ -268,6 +268,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   photo into a preview of stock items (code, name, category, picture, qty, landing cost, MRP = landing × catalogue markup), then
   creates the ticked ones and puts their quantities on the shelf (`POST /inventory/import-document/read|apply`, same reader and
   `_stock_item_from_po` as Receive goods; no PO). Not for goods already on a PO (use Receive goods). `StockDocumentDialog`.
+- Stock in several places (`docs/STOCK_PLACES.md`): an item's `location` holds the rest and `places` [{location, qty}] the pieces kept elsewhere
+  (`lifecycle.clean_places` / `trim_places` / `stock_places`; never more than `qty`, trimmed when stock falls in `_bump_item_qty`); the lookup floor
+  filter, facets, Inventory filter and location analytics follow every place. `components/stock/PlacesEditor.jsx`.
 - Stock categories (`docs/STOCK_CATEGORIES.md`): Inventory filters by division / status / category (with counts and "No category") /
   location; Inventory → Fix categories (admin) lists items with no category, a model name in its place, or a name that reads as
   another category, each with a suggestion in the company's own names (`backend/stock_categories.py`: `suggest`, `own_name`,
