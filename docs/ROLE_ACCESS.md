@@ -59,3 +59,7 @@ Under the permission grid, for administrators (`components/AccessPanel.jsx`, `ba
   It never adds, removes or renames an account, never changes administrator / user, and leaves Roles made since.
 
 Reception: the walk-in form's "Attended by" list no longer depends on the Architects or Leads grant.
+
+**Finding it:** the header of Roles & Permissions has **Back up now** (one click, keeps a copy straight away) and **People &
+access** (jumps to the panel). The panel itself, with the access check and the list of backups to download or put back,
+is at the bottom of that page, under the permissions table.
