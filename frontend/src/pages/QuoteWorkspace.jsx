@@ -29,6 +29,7 @@ export default function QuoteWorkspace() {
   const [ws, setWs] = useState(null);
   // Preview first: the quotation is shown as it will print, then saved as a PDF or an Excel workbook.
   const [exporting, setExporting] = useState(false);
+  const [attachRefresh, setAttachRefresh] = useState(0);
   const [loadError, setLoadError] = useState(false);
   const [pipeline, setPipeline] = useState(null);
   const [tab, setTab] = useState("lines");
@@ -272,7 +273,9 @@ export default function QuoteWorkspace() {
         } />
       {exporting && (
         <PdfPreviewModal path={`/quotes/${id}/pdf`} excelPath={`/quotes/${id}/xlsx`}
-                         filename={`Quotation ${q.display_no || q.quote_no || id}`} onClose={() => setExporting(false)} />
+                         filename={`Quotation ${q.display_no || q.quote_no || id}`}
+                         saveTo={{ entity_type: "quote", entity_id: q.id, category: "Quotation" }}
+                         onSaved={() => setAttachRefresh((n) => n + 1)} onClose={() => setExporting(false)} />
       )}
       <div className="p-3 sm:p-6 space-y-4" data-testid="quote-workspace">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
@@ -448,7 +451,7 @@ export default function QuoteWorkspace() {
                           {l.sku && (
                             <div className="mt-1 flex items-center gap-1.5 text-[10px] text-[var(--ink-3)]" data-testid={`quote-line-sku-${l.id}`}>
                               <span className="font-mono">{l.sku}</span>
-                              <StockSplit split={splitById[l.id]} testId={`quote-line-stock-${l.id}`} />
+                              <StockSplit option={finish} split={splitById[l.id]} testId={`quote-line-stock-${l.id}`} />
                               <PriceHints line={l} item={stock[l.sku]} taxPct={q.tax_pct ?? 18} />
                             </div>
                           )}
@@ -580,7 +583,7 @@ export default function QuoteWorkspace() {
           />
         )}
 
-        {tab === "attachments" && <AttachmentPanel entity="quote" itemId={q.id} />}
+        {tab === "attachments" && <AttachmentPanel key={attachRefresh} entity="quote" itemId={q.id} />}
       </div>
     {gallery && <ProductGallery title="Add products by picture" onClose={() => setGallery(false)} onAdd={addFromGallery} testId="quote-gallery" division={q.division} />}
     </>
@@ -627,7 +630,7 @@ function LineCard({ line: l, mm, showMfg, markup, patchLine, removeLine, typolog
       {l.sku && (
         <div className="flex flex-wrap items-center gap-x-1.5 text-[10px] text-[var(--ink-3)]" data-testid={`quote-line-sku-${l.id}`}>
           <span className="font-mono">{l.sku}</span>
-          <StockSplit split={split} testId={`quote-line-stock-${l.id}`} />
+          <StockSplit option={finish} split={split} testId={`quote-line-stock-${l.id}`} />
           <PriceHints line={l} item={stockItem} taxPct={taxPct} />
         </div>
       )}

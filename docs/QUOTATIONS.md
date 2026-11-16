@@ -121,6 +121,16 @@ print, with **Download PDF** and **Download Excel** in the same window (`compone
 - The PDF is the copy for the customer (logo, layout). The workbook is for the team's own working; it carries
   no logo.
 
+## MAP lines are "available options"; save the quotation as an attachment (2026-11-16)
+
+- **MAP (finish layout):** a line picked from the catalogue is one of the plaster / finish options on offer, not
+  stock, so the workspace shows a neutral "Available option" chip (`StockSplit option`) instead of "Not in stock · N to
+  order". The stock check itself and the other divisions are unchanged.
+- **Save to attachments:** the Preview / Export window (`PdfPreviewModal`, from the workspace and Quote Builder) has
+  "Save to attachments". It stores the PDF shown as a Document on the quotation (category Quotation, named
+  `Quotation <no> <date>.pdf`, so each save is its own copy) through the normal `POST /documents`; needs the
+  `documents` create grant. The Attachments tab refreshes.
+
 ## Totals follow the lines
 
 `_refresh_quote_totals` re-totals a line-priced quotation and stores the result:
