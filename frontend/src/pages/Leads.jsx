@@ -384,7 +384,6 @@ export default function Leads() {
   const save = async () => {
     if (saving) return;
     if (!form.first_name.trim()) return toast.error("First name is required");
-    if (!form.surname.trim()) return toast.error("Surname is required");
     if (!form.location.trim()) return toast.error("Location is required");
     if (!phoneCheck.valid) { toast.error(phoneCheck.message); return; }
     if (!form.check_with_manager && !form.phone.trim()) {
@@ -829,7 +828,7 @@ export default function Leads() {
                 <Fld l="First Name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="lf-first-name" />
               </div>
               <div className="relative">
-                <Fld l="Surname *" v={form.surname} oc={(v) => setForm({ ...form, surname: v })} t2="lf-surname" />
+                <Fld l="Surname" v={form.surname} oc={(v) => setForm({ ...form, surname: v })} t2="lf-surname" />
                 {showNameMatches && (
                   <div className="absolute z-20 mt-1 left-0 right-0 bg-white border border-[var(--color-border)] rounded-lg shadow-lg max-h-56 overflow-y-auto" data-testid="lf-name-matches">
                     {nameMatches.map((c) => (
