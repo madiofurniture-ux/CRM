@@ -4,7 +4,7 @@ import api, { formatApiError } from "@/lib/api";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
-import { Save, Plus, Trash2, Users } from "lucide-react";
+import { Save, Plus, Trash2, Users, History, ShieldCheck } from "lucide-react";
 import SalesAccessDialog from "@/components/SalesAccessDialog";
 import AccessPanel from "@/components/AccessPanel";
 
@@ -40,6 +40,19 @@ export default function RolesPermissions() {
   const [newName, setNewName] = useState("");
   const [salesAccess, setSalesAccess] = useState(false);
   const [accessVersion, setAccessVersion] = useState(0);     // bumps when Roles change, so the people panel re-reads
+  const [backingUp, setBackingUp] = useState(false);
+  // One click from the top of the page: keep a copy of the Roles and everyone's Role / team / pages (never a password).
+  const backUpNow = async () => {
+    if (backingUp) return;
+    setBackingUp(true);
+    try {
+      await api.post("/admin/access/backups", { reason: "Made by hand" });
+      toast.success("Backup kept. Download or put it back under Backups of Roles and accounts, at the bottom of this page.");
+      setAccessVersion((v) => v + 1);
+    } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't make the backup"); }
+    finally { setBackingUp(false); }
+  };
+  const goToPeople = () => document.getElementById("people-and-access")?.scrollIntoView({ behavior: "smooth", block: "start" });
 
   const load = async () => {
     const { data } = await api.get("/roles");
@@ -100,10 +113,20 @@ export default function RolesPermissions() {
     <>
       <Topbar title="Roles & Permissions" subtitle="Module access, per role"
         actions={(
-          <button type="button" className="btn-ghost text-sm" onClick={() => setSalesAccess(true)} data-testid="sales-access-open"
-            title="Let the sales team see everyone's sales records, and give them Stock, Catalogues and the WhatsApp Inbox">
-            <Users size={15} /><span className="hidden sm:inline">Open up sales access</span>
-          </button>
+          <>
+            <button type="button" className="btn-ghost text-sm disabled:opacity-60" onClick={backUpNow} disabled={backingUp} data-testid="roles-backup-now"
+              title="Keep a copy of the Roles and everyone's Role, team and pages (no passwords)">
+              <History size={15} /><span className="hidden sm:inline">{backingUp ? "Backing up…" : "Back up now"}</span>
+            </button>
+            <button type="button" className="btn-ghost text-sm" onClick={goToPeople} data-testid="roles-people-access"
+              title="Give a Role to people, check what each person can open, and see your backups">
+              <ShieldCheck size={15} /><span className="hidden sm:inline">People &amp; access</span>
+            </button>
+            <button type="button" className="btn-ghost text-sm" onClick={() => setSalesAccess(true)} data-testid="sales-access-open"
+              title="Let the sales team see everyone's sales records, and give them Stock, Catalogues and the WhatsApp Inbox">
+              <Users size={15} /><span className="hidden sm:inline">Open up sales access</span>
+            </button>
+          </>
         )} />
       {salesAccess && <SalesAccessDialog onClose={() => setSalesAccess(false)} onDone={async () => {
         // Show the widened grants (and never let a later Save write the old ones back).
@@ -204,7 +227,7 @@ export default function RolesPermissions() {
             </button>
           </div>
         )}
-        <div className="lg:col-start-2">
+        <div className="lg:col-start-2" id="people-and-access">
           <AccessPanel roleId={selectedId} roleName={name} version={accessVersion}
             onChanged={async () => { const { data } = await api.get("/roles", { skipCache: true }); setRoles(data); refreshRoles?.(); }} />
         </div>
