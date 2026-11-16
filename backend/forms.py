@@ -286,12 +286,12 @@ DEFAULTS = {
     "lead": {
         "sections": [("contact", "Contact"), ("requirement", "Requirement"), ("followup", "Follow-up"), ("notes", "Notes")],
         "fields": [
-            # first_name/surname/location are mandatory on Quick Add too, matching the full New Lead form — see
+            # first_name/location are mandatory on Quick Add too (surname is optional), matching the full New Lead form — see
             # models.LeadCreate for why they aren't hard-required at the model level (CSV import compatibility).
             # `name` stays on the config (the model still requires it, see model_required/"locked" in validate_config)
             # but hidden + auto-composed from first_name+surname, so the person never has to type it twice.
             ("name", "contact", False, {"auto": True, "default": "@compose:first_name+surname"}),
-            ("first_name", "contact", True, {"required": True}), ("surname", "contact", True, {"required": True}),
+            ("first_name", "contact", True, {"required": True}), ("surname", "contact", True),
             ("phone", "contact", True), ("check_with_manager", "contact", False,
                                          {"label": "Check with manager (phone not available yet)"}),
             ("division", "requirement", True),
