@@ -90,6 +90,7 @@ import flows as flowlib
 import analytics as an
 import analytics_plus as ap
 import voice_lead
+import lead_chat
 import expenses as ex
 import finance_lineage as fl
 from models import TallyConnectionUpdate
@@ -14194,7 +14195,7 @@ make_crud(api, "roles", "roles", RoleCreate, Role, admin_writes=True, normalize=
           after_write=_role_after_write, after_delete=_role_after_delete)
 
 
-# ---------- Speak a lead (voice_lead.py, docs/VOICE_LEAD.md) ----------
+# ---------- Lead assistant (lead_chat.py, voice_lead.py, docs/LEAD_ASSISTANT.md) ----------
 class VoiceLeadText(BaseModel):
     text: str = Field(min_length=1, max_length=voice_lead.MAX_TEXT)
     language: str = Field("", max_length=12)
@@ -14207,6 +14208,78 @@ async def voice_lead_draft(payload: VoiceLeadText, user: dict = Depends(get_curr
     await _require_permission("leads", "create", user)
     sources = ((await _picklists(user)).get("lead_sources") or {}).get("values") or []
     return await voice_lead.draft(payload.text, _ist_today(), list(sources), payload.language.strip())
+
+
+class AssistantTurn(BaseModel):
+    message: str = Field("", max_length=2000)
+    draft: dict = Field(default_factory=dict)
+    asking: str = Field("", max_length=20)
+    stage: str = Field("collecting", max_length=12)
+    extra_done: bool = False
+    language: str = Field("", max_length=12)
+
+
+@api.post("/assistant/chat")
+async def assistant_chat(payload: AssistantTurn, user: dict = Depends(get_current_user)):
+    """One turn of the lead assistant (lead_chat.py): gathers a lead by asking for what is missing, and answers "find a
+    lead" and "my follow-ups". Saves nothing: when the person confirms it answers `create: true` and the screen
+    makes the lead through POST /leads, so every lead rule still applies. Look-ups show only what the caller's Role
+    lets them see on the Leads and Tasks screens."""
+    roles = await _roles_for(user)
+    can_view, can_create = perm.can(user, roles, "leads", "view"), perm.can(user, roles, "leads", "create")
+    if not (can_view or can_create):
+        raise HTTPException(status_code=403, detail="Not permitted: view leads")
+    today = _ist_today()
+    sources = list(((await _picklists(user)).get("lead_sources") or {}).get("values") or [])
+    stage = payload.stage if payload.stage in ("collecting", "confirming") else "collecting"
+    asking = payload.asking if payload.asking in (*lead_chat.FIELDS, "extra", "change") else ""
+    draft = lead_chat.clean_draft(payload.draft, today, sources)
+    message = payload.message.strip()
+    intent = lead_chat.classify(message, stage, asking)
+    state = {"draft": draft, "asking": asking, "stage": stage, "extra_done": payload.extra_done, "quick": [], "create": False,
+             "intent": intent, "cards": []}
+
+    if intent == "help":
+        return {**state, "reply": lead_chat.HELP_TEXT, "quick": ["New lead", "My follow-ups today"]}
+    if intent == "followups":
+        if not perm.can(user, roles, "tasks", "view"):
+            return {**state, "reply": "Your Role can't see tasks, so I can't list follow-ups."}
+        rows = await db.tasks.find(
+            _merge_visibility(tenancy.scope({"assigned_to": user.get("name", ""), "done": {"$ne": True}}, "tasks", user),
+                              personal_visibility_query(user, "tasks")),
+            {"_id": 0, "title": 1, "due_date": 1, "priority": 1, "linked_entity_name": 1}).to_list(2000)
+        due = sorted(((lc.parse_date(r.get("due_date")), r) for r in rows if lc.parse_date(r.get("due_date")) and lc.parse_date(r.get("due_date")) <= today),
+                     key=lambda x: x[0])
+        if not due:
+            return {**state, "reply": "Nothing is due today and nothing is overdue. Nice and clear.", "quick": ["New lead"]}
+        lines = [f"• {r.get('title', '')}{' (' + r['linked_entity_name'] + ')' if r.get('linked_entity_name') else ''} — "
+                 f"{'due today' if d == today else f'{(today - d).days} day' + ('s' if (today - d).days != 1 else '') + ' overdue'}" for d, r in due[:8]]
+        more = f"\n…and {len(due) - 8} more." if len(due) > 8 else ""
+        return {**state, "reply": f"You have {len(due)} follow-up{'s' if len(due) != 1 else ''} due or overdue:\n" + "\n".join(lines) + more,
+                "quick": ["New lead"]}
+    if intent == "lookup":
+        if not can_view:
+            return {**state, "reply": "Your Role can't see leads, so I can't look one up."}
+        term = lead_chat.lookup_term(message)
+        rows = await _visible_rows(user, roles, "leads", "leads", "assigned_to",
+                                   {"_id": 0, "id": 1, "name": 1, "phone": 1, "stage": 1, "assigned_to": 1, "follow_up_date": 1, "division": 1})
+        found = lead_chat.match_leads(rows, term)
+        if not found:
+            return {**state, "reply": f"I couldn't find a lead matching \"{term}\" among the leads you can see.", "quick": ["New lead"]}
+        return {**state, "reply": f"I found {len(found)} lead{'s' if len(found) != 1 else ''} matching \"{term}\":", "cards": [
+            {k: l.get(k, "") for k in ("id", "name", "phone", "stage", "assigned_to", "follow_up_date", "division")} for l in found]}
+    if not can_create:
+        return {**state, "reply": "Your Role can see leads but can't create them. I can find a lead or list your follow-ups."}
+
+    async def extract(text: str) -> dict:
+        return (await voice_lead.draft(text, today, sources, payload.language.strip()))["draft"]
+
+    async def phone_exists(phone: str) -> bool:
+        return await db.leads.find_one(tenancy.scope({"phone": phone}, "leads", user), {"_id": 1}) is not None
+
+    result = await lead_chat.turn(message, draft, asking, stage, payload.extra_done, sources, today, language=payload.language,
+                                  phone_exists=phone_exists, extract=extract, intent=intent)
+    return {"cards": [], **result}
 
 
 @api.get("/voice/status")

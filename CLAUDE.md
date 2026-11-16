@@ -61,9 +61,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `docs/WHATSAPP.md` for exactly what's built vs. planned before assuming
   more exists (template messages, historical import and AI fields are still
   unbuilt).
-- Speak a lead (`docs/VOICE_LEAD.md`, Leads → Speak a lead, `/leads/voice`, `pages/VoiceLead.jsx`): the browser's speech-to-text (en / hi / te), then
-  `POST /voice/lead-draft` (`backend/voice_lead.py`: rules always, Claude too when `ANTHROPIC_API_KEY` is set; every value checked) gives a draft the person
-  corrects; the lead is made through the normal `POST /leads`. Audio files are not transcribed.
+- Lead assistant (`docs/LEAD_ASSISTANT.md`, Leads → Lead assistant, `/leads/assistant`, `pages/LeadAssistant.jsx`): a chat (typed or spoken; browser speech-to-text en / hi / te)
+  that gathers a lead by asking for what is missing, confirms, and also does "find a lead" and "my follow-ups". Each turn is `POST /assistant/chat` (`backend/lead_chat.py`;
+  stateless, draft re-checked; reading text via `backend/voice_lead.py`: rules always, Claude too when `ANTHROPIC_API_KEY` is set). It never saves: on yes the screen
+  makes the lead through the normal `POST /leads`. Audio files are not transcribed.
 - Finance: money requests (`backend/expenses.py`,
   `frontend/src/pages/MoneyRequests.jsx`) paid out of Cashbook wallets;
   visitor-to-profit lineage, Deal P&L and Company P&L

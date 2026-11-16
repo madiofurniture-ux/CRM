@@ -4,7 +4,7 @@ Nothing here saves anything. `draft()` reads the text with Claude when the compa
 switch as the vendor-document reader), falls back to plain rules when it is off or fails, and every value from either
 way goes through `clean()` before it is shown: a phone is ten digits starting 6-9, a division is one of ours, a
 follow-up date is today or later. Leads are then made through the normal Leads API, so every lead rule still applies.
-docs/VOICE_LEAD.md
+docs/LEAD_ASSISTANT.md
 """
 from __future__ import annotations
 
@@ -160,12 +160,12 @@ _WANTS = (r"\b(?:wants?|needs?|looking\s+for|interested\s+in|require[sd]?|enquir
 
 
 def find_requirement(text: str) -> str:
-    """What they want: the words after "wants" / "looking for" up to the next detail; else the first sentence."""
+    """What they want: the words after "wants" / "looking for" up to the next detail, else nothing (a note that says
+    no wish is not copied in whole: the chat would file a bare phone number as the requirement)."""
     m = re.search(_WANTS, text, re.I)
     if m and m.group(1).strip():
         return m.group(1).strip()[:300]
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip()]
-    return (sentences[0] if sentences else "")[:300]
+    return ""
 
 
 def by_rules(text: str, today: date, sources: list = ()) -> dict:
