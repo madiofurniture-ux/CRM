@@ -510,7 +510,7 @@ export default function Leads() {
         addLabel="Add Lead"
         actions={
           <>
-            {canCreate && <button onClick={() => navigate("/leads/voice")} className="px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-sm font-semibold hover:bg-[var(--color-surface-muted)] inline-flex items-center gap-1.5" data-testid="leads-speak"><Mic size={14} /> Speak a lead</button>}
+            {canCreate && <button onClick={() => navigate("/leads/assistant")} className="px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-sm font-semibold hover:bg-[var(--color-surface-muted)] inline-flex items-center gap-1.5" data-testid="leads-assistant"><Mic size={14} /> Lead assistant</button>}
             {canCreate && <button onClick={() => setQuickAdd(true)} className="px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-sm font-semibold hover:bg-[var(--color-surface-muted)]" data-testid="leads-quick-add">Quick add</button>}
             <button onClick={exportCsv} title="Export CSV" className="p-2 rounded-lg hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid="leads-export"><Download size={16} /></button>
             <button onClick={() => setShowImport(true)} title="Import CSV" className="p-2 rounded-lg hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid="leads-import-open"><Upload size={16} /></button>

@@ -1,4 +1,4 @@
-"""Speak a lead: text said aloud becomes a draft lead to check; nothing is saved (docs/VOICE_LEAD.md)."""
+"""Speak a lead: text said aloud becomes a draft lead to check; nothing is saved (docs/LEAD_ASSISTANT.md)."""
 import asyncio
 import sys
 from datetime import date
@@ -139,7 +139,8 @@ def test_the_route_reads_a_note_saves_nothing_and_needs_the_create_grant(api):
     ("He is looking for two UPVC windows, call him tomorrow.", "two UPVC windows"),
     ("Needs texture paint for the living room. Budget 50 thousand", "texture paint for the living room"),
     ("Interested in a king size bed", "a king size bed"),
-    ("Just visited the showroom today. Will think.", "Just visited the showroom today."),
+    ("Just visited the showroom today. Will think.", ""),                      # no wish stated: nothing is guessed
+    ("nine eight seven six five zero one two three four", ""),
 ])
 def test_the_requirement_is_what_they_want_not_the_whole_note(said, want):
     assert vl.find_requirement(said) == want

@@ -33,7 +33,7 @@ const WhatsAppInbox = lazy(() => import("@/pages/WhatsAppInbox"));
 const Analytics = lazy(() => import("@/pages/Analytics"));
 const SalesTracker = lazy(() => import("@/pages/SalesTracker"));
 const Leads = lazy(() => import("@/pages/Leads"));
-const VoiceLead = lazy(() => import("@/pages/VoiceLead"));
+const LeadAssistant = lazy(() => import("@/pages/LeadAssistant"));
 const Architects = lazy(() => import("@/pages/Architects"));
 const Inventory = lazy(() => import("@/pages/Inventory"));
 const InventoryAnalytics = lazy(() => import("@/pages/InventoryAnalytics"));
@@ -210,7 +210,7 @@ function App() {
           <Route path="/analytics" element={<ProtectedRoute page="analytics"><Layout><Analytics /></Layout></ProtectedRoute>} />
           <Route path="/sales-tracker" element={<ProtectedRoute page="analytics"><Layout><SalesTracker /></Layout></ProtectedRoute>} />
           <Route path="/leads" element={<ProtectedRoute page="leads"><Layout><Leads /></Layout></ProtectedRoute>} />
-          <Route path="/leads/voice" element={<ProtectedRoute page="leads"><Layout><VoiceLead /></Layout></ProtectedRoute>} />
+          <Route path="/leads/assistant" element={<ProtectedRoute page="leads"><Layout><LeadAssistant /></Layout></ProtectedRoute>} />
           <Route path="/architects" element={<ProtectedRoute page="architects"><Layout><Architects /></Layout></ProtectedRoute>} />
           <Route path="/inventory" element={<ProtectedRoute page="inventory"><Layout><Inventory /></Layout></ProtectedRoute>} />
           <Route path="/inventory/analytics" element={<ProtectedRoute page="inv-analytics"><Layout><InventoryAnalytics /></Layout></ProtectedRoute>} />
