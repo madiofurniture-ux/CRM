@@ -178,7 +178,6 @@ export default function Visitors() {
     if (saving) return;
     if (!phoneCheck.valid) { toast.error(phoneCheck.message); return; }
     if (!form.first_name.trim()) { toast.error(isCompany ? "Company name is required" : "First name is required"); return; }
-    if (!isCompany && !form.surname.trim()) { toast.error("Surname is required"); return; }
     if (!form.location.trim()) { toast.error("Location is required"); return; }
     setSaving(true);
     let { customer_id } = form;
@@ -385,7 +384,7 @@ export default function Visitors() {
               ) : (
                 <>
                   <Fld l="First Name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="vf-first-name" />
-                  <Fld l="Surname *" v={form.surname} oc={(v) => setForm({ ...form, surname: v })} t2="vf-surname" />
+                  <Fld l="Surname" v={form.surname} oc={(v) => setForm({ ...form, surname: v })} t2="vf-surname" />
                 </>
               )}
 
