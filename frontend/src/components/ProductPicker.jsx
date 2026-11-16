@@ -177,7 +177,13 @@ export function StockBadge({ item, qty = 0 }) {
 }
 
 /** A quotation line's stock (lib/useStockCheck): all from stock, or "2 in stock · 1 to order" in amber. */
-export function StockSplit({ split, testId }) {
+export function StockSplit({ split, testId, option = false }) {
+  // `option`: the line is one of a list of available options (MAP's plasters / finishes), not something held in
+  // stock, so there is no stock count to warn about.
+  if (option) {
+    return (<span data-testid={testId} title="One of the options available; not held as stock"
+      className="inline-block shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700">Available option</span>);
+  }
   if (!split) return null;
   const n = (x) => Number(Number(x).toFixed(3));
   const all = split.to_order <= 0;

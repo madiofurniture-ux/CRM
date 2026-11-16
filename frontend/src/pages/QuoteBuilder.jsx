@@ -541,6 +541,7 @@ export default function QuoteBuilder() {
       )}
       {showPdfPreview && quote && (
         <PdfPreviewModal path={`/quotes/${quote.id}/pdf`} excelPath={`/quotes/${quote.id}/xlsx`} filename={`Quotation ${quote.quote_no || quote.id}`}
+          saveTo={{ entity_type: "quote", entity_id: quote.id, category: "Quotation" }}
           onClose={() => setShowPdfPreview(false)} />
       )}
     </>

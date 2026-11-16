@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { X, FileDown, FileSpreadsheet } from "lucide-react";
+import { X, FileDown, FileSpreadsheet, Paperclip } from "lucide-react";
 import { toast } from "sonner";
-import api from "@/lib/api";
+import api, { formatApiError } from "@/lib/api";
+import { isoDateIST } from "@/lib/format";
+import { useAuth } from "@/context/AuthContext";
 import { downloadFile } from "@/lib/pdf";
 import useFocusTrap from "@/hooks/useFocusTrap";
 import { loadPdfJs } from "@/lib/pdfjs";
@@ -12,7 +14,9 @@ const safeName = (name) => String(name || "document").replace(/[\\/:*?"<>|]+/g, 
  * shows on a phone too, where a browser won't display a PDF inside a page), with the downloads as separate, explicit
  * actions. `path` is the API route (e.g. /quotes/{id}/pdf); `filename` is the suggested download name without an
  * extension; `excelPath`, when given, adds "Download Excel" for the same document as a workbook. */
-export default function PdfPreviewModal({ path, filename, excelPath = "", onClose }) {
+export default function PdfPreviewModal({ path, filename, excelPath = "", saveTo = null, onSaved, onClose }) {
+  const { canDo } = useAuth();
+  const [savingCopy, setSavingCopy] = useState(false);
   const [url, setUrl] = useState(null);
   const [error, setError] = useState(false);
   const [pages, setPages] = useState(0);
@@ -97,6 +101,26 @@ export default function PdfPreviewModal({ path, filename, excelPath = "", onClos
     finally { setSavingExcel(false); }
   };
 
+  // Keep this PDF on the record (`saveTo` = {entity_type, entity_id, category}): same private store and
+  // `documents` grant as any attachment, named with the date so each version stays distinct.
+  const saveCopy = async () => {
+    if (!url || savingCopy || !saveTo) return;
+    setSavingCopy(true);
+    try {
+      const blob = await (await fetch(url)).blob();
+      const form = new FormData();
+      form.append("entity_type", saveTo.entity_type);
+      form.append("entity_id", saveTo.entity_id);
+      form.append("category", saveTo.category || "Other");
+      form.append("file", new File([blob], `${safeName(filename)} ${isoDateIST(new Date())}.pdf`, { type: "application/pdf" }));
+      await api.post("/documents", form);
+      toast.success("Saved to attachments");
+      onSaved?.();
+    } catch (e) {
+      toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't save the PDF to attachments");
+    } finally { setSavingCopy(false); }
+  };
+
   return (
     <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center sm:p-4" onClick={onClose}>
       <div ref={trapRef} role="dialog" aria-modal="true" aria-labelledby="pdf-preview-title" data-testid="pdf-preview"
@@ -108,6 +132,11 @@ export default function PdfPreviewModal({ path, filename, excelPath = "", onClos
             <button onClick={download} disabled={!url} className="btn-primary text-sm disabled:opacity-50" data-testid="pdf-preview-download">
               <FileDown size={14} /> <span><span className="hidden sm:inline">Download </span>PDF</span>
             </button>
+            {saveTo && canDo("documents", "create") && (
+              <button onClick={saveCopy} disabled={!url || savingCopy} className="btn-ghost text-sm disabled:opacity-50" data-testid="pdf-preview-save">
+                <Paperclip size={14} /> <span>{savingCopy ? "Saving…" : <>Save<span className="hidden sm:inline"> to attachments</span></>}</span>
+              </button>
+            )}
             {excelPath && (
               <button onClick={downloadExcel} disabled={savingExcel} className="btn-ghost text-sm disabled:opacity-50" data-testid="pdf-preview-excel">
                 <FileSpreadsheet size={14} /> <span>{savingExcel ? "Building…" : <><span className="hidden sm:inline">Download </span>Excel</>}</span>
