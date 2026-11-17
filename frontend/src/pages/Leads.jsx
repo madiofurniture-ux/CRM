@@ -336,33 +336,6 @@ export default function Leads() {
     await updateStage(l, stage).catch(() => {});
   };
 
-  // Same filter as `filtered`, minus the stage check — the board's columns ARE the stage split,
-  // so narrowing to one stage first would leave every other column empty for no reason.
-  const boardRows = useMemo(() => {
-    const q = search.toLowerCase();
-    return applyColumns(rows.filter((r) => {
-      if (fDivision !== "All" && !divisionsOf(r).includes(fDivision)) return false;
-      const remarkText = [r.remarks || "", ...(r.remarks_history || []).map((e) => e.text || "")].join(" ").toLowerCase();
-      if (q && !(r.name || "").toLowerCase().includes(q) && !remarkText.includes(q)
-          && !String(r.phone || "").includes(q) && !String(r.email || "").toLowerCase().includes(q)
-          && !String(r.location || "").toLowerCase().includes(q)) return false;
-      for (const [key, val] of Object.entries(customFilters)) {
-        if (!val) continue;
-        if (String((r.custom_fields || {})[key] ?? "") !== String(val)) return false;
-      }
-      return true;
-    }));
-  }, [rows, search, fDivision, customFilters, applyColumns]);
-
-  const [dragId, setDragId] = useState(null);
-  const onBoardDrop = async (stage) => {
-    if (!dragId || !canEdit) { setDragId(null); return; }
-    const l = rows.find((x) => x.id === dragId);
-    setDragId(null);
-    if (!l || l.stage === stage) return;
-    await updateStage(l, stage).catch(() => {});
-  };
-
   const today = todayIST();
 
   const openNew = () => { setEditing(null); setForm(empty); setArchDraft(null); setAbandonPrompt(false); setShow(true); };
