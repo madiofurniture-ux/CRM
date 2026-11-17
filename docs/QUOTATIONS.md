@@ -131,6 +131,17 @@ print, with **Download PDF** and **Download Excel** in the same window (`compone
   `Quotation <no> <date>.pdf`, so each save is its own copy) through the normal `POST /documents`; needs the
   `documents` create grant. The Attachments tab refreshes.
 
+## MAP: GST shown in rupees, total includes it; Excel carries the logo (2026-11-17)
+
+- MAP's totals now read Sub Total → Less : Discount → Taxable Value → H & T Charges → **Total Before GST** →
+  **GST (18%)** in rupees (on the value + H & T, `tax_transport`) → **GRAND TOTAL (INCL. GST)**, the same figure as the
+  order value and the payment schedule. It used to print "GST (18%) Extra" with no amount and a grand total without it, so
+  the PDF and Excel disagreed with the schedule beneath them. A few paise of rounding are not printed as a row.
+- The standard GST term for MAP now reads "GST (18%) is shown above and included in the grand total." (the earlier
+  wording is `gst_term_legacy`, so a rate change restates it; `quote_pdf.print_terms` prints the earlier wording of an
+  older quotation in the new words so it never contradicts the totals).
+- The Excel workbook has the division logo at the top (row 1, the file the PDF prints), as the PDF has.
+
 ## Totals follow the lines
 
 `_refresh_quote_totals` re-totals a line-priced quotation and stores the result:

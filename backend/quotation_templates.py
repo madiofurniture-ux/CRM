@@ -308,12 +308,13 @@ COMPANY_PRESETS = {
             ],
         },
         # Terms as on MADIO's MAP quotations (e.g. AF-2610-178, Oct 2026).
-        # GST is quoted extra: GRAND TOTAL = areas + H & T, "GST (18%) Extra"
-        # (AF-2610-178). The order value the CRM keeps includes the GST.
+        # GST is added on the sheet: Total Before GST (areas + H & T), GST (18%) in rupees, GRAND TOTAL incl. GST
+        # (the order value the CRM keeps). It was "GST (18%) Extra" with a total before GST (AF-2610-178).
         "MAP": {"name": "MAP — Madio Architectural Plasters", "logo": "map.png",
                 "tagline": "Premium Architectural Plasters", "transport_label": "H & T Charges",
                 "gst_extra": True, "tax_transport": True,
-                "gst_term": "GST ({gst}%) is extra and will be added to the invoice: the amount above is before GST.",
+                "gst_term": "GST ({gst}%) is shown above and included in the grand total.",
+                "gst_term_legacy": ["GST ({gst}%) is extra and will be added to the invoice: the amount above is before GST."],
                 "payment_plans": [{"above": 0, "stages": [{"label": "Before delivery", "pct": 100}]}],
                 "terms": [
                     "Scaffolding / stools / ladders, power and water on site are in the customer's scope.",
@@ -322,7 +323,7 @@ COMPANY_PRESETS = {
                     "the company is not responsible for changes after that.",
                     "100% payment before delivery (cheque payments after clearance only).",
                     "Area includes wastage.",
-                    "GST ({gst}%) is extra and will be added to the invoice: the amount above is before GST.",
+                    "GST ({gst}%) is shown above and included in the grand total.",
                 ]},
         # Subtotal → After Discount → H&T (untaxed) → GST 18% on the value
         # after discount → TOTAL (Sohini Builders, AF-2602-100).
