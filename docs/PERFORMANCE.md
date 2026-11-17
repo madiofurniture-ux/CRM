@@ -123,3 +123,20 @@ tier that can take a minute or two in the background.
 
 Not done here: an index for the financial-year start-up check (`backfill_fy`), paging on the lists, and moving
 pictures out of the database.
+
+# One page-load call (2026-11-17)
+
+Every full page load asked for six things one after another, and the menu had to wait for two trips in a row
+(`/auth/me`, then the company and Roles). `GET /api/bootstrap` now answers all six in one trip: `user` (= `/auth/me`),
+`tenant` (`/tenants/me`), `roles` (`/roles`), `business_profile` (`/settings/business-profile`), `guide` (`/me/guide`)
+and `linked_accounts` (`/auth/linked-accounts`). Each part is the very function its own route runs, read together
+(`asyncio.gather`); the six routes are unchanged. An account that still has to choose its password gets `user` only.
+
+In the app, `lib/bootstrap.js` makes the call once per sign-in and shares it: `AuthContext` (profile, company, Roles),
+`TenantConfigContext` (divisions; a reload after a save always asks afresh), `GuideProvider` and `OrgSwitcher`. Each keeps
+its own call as the fallback when the combined answer is not to be had (an older server), so frontend and backend can
+deploy in either order. Measured on the local app: the dashboard went from 15 calls to 10, Leads from 19 to 14.
+Tests: `tests/test_bootstrap.py` (each part equals its route, no other company's data, password-setup accounts),
+`AuthContext.test.jsx`.
+
+Still separate, on their own timers: presence, reminders, attendance, picklists.

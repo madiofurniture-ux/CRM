@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import api from "@/lib/api";
+import { bootstrap } from "@/lib/bootstrap";
 
 const TenantConfigContext = createContext(null);
 
@@ -23,13 +24,18 @@ export function TenantConfigProvider({ children }) {
   const [divisionLabel, setDivisionLabel] = useState("Division");
   const [loading, setLoading] = useState(true);
 
+  const first = useRef(true);
   const reload = useCallback(async () => {
     // Nobody signed in (the login screen, a shared catalogue link): the
     // profile needs a login, so keep the fallback roster without asking.
+    const firstRead = first.current;
+    first.current = false;
     if (!localStorage.getItem("crm_token")) { setLoading(false); return null; }
     setLoading(true);
     try {
-      const { data } = await api.get("/settings/business-profile");
+      // The first read rides the app's page-load call; a reload (after a save) always asks afresh.
+      const boot = firstRead ? await bootstrap() : null;
+      const data = boot?.business_profile || (await api.get("/settings/business-profile")).data;
       if (data?.divisions?.length) setDivisions(data.divisions);
       if (data?.division_label) setDivisionLabel(data.division_label);
       return data;

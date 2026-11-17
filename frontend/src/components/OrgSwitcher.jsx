@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Building2, ChevronDown, Check } from "lucide-react";
 import { toast } from "sonner";
 import api, { formatApiError } from "@/lib/api";
+import { bootstrap } from "@/lib/bootstrap";
 import { useAuth } from "@/context/AuthContext";
 
 /**
@@ -18,7 +19,10 @@ export default function OrgSwitcher() {
 
   useEffect(() => {
     if (!user) return;
-    api.get("/auth/linked-accounts", { skipCache: true }).then(({ data }) => setLinked(data || [])).catch(() => setLinked([]));
+    bootstrap()
+      .then((boot) => (boot?.user?.id === user.id && Array.isArray(boot.linked_accounts) ? boot.linked_accounts
+        : api.get("/auth/linked-accounts", { skipCache: true }).then(({ data }) => data)))
+      .then((data) => setLinked(data || [])).catch(() => setLinked([]));
   }, [user]);
   useEffect(() => {
     if (!open) return undefined;

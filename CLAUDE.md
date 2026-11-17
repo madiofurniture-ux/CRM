@@ -363,6 +363,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`TENANT_CACHE_SECONDS`, 0 = off; dropped by `_roles_changed` / `_save_fy_settings`; never the user's own record), and
   independent reads in one request should run together (`asyncio.gather`, as `/my-day` does). A write to Roles or the `fy` settings must
   drop the cache.
+  The app shell loads through one call, `GET /bootstrap` (profile, company, Roles, business profile, guide, linked accounts;
+  `lib/bootstrap.js`, shared by `AuthContext`, `TenantConfigContext`, `GuideProvider`, `OrgSwitcher`, each with its own call as fallback).
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 

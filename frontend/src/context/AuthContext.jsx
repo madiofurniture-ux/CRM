@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import api from "@/lib/api";
+import { bootstrap, resetBootstrap } from "@/lib/bootstrap";
 import { applyTenantTheme } from "@/lib/theme";
 
 const AuthContext = createContext(null);
@@ -73,6 +74,12 @@ export function AuthProvider({ children }) {
   const loadRoles = () => api.get("/roles").then((r) => setRoles(r.data)).catch(() => setRoles([]))
     .finally(() => setRolesReady(true));
 
+  // Company and Roles from the combined answer; whichever it lacks is asked for on its own.
+  const fillShell = (boot) => {
+    if (boot?.tenant) setTenant(boot.tenant); else loadTenant();
+    if (Array.isArray(boot?.roles)) { setRoles(boot.roles); setRolesReady(true); } else loadRoles();
+  };
+
   useEffect(() => {
     const token = localStorage.getItem("crm_token");
     if (!token) {
@@ -80,16 +87,25 @@ export function AuthProvider({ children }) {
       setLoading(false);
       return;
     }
-    api
+    // One trip for profile + company + Roles (lib/bootstrap.js); the separate calls only when that isn't to be had.
+    const fromMe = () => api
       .get("/auth/me")
       .then((r) => {
         setUser(r.data);
         if (r.data.session !== undefined) keepSession(r.data.session);
         if (!r.data.must_set_password) { loadTenant(); loadRoles(); }
       })
-      .catch(() => setUser(false))
+      .catch(() => setUser(false));
+    bootstrap()
+      .then((boot) => {
+        if (!boot) return fromMe();
+        setUser(boot.user);
+        if (boot.user.session !== undefined) keepSession(boot.user.session);
+        if (!boot.user.must_set_password) fillShell(boot);
+        return null;
+      })
       .finally(() => setLoading(false));
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A session from /auth/login, /auth/google or /auth/set-password. Until the person has chosen a password
   // (must_set_password) the server opens nothing else, so the company and Roles are loaded after that.
@@ -97,8 +113,9 @@ export function AuthProvider({ children }) {
     localStorage.setItem("crm_token", data.token);
     localStorage.setItem("crm_user", JSON.stringify(data.user));
     if (data.session !== undefined) keepSession(data.session);
+    resetBootstrap();                       // a new sign-in: nothing read for the last one is reused
     setUser(data.user);
-    if (!data.user.must_set_password) { loadTenant(); loadRoles(); }
+    if (!data.user.must_set_password) bootstrap().then(fillShell);
     return data.user;
   };
 
@@ -142,6 +159,7 @@ export function AuthProvider({ children }) {
       try { sessionStorage.setItem("madio.signedOutReason", reason); } catch { /* storage off */ }
     }
     keepSession(null);
+    resetBootstrap();
     localStorage.removeItem("crm_token");
     localStorage.removeItem("crm_user");
     setUser(false);

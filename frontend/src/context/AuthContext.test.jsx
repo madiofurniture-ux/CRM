@@ -7,16 +7,21 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { AuthProvider, useAuth } from "./AuthContext";
+import { resetBootstrap } from "@/lib/bootstrap";
 
 jest.mock("@/lib/theme", () => ({ applyTenantTheme: () => {} }));
 
 let mockMeResponse;
 let mockTenantResponse;
 let mockRolesResponse;
+let mockBootResponse;
+const mockCalls = [];
 jest.mock("@/lib/api", () => ({
   __esModule: true,
   default: {
     get: (path) => {
+      mockCalls.push(path);
+      if (path === "/bootstrap" && mockBootResponse) return Promise.resolve({ data: mockBootResponse });
       if (path === "/auth/me") return Promise.resolve({ data: mockMeResponse });
       if (path === "/tenants/me") return Promise.resolve({ data: mockTenantResponse });
       if (path === "/roles") return Promise.resolve({ data: mockRolesResponse });
@@ -50,6 +55,9 @@ const mount = async () => {
 beforeEach(() => {
   localStorage.setItem("crm_token", "t1");
   seen = {};
+  mockBootResponse = null;                 // an older server: the separate calls are used
+  mockCalls.length = 0;
+  resetBootstrap();
   // A fresh tenant: enabled_modules defaults to the server's ALL_MODULE_IDS snapshot, which never
   // included "leave" or "hr-attendance" (they were never meant to be company-toggleable).
   mockTenantResponse = { enabled_modules: ["dashboard", "payroll", "attendance"] };
@@ -93,4 +101,25 @@ test("a Role with no hr-attendance grant still can't see the kiosk door", async 
   mockRolesResponse = [{ id: "role-other", name: "Other", permissions: [] }];
   await mount();
   expect(seen.hrAttendanceView).toBe(false);
+});
+
+test("one combined call fills profile, company and Roles; the separate calls are not made", async () => {
+  mockBootResponse = { user: { id: "u1", role: "user", role_id: "role-kiosk", must_set_password: false },
+    tenant: mockTenantResponse, roles: mockRolesResponse };
+  await mount();
+  expect(seen.hrAttendanceView).toBe(true);
+  expect(mockCalls).toEqual(["/bootstrap"]);
+});
+
+test("without the combined call (older server) the three separate calls still load the app", async () => {
+  mockMeResponse = { id: "u1", role: "user", role_id: "role-kiosk", must_set_password: false };
+  await mount();
+  expect(seen.hrAttendanceView).toBe(true);
+  expect(mockCalls).toEqual(["/bootstrap", "/auth/me", "/tenants/me", "/roles"]);
+});
+
+test("an account still choosing its password loads nothing beyond its profile", async () => {
+  mockBootResponse = { user: { id: "u1", role: "user", must_set_password: true } };
+  await mount();
+  expect(mockCalls).toEqual(["/bootstrap"]);
 });
