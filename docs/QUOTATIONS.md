@@ -142,6 +142,13 @@ print, with **Download PDF** and **Download Excel** in the same window (`compone
   older quotation in the new words so it never contradicts the totals).
 - The Excel workbook has the division logo at the top (row 1, the file the PDF prints), as the PDF has.
 
+## One page where it can (2026-11-17)
+
+A quotation whose last block (often just the signatures) spilled onto a second page is laid out again with tighter
+gaps between blocks, smaller table padding and slimmer top / bottom margins (`quote_pdf.render`: tries 0.75, 0.55 and
+0.4 of the normal spacing) and the first layout that needs fewer pages is kept. A short quotation is untouched and a
+long one still runs over, with its table heading and totals as before. Text size is never reduced.
+
 ## Totals follow the lines
 
 `_refresh_quote_totals` re-totals a line-priced quotation and stores the result:

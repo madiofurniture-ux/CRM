@@ -167,9 +167,27 @@ def day(value) -> str:
     return f"{m.group(3)}/{months[int(m.group(2)) - 1]}/{m.group(1)}"
 
 
-def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dict, office: dict,
-           customer: Optional[dict], tenant_id: str, terms: list, extras: Optional[list] = None,
-           schedule: Optional[list] = None) -> bytes:
+def render(**kw) -> bytes:
+    """The quotation PDF. Laid out at its normal spacing; if that spills onto one more page (often just the
+    signature block alone), the same quotation is laid out again with tighter gaps and margins and that one is kept
+    when it needs fewer pages. A long quotation still runs over, with the table's heading and totals intact."""
+    pdf = _render(tight=1.0, **kw)
+    pages = _page_count(pdf)
+    if pages > 1:
+        for tight in (0.75, 0.55, 0.4):
+            alt = _render(tight=tight, **kw)
+            if _page_count(alt) < pages:
+                return alt
+    return pdf
+
+
+def _page_count(pdf: bytes) -> int:
+    return len(re.findall(rb"/Type\s*/Page(?![a-zA-Z])", pdf))
+
+
+def _render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dict, office: dict,
+            customer: Optional[dict], tenant_id: str, terms: list, extras: Optional[list] = None,
+            schedule: Optional[list] = None, tight: float = 1.0) -> bytes:
     """extras: [{"title", "items": [str], "numbered": bool}] printed after the
     highlights (a builder quote's text blocks and payment schedule).
     schedule: [{"label", "pct", "amount"}] — the division's payment terms
@@ -179,8 +197,12 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
-    from reportlab.platypus import (Image, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table,
+    from reportlab.platypus import (Image, KeepTogether, Paragraph, SimpleDocTemplate, Table,
                                     TableStyle)
+    from reportlab.platypus import Spacer as _Spacer
+    # `tight` < 1 closes the gaps between blocks (see render): every spacer, and the table paddings below, scale by it.
+    Spacer = lambda w, h: _Spacer(w, h * tight)  # noqa: E731
+    pad = lambda n: max(1.0, n * tight)          # noqa: E731
 
     font, bold = _fonts()
     # A company may print in its own colours (preset `pdf_colors`: {"dark", "accent", "pale"}); MADIO's otherwise.
@@ -205,7 +227,7 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
     buf = BytesIO()
     width = A4[0] - 24 * mm
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=12 * mm, rightMargin=12 * mm,
-                            topMargin=10 * mm, bottomMargin=12 * mm,
+                            topMargin=10 * mm * max(tight, 0.6), bottomMargin=12 * mm * max(tight, 0.6),
                             title=f"Quotation {quote.get('quote_no', '')}")
     story = []
 
@@ -231,8 +253,8 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
                                     e(preset.get("email")), e(preset.get("website"))) if x)
     if strip:
         t = Table([[P(strip, white)]], colWidths=[width])
-        t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), navy), ("TOPPADDING", (0, 0), (-1, -1), 4),
-                               ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]))
+        t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), navy), ("TOPPADDING", (0, 0), (-1, -1), pad(4)),
+                               ("BOTTOMPADDING", (0, 0), (-1, -1), pad(4))]))
         story.append(t)
 
     cust = customer or {}
@@ -250,7 +272,7 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
     t = Table([[P("<br/>".join(bill)), P("<br/>".join(x for x in info if x))]], colWidths=[width * .55, width * .45])
     t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), pale), ("VALIGN", (0, 0), (-1, -1), "TOP"),
                            ("BOX", (0, 0), (-1, -1), .5, colors.HexColor("#CFC6AE")),
-                           ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]))
+                           ("TOPPADDING", (0, 0), (-1, -1), pad(4)), ("BOTTOMPADDING", (0, 0), (-1, -1), pad(4))]))
     story.append(t)
 
     # ── items ──
@@ -388,7 +410,7 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
     style = [
         ("BACKGROUND", (0, 0), (-1, 0), navy), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("GRID", (0, 0), (-1, -1), .4, colors.HexColor("#BBB4A0")),
-        ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ("TOPPADDING", (0, 0), (-1, -1), pad(3)), ("BOTTOMPADDING", (0, 0), (-1, -1), pad(3)),
         ("LEFTPADDING", (0, 0), (-1, -1), 2), ("RIGHTPADDING", (0, 0), (-1, -1), 2),
     ]
     n = 0
@@ -427,14 +449,14 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
     t = Table(trows, colWidths=[width * .55, width * .28, width * .17])
     t.setStyle(TableStyle([("LINEBELOW", (1, 0), (-1, -1), .3, colors.HexColor("#D8D0BC")),
                            ("BACKGROUND", (1, 0), (-1, -1), pale),
-                           ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]))
+                           ("TOPPADDING", (0, 0), (-1, -1), pad(2)), ("BOTTOMPADDING", (0, 0), (-1, -1), pad(2))]))
     story.append(t)
     pay_label, pay_amount = payable(totals, preset)
     net = Table([[P(e(pay_label), ParagraphStyle("n", parent=right_b, textColor=gold, fontSize=10.5)),
                   P(inr(pay_amount), ParagraphStyle("nv", parent=right_b, textColor=colors.white, fontSize=11))]],
                 colWidths=[width * .78, width * .22])
-    net.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), navy), ("TOPPADDING", (0, 0), (-1, -1), 5),
-                             ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
+    net.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), navy), ("TOPPADDING", (0, 0), (-1, -1), pad(5)),
+                             ("BOTTOMPADDING", (0, 0), (-1, -1), pad(5))]))
     story.append(net)
 
     # ── project summary ──
@@ -448,7 +470,7 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
         t.setStyle(TableStyle([("SPAN", (0, 0), (-1, 0)), ("BACKGROUND", (0, 0), (-1, 0), navy),
                                ("BOX", (0, 0), (-1, -1), .5, colors.HexColor("#BBB4A0")),
                                ("INNERGRID", (0, 1), (-1, -1), .3, colors.HexColor("#D8D0BC")),
-                               ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]))
+                               ("TOPPADDING", (0, 0), (-1, -1), pad(2)), ("BOTTOMPADDING", (0, 0), (-1, -1), pad(2))]))
         story += [Spacer(1, 5 * mm), t]
 
     # ── payment schedule ── (the division's terms in rupees for this quote)
@@ -460,15 +482,15 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
         t.setStyle(TableStyle([("SPAN", (0, 0), (-1, 0)), ("BACKGROUND", (0, 0), (-1, 0), navy),
                                ("BOX", (0, 0), (-1, -1), .5, colors.HexColor("#BBB4A0")),
                                ("INNERGRID", (0, 1), (-1, -1), .3, colors.HexColor("#D8D0BC")),
-                               ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]))
+                               ("TOPPADDING", (0, 0), (-1, -1), pad(2)), ("BOTTOMPADDING", (0, 0), (-1, -1), pad(2))]))
         story += [Spacer(1, 4 * mm), t]
 
     def section(title: str, items: list, numbered: bool):
         if not items:
             return []
         bar = Table([[P(e(title).upper(), band)]], colWidths=[width])
-        bar.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), navy), ("TOPPADDING", (0, 0), (-1, -1), 4),
-                                 ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]))
+        bar.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), navy), ("TOPPADDING", (0, 0), (-1, -1), pad(4)),
+                                 ("BOTTOMPADDING", (0, 0), (-1, -1), pad(4))]))
         body = [P(f"{n} | {e(x)}" if numbered else e(x), base) for n, x in enumerate(items, 1)]
         return [Spacer(1, 5 * mm), bar, Spacer(1, 2 * mm)] + body
 
@@ -488,7 +510,7 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
 
     sig = Table([[P("<b>Authorized Signatory</b>"), P("<b>Signature of Customer</b>", right)]],
                 colWidths=[width * .5, width * .5])
-    sig.setStyle(TableStyle([("LINEABOVE", (0, 0), (-1, 0), 1.2, gold), ("TOPPADDING", (0, 0), (-1, -1), 4)]))
+    sig.setStyle(TableStyle([("LINEABOVE", (0, 0), (-1, 0), 1.2, gold), ("TOPPADDING", (0, 0), (-1, -1), pad(4))]))
     story.append(KeepTogether([
         Spacer(1, 6 * mm),
         P("<i>I hereby accept the estimate, prices and specifications, and agree to the above Terms &amp; "
