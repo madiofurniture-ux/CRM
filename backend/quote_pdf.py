@@ -126,7 +126,12 @@ def totals_rows(quote: dict, totals: dict, preset: dict, line_discounts: bool = 
     if float(totals.get("transport") or 0) > 0:
         rows.append((f"Add : {preset.get('transport_label') or 'Transport / Handling'}", totals.get("transport"), False))
     if gst_extra:
-        rows.append((f"GST ({float(tax_pct):g}%) Extra", None, False))
+        # MAP: the value (+ H & T), then the GST on it in rupees, then the grand total with it (the CRM's order value),
+        # so the sheet adds up on its own; it used to print "GST (18%) Extra" with no amount and a total without it.
+        rows.append(("Total Before GST", totals.get("before_tax"), True))
+        rows.append((f"GST ({float(tax_pct):g}%)", totals.get("tax_total"), False))
+        if abs(float(totals.get("round_off") or 0)) >= 0.5:         # a few paise is not worth a row of "₹0"
+            rows.append(("Round Off", totals.get("round_off"), False))
     else:
         rows.append((totals.get("tax_label") or f"GST @ {float(tax_pct):g}%", totals.get("tax_total"), False))
         if float(totals.get("round_off") or 0):
@@ -135,9 +140,22 @@ def totals_rows(quote: dict, totals: dict, preset: dict, line_discounts: bool = 
 
 
 def payable(totals: dict, preset: dict) -> tuple:
-    """(label, amount) of the closing line: the grand total, or the total before GST where GST is quoted extra."""
-    return (preset.get("total_label") or "NET AMOUNT PAYABLE (₹)",
-            totals.get("before_tax") if preset.get("gst_extra") else totals.get("grand_total"))
+    """(label, amount) of the closing line: the grand total (with GST, which a GST-extra division now shows above it)."""
+    label = preset.get("total_label") or "NET AMOUNT PAYABLE (₹)"
+    return (f"{label} (INCL. GST)" if preset.get("gst_extra") else label, totals.get("grand_total"))
+
+
+# MAP's standard term used to say the printed total was before GST; the total now includes it.
+_OLD_GST_EXTRA = re.compile(r"GST \((\d+(?:\.\d+)?)%\) is extra and will be added to the invoice: the amount above is before GST\.")
+
+
+def print_terms(terms: list, preset: dict) -> list:
+    """The terms as printed: for a GST-extra division an earlier "amount above is before GST" wording (kept on older
+    quotations) is restated so it agrees with the totals above it."""
+    if not preset.get("gst_extra"):
+        return list(terms or [])
+    return [_OLD_GST_EXTRA.sub(lambda m: f"GST ({m.group(1)}%) is shown above and included in the grand total.", str(t))
+            for t in terms or []]
 
 
 def day(value) -> str:
@@ -464,7 +482,7 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
     story += section("Executive Highlights", preset.get("highlights") or [], False)
     for extra in extras or []:
         story += section(extra.get("title") or "", extra.get("items") or [], bool(extra.get("numbered")))
-    story += section("Terms & Conditions", terms, True)
+    story += section("Terms & Conditions", print_terms(terms, preset), True)
     if preset.get("bank"):
         story += [Spacer(1, 3 * mm), P("<b>Bank details</b>", base)] + [P(e(b), base) for b in preset["bank"]]
 

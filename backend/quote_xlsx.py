@@ -12,7 +12,7 @@ import re
 from io import BytesIO
 from typing import Optional
 
-from quote_pdf import day, has_line_discounts, payable, totals_rows
+from quote_pdf import day, has_line_discounts, logo_path, payable, print_terms, totals_rows
 
 NAVY, PALE, GOLD = "14213D", "F4F0E4", "C9A227"
 MONEY = '"₹"#,##0.00'
@@ -128,6 +128,27 @@ def _picture(src):
         return None
 
 
+LOGO_PX = 60
+
+
+def _logo(tenant_id: str, preset: dict):
+    """The division's logo as an openpyxl image (the file the PDF prints), scaled to LOGO_PX high; None if it has none."""
+    path = logo_path(tenant_id, preset)
+    if not path:
+        return None
+    try:
+        from openpyxl.drawing.image import Image as XlImage
+        from PIL import Image as PilImage
+        with PilImage.open(path) as im:
+            w, h = im.size
+        pic = XlImage(str(path))
+        pic.height = LOGO_PX
+        pic.width = max(1, int(w * LOGO_PX / max(h, 1)))
+        return pic
+    except Exception:
+        return None
+
+
 def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dict, office: dict,
            customer: Optional[dict], tenant_id: str, terms: list, extras: Optional[list] = None,
            schedule: Optional[list] = None) -> bytes:
@@ -172,6 +193,11 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
         r += 1
 
     # ── who it is from and for ──
+    logo = _logo(tenant_id, preset)
+    if logo:
+        ws.row_dimensions[1].height = LOGO_PX * 0.78 + 4
+        ws.add_image(logo, "A1")
+        r = 2
     if preset.get("invocation"):
         band(preset["invocation"], fill=PatternFill(fill_type=None), font=Font(italic=True, color="8A6D1A"))
     band(preset.get("name") or office.get("name") or "Quotation", fill=PatternFill(fill_type=None),
@@ -315,7 +341,7 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
     section("Executive Highlights", preset.get("highlights") or [], False)
     for extra in extras or []:
         section(extra.get("title") or "", extra.get("items") or [], bool(extra.get("numbered")))
-    section("Terms & Conditions", terms, True)
+    section("Terms & Conditions", print_terms(terms, preset), True)
     if preset.get("bank"):
         r += 1
         ws.cell(r, 1, "Bank details").font = bold

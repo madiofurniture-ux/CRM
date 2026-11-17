@@ -283,10 +283,12 @@ def test_map_gammadion_quote_gst_extra(monkeypatch):
         assert ws["totals"]["before_tax"] == 936000 and ws["preset"]["gst_extra"] is True
         assert saved["grand_total"] == 1104480 and saved["tax_total"] == 168480
         assert len(ws["payment_schedule"]) == 1
-        # The bottom-line figure on a MAP quote is the pre-GST amount; the terms say so in words,
-        # since the printed "GST (18%) Extra" row carries no rupee amount of its own.
+        # The sheet shows Total Before GST, the GST in rupees and a GRAND TOTAL that includes it; the terms say so.
         map_terms = qt.division_preset("madio", "MAP")["terms"]
-        assert any("GST" in t and "extra" in t.lower() for t in map_terms)
+        assert any("GST" in t and "included in the grand total" in t for t in map_terms)
+        rows = quote_pdf.totals_rows(ws["quote"], ws["totals"], ws["preset"])
+        assert ("Total Before GST", 936000, True) in rows and ("GST (18%)", 168480, False) in rows
+        assert quote_pdf.payable(ws["totals"], ws["preset"]) == ("GRAND TOTAL (INCL. GST)", 1104480)
         resp = await server.quote_pdf("q1", user=ADMIN)
         assert resp.body[:4] == b"%PDF" and seen["preset"]["layout"] == "finish"
     run(go())
@@ -464,10 +466,10 @@ def test_the_standard_gst_term_states_the_quotations_own_rate():
         q2 = await _quote("D&W", qid="q2", tax_pct=5)
         assert "GST @ 5% will be applied on all applicable charges." in q2["terms"]
         q3 = await _quote("MAP", qid="q3", tax_pct=12)
-        assert "GST (12%) is extra and will be added to the invoice: the amount above is before GST." in q3["terms"]
+        assert "GST (12%) is shown above and included in the grand total." in q3["terms"]
         # Changing the rate from the quotation form restates it as well.
         out = await update_quote("q3", {"tax_pct": 18}, user=ADMIN)
-        assert "GST (18%) is extra and will be added to the invoice: the amount above is before GST." in out["terms"]
+        assert "GST (18%) is shown above and included in the grand total." in out["terms"]
     run(go())
 
 
@@ -671,13 +673,15 @@ def test_excel_export_carries_each_divisions_table_and_the_pdfs_totals():
         rows = _cells(_sheet((await server.quote_xlsx_export("q2", user=ADMIN)).body))
         assert ["Sl No", "Product Picture", "Finish", "Description", "Rate (₹/Sft)", "Area (Sft)", "Amount (₹)"] in rows
         assert [1, "Cimento - WS\nColour code: Pending", "GBR wall", 220, 113, 24860] in rows
-        assert ["GST (18%) Extra"] in rows and ["GRAND TOTAL", 24860] in rows          # before GST, as the PDF says
+        # the GST is a rupee amount and the grand total includes it (24,860 + 18% = 29,334.8, rounded to the rupee)
+        assert ["Total Before GST", 24860] in rows and ["GST (18%)", 4474.8] in rows
+        assert ["GRAND TOTAL (INCL. GST)", 29335] in rows
 
         await _quote("D&W", qid="q3")
         await _line("q3", dim_unit="mm", w=2440, h=1830, qty=2, rate=2635, specs={"pattern": "2 Track 2 Shutter"})
         sheet = _sheet((await server.quote_xlsx_export("q3", user=ADMIN)).body)
         rows = _cells(sheet)
-        assert rows[0] == ["|| Shree Ganeshaya Namah ||"] and sheet.page_setup.orientation == "landscape"
+        assert rows[0] == [] and rows[1] == ["|| Shree Ganeshaya Namah ||"] and sheet.page_setup.orientation == "landscape"
         assert ["S.No", "Typology", "Description of Goods", "Width (mm)", "Height (mm)", "Sft", "Qty", "Total Sft",
                 "Rate (₹/Sft)", "Amount (₹)"] in rows
         assert ["NET AMOUNT PAYABLE (₹)", 308500] in rows
@@ -710,5 +714,22 @@ def test_excel_export_places_a_lines_picture():
         await _line("q1", description="Sofa", qty=1, rate=1000, image_url=src)
         await _line("q1", description="No picture", qty=1, rate=1000)
         sheet = _sheet((await server.quote_xlsx_export("q1", user=ADMIN)).body)
-        assert len(sheet._images) == 1
+        assert len(sheet._images) == 2                  # the product picture, and the division logo at the top
     run(go())
+
+
+def test_map_older_quotation_terms_agree_with_the_new_totals_and_excel_carries_the_logo():
+    """An older MAP quotation still holds "the amount above is before GST": it prints as included now; the
+    workbook has the division logo at the top (it had none)."""
+    old = "GST (12%) is extra and will be added to the invoice: the amount above is before GST."
+    preset = qt.division_preset("madio", "MAP")
+    assert quote_pdf.print_terms(["Area includes wastage.", old], preset) == [
+        "Area includes wastage.", "GST (12%) is shown above and included in the grand total."]
+    assert quote_pdf.print_terms([old], qt.division_preset("madio", "Furniture")) == [old]      # other divisions untouched
+    import quote_xlsx
+    from io import BytesIO
+    import openpyxl
+    wb = openpyxl.load_workbook(BytesIO(quote_xlsx.render(
+        quote={"quote_no": "AF-1", "customer": "ZZ"}, lines=[], totals={"subtotal": 0, "before_tax": 0, "tax_total": 0},
+        summary={}, preset=preset, office={}, customer=None, tenant_id="madio", terms=[])))
+    assert len(wb.active._images) == 1
