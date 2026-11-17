@@ -17,9 +17,11 @@ The formats follow MADIO's own quotations:
 | Discount | "Less : Discount (10%)", then Taxable Value | "After Discount" | — |
 | Transport | Transport / Handling, **GST charged on it** | H&T, untaxed | H & T Charges |
 | GST | GST @ 18% on taxable value + transport | GST 18% on the value after discount | "GST (18%) Extra" — not in the printed total |
+| GST rate | 18% unless changed on the quotation (see "GST rate on a quotation") | same | same |
 | Closing line | NET AMOUNT PAYABLE (rounded to ₹100) | TOTAL | GRAND TOTAL (before GST) |
 | Validity | 3 days (aluminium prices) | 7 days | 30 days (CRM default) |
-| Payment schedule | > ₹1,00,000: 70% with PO, 20% before dispatch, 10% after delivery; else 100% advance | > ₹1,00,000: 80% with PO, 20% before dispatch; else 100% before dispatch | 100% before delivery |
+| Standard terms | 14, as on AF-2610-194 (Nov 2026), plus the aluminium rate | 16, as on AF-2610-181 (Oct 2026): payment & pricing, customised orders, delivery / installation / warranty | 6, as on AF-2610-178 |
+| Payment schedule | > ₹1,00,000: 70% with PO, 20% before dispatch, 10% after delivery; else 100% advance | > ₹1,00,000: 90% with PO, 10% before delivery; else 100% before dispatch | 100% before delivery |
 | Extras | Project summary, executive highlights ("integrates {glass} as requested" from the lines' glass), aluminium 6063 rate term | Bank details | Area includes wastage (wastage % per line) |
 
 ## Calculations (`lifecycle.py`)
@@ -40,6 +42,105 @@ The formats follow MADIO's own quotations:
     charges"); MAP's didn't, until this line was added.
 - `markup_rate(cost_rate, markup)` and `line_cost(line, unit_cost)` give the D&W rate and the margin figures.
 - `payment_schedule(total, plans)` picks the plan whose "above" threshold the total passes. Stages round to rupees and the last stage takes the remainder.
+
+## GST rate on a quotation (2026-11-10)
+
+A quotation starts at its division's rate (18% at MADIO) and the rate can be changed on it:
+
+- **Any rate from 0 to 28** can be chosen: the usual slabs (0, 5, 12, 18, 28) or "Other %" typed to 2 decimals.
+  A part-billed order is quoted at an effective rate (18% on half the value is 9%, as on MADIO Furniture's
+  AF-2610-181), which the slabs alone could not express. `_quote_gst_rate` refuses anything else with a 400.
+- **Where:** the workspace totals bar and the New Quotation form (`components/GstRateInput.jsx`; on a new
+  quotation "Division's rate" sends nothing, so the division's own rate applies). `POST /quotes/{id}/save-total`
+  and the quotation save both take `tax_pct`.
+- **The printed GST term follows the rate.** A division's standard term that names the rate is its preset's
+  `gst_term` ("GST @ {gst}% will be applied on all applicable charges." for D&W, "GST ({gst}%) is extra…" for MAP;
+  Furniture's terms name no rate). `division_preset` fills `{gst}` with the division's rate, a new quotation's
+  terms are written at its own rate, and when the rate changes `quotation_templates.retarget_gst_terms` rewrites
+  that one term in place (also the wording used before this change, `gst_term_legacy`). A term someone worded
+  themselves is never touched. The PDF's GST row already printed the quotation's rate.
+
+## Each division's own line table (2026-11-10)
+
+The Quote Workspace shows the columns a division's quotation prints, not one table for all
+(`preset.layout`, `pages/QuoteWorkspace.jsx`):
+
+| Division (layout) | Columns | Under the line |
+|---|---|---|
+| Furniture, Kitchens, Wardrobes (`catalogue`) | Description, Model no., the preset's column field (Colour / Finish), Unit price, Disc %, Qty, After discount | Picture, other specification fields, group |
+| MAP (`finish`) | Description, Finish, Colour code, Rate / sft, Area (sft), Amount | Measured W × H ft and number of walls, wastage %, picture, group |
+| Doors & Windows (`openings`) | Description, W mm, H mm, Sft, Qty, Total sft, MFG / sft, Rate / sft, Amount | Typology, specification, own picture, group |
+
+- **MAP area:** typed straight into Area (it is the line's quantity), or measured under the line. Once W and H
+  are both filled the Area cell shows the computed area, and the quantity becomes the number of such walls
+  (starting to measure a line whose quantity was a typed area resets it to one wall).
+- **Doors & Windows** prints its specification as on its own quotation: "Section" and "Finish" (the screen's
+  "Section Company" and "Color Type"; `print` on the spec field).
+- On a phone the line cards carry the same fields.
+
+## A line's own discount (2026-11-10)
+
+MADIO Furniture's quotation gives every line a unit price, a discount and "After Discount" (AF-2610-181:
+30–45% off). A quote line now carries `discount_pct`:
+
+- **How it is stored:** the unit (list) price in `mrp`, the discounted price in `rate`
+  (`lc.discounted_rate`, worked out on the server in `normalize_quote_line`, never trusted from the screen).
+  A line with no list price yet takes the rate it had as one; removing the discount puts the rate back at
+  the list price. So a line's `amount`, the quotation's `subtotal` and everything made from it (order,
+  invoice, P&L) are already after the discount: nothing downstream changed.
+- **What prints:** when any line has a discount the catalogue PDF adds the columns Unit Price, Qty, Amount
+  (at the list price) and After Discount ("(30% off)"), and the totals read Sub Total (at list prices) then
+  After Discount. Without one it prints as before.
+- **Workspace:** `discounts` in `GET /quotes/{id}/workspace` gives `list_total`, `saved`, the company's `limit`,
+  the lines `over` it and whether the whole-quotation rule applies (`by_total`).
+- **Sign-off:** a line discounted by more than the company's limit needs an admin's approval, the same
+  approval the 10% rule on the whole quotation uses (`_quote_approval`). The limit is
+  `line_discount_limit` in Master Data → Quotations (`PUT /quote-settings`, admin; 45 until a company sets its
+  own). A sign-off stands while every over-limit line is at the % signed or less (`line_discount_sig`,
+  `lc.discounts_covered`): lowering one keeps it, raising one or discounting another line asks again, and so
+  does any change after a rejection.
+- The Quotations form keeps a line's discount when it saves the line again; form lines sent with
+  `discount_pct` are stored the same way.
+
+## Preview, then export as PDF or Excel (2026-11-10)
+
+The workspace's **Preview / Export** button (and the Quote Builder's Preview) opens the quotation as it will
+print, with **Download PDF** and **Download Excel** in the same window (`components/PdfPreviewModal.jsx`).
+
+- **Preview:** the PDF from `GET /quotes/{id}/pdf`, drawn page by page with the self-hosted PDF.js
+  (`lib/pdfjs.js`), so it also shows on a phone, where a browser will not display a PDF inside a page. If
+  PDF.js cannot load, the browser's own viewer is used. Nothing is saved until a download is pressed.
+- **Excel:** `GET /quotes/{id}/xlsx` (`backend/quote_xlsx.py`) builds a workbook from exactly the data the PDF
+  is built from (`_quote_document(quote_id, user, render)`): who it is for, the division's own line table,
+  totals, project summary, payment schedule, highlights, terms, bank details. Amounts are numbers, pictures a
+  line carries are placed in the sheet, the heading row repeats when printed, and wide tables print landscape.
+  The rows between the table and the amount payable come from `quote_pdf.totals_rows`, shared by both, so the
+  PDF and the workbook cannot disagree.
+- **Access** is the PDF's: the quotes grant, own / team scope and the Role's divisions (`_quote_or_404`). The
+  manufacturer's rate and landing prices are in neither file.
+- The PDF is the copy for the customer (logo, layout). The workbook is for the team's own working; it carries
+  no logo.
+
+## MAP lines are "available options"; save the quotation as an attachment (2026-11-16)
+
+- **MAP (finish layout):** a line picked from the catalogue is one of the plaster / finish options on offer, not
+  stock, so the workspace shows a neutral "Available option" chip (`StockSplit option`) instead of "Not in stock · N to
+  order". The stock check itself and the other divisions are unchanged.
+- **Save to attachments:** the Preview / Export window (`PdfPreviewModal`, from the workspace and Quote Builder) has
+  "Save to attachments". It stores the PDF shown as a Document on the quotation (category Quotation, named
+  `Quotation <no> <date>.pdf`, so each save is its own copy) through the normal `POST /documents`; needs the
+  `documents` create grant. The Attachments tab refreshes.
+
+## MAP: GST shown in rupees, total includes it; Excel carries the logo (2026-11-17)
+
+- MAP's totals now read Sub Total → Less : Discount → Taxable Value → H & T Charges → **Total Before GST** →
+  **GST (18%)** in rupees (on the value + H & T, `tax_transport`) → **GRAND TOTAL (INCL. GST)**, the same figure as the
+  order value and the payment schedule. It used to print "GST (18%) Extra" with no amount and a grand total without it, so
+  the PDF and Excel disagreed with the schedule beneath them. A few paise of rounding are not printed as a row.
+- The standard GST term for MAP now reads "GST (18%) is shown above and included in the grand total." (the earlier
+  wording is `gst_term_legacy`, so a rate change restates it; `quote_pdf.print_terms` prints the earlier wording of an
+  older quotation in the new words so it never contradicts the totals).
+- The Excel workbook has the division logo at the top (row 1, the file the PDF prints), as the PDF has.
 
 ## Totals follow the lines
 
@@ -176,6 +277,14 @@ The Furniture preset's `payment_plans` and terms text said 70% advance with PO /
 above ₹1,00,000, but MADIO's real Furniture quotes (Sumadhura Homes, Elementz, Jul 2026) run 80% / 20%. Corrected
 in `COMPANY_PRESETS["madio"]["Furniture"]` (both the `payment_plans` stages and the matching terms line). The
 ₹1,00,000-and-below tier (100% before dispatch/delivery) and every other division are unchanged.
+
+## Furniture's payment split above ₹1,00,000 is 90 / 10 (2026-11-11)
+
+The Furniture terms taken from MADIO's quotation sheet say customised orders are confirmed on a 90% advance, with
+the balance before delivery, while the printed payment schedule still showed 80% / 20%. The owner chose the terms:
+`payment_plans` is now 90% "Advance with PO" and 10% "Before delivery". The schedule is worked out from the preset
+each time a quotation is opened or printed, so Furniture quotations above ₹1,00,000 that were already raised also
+print 90 / 10 from now on. The ₹1,00,000-and-below tier and every other division are unchanged.
 
 ## Choosing products by picture (2026-10-19)
 

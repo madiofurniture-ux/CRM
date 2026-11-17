@@ -4,6 +4,7 @@ import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
 import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
+import SectionTabs from "@/components/SectionTabs";
 import StageBadge from "@/components/StageBadge";
 import SearchSelect from "@/components/SearchSelect";
 import LogTimeline from "@/components/LogTimeline";
@@ -11,6 +12,7 @@ import AttachmentPanel from "@/components/AttachmentPanel";
 import LinkedTasksPanel from "@/components/LinkedTasksPanel";
 import StageProgressBar from "@/components/StageProgressBar";
 import StagePath from "@/components/StagePath";
+import ApprovalBar from "@/components/ApprovalBar";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import { leadLifecycleStages } from "@/lib/lifecycle";
 import CustomerResolver from "@/components/CustomerResolver";
@@ -29,7 +31,9 @@ import { fmtDate, inr, inrFull, todayIST } from "@/lib/format";
 import { validateIndianPhone, validatePhoneForCountry, COUNTRY_CODES } from "@/lib/phone";
 import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
-import { Phone, Calendar, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks, LayoutGrid, List, GripVertical } from "lucide-react";
+import { Phone, Calendar, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks, LayoutGrid, List, GripVertical, Mic } from "lucide-react";
+import SortTh from "@/components/SortTh";
+import useTableSort from "@/hooks/useTableSort";
 import WhatsAppButton from "@/components/WhatsAppButton";
 import FormDialog from "@/components/forms/FormDialog";
 import usePicklists from "@/hooks/usePicklists";
@@ -85,6 +89,9 @@ const baseColumns = (divisionLabel) => [
   { key: "location", label: "Location", type: "text" },
   { key: "value", label: "Value", type: "number" },
 ];
+
+// Heading clicks (useTableSort): dates, numbers and amounts start newest / biggest first.
+const LEADS_SORT = { date: { first: "desc" }, follow_up_date: { first: "desc" }, value: { first: "desc" } };
 
 export default function Leads() {
   const [rows, setRows] = useState([]);
@@ -299,6 +306,35 @@ export default function Leads() {
       return true;
     }));
   }, [rows, search, fStage, fDivision, customFilters, applyColumns]);
+  const sorter = useTableSort("leads", LEADS_SORT);
+  const sortedLeads = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
+
+  // Same filter as `filtered`, minus the stage check — the board's columns ARE the stage split,
+  // so narrowing to one stage first would leave every other column empty for no reason.
+  const boardRows = useMemo(() => {
+    const q = search.toLowerCase();
+    return applyColumns(rows.filter((r) => {
+      if (fDivision !== "All" && !divisionsOf(r).includes(fDivision)) return false;
+      const remarkText = [r.remarks || "", ...(r.remarks_history || []).map((e) => e.text || "")].join(" ").toLowerCase();
+      if (q && !(r.name || "").toLowerCase().includes(q) && !remarkText.includes(q)
+          && !String(r.phone || "").includes(q) && !String(r.email || "").toLowerCase().includes(q)
+          && !String(r.location || "").toLowerCase().includes(q)) return false;
+      for (const [key, val] of Object.entries(customFilters)) {
+        if (!val) continue;
+        if (String((r.custom_fields || {})[key] ?? "") !== String(val)) return false;
+      }
+      return true;
+    }));
+  }, [rows, search, fDivision, customFilters, applyColumns]);
+
+  const [dragId, setDragId] = useState(null);
+  const onBoardDrop = async (stage) => {
+    if (!dragId || !canEdit) { setDragId(null); return; }
+    const l = rows.find((x) => x.id === dragId);
+    setDragId(null);
+    if (!l || l.stage === stage) return;
+    await updateStage(l, stage).catch(() => {});
+  };
 
   // Same filter as `filtered`, minus the stage check — the board's columns ARE the stage split,
   // so narrowing to one stage first would leave every other column empty for no reason.
@@ -375,7 +411,6 @@ export default function Leads() {
   const save = async () => {
     if (saving) return;
     if (!form.first_name.trim()) return toast.error("First name is required");
-    if (!form.surname.trim()) return toast.error("Surname is required");
     if (!form.location.trim()) return toast.error("Location is required");
     if (!phoneCheck.valid) { toast.error(phoneCheck.message); return; }
     if (!form.check_with_manager && !form.phone.trim()) {
@@ -501,12 +536,14 @@ export default function Leads() {
         addLabel="Add Lead"
         actions={
           <>
+            {canCreate && <button onClick={() => navigate("/leads/assistant")} className="px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-sm font-semibold hover:bg-[var(--color-surface-muted)] inline-flex items-center gap-1.5" data-testid="leads-assistant"><Mic size={14} /> Lead assistant</button>}
             {canCreate && <button onClick={() => setQuickAdd(true)} className="px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-sm font-semibold hover:bg-[var(--color-surface-muted)]" data-testid="leads-quick-add">Quick add</button>}
             <button onClick={exportCsv} title="Export CSV" className="p-2 rounded-lg hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid="leads-export"><Download size={16} /></button>
             <button onClick={() => setShowImport(true)} title="Import CSV" className="p-2 rounded-lg hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid="leads-import-open"><Upload size={16} /></button>
           </>
         }
       />
+      <SectionTabs group="leads" />
       <div className="p-3 sm:p-6" data-testid="leads-page">
         <div className="flex flex-wrap gap-2 mb-3">
           <input placeholder="Search name, phone, email, remarks…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm outline-none focus:border-[var(--color-primary)] w-full sm:w-72" data-testid="leads-search" />
@@ -688,14 +725,14 @@ export default function Leads() {
             <table className="w-full text-sm">
               <thead className="bg-[var(--color-surface-muted)]">
                 <tr className="text-[11px] uppercase tracking-wider text-[var(--color-text-muted)]">
-                  <th className="hidden lg:table-cell text-center font-semibold px-4 py-2.5">Date</th>
-                  <th className="text-center font-semibold px-4 py-2.5">Name</th>
+                  <SortTh sorter={sorter} k="date" className="hidden lg:table-cell text-center font-semibold px-4 py-2.5">Date</SortTh>
+                  <SortTh sorter={sorter} k="name" className="text-center font-semibold px-4 py-2.5">Name</SortTh>
                   <th className="hidden md:table-cell text-center font-semibold px-4 py-2.5">Phone</th>
                   <th className="hidden lg:table-cell text-center font-semibold px-4 py-2.5">Reference</th>
-                  <th className="text-center font-semibold px-4 py-2.5">Stage</th>
-                  <th className="hidden md:table-cell text-center font-semibold px-4 py-2.5">Follow up</th>
+                  <SortTh sorter={sorter} k="stage" className="text-center font-semibold px-4 py-2.5">Stage</SortTh>
+                  <SortTh sorter={sorter} k="follow_up_date" className="hidden md:table-cell text-center font-semibold px-4 py-2.5">Follow up</SortTh>
                   <th className="hidden lg:table-cell text-center font-semibold px-4 py-2.5">Attended by</th>
-                  <th className="text-center font-semibold px-4 py-2.5">Value</th>
+                  <SortTh sorter={sorter} k="value" className="text-center font-semibold px-4 py-2.5">Value</SortTh>
                   {customFieldDefs.filter((d) => d.show_table).map((d) => (
                     <th key={d.key} className="hidden lg:table-cell text-center font-semibold px-4 py-2.5">{d.label}</th>
                   ))}
@@ -720,7 +757,7 @@ export default function Leads() {
                     <td className="px-2 py-3"><Skeleton className="h-6 w-14" /></td>
                   </tr>
                 ))}
-                {!loading && filtered.map((l) => {
+                {!loading && sortedLeads.map((l) => {
                   const overdue = l.follow_up_date && l.follow_up_date < today && !["Won", "Lost"].includes(l.stage);
                   return (
                     <tr key={l.id} className="border-t border-[var(--color-border)] hover:bg-[var(--color-surface-muted)]/50">
@@ -818,7 +855,7 @@ export default function Leads() {
                 <Fld l="First Name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="lf-first-name" />
               </div>
               <div className="relative">
-                <Fld l="Surname *" v={form.surname} oc={(v) => setForm({ ...form, surname: v })} t2="lf-surname" />
+                <Fld l="Surname" v={form.surname} oc={(v) => setForm({ ...form, surname: v })} t2="lf-surname" />
                 {showNameMatches && (
                   <div className="absolute z-20 mt-1 left-0 right-0 bg-white border border-[var(--color-border)] rounded-lg shadow-lg max-h-56 overflow-y-auto" data-testid="lf-name-matches">
                     {nameMatches.map((c) => (
@@ -1077,6 +1114,7 @@ export default function Leads() {
               }} />
               <StagePath wf={lw} value={logLead.stage} record={logLead} canEdit={canEdit}
                          onChange={(stage) => updateStage(logLead, stage)} />
+              <ApprovalBar entity="lead" recordId={logLead.id} />
               {logLead.lost_reason && (
                 <p className="text-sm rounded border border-[var(--color-border)] px-3 py-2" data-testid="lead-lost-reason">
                   <span className="font-medium">Lost: {logLead.lost_reason}</span>

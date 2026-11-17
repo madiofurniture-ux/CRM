@@ -114,6 +114,8 @@ Tests: `backend/tests/test_stock_ledger_integrity.py`.
 
 ## Stock counts (`stock_counts`, workflow entity `stock_count`, 2026-10-23)
 
+> An item kept in several places is counted at the place being counted: see docs/STOCK_PLACES.md.
+
 Checking the shelves against the CRM, and correcting the CRM only once someone else approves it.
 `backend/stock_counts.py` + the "Stock counts" block in `server.py`; screen `frontend/src/pages/StockCounts.jsx`
 (menu: Stock & Purchasing → Stock Counts, rides the inventory grant).

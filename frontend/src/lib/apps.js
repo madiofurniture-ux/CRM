@@ -7,21 +7,22 @@ export const APPS = [
   { id: "sales", label: "Sales", blurb: "Leads, deals and orders", color: "#0B827C",
     // Most-used pages first (production usage, Oct 2026), so on a narrow screen it's the occasional ones
     // (catalogues, the builder) that go under "More". Same order as the sidebar (lib/navModel.js).
-    tabs: ["start-here", "dashboard", "leads", "followups", "store-walk", "quotes", "quote-followups", "tasks", "meetplan", "customers",
-           "sales", "visitors", "calls", "pipeline", "architects", "catalogues", "virtual-catalogue", "architect-studio",
-           "vendor-brochures", "quote-builder"] },
+    // Ten tabs, along the way a sale goes. Each of Leads, Quotes, Customers, Catalogues and Daily Planner also
+    // stands for the screens on its strip (TAB_GROUPS below), so nothing sits under "More".
+    tabs: ["dashboard", "visitors", "leads", "store-walk", "quotes", "sales", "customers", "catalogues", "daily-planner",
+           "start-here"] },
   { id: "finance", label: "Finance", blurb: "Money, invoices and P&L", color: "#2E6E73",
     tabs: ["outstanding", "invoice-gen", "finance-payments", "expenses", "cashbook", "pnl", "project-pnl", "incentives", "petty"] },
   { id: "service", label: "Delivery", blurb: "Projects, surveys and service", color: "#3BA755",
-    tabs: ["sales", "delivery-challans", "projects", "dwsurvey", "service", "outstanding", "tasks", "meetplan", "customers"] },
+    tabs: ["sales", "delivery-challans", "projects", "dwsurvey", "service", "outstanding", "daily-planner", "customers"] },
   { id: "stock", label: "Stock", blurb: "Inventory and purchasing", color: "#8A5A3B",
     tabs: ["inventory", "stock-ledger", "purchase-orders", "goods-receipts", "stock-counts", "manufacturer-orders", "inv-analytics"] },
   { id: "people", label: "People", blurb: "Your day, attendance and payroll", color: "#C98A1B",
-    tabs: ["daily-planner", "tasks", "work-schedule", "meetplan", "attendance", "payroll", "discussions"] },
+    tabs: ["daily-planner", "approvals", "attendance", "payroll", "discussions"] },
   { id: "insights", label: "Insights", blurb: "Analytics and reports", color: "#5867E8",
     tabs: ["dashboard", "analytics", "sales-tracker", "alerts", "reports", "executive", "record-chain"] },
   { id: "admin", label: "Setup", blurb: "Users, workflows and data", color: "#706E6B",
-    tabs: ["roles", "workflows", "flows", "forms", "data-centre", "audit-trail", "go-live", "data-check"] },
+    tabs: ["roles", "workflows", "flows", "forms", "data-centre", "audit-trail", "go-live", "staff-import", "data-check"] },
 ];
 
 // Object icon tiles, as Lightning colours each object type.
@@ -44,6 +45,37 @@ export const OBJECT_COLOR = {
 
 export const NAV_BY_ID = Object.fromEntries(NAV.map((n) => [n.id, n]));
 
+// One job, one tab. Each key is a tab that also stands for the screens listed with it: they are reached from the strip
+// under that page's header (components/SectionTabs.jsx; Daily Planner's is components/PlannerTabs.jsx), not from tabs
+// of their own. Before this the Sales app had 19 tabs, 8 of them under "More", and People showed Tasks, Meet Planner
+// and Work Scheduler in two rows, one above the other.
+export const TAB_GROUPS = {
+  "daily-planner": ["tasks", "meetplan", "work-schedule"],
+  leads: ["followups", "calls"],
+  quotes: ["pipeline", "quote-followups", "quote-builder"],
+  customers: ["architects"],
+  catalogues: ["virtual-catalogue", "architect-studio", "vendor-brochures"],
+};
+export const PLANNER_FOLDED = TAB_GROUPS["daily-planner"];
+const LEAD_OF = Object.fromEntries(Object.entries(TAB_GROUPS).flatMap(([lead, pages]) => pages.map((p) => [p, lead])));
+
+/** The ids of an app's tabs for this person. Someone who can't open a group's first page has no strip to reach the
+ * others from, so they get those pages as tabs in its place. */
+export function tabsFor(app, visible) {
+  return app.tabs.flatMap((id) => {
+    if (visible(id)) return [id];
+    return (TAB_GROUPS[id] || []).filter((f) => !app.tabs.includes(f) && visible(f));
+  });
+}
+
+/** Which of `items` (an app's tabs) is lit for the page `pageId`: its own tab, else the tab whose strip it is on,
+ * else none. */
+export function activeTabId(pageId, items) {
+  if (items.some((i) => i.id === pageId)) return pageId;
+  const lead = LEAD_OF[pageId];
+  return lead && items.some((i) => i.id === lead) ? lead : null;
+}
+
 // Routes that aren't nav items but belong to one (record pages and editors).
 const EXTRA_ROUTES = [
   ["/customers/", "customers"], ["/architect-studio/", "architect-studio"], ["/projects/", "projects"], ["/quotes/ws/", "quotes"],
@@ -62,6 +94,19 @@ export function navItemForPath(pathname) {
   if (extra) return NAV_BY_ID[extra[1]];
   return [...NAV].filter((n) => n.to !== "/" && pathname.startsWith(n.to)).sort((a, b) => b.to.length - a.to.length)[0]
     || NAV_BY_ID.dashboard;
+}
+
+/** The app the bar shows for the page `pageId`: the one the person chose while its tabs cover the page, otherwise the
+ * first app that covers it (Daily Planner and its strip's pages belong to People first), otherwise the chosen one.
+ * `apps` are [{id, items}] already limited to what the person may open. */
+export function appForPage(apps, chosenId, pageId) {
+  const chosen = apps.find((a) => a.id === chosenId);
+  if (chosen && activeTabId(pageId, chosen.items)) return chosen;
+  const covering = apps.filter((a) => activeTabId(pageId, a.items));
+  const own = covering.filter((a) => activeTabId(pageId, a.items) === pageId);      // a tab of its own beats the strip
+  const pool = own.length ? own : covering;
+  const home = pool.find((a) => a.id === "people" && activeTabId(pageId, a.items) === "daily-planner");
+  return home || pool[0] || chosen || apps[0];
 }
 
 /** Which tabs fit in the app bar and which go under "More".

@@ -589,7 +589,10 @@ class InventoryBase(BaseModel):
     price_tiers: List[dict] = Field(default_factory=list)   # [{min_qty, price}] — quantity price breaks, MRP basis
     margin: float = 0
     status: str = "In Stock"  # In Stock / Display / Sold / Missing / Reserved
-    location: Optional[str] = "Warehouse"
+    location: Optional[str] = "Warehouse"     # where most of it is; the rest of the quantity (see `places`) is here
+    # Pieces kept somewhere else: [{location, qty}], e.g. 2 on display, 2 on the floor, the rest in the godown
+    # (lifecycle.clean_places keeps them tidy and never above `qty`). docs/STOCK_PLACES.md
+    places: List[dict] = Field(default_factory=list)
     image_url: Optional[str] = ""
     vendor_code: Optional[str] = ""
     division: Optional[str] = ""  # Division.slug, for the price-tag's division logo/brand color
@@ -603,6 +606,9 @@ class InventoryBase(BaseModel):
     depth_mm: Optional[float] = None
     dimension_unit: Optional[str] = "mm"  # "mm" | "in" — display/entry unit only
     material_finish: Optional[str] = ""
+    # The size as printed on the showroom price tag ("L-8.9*W-3.2*H-1.7", "141 x 52 x 77 cm"): free text, because a
+    # sofa set or a recliner is not three numbers. The *_mm fields above stay the measured size.
+    dimensions: Optional[str] = Field("", max_length=160)
     # Billing details the quote/invoice product picker fills in.
     hsn: Optional[str] = ""
     gst_pct: Optional[float] = None
@@ -761,6 +767,17 @@ class LineItem(BaseModel):
     picture_id: Optional[str] = ""
     thumb: Optional[str] = ""
     price_auto: Optional[bool] = False   # rate follows the stock item's quantity price breaks
+    # A cost the vendor billed on the PO (transport, packing, loading ...), not a product: never a stock item; its
+    # value is spread over the product lines' landing cost (lifecycle.po_landing_units).
+    is_charge: Optional[bool] = False
+
+
+class PurchaseExtraCost(BaseModel):
+    """A cost of getting the goods here that is not on the vendor's bill (transport paid in cash, unloading ...).
+    Counted in the stock's landing cost only: pay and book it through Money requests / Cashbook as usual."""
+    model_config = ConfigDict(extra="ignore")
+    label: str = ""
+    amount: float = 0
 
 
 # ------- Purchase Orders (outbound: what WE buy from a vendor) -------
@@ -802,6 +819,13 @@ class PurchaseOrderBase(BaseModel):
     cash_part: float = 0
     landing_total: float = 0
     payable_total: float = 0
+    # Landing cost of the stock (docs/PURCHASE_RECEIPT.md): costs beyond the vendor's bill and how they (and the
+    # lines marked as charges) are spread over the products. extra_total and stock_cost_total are server-computed;
+    # all four are for people who may see landing prices, and none of them changes the PO's money (lc.po_net / po_payable).
+    extra_costs: List[PurchaseExtraCost] = Field(default_factory=list)
+    cost_split: Optional[str] = None      # value (default) | qty | equal
+    extra_total: float = 0
+    stock_cost_total: float = 0
     payment_terms: Optional[str] = ""
     delivery_address: Optional[str] = ""
     expected_date: Optional[str] = ""
@@ -1871,6 +1895,9 @@ class QuoteLineBase(BaseModel):
     model_no: Optional[str] = ""
     # MAP: billed area = measured area plus this much ("area includes wastage").
     wastage_pct: Optional[float] = 0
+    # The line's own discount off its list price (Furniture's "After Discount"): `mrp` is then the unit price and
+    # `rate` the discounted one, worked out on the server. Past the company's limit it needs an admin's sign-off.
+    discount_pct: Optional[float] = 0
 
 class DWOpeningBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -2296,6 +2323,9 @@ class RoleBase(BaseModel):
     name: str
     permissions: List[ModulePermission] = Field(default_factory=list)
     active: bool = True
+    # The divisions this Role works in (one or several). Empty = every division. Limits the sales records
+    # (visitors, leads, quotations, sales orders) its people see, make and change: permissions.divisions_for.
+    divisions: List[str] = Field(default_factory=list)
 
 
 class RoleCreate(RoleBase):
@@ -2627,3 +2657,79 @@ class ProjectCostingUpdate(BaseModel):
     estimated: Optional[dict] = None
     actual: Optional[dict] = None
     next_payment_due: Optional[str] = None
+
+
+# A tenant's own WhatsApp Business phone number(s) (Meta's phone_number_id),
+# so the inbound webhook — one shared public URL — knows which tenant an
+# incoming message belongs to. See server.py's "WhatsApp Cloud API webhook".
+class WhatsAppNumberCreate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    phone_number_id: str
+    display_phone: Optional[str] = ""
+    label: Optional[str] = ""
+
+
+# One thread per WhatsApp number per tenant (server-created only — the webhook
+# opens one on the first inbound message from a number it hasn't seen; there is
+# no client-facing Create model). WhatsAppConversationUpdate covers everything
+# an authorised user may change by hand.
+class WhatsAppConversationUpdate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    status: Optional[str] = None          # open / pending / resolved
+    assigned_to: Optional[str] = None     # a user's display name, same convention as Lead.assigned_to
+    division: Optional[str] = None        # never guessed — set by a person, or left blank
+
+
+class WhatsAppConversationLink(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    customer_id: Optional[str] = ""
+    lead_id: Optional[str] = ""
+    project_id: Optional[str] = ""
+
+
+class WhatsAppReplyCreate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    text: str
+
+
+class StaffImportRow(BaseModel):
+    """One person on the Staff import screen, as the admin leaves it after the preview. Re-checked by the server."""
+    model_config = ConfigDict(extra="ignore")
+    name: str
+    designation: str
+    employee_id: Optional[str] = ""
+    birth_date: Optional[str] = ""
+    joining_date: Optional[str] = ""
+    blood_group: Optional[str] = ""
+    documents: List[str] = Field(default_factory=list)
+    user_id: Optional[str] = ""           # the account to update ("" = none chosen)
+    apply: bool = False                   # save the profile details on that account
+    set_role: bool = False                # give that account the Role for the designation
+    create_login: bool = False            # no account: make one (with a temporary password) and the Role
+
+
+class StaffImportApply(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    rows: List[StaffImportRow] = Field(default_factory=list, max_length=200)
+
+
+class WhatsAppQuotationSend(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    quote_id: str
+    caption: Optional[str] = ""           # a line of text sent with the PDF
+
+
+class WhatsAppConvertToLead(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    name: Optional[str] = ""              # the person's real name, when the thread only has "WhatsApp 1234"
+
+
+class WhatsAppTaskCreate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    title: str
+    due_date: Optional[str] = ""
+    due_time: Optional[str] = ""
+    remind_minutes: Optional[int] = None
+    assigned_to: Optional[str] = ""       # blank = whoever the conversation is assigned to, else the creator
+    priority: str = "Medium"
+    notes: Optional[str] = ""

@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import Topbar from "@/components/Topbar";
+import SectionTabs from "@/components/SectionTabs";
 import SearchSelect from "@/components/SearchSelect";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
@@ -109,6 +110,7 @@ export default function Architects() {
   return (
     <>
       <Topbar title="Architects & Designers" subtitle={`${filtered.length} contacts`} onAdd={openNew} addLabel="Add Contact" />
+      <SectionTabs group="customers" />
       <div className="p-6" data-testid="architects-page">
         <div className="flex flex-wrap gap-2 mb-4">
           <input placeholder="Search name, firm, location…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-72" />

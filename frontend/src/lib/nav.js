@@ -8,7 +8,7 @@ import {
   Layers, Database, Contact, PhoneCall, TrendingUp, Wallet, LineChart, CalendarCheck2, HandCoins,
   LayoutTemplate, CalendarClock, PackageCheck, Footprints, Landmark, ShoppingCart, Factory, MessageSquare, PhoneOutgoing,
   AlarmClock, ClipboardList, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette, Truck, Link2, Compass,
-  PartyPopper,
+  PartyPopper, MessageCircle, CheckCircle2,
 } from "lucide-react";
 
 // app: the switcher group · id: unique key · to: route · label/icon: display
@@ -26,11 +26,13 @@ export const NAV = [
   { app: "overview", id: "analytics", to: "/analytics", label: "Analytics", icon: BarChart3, pinned: true },
   { app: "overview", id: "sales-tracker", perm: "analytics", to: "/sales-tracker", label: "Sales Tracker", icon: TrendingUp, pinned: true },
   { app: "overview", id: "alerts", to: "/alerts", label: "Follow-Up Alerts", icon: Bell, pinned: true },
+  { app: "overview", id: "approvals", to: "/items-to-approve", label: "Items to Approve", icon: CheckCircle2, pinned: true },
 
   // Sell
   { app: "sell", id: "leads", to: "/leads", label: "Leads", icon: Sparkles },
   { app: "sell", id: "followups", perm: "leads", to: "/follow-ups", label: "Lead Follow-ups", icon: AlarmClock },
   { app: "sell", id: "calls", to: "/calls", label: "Call Log", icon: PhoneOutgoing },
+  { app: "sell", id: "whatsapp", to: "/whatsapp", label: "WhatsApp Inbox", icon: MessageCircle },
   { app: "sell", id: "pipeline", to: "/pipeline", label: "Pipeline", icon: Columns3 },
   { app: "sell", id: "quotes", to: "/quotes", label: "Deals / Quotes", icon: FileText },
   { app: "sell", id: "quote-builder", to: "/quotes/builder", label: "Quote Builder", icon: LayoutTemplate },
@@ -98,6 +100,7 @@ export const NAV = [
   { app: "command", id: "flows", to: "/admin/flows", label: "Flows", icon: Zap, adminOnly: true },
   { app: "command", id: "forms", to: "/admin/forms", label: "Form Builder", icon: LayoutList, adminOnly: true },
   { app: "command", id: "go-live", to: "/admin/go-live", label: "Go-live Data", icon: Database, adminOnly: true },
+  { app: "command", id: "staff-import", to: "/admin/staff-import", label: "Staff import", icon: Users, adminOnly: true },
   { app: "command", id: "data-check", to: "/admin/data-check", label: "Data check", icon: Link2, adminOnly: true },
   { app: "command", id: "greetings", to: "/admin/greetings", label: "Greetings", icon: PartyPopper, adminOnly: true },
 ];

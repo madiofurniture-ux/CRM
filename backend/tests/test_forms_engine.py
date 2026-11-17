@@ -111,6 +111,13 @@ def test_the_default_layout_is_valid_and_has_quick_and_detail_fields():
     assert "email" in detail and "email" not in quick
 
 
+def test_surname_is_not_required_on_the_default_layout():
+    c = forms.validate_config("lead", cfg(), [], set())
+    by_key = {f["key"]: f for f in c["fields"]}
+    assert by_key["first_name"]["required"] is True
+    assert not by_key["surname"]["required"]
+
+
 def test_protected_and_unknown_fields_cannot_be_put_on_a_form():
     for bad in ("tenant_id", "stage", "assigned_to", "customer_id", "id"):
         c = cfg()

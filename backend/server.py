@@ -26,12 +26,12 @@ import logging
 import time
 import asyncio
 import contextlib
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, UploadFile, File, Form, Header
 from fastapi.responses import JSONResponse, StreamingResponse, Response, FileResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError as PydanticValidationError
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -50,8 +50,15 @@ import studio_catalogue as sc
 import mockups
 import vendor_catalogue as vcat
 import pictures as picmod
+import po_import
+import role_access
+import access_review
+import stock_categories
+import price_tags
+import tenant_cache
 import po_reader
 import data_check
+import staff_import as si
 import attendance_rules as ar
 import work_schedule as ws
 import stock_flow as stockflow
@@ -72,12 +79,18 @@ import tally
 import workflow_rules as wf
 import tally_import as ti
 import quote_pdf as qpdf
+import quote_xlsx as qxlsx
 import delivery_challans as dcx
 import hashlib
 import hmac
 import secrets
+import contextvars
+import approvals as approvalslib
 import flows as flowlib
 import analytics as an
+import analytics_plus as ap
+import voice_lead
+import lead_chat
 import expenses as ex
 import finance_lineage as fl
 from models import TallyConnectionUpdate
@@ -119,6 +132,8 @@ from models import (
     ProjectDailyLogCreate,
     TenantBusinessProfile, TenantBusinessProfileUpdate, Division,
     Document, DiscussionCreate, Discussion, DirectMessageCreate,
+    WhatsAppNumberCreate, WhatsAppConversationUpdate, WhatsAppConversationLink, WhatsAppReplyCreate,
+    WhatsAppConvertToLead, WhatsAppTaskCreate, WhatsAppQuotationSend, StaffImportRow, StaffImportApply, PurchaseExtraCost,
 )
 from seed import seed_users
 
@@ -877,6 +892,7 @@ async def role_migration_apply(payload: RoleMigrationApply, user: dict = Depends
                     "active": True, "migrated": True, "created_at": now_iso()}
             tenancy.stamp(role, "roles", user)
             await db.roles.insert_one(dict(role))
+            _roles_changed(user)
             role_id = made[a["proposed_role"]] = role["id"]
             await _audit("role_changed", user, f"{a['proposed_role']} created by role migration")
         await db.users.update_one({"id": a["user_id"], "tenant_id": tid},
@@ -1000,7 +1016,9 @@ async def visibility_settings(user: dict) -> dict:
     """This company's hide rules (hidden financial years, auto-hide of closed
     business). Per tenant: one company hiding a year must never hide it for
     another. No tenant reads as nothing configured."""
-    doc = await db.settings.find_one(tenancy.scope({"key": "fy"}, "settings", user), {"_id": 0}) or {}
+    doc = await tenant_cache.get(
+        db, tenancy.tenant_of(user) or "__no_tenant__", "fy",
+        lambda: db.settings.find_one(tenancy.scope({"key": "fy"}, "settings", user), {"_id": 0})) or {}
     return {
         "hidden_fys": list(doc.get("hidden_fys") or []),
         "auto_hide_enabled": bool(doc.get("auto_hide_enabled", False)),
@@ -1089,7 +1107,15 @@ async def _raise_duplicate(collection: str, doc: dict, user: dict):
 
 
 async def _roles_for(user: dict) -> list:
-    return await db.roles.find(tenancy.scope({}, "roles", user), {"_id": 0}).to_list(200)
+    # Remembered for a few seconds per company (tenant_cache.py): read on nearly every request, changed rarely.
+    return await tenant_cache.get(
+        db, tenancy.tenant_of(user) or "__no_tenant__", "roles",
+        lambda: db.roles.find(tenancy.scope({}, "roles", user), {"_id": 0}).to_list(200))
+
+
+def _roles_changed(user: dict) -> None:
+    """Call after anything writes this company's Roles: the next request reads them afresh."""
+    tenant_cache.drop(tenancy.tenant_of(user) or "__no_tenant__", "roles")
 
 
 async def _team_member_names(user: dict) -> list:
@@ -1138,7 +1164,7 @@ ROLE_MODULES = [
     "leads", "customers", "quotes", "sales", "inventory",
     "visitors", "architects", "tasks", "invoice-gen", "meetplan", "petty", "calls", "analytics",
     "commissions", "cashbook", "record-contacts", "documents", "discussions", "projects",
-    "payroll", "leave", "hr-attendance",
+    "payroll", "leave", "hr-attendance", "whatsapp",
 ]
 
 
@@ -1199,7 +1225,31 @@ async def _in_scope(query: dict, user: dict, roles: list, module: str, owner_fie
     id: a record outside your scope (own / team) reads exactly as one that does not
     exist, as it does on the make_crud routes."""
     owners = await _scope_owners(user, roles, module)
-    return query if owners is None else {**query, owner_field: {"$in": owners}}
+    scoped = query if owners is None else {**query, owner_field: {"$in": owners}}
+    return _merge_visibility(scoped, _division_clause(user, roles, module))
+
+
+# The sales records a Role's divisions limit (docs/ROLE_DIVISIONS.md). Module and collection share a name for all
+# four. Anything else a division touches (projects, stock, finance, analytics) is not limited by it.
+DIVISION_LIMITED = frozenset({"visitors", "leads", "quotes", "sales"})
+
+
+def _division_clause(user: dict, roles: list, module: str) -> dict:
+    """{} when there is nothing to limit, else the filter that keeps `module`'s records to the divisions the
+    caller's Role works in (records with no division yet stay open to all)."""
+    return perm.division_query(perm.divisions_for(user, roles)) if module in DIVISION_LIMITED else {}
+
+
+def _division_ok(record: dict, user: dict, roles: list, module: str) -> bool:
+    return module not in DIVISION_LIMITED or perm.division_ok(record, perm.divisions_for(user, roles))
+
+
+def _require_division(doc: dict, user: dict, roles: list, module: str) -> None:
+    """A record being made, or moved to another division, must sit in one the caller's Role works in."""
+    if not _division_ok(doc, user, roles, module):
+        allowed = ", ".join(perm.divisions_for(user, roles) or [])
+        raise HTTPException(status_code=403,
+                            detail=f"Your Role works in {allowed} only: pick {'that division' if ',' not in allowed else 'one of those divisions'}.")
 
 
 async def _visible_rows(user: dict, roles: list, coll: str, module: str, owner_field: str = "",
@@ -1213,6 +1263,8 @@ async def _visible_rows(user: dict, roles: list, coll: str, module: str, owner_f
     query = tenancy.scope({}, coll, user)
     if owner_field:
         query = await _in_scope(query, user, roles, module, owner_field)
+    else:
+        query = _merge_visibility(query, _division_clause(user, roles, module))
     return await db[coll].find(query, projection or {"_id": 0}).to_list(limit)
 
 
@@ -1302,7 +1354,8 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
               after_write=None, module: str = None, owner_field: str = None, on_create=None,
               normalize=None, redact=None, mask=None, personal: bool = False,
               list_filters: tuple = (), entity: str = None, after_delete=None,
-              admin_writes: bool = False, write_module: str = None, delete_guard=None, after_update=None):
+              admin_writes: bool = False, write_module: str = None, delete_guard=None, after_update=None,
+              lean_list=None):
     """`after_write`, when given, runs after a successful create/update with the
     saved document and the acting user — for side effects that must stay in
     lockstep with this collection's own writes (e.g. leads syncing a
@@ -1408,9 +1461,23 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             owners = await _scope_owners(user, roles, module)
             if owners is not None and owner_field:
                 q[owner_field] = {"$in": owners}
+            q = _merge_visibility(q, _division_clause(user, roles, module))
         if personal:
             q = _merge_visibility(q, personal_visibility_query(user, collection))
-        items = await db[collection].find(q, {"_id": 0}).sort("created_at", -1).to_list(3000)
+        if lean_list:
+            # (stages, row_fn): the list is read without its heaviest fields, which the database drops before the rows
+            # leave it (a stock list used to read every item's full-size pictures only to throw them away).
+            stages, row_fn = lean_list
+            try:
+                items = [row_fn(r) for r in await db[collection].aggregate(
+                    [{"$match": tenancy.scope(q, collection, user)}, *stages,
+                     {"$sort": dict(lc.list_order(collection))}, {"$limit": 3000}]).to_list(3000)]
+            except PyMongoError:
+                # Never let the faster read be the reason a list does not open: read the full rows as before.
+                logger.warning("lean list of %s failed; reading full rows", collection, exc_info=True)
+                items = await db[collection].find(q, {"_id": 0}).sort(lc.list_order(collection)).to_list(3000)
+        else:
+            items = await db[collection].find(q, {"_id": 0}).sort(lc.list_order(collection)).to_list(3000)
         if mask and mask_other:
             items = [mask(i) for i in items]
         return [redact(i, user) for i in items] if redact else items
@@ -1418,8 +1485,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
     @router.post(f"/{base}")
     async def _create(payload: create_model, user: dict = Depends(get_current_user)):
         await _check_writer(user, "create")
-        if module:
-            await _require_permission(module, "create", user)
+        roles = await _require_permission(module, "create", user) if module else []
         doc = payload.model_dump()
         doc["id"] = new_id()
         doc["created_at"] = now_iso()
@@ -1433,6 +1499,8 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             doc["created_by_id"] = user.get("id", "")
         if normalize:
             await normalize(doc, None, user)
+        if module:
+            _require_division(doc, user, roles, module)
         await _check_picklists(collection, doc, None, user)
         if collection in rel.LINKED:
             await _link(collection, doc, user)
@@ -1471,11 +1539,14 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             raise HTTPException(status_code=404, detail="Not found")
         if personal and not can_see_personal(existing, user, collection):
             raise HTTPException(status_code=404, detail="Not found")
+        roles = []
         if module:
             roles = await _require_permission(module, "edit", user)
             owners = await _scope_owners(user, roles, module)
             if owners is not None and owner_field and existing.get(owner_field) not in owners:
                 raise HTTPException(status_code=404, detail="Not found")
+            if not _division_ok(existing, user, roles, module):
+                raise HTTPException(status_code=404, detail="Not found")       # another division's record
         if personal:
             # created_by/created_by_id are the visibility keys — a PUT must
             # not be able to rewrite them.
@@ -1483,6 +1554,8 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             payload.pop("created_by_id", None)
         if normalize:
             await normalize(payload, existing, user)
+        if module and ("division" in payload or "divisions" in payload):
+            _require_division({**existing, **payload}, user, roles, module)    # it may not be moved out of reach
         await _check_picklists(collection, payload, existing, user)
         if collection in rel.LINKED:
             await _link(collection, payload, user, existing)
@@ -1530,6 +1603,8 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             owners = await _scope_owners(user, roles, module)
             if owners is not None and owner_field and existing.get(owner_field) not in owners:
                 raise HTTPException(status_code=404, detail="Not found")
+            if not _division_ok(existing, user, roles, module):
+                raise HTTPException(status_code=404, detail="Not found")
         if delete_guard:
             await delete_guard(existing, user)
         res = await db[collection].delete_one(owned)
@@ -1561,6 +1636,7 @@ ALL_MODULE_IDS = [
     # Routed pages that were never listed here, so every tenant (admins
     # included) got "No access" on them.
     "audit-trail", "data-health", "discussions", "record-chain", "data-check", "greetings",
+    "whatsapp", "staff-import", "approvals",
 ]
 
 # Entity/branding config layered onto a tenant doc — additive fields, not a
@@ -1581,7 +1657,7 @@ RETIRED_MODULE_IDS = {"requirements", "configurator"}
 # Every module id added after seen_modules tracking began goes in this tuple.
 MODULES_ADDED_AFTER_TRACKING = ("calls", "analytics", "expenses", "pnl", "flows", "go-live",
                                 "audit-trail", "data-health", "discussions", "record-chain", "forms",
-                                "data-check", "greetings")
+                                "data-check", "greetings", "whatsapp", "staff-import", "approvals")
 MODULES_BEFORE_SEEN_TRACKING = [m for m in ALL_MODULE_IDS if m not in MODULES_ADDED_AFTER_TRACKING]
 
 
@@ -1932,6 +2008,8 @@ async def _stage_history_and_rules(collection: str, before_stage, record: dict, 
 # ── Flows (flows.py): tenant-built multi-step automations ─────────────────
 FLOW_SCHEDULE_EVERY_S = 600       # scheduled flows are checked every 10 minutes
 _last_flow_schedule = 0.0
+# How many flow-started stage moves deep this save is (flows.MAX_CHAIN_DEPTH stops A -> B -> A loops).
+_FLOW_DEPTH: contextvars.ContextVar = contextvars.ContextVar("flow_depth", default=0)
 
 
 def _flow_engine_user(tenant_id: str) -> dict:
@@ -1946,6 +2024,9 @@ async def run_flows(collection: str, before: dict, record: dict, user: dict, *,
     """Start every active event-triggered flow this save matches. Never raises."""
     entity = tenancy.COLLECTION_ENTITY.get(collection)
     if not entity or not record or not record.get("id"):
+        return
+    if _FLOW_DEPTH.get() >= flowlib.MAX_CHAIN_DEPTH:
+        logger.warning(f"Flows stopped: chain deeper than {flowlib.MAX_CHAIN_DEPTH} ({collection}/{record.get('id')})")
         return
     try:
         defs = await db.flows.find(tenancy.scope(
@@ -1984,18 +2065,8 @@ async def _continue_flow_run(flow: dict, run: dict, record: dict, user: dict) ->
     owned = tenancy.scope({"id": record["id"]}, collection, user)
     steps = flow.get("steps") or []
     now_steps, resume_index, wait_days = flowlib.split_at_wait(steps, int(run.get("next_step") or 0))
-    log, failed = list(run.get("log") or []), False
-    stage_label = str(record.get(tenancy.stage_field(entity)) or "")
-    for step in now_steps:
-        try:
-            log.append({"at": now_iso(), "step": flowlib.STEP_LABELS.get(step["type"], step["type"]),
-                        "result": await _run_flow_step(step, entity, collection, owned, record, stage_label, user),
-                        "ok": True})
-        except Exception as e:
-            failed = True
-            log.append({"at": now_iso(), "step": flowlib.STEP_LABELS.get(step["type"], step["type"]),
-                        "result": str(e)[:300], "ok": False})
-            logger.warning(f"Flow step failed ({flow.get('name')}/{step.get('type')}): {e}")
+    log = list(run.get("log") or [])
+    failed = await _run_steps_logged(now_steps, entity, collection, owned, record, user, log)
     upd = {"log": log[-50:], "updated_at": now_iso()}
     if resume_index is not None:
         from datetime import timedelta as _td
@@ -2007,6 +2078,100 @@ async def _continue_flow_run(flow: dict, run: dict, record: dict, user: dict) ->
         upd.update(status="failed" if failed else "completed", next_step=len(steps), finished_at=now_iso())
     await db.flow_runs.update_one(tenancy.scope({"id": run["id"]}, "flow_runs", user), {"$set": upd})
     return {**run, **upd}
+
+
+async def _run_steps_logged(steps: list, entity: str, collection: str, owned: dict, record: dict, user: dict,
+                            log: list, *, prefix: str = "") -> bool:
+    """Run steps in order, adding one log line per step (a Decision logs the branch it took, then that branch's
+    steps). A failing step is logged and the rest still run. Returns True when any step failed."""
+    failed = False
+    stage_field = tenancy.stage_field(entity)
+    for step in steps:
+        name = prefix + flowlib.STEP_LABELS.get(step["type"], step["type"])
+        try:
+            if step["type"] == "decision":
+                branch = flowlib.pick_branch(step, record, stage_field)
+                title = branch["name"] if branch else "Otherwise"
+                log.append({"at": now_iso(), "step": name + (f" ({step['name']})" if step.get("name") else ""),
+                            "result": f"took '{title}'", "ok": True})
+                sub = (branch or {}).get("steps") if branch else step.get("else_steps")
+                if await _run_steps_logged(sub or [], entity, collection, owned, record, user, log,
+                                           prefix=f"{prefix}{title} › "):
+                    failed = True
+                continue
+            result = await _run_flow_step(step, entity, collection, owned, record,
+                                          str(record.get(stage_field) or ""), user)
+            log.append({"at": now_iso(), "step": name, "result": result, "ok": True})
+        except Exception as e:
+            failed = True
+            log.append({"at": now_iso(), "step": name, "result": str(e)[:300], "ok": False})
+            logger.warning(f"Flow step failed ({entity}/{step.get('type')}): {e}")
+    return failed
+
+
+async def _flow_pick_round_robin(entity: str, pool: list, user: dict) -> str:
+    """The next person in the pool, in turn, skipping accounts that are switched off. One counter per company and
+    pool, moved with a single atomic update so two saves at once never get the same person."""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    active = {u["name"] async for u in db.users.find({"tenant_id": tid, "name": {"$in": pool},
+                                                       "active": {"$ne": False}}, {"_id": 0, "name": 1})}
+    key = f"{entity}:{'|'.join(sorted(pool))}"
+    for _ in range(len(pool)):
+        cur = await db.rr_cursors.find_one_and_update(
+            tenancy.scope({"key": key}, "rr_cursors", user), {"$inc": {"n": 1}},
+            upsert=True, return_document=ReturnDocument.AFTER, projection={"_id": 0})
+        pick = flowlib.round_robin_pick(pool, int(cur.get("n") or 1))
+        if pick in active:
+            return pick
+    return ""
+
+
+async def _flow_move_stage(entity: str, collection: str, owned: dict, record: dict, stage_key: str,
+                           user: dict) -> str:
+    """Move the record to a stage the way a person would: through the company's own stage rules (allowed next
+    stages, required fields, the reason a lost deal needs). A move those rules refuse is skipped, never forced.
+    The move starts the stage's automations and flows, to a limited depth."""
+    stages, _ = await workflow_for(entity, user)
+    match = tenancy.resolve_stage(stages, stage_key)
+    if not match:
+        return f"skipped: no stage '{stage_key}' any more"
+    field = tenancy.stage_field(entity)
+    before_stage = record.get(field)
+    prev = tenancy.resolve_stage(stages, str(before_stage or ""))
+    if prev and prev["key"] == match["key"]:
+        return f"already at {match['label']}"
+    change = {field: match["label"]}
+    try:
+        await validate_stage(collection, change, user, record)
+    except HTTPException as e:
+        d = e.detail
+        return "skipped: " + str(d.get("message") if isinstance(d, dict) else d)
+    before = {k: v for k, v in record.items() if k != "_id"}
+    await db[collection].update_one(owned, {"$set": change})
+    record.update(change)
+    token = _FLOW_DEPTH.set(_FLOW_DEPTH.get() + 1)
+    try:
+        await run_stage_automation(collection, before_stage, record, user, before=before)
+    finally:
+        _FLOW_DEPTH.reset(token)
+    return f"moved to {match['label']}"
+
+
+async def _flow_update_related(step: dict, entity: str, record: dict, user: dict) -> str:
+    target, link = flowlib.RELATED_TARGETS[step["related"]]
+    label = flowlib.RELATED_LABELS[step["related"]]
+    rid = str(record.get(link) or "")
+    if not rid:
+        return f"skipped: no {label.lower()} linked"
+    coll = tenancy.ENTITY_COLLECTION[target]
+    rel_owned = tenancy.scope({"id": rid}, coll, user)
+    rel = await db[coll].find_one(rel_owned, {"_id": 0, "id": 1})
+    if not rel:
+        return f"skipped: the linked {label.lower()} was not found"
+    await db[coll].update_one(rel_owned, {"$set": {step["field"]: step["value"], "updated_at": now_iso()}})
+    await record_activity(target, rid, "automation", user, after={step["field"]: step["value"]},
+                          note=f"{step['field']} set by automation from {tenancy.ENTITY_LABELS.get(entity, entity)}")
+    return f"{label} {step['field']} set to {step['value']}"
 
 
 async def _run_flow_step(step: dict, entity: str, collection: str, owned: dict, record: dict,
@@ -2025,12 +2190,34 @@ async def _run_flow_step(step: dict, entity: str, collection: str, owned: dict, 
         tenancy.stamp(task, "tasks", user)
         await db.tasks.insert_one(dict(task))
         return f"task '{task['title']}' for {task['assigned_to'] or 'unassigned'}"
-    if kind in ("set_field", "assign_owner"):
+    if kind == "set_field" or (kind == "assign_owner" and step.get("mode") != "round_robin"):
         field = step["field"] if kind == "set_field" else wf.OWNER_FIELD[entity]
         value = step["value"] if kind == "set_field" else step["user"]
         await db[collection].update_one(owned, {"$set": {field: value}})
         record[field] = value
         return f"{field} set to {value}"
+    if kind == "assign_owner":
+        pick = await _flow_pick_round_robin(entity, step["users"], user)
+        if not pick:
+            return "skipped: none of the people in the rotation can take it"
+        field = wf.OWNER_FIELD[entity]
+        await db[collection].update_one(owned, {"$set": {field: pick}})
+        record[field] = pick
+        return f"{field} set to {pick} (turn)"
+    if kind == "set_stage":
+        return await _flow_move_stage(entity, collection, owned, record, step["stage"], user)
+    if kind == "update_related":
+        return await _flow_update_related(step, entity, record, user)
+    if kind == "submit_for_approval":
+        process = await db.approval_processes.find_one(
+            tenancy.scope({"id": step["process_id"], "entity": entity}, "approval_processes", user), {"_id": 0})
+        if not process or not process.get("active", True):
+            return "skipped: that approval process is not available"
+        try:
+            req = await _approval_submit(process, entity, record, user, "Submitted by a flow")
+        except ValueError as e:
+            return f"skipped: {e}"
+        return f"sent for approval to {', '.join(e['name'] for e in req['eligible'])}"
     if kind == "notify_customer":
         phone = wf.record_phone(record)
         if not phone:
@@ -2169,8 +2356,10 @@ async def _flow_or_404(flow_id: str, user: dict) -> dict:
 async def _validated_flow(payload: dict, user: dict) -> dict:
     entity = str((payload or {}).get("entity") or "")
     stages = (await workflow_for(entity, user))[0] if entity in tenancy.ENTITY_COLLECTION else []
+    approval_ids = {p["id"] async for p in db.approval_processes.find(
+        tenancy.scope({"entity": entity}, "approval_processes", user), {"_id": 0, "id": 1})}
     try:
-        return flowlib.validate_flow(payload, stages)
+        return flowlib.validate_flow(payload, stages, approval_ids)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -2250,6 +2439,18 @@ async def flow_runs_list(flow_id: str = "", status: str = "", limit: int = 100,
         .sort("started_at", -1).to_list(max(1, min(int(limit or 100), 500)))
 
 
+def _dry_run_step(step: dict, record: dict, stage_field: str) -> str:
+    label = flowlib.STEP_LABELS[step["type"]]
+    if step["type"] != "decision":
+        return label
+    branch = flowlib.pick_branch(step, record, stage_field)
+    if branch:
+        inner = ", ".join(flowlib.STEP_LABELS[x["type"]] for x in branch["steps"]) or "nothing"
+        return f"{label} → '{branch['name']}': {inner}"
+    inner = ", ".join(flowlib.STEP_LABELS[x["type"]] for x in step.get("else_steps") or []) or "nothing"
+    return f"{label} → otherwise: {inner}"
+
+
 @api.post("/flows/{flow_id}/test")
 async def flow_test(flow_id: str, payload: dict, user: dict = Depends(require_admin)):
     """Dry run against one record: would the conditions pass, and what would
@@ -2269,7 +2470,7 @@ async def flow_test(flow_id: str, payload: dict, user: dict = Depends(require_ad
             "checks": checks,
             "scheduled_key": flowlib.scheduled_fire_key(flow, rec, _ist_today(), stage_field)
             if flow["trigger"]["type"] in flowlib.SCHEDULED_TRIGGERS else None,
-            "steps": [flowlib.STEP_LABELS[s["type"]] for s in flow.get("steps") or []]}
+            "steps": [_dry_run_step(s, rec, stage_field) for s in flow.get("steps") or []]}
 
 
 @api.post("/flows/run-scheduled")
@@ -2279,6 +2480,397 @@ async def flows_run_scheduled(user: dict = Depends(require_admin)):
     if not tid:
         raise HTTPException(status_code=403, detail="No company on this account")
     return await run_scheduled_flows(tenant_id=tid)
+
+
+# ---------- Approval processes (approvals.py, docs/APPROVALS.md) ----------
+# A process is built by an administrator (Flows -> Approval processes). Anyone who can see a record may send it
+# for approval; the people the current step names decide it in the Approvals inbox, one step at a time. When the
+# last step approves (or any step rejects) the process's own actions run: move the stage, set a field, update a
+# related record, make a task ... through the same step runner the flows use.
+async def _users_named(names: list, tid: str) -> list:
+    return await db.users.find({"tenant_id": tid, "name": {"$in": names}, "active": {"$ne": False}},
+                               {"_id": 0, "id": 1, "name": 1, "reports_to": 1, "role": 1}).to_list(200)
+
+
+async def _manager_of(person: dict, tid: str) -> list:
+    boss = person.get("reports_to") if person else ""
+    if not boss:
+        return []
+    row = await db.users.find_one({"tenant_id": tid, "id": boss, "active": {"$ne": False}},
+                                  {"_id": 0, "id": 1, "name": 1})
+    return [row] if row else []
+
+
+async def _approvers_for(approver: dict, entity: str, record: dict, submitter: dict) -> tuple[list, str]:
+    """([{id, name}], note) — who may decide a step. Nobody found falls back to the administrators, and the note
+    says so, so a step never becomes a dead end."""
+    tid = tenancy.tenant_of(submitter) or "__no_tenant__"
+    kind = approver.get("type")
+    people: list = []
+    if kind == "user":
+        people = await _users_named([approver.get("user", "")], tid)
+    elif kind == "role":
+        people = await db.users.find({"tenant_id": tid, "role_id": approver.get("role_id"), "active": {"$ne": False}},
+                                     {"_id": 0, "id": 1, "name": 1}).to_list(200)
+    elif kind == "submitter_manager":
+        me = await db.users.find_one({"tenant_id": tid, "id": submitter.get("id")}, {"_id": 0, "reports_to": 1})
+        people = await _manager_of(me or {}, tid)
+    elif kind == "owner_manager":
+        owner_field = wf.OWNER_FIELD.get(entity)
+        owners = await _users_named([str(record.get(owner_field) or "")], tid) if owner_field else []
+        people = await _manager_of(owners[0], tid) if owners else []
+    elif kind == "admin":
+        people = await db.users.find({"tenant_id": tid, "role": "admin", "active": {"$ne": False}},
+                                     {"_id": 0, "id": 1, "name": 1}).to_list(50)
+    note = ""
+    if not people:
+        people = await db.users.find({"tenant_id": tid, "role": "admin", "active": {"$ne": False}},
+                                     {"_id": 0, "id": 1, "name": 1}).to_list(50)
+        note = f"No one was found for '{approvalslib.APPROVER_LABELS.get(kind, kind)}', so the administrators were asked."
+    seen, out = set(), []
+    for p in people:
+        if p["id"] not in seen:
+            seen.add(p["id"])
+            out.append({"id": p["id"], "name": p["name"]})
+    return out, note
+
+
+async def _approval_tasks(req: dict, eligible: list, user: dict, step_name: str) -> None:
+    """A task for each person who may decide, so the request shows in their Daily Planner."""
+    for person in eligible:
+        task = {
+            "id": new_id(), "title": f"Approve: {req['record_title'] or req['entity']} ({req['process_name']})",
+            "assigned_to": person["name"], "category": "Approval", "priority": "High", "done": False,
+            "status": "Open", "due_date": _ist_today().isoformat(), "created_at": now_iso(),
+            "ref": req["record_id"], "ref_type": req["entity"], "approval_request_id": req["id"],
+            "notes": f"{step_name or 'Approval'} — submitted by {req['submitted_by']}. Decide it in Approvals.",
+            "created_by": req["submitted_by"],
+        }
+        stamp_fy(task, "tasks")
+        tenancy.stamp(task, "tasks", user)
+        await db.tasks.insert_one(task)
+
+
+async def _close_approval_tasks(req_id: str, user: dict) -> None:
+    await db.tasks.update_many(
+        tenancy.scope({"approval_request_id": req_id, "done": {"$ne": True}}, "tasks", user),
+        {"$set": {"done": True, "status": "Completed", "completed_at": now_iso(), "updated_at": now_iso()}})
+
+
+async def _approval_submit(process: dict, entity: str, record: dict, user: dict, comment: str) -> dict:
+    """Start a request for one record. Raises ValueError (fit to show) when it can't be sent."""
+    if not process.get("active", True):
+        raise ValueError("That approval process is switched off.")
+    if process.get("entity") != entity:
+        raise ValueError("That approval process is for a different kind of record.")
+    if await db.approval_requests.find_one(tenancy.scope(
+            {"record_id": record["id"], "entity": entity, "status": "pending"}, "approval_requests", user)):
+        raise ValueError("This record is already waiting for approval.")
+    if not approvalslib.entry_met(process, record, tenancy.stage_field(entity)):
+        raise ValueError("This record doesn't meet the conditions for this approval.")
+    eligible, note = await _approvers_for(process["steps"][0]["approver"], entity, record, user)
+    if not eligible:
+        raise ValueError("No one is set up to approve this. Ask an administrator to check the process.")
+    req = approvalslib.new_request(process, record=record, entity=entity, submitter=user, comment=comment,
+                                   now=now_iso(), eligible=eligible, notes=[note] if note else [])
+    req["record_updated_at"] = str(record.get("updated_at") or "")
+    tenancy.stamp(req, "approval_requests", user)
+    await db.approval_requests.insert_one(dict(req))
+    req.pop("_id", None)
+    await _approval_tasks(req, eligible, user, req["steps"][0].get("name", ""))
+    await record_activity(entity, record["id"], "approval", user,
+                          note=f"Sent for approval ({process.get('name')}) to {', '.join(e['name'] for e in eligible)}")
+    return req
+
+
+def _approval_view(req: dict, user: dict) -> dict:
+    out = {k: v for k, v in req.items() if k not in ("tenant_id", "on_approve", "on_reject")}
+    out["progress"] = approvalslib.progress(req)
+    out["can_decide"] = approvalslib.may_decide(req, user)
+    out["can_recall"] = approvalslib.may_recall(req, user)
+    out["step_name"] = ((req.get("steps") or [{}])[min(int(req.get("step_index") or 0),
+                                                       max(len(req.get("steps") or []) - 1, 0))]).get("name", "")
+    return out
+
+
+def _approval_actor(tid: str, decider: str, process: str) -> dict:
+    """Finishing actions run as the automation engine in the company, named for who decided."""
+    return {**_flow_engine_user(tid), "name": f"{decider} (approval: {process})"[:120]}
+
+
+async def _run_approval_actions(req: dict, outcome: str, decider: dict) -> dict:
+    entity = req["entity"]
+    collection = tenancy.ENTITY_COLLECTION[entity]
+    tid = req.get("tenant_id") or tenancy.tenant_of(decider)
+    actor = _approval_actor(tid, decider.get("name", ""), req.get("process_name", ""))
+    owned = tenancy.scope({"id": req["record_id"]}, collection, actor)
+    record = await db[collection].find_one(owned, {"_id": 0})
+    log: list = []
+    if not record:
+        return {"action_log": [{"at": now_iso(), "step": "Actions", "result": "skipped: the record no longer exists",
+                                "ok": False}], "actions_failed": True}
+    steps = req.get("on_approve" if outcome == "approved" else "on_reject") or []
+    failed = await _run_steps_logged(steps, entity, collection, owned, record, actor, log)
+    return {"action_log": log[-30:], "actions_failed": failed}
+
+
+async def _approval_or_404(req_id: str, user: dict) -> dict:
+    req = await db.approval_requests.find_one(tenancy.scope({"id": req_id}, "approval_requests", user), {"_id": 0})
+    if not req:
+        raise HTTPException(status_code=404, detail="Approval request not found")
+    return req
+
+
+async def _process_or_404(pid: str, user: dict) -> dict:
+    doc = await db.approval_processes.find_one(tenancy.scope({"id": pid}, "approval_processes", user), {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Approval process not found")
+    return doc
+
+
+async def _validated_process(payload: dict, user: dict) -> dict:
+    entity = str((payload or {}).get("entity") or "")
+    stages = (await workflow_for(entity, user))[0] if entity in tenancy.ENTITY_COLLECTION else []
+    role_ids = {r["id"] for r in await _roles_for(user)}
+    try:
+        return approvalslib.validate_process(payload, stages, role_ids)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+def _process_view(doc: dict) -> dict:
+    return {**doc, "summary": approvalslib.process_summary(doc)}
+
+
+@api.get("/approval-processes/meta")
+async def approval_processes_meta(user: dict = Depends(require_admin)):
+    roles = [{"id": r["id"], "name": r.get("name", "")} for r in await _roles_for(user)]
+    return {**approvalslib.builder_meta(), "roles": roles}
+
+
+@api.get("/approval-processes")
+async def approval_processes_list(user: dict = Depends(require_admin)):
+    rows = await db.approval_processes.find(tenancy.scope({}, "approval_processes", user), {"_id": 0}) \
+        .sort("created_at", -1).to_list(approvalslib.MAX_PROCESSES)
+    return [_process_view(r) for r in rows]
+
+
+@api.post("/approval-processes")
+async def approval_process_create(payload: dict, user: dict = Depends(require_admin)):
+    if await db.approval_processes.count_documents(tenancy.scope({}, "approval_processes", user)) \
+            >= approvalslib.MAX_PROCESSES:
+        raise HTTPException(status_code=400, detail=f"At most {approvalslib.MAX_PROCESSES} approval processes")
+    doc = await _validated_process({**(payload or {}), "id": ""}, user)
+    doc.update(created_at=now_iso(), updated_at=now_iso(), created_by=user.get("name", ""), request_count=0)
+    tenancy.stamp(doc, "approval_processes", user)
+    await db.approval_processes.insert_one(dict(doc))
+    doc.pop("_id", None)
+    await record_activity("approval_process", doc["id"], "create", user, note=f"Approval process '{doc['name']}' created")
+    return _process_view(doc)
+
+
+@api.put("/approval-processes/{pid}")
+async def approval_process_update(pid: str, payload: dict, user: dict = Depends(require_admin)):
+    existing = await _process_or_404(pid, user)
+    doc = await _validated_process({**existing, **(payload or {}), "id": pid}, user)
+    doc.update(updated_at=now_iso(), updated_by=user.get("name", ""))
+    owned = tenancy.scope({"id": pid}, "approval_processes", user)
+    await db.approval_processes.update_one(owned, {"$set": doc})
+    await record_activity("approval_process", pid, "update", user, note=f"Approval process '{doc['name']}' edited")
+    return _process_view(await db.approval_processes.find_one(owned, {"_id": 0}))
+
+
+@api.post("/approval-processes/{pid}/toggle")
+async def approval_process_toggle(pid: str, payload: dict, user: dict = Depends(require_admin)):
+    await _process_or_404(pid, user)
+    owned = tenancy.scope({"id": pid}, "approval_processes", user)
+    await db.approval_processes.update_one(
+        owned, {"$set": {"active": bool((payload or {}).get("active")), "updated_at": now_iso()}})
+    return _process_view(await db.approval_processes.find_one(owned, {"_id": 0}))
+
+
+@api.delete("/approval-processes/{pid}")
+async def approval_process_delete(pid: str, user: dict = Depends(require_admin)):
+    """Requests already sent keep going: each carries a copy of its steps and actions."""
+    doc = await _process_or_404(pid, user)
+    await db.approval_processes.delete_one(tenancy.scope({"id": pid}, "approval_processes", user))
+    await record_activity("approval_process", pid, "delete", user, note=f"Approval process '{doc.get('name')}' deleted")
+    return {"ok": True}
+
+
+async def _approvable_record(entity: str, record_id: str, user: dict) -> tuple[dict, str]:
+    """The record, if this person may see it (their Role's module, scope and divisions)."""
+    module = approvalslib.ENTITY_MODULE.get(entity)
+    if not module or entity not in tenancy.ENTITY_COLLECTION:
+        raise HTTPException(status_code=404, detail="That kind of record can't be sent for approval")
+    roles = await _require_permission(module, "view", user)
+    collection = tenancy.ENTITY_COLLECTION[entity]
+    rec = await db[collection].find_one(tenancy.scope({"id": record_id}, collection, user), {"_id": 0})
+    if not rec:
+        raise HTTPException(status_code=404, detail="Record not found")
+    _require_division(rec, user, roles, module)
+    owners = await _scope_owners(user, roles, module)
+    owner_field = wf.OWNER_FIELD.get(entity)
+    if owners is not None and owner_field and rec.get(owner_field) not in owners:
+        raise HTTPException(status_code=404, detail="Record not found")
+    return rec, collection
+
+
+@api.get("/approvals/record/{entity}/{record_id}")
+async def approvals_for_record(entity: str, record_id: str, user: dict = Depends(get_current_user)):
+    """What the record's page shows: its approval history, and the processes it could be sent through now."""
+    rec, _ = await _approvable_record(entity, record_id, user)
+    reqs = await db.approval_requests.find(
+        tenancy.scope({"record_id": record_id, "entity": entity}, "approval_requests", user), {"_id": 0}) \
+        .sort("submitted_at", -1).to_list(20)
+    pending = next((r for r in reqs if r["status"] == "pending"), None)
+    procs = await db.approval_processes.find(
+        tenancy.scope({"entity": entity, "active": True}, "approval_processes", user), {"_id": 0}).to_list(30)
+    stage_field = tenancy.stage_field(entity)
+    available = []
+    for p in procs:
+        met = approvalslib.entry_met(p, rec, stage_field)
+        available.append({"id": p["id"], "name": p["name"], "description": p.get("description", ""),
+                          "steps": [s["name"] for s in p["steps"]], "can_submit": met and not pending,
+                          "why": "" if met else "This record doesn't meet the conditions."})
+    return {"requests": [_approval_view(r, user) for r in reqs], "pending": bool(pending), "processes": available}
+
+
+@api.post("/approvals/submit")
+async def approval_submit(payload: dict, user: dict = Depends(get_current_user)):
+    entity = str((payload or {}).get("entity") or "")
+    rec, _ = await _approvable_record(entity, str((payload or {}).get("record_id") or ""), user)
+    process = await db.approval_processes.find_one(tenancy.scope(
+        {"id": str((payload or {}).get("process_id") or ""), "entity": entity}, "approval_processes", user), {"_id": 0})
+    if not process:
+        raise HTTPException(status_code=404, detail="Approval process not found")
+    try:
+        req = await _approval_submit(process, entity, rec, user, str((payload or {}).get("comment") or ""))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await db.approval_processes.update_one(tenancy.scope({"id": process["id"]}, "approval_processes", user),
+                                           {"$inc": {"request_count": 1}})
+    return _approval_view(req, user)
+
+
+@api.get("/approvals/mine")
+async def approvals_mine(view: str = "waiting", status: str = "", limit: int = 200,
+                         user: dict = Depends(get_current_user)):
+    """view: waiting (I may decide them now) | submitted (I sent them) | all (mine, in any role; an administrator
+    sees the company's). status narrows to pending / approved / rejected / recalled."""
+    uid = user.get("id")
+    q: dict
+    if view == "waiting":
+        q = {"status": "pending", "eligible.id": uid}
+    elif view == "submitted":
+        q = {"submitted_by_id": uid}
+    elif user.get("role") == "admin":
+        q = {}
+    else:
+        q = {"$or": [{"eligible.id": uid}, {"submitted_by_id": uid}, {"history.by_id": uid}]}
+    if status in approvalslib.STATUSES and view != "waiting":
+        q["status"] = status
+    rows = await db.approval_requests.find(tenancy.scope(q, "approval_requests", user), {"_id": 0}) \
+        .sort("submitted_at", -1).to_list(max(1, min(int(limit or 200), 500)))
+    # Which records were edited after they were sent: the decision may no longer be about what was submitted.
+    by_coll: dict = {}
+    for r in rows:
+        if r["status"] == "pending":
+            by_coll.setdefault(tenancy.ENTITY_COLLECTION.get(r["entity"], ""), []).append(r["record_id"])
+    seen: dict = {}
+    for coll, ids in by_coll.items():
+        if not coll:
+            continue
+        async for d in db[coll].find(tenancy.scope({"id": {"$in": ids}}, coll, user), {"_id": 0, "id": 1, "updated_at": 1}):
+            seen[d["id"]] = str(d.get("updated_at") or "")
+    out = []
+    for r in rows:
+        v = _approval_view(r, user)
+        if r["status"] == "pending":
+            v["record_missing"] = r["record_id"] not in seen
+            v["edited_since"] = bool(r.get("record_updated_at")) and seen.get(r["record_id"], "") not in (
+                "", r.get("record_updated_at"))
+        out.append(v)
+    return out
+
+
+@api.get("/approvals/count")
+async def approvals_count(user: dict = Depends(get_current_user)):
+    n = await db.approval_requests.count_documents(
+        tenancy.scope({"status": "pending", "eligible.id": user.get("id")}, "approval_requests", user))
+    return {"waiting": n}
+
+
+@api.post("/approvals/{req_id}/decide")
+async def approval_decide(req_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    req = await _approval_or_404(req_id, user)
+    if req["status"] != "pending":
+        raise HTTPException(status_code=409, detail="This request has already been decided.")
+    if not approvalslib.may_decide(req, user):
+        raise HTTPException(status_code=403, detail="This step isn't waiting for you.")
+    decision = str((payload or {}).get("decision") or "")
+    comment = str((payload or {}).get("comment") or "")
+    entity = req["entity"]
+    collection = tenancy.ENTITY_COLLECTION[entity]
+    record = await db[collection].find_one(tenancy.scope({"id": req["record_id"]}, collection, user), {"_id": 0})
+    if not record:
+        upd = approvalslib.recall(req, {"role": "admin", "id": user.get("id"), "name": user.get("name")},
+                                  "The record no longer exists.", now_iso())
+        await db.approval_requests.update_one(tenancy.scope({"id": req_id}, "approval_requests", user),
+                                              {"$set": upd})
+        await _close_approval_tasks(req_id, user)
+        raise HTTPException(status_code=409, detail="The record no longer exists, so the request was closed.")
+    next_eligible, note = None, ""
+    step = int(req.get("step_index") or 0)
+    if decision == "approve" and step + 1 < len(req["steps"]):
+        next_eligible, note = await _approvers_for(req["steps"][step + 1]["approver"], entity, record,
+                                                   {"id": req["submitted_by_id"], "tenant_id": req.get("tenant_id")})
+        if not next_eligible:
+            raise HTTPException(status_code=400, detail="No one is set up for the next step. Ask an administrator.")
+    try:
+        upd = approvalslib.decide(req, user, decision, comment, now_iso(), next_eligible)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if decision == "approve" and user.get("id") == req.get("submitted_by_id"):
+        upd["history"][-1]["self_approved"] = True
+    if note:
+        upd["notes"] = list(upd.get("notes") or []) + [note]
+    # One writer wins: a second click, or someone else deciding at the same moment, finds the step already moved.
+    res = await db.approval_requests.update_one(
+        tenancy.scope({"id": req_id, "status": "pending", "step_index": step}, "approval_requests", user),
+        {"$set": {k: upd[k] for k in ("status", "step_index", "eligible", "history", "finished_at", "notes")}})
+    if not res.matched_count:
+        raise HTTPException(status_code=409, detail="This request has already been decided.")
+    await _close_approval_tasks(req_id, user)
+    if upd["status"] == "pending":
+        await _approval_tasks(upd, upd["eligible"], user, upd["steps"][upd["step_index"]].get("name", ""))
+    else:
+        extra = await _run_approval_actions({**upd, "tenant_id": req.get("tenant_id")}, upd["status"], user)
+        await db.approval_requests.update_one(tenancy.scope({"id": req_id}, "approval_requests", user),
+                                              {"$set": extra})
+        upd.update(extra)
+    await record_activity(entity, req["record_id"], "approval", user,
+                          note=f"{req.get('process_name')}: {upd['history'][-1]['action']}"
+                               + (f" — {comment.strip()}" if comment.strip() else ""))
+    return _approval_view({**req, **upd}, user)
+
+
+@api.post("/approvals/{req_id}/recall")
+async def approval_recall(req_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    req = await _approval_or_404(req_id, user)
+    try:
+        upd = approvalslib.recall(req, user, str((payload or {}).get("comment") or ""), now_iso())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    res = await db.approval_requests.update_one(
+        tenancy.scope({"id": req_id, "status": "pending"}, "approval_requests", user),
+        {"$set": {k: upd[k] for k in ("status", "eligible", "history", "finished_at")}})
+    if not res.matched_count:
+        raise HTTPException(status_code=409, detail="This request has already been decided.")
+    await _close_approval_tasks(req_id, user)
+    await record_activity(req["entity"], req["record_id"], "approval", user,
+                          note=f"{req.get('process_name')}: recalled")
+    return _approval_view({**req, **upd}, user)
 
 
 def _require_workflow_entity(entity: str):
@@ -2516,6 +3108,7 @@ async def _save_fy_settings(patch: dict, user: dict) -> None:
     await db.settings.update_one(
         tenancy.scope({"key": "fy"}, "settings", user),
         {"$set": tenancy.stamp({"key": "fy", **patch}, "settings", user)}, upsert=True)
+    tenant_cache.drop(tenancy.tenant_of(user), "fy")
 
 
 # ---------- Phone validation shared by Visitors + Leads ----------
@@ -2935,6 +3528,7 @@ async def normalize_floor(doc: dict, existing: dict | None, user: dict) -> None:
 
 
 INVENTORY_STATUSES = ("In Stock", "Display", "Sold", "Missing", "Reserved")
+NO_PICTURES = {"_id": 0, "images": 0, "image_url": 0}      # a projection for stock reads that never use the pictures
 MAX_DIMENSION_MM = 100_000  # 100 m — anything above is a typo, not furniture
 
 
@@ -3006,6 +3600,19 @@ async def normalize_inventory(doc: dict, existing: dict | None, user: dict) -> N
 
     for field, label in (("qty", "Quantity"), ("cost", "Cost"), ("mrp", "MRP")):
         _inv_num(doc, field, label)
+    if any(f in doc for f in ("places", "qty", "location")):
+        # Pieces kept in other places: tidied, and never more than is in stock (docs/STOCK_PLACES.md).
+        main = doc["location"] if doc.get("location") is not None else (existing or {}).get("location", "")
+        qty = doc["qty"] if doc.get("qty") is not None else (existing or {}).get("qty", 0)
+        if "places" in doc:
+            try:
+                doc["places"] = lc.clean_places(doc.get("places"), main, qty)
+            except ValueError as err:
+                raise HTTPException(status_code=400, detail=str(err))
+        elif (existing or {}).get("places"):
+            kept = lc.trim_places(lc.clean_places(existing["places"], main), qty)
+            if kept != existing["places"]:
+                doc["places"] = kept
     for field in ("width_mm", "height_mm", "depth_mm"):
         _inv_num(doc, field, field.split("_")[0].title())
         v = doc.get(field)
@@ -3605,6 +4212,18 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
             doc["terms"], doc["remarks"] = lc.quote_terms(list(preset["terms"]), None)
         if not doc.get("tax_pct") and preset.get("tax_pct"):
             doc["tax_pct"] = preset["tax_pct"]
+        doc["tax_pct"] = _quote_gst_rate(doc.get("tax_pct"))
+        if doc.get("terms"):
+            # The standard GST term states this quotation's own rate, not the division's usual one.
+            doc["terms"], doc["remarks"] = lc.quote_terms(
+                quotation_templates.retarget_gst_terms(doc["terms"], preset, doc["tax_pct"]), None)
+    elif "tax_pct" in doc and lc.money(doc.get("tax_pct")) != lc.money(existing.get("tax_pct")):
+        doc["tax_pct"] = _quote_gst_rate(doc.get("tax_pct"))
+        terms_now = doc["terms"] if "terms" in doc else list(existing.get("terms") or [])
+        restated = quotation_templates.retarget_gst_terms(
+            terms_now, await _quote_preset_for({**existing, **doc}, user), doc["tax_pct"])
+        if restated != terms_now:
+            doc["terms"], doc["remarks"] = lc.quote_terms(restated, None)
     if existing is None and doc.get("template_id") and not doc.get("sections"):
         template = quotation_templates.get_template(doc["template_id"])
         if template:
@@ -3859,7 +4478,7 @@ def _builder_lines(quote: dict, preset: dict, settings: dict) -> tuple[list, dic
                                    if terms_text else [])
 
 
-async def _branded_builder_pdf(quote: dict, user: dict) -> bytes:
+async def _branded_builder_pdf(quote: dict, user: dict, render=None) -> bytes:
     # The quote's own division layout (catalogue / finish / openings / …) —
     # a Quote Builder quote is still a Furniture, MAP or D&W quote, so it
     # prints the same per-division table the Quote Workspace does, not a
@@ -3874,7 +4493,7 @@ async def _branded_builder_pdf(quote: dict, user: dict) -> bytes:
     office = await _get_settings(user)
     customer = await _quote_customer(quote, user)
     return await asyncio.to_thread(
-        qpdf.render, quote=quote, lines=lines, totals=totals, summary={}, preset=preset, office=office,
+        render or qpdf.render, quote=quote, lines=lines, totals=totals, summary={}, preset=preset, office=office,
         customer=customer, tenant_id=tenancy.tenant_of(user), terms=terms, extras=extras)
 
 
@@ -3889,7 +4508,8 @@ async def _quote_customer(quote: dict, user: dict) -> dict | None:
     return customer
 
 
-async def _branded_quote_pdf(quote: dict, lines: list, user: dict) -> bytes:
+async def _branded_quote_pdf(quote: dict, lines: list, user: dict, render=None) -> bytes:
+    """The quotation as a document: the PDF by default, or whatever `render` makes of the same data (quote_xlsx)."""
     settings = await _quote_settings(user)
     preset = await _quote_preset_for(quote, user, settings)
     if quote.get("print_layout") in quotation_templates.PRINT_LAYOUTS:
@@ -3914,40 +4534,62 @@ async def _branded_quote_pdf(quote: dict, lines: list, user: dict) -> bytes:
     customer = await _quote_customer(quote, user)
     totals = _quote_totals(quote, lines, preset)
     view = _quote_view(quote, lines, preset)
+    totals["list_total"] = view["discounts"]["list_total"]          # the lines at their list prices (line discounts)
     preset["highlights"] = [quotation_templates.glass_highlight(h, view["lines"]) for h in preset.get("highlights") or []]
     terms, _ = lc.quote_terms(quote.get("terms") or None, quote.get("remarks"))
     terms = terms + [t for t in quotation_templates.quote_field_terms(preset, quote.get("extra")) if t not in terms]
     office = await _get_settings(user)
     printed = {**quote, "quote_no": _quote_display_no(quote)}
     return await asyncio.to_thread(
-        qpdf.render, quote=printed, lines=view["lines"], totals=totals, summary=view["summary"],
+        render or qpdf.render, quote=printed, lines=view["lines"], totals=totals, summary=view["summary"],
         preset=preset, office=office, customer=customer, tenant_id=tenancy.tenant_of(user), terms=terms,
         schedule=view["payment_schedule"])
 
 
-@api.get("/quotes/{quote_id}/pdf")
-async def quote_pdf(quote_id: str, user: dict = Depends(get_current_user)):
+async def _quote_document(quote_id: str, user: dict, render=None) -> tuple:
+    """(quote, bytes) of a quotation in its division's branded layout: the PDF, or with `render` another format
+    made from exactly the same data."""
     quote = await _quote_or_404(quote_id, user)
-    tenant = await db.tenants.find_one({"id": tenancy.tenant_of(user)}, {"_id": 0}) or {}
     version = int(quote.get("version") or 1)
     lines = [lc.calc_line(dict(l)) for l in await _quote_lines(quote_id, user)
              if int(l.get("version") or 1) == version]
     if not lines and quote.get("sections"):
-        pdf_bytes = await _branded_builder_pdf(quote, user)
-    else:
-        if not lines:
-            # Old flat lines, or Quotations-form lines saved before they became priced lines (name / unit_price).
-            lines = [lc.calc_line({"description": i.get("description") or i.get("name", ""), "w": i.get("w", 0),
-                                   "h": i.get("h", 0), "qty": i.get("qty", 1),
-                                   "rate": i.get("rate") if i.get("rate") is not None else
-                                   lc.money(i.get("unit_price")) * (1 - min(max(lc.money(i.get("discount_pct")), 0), 100) / 100),
-                                   "sku": i.get("sku", ""), "version": version})
-                     for i in quote.get("line_items") or []]
-        pdf_bytes = await _branded_quote_pdf(quote, lines, user)
+        return quote, await _branded_builder_pdf(quote, user, render)
+    if not lines:
+        # Old flat lines, or Quotations-form lines saved before they became priced lines (name / unit_price).
+        lines = [lc.calc_line({"description": i.get("description") or i.get("name", ""), "w": i.get("w", 0),
+                               "h": i.get("h", 0), "qty": i.get("qty", 1),
+                               "rate": i.get("rate") if i.get("rate") is not None else
+                               lc.money(i.get("unit_price")) * (1 - min(max(lc.money(i.get("discount_pct")), 0), 100) / 100),
+                               "sku": i.get("sku", ""), "version": version})
+                 for i in quote.get("line_items") or []]
+    return quote, await _branded_quote_pdf(quote, lines, user, render)
+
+
+def _quote_file_name(quote: dict) -> str:
+    return re.sub(r'[\\/:*?"<>|\s]+', "-", _quote_display_no(quote) or "quote").strip("-") or "quote"
+
+
+@api.get("/quotes/{quote_id}/pdf")
+async def quote_pdf(quote_id: str, user: dict = Depends(get_current_user)):
+    quote, pdf_bytes = await _quote_document(quote_id, user)
     return Response(
         content=pdf_bytes, media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="{quote.get("quote_no", "quote")}.pdf"'},
     )
+
+
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+@api.get("/quotes/{quote_id}/xlsx")
+async def quote_xlsx_export(quote_id: str, user: dict = Depends(get_current_user)):
+    """The quotation as an Excel workbook: the same header, line table, totals, payment schedule and terms as
+    the PDF, with the amounts as numbers. Same access as the PDF (the quotes grant, own / team scope, the Role's
+    divisions); the manufacturer's rate and landing prices are in neither."""
+    quote, body = await _quote_document(quote_id, user, qxlsx.render)
+    return Response(content=body, media_type=XLSX_MEDIA_TYPE,
+                    headers={"Content-Disposition": f'attachment; filename="{_quote_file_name(quote)}.xlsx"'})
 
 
 def _is_form_line(item) -> bool:
@@ -3998,11 +4640,12 @@ async def _form_lines_to_quote_lines(doc: dict, user: dict) -> None:
             continue                                       # an empty row left in the form
         disc = min(max(lc.money(i.get("discount_pct")), 0), 100)
         rate = lc.money(i.get("unit_price"))
-        if disc:
-            rate = round(rate * (1 - disc / 100), 2)
         auto = bool(sku) and i.get("price_auto") is not False and not disc
+        # A discounted line keeps its list price (normalize_quote_line works the rate out), so the quotation prints
+        # the unit price beside "After Discount" and the company's line discount limit applies to it.
         line = await create_line(QuoteLineCreate(quote_id=doc["id"], version=version, description=name, sku=sku,
                                                  qty=lc.money(i.get("qty")) or 1, rate=rate, price_auto=auto,
+                                                 mrp=rate if disc else 0, discount_pct=disc,
                                                  group=str(i.get("group") or "").strip()[:60],
                                                  specs=_form_line_specs(i.get("specs")),
                                                  image_url=_form_line_picture(i.get("image_url"))),
@@ -4128,9 +4771,41 @@ async def _inventory_qty_to_ledger(before: dict, saved: dict, user: dict) -> Non
     await record_activity("stock_movement", move["id"], "create", user, after=move)
 
 
+# The Stock list sends a small thumbnail and the number of pictures, never the pictures (redact_inventory). These
+# stages work that out inside the database, so the full-size pictures (up to 8 per item, ~100 KB each) are not read
+# across the network and held in memory for every list view. Same results as redact_inventory gave from full rows.
+def _is_text(field: str, pattern: str) -> dict:
+    return {"$regexMatch": {"input": {"$ifNull": [field, ""]}, "regex": pattern}}
+
+
+INVENTORY_LEAN_STAGES = [
+    {"$addFields": {
+        "_pic_n": {"$size": {"$filter": {"input": {"$cond": [{"$isArray": "$images"}, "$images", []]}, "as": "i",
+                                          "cond": _is_text("$$i", "^data:image/")}}},
+        "_has_images": {"$isArray": "$images"},
+        "_main_data": _is_text("$image_url", "^data:"),
+        "_main_image": _is_text("$image_url", "^data:image/"),
+        "_plain_url": {"$cond": [_is_text("$image_url", "^data:"), "", {"$ifNull": ["$image_url", ""]}]}}},
+    {"$project": {"_id": 0, "images": 0, "image_url": 0}},
+]
+
+
+def _inventory_lean_row(row: dict) -> dict:
+    n, has_images, main_data = row.pop("_pic_n", 0), row.pop("_has_images", False), row.pop("_main_data", False)
+    main_image, plain = row.pop("_main_image", False), row.pop("_plain_url", "")
+    if has_images or main_data:
+        row["picture_count"] = min(picmod.MAX_PICTURES, n) or (1 if main_image else 0)
+        if main_data:
+            row["has_picture"] = True
+    if plain:
+        row["image_url"] = plain
+    return row
+
+
 make_crud(api, "inventory", "inventory", InventoryCreate, InventoryItem, module="inventory",
           normalize=normalize_inventory, redact=redact_inventory, entity="inventory",
-          after_write=_inventory_after_write, after_update=_inventory_qty_to_ledger)
+          after_write=_inventory_after_write, after_update=_inventory_qty_to_ledger,
+          lean_list=(INVENTORY_LEAN_STAGES, _inventory_lean_row))
 
 
 # ── Stock pictures: up to 8 per item, the first is the main one (pictures.py, docs/STOCK_PICTURES.md) ──
@@ -4300,7 +4975,66 @@ async def inventory_price_tag(item_id: str, user: dict = Depends(get_current_use
         content=pdf_bytes, media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="price-tag-{item.get("sku", item_id)}.pdf"'},
     )
+class PriceTagRequest(BaseModel):
+    ids: List[str] = Field(default_factory=list, max_length=price_tags.MAX_TAGS)
+
+
+@api.post("/inventory/price-tags.pdf")
+async def inventory_price_tag_sheet(payload: PriceTagRequest, user: dict = Depends(get_current_user)):
+    """A4 sheets of showroom price tags, six to a page, for the chosen stock items in the order given: picture,
+    Product Code, Product Type, Material, Dimensions, Price (docs/PRICE_TAGS.md). Landing prices are never printed."""
+    await _require_permission("inventory", "view", user)
+    if not payload.ids:
+        raise HTTPException(status_code=400, detail="Choose the stock items to print tags for.")
+    found = await db.inventory.find(
+        tenancy.scope({"id": {"$in": payload.ids}}, "inventory", user),
+        {"_id": 0, "id": 1, "sku": 1, "name": 1, "model_no": 1, "material_finish": 1, "dimensions": 1, "width_mm": 1,
+         "depth_mm": 1, "height_mm": 1, "dimension_unit": 1, "mrp": 1, "images": 1, "image_url": 1}).to_list(price_tags.MAX_TAGS)
+    by_id = {it["id"]: it for it in found}
+    items = [by_id[i] for i in payload.ids if i in by_id]
+    if not items:
+        raise HTTPException(status_code=404, detail="Those stock items were not found.")
+    pdf = await asyncio.to_thread(price_tags.render, items)
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": 'inline; filename="price-tags.pdf"'})
+
+
 # ---------- Purchase Orders ----------
+MAX_PO_EXTRA_COSTS = 20
+
+
+def _clean_extra_costs(raw) -> list:
+    """The PO's extra costs as stored: a label and a positive amount each, blanks dropped."""
+    if raw in (None, ""):
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_PO_EXTRA_COSTS:
+        raise HTTPException(status_code=400, detail=f"Add up to {MAX_PO_EXTRA_COSTS} extra costs")
+    out = []
+    for c in raw:
+        c = c if isinstance(c, dict) else {}
+        label = re.sub(r"\s+", " ", str(c.get("label") or "")).strip()[:60]
+        amount = lc.money(c.get("amount"))
+        if amount < 0 or amount > 100_000_000:
+            raise HTTPException(status_code=400, detail="An extra cost must be an amount of 0 or more")
+        if label or amount:
+            out.append({"label": label or "Extra cost", "amount": round(amount, 2)})
+    return out
+
+
+_PO_NO_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 /._-]{0,38}[A-Za-z0-9]$")
+
+
+def _typed_po_no(raw, user: dict) -> str:
+    """The PO number an administrator typed on a new PO, tidied ("AF / 26-27 / 213" -> "AF/26-27/213"), else "".
+    Anyone else's is ignored: numbering is the server's. Raises 400 for something that isn't a plausible number."""
+    typed = re.sub(r"\s*/\s*", "/", str(raw or "").strip())
+    if not typed or user.get("role") != "admin":
+        return ""
+    if not _PO_NO_OK.match(typed):
+        raise HTTPException(status_code=400, detail="A PO number is letters, digits and / - . _ only, for example AF/26-27/213.")
+    return typed
+
+
 async def normalize_purchase_order(doc: dict, existing: dict | None, user: dict) -> None:
     """Vendor identity and every money figure are derived server-side.
 
@@ -4336,8 +5070,16 @@ async def normalize_purchase_order(doc: dict, existing: dict | None, user: dict)
         # Sequence is assigned here, not client-side: two people drafting a PO
         # at once must never be handed the same number.
         existing_pos = await db.purchase_orders.find(
-            tenancy.scope({}, "purchase_orders", user), {"po_no": 1, "_id": 0}).to_list(5000)
-        doc["po_no"] = lc.next_po_no(existing_pos)
+            tenancy.scope({}, "purchase_orders", user), {"po_no": 1, "_id": 0}).to_list(20000)
+        typed = _typed_po_no(doc.get("po_no"), user)
+        if typed:
+            # An administrator entering an order that was raised outside the CRM keeps its own number (the paper
+            # series); it must not already exist. Everyone else, and a blank, gets the next number.
+            if po_import.po_key(typed) in {po_import.po_key(p.get("po_no")) for p in existing_pos}:
+                raise HTTPException(status_code=409, detail=f"Purchase order {typed} already exists.")
+            doc["po_no"] = typed
+        else:
+            doc["po_no"] = lc.next_po_no(existing_pos)
     else:
         doc.pop("po_no", None)  # a PO number is immutable once issued
 
@@ -4360,6 +5102,24 @@ async def normalize_purchase_order(doc: dict, existing: dict | None, user: dict)
     doc["cash_part"] = lc.po_cash_part(doc["subtotal"], billing)
     doc["landing_total"] = round(doc["subtotal"] + doc["cash_part"], 2)
     doc["payable_total"] = round(doc["grand_total"] + doc["cash_part"], 2)
+    # Landing cost: extra costs and how the charges are spread. Same rule as the billed share: only people who may see
+    # landing prices set them; anyone else's save keeps what is there. None of it touches the PO's money above.
+    for f in ("extra_total", "stock_cost_total"):
+        doc.pop(f, None)
+    if _can_see_cost_prices(user):
+        if "extra_costs" in doc:
+            doc["extra_costs"] = _clean_extra_costs(doc.get("extra_costs"))
+        if "cost_split" in doc and doc["cost_split"] not in (None, ""):
+            if doc["cost_split"] not in lc.COST_SPLITS:
+                raise HTTPException(status_code=400, detail="Spread the extra costs by value, quantity or equally")
+        else:
+            doc.pop("cost_split", None)
+    else:
+        doc.pop("extra_costs", None)
+        doc.pop("cost_split", None)
+    kept = {"extra_costs": doc.get("extra_costs", (existing or {}).get("extra_costs") or [])}
+    doc["extra_total"] = lc.po_extra_total(kept)
+    doc["stock_cost_total"] = round(doc["landing_total"] + doc["extra_total"], 2)
 
     # Approval gate: same shape as normalize applied to quote discounts — an
     # existing approval only survives if the amount is unchanged, otherwise
@@ -4380,7 +5140,8 @@ async def normalize_purchase_order(doc: dict, existing: dict | None, user: dict)
     if doc["approval"] == "pending" and effective_status in ("Issued", "Received"):
         raise HTTPException(
             status_code=400,
-            detail="This purchase order exceeds the approval threshold and needs sign-off before it can be issued",
+            detail="This purchase order is above the sign-off limit and needs sign-off before it can be issued. "
+                   "Save it as Draft, open it and press Approve (an administrator or the accountant), then set it to Issued.",
         )
 
     if existing is None:
@@ -4418,13 +5179,13 @@ async def purchase_order_approve(po_id: str, payload: dict, user: dict = Depends
     return out
 
 
-def _po_landing_unit(po: dict, line: dict) -> float:
-    """One unit's real cost before GST: the billed rate after discount, grossed up by the PO's billed share
-    (billed at 50% → × 2). docs/PURCHASE_RECEIPT.md"""
-    qty = lc.money(line.get("qty")) or 1
-    billed = lc.po_line_amount(line) / qty
-    share = lc.money(po.get("billing_pct")) or 100
-    return round(billed * 100 / share if 0 < share < 100 else billed, 2)
+def _po_received(po: dict) -> list:
+    """Received qty per line. A charge line (transport, packing ...) is not stock: it counts as received, so the PO can
+    be Received when every product has arrived."""
+    lines = po.get("line_items") or []
+    received = list(po.get("received_qty") or [])
+    received += [0.0] * (len(lines) - len(received))
+    return [lc.money(ln.get("qty")) if ln.get("is_charge") else received[i] for i, ln in enumerate(lines)]
 
 
 async def _sku_series(user: dict) -> tuple[str, set]:
@@ -4454,7 +5215,8 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
     if not po:
         raise HTTPException(status_code=404, detail="Not found")
     lines = po.get("line_items") or []
-    received = list(po.get("received_qty") or []) + [0.0] * len(lines)
+    received = _po_received(po)
+    units = lc.po_landing_units(po)
     items = await db.inventory.find(tenancy.scope({}, "inventory", user),
                                     {"_id": 0, "id": 1, "sku": 1, "name": 1, "model_no": 1, "qty": 1}).to_list(50000)
     by_sku = {str(i.get("sku") or "").lower(): i for i in items}
@@ -4475,7 +5237,10 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
         hint = picmod.name_key(sug.pop("category_hint", ""))
         cat = next((c for c in cats if picmod.name_key(c) == hint), "") or \
             next((c for c in cats if hint and picmod.name_key(c) and (picmod.name_key(c) in hint or hint in picmod.name_key(c))), "")
-        landing = _po_landing_unit(po, line)
+        if not cat:                                   # nothing on the list reads like it: what the name itself says
+            named = stock_categories.suggest(line.get("description", ""))
+            cat = next((c for c in cats if c.lower() == named.lower()), "") if named else ""
+        landing = units[idx]
         sku = ""
         if not linked and remaining > 0:
             sku = _next_free_sku(series, taken)
@@ -4483,6 +5248,7 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
             series = sku
         match = (by_model.get(picmod.name_key(sug.get("model_no"))) or [None])[0] if sug.get("model_no") else None
         row = {"index": idx, "description": line.get("description", ""), "qty": lc.money(line.get("qty")),
+               "is_charge": bool(line.get("is_charge")),
                "received": lc.money(received[idx]), "remaining": max(remaining, 0), "unit": line.get("unit") or "",
                "thumb": line.get("thumb") or "", "picture_id": line.get("picture_id") or "",
                "linked": {"id": linked["id"], "sku": linked["sku"], "name": linked.get("name", ""),
@@ -4495,10 +5261,30 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
         out.append(row)
     return {"po_id": po_id, "po_no": po.get("po_no", ""), "status": po.get("status", ""),
             "billing_pct": po.get("billing_pct") or 100 if see_cost else None, "markup": markup,
+            "spread_total": lc.po_spread_pool(po) if see_cost else None,
+            "cost_split": (po.get("cost_split") or "value") if see_cost else None,
             "categories": cats, "lines": out}
 
 
-async def _stock_item_from_po(po: dict, line: dict, spec: dict, user: dict) -> dict:
+STOCK_MARKUP_MIN, STOCK_MARKUP_MAX = 1.0, 20.0
+
+
+def _mrp_from_landing(landing: float, markup: float) -> float:
+    """Selling price from the landing price and a multiplier, rounded up to the next hundred."""
+    return float(math.ceil(lc.money(landing) * lc.money(markup) / 100) * 100) if landing and markup else 0.0
+
+
+def _stock_markup(value) -> Optional[float]:
+    """The multiplier typed when loading (None = not given). Raises 400 outside 1 to 20."""
+    if value in (None, ""):
+        return None
+    m = lc.money(value)
+    if not STOCK_MARKUP_MIN <= m <= STOCK_MARKUP_MAX:
+        raise HTTPException(status_code=400, detail="The multiplier must be between 1 and 20")
+    return m
+
+
+async def _stock_item_from_po(po: dict, line: dict, spec: dict, user: dict, landing: float = 0.0) -> dict:
     """A new stock item for a received purchase order line: the person's code, name, model no, category and MRP
     (checked like any Stock form save), the vendor and division from the PO, sizes and finish read from the line,
     the line's pictures, and the landing cost (billed rate grossed up by the PO's billed share). Starts at qty 0:
@@ -4506,8 +5292,14 @@ async def _stock_item_from_po(po: dict, line: dict, spec: dict, user: dict) -> d
     await _require_permission("inventory", "create", user)
     sug = po_reader.item_from_line(line.get("description", ""))
     sug.pop("category_hint", None)
-    payload = {**sug, **{k: spec.get(k) for k in ("sku", "name", "model_no", "category", "mrp", "location")
+    payload = {**sug, **{k: spec.get(k) for k in ("sku", "name", "model_no", "category", "mrp", "location",
+                                                  "material_finish", "dimensions")
                          if spec.get(k) not in (None, "")}}
+    for k in ("material_finish", "dimensions"):          # cleared on the screen: don't fall back to what was read
+        if k in spec and not str(spec.get(k) or "").strip():
+            payload[k] = ""
+    if spec.get("mrp_auto") and spec.get("markup") and landing:
+        payload["mrp"] = _mrp_from_landing(landing, spec["markup"])   # worked out here: landing price x the multiplier
     payload.update(vendor_id=po.get("vendor_id", ""), vendor_code=po.get("vendor_code") or "-", qty=0,
                    division=po.get("division") or "Furniture", hsn=line.get("hsn") or "",
                    gst_pct=lc.money(line.get("tax_pct")) or None, unit=line.get("unit") or "pcs", image_url="")
@@ -4520,7 +5312,7 @@ async def _stock_item_from_po(po: dict, line: dict, spec: dict, user: dict) -> d
     doc["updated_at"] = doc["created_at"]
     await normalize_inventory(doc, None, user)
     await _check_picklists("inventory", doc, None, user)
-    doc["cost"] = _po_landing_unit(po, line)           # server-derived, never typed: set after the form rules
+    doc["cost"] = landing                              # server-derived, never typed: set after the form rules
     mrp = lc.money(doc.get("mrp"))
     doc["margin"] = round((mrp - doc["cost"]) / doc["cost"] * 100, 2) if doc["cost"] > 0 and mrp else 0
     tenancy.stamp(doc, "inventory", user)
@@ -4562,10 +5354,11 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
         raise HTTPException(status_code=400, detail="This purchase order is still pending approval")
 
     lines = [dict(ln) for ln in po.get("line_items") or []]
-    received = list(po.get("received_qty") or [])
-    received += [0.0] * (len(lines) - len(received))
+    received = _po_received(po)
+    units = lc.po_landing_units(po)
 
     warehouse = str(payload.get("warehouse") or "Main")
+    typed_markup = _stock_markup(payload.get("markup"))
     entries = payload.get("lines") or []
     plan, seen = [], set()
     for entry in entries:                                   # check everything first: a bad line saves nothing
@@ -4601,7 +5394,7 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
             if target:
                 line["sku"] = target["sku"]
             elif isinstance(entry.get("new_item"), dict):
-                item = await _stock_item_from_po(po, line, entry["new_item"], user)
+                item = await _stock_item_from_po(po, line, {**entry["new_item"], "markup": typed_markup}, user, units[idx])
                 line["sku"] = item["sku"]
                 created.append({"id": item["id"], "sku": item["sku"], "name": item.get("name", "")})
 
@@ -4758,6 +5551,262 @@ def _vendor_doc_ref(draft: dict) -> str:
                                 else "Vendor document", draft.get("document_no") or "") if x)
 
 
+# ---------- Add stock from a vendor document (docs/STOCK_DOCUMENT_IMPORT.md) ----------
+# Read a vendor's quotation / proforma / invoice into a preview of stock items (code, name, category, picture, quantity,
+# landing cost, MRP), then create the ticked ones. No purchase order is made: this is for loading what is already in
+# the showroom or on its way so it can be quoted. Items are made by the same builder Receive goods uses.
+_STOCK_DOC_LOCKS: dict = {}
+STOCK_DOC_MAX_LINES = 300
+
+
+class StockDocLine(BaseModel):
+    description: str = Field("", max_length=300)
+    qty: float = 0
+    rate: float = 0
+    unit: str = Field("", max_length=12)
+    hsn: str = Field("", max_length=12)
+    tax_pct: float = 0
+    discount_pct: float = 0
+    is_charge: bool = False
+    picture_id: str = ""
+    include: bool = True
+    item_id: str = ""                    # an item already in stock: only its quantity goes up
+    sku: str = ""
+    name: str = ""
+    model_no: str = ""
+    category: str = ""
+    mrp: float = 0
+    mrp_auto: bool = False               # MRP = landing price x the multiplier, worked out on the server
+    material_finish: Optional[str] = Field(None, max_length=120)
+    dimensions: Optional[str] = Field(None, max_length=160)
+
+
+class StockDocApply(BaseModel):
+    markup: Optional[float] = None       # the multiplier typed when loading
+    vendor_id: str = ""
+    division: str = ""
+    billing_pct: float = 100
+    add_stock: bool = True               # also put the quantities on the shelf (a Receipt in the stock ledger)
+    warehouse: str = "Main"
+    reference: str = Field("", max_length=80)
+    lines: list[StockDocLine] = Field(default_factory=list, max_length=STOCK_DOC_MAX_LINES)
+
+
+def _stock_doc_po(vendor: dict | None, division: str, billing_pct: float, lines: list, ref: str = "") -> dict:
+    """The document as a PO-shaped dict, only so the landing-cost and item builders can be reused."""
+    return {"po_no": ref, "vendor_id": (vendor or {}).get("id", ""), "vendor_code": (vendor or {}).get("code") or "-",
+            "division": division, "billing_pct": billing_pct, "extra_costs": [], "line_items": lines}
+
+
+@api.post("/inventory/import-document/read")
+async def stock_document_read(file: UploadFile = File(...), vendor_id: str = Form(""), division: str = Form(""),
+                              billing_pct: float = Form(100), user: dict = Depends(get_current_user)):
+    """A vendor's document read into a preview of stock items. Saves nothing (the pictures it finds are kept for a day,
+    like the PO reader's). Each line shows a suggested code (continuing the company's series), name, category, MRP
+    (landing cost x the catalogue markup) and any item already in stock it looks like."""
+    await _require_permission("inventory", "create", user)
+    share = lc.money(billing_pct) or 100
+    if not 1 <= share <= 100:
+        raise HTTPException(status_code=400, detail="Billed share must be between 1% and 100%")
+    got = await _read_vendor_upload(file, user)
+    draft, vendor = got["draft"], got["vendor"]
+    if vendor_id:
+        vendor = await db.vendors.find_one(tenancy.scope({"id": vendor_id}, "vendors", user), {"_id": 0}) or vendor
+    elif vendor:
+        vendor = await db.vendors.find_one(tenancy.scope({"id": vendor["id"]}, "vendors", user), {"_id": 0}) or vendor
+    lines = po_reader.to_po_lines(draft)
+    if not lines:
+        raise HTTPException(status_code=422, detail="No item rows could be read from this document.")
+    if len(lines) > STOCK_DOC_MAX_LINES:
+        raise HTTPException(status_code=400, detail=f"The document has {len(lines)} rows; load at most "
+                                                    f"{STOCK_DOC_MAX_LINES} at a time.")
+    division = division or (vendor or {}).get("division") or "Furniture"
+    units = lc.po_landing_units(_stock_doc_po(vendor, division, share, lines))
+    items = await db.inventory.find(tenancy.scope({}, "inventory", user),
+                                    {"_id": 0, "id": 1, "sku": 1, "name": 1, "model_no": 1, "qty": 1}).to_list(50000)
+    by_model: dict = {}
+    for i in items:
+        if i.get("model_no"):
+            by_model.setdefault(picmod.name_key(i["model_no"]), []).append(i)
+    by_name = {picmod.name_key(i.get("name")): i for i in items if i.get("name")}
+    cats = (await _picklists(user)).get("inventory_categories", {}).get("values") or []
+    markup = await _catalogue_markup(division, user)
+    series, taken = await _sku_series(user)
+    see_cost = _can_see_cost_prices(user)
+    out = []
+    for idx, line in enumerate(lines):
+        sug = po_reader.item_from_line(line.get("description", ""))
+        hint = picmod.name_key(sug.pop("category_hint", ""))
+        cat = next((c for c in cats if picmod.name_key(c) == hint), "") or \
+            next((c for c in cats if hint and picmod.name_key(c) and (picmod.name_key(c) in hint or hint in picmod.name_key(c))), "")
+        if not cat:                                   # nothing on the list reads like it: what the name itself says
+            named = stock_categories.suggest(line.get("description", ""))
+            cat = next((c for c in cats if c.lower() == named.lower()), "") if named else ""
+        landing = units[idx]
+        match = (by_model.get(picmod.name_key(sug.get("model_no"))) or [None])[0] if sug.get("model_no") else None
+        match = match or by_name.get(picmod.name_key(sug.get("name")))
+        sku = ""
+        if not line.get("is_charge") and not match:
+            sku = _next_free_sku(series, taken)
+            taken.add(sku)
+            series = sku
+        row = {"index": idx, "description": line.get("description", ""), "qty": lc.money(line.get("qty")),
+               "rate": lc.money(line.get("rate")), "unit": line.get("unit") or "", "hsn": line.get("hsn") or "",
+               "tax_pct": lc.money(line.get("tax_pct")), "discount_pct": lc.money(line.get("discount_pct")),
+               "is_charge": bool(line.get("is_charge")), "thumb": line.get("thumb") or "",
+               "picture_id": line.get("picture_id") or "",
+               "match": {"id": match["id"], "sku": match["sku"], "name": match.get("name", ""),
+                         "qty": match.get("qty", 0)} if match else None,
+               "new_item": {**sug, "sku": sku, "category": cat,
+                            "mrp": float(math.ceil(landing * markup / 100) * 100) if markup and landing else 0.0}}
+        if see_cost:
+            row["landing_cost"] = landing
+        out.append(row)
+    ref = _vendor_doc_ref(draft)
+    return {"reference": ref, "date": draft.get("date") or "", "source": got["source"], "file_name": file.filename or "",
+            "vendor": {"id": vendor["id"], "name": vendor.get("name", ""), "code": vendor.get("code", "")} if vendor else None,
+            "division": division, "billing_pct": share, "markup": markup, "categories": cats,
+            "document_total": lc.money(draft.get("grand_total")), "notes": list(draft.get("notes") or []), "lines": out}
+
+
+@api.post("/inventory/import-document/apply")
+async def stock_document_apply(payload: StockDocApply, user: dict = Depends(get_current_user)):
+    """Create the ticked items (and put their quantities on the shelf). Everything is checked first, so a bad line
+    saves nothing. Landing cost is worked out here from the document's own figures, never taken from the screen."""
+    await _require_permission("inventory", "create", user)
+    if not payload.lines:
+        raise HTTPException(status_code=400, detail="Nothing to load.")
+    share = lc.money(payload.billing_pct) or 100
+    if not 1 <= share <= 100:
+        raise HTTPException(status_code=400, detail="Billed share must be between 1% and 100%")
+    typed_markup = _stock_markup(payload.markup)
+    vendor = None
+    if payload.vendor_id:
+        vendor = await db.vendors.find_one(tenancy.scope({"id": payload.vendor_id}, "vendors", user), {"_id": 0})
+        if not vendor:
+            raise HTTPException(status_code=400, detail="That vendor was not found.")
+    division = payload.division or (vendor or {}).get("division") or "Furniture"
+    ref = payload.reference.strip() or "Stock import"
+    lines = [{"description": ln.description, "qty": ln.qty, "rate": ln.rate, "unit": ln.unit, "hsn": ln.hsn,
+              "tax_pct": ln.tax_pct, "discount_pct": ln.discount_pct, "is_charge": ln.is_charge,
+              "picture_id": ln.picture_id} for ln in payload.lines]
+    po_like = _stock_doc_po(vendor, division, share, lines, ref)
+    units = lc.po_landing_units(po_like)
+    async with _tenant_turn(_STOCK_DOC_LOCKS, user):
+        existing = await db.inventory.find(tenancy.scope({}, "inventory", user),
+                                           {"_id": 0, "id": 1, "sku": 1}).to_list(50000)
+        taken = {str(i.get("sku") or "").lower() for i in existing}
+        seen: set = set()
+        plan = []
+        for idx, ln in enumerate(payload.lines):
+            if not ln.include or ln.is_charge:
+                continue
+            label = (ln.name or ln.description or f"Line {idx + 1}")[:40]
+            target = None
+            if ln.item_id:
+                target = await db.inventory.find_one(tenancy.scope({"id": ln.item_id}, "inventory", user),
+                                                     {"_id": 0, "id": 1, "sku": 1})
+                if not target:
+                    raise HTTPException(status_code=400, detail=f"{label}: that stock item was not found")
+            else:
+                key = ln.sku.strip().lower()
+                if not key or not ln.name.strip():
+                    raise HTTPException(status_code=400, detail=f"{label}: a new item needs a code and a name")
+                if key in taken:
+                    raise HTTPException(status_code=400, detail=f"{label}: the code {ln.sku.strip()} is already in stock")
+                if key in seen:
+                    raise HTTPException(status_code=400, detail="Two new items have the same code")
+                seen.add(key)
+            if ln.qty < 0:
+                raise HTTPException(status_code=400, detail=f"{label}: the quantity can't be negative")
+            plan.append((idx, ln, target))
+        if not plan:
+            raise HTTPException(status_code=400, detail="Nothing is ticked to load.")
+        created, topped_up = [], []
+        for idx, ln, target in plan:
+            if target:
+                sku = target["sku"]
+                topped_up.append({"id": target["id"], "sku": sku, "name": ln.description[:80]})
+            else:
+                spec = {"sku": ln.sku.strip(), "name": ln.name.strip(), "model_no": ln.model_no, "category": ln.category,
+                        "mrp": ln.mrp, "mrp_auto": ln.mrp_auto, "markup": typed_markup}
+                if ln.material_finish is not None:
+                    spec["material_finish"] = ln.material_finish
+                if ln.dimensions is not None:
+                    spec["dimensions"] = ln.dimensions
+                item = await _stock_item_from_po(po_like, lines[idx], spec, user, units[idx])
+                sku = item["sku"]
+                created.append({"id": item["id"], "sku": sku, "name": item.get("name", "")})
+            if payload.add_stock and ln.qty > 0:
+                await _post_stock_move({"type": "Receipt", "product_id": sku, "qty": ln.qty,
+                                        "unit": ln.unit or "pc", "warehouse": payload.warehouse or "Main",
+                                        "to_warehouse": "", "source_doc": ref, "reason": f"Stock import: {ref}"}, user)
+    await _audit("stock_document_import", user, f"{ref}: {len(created)} new items, {len(topped_up)} topped up"
+                                                f"{'' if payload.add_stock else ' (no quantities added)'}")
+    return {"created": created, "topped_up": topped_up, "stock_added": bool(payload.add_stock)}
+
+
+# ---------- Purchase order import (po_import.py, docs/PO_IMPORT.md) ----------
+# Adds the POs in MADIO's Purchase Order book to a company that already has data. Nothing is replaced: a PO number the
+# company has is left alone, vendors already in Master Data are reused, stock and everything else in the workbook is
+# ignored. Administrators only (the book's big POs carry their sign-off, like a go-live load).
+_PO_IMPORT_LOCKS: dict = {}
+
+
+async def _po_import_plan(raw: bytes, user: dict) -> dict:
+    try:
+        book = await asyncio.to_thread(po_import.read_book, raw)
+    except po_import.BookError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    existing = await db.purchase_orders.find(tenancy.scope({}, "purchase_orders", user),
+                                             {"_id": 0, "po_no": 1}).to_list(20000)
+    vendors = await db.vendors.find(tenancy.scope({}, "vendors", user),
+                                    {"_id": 0, "id": 1, "name": 1, "code": 1}).to_list(5000)
+    return {**po_import.plan(book, existing, vendors, by_user=user.get("name", "")), "notes": book["notes"]}
+
+
+@api.post("/purchase-orders/import/preview")
+async def po_import_preview(file: UploadFile = File(...), user: dict = Depends(require_admin)):
+    """What importing would add. Writes nothing."""
+    plan = await _po_import_plan(await _read_capped(file, 15 * 1024 * 1024), user)
+    return {"summary": plan["summary"], "rows": plan["rows"], "notes": plan["notes"]}
+
+
+@api.post("/purchase-orders/import/apply")
+async def po_import_apply(file: UploadFile = File(...), user: dict = Depends(require_admin)):
+    """Add the purchase orders the company doesn't have yet (and the vendors they need). Running it again with the
+    same book adds nothing."""
+    raw = await _read_capped(file, 15 * 1024 * 1024)
+    async with _tenant_turn(_PO_IMPORT_LOCKS, user):
+        plan = await _po_import_plan(raw, user)         # read inside the turn: two imports never double-add
+        for v in plan["new_vendors"]:
+            tenancy.stamp(v, "vendors", user)
+        for po in plan["new_pos"]:
+            tenancy.stamp(po, "purchase_orders", user)
+            stamp_fy(po, "purchase_orders")
+        if plan["new_vendors"]:
+            await db.vendors.insert_many([dict(v) for v in plan["new_vendors"]])
+        if plan["new_pos"]:
+            await db.purchase_orders.insert_many([dict(p) for p in plan["new_pos"]])
+    s = plan["summary"]
+    await _audit("po_import", user, f"{s['new']} purchase orders added, {s['already_there']} already there, "
+                                    f"{len(plan['new_vendors'])} vendors added")
+    return {"added": s["new"], "already_there": s["already_there"], "vendors_added": plan["new_vendors"] and
+            [v["name"] for v in plan["new_vendors"]] or [], "new_value": s["new_value"],
+            "next_number": po_import.next_number(
+                await db.purchase_orders.find(tenancy.scope({}, "purchase_orders", user), {"_id": 0, "po_no": 1})
+                .to_list(20000), [])}
+
+
+@api.get("/purchase-orders/next-number")
+async def purchase_order_next_number(user: dict = Depends(get_current_user)):
+    """The number the next purchase order will get (shown on the form; an administrator may type another)."""
+    await _require_permission("inventory", "create", user)
+    existing = await db.purchase_orders.find(tenancy.scope({}, "purchase_orders", user),
+                                             {"_id": 0, "po_no": 1}).to_list(20000)
+    return {"next": lc.next_po_no(existing)}
+
+
 @api.post("/purchase-orders/read")
 async def purchase_order_read(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
     """A vendor's PO / proforma / invoice (PDF or photo) read into a draft purchase order for the person to check
@@ -4847,6 +5896,15 @@ async def purchase_order_invoice_read(po_id: str, file: UploadFile = File(...), 
            "source": got["source"], "file_name": file.filename or "", "rows": rows, "warnings": warnings,
            "po_totals": {k: lc.money(po.get(k)) for k in ("subtotal", "tax_total", "grand_total")},
            "document_id": "", "created_at": now_iso(), "created_by": user.get("name", "")}
+    if _can_see_cost_prices(user):
+        # Half billing: what share of the real price this PO is billed at, and what the invoice implies (docs/PO_INVOICES.md).
+        inv["po_billing_pct"] = lc.money(po.get("billing_pct")) or 100
+        inv["suggested_billing_pct"] = po_reader.suggest_billing_pct(po.get("line_items") or [], rows, po.get("billing_pct"))
+        charges = [ln for ln in inv["lines"] if ln.get("is_charge")]
+        if charges:
+            inv["warnings"].append(
+                f"{len(charges)} line(s) look like charges, not products ({', '.join(ln['description'][:30] for ln in charges[:3])}): "
+                "they are spread over the products' landing cost instead of becoming stock.")
     # The file is kept with the PO (Documents → purchase order). Without file storage the invoice is still read.
     try:
         tenant_id = tenancy.tenant_of(user) or "__no_tenant__"
@@ -4869,6 +5927,11 @@ async def purchase_order_invoice_read(po_id: str, file: UploadFile = File(...), 
 
 class PoInvoiceAttach(BaseModel):
     use_invoice: List[int] = []          # comparison rows whose invoice figures go onto the PO
+    charge: Dict[int, bool] = {}         # comparison row -> its line is a charge (True) or a product (False)
+    # Landing cost, for people who may see landing prices (anyone else's are ignored, as on the PO form):
+    billing_pct: Optional[float] = None  # the share of the real price the vendor billed
+    extra_costs: Optional[List[PurchaseExtraCost]] = None
+    cost_split: Optional[str] = None
 
 
 def _po_endpoint(method: str):
@@ -4876,23 +5939,13 @@ def _po_endpoint(method: str):
     return next(r.endpoint for r in api.routes if getattr(r, "path", "") == path and method in getattr(r, "methods", ()))
 
 
-@api.post("/purchase-orders/{po_id}/invoice/{invoice_id}/attach")
-async def purchase_order_invoice_attach(po_id: str, invoice_id: str, payload: PoInvoiceAttach,
-                                        user: dict = Depends(get_current_user)):
-    """Keep the invoice on the PO. Rows ticked in `use_invoice` change the PO: a different qty / rate / GST takes
-    the invoice's, an item only on the invoice is added, an item missing from it is removed (never one already
-    received). Empty HSN codes are filled from the invoice either way."""
-    po = await _po_for_invoice(po_id, user)
-    inv = await db.po_invoices.find_one(tenancy.scope({"id": invoice_id, "po_id": po_id}, "po_invoices", user),
-                                        {"_id": 0})
-    if not inv:
-        raise HTTPException(status_code=404, detail="That invoice reading has expired: read the invoice again.")
-    if inv["status"] == "attached":
-        raise HTTPException(status_code=409, detail="This invoice is already attached.")
+def _invoice_changes(po: dict, inv: dict, payload: PoInvoiceAttach) -> dict:
+    """What attaching would do to the PO's lines: {lines, remove, added, changed}. Pure: the attach and the preview
+    both use it, so what is shown is what is saved."""
     lines = [dict(ln) for ln in (po.get("line_items") or [])]
     received = list(po.get("received_qty") or [])
     rows, chosen = inv.get("rows") or [], set(payload.use_invoice)
-    if any(i < 0 or i >= len(rows) for i in chosen):
+    if any(i < 0 or i >= len(rows) for i in chosen) or any(i < 0 or i >= len(rows) for i in payload.charge):
         raise HTTPException(status_code=400, detail="Unknown comparison row")
     remove, added, changed = set(), [], 0
     for i, row in enumerate(rows):
@@ -4900,6 +5953,8 @@ async def purchase_order_invoice_attach(po_id: str, invoice_id: str, payload: Po
         inv_line = inv["lines"][ii] if ii is not None else None
         if pi is not None and inv_line and not lines[pi].get("hsn") and inv_line.get("hsn"):
             lines[pi]["hsn"] = inv_line["hsn"]
+        if i in payload.charge and pi is not None:
+            lines[pi]["is_charge"] = bool(payload.charge[i])
         if i not in chosen or row["status"] == "same":
             continue
         if row["status"] == "different":
@@ -4907,7 +5962,10 @@ async def purchase_order_invoice_attach(po_id: str, invoice_id: str, payload: Po
                 lines[pi][k] = inv_line[k]
             changed += 1
         elif row["status"] == "invoice_only":
-            added.append({**inv_line, "picture_id": "", "thumb": ""})
+            line = {**inv_line, "picture_id": "", "thumb": ""}
+            if i in payload.charge:
+                line["is_charge"] = bool(payload.charge[i])
+            added.append(line)
         elif row["status"] == "po_only":
             if pi < len(received) and received[pi] > 0:
                 raise HTTPException(status_code=400, detail=f"“{lines[pi].get('description', 'This item')}” has "
@@ -4916,10 +5974,97 @@ async def purchase_order_invoice_attach(po_id: str, invoice_id: str, payload: Po
     new_lines = [ln for k, ln in enumerate(lines) if k not in remove] + added
     if not new_lines:
         raise HTTPException(status_code=400, detail="That would leave the PO with no items.")
+    return {"lines": new_lines, "remove": remove, "added": added, "changed": changed, "received": received}
+
+
+def _proposed_po(po: dict, changes: dict, payload: PoInvoiceAttach) -> dict:
+    """The PO as it would be after attaching, for the landing-cost figures."""
+    proposed = {**po, "line_items": changes["lines"]}
+    if payload.billing_pct is not None:
+        proposed["billing_pct"] = payload.billing_pct
+    if payload.extra_costs is not None:
+        proposed["extra_costs"] = [c.model_dump() for c in payload.extra_costs]
+    if payload.cost_split:
+        proposed["cost_split"] = payload.cost_split
+    return proposed
+
+
+@api.post("/purchase-orders/{po_id}/invoice/{invoice_id}/preview")
+async def purchase_order_invoice_preview(po_id: str, invoice_id: str, payload: PoInvoiceAttach,
+                                         user: dict = Depends(get_current_user)):
+    """The landing cost the PO's stock would carry after attaching this invoice with these choices: each line's
+    real cost per unit with its share of the charges and extra costs. Saves nothing. Needs landing-price access."""
+    po = await _po_for_invoice(po_id, user)
+    if not _can_see_cost_prices(user):
+        raise HTTPException(status_code=403, detail="Landing prices are for people who may see them.")
+    inv = await db.po_invoices.find_one(tenancy.scope({"id": invoice_id, "po_id": po_id}, "po_invoices", user), {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="That invoice reading has expired: read the invoice again.")
+    changes = _invoice_changes(po, inv, payload)
+    proposed = _proposed_po(po, changes, payload)
+    share = lc.money(proposed["billing_pct"]) if payload.billing_pct is not None else (lc.money(po.get("billing_pct")) or 100)
+    if not 1 <= share <= 100:
+        raise HTTPException(status_code=400, detail="Billed share must be between 1% and 100%")
+    proposed["billing_pct"] = share
+    if proposed.get("cost_split") not in (None, "") and proposed["cost_split"] not in lc.COST_SPLITS:
+        raise HTTPException(status_code=400, detail="Spread the extra costs by value, quantity or equally")
+    totals = lc.po_totals(changes["lines"])
+    units = lc.po_landing_units(proposed)
+    cash = lc.po_cash_part(totals["subtotal"], share)
+    extra = lc.po_extra_total(proposed)
+    return {
+        "lines": [{"description": ln.get("description", ""), "qty": lc.money(ln.get("qty")), "unit": ln.get("unit") or "",
+                   "billed_rate": round(lc.po_line_amount(ln) / (lc.money(ln.get("qty")) or 1), 2),
+                   "tax_pct": lc.money(ln.get("tax_pct")), "is_charge": bool(ln.get("is_charge")), "landing_unit": units[k]}
+                  for k, ln in enumerate(changes["lines"])],
+        "billing_pct": share, "cost_split": proposed.get("cost_split") or "value",
+        "subtotal": totals["subtotal"], "tax_total": totals["tax_total"], "grand_total": totals["grand_total"],
+        "cash_part": cash, "landing_total": round(totals["subtotal"] + cash, 2),
+        "extra_total": extra, "spread_pool": lc.po_spread_pool(proposed),
+        "stock_cost_total": round(totals["subtotal"] + cash + extra, 2),
+        "payable_total": round(totals["grand_total"] + cash, 2),
+    }
+
+
+@api.post("/purchase-orders/{po_id}/invoice/{invoice_id}/attach")
+async def purchase_order_invoice_attach(po_id: str, invoice_id: str, payload: PoInvoiceAttach,
+                                        user: dict = Depends(get_current_user)):
+    """Keep the invoice on the PO. Rows ticked in `use_invoice` change the PO: a different qty / rate / GST takes
+    the invoice's, an item only on the invoice is added, an item missing from it is removed (never one already
+    received). Empty HSN codes are filled from the invoice either way. For people who may see landing prices the
+    billed share, the extra costs and how charges are spread are saved with it (docs/PURCHASE_RECEIPT.md)."""
+    po = await _po_for_invoice(po_id, user)
+    inv = await db.po_invoices.find_one(tenancy.scope({"id": invoice_id, "po_id": po_id}, "po_invoices", user),
+                                        {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="That invoice reading has expired: read the invoice again.")
+    if inv["status"] == "attached":
+        raise HTTPException(status_code=409, detail="This invoice is already attached.")
+    rows = inv.get("rows") or []
+    changes = _invoice_changes(po, inv, payload)
+    new_lines, remove, added, changed, received = (changes[k] for k in ("lines", "remove", "added", "changed", "received"))
     if remove:
         received = [q for k, q in enumerate(received) if k not in remove]
+    patch: dict = {}
     if new_lines != (po.get("line_items") or []):
-        await _po_endpoint("PUT")(po_id, {"line_items": new_lines}, user=user)
+        patch["line_items"] = new_lines
+    if _can_see_cost_prices(user):
+        if payload.billing_pct is not None:
+            patch["billing_pct"] = payload.billing_pct
+        if payload.extra_costs is not None:
+            patch["extra_costs"] = [c.model_dump() for c in payload.extra_costs]
+        if payload.cost_split:
+            patch["cost_split"] = payload.cost_split
+    if patch:
+        try:
+            await _po_endpoint("PUT")(po_id, patch, user=user)
+        except HTTPException as e:
+            if e.status_code == 400 and "needs sign-off" in str(e.detail) and po.get("status") in ("Issued", "Received"):
+                # The invoice takes the PO past the approval limit while the PO is already Issued: say what to do.
+                raise HTTPException(status_code=400, detail=(
+                    "This invoice raises the PO to a total that needs sign-off, but the PO is already Issued. Set the PO "
+                    "back to Draft, attach the invoice, have it approved, then set it to Issued again."))
+            raise
         if remove:
             await db.purchase_orders.update_one(tenancy.scope({"id": po_id}, "purchase_orders", user),
                                                 {"$set": {"received_qty": received}})
@@ -4935,8 +6080,13 @@ async def purchase_order_invoice_attach(po_id: str, invoice_id: str, payload: Po
                                               "applied": summary["applied"]}})
     await db.purchase_orders.update_one(tenancy.scope({"id": po_id}, "purchase_orders", user),
                                         {"$push": {"vendor_invoices": summary}})
+    note = ""
+    if "billing_pct" in patch or "extra_costs" in patch:
+        note = f", billed at {lc.money(patch.get('billing_pct') or po.get('billing_pct') or 100):g}%"
+        if patch.get("extra_costs"):
+            note += f", extra costs {lc.po_extra_total({'extra_costs': patch['extra_costs']}):,.2f}"
     await _audit("po_invoice_attached", user, f"{po.get('po_no', '')}: invoice {summary['invoice_no'] or '(no number)'}"
-                                              f", {changed} changed, {len(added)} added, {len(remove)} removed")
+                                              f", {changed} changed, {len(added)} added, {len(remove)} removed{note}")
     out = await db.purchase_orders.find_one(tenancy.scope({"id": po_id}, "purchase_orders", user), {"_id": 0})
     return {"po": redact_purchase_order(out, user), "invoice": summary}
 
@@ -4974,7 +6124,8 @@ async def _po_after_delete(po: dict, user: dict) -> None:
                                              {"$set": {"po_id": ""}})
 
 
-PO_CASH_FIELDS = ("billing_pct", "cash_part", "landing_total", "payable_total")
+PO_CASH_FIELDS = ("billing_pct", "cash_part", "landing_total", "payable_total",
+                  "extra_costs", "cost_split", "extra_total", "stock_cost_total")
 
 
 def redact_purchase_order(po: dict, user: dict) -> dict:
@@ -5201,7 +6352,7 @@ async def goods_receipt_stage(grn_id: str, payload: dict, user: dict = Depends(g
 # an Adjustment through _post_stock_move. Saves on one company's counts take turns, so two people counting the same
 # sheet don't overwrite each other's lines, and an item is on one open count at a time (else corrected twice).
 _STOCK_COUNT_LOCKS: dict = {}
-_SC_ITEM_FIELDS = {"_id": 0, "id": 1, "sku": 1, "name": 1, "location": 1, "category": 1, "unit": 1, "qty": 1}
+_SC_ITEM_FIELDS = {"_id": 0, "id": 1, "sku": 1, "name": 1, "location": 1, "category": 1, "unit": 1, "qty": 1, "places": 1}
 
 
 async def _sc_or_404(count_id: str, user: dict) -> dict:
@@ -5271,14 +6422,23 @@ async def _apply_stock_count(count_id: str, user: dict) -> dict:
         if not diff or line["inventory_id"] in done:
             continue
         item = await db.inventory.find_one(tenancy.scope({"id": line["inventory_id"]}, "inventory", user),
-                                           {"_id": 0, "id": 1, "sku": 1})
+                                           {"_id": 0, "id": 1, "sku": 1, "location": 1, "qty": 1, "places": 1})
         if not item or not item.get("sku"):
             missing.append(line.get("sku", ""))
             continue
-        move = await _post_stock_move({
-            "type": "Adjustment", "product_id": item["sku"], "qty": diff, "warehouse": "Main",
-            "inventory_id": item["id"], "stock_count_id": sc["id"], "source_doc": sc.get("count_no", ""),
-            "reason": scx.adjustment_reason(sc, line), "movement_no": lc.next_movement_id(existing)}, user)
+        move = {"type": "Adjustment", "product_id": item["sku"], "qty": diff, "warehouse": "Main",
+                "inventory_id": item["id"], "stock_count_id": sc["id"], "source_doc": sc.get("count_no", ""),
+                "reason": scx.adjustment_reason(sc, line), "movement_no": lc.next_movement_id(existing)}
+        if line.get("place") and (item.get("places") or lc.place_of(item, line["place"])):
+            # Counted at one place of an item kept in several: the total and that place's piece move together
+            # (the main location's rest follows the total), so nothing is trimmed off another place.
+            await db.inventory.update_one(
+                tenancy.scope({"id": item["id"]}, "inventory", user),
+                {"$inc": {"qty": round(diff, 3)}, "$set": {"places": lc.move_piece(item, line["place"], diff),
+                                                              "updated_at": now_iso()}})
+            move = await _post_stock_move(move, user, apply_qty=False)
+        else:
+            move = await _post_stock_move(move, user)
         existing.append({"movement_no": move["movement_no"]})
         await record_activity("stock_movement", move["id"], "create", user, after=move)
         posted.append({"inventory_id": item["id"], "sku": item["sku"], "qty": diff, "movement_id": move["id"],
@@ -5332,7 +6492,8 @@ async def stock_count_create(payload: dict, user: dict = Depends(get_current_use
         items = await db.inventory.find(tenancy.scope(q, "inventory", user), _SC_ITEM_FIELDS).sort(
             "sku", 1).to_list(50000)
         # Floors are typed many ways ("GROUND FLOOR", "Ground floor"): matched as Store Walk reads them.
-        items = [i for i in items if scx.same_place(i.get("location"), text["location"], lc.normalize_location)
+        # An item kept in several places is on the sheet of each place it stands in, counted at that place.
+        items = [i for i in items if (lc.in_place(i, text["location"]) if text["location"] else True)
                  and scx.same_place(i.get("category"), text["category"])]
         if len(items) > scx.MAX_LINES:
             raise HTTPException(status_code=400, detail=(
@@ -5341,7 +6502,8 @@ async def stock_count_create(payload: dict, user: dict = Depends(get_current_use
         items = [i for i in items if i.get("sku")]
         skipped = [{"sku": i["sku"], "name": i.get("name", ""), "count_no": busy[i["id"]]}
                    for i in items if i["id"] in busy]
-        lines = [scx.sheet_line(i) for i in items if i["id"] not in busy]
+        lines = [scx.sheet_line(i, lc.place_of(i, text["location"]) if text["location"] and i.get("places") else "")
+                 for i in items if i["id"] not in busy]
         if not lines:
             raise HTTPException(status_code=400, detail=(
                 "Every item here is already on an open stock count" if skipped else "No stock items to count here"))
@@ -5447,7 +6609,8 @@ async def stock_count_lines(count_id: str, payload: dict, user: dict = Depends(g
                 elif n != line.get("counted_qty") or line.get("system_qty") is None:
                     if not item:
                         raise HTTPException(status_code=400, detail=f"{line.get('sku')} is no longer in the stock list")
-                    line.update(counted_qty=n, system_qty=int(round(lc.money(item.get("qty")))),
+                    here = lc.qty_at(item, line["place"]) if line.get("place") else lc.money(item.get("qty"))
+                    line.update(counted_qty=n, system_qty=int(round(here)),
                                 counted_at=now_iso(), counted_by=user.get("name", ""), counted_by_id=user.get("id", ""))
             if "note" in r:
                 line["note"] = str(r.get("note") or "").strip()[:300]
@@ -5826,8 +6989,13 @@ async def record_manufacturer_payment(order_id: str, payload: ManufacturerPaymen
 # and never changes it.
 async def _bump_item_qty(sku: str, delta: float, user: dict) -> None:
     if sku and delta:
-        await db.inventory.update_one(tenancy.scope({"sku": sku}, "inventory", user),
-                                      {"$inc": {"qty": round(delta, 3)}})
+        item = await db.inventory.find_one_and_update(
+            tenancy.scope({"sku": sku}, "inventory", user), {"$inc": {"qty": round(delta, 3)}},
+            projection={"_id": 0, "id": 1, "qty": 1, "places": 1}, return_document=True)
+        # Stock fell below what the other places hold: take it off the main location's rest, then the pieces.
+        if item and item.get("places") and sum(lc.money(p.get("qty")) for p in item["places"]) > lc.money(item.get("qty")):
+            await db.inventory.update_one(tenancy.scope({"id": item["id"]}, "inventory", user),
+                                          {"$set": {"places": lc.trim_places(item["places"], item.get("qty"))}})
 
 
 async def _stock_move_links(move: dict, user: dict) -> None:
@@ -5933,7 +7101,8 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
         if in_stock:
             clauses.append({"qty": {"$gt": 0}})
         if floor:
-            clauses.append({"location": {"$regex": f"^{re.escape(floor)}$", "$options": "i"}})
+            rx = {"$regex": f"^{re.escape(floor)}$", "$options": "i"}
+            clauses.append({"$or": [{"location": rx}, {"places.location": rx}]})
         if division:
             # Items from before per-division tagging (no Division field on the Inventory form) carry no
             # division and are shown to every division; one explicitly tagged for another is left out.
@@ -5990,6 +7159,7 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
         **pos.get(i.get("sku"), lc.stock_position(i.get("qty"), 0)),
         "tally_qty": i.get("tally_qty"), "vendor_code": i.get("vendor_code", ""),
         "location": i.get("location", ""),
+        **({"places": lc.stock_places(i)} if i.get("places") else {}),
         **({"thumb": i.get("thumb", "")} if thumbs else {}),
         # Supplier names are admin/accountant only; the vendor code is shown to everyone.
         **({"vendor": i.get("vendor", "")} if see_vendor else {}),
@@ -6037,13 +7207,14 @@ async def inventory_lookup_facets(division: str = "", user: dict = Depends(get_c
     cats, vendors, colours, floors, places = set(), {}, set(), set(), {}
     async for i in db.inventory.find(tenancy.scope(inv_query, "inventory", user),
                                      {"_id": 0, "category": 1, "vendor_code": 1, "vendor": 1, "material_finish": 1,
-                                      "location": 1}):
-        loc = lc.normalize_location(i.get("location") or "")
-        if loc == "Ground Floor" or re.fullmatch(r"\d+(st|nd|rd|th) Floor", loc):
-            floors.add(loc)
-        elif _is_place(loc):
-            # One place however it was typed ("Showroom", "showroom"); shown as its most common spelling.
-            places.setdefault(loc.casefold(), Counter())[loc] += 1
+                                      "location": 1, "places": 1}):
+        for loc in [lc.normalize_location(i.get("location") or ""),
+                    *(lc.normalize_location(p.get("location") or "") for p in i.get("places") or [])]:
+            if loc == "Ground Floor" or re.fullmatch(r"\d+(st|nd|rd|th) Floor", loc):
+                floors.add(loc)
+            elif _is_place(loc):
+                # One place however it was typed ("Showroom", "showroom"); shown as its most common spelling.
+                places.setdefault(loc.casefold(), Counter())[loc] += 1
         if (i.get("category") or "").strip():
             cats.add(i["category"].strip())
         code = (i.get("vendor_code") or "").strip()
@@ -6418,7 +7589,7 @@ async def list_delivery_challans(sale_id: str = "", status: str = "", user: dict
     if owners is not None:
         q["by_user"] = {"$in": owners}
     rows = await db.delivery_challans.find(tenancy.scope(q, "delivery_challans", user), {"_id": 0}) \
-        .sort("created_at", -1).to_list(2000)
+        .sort(lc.list_order("delivery_challans")).to_list(2000)
     return [_dc_out(r) for r in rows]
 
 
@@ -7063,38 +8234,46 @@ async def my_day(date: str = "", user: dict = Depends(get_current_user)):
     me = next((s for s in await _attendance_staff(user) if s["id"] == user.get("id")), None) \
         or {"id": user.get("id", ""), "name": user.get("name", "")}
     day = _schedule_day(date)
-    board = await _day_board(user, roles, day, "own", [me])
+    name = user.get("name", "")
+    today = lc.today_iso()
+
+    async def _due_quotes() -> list:
+        if not perm.can(user, roles, "quotes", "view"):
+            return []
+        q = {"by_user": name, "next_follow_up": day if day != today else {"$lte": day, "$nin": ["", None]},
+             "stage": {"$nin": ["Won", "Lost"]}}
+        return await db.quotes.find(tenancy.scope(q, "quotes", user), {"_id": 0, "id": 1, "quote_no": 1, "customer": 1,
+                                                                       "next_follow_up": 1, "grand_total": 1}).to_list(200)
+
+    async def _cold() -> dict:
+        if perm.can(user, roles, "leads", "view") or perm.can(user, roles, "quotes", "view"):
+            return await _going_cold(user, owner=name)                 # their own deals only, nothing assigned to them
+        return {"thresholds": ops.COLD_THRESHOLDS, "rows": [], "counts": {"total": 0, "value": 0}}
+
+    # Follow-Up Alerts, folded in here too: their own leads/sales/quotes only (same "my day, not everyone's"
+    # rule as quote_followups and going_cold), so Daily Planner is the one screen for "what's due today",
+    # without a separate click into /alerts. Dead-stock alerts stay on the full Alerts page.
+    async def _mine(coll: str, field: str, module: str) -> list:
+        if not perm.can(user, roles, module, "view"):
+            return []
+        return await db[coll].find(tenancy.scope({field: name}, coll, user), {"_id": 0}).to_list(500)
+
+    # The six reads don't depend on each other: ask for them together, so the wait is the longest one, not the sum.
+    board, due_quotes, cold, alert_leads, alert_sales, alert_quotes = await asyncio.gather(
+        _day_board(user, roles, day, "own", [me]), _due_quotes(), _cold(),
+        _mine("leads", "assigned_to", "leads"), _mine("sales", "by_user", "sales"), _mine("quotes", "by_user", "quotes"))
     row = next((p for p in board["people"] if p["id"] == me["id"]), None) or \
         {"id": me["id"], "name": me.get("name", ""), "tasks": [], "meetings": [], "overdue": [], "attendance": "",
          "stats": {"total": 0, "done": 0, "open": 0, "meetings": 0, "overdue": 0}}
     quotes = []
-    if perm.can(user, roles, "quotes", "view"):
-        today = lc.today_iso()
-        q = {"by_user": user.get("name", ""), "next_follow_up": day if day != today else {"$lte": day, "$nin": ["", None]},
-             "stage": {"$nin": ["Won", "Lost"]}}
-        for x in await db.quotes.find(tenancy.scope(q, "quotes", user), {"_id": 0, "id": 1, "quote_no": 1, "customer": 1,
-                                                                         "next_follow_up": 1, "grand_total": 1}).to_list(200):
-            nf = str(x.get("next_follow_up") or "")[:10]
-            quotes.append({"id": x["id"], "quote_no": x.get("quote_no", ""), "customer": x.get("customer", ""),
-                           "date": nf, "time": ws.hhmm(str(x.get("next_follow_up") or "")[11:16]),
-                           "late": nf < day, "link": "/quote-followups"})
+    for x in due_quotes:
+        nf = str(x.get("next_follow_up") or "")[:10]
+        quotes.append({"id": x["id"], "quote_no": x.get("quote_no", ""), "customer": x.get("customer", ""),
+                       "date": nf, "time": ws.hhmm(str(x.get("next_follow_up") or "")[11:16]),
+                       "late": nf < day, "link": "/quote-followups"})
     quotes.sort(key=lambda x: (x["date"], x["quote_no"]))
-    cold = {"thresholds": ops.COLD_THRESHOLDS, "rows": [], "counts": {"total": 0, "value": 0}}
-    if perm.can(user, roles, "leads", "view") or perm.can(user, roles, "quotes", "view"):
-        cold = await _going_cold(user, owner=user.get("name", ""))     # their own deals only, nothing assigned to them
     going_cold = {"thresholds": cold["thresholds"], "count": cold["counts"]["total"], "value": cold["counts"]["value"],
                   "rows": cold["rows"][:8]}
-    # Follow-Up Alerts, folded in here too: their own leads/sales/quotes only (same "my day, not everyone's"
-    # rule as quote_followups and going_cold above), so Daily Planner is the one screen for "what's due today",
-    # without a separate click into /alerts. Dead-stock alerts stay on the full Alerts page — not personal to a
-    # salesperson's day.
-    name = user.get("name", "")
-    alert_leads = await db.leads.find(tenancy.scope({"assigned_to": name}, "leads", user), {"_id": 0}).to_list(500) \
-        if perm.can(user, roles, "leads", "view") else []
-    alert_sales = await db.sales.find(tenancy.scope({"by_user": name}, "sales", user), {"_id": 0}).to_list(500) \
-        if perm.can(user, roles, "sales", "view") else []
-    alert_quotes = await db.quotes.find(tenancy.scope({"by_user": name}, "quotes", user), {"_id": 0}).to_list(500) \
-        if perm.can(user, roles, "quotes", "view") else []
     alert_items = lc.build_alerts(alert_leads, alert_sales, alert_quotes, [])
     alert_counts: dict = {}
     for a in alert_items:
@@ -7288,7 +8467,7 @@ async def list_cashbook_entries(cashbook_id: str, mask_other: bool = True,
     client that sends no flag fails closed."""
     await _require_permission("cashbook", "view", user)
     q = tenancy.scope({"cashbook_id": cashbook_id}, "cashbook_entries", user)
-    rows = await db.cashbook_entries.find(q, {"_id": 0}).sort("created_at", -1).to_list(2000)
+    rows = await db.cashbook_entries.find(q, {"_id": 0}).sort(lc.list_order("cashbook_entries")).to_list(2000)
     return [csv_engine.mask_cashbook_entry(r) for r in rows] if mask_other else rows
 
 
@@ -8150,7 +9329,7 @@ async def tally_ingest(payload: dict, x_tally_key: str = Header(default="")):
 
 
 async def _ingest_stock_items(records: list, user: dict, counts: dict, errors: list) -> None:
-    items = await db.inventory.find(tenancy.scope({}, "inventory", user), {"_id": 0}).to_list(50000)
+    items = await db.inventory.find(tenancy.scope({}, "inventory", user), NO_PICTURES).to_list(50000)
     by_sku = {i.get("sku"): i for i in items if i.get("sku")}
     by_name = {}
     for i in items:
@@ -8693,7 +9872,7 @@ async def list_cashbook_transactions(
         q["date"] = date_range
     return await db.cashbook_transactions.find(
         tenancy.scope(q, "cashbook_transactions", user), {"_id": 0}
-    ).sort("created_at", -1).to_list(2000)
+    ).sort(lc.list_order("cashbook_transactions")).to_list(2000)
 
 
 @api.post("/finance/cashbook")
@@ -8850,7 +10029,7 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
         # The lead timeline writes to the lead: the same view / edit rights and own-or-team scope as the lead itself.
         roles = await _require_permission("leads", "view", user)
         owners = await _scope_owners(user, roles, "leads")
-        if owners is not None and record.get("assigned_to") not in owners:
+        if (owners is not None and record.get("assigned_to") not in owners) or not _division_ok(record, user, roles, "leads"):
             raise HTTPException(status_code=404, detail="Not found")
         if payload.get("next_follow_up"):
             await _require_permission("leads", "edit", user)
@@ -8858,7 +10037,7 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
         # Same rights and own/team scope as the quote itself; changing its follow-up date or confidence is an edit.
         roles = await _require_permission("quotes", "view", user)
         owners = await _scope_owners(user, roles, "quotes")
-        if owners is not None and record.get("by_user") not in owners:
+        if (owners is not None and record.get("by_user") not in owners) or not _division_ok(record, user, roles, "quotes"):
             raise HTTPException(status_code=404, detail="Not found")
         if "next_follow_up" in payload or payload.get("confidence_level") not in (None, ""):
             await _require_permission("quotes", "edit", user)
@@ -9475,6 +10654,96 @@ async def put_picklist(key: str, payload: dict, user: dict = Depends(require_adm
                                  upsert=True)
     await _audit("picklist_changed", user, f"{PICKLISTS[key][0]}: {len(values)} values")
     return (await _picklists(user))[key]
+
+
+# ---------- Stock categories: review and fix in bulk (stock_categories.py, docs/STOCK_CATEGORIES.md) ----------
+_STOCK_CATEGORY_LOCKS: dict = {}
+STOCK_CATEGORY_MAX = 3000
+
+
+class StockCategoryChange(BaseModel):
+    id: str
+    category: str = Field("", max_length=80)
+
+
+class StockCategoryApply(BaseModel):
+    changes: list[StockCategoryChange] = Field(default_factory=list, max_length=STOCK_CATEGORY_MAX)
+    prune: bool = True                      # drop categories no item uses any more from the list
+
+
+@api.get("/inventory/categories/review")
+async def stock_categories_review(user: dict = Depends(require_admin)):
+    """The stock items whose category wants a look (none, a model name in its place, or not in the list), each with
+    the category its name suggests, and how the stock splits by category today. Changes nothing."""
+    items = await db.inventory.find(tenancy.scope({}, "inventory", user),
+                                    {"_id": 0, "id": 1, "sku": 1, "name": 1, "model_no": 1, "division": 1,
+                                     "category": 1, "vendor_id": 1, "vendor_code": 1}).to_list(50000)
+    current = (await _picklists(user))["inventory_categories"]
+    # Until the list is customised it is simply the categories in stock, so every category in use is "known": an item
+    # is then listed only when it has none, carries a model name, or its own name says it is filed in the wrong one.
+    known = current["values"]
+    rows = stock_categories.review(items, known)
+    counts: dict = {}
+    for it in items:
+        key = str(it.get("category") or "").strip() or ""
+        counts[key] = counts.get(key, 0) + 1
+    return {"total": len(items), "rows": rows, "with_suggestion": sum(1 for r in rows if r["suggested"]),
+            "uncategorised": sum(1 for r in rows if not r["category"]),
+            "standard": stock_categories.STANDARD, "list": current["values"], "list_customised": current["customised"],
+            "counts": [{"category": k, "items": n} for k, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]}
+
+
+@api.post("/inventory/categories/apply")
+async def stock_categories_apply(payload: StockCategoryApply, user: dict = Depends(require_admin)):
+    """Set the category of the listed items and bring the Stock categories list in step with them: every category now
+    in use is on the list, the standard ones are offered, and (with `prune`) ones no item uses any more are dropped.
+    Only the category changes: stock, prices and history are untouched."""
+    wanted = {}
+    for ch in payload.changes:
+        cat = stock_categories.clean_name(ch.category)
+        if not cat:
+            raise HTTPException(status_code=400, detail="Pick a category for every ticked item.")
+        wanted[ch.id] = cat
+    if not wanted:
+        raise HTTPException(status_code=400, detail="Nothing is ticked to change.")
+    async with _tenant_turn(_STOCK_CATEGORY_LOCKS, user):
+        found = await db.inventory.find(tenancy.scope({"id": {"$in": list(wanted)}}, "inventory", user),
+                                        {"_id": 0, "id": 1, "category": 1}).to_list(STOCK_CATEGORY_MAX)
+        if len(found) != len(wanted):
+            raise HTTPException(status_code=400, detail="Some of those stock items were not found. Open the list again.")
+        current = (await _picklists(user))["inventory_categories"]
+        # One spelling per category: the list's own, else the standard one, else as typed.
+        spell = {v.lower(): v for v in [*stock_categories.STANDARD, *current["values"]]}
+        by_category: dict = {}
+        for it in found:
+            cat = spell.get(wanted[it["id"]].lower(), wanted[it["id"]])
+            spell.setdefault(cat.lower(), cat)
+            if cat != str(it.get("category") or "").strip():
+                by_category.setdefault(cat, []).append(it["id"])
+        at = now_iso()
+        changed = 0
+        for cat, ids in by_category.items():
+            res = await db.inventory.update_many(tenancy.scope({"id": {"$in": ids}}, "inventory", user),
+                                                 {"$set": {"category": cat, "updated_at": at}})
+            changed += res.modified_count
+        in_use = await db.inventory.distinct("category", tenancy.scope({}, "inventory", user))
+        in_use = {str(c).strip() for c in in_use if str(c or "").strip()}
+        keep = set(in_use) | set(stock_categories.FURNITURE)
+        if not payload.prune and current["customised"]:
+            keep |= set(current["values"])
+        seen, values = set(), []
+        for v in sorted(keep, key=str.lower):
+            if v.lower() not in seen:
+                seen.add(v.lower())
+                values.append(v)
+        saved = await db.settings.find_one(tenancy.scope({"key": "picklists"}, "settings", user), {"_id": 0}) or {}
+        lists = {**(saved.get("lists") or {}), "inventory_categories": values[:300]}
+        await db.settings.update_one(tenancy.scope({"key": "picklists"}, "settings", user),
+                                     {"$set": tenancy.stamp({"key": "picklists", "lists": lists}, "settings", user)},
+                                     upsert=True)
+    await _audit("stock_categories_fixed", user, f"{changed} stock items re-categorised into "
+                                                 f"{len(by_category)} categories; list now {len(values)} values")
+    return {"changed": changed, "categories": sorted(by_category, key=str.lower), "list": values[:300]}
 
 
 async def _feature_flags(user: dict) -> dict[str, bool]:
@@ -10578,7 +11847,7 @@ async def dashboard_stats(user: dict = Depends(get_current_user)):
 async def data_health_report(user: dict = Depends(get_current_user)):
     await _require_any_permission(REPORT_MODULES, "view", user, company_wide=True)
     inventory, invoices, sales, leads = await asyncio.gather(
-        db.inventory.find(tenancy.scope({}, "inventory", user), {"_id": 0}).to_list(5000),
+        db.inventory.find(tenancy.scope({}, "inventory", user), NO_PICTURES).to_list(5000),
         db.invoices.find(tenancy.scope({}, "invoices", user), {"_id": 0}).to_list(5000),
         db.sales.find(tenancy.scope({}, "sales", user), {"_id": 0}).to_list(5000),
         db.leads.find(tenancy.scope({}, "leads", user), {"_id": 0}).to_list(5000),
@@ -10613,7 +11882,7 @@ async def command_centre_overview_route(user: dict = Depends(get_current_user)):
 @api.get("/analytics/inventory")
 async def inventory_analytics(user: dict = Depends(get_current_user)):
     await _require_permission("inventory", "view", user)
-    items = await db.inventory.find(tenancy.scope({}, "inventory", user), {"_id": 0}).to_list(5000)
+    items = await db.inventory.find(tenancy.scope({}, "inventory", user), NO_PICTURES).to_list(5000)
     see_names = _can_see_vendor_names(user)
     by_category = {}
     by_vendor = {}
@@ -10629,7 +11898,9 @@ async def inventory_analytics(user: dict = Depends(get_current_user)):
         value = (item.get("mrp") or 0) * (item.get("qty") or 0)
         by_category[cat] = by_category.get(cat, 0) + value
         by_vendor[vendor] = by_vendor.get(vendor, 0) + value
-        by_location[loc] = by_location.get(loc, 0) + value
+        for place in lc.stock_places(item):           # an item in several places counts at each, by its quantity there
+            ploc = place["location"] or "Unknown"
+            by_location[ploc] = by_location.get(ploc, 0) + (item.get("mrp") or 0) * lc.money(place["qty"])
         by_status[status] = by_status.get(status, 0) + 1
 
     def top(d, n=10):
@@ -10690,7 +11961,8 @@ async def inventory_analytics(user: dict = Depends(get_current_user)):
 #   * attendance: admins see everyone, anyone else only themselves — the same
 #     rule as GET /attendance;
 #   * vendors & projects: admin only (vendor names are admin-only elsewhere).
-ANALYTICS_TABS = ("sales", "leads", "walkins", "calls", "attendance", "vendors")
+ANALYTICS_TABS = ("overview", "sales", "collections", "expenses", "leads", "walkins", "followups", "calls",
+                  "projects", "attendance", "vendors")
 _ATTENDANCE_ANALYTICS_FIELDS = {"_id": 0, "user_id": 1, "name": 1, "date": 1, "status": 1,
                                 "check_in_at": 1, "check_out_at": 1, "duration_min": 1,
                                 "check_in_within": 1}
@@ -10729,6 +12001,9 @@ async def analytics_hub(tab: str, start: str = "", end: str = "", division: str 
     async def fetch(coll: str, query: dict = None, projection: dict = None) -> list:
         return await db[coll].find(tenancy.scope(query or {}, coll, user),
                                    projection or {"_id": 0}).to_list(50000)
+
+    if tab in ("overview", "collections", "expenses", "followups", "projects"):
+        return await _analytics_plus(tab, s, e, division, today, user, roles, fetch)
 
     scope = "all"
     if tab in _ANALYTICS_OWNER_FIELD:
@@ -10769,6 +12044,56 @@ async def analytics_hub(tab: str, start: str = "", end: str = "", division: str 
             vendor_label=lambda o: o.get("vendor_name") or o.get("vendor_code") or "Unknown", today=today)
     return {"tab": tab, "start": s.isoformat(), "end": e.isoformat(), "division": division,
             "scope": scope, **out}
+
+
+async def _analytics_plus(tab, s, e, division, today, user, roles, fetch):
+    """Overview, Follow-ups, Collections, Expenses and Projects (analytics_plus.py). Each reads only what the caller's
+    Role scope on `analytics` allows; company spending also needs the Cashbook grant over all records, as the
+    company P&L does, and is left out of the Overview for everyone else."""
+    owners = await _scope_owners(user, roles, "analytics")
+    mine = lambda field: None if owners is None else {field: {"$in": owners}}      # noqa: E731
+    scope = "all" if owners is None else ("mine" if len(owners) == 1 else "team")
+    can_spend = owners is None and any(
+        perm.can(user, roles, m, "view") and perm.scope_for(user, roles, m) == "all" for m in ("cashbook", "invoice-gen"))
+
+    async def spend() -> list:
+        data = await _lineage_data(user)
+        names = {b["id"]: b.get("name") or "Cashbook" for b in data["cashbooks"] if b.get("id")}
+        return ap.spend_rows(data["cashbook_entries"], data["petty_cash"], data["book_project"],
+                             {p["id"]: p for p in data["projects"] if p.get("id")}, names)
+
+    if tab == "overview":
+        quotes_p = {"_id": 0, "date": 1, "division": 1, "divisions": 1}
+        out = ap.overview(
+            await fetch("visitors", mine("attend_person"), {"_id": 0, "date": 1, "division": 1, "divisions": 1}),
+            await fetch("leads", mine("assigned_to"), {"_id": 0, "date": 1, "division": 1, "divisions": 1}),
+            await fetch("quotes", mine("by_user"), quotes_p),
+            await fetch("sales", mine("by_user")),
+            await fetch("payments", mine("received_by")),
+            await spend() if can_spend else None, s, e, division=division)
+    elif tab == "collections":
+        out = ap.collections_summary(await fetch("payments", mine("received_by")), await fetch("sales", mine("by_user")),
+                                     s, e, today=today, division=division)
+    elif tab == "expenses":
+        await _require_any_permission(("cashbook", "invoice-gen"), "view", user, company_wide=True)
+        out = ap.expenses_summary(await spend(), s, e, division=division)
+    elif tab == "followups":
+        stages, _ = await workflow_for("lead", user)
+        # Tasks are personal: a non-administrator sees only the ones they own or made, whatever their scope.
+        tasks = await fetch("tasks", _merge_visibility(mine("assigned_to") or {}, personal_visibility_query(user, "tasks")), {"_id": 0})
+        out = ap.followups_summary(tasks,
+                                   await fetch("leads", mine("assigned_to"), {"_id": 0, "name": 1, "stage": 1, "date": 1,
+                                                                             "assigned_to": 1, "follow_up_date": 1,
+                                                                             "division": 1, "divisions": 1}),
+                                   stages, s, e, today=today, division=division)
+    else:
+        sales = await fetch("sales", mine("by_user"))
+        projects = await fetch("projects")
+        if owners is not None:      # someone else's site isn't theirs to see
+            mine_ids = {x.get("id") for x in sales}
+            projects = [p for p in projects if p.get("sale_id") in mine_ids]
+        out = ap.projects_summary(projects, sales, today=today, division=division)
+    return {"tab": tab, "start": s.isoformat(), "end": e.isoformat(), "division": division, "scope": scope, **out}
 
 
 @api.get("/analytics/tracker")
@@ -10967,7 +12292,7 @@ async def get_projects(user=Depends(get_current_user)):
     # {"_id": 0} is essential: without it Mongo's ObjectId reaches the JSON
     # encoder and the whole page 500s with "Unable to serialize ObjectId".
     q = await _projects_scoped(await fy_query("projects", user=user), user, roles)
-    rows = await db.projects.find(q, {"_id": 0}).sort("created_at", -1).to_list(1000)
+    rows = await db.projects.find(q, {"_id": 0}).sort(lc.list_order("projects")).to_list(1000)
     may_fin = await _may_see_project_financials(user, roles)
     return [_shape_project(r, user, may_fin) for r in rows]
 
@@ -11449,7 +12774,7 @@ async def list_service_tickets(status: str = "", project_id: str = "", customer_
     if visible is not None:
         q = {"$and": [q, {"project_id": {"$in": visible}}]}
     return await db.service_tickets.find(tenancy.scope(q, "service_tickets", user), {"_id": 0}) \
-        .sort("created_at", -1).to_list(3000)
+        .sort(lc.list_order("service_tickets")).to_list(3000)
 
 
 async def _ticket_or_404(ticket_id: str, user: dict) -> dict:
@@ -11578,7 +12903,7 @@ async def list_site_surveys(project_id: str = "", division: str = "",
     if visible is not None:
         q = {"$and": [q, {"project_id": {"$in": visible}}]}
     return await db.site_surveys.find(tenancy.scope(q, "site_surveys", user), {"_id": 0}) \
-        .sort("created_at", -1).to_list(2000)
+        .sort(lc.list_order("site_surveys")).to_list(2000)
 
 
 async def _site_survey_or_404(survey_id: str, user: dict) -> dict:
@@ -11677,6 +13002,7 @@ async def followups_summary(assigned_to: str = "", division: str = "", inactive_
         q["assigned_to"] = assigned_to
     if division:
         q["division"] = ops.normalize_division(division)
+    q = _merge_visibility(q, _division_clause(user, roles, "leads"))
     leads = await db.leads.find(tenancy.scope(q, "leads", user), {"_id": 0}).to_list(5000)
     b = ops.followup_buckets(leads, inactive_days=max(1, min(inactive_days, 365)))
     no_action = [l for l in leads if not str(l.get("next_action") or "").strip()]
@@ -11775,6 +13101,7 @@ async def _going_cold(user: dict, *, division: str = "", owner: str = "", includ
         owners = await _scope_owners(user, roles, "leads")
         if owners is not None:
             lead_scope["assigned_to"] = {"$in": owners}
+        lead_scope = _merge_visibility(lead_scope, _division_clause(user, roles, "leads"))
         leads = await db.leads.find(
             tenancy.scope({**lead_scope, "stage": {"$nin": sorted(ops.CLOSED_LEAD_STAGES | lc.LEAD_CLOSED)}}, "leads", user),
             _COLD_LEAD_FIELDS).to_list(5000)
@@ -11927,6 +13254,7 @@ async def _context_records(match: dict, user: dict, skip: tuple = ()) -> dict:
             owners = await _scope_owners(user, roles, module)
             if owners is not None and owner_field:
                 q = {"$and": [q, {owner_field: {"$in": owners}}]}
+            q = _merge_visibility(q, _division_clause(user, roles, module))
         if personal:
             q = _merge_visibility(q, personal_visibility_query(user, coll))
         rows = await db[coll].find(tenancy.scope(q, coll, user), _CONTEXT_FIELDS.get(key, {"_id": 0})) \
@@ -12305,7 +13633,7 @@ from models import (
     QuoteLineCreate, QuoteLine, DWOpeningCreate, DWOpening,
     CommissionRuleCreate, CommissionRule,
     CommissionPayoutCreate, CommissionPayout,
-    CustomerCreate, Customer, GST_DOC_DEFAULT, GST_SLABS,
+    CustomerCreate, Customer, GST_DOC_DEFAULT,
 )
 
 async def _auto_price(line: dict, gst_default, user: dict) -> None:
@@ -12444,8 +13772,15 @@ async def _quote_settings(user: dict) -> dict:
     if typologies is None:
         typologies = [{**t, "image": _default_typology_image(tid, t["code"])}
                       for t in QUOTE_TYPOLOGY_DEFAULTS.get(tid, [])]
+    limit = saved.get("line_discount_limit")
     return {"markup": dict(saved.get("markup") or {}), "catalogue_markup": dict(saved.get("catalogue_markup") or {}),
-            "typologies": list(typologies), "aluminium_rate": str(saved.get("aluminium_rate") or "")}
+            "typologies": list(typologies), "aluminium_rate": str(saved.get("aluminium_rate") or ""),
+            "line_discount_limit": lc.money(limit) if limit is not None else DEFAULT_LINE_DISCOUNT_LIMIT}
+
+
+# A quotation line discounted by more than this % of its list price needs an admin's sign-off (Master Data →
+# Quotations sets the company's own). 45: MADIO Furniture's quotations run to 45% off the list price.
+DEFAULT_LINE_DISCOUNT_LIMIT = 45.0
 
 
 async def _quote_preset_for(q: dict, user: dict, settings: dict | None = None) -> dict:
@@ -12537,11 +13872,28 @@ async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> 
     if quote and user.get("role_id") and user.get("role") != "admin":
         # A line belongs to its quote: a Role limited to its own / team's quotes
         # cannot add to or re-price someone else's.
-        owners = await _scope_owners(user, await _roles_for(user), "quotes")
-        if owners is not None and quote.get("by_user") not in owners:
+        line_roles = await _roles_for(user)
+        owners = await _scope_owners(user, line_roles, "quotes")
+        if (owners is not None and quote.get("by_user") not in owners) or not _division_ok(quote, user, line_roles, "quotes"):
             raise HTTPException(status_code=404, detail="Quote not found")
     settings = await _quote_settings(user)
     preset = await _quote_preset_for(quote, user, settings)
+    if existing is None or "discount_pct" in doc:
+        pct = lc.money(merged.get("discount_pct"))
+        if not 0 <= pct <= 100:
+            raise HTTPException(status_code=400, detail="A line's discount % is between 0 and 100")
+        doc["discount_pct"] = merged["discount_pct"] = round(pct, 2)
+    if lc.money(merged.get("discount_pct")) > 0:
+        # The list price stays in `mrp`; the rate is what it comes to after the line's discount. A line with no
+        # list price yet takes the rate it had as one.
+        list_rate = lc.money(merged.get("mrp")) or lc.money(merged.get("rate"))
+        doc["mrp"] = merged["mrp"] = list_rate
+        doc["rate"] = merged["rate"] = lc.discounted_rate(list_rate, merged["discount_pct"])
+        doc["price_auto"] = merged["price_auto"] = False
+        doc["rate_auto"] = merged["rate_auto"] = False
+    elif existing and lc.money(existing.get("discount_pct")) > 0 and "discount_pct" in doc \
+            and lc.money(doc.get("rate", existing.get("rate"))) == lc.money(existing.get("rate")):
+        doc["rate"] = merged["rate"] = lc.money(merged.get("mrp")) or lc.money(merged.get("rate"))   # discount removed
     if merged.get("price_auto") and merged.get("sku"):
         await _auto_price(merged, quote.get("tax_pct") if quote.get("tax_pct") is not None else 18, user)
         doc["rate"] = merged["rate"]
@@ -12577,11 +13929,12 @@ async def _quote_line_delete_guard(existing: dict, user: dict) -> None:
     if not existing or not user.get("role_id") or user.get("role") == "admin":
         return
     quote = await db.quotes.find_one(
-        tenancy.scope({"id": existing.get("quote_id")}, "quotes", user), {"_id": 0, "by_user": 1})
+        tenancy.scope({"id": existing.get("quote_id")}, "quotes", user), {"_id": 0, "by_user": 1, "division": 1})
     if not quote:
         return
-    owners = await _scope_owners(user, await _roles_for(user), "quotes")
-    if owners is not None and quote.get("by_user") not in owners:
+    line_roles = await _roles_for(user)
+    owners = await _scope_owners(user, line_roles, "quotes")
+    if (owners is not None and quote.get("by_user") not in owners) or not _division_ok(quote, user, line_roles, "quotes"):
         raise HTTPException(status_code=404, detail="Not found")
 
 
@@ -12885,11 +14238,297 @@ async def list_roles(user: dict = Depends(get_current_user)):
         await db.roles.insert_one(dict(doc))
         doc.pop("_id", None)
         seeded.append(doc)
+    _roles_changed(user)
     return seeded
 
 
-make_crud(api, "roles", "roles", RoleCreate, Role, admin_writes=True,
-          after_write=lambda doc, user: _audit("role_changed", user, doc.get("name", "")))
+async def normalize_role(doc: dict, existing: dict | None, user: dict) -> None:
+    """A Role's divisions are ones the company has, spelt as it spells them, each once."""
+    if "divisions" in doc:
+        raw = doc.get("divisions") or []
+        raw = [raw] if isinstance(raw, str) else list(raw)
+        out = []
+        for value in raw:
+            if not str(value or "").strip():
+                continue
+            name = await _division_name(value, user)
+            if name not in out:
+                out.append(name)
+        doc["divisions"] = out
+
+
+async def _role_after_write(doc: dict, user: dict) -> None:
+    _roles_changed(user)
+    await _audit("role_changed", user, doc.get("name", ""))
+
+
+async def _role_after_delete(existing: dict, user: dict) -> None:
+    _roles_changed(user)
+
+
+make_crud(api, "roles", "roles", RoleCreate, Role, admin_writes=True, normalize=normalize_role,
+          after_write=_role_after_write, after_delete=_role_after_delete)
+
+
+# ---------- Lead assistant (lead_chat.py, voice_lead.py, docs/LEAD_ASSISTANT.md) ----------
+class VoiceLeadText(BaseModel):
+    text: str = Field(min_length=1, max_length=voice_lead.MAX_TEXT)
+    language: str = Field("", max_length=12)
+
+
+@api.post("/voice/lead-draft")
+async def voice_lead_draft(payload: VoiceLeadText, user: dict = Depends(get_current_user)):
+    """Read what was said (the browser has already turned the voice into text) into a DRAFT lead for the person to
+    check. Saves nothing: the lead itself is made through POST /leads, so every lead rule still applies."""
+    await _require_permission("leads", "create", user)
+    sources = ((await _picklists(user)).get("lead_sources") or {}).get("values") or []
+    return await voice_lead.draft(payload.text, _ist_today(), list(sources), payload.language.strip())
+
+
+class AssistantTurn(BaseModel):
+    message: str = Field("", max_length=2000)
+    draft: dict = Field(default_factory=dict)
+    asking: str = Field("", max_length=20)
+    stage: str = Field("collecting", max_length=12)
+    extra_done: bool = False
+    language: str = Field("", max_length=12)
+
+
+@api.post("/assistant/chat")
+async def assistant_chat(payload: AssistantTurn, user: dict = Depends(get_current_user)):
+    """One turn of the lead assistant (lead_chat.py): gathers a lead by asking for what is missing, and answers "find a
+    lead" and "my follow-ups". Saves nothing: when the person confirms it answers `create: true` and the screen
+    makes the lead through POST /leads, so every lead rule still applies. Look-ups show only what the caller's Role
+    lets them see on the Leads and Tasks screens."""
+    roles = await _roles_for(user)
+    can_view, can_create = perm.can(user, roles, "leads", "view"), perm.can(user, roles, "leads", "create")
+    if not (can_view or can_create):
+        raise HTTPException(status_code=403, detail="Not permitted: view leads")
+    today = _ist_today()
+    sources = list(((await _picklists(user)).get("lead_sources") or {}).get("values") or [])
+    stage = payload.stage if payload.stage in ("collecting", "confirming") else "collecting"
+    asking = payload.asking if payload.asking in (*lead_chat.FIELDS, "extra", "change") else ""
+    draft = lead_chat.clean_draft(payload.draft, today, sources)
+    message = payload.message.strip()
+    intent = lead_chat.classify(message, stage, asking)
+    state = {"draft": draft, "asking": asking, "stage": stage, "extra_done": payload.extra_done, "quick": [], "create": False,
+             "intent": intent, "cards": []}
+
+    if intent == "help":
+        return {**state, "reply": lead_chat.HELP_TEXT, "quick": ["New lead", "My follow-ups today"]}
+    if intent == "followups":
+        if not perm.can(user, roles, "tasks", "view"):
+            return {**state, "reply": "Your Role can't see tasks, so I can't list follow-ups."}
+        rows = await db.tasks.find(
+            _merge_visibility(tenancy.scope({"assigned_to": user.get("name", ""), "done": {"$ne": True}}, "tasks", user),
+                              personal_visibility_query(user, "tasks")),
+            {"_id": 0, "title": 1, "due_date": 1, "priority": 1, "linked_entity_name": 1}).to_list(2000)
+        due = sorted(((lc.parse_date(r.get("due_date")), r) for r in rows if lc.parse_date(r.get("due_date")) and lc.parse_date(r.get("due_date")) <= today),
+                     key=lambda x: x[0])
+        if not due:
+            return {**state, "reply": "Nothing is due today and nothing is overdue. Nice and clear.", "quick": ["New lead"]}
+        lines = [f"• {r.get('title', '')}{' (' + r['linked_entity_name'] + ')' if r.get('linked_entity_name') else ''} — "
+                 f"{'due today' if d == today else f'{(today - d).days} day' + ('s' if (today - d).days != 1 else '') + ' overdue'}" for d, r in due[:8]]
+        more = f"\n…and {len(due) - 8} more." if len(due) > 8 else ""
+        return {**state, "reply": f"You have {len(due)} follow-up{'s' if len(due) != 1 else ''} due or overdue:\n" + "\n".join(lines) + more,
+                "quick": ["New lead"]}
+    if intent == "lookup":
+        if not can_view:
+            return {**state, "reply": "Your Role can't see leads, so I can't look one up."}
+        term = lead_chat.lookup_term(message)
+        rows = await _visible_rows(user, roles, "leads", "leads", "assigned_to",
+                                   {"_id": 0, "id": 1, "name": 1, "phone": 1, "stage": 1, "assigned_to": 1, "follow_up_date": 1, "division": 1})
+        found = lead_chat.match_leads(rows, term)
+        if not found:
+            return {**state, "reply": f"I couldn't find a lead matching \"{term}\" among the leads you can see.", "quick": ["New lead"]}
+        return {**state, "reply": f"I found {len(found)} lead{'s' if len(found) != 1 else ''} matching \"{term}\":", "cards": [
+            {k: l.get(k, "") for k in ("id", "name", "phone", "stage", "assigned_to", "follow_up_date", "division")} for l in found]}
+    if not can_create:
+        return {**state, "reply": "Your Role can see leads but can't create them. I can find a lead or list your follow-ups."}
+
+    async def extract(text: str) -> dict:
+        return (await voice_lead.draft(text, today, sources, payload.language.strip()))["draft"]
+
+    async def phone_exists(phone: str) -> bool:
+        return await db.leads.find_one(tenancy.scope({"phone": phone}, "leads", user), {"_id": 1}) is not None
+
+    result = await lead_chat.turn(message, draft, asking, stage, payload.extra_done, sources, today, language=payload.language,
+                                  phone_exists=phone_exists, extract=extract, intent=intent)
+    return {"cards": [], **result}
+
+
+@api.get("/voice/status")
+async def voice_lead_status(user: dict = Depends(get_current_user)):
+    """Whether the note will be read by Claude (the company set ANTHROPIC_API_KEY) or by plain rules."""
+    await _require_permission("leads", "create", user)
+    return {"ai": po_reader.ai_available()}
+
+
+# ---------- People and access: who can do what, assign a Role, back the set-up up (access_review.py) ----------
+ACCESS_BACKUPS_KEPT = 30
+_ACCESS_LOCKS: dict = {}
+
+
+async def _access_parts(user: dict) -> tuple:
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    users, roles, teams = await asyncio.gather(
+        db.users.find({"tenant_id": tid}, auth_mod.NO_SECRETS).to_list(1000),
+        db.roles.find(tenancy.scope({}, "roles", user), {"_id": 0}).to_list(500),
+        db.teams.find(tenancy.scope({}, "teams", user), {"_id": 0}).to_list(500))
+    return users, roles, teams
+
+
+@api.get("/admin/access/review")
+async def access_review_people(user: dict = Depends(require_admin)):
+    """Every account with its Role, what that Role opens, and what stands in the way. Reads only."""
+    users, roles, teams = await _access_parts(user)
+    people = access_review.review(users, roles, teams)
+    return {"people": people, "with_problems": sum(1 for p in people if p["problems"]),
+            "roles": [{"id": r["id"], "name": r.get("name", ""), "active": r.get("active") is not False} for r in roles]}
+
+
+class AccessAssign(BaseModel):
+    user_ids: List[str] = Field(min_length=1, max_length=200)
+    role_id: str = Field(min_length=1, max_length=80)
+
+
+@api.post("/admin/access/assign")
+async def access_assign_role(payload: AccessAssign, user: dict = Depends(require_admin)):
+    """Give one Role to several people at once (Roles & Permissions → People with this Role)."""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    await _check_role_assignment(payload.role_id, tid)
+    people = await db.users.find({"tenant_id": tid, "id": {"$in": payload.user_ids}},
+                                 {"_id": 0, "id": 1, "name": 1, "role_id": 1}).to_list(200)
+    if len(people) != len(set(payload.user_ids)):
+        raise HTTPException(status_code=400, detail="Some of those people were not found. Open the list again.")
+    changed = [p for p in people if p.get("role_id") != payload.role_id]
+    if changed:
+        await db.users.update_many({"tenant_id": tid, "id": {"$in": [p["id"] for p in changed]}},
+                                   {"$set": {"role_id": payload.role_id}})
+        for p in changed:
+            await _audit("user_role_assigned", user, f"{p.get('name')} -> role {payload.role_id}")
+    return {"changed": len(changed)}
+
+
+async def _access_backup(user: dict, reason: str) -> dict:
+    users, roles, teams = await _access_parts(user)
+    doc = {"id": new_id(), "created_at": now_iso(), "by_user": user.get("name", ""), "reason": reason[:120],
+           **access_review.snapshot(users, roles, teams)}
+    tenancy.stamp(doc, "access_backups", user)
+    await db.access_backups.insert_one(dict(doc))
+    old = await db.access_backups.find(tenancy.scope({}, "access_backups", user), {"_id": 0, "id": 1}) \
+        .sort("created_at", -1).skip(ACCESS_BACKUPS_KEPT).to_list(500)
+    if old:
+        await db.access_backups.delete_many(tenancy.scope({"id": {"$in": [o["id"] for o in old]}}, "access_backups", user))
+    return doc
+
+
+def _access_backup_row(doc: dict) -> dict:
+    return {"id": doc["id"], "created_at": doc.get("created_at"), "by_user": doc.get("by_user", ""),
+            "reason": doc.get("reason", ""), "roles": len(doc.get("roles") or []), "users": len(doc.get("users") or [])}
+
+
+@api.get("/admin/access/backups")
+async def access_backups_list(user: dict = Depends(require_admin)):
+    rows = await db.access_backups.find(tenancy.scope({}, "access_backups", user), {"_id": 0}) \
+        .sort("created_at", -1).to_list(ACCESS_BACKUPS_KEPT)
+    return [_access_backup_row(r) for r in rows]
+
+
+class AccessBackupMake(BaseModel):
+    reason: str = Field("", max_length=120)
+
+
+@api.post("/admin/access/backups")
+async def access_backups_make(payload: AccessBackupMake, user: dict = Depends(require_admin)):
+    """Keep a copy of the Roles, teams and each person's Role / team / pages as they are now. No passwords."""
+    doc = await _access_backup(user, payload.reason.strip() or "Made by hand")
+    await _audit("access_backup_made", user, doc["reason"])
+    return _access_backup_row(doc)
+
+
+@api.get("/admin/access/backups/{backup_id}/file")
+async def access_backups_file(backup_id: str, user: dict = Depends(require_admin)):
+    doc = await db.access_backups.find_one(tenancy.scope({"id": backup_id}, "access_backups", user), {"_id": 0, "tenant_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="That backup was not found.")
+    body = json.dumps(doc, indent=1, default=str).encode()
+    return Response(content=body, media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="roles-and-accounts-{str(doc.get("created_at", ""))[:10]}.json"'})
+
+
+@api.post("/admin/access/backups/{backup_id}/restore")
+async def access_backups_restore(backup_id: str, user: dict = Depends(require_admin)):
+    """Put the Roles, and each person's Role / team / pages, back as a backup has them. A copy of today's set-up is
+    kept first, so this can itself be undone. Accounts are never made, removed, renamed or switched between
+    administrator and user here, and no sign-in changes; a Role made since the backup stays."""
+    async with _tenant_turn(_ACCESS_LOCKS, user):
+        doc = await db.access_backups.find_one(tenancy.scope({"id": backup_id}, "access_backups", user), {"_id": 0})
+        if not doc:
+            raise HTTPException(status_code=404, detail="That backup was not found.")
+        before = await _access_backup(user, f"Before restoring the backup of {str(doc.get('created_at', ''))[:16]}")
+        tid = tenancy.tenant_of(user) or "__no_tenant__"
+        roles_done = 0
+        for r in doc.get("roles") or []:
+            if not r.get("id"):
+                continue
+            fields = {k: r[k] for k in ("name", "permissions", "divisions", "active") if k in r}
+            if await db.roles.find_one(tenancy.scope({"id": r["id"]}, "roles", user), {"_id": 0, "id": 1}):
+                await db.roles.update_one(tenancy.scope({"id": r["id"]}, "roles", user), {"$set": fields})
+            else:
+                new = {"id": r["id"], "created_at": now_iso(), **fields}
+                tenancy.stamp(new, "roles", user)
+                await db.roles.insert_one(new)
+            roles_done += 1
+        role_ids = {r["id"] async for r in db.roles.find(tenancy.scope({}, "roles", user), {"_id": 0, "id": 1})}
+        people_done = 0
+        for u in doc.get("users") or []:
+            fields = {k: u[k] for k in access_review.RESTORE_USER_FIELDS if k in u}
+            if fields.get("role_id") and fields["role_id"] not in role_ids:
+                fields.pop("role_id")
+            if not u.get("id") or not fields:
+                continue
+            res = await db.users.update_one({"tenant_id": tid, "id": u["id"]}, {"$set": fields})
+            people_done += res.matched_count
+        _roles_changed(user)
+        await _audit("access_backup_restored", user, f"backup of {str(doc.get('created_at', ''))[:16]}: {roles_done} roles, {people_done} people")
+    return {"roles": roles_done, "people": people_done, "kept_before": _access_backup_row(before)}
+
+
+# ---------- Open up the sales Roles (role_access.py, docs/ROLE_ACCESS.md) ----------
+@api.get("/admin/role-access/sales")
+async def role_access_sales_preview(user: dict = Depends(require_admin)):
+    """The company's sales Roles and what opening them up would change. Writes nothing."""
+    roles = await db.roles.find(tenancy.scope({}, "roles", user), {"_id": 0}).to_list(200)
+    counts: dict = {}
+    async for u in db.users.find({"tenant_id": tenancy.tenant_of(user) or "__no_tenant__", "active": {"$ne": False}},
+                                 {"_id": 0, "role_id": 1}):
+        if u.get("role_id"):
+            counts[u["role_id"]] = counts.get(u["role_id"], 0) + 1
+    return {"roles": role_access.plan(roles, counts),
+            "everyone_sees": [role_access.LABELS[m] for m in role_access.OPEN_MODULES],
+            "added": [role_access.LABELS[m] for m in role_access.ADD_MODULES]}
+
+
+@api.post("/admin/role-access/sales/apply")
+async def role_access_sales_apply(user: dict = Depends(require_admin)):
+    """Widen the sales Roles (only widen; see role_access.open_up). Running it again changes nothing."""
+    roles = await db.roles.find(tenancy.scope({}, "roles", user), {"_id": 0}).to_list(200)
+    changed, unchanged = [], []
+    for r in roles:
+        if not role_access.is_sales_role(r.get("name")):
+            continue
+        perms, changes = role_access.open_up(r)
+        if not changes:
+            unchanged.append(r.get("name", ""))
+            continue
+        await db.roles.update_one(tenancy.scope({"id": r["id"]}, "roles", user),
+                                  {"$set": {"permissions": perms, "updated_at": now_iso()}})
+        changed.append({"name": r.get("name", ""), "changes": changes})
+    _roles_changed(user)
+    if changed:
+        await _audit("role_changed", user, "Sales Roles opened up: " + ", ".join(c["name"] for c in changed))
+    return {"changed": changed, "unchanged": unchanged}
 
 
 @api.get("/customers/search")
@@ -13025,7 +14664,8 @@ def _quote_display_no(q: dict) -> str:
 
 
 def _quote_view(q: dict, all_lines: list, preset: dict | None = None, *, can_cost: bool = False,
-                stock_costs: dict | None = None, quote_stages: list | None = None) -> dict:
+                stock_costs: dict | None = None, quote_stages: list | None = None,
+                line_discount_limit: float | None = None) -> dict:
     """
     Assemble what the workspace screen renders.
 
@@ -13041,6 +14681,9 @@ def _quote_view(q: dict, all_lines: list, preset: dict | None = None, *, can_cos
     version = int(q.get("version") or 1)
     lines = [lc.calc_line(dict(l)) for l in all_lines
              if int(l.get("version") or 1) == version]
+    for l in lines:
+        if lc.money(l.get("discount_pct")) > 0:
+            l["list_amount"] = lc.line_list_amount(l)          # the line at its list price, before its own discount
     subtotal = lc.lines_subtotal(lines)
     preset = preset or quotation_templates.division_preset("", q.get("division") or "Furniture")
     totals = _quote_totals(q, lines, preset)
@@ -13072,6 +14715,12 @@ def _quote_view(q: dict, all_lines: list, preset: dict | None = None, *, can_cos
     out = {"quote": q, "lines": lines, "subtotal": subtotal, "totals": totals, "versions": versions,
            "summary": summary, "preset": view_preset,
            "payment_schedule": lc.payment_schedule(totals["grand_total"], preset.get("payment_plans") or [])}
+    # Lines with their own discount: what the list prices come to, and which lines are past the company's limit.
+    list_total = lc.lines_list_total(lines)
+    limit = DEFAULT_LINE_DISCOUNT_LIMIT if line_discount_limit is None else line_discount_limit
+    out["discounts"] = {"list_total": list_total, "saved": round(list_total - subtotal, 2), "limit": limit,
+                        "over": [{"id": i, "pct": p} for i, p in lc.lines_over_discount(lines, limit)],
+                        "by_total": lc.needs_approval(totals["subtotal"], totals["discount"])}
     if can_cost:
         view_preset["markup"] = preset.get("markup") or 0
         costs = [lc.line_cost(l, (stock_costs or {}).get(l.get("sku"))) for l in lines]
@@ -13091,6 +14740,29 @@ async def _stock_costs(lines: list, user: dict) -> dict:
             (await _products_by_sku([l.get("sku") for l in lines], user, ("cost",))).items()}
 
 
+def _quote_approval(q: dict, lines: list, totals: dict, limit: float, *, resaved: bool = False,
+                    discount_kept: bool = True) -> dict:
+    """The quotation's sign-off fields. An admin's sign-off is needed when the discount on the whole quotation is
+    past the policy threshold (lc.needs_approval), or a line's own discount is past the company's limit.
+
+    A sign-off stands while what was signed off still covers the quotation: the same discount on the whole
+    (`discount_kept`), and no line discounted further than it was then. `resaved` (Save totals) asks again after a
+    rejection; a line change does too once the over-limit discounts are different from the ones rejected."""
+    over = lc.lines_over_discount(lines, limit)
+    sig = lc.discount_sig(over)
+    approval, signed = str(q.get("approval") or ""), str(q.get("line_discount_sig") or "")
+    if not over and not lc.needs_approval(totals["subtotal"], totals["discount"]):
+        approval, sig = "", ""
+    elif approval == "approved" and discount_kept and lc.discounts_covered(signed, over):
+        sig = signed                                    # still what the admin signed
+    elif resaved or approval in ("", "approved") or sig != signed:
+        approval = "pending"
+    out = {"approval": approval, "line_discount_sig": sig}
+    if approval != "approved":
+        out.update(approved_by="", approved_at="")
+    return out
+
+
 async def _refresh_quote_totals(quote_id: str, user: dict) -> dict | None:
     """Keep a line-priced quotation's stored totals in step with its lines
     (every line add / edit / delete, a revision, before conversion), so the
@@ -13108,20 +14780,14 @@ async def _refresh_quote_totals(quote_id: str, user: dict) -> dict | None:
              if int(l.get("version") or 1) == version]
     if not lines and not q.get("priced_by_lines"):
         return q
-    totals = _quote_totals(q, lines, await _quote_preset_for(q, user))
+    settings = await _quote_settings(user)
+    totals = _quote_totals(q, lines, await _quote_preset_for(q, user, settings))
     upd = {"subtotal": totals["subtotal"], "discount": totals["discount"], "tax_total": totals["tax_total"],
            "transport": totals["transport"], "round_off": totals["round_off"],
            "grand_total": totals["grand_total"], "value": totals["value"], "priced_by_lines": True}
     # The discount threshold is rechecked as lines change: a discount that
     # needed no sign-off can come to need one when the subtotal shrinks.
-    approval = str(q.get("approval") or "")
-    if not lc.needs_approval(totals["subtotal"], totals["discount"]):
-        approval = ""
-    elif not approval:
-        approval = "pending"
-    upd["approval"] = approval
-    if approval != "approved":
-        upd.update(approved_by="", approved_at="")
+    upd.update(_quote_approval(q, lines, totals, settings["line_discount_limit"]))
     if any(q.get(k) != v for k, v in upd.items()):
         await db.quotes.update_one(owned, {"$set": upd})
         q = {**q, **upd}
@@ -13133,13 +14799,30 @@ async def quote_workspace(quote_id: str, user: dict = Depends(get_current_user))
     q = await _quote_or_404(quote_id, user)
     lines = await _quote_lines(quote_id, user)
     can_cost = _can_see_cost_prices(user)
-    view = _quote_view(q, lines, await _quote_preset_for(q, user), can_cost=can_cost,
+    settings = await _quote_settings(user)
+    view = _quote_view(q, lines, await _quote_preset_for(q, user, settings), can_cost=can_cost,
                        stock_costs=await _stock_costs(lines, user) if can_cost else None,
-                       quote_stages=(await workflow_for("quote", user))[0])
+                       quote_stages=(await workflow_for("quote", user))[0],
+                       line_discount_limit=settings["line_discount_limit"])
     # Already converted: the screen offers the sale instead of converting again.
     view["sale"] = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user),
                                            {"_id": 0, "id": 1, "sale_no": 1}) or None
     return view
+
+
+def _quote_gst_rate(value) -> float:
+    """A quotation's GST rate: any % from 0 to 28 (the highest slab), not only the slabs themselves. A part-billed
+    order is quoted at an effective rate (18% on half the value is 9%), so the rate is typed, to 2 decimals."""
+    try:
+        rate = float(value if value not in (None, "") else 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="GST % must be a number")
+    if not 0 <= rate <= QUOTE_GST_MAX:
+        raise HTTPException(status_code=400, detail=f"GST % must be between 0 and {QUOTE_GST_MAX:g}")
+    return round(rate, 2)
+
+
+QUOTE_GST_MAX = 28.0
 
 
 @api.post("/quotes/{quote_id}/save-total")
@@ -13160,12 +14843,17 @@ async def quote_save_total(quote_id: str, payload: dict,
         if not 0 <= pct <= 100:
             raise HTTPException(status_code=400, detail="Discount % must be between 0 and 100")
         q = {**q, "discount_pct": round(pct, 2)}
+    preset = await _quote_preset_for(q, user)
+    terms = None
     if "tax_pct" in payload:
-        tax = lc.money(payload.get("tax_pct"))
-        if tax not in GST_SLABS:
-            raise HTTPException(status_code=400, detail=f"GST must be one of {GST_SLABS}")
+        tax = _quote_gst_rate(payload.get("tax_pct"))
+        if tax != lc.money(q.get("tax_pct")):
+            # The quotation's standard GST term is restated at the new rate, so the PDF never says 18% beside 9%.
+            restated = quotation_templates.retarget_gst_terms(q.get("terms") or [], preset, tax)
+            if restated != list(q.get("terms") or []):
+                terms = lc.quote_terms(restated, None)
         q = {**q, "tax_pct": tax}
-    totals = _quote_totals(q, lines, await _quote_preset_for(q, user), discount=discount, transport=transport)
+    totals = _quote_totals(q, lines, preset, discount=discount, transport=transport)
 
     # A discount past the threshold needs an admin. An existing approval only
     # survives if the discount is unchanged (the same % in % mode, else the
@@ -13174,24 +14862,18 @@ async def quote_save_total(quote_id: str, payload: dict,
     prev = lc.money(q.get("discount"))
     pct_now = lc.money(q.get("discount_pct"))
     unchanged = abs(pct_now - prev_pct) < 0.005 if pct_now else abs(totals["discount"] - prev) < 0.005
-    approval = str(q.get("approval") or "")
-    if not lc.needs_approval(subtotal, totals["discount"]):
-        approval = ""
-    elif approval == "approved" and unchanged:
-        approval = "approved"
-    else:
-        approval = "pending"
+    limit = (await _quote_settings(user))["line_discount_limit"]
 
     upd = {"discount": totals["discount"], "discount_pct": pct_now, "subtotal": totals["subtotal"],
            "tax_total": totals["tax_total"], "grand_total": totals["grand_total"],
            "transport": totals["transport"], "round_off": totals["round_off"],
            "tax_pct": q.get("tax_pct") if q.get("tax_pct") is not None else 18.0,
-           "value": totals["value"], "approval": approval}
+           "value": totals["value"],
+           **_quote_approval(q, lines, totals, limit, resaved=True, discount_kept=unchanged)}
     if lines:
         upd["priced_by_lines"] = True
-    if approval != "approved":
-        upd["approved_by"] = ""
-        upd["approved_at"] = ""
+    if terms:
+        upd["terms"], upd["remarks"] = terms
     owned = tenancy.scope({"id": quote_id}, "quotes", user)
     await db.quotes.update_one(owned, {"$set": upd})
     out = await db.quotes.find_one(owned, {"_id": 0})
@@ -13204,7 +14886,8 @@ async def get_quote_settings(user: dict = Depends(get_current_user)):
     """Typology library and aluminium rate for everyone who quotes; the
     markup only for people who can see landing prices."""
     st = await _quote_settings(user)
-    out = {"typologies": st["typologies"], "aluminium_rate": st["aluminium_rate"]}
+    out = {"typologies": st["typologies"], "aluminium_rate": st["aluminium_rate"],
+           "line_discount_limit": st["line_discount_limit"]}
     if _can_see_cost_prices(user):
         for field in ("markup", "catalogue_markup"):
             out[field] = {div: quotation_templates.division_preset(tenancy.tenant_of(user), div, st).get(field) or 0
@@ -13258,6 +14941,14 @@ async def put_quote_settings(payload: dict, user: dict = Depends(require_admin))
         if rate and not re.fullmatch(r"\d{1,6}(\.\d{1,2})?", rate):
             raise HTTPException(status_code=400, detail="Aluminium rate is ₹ per kg, e.g. 480")
         upd["aluminium_rate"] = rate
+    if "line_discount_limit" in (payload or {}):
+        try:
+            limit = float(payload.get("line_discount_limit"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="The line discount limit is a % between 0 and 100")
+        if not 0 <= limit <= 100:
+            raise HTTPException(status_code=400, detail="The line discount limit is a % between 0 and 100")
+        upd["line_discount_limit"] = round(limit, 2)
     if "typologies" in (payload or {}):
         rows, seen = [], set()
         for t in (payload.get("typologies") or [])[:MAX_TYPOLOGIES + 1]:
@@ -13715,14 +15406,13 @@ async def list_leads(user: dict = Depends(get_current_user)):
     # a CSV with its own dates, would otherwise look shuffled against the
     # visible column. created_at as the tiebreaker for same-date leads.
     rows = await db.leads.find(
-        tenancy.scope({}, "leads", user), {"_id": 0}).sort(
-        [("date", -1), ("created_at", -1)]).to_list(5000)
+        tenancy.scope({}, "leads", user), {"_id": 0}).sort(lc.list_order("leads")).to_list(5000)
     return [_lead_out(r, user) for r in rows]
 @api.get("/payments")
 async def list_payments(user: dict = Depends(get_current_user)):
     await _require_any_permission(RECEIPT_MODULES, "view", user, company_wide=True)
     q = await fy_query("payments", user=user)
-    return await db.payments.find(q, {"_id": 0}).sort("created_at", -1).to_list(5000)
+    return await db.payments.find(q, {"_id": 0}).sort(lc.list_order("payments")).to_list(5000)
 
 
 async def _settle_sale_balance(sale: dict, user: dict) -> dict:
@@ -14002,7 +15692,7 @@ async def list_split_payments(mask_other: bool = True, user: dict = Depends(get_
     subtracting the still-visible bank-transfer leg from it."""
     await _require_any_permission(FINANCE_MODULES, "view", user, company_wide=True)
     rows = await db.finance_payments.find(
-        tenancy.scope({}, "finance_payments", user), {"_id": 0}).sort("created_at", -1).to_list(5000)
+        tenancy.scope({}, "finance_payments", user), {"_id": 0}).sort(lc.list_order("finance_payments")).to_list(5000)
     rows = [normalize_settlement(r) for r in rows]
     if mask_other:
         rows = [mask_settlement(r) for r in rows]
@@ -14081,14 +15771,14 @@ async def create_order_payment(payload: PaymentCreate, user: dict = Depends(get_
 @api.get("/projects")
 async def list_projects(user: dict = Depends(get_current_user)):
     return await db.projects.find(
-        tenancy.scope({}, "projects", user), {"_id": 0}).sort("created_at", -1).to_list(5000)
+        tenancy.scope({}, "projects", user), {"_id": 0}).sort(lc.list_order("projects")).to_list(5000)
 
 
 @api.get("/stock-movements")
 async def list_stock_movements(user: dict = Depends(get_current_user)):
     await _require_permission("inventory", "view", user)
     q = await fy_query("stock_movements", user=user)
-    return await db.stock_movements.find(q, {"_id": 0}).sort("created_at", -1).to_list(5000)
+    return await db.stock_movements.find(q, {"_id": 0}).sort(lc.list_order("stock_movements")).to_list(5000)
 
 
 _STOCK_MOVE_LOCKS: dict = {}     # company -> [lock, requests holding or waiting for it]
@@ -14628,7 +16318,7 @@ async def csv_export(entity: str, user: dict = Depends(get_current_user)):
     owners = await _scope_owners(user, roles, entity)
     filename = f"{entity}_{lc.today_iso()}.csv"
     return StreamingResponse(
-        csv_engine.stream_csv_rows(db, entity, user, owners=owners),
+        csv_engine.stream_csv_rows(db, entity, user, owners=owners, also=_division_clause(user, roles, entity) or None),
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
@@ -14652,6 +16342,9 @@ async def csv_import_commit(entity: str, file: UploadFile = File(...), mapping: 
     # overwrite existing records via a CSV's id column.
     await _require_permission(entity, "create", user)
     roles = await _require_permission(entity, "edit", user)
+    if _division_clause(user, roles, entity):
+        # A file can carry any division and any record's id: a Role limited to its divisions leaves imports to an admin.
+        raise HTTPException(status_code=403, detail="Your Role works in certain divisions only, so it can't import a file. Ask an administrator.")
     owners = await _scope_owners(user, roles, entity)
     raw = await _read_capped(file)
     try:
@@ -14688,7 +16381,7 @@ async def journey(phone: str, user: dict = Depends(get_current_user)):
             query = await _in_scope(query, user, roles, module, owner_field)
         return await db[coll].find(query, {"_id": 0}).to_list(5000)
 
-    visitors = await rows("visitors", open_["visitors"])
+    visitors = [v for v in await rows("visitors", open_["visitors"]) if _division_ok(v, user, roles, "visitors")]
     leads = await rows("leads", open_["leads"], "leads", "assigned_to")
     quotes = await rows("quotes", open_["quotes"], "quotes", "by_user")
     sales = await rows("sales", open_["sales"], "sales", "by_user")
@@ -14705,9 +16398,9 @@ async def journey(phone: str, user: dict = Depends(get_current_user)):
         tasks=await rows("tasks", open_["tasks"]),
         projects=projects, customers=customers,
     )
-    out["whatsapp_messages"] = (await db.whatsapp_messages.find(
+    out["whatsapp_messages"] = [_whatsapp_message_view(m) for m in await db.whatsapp_messages.find(
         tenancy.scope({"phone": phone}, "whatsapp_messages", user), {"_id": 0}
-    ).sort("created_at", 1).to_list(500)) if open_["whatsapp"] else []
+    ).sort("created_at", 1).to_list(500)] if open_["whatsapp"] else []
     # Record Chain screen needs the raw linked records, not just journey's
     # flattened timeline strings — one of each, phone-matched (a customer
     # only ever has one visitor/project/survey record in this data model).
@@ -14746,10 +16439,10 @@ async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user
     (a lead with this phone can already exist independently of this visitor —
     walked in AND enquired some other way, or messy pre-existing data;
     converting should link to it rather than duplicate it)."""
-    await _require_permission("visitors", "edit", user)          # the visitor is marked Qualified
+    roles = await _require_permission("visitors", "edit", user)  # the visitor is marked Qualified
     await _require_permission("leads", "create", user)
     visitor = await db.visitors.find_one(tenancy.scope({"id": visitor_id}, "visitors", user), {"_id": 0})
-    if not visitor:
+    if not visitor or not _division_ok(visitor, user, roles, "visitors"):
         raise HTTPException(status_code=404, detail="Visitor not found")
     phone = visitor.get("phone", "")
     existing = await db.leads.find_one(tenancy.scope({"visitor_id": visitor_id}, "leads", user), {"_id": 0})
@@ -14832,7 +16525,9 @@ async def lead_to_quote(lead_id: str, user: dict = Depends(get_current_user)):
         "id": new_id(), "created_at": now_iso(),
         "quote_no": lc.next_quote_no(existing), "date": lc.today_iso(),
         "customer": lead.get("name", ""), "phone": lead.get("phone", ""),
-        "reference": lead.get("source", ""), "division": (lead.get("division") or "Furniture"),
+        "reference": lead.get("source", ""),
+        # The lead's division; for a lead with none yet, the first one the caller's Role works in.
+        "division": lead.get("division") or (perm.divisions_for(user, roles) or ["Furniture"])[0],
         "by_user": user.get("name", ""), "stage": "Quoted", "status": "Sent",
         "value": 0, "version": 1, "lead_id": lead_id,
         "customer_id": lead.get("customer_id", ""), "project_id": lead.get("project_id", ""),
@@ -15052,10 +16747,12 @@ async def _document_record_access(entity_type: str, entity_id: str, user: dict) 
     owner = DOCUMENT_ENTITY_OWNER.get(entity_type)
     if owner and user.get("role_id") and user.get("role") != "admin":
         owners = await _scope_owners(user, roles, owner[0])
-        if owners is not None:
+        limit = _division_clause(user, roles, owner[0])
+        if owners is not None or limit:
             collection = DOCUMENT_ENTITY_COLLECTION[entity_type]
+            query = {"id": entity_id, **({owner[1]: {"$in": owners}} if owners is not None else {})}
             return await db[collection].find_one(
-                tenancy.scope({"id": entity_id, owner[1]: {"$in": owners}}, collection, user), {"_id": 1}) is not None
+                tenancy.scope(_merge_visibility(query, limit), collection, user), {"_id": 1}) is not None
     # Projects (and the records that hang off one: service tickets, site surveys)
     # aren't owned by a single field — they follow _visible_project_ids, the same
     # scope every other project-linked route in this file already uses. Without
@@ -15142,15 +16839,21 @@ async def download_document(doc_id: str, user: dict = Depends(get_current_user))
                                        d.get("content_type") or "application/octet-stream")
 
 
-async def _stored_file_response(url: str, file_name: str, content_type: str, *, download: bool = False):
-    """Stream a file saved by storage.py (SharePoint or the server's disk),
-    privately. Shared by documents and catalogues."""
+def _private_file_headers(file_name: str, content_type: str, download: bool = False) -> tuple:
+    """(content type, headers) for a private file: shown inline only when it is a picture or a PDF,
+    otherwise a plain download; never cached, never sniffed."""
     content_type = str(content_type or "").split(";")[0].strip().lower()
     if content_type not in INLINE_SAFE_TYPES:
         content_type, download = "application/octet-stream", True
     safe_name = re.sub(r'[^A-Za-z0-9._ -]+', "_", file_name or "file")
-    private = {"Content-Disposition": f'{"attachment" if download else "inline"}; filename="{safe_name}"',
-               "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    return content_type, {"Content-Disposition": f'{"attachment" if download else "inline"}; filename="{safe_name}"',
+                          "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+
+
+async def _stored_file_response(url: str, file_name: str, content_type: str, *, download: bool = False):
+    """Stream a file saved by storage.py (SharePoint or the server's disk),
+    privately. Shared by documents and catalogues."""
+    content_type, private = _private_file_headers(file_name, content_type, download)
     if url.startswith(storage.SHAREPOINT_PREFIX):
         try:
             data = await asyncio.to_thread(storage.read, url)
@@ -16192,7 +17895,7 @@ async def _shortlist_record(kind: str, record_id: str, user: dict, action: str =
         raise HTTPException(status_code=404, detail="Not found")
     roles = await _require_permission(module, action, user)
     owners = await _scope_owners(user, roles, module)
-    if owners is not None and owner_field and rec.get(owner_field) not in owners:
+    if (owners is not None and owner_field and rec.get(owner_field) not in owners) or not _division_ok(rec, user, roles, module):
         raise HTTPException(status_code=404, detail="Not found")
     return collection, owned, rec
 
@@ -16224,6 +17927,7 @@ async def shortlist_clients(q: str = "", user: dict = Depends(get_current_user))
             {"stage": {"$nin": ["Won", "Lost"]}}
         if owners is not None:
             query["assigned_to"] = {"$in": owners}
+        query = _merge_visibility(query, _division_clause(user, roles, "leads"))
         async for r in db.leads.find(tenancy.scope(query, "leads", user), {"_id": 0, "log": 0, "remarks_history": 0}) \
                 .sort("date", -1).limit(15):
             out.append({"kind": "lead", "id": r["id"], "name": r.get("name", ""), "phone": r.get("phone", ""),
@@ -16233,9 +17937,10 @@ async def shortlist_clients(q: str = "", user: dict = Depends(get_current_user))
     except HTTPException:
         pass
     try:
-        await _require_permission("visitors", "view", user)
+        visitor_roles = await _require_permission("visitors", "view", user)
         query = {"$or": [{"name": rx}, {"phone": rx}]} if rx else {"date": {"$gte": (_d.today() - _td(days=7)).isoformat()}}
         query["converted_lead_id"] = {"$in": [None, ""]}       # a converted walk-in shows as its lead
+        query = _merge_visibility(query, _division_clause(user, visitor_roles, "visitors"))
         async for r in db.visitors.find(tenancy.scope(query, "visitors", user), {"_id": 0}).sort("date", -1).limit(15):
             out.append({"kind": "visitor", "id": r["id"], "name": r.get("name", ""), "phone": r.get("phone", ""),
                         "lead_id": "", "customer_id": r.get("customer_id", ""), "stage": r.get("stage", ""),
@@ -16712,6 +18417,22 @@ async def my_guide(user: dict = Depends(get_current_user)):
     return _guide_of(u)
 
 
+@api.get("/bootstrap")
+async def bootstrap(request: Request, user: dict = Depends(get_current_user)):
+    """Everything the app shell asks for on a page load, in one trip instead of six (docs/PERFORMANCE.md "One
+    page-load call"): the caller's profile (= /auth/me), company (/tenants/me), Roles (/roles), business profile
+    (/settings/business-profile), guide progress (/me/guide) and linked accounts (/auth/linked-accounts). Each part
+    is the same function its own route runs, read together. An account that still has to choose its password gets
+    its profile and nothing else, as those routes would refuse it."""
+    profile = await me(request, user)
+    if user.get("must_set_password"):
+        return {"user": profile}
+    tenant, roles, business, guide, linked = await asyncio.gather(
+        tenant_me(user), list_roles(user), _get_business_profile(user), my_guide(user), _linked_accounts(user))
+    return {"user": profile, "tenant": tenant, "roles": roles, "business_profile": business, "guide": guide,
+            "linked_accounts": linked}
+
+
 @api.put("/me/guide")
 async def my_guide_update(payload: GuideUpdate, user: dict = Depends(get_current_user)):
     """Only your own: finished tasks (short ids, at most 60), Start-here-at-sign-in and tips on or off."""
@@ -16762,16 +18483,98 @@ async def presence_list(user: dict = Depends(get_current_user)):
 
 
 # ------- WhatsApp Cloud API webhook (Phase 4, credential-gated) -------
-# ponytail: single-tenant only — a phone_number_id -> tenant_id lookup table
-# is the upgrade path once more than one tenant's WhatsApp number is live.
-# Meta calls this unauthenticated, so there's no `user` to tenancy.stamp()
-# through; WHATSAPP_TENANT_ID names the one tenant this deployment serves.
+# WHATSAPP_TENANT_ID names the default/only tenant this deployment serves —
+# still required to turn the webhook on at all (fail closed below exactly as
+# before). A second tenant's own WhatsApp number is registered in
+# whatsapp_numbers (POST /whatsapp/numbers, admin-only) and overrides the
+# default per phone_number_id, so onboarding tenant 2 never touches this env
+# var. Meta calls this unauthenticated, so there's no `user` to tenancy.stamp()
+# through until a tenant_id has been resolved for the specific delivery.
 WHATSAPP_VERIFY_TOKEN = os.environ.get("WHATSAPP_VERIFY_TOKEN", "")
 WHATSAPP_WEBHOOK_TENANT_ID = os.environ.get("WHATSAPP_TENANT_ID", "")
 # Meta signs every delivery with the app secret (X-Hub-Signature-256). The URL is
 # public, so without it anyone could write "customer messages" into a journey.
 WHATSAPP_APP_SECRET = os.environ.get("WHATSAPP_APP_SECRET", "")
 MAX_WEBHOOK_BYTES = 1_000_000
+
+
+async def _whatsapp_tenant_for(phone_number_id: str) -> str:
+    """The tenant a delivery belongs to: the WhatsApp number's own registration
+    (whatsapp_numbers) if one exists, else the deployment's default tenant."""
+    if phone_number_id:
+        row = await db.whatsapp_numbers.find_one({"phone_number_id": phone_number_id}, {"_id": 0, "tenant_id": 1})
+        if row and row.get("tenant_id"):
+            return row["tenant_id"]
+    return WHATSAPP_WEBHOOK_TENANT_ID
+
+
+def _whatsapp_system_user(tenant_id: str) -> dict:
+    """Acts in `tenant_id` for writes the webhook makes on its own (opening a
+    conversation, creating a Visitor) — same shape as _tally_connector_user:
+    no person is signed in, so this is what tenancy.stamp and relations.link run as."""
+    return {"id": "whatsapp-webhook", "name": "WhatsApp", "username": "whatsapp-webhook",
+            "tenant_id": tenant_id, "role": "admin"}
+
+
+async def _lead_by_phone(phone: str, user: dict) -> Optional[dict]:
+    """The one lead with this number, or None — same discipline as relations.customer_by_phone
+    (no match, or more than one, is not a match: a person decides)."""
+    p = rel.single_phone(phone)
+    if not p:
+        return None
+    rows = await db.leads.find(tenancy.scope({"phone": {"$regex": re.escape(p) + "$"}}, "leads", user),
+                               {"_id": 0, "id": 1, "name": 1}).to_list(3)
+    return rows[0] if len(rows) == 1 else None
+
+
+async def _create_whatsapp_visitor(phone: str, user: dict) -> dict:
+    """An unmatched number becomes a Visitor (the CRM's own entry point for an
+    anonymous enquiry), not a Lead — Leads require fields (source, reference)
+    nobody has typed yet. division/divisions are left blank: "do not assume"."""
+    from datetime import date
+    doc = {"id": new_id(), "date": date.today().isoformat(), "name": f"WhatsApp {phone[-4:]}",
+           "phone": phone, "source": "WhatsApp", "division": "", "divisions": [],
+           "created_at": now_iso(), "updated_at": now_iso()}
+    doc = await _link("visitors", doc, user)
+    tenancy.stamp(doc, "visitors", user)
+    await db.visitors.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+async def _whatsapp_conversation_for(tenant_id: str, phone: str) -> dict:
+    """The conversation for this tenant+number, opening one — and matching it to
+    an existing customer or lead, or else creating a Visitor — the first time a
+    message from it arrives. Later messages just reuse what's already there:
+    matching only ever runs once, so a human's manual link/unlink always wins."""
+    user = _whatsapp_system_user(tenant_id)
+    owned = tenancy.scope({"phone": phone}, "whatsapp_conversations", user)
+    existing = await db.whatsapp_conversations.find_one(owned, {"_id": 0})
+    if existing:
+        return existing
+    doc = {"id": new_id(), "phone": phone, "contact_name": phone, "status": "open",
+           "assigned_to": "", "division": "", "customer_id": "", "lead_id": "",
+           "project_id": "", "visitor_id": "", "unread_count": 0,
+           "last_message_at": now_iso(), "last_message_text": "", "created_at": now_iso()}
+    customer = await rel.customer_by_phone(db, phone, user)
+    if customer:
+        doc["customer_id"], doc["contact_name"] = customer["id"], customer.get("name") or phone
+    else:
+        lead = await _lead_by_phone(phone, user)
+        if lead:
+            doc["lead_id"], doc["contact_name"] = lead["id"], lead.get("name") or phone
+        else:
+            visitor = await _create_whatsapp_visitor(phone, user)
+            doc["visitor_id"], doc["contact_name"] = visitor["id"], visitor.get("name") or phone
+    tenancy.stamp(doc, "whatsapp_conversations", user)
+    try:
+        await db.whatsapp_conversations.insert_one(dict(doc))
+    except DuplicateKeyError:
+        # Another delivery in the same (or a racing) webhook call opened it first.
+        existing = await db.whatsapp_conversations.find_one(owned, {"_id": 0})
+        return existing
+    doc.pop("_id", None)
+    return doc
 
 
 @api.get("/webhooks/whatsapp")
@@ -16786,11 +18589,15 @@ async def whatsapp_webhook_verify(request: Request):
 
 @api.post("/webhooks/whatsapp")
 async def whatsapp_webhook_receive(request: Request):
-    """Stores inbound WhatsApp messages, surfaced in GET /api/journey/{phone}.
+    """Stores inbound WhatsApp messages, surfaced in GET /api/journey/{phone} (and the
+    WhatsApp Inbox to come). Also applies delivery/read status updates to the matching
+    outbound message (notifications.notify stamps every send with its wa_message_id).
 
-    Fails closed: with no app secret (or no tenant to file the messages under) the
+    Fails closed: with no app secret (or no default tenant to fall back to) the
     webhook is off, and a delivery whose signature does not match its body is
-    refused before anything is stored."""
+    refused before anything is stored. Retry-safe: Meta redelivers on anything but
+    a 2xx, so a message already stored (same tenant + wa_message_id) is silently
+    skipped rather than duplicated or treated as an error."""
     if not WHATSAPP_APP_SECRET or not WHATSAPP_WEBHOOK_TENANT_ID:
         raise HTTPException(status_code=503, detail="WhatsApp inbound webhook is not configured")
     raw = await request.body()
@@ -16805,15 +18612,532 @@ async def whatsapp_webhook_receive(request: Request):
         raise HTTPException(status_code=400, detail="Body is not valid JSON")
     for entry in (body.get("entry") or []) if isinstance(body, dict) else []:
         for change in entry.get("changes", []):
-            for msg in change.get("value", {}).get("messages", []):
+            value = change.get("value", {})
+            tenant_id = await _whatsapp_tenant_for(value.get("metadata", {}).get("phone_number_id", ""))
+            for msg in value.get("messages", []):
+                if not tenant_id:
+                    continue      # this specific number isn't registered to anyone — nowhere to file it
+                phone = msg.get("from", "")
+                media = next((v for k, v in msg.items()
+                              if k in ("image", "document", "audio", "video", "sticker") and isinstance(v, dict)), None)
+                text = msg.get("text", {}).get("body", "")
+                conversation = await _whatsapp_conversation_for(tenant_id, phone)
                 doc = {
-                    "id": new_id(), "tenant_id": WHATSAPP_WEBHOOK_TENANT_ID,
-                    "phone": msg.get("from", ""), "direction": "inbound",
-                    "text": msg.get("text", {}).get("body", ""),
-                    "wa_message_id": msg.get("id", ""), "created_at": now_iso(),
+                    "id": new_id(), "tenant_id": tenant_id,
+                    "phone": phone, "direction": "inbound", "conversation_id": conversation["id"],
+                    "text": text,
+                    "media_type": msg.get("type", "") if media else "",
+                    "media_id": (media or {}).get("id", ""),
+                    "media_mime_type": (media or {}).get("mime_type", ""),
+                    "media_caption": (media or {}).get("caption", ""),
+                    "media_file_name": _whatsapp_file_name((media or {}).get("filename", "")) if media else "",
+                    "wa_message_id": msg.get("id", ""), "status": "received", "created_at": now_iso(),
                 }
-                await db.whatsapp_messages.insert_one(dict(doc))
+                try:
+                    await db.whatsapp_messages.insert_one(dict(doc))
+                except DuplicateKeyError:
+                    continue      # a redelivery of a message already on file — not an error, and not a second unread
+                summary = text or (f"📎 {doc['media_type']}" if doc["media_type"] else "")
+                await db.whatsapp_conversations.update_one(
+                    {"id": conversation["id"], "tenant_id": tenant_id},
+                    {"$set": {"last_message_at": doc["created_at"], "last_message_text": summary},
+                     "$inc": {"unread_count": 1}})
+                if doc["media_id"]:
+                    _whatsapp_keep_media_later(tenant_id, doc["id"])
+            for st in value.get("statuses", []):
+                wa_id = st.get("id", "")
+                new_status = st.get("status", "")
+                if wa_id and new_status:
+                    await db.whatsapp_messages.update_one(
+                        {"tenant_id": tenant_id, "wa_message_id": wa_id}, {"$set": {"status": new_status}})
     return {"ok": True}
+
+
+@api.get("/whatsapp/numbers")
+async def list_whatsapp_numbers(user: dict = Depends(require_admin)):
+    return await db.whatsapp_numbers.find(tenancy.scope({}, "whatsapp_numbers", user), {"_id": 0}).to_list(50)
+
+
+@api.post("/whatsapp/numbers")
+async def add_whatsapp_number(payload: WhatsAppNumberCreate, user: dict = Depends(require_admin)):
+    # One tenant per phone_number_id globally, not just per-tenant — the inbound
+    # webhook has to resolve a single owner for it before any tenant scoping applies.
+    if await db.whatsapp_numbers.find_one({"phone_number_id": payload.phone_number_id}, {"_id": 1}):
+        raise HTTPException(status_code=400, detail="This WhatsApp phone number id is already registered")
+    doc = payload.model_dump()
+    doc["id"] = new_id()
+    doc["created_at"] = now_iso()
+    tenancy.stamp(doc, "whatsapp_numbers", user)
+    await db.whatsapp_numbers.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+@api.delete("/whatsapp/numbers/{number_id}")
+async def remove_whatsapp_number(number_id: str, user: dict = Depends(require_admin)):
+    result = await db.whatsapp_numbers.delete_one(tenancy.scope({"id": number_id}, "whatsapp_numbers", user))
+    if not result.deleted_count:
+        raise HTTPException(status_code=404, detail="Not found")
+    return {"ok": True}
+
+
+WHATSAPP_CONVERSATION_STATUSES = ("open", "pending", "resolved")
+
+
+async def _whatsapp_conversation_or_404(conv_id: str, user: dict) -> dict:
+    row = await db.whatsapp_conversations.find_one(tenancy.scope({"id": conv_id}, "whatsapp_conversations", user), {"_id": 0})
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    return row
+
+
+@api.get("/whatsapp/conversations")
+async def list_whatsapp_conversations(status: str = "", assigned_to: str = "", division: str = "",
+                                      search: str = "", user: dict = Depends(get_current_user)):
+    await _require_permission("whatsapp", "view", user)
+    q: dict = {}
+    if status:
+        q["status"] = status
+    if assigned_to:
+        q["assigned_to"] = assigned_to
+    if division:
+        q["division"] = division
+    if search:
+        q["$or"] = [{"contact_name": {"$regex": re.escape(search), "$options": "i"}},
+                    {"phone": {"$regex": re.escape(search)}}]
+    rows = await db.whatsapp_conversations.find(tenancy.scope(q, "whatsapp_conversations", user), {"_id": 0}) \
+        .sort("last_message_at", -1).to_list(500)
+    return rows
+
+
+@api.get("/whatsapp/conversations/{conv_id}")
+async def get_whatsapp_conversation(conv_id: str, user: dict = Depends(get_current_user)):
+    """The thread plus its conversation record. Opening it is how a conversation
+    gets marked read — the same way opening an email marks it read."""
+    await _require_permission("whatsapp", "view", user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    messages = await db.whatsapp_messages.find(
+        tenancy.scope({"conversation_id": conv_id}, "whatsapp_messages", user), {"_id": 0}) \
+        .sort("created_at", 1).to_list(2000)
+    if conv.get("unread_count"):
+        await db.whatsapp_conversations.update_one(
+            tenancy.scope({"id": conv_id}, "whatsapp_conversations", user), {"$set": {"unread_count": 0}})
+        conv["unread_count"] = 0
+    return {"conversation": conv, "messages": [_whatsapp_message_view(m) for m in messages]}
+
+
+@api.put("/whatsapp/conversations/{conv_id}")
+async def update_whatsapp_conversation(conv_id: str, payload: WhatsAppConversationUpdate,
+                                       user: dict = Depends(get_current_user)):
+    await _require_permission("whatsapp", "edit", user)
+    await _whatsapp_conversation_or_404(conv_id, user)
+    patch = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    if "status" in patch and patch["status"] not in WHATSAPP_CONVERSATION_STATUSES:
+        raise HTTPException(status_code=400, detail="status must be open, pending or resolved")
+    if patch:
+        await db.whatsapp_conversations.update_one(
+            tenancy.scope({"id": conv_id}, "whatsapp_conversations", user), {"$set": patch})
+    return await _whatsapp_conversation_or_404(conv_id, user)
+
+
+@api.put("/whatsapp/conversations/{conv_id}/link")
+async def link_whatsapp_conversation(conv_id: str, payload: WhatsAppConversationLink,
+                                     user: dict = Depends(get_current_user)):
+    """Points a conversation at a customer, lead and/or project by hand —
+    overriding, or filling in after, whatever the webhook matched automatically."""
+    await _require_permission("whatsapp", "edit", user)
+    existing = await _whatsapp_conversation_or_404(conv_id, user)
+    doc = {k: v for k, v in payload.model_dump().items() if v}
+    if not doc:
+        raise HTTPException(status_code=400, detail="Nothing to link")
+    return await _whatsapp_set_links(conv_id, existing, doc, user)
+
+
+async def _whatsapp_set_links(conv_id: str, existing: dict, doc: dict, user: dict) -> dict:
+    """Saves a conversation's customer / lead / project links (relations.link fills in
+    the customer a lead or project belongs to) and the display name that follows them."""
+    doc = await _link("whatsapp_conversations", doc, user, existing)
+    # A linked customer always wins the display name (relations.link's own "live copy"
+    # rule) — checked first so a lead that also resolved a customer still shows the
+    # customer's name, not the lead's.
+    if doc.get("customer_id"):
+        customer = await db.customers.find_one(tenancy.scope({"id": doc["customer_id"]}, "customers", user),
+                                               {"_id": 0, "name": 1})
+        if customer and customer.get("name"):
+            doc["contact_name"] = customer["name"]
+    elif doc.get("lead_id"):
+        lead = await db.leads.find_one(tenancy.scope({"id": doc["lead_id"]}, "leads", user), {"_id": 0, "name": 1})
+        if lead and lead.get("name"):
+            doc["contact_name"] = lead["name"]
+    await db.whatsapp_conversations.update_one(
+        tenancy.scope({"id": conv_id}, "whatsapp_conversations", user), {"$set": doc})
+    return await _whatsapp_conversation_or_404(conv_id, user)
+
+
+@api.put("/whatsapp/conversations/{conv_id}/unlink")
+async def unlink_whatsapp_conversation(conv_id: str, user: dict = Depends(get_current_user)):
+    await _require_permission("whatsapp", "edit", user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    patch = {"customer_id": "", "lead_id": "", "project_id": "", "visitor_id": "", "contact_name": conv["phone"]}
+    await db.whatsapp_conversations.update_one(
+        tenancy.scope({"id": conv_id}, "whatsapp_conversations", user), {"$set": patch})
+    return await _whatsapp_conversation_or_404(conv_id, user)
+
+
+@api.post("/whatsapp/conversations/{conv_id}/messages")
+async def send_whatsapp_reply(conv_id: str, payload: WhatsAppReplyCreate, user: dict = Depends(get_current_user)):
+    """A free-form reply from the Inbox — not one of notifications.EVENTS'
+    templates, so this calls the Cloud API directly rather than notify()."""
+    await _require_permission("whatsapp", "create", user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    if not payload.text.strip():
+        raise HTTPException(status_code=400, detail="Message can't be empty")
+    meta: dict = {}
+    status, error = await asyncio.to_thread(notif._send_whatsapp, conv["phone"], payload.text, meta)
+    doc = {"id": new_id(), "phone": conv["phone"], "direction": "outbound", "conversation_id": conv_id,
+          "text": payload.text, "wa_message_id": meta.get("wa_message_id", ""),
+          "status": "sent" if status == "Sent" else "failed", "created_at": now_iso(), "by_user": user.get("name", "")}
+    tenancy.stamp(doc, "whatsapp_messages", user)
+    if status == "Sent":
+        await db.whatsapp_messages.insert_one(dict(doc))
+        await db.whatsapp_conversations.update_one(
+            tenancy.scope({"id": conv_id}, "whatsapp_conversations", user),
+            {"$set": {"last_message_at": doc["created_at"], "last_message_text": payload.text}})
+        doc.pop("_id", None)
+        return doc
+    raise HTTPException(status_code=502, detail=error or "Could not send the message")
+
+
+# ---------- WhatsApp files: what a customer sends, and what staff send back ----------
+# A file is never handed out by address. Where it is kept (`media_file_url`: SharePoint or the server's
+# disk, storage.py) stays on the server; it is read only through GET /whatsapp/messages/{id}/media, behind
+# the whatsapp grant and the company's own scope, the same rule as GET /documents/{id}/file.
+WHATSAPP_SEND_TYPES = {
+    "application/pdf": (".pdf",), "image/jpeg": (".jpg", ".jpeg"), "image/png": (".png",),
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": (".xlsx",),
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": (".docx",),
+}
+_OFFICE_SIGNATURE = (b"PK\x03\x04",)          # .xlsx and .docx are zip files
+_WHATSAPP_EXTENSIONS = {
+    "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "application/pdf": ".pdf",
+    "audio/ogg": ".ogg", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/aac": ".aac", "audio/amr": ".amr",
+    "video/mp4": ".mp4", "video/3gpp": ".3gp",
+}
+_WA_MEDIA_LOCKS: dict = {}       # message id -> [lock, requests holding or waiting for it]
+_WA_MEDIA_TASKS: set = set()     # background fetches in flight (kept so they aren't garbage-collected)
+
+
+def _whatsapp_file_name(name: str) -> str:
+    """A file name fit to store, show and send: no folders, no characters a file system or a header refuses."""
+    cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", os.path.basename(str(name or "").replace("\\", "/"))).strip(" .")
+    return cleaned[:120]
+
+
+def _whatsapp_send_type(file_name: str, data: bytes) -> str:
+    """The type a file is sent as, from its name, and only when its bytes really begin that way."""
+    ext = os.path.splitext(file_name)[1].lower()
+    mime = next((m for m, exts in WHATSAPP_SEND_TYPES.items() if ext in exts), "")
+    if not mime:
+        raise HTTPException(status_code=400, detail="Send a PDF, a JPG or PNG picture, an Excel (.xlsx) or a Word (.docx) file.")
+    if not any(data.startswith(sig) for sig in _FILE_SIGNATURES.get(mime, _OFFICE_SIGNATURE)):
+        raise HTTPException(status_code=400, detail=f"This doesn't look like a real {ext} file. Save it again and retry.")
+    return mime
+
+
+def _whatsapp_media_name(msg: dict) -> str:
+    """What to call a customer's file that came without a name (photos, voice notes)."""
+    ext = _WHATSAPP_EXTENSIONS.get(str(msg.get("media_mime_type") or "").split(";")[0].strip().lower(), "")
+    return msg.get("media_file_name") or f"{msg.get('media_type') or 'file'}-{str(msg.get('created_at') or '')[:10]}{ext}"
+
+
+def _whatsapp_message_view(msg: dict) -> dict:
+    """A message as the screens get it: `has_file` says whether there is a file to open, never where it is."""
+    out = {k: v for k, v in msg.items() if k not in ("_id", "media_file_url")}
+    if out.get("media_type"):
+        out["has_file"] = bool(msg.get("media_file_url") or (msg.get("direction") == "inbound" and msg.get("media_id")))
+        out["media_file_name"] = _whatsapp_media_name(msg)
+    return out
+
+
+async def _whatsapp_keep_file(tenant_id: str, file_name: str, data: bytes) -> str:
+    """Save a WhatsApp file in the company's file storage. "" when storage can't keep it (not set up, or
+    SharePoint unreachable): the message still stands, there is just no copy to open later."""
+    try:
+        return await asyncio.to_thread(storage.save, tenant_id or "__no_tenant__", "whatsapp",
+                                       storage.safe_filename(file_name or "file", new_id()), data)
+    except Exception as e:
+        logger.warning(f"WhatsApp file not kept: {e}")
+        return ""
+
+
+@contextlib.asynccontextmanager
+async def _whatsapp_media_turn(message_id: str):
+    """One fetch of a message's file at a time (the background copy and someone opening it can coincide)."""
+    entry = _WA_MEDIA_LOCKS.setdefault(message_id, [asyncio.Lock(), 0])
+    entry[1] += 1
+    try:
+        async with entry[0]:
+            yield
+    finally:
+        entry[1] -= 1
+        if not entry[1]:
+            _WA_MEDIA_LOCKS.pop(message_id, None)
+
+
+async def _whatsapp_pull_media(msg: dict, user: dict) -> tuple:
+    """(bytes, content type) of a file a customer sent, fetched from WhatsApp, and a copy kept in file
+    storage so it still opens after WhatsApp has let go of it. The content type is one the browser may show
+    inline only when the bytes really are that (a picture or a PDF); anything else is a plain download."""
+    try:
+        data, mime = await asyncio.to_thread(notif.fetch_whatsapp_media, msg.get("media_id", ""), MAX_DOCUMENT_BYTES)
+    except notif.WhatsAppMediaError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    content_type = _upload_content_type(mime or msg.get("media_mime_type", ""), data)
+    patch = {"media_content_type": content_type, "media_size": len(data)}
+    url = await _whatsapp_keep_file(tenancy.tenant_of(user), _whatsapp_media_name(msg), data)
+    if url:
+        patch["media_file_url"] = url
+    await db.whatsapp_messages.update_one(
+        tenancy.scope({"id": msg["id"]}, "whatsapp_messages", user), {"$set": patch})
+    return data, content_type
+
+
+async def _whatsapp_keep_media(tenant_id: str, message_id: str) -> None:
+    """Background copy of a customer's file. Never raises: a file not copied now is fetched when opened."""
+    user = _whatsapp_system_user(tenant_id)
+    try:
+        async with _whatsapp_media_turn(message_id):
+            msg = await db.whatsapp_messages.find_one(
+                tenancy.scope({"id": message_id}, "whatsapp_messages", user), {"_id": 0})
+            if msg and msg.get("media_id") and not msg.get("media_file_url"):
+                await _whatsapp_pull_media(msg, user)
+    except Exception as e:
+        logger.warning(f"WhatsApp file not fetched: {getattr(e, 'detail', e)}")
+
+
+def _whatsapp_keep_media_later(tenant_id: str, message_id: str) -> None:
+    """Copy a customer's file as soon as it arrives, because WhatsApp keeps it only for a limited time,
+    without making Meta's delivery wait for it. Skipped when WhatsApp or file storage isn't connected."""
+    if not os.environ.get("WHATSAPP_TOKEN") or storage.persistence_problem():
+        return
+    task = asyncio.create_task(_whatsapp_keep_media(tenant_id, message_id))
+    _WA_MEDIA_TASKS.add(task)
+    task.add_done_callback(_WA_MEDIA_TASKS.discard)
+
+
+@api.get("/whatsapp/messages/{message_id}/media")
+async def whatsapp_message_media(message_id: str, user: dict = Depends(get_current_user)):
+    """The file on a message: a photo, document or voice note the customer sent, or the copy of one staff sent."""
+    await _require_permission("whatsapp", "view", user)
+    owned = tenancy.scope({"id": message_id}, "whatsapp_messages", user)
+    msg = await db.whatsapp_messages.find_one(owned, {"_id": 0})
+    if not msg or not msg.get("media_type"):
+        raise HTTPException(status_code=404, detail="Not found")
+    if not msg.get("media_file_url") and msg.get("direction") == "inbound" and msg.get("media_id"):
+        async with _whatsapp_media_turn(message_id):
+            msg = await db.whatsapp_messages.find_one(owned, {"_id": 0}) or msg
+            if not msg.get("media_file_url"):
+                data, content_type = await _whatsapp_pull_media(msg, user)
+                content_type, headers = _private_file_headers(_whatsapp_media_name(msg), content_type)
+                return Response(content=data, media_type=content_type, headers=headers)
+    if not msg.get("media_file_url"):
+        raise HTTPException(status_code=404, detail="A copy of this file wasn't kept.")
+    return await _stored_file_response(msg["media_file_url"], _whatsapp_media_name(msg),
+                                       msg.get("media_content_type") or msg.get("media_mime_type") or "")
+
+
+async def _whatsapp_send_file(conv: dict, data: bytes, mime: str, file_name: str, caption: str, user: dict,
+                              *, ref_type: str = "", ref_id: str = "") -> dict:
+    """Send a file into a conversation and record it in the thread, with a copy of exactly what went out."""
+    caption = str(caption or "").strip()[:1000]
+    meta: dict = {}
+    status, error = await asyncio.to_thread(notif.send_whatsapp_file, conv["phone"], data, mime, file_name, caption, meta)
+    if status != "Sent":
+        raise HTTPException(status_code=502, detail=error or "Could not send the file")
+    doc = {"id": new_id(), "phone": conv["phone"], "direction": "outbound", "conversation_id": conv["id"],
+           "text": "", "media_type": meta.get("media_type") or notif.media_kind(mime, len(data)), "media_id": "",
+           "media_mime_type": mime, "media_content_type": mime if mime in INLINE_SAFE_TYPES else "application/octet-stream",
+           "media_caption": caption, "media_file_name": file_name, "media_size": len(data),
+           "media_file_url": await _whatsapp_keep_file(tenancy.tenant_of(user), file_name, data),
+           "ref_type": ref_type, "ref_id": ref_id, "wa_message_id": meta.get("wa_message_id", ""),
+           "status": "sent", "created_at": now_iso(), "by_user": user.get("name", "")}
+    tenancy.stamp(doc, "whatsapp_messages", user)
+    await db.whatsapp_messages.insert_one(dict(doc))
+    await db.whatsapp_conversations.update_one(
+        tenancy.scope({"id": conv["id"]}, "whatsapp_conversations", user),
+        {"$set": {"last_message_at": doc["created_at"], "last_message_text": f"📎 {file_name}"}})
+    return _whatsapp_message_view(doc)
+
+
+@api.post("/whatsapp/conversations/{conv_id}/media")
+async def send_whatsapp_media(conv_id: str, file: UploadFile = File(...), caption: str = Form(""),
+                              user: dict = Depends(get_current_user)):
+    """Attach a file to a reply: a PDF (an invoice, a drawing), a picture, an Excel or a Word file."""
+    await _require_permission("whatsapp", "create", user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    raw = await _read_capped(file, MAX_DOCUMENT_BYTES)
+    if not raw:
+        raise HTTPException(status_code=400, detail="This file is empty")
+    name = _whatsapp_file_name(file.filename) or "file"
+    return await _whatsapp_send_file(conv, raw, _whatsapp_send_type(name, raw), name, caption, user)
+
+
+def _quote_is_for_conversation(quote: dict, conv: dict) -> bool:
+    """Is this the person the quotation was made for? The same customer, the same lead, or the same number."""
+    if conv.get("customer_id") and quote.get("customer_id") == conv["customer_id"]:
+        return True
+    if conv.get("lead_id") and quote.get("lead_id") == conv["lead_id"]:
+        return True
+    key = lc.phone_key(conv.get("phone"))
+    return len(key) == 10 and lc.phone_key(quote.get("phone")) == key
+
+
+@api.get("/whatsapp/conversations/{conv_id}/quotations")
+async def whatsapp_conversation_quotations(conv_id: str, user: dict = Depends(get_current_user)):
+    """The quotations that can be sent into this conversation: this customer's, this lead's, or ones on this
+    number, and only those the caller may open (quotes grant, own / team scope, the Role's divisions)."""
+    await _require_permission("whatsapp", "view", user)
+    roles = await _require_permission("quotes", "view", user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    who = [{f: conv[f]} for f in ("customer_id", "lead_id") if conv.get(f)]
+    key = lc.phone_key(conv.get("phone"))
+    if len(key) == 10:
+        who.append({"phone": {"$regex": re.escape(key) + "$"}})
+    if not who:
+        return []
+    query = await _in_scope(tenancy.scope({"$or": who}, "quotes", user), user, roles, "quotes", "by_user")
+    rows = await db.quotes.find(query, {"_id": 0}).sort("created_at", -1).to_list(30)
+    return [{"id": q["id"], "quote_no": q.get("quote_no", ""), "display_no": _quote_display_no(q),
+             "division": q.get("division", ""), "date": q.get("date", ""), "stage": q.get("stage", ""),
+             "customer_name": q.get("customer_name", ""),
+             "grand_total": lc.money(q.get("grand_total") or q.get("value"))} for q in rows]
+
+
+@api.post("/whatsapp/conversations/{conv_id}/quotation")
+async def send_whatsapp_quotation(conv_id: str, payload: WhatsAppQuotationSend,
+                                  user: dict = Depends(get_current_user)):
+    """Send a quotation's PDF (the same file Preview / Export downloads) into the conversation. Only to the
+    person it was made for: a quotation for someone else is refused rather than sent to the wrong number."""
+    await _require_permission("whatsapp", "create", user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    quote = await _quote_or_404(payload.quote_id, user)
+    if not _quote_is_for_conversation(quote, conv):
+        raise HTTPException(status_code=400, detail="This quotation was made for someone else. Link the conversation "
+                                                    "to its customer or lead first.")
+    quote, pdf = await _quote_document(payload.quote_id, user)
+    number = _quote_display_no(quote) or "quotation"
+    msg = await _whatsapp_send_file(conv, pdf, "application/pdf", f"Quotation {_quote_file_name(quote)}.pdf",
+                                    payload.caption, user, ref_type="quote", ref_id=quote["id"])
+    # On the quotation's own timeline too: sending it is activity on the deal (Follow-ups → Going cold).
+    entry = {"at": now_iso(), "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "whatsapp",
+             "text": f"Quotation {number} sent on WhatsApp to {conv['phone']}"}
+    await db.quotes.update_one(tenancy.scope({"id": quote["id"]}, "quotes", user), {"$push": {"log": entry}})
+    await record_activity("whatsapp_conversation", conv_id, "share", user,
+                          after={"quote_id": quote["id"]}, note=f"Quotation {number}")
+    return msg
+
+
+async def _lead_from_whatsapp(conv: dict, name: str, user: dict) -> dict:
+    """A lead for a conversation with no walk-in record behind it (a known customer
+    asking about something new, or an unlinked thread): the one lead already on this
+    number if there is one, else a new one — the same record visitor_to_lead makes."""
+    found = await _lead_by_phone(conv["phone"], user)
+    if found:
+        return await db.leads.find_one(tenancy.scope({"id": found["id"]}, "leads", user), {"_id": 0})
+    lead = {
+        "id": new_id(), "created_at": now_iso(), "date": lc.today_iso(),
+        "name": name or conv.get("contact_name") or conv["phone"], "phone": conv["phone"],
+        "source": "WhatsApp", "stage": "New", "follow_up_date": "", "remarks": "",
+        "assigned_to": conv.get("assigned_to", ""), "value": 0,
+        "customer_id": conv.get("customer_id", ""), "project_id": conv.get("project_id", ""),
+        "divisions": [conv["division"]] if conv.get("division") else [],
+        "division": conv.get("division", ""),
+    }
+    await _link("leads", lead, user)
+    stamp_fy(lead, "leads")
+    tenancy.stamp(lead, "leads", user)
+    await db.leads.insert_one(dict(lead))
+    lead.pop("_id", None)
+    await record_activity("lead", lead["id"], "convert", user,
+                          after={"customer_id": lead.get("customer_id", ""), "project_id": lead.get("project_id", "")},
+                          note=f"From WhatsApp conversation {conv['id']}")
+    await run_stage_automation("leads", None, lead, user, created=True)
+    return lead
+
+
+@api.post("/whatsapp/conversations/{conv_id}/convert-to-lead")
+async def whatsapp_conversation_to_lead(conv_id: str, payload: WhatsAppConvertToLead,
+                                        user: dict = Depends(get_current_user)):
+    """Turns a WhatsApp enquiry into a lead and points the conversation at it.
+    Idempotent: a conversation already on a lead returns that lead. An unknown
+    number's Visitor goes through the normal visitor-to-lead conversion (so it is
+    marked Qualified and never converted twice); anything else adopts the one lead
+    already on this number, or makes a new one."""
+    await _require_permission("whatsapp", "edit", user)
+    await _require_permission("leads", "create", user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    name = (payload.name or "").strip()[:200]
+    lead = None
+    if conv.get("lead_id"):
+        lead = await db.leads.find_one(tenancy.scope({"id": conv["lead_id"]}, "leads", user), {"_id": 0})
+    if not lead:
+        visitor_q = tenancy.scope({"id": conv.get("visitor_id") or "__none__"}, "visitors", user)
+        visitor = await db.visitors.find_one(visitor_q, {"_id": 0, "id": 1, "name": 1})
+        if visitor:
+            if name and name != visitor.get("name"):
+                # The webhook could only call them "WhatsApp 1234": the name a person types is the real one.
+                await db.visitors.update_one(visitor_q, {"$set": {"name": name, "updated_at": now_iso()}})
+            lead = await visitor_to_lead(visitor["id"], user)
+        else:
+            lead = await _lead_from_whatsapp(conv, name, user)
+        await record_activity("whatsapp_conversation", conv_id, "convert", user,
+                              after={"customer_id": lead.get("customer_id", ""), "project_id": lead.get("project_id", "")},
+                              note=f"To lead {lead['id']}")
+    conv = await _whatsapp_set_links(conv_id, conv, {"lead_id": lead["id"]}, user)
+    return {"conversation": conv, "lead": _lead_out(lead, user)}
+
+
+@api.post("/whatsapp/conversations/{conv_id}/tasks")
+async def whatsapp_conversation_task(conv_id: str, payload: WhatsAppTaskCreate,
+                                     user: dict = Depends(get_current_user)):
+    """A follow-up task made from a conversation: an ordinary task (Tasks, Daily
+    Planner, reminders) that carries the conversation's customer / project and points
+    at its lead, so it also counts as activity on that deal. Its category is never
+    "Follow-up": that one task per lead belongs to the lead's own follow-up date."""
+    await _require_permission("whatsapp", "edit", user)
+    await _require_permission("tasks", "create", user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    title = payload.title.strip()[:200]
+    if not title:
+        raise HTTPException(status_code=400, detail="Write what is to be done")
+    if conv.get("lead_id"):
+        ref_type, ref = "lead", conv["lead_id"]
+    elif conv.get("project_id"):
+        ref_type, ref = "project", conv["project_id"]
+    else:
+        ref_type, ref = "", ""
+    due_time = _schedule_time(payload.due_time)
+    doc = TaskCreate(
+        title=title, priority=_schedule_priority(payload.priority),
+        due_date=_canon_date(payload.due_date, "due_date"), due_time=due_time,
+        remind_minutes=payload.remind_minutes if due_time and payload.remind_minutes is not None else None,
+        assigned_to=(payload.assigned_to or "").strip() or conv.get("assigned_to", ""),
+        division=conv.get("division", ""), ref=ref, ref_type=ref_type,
+        linked_entity_name=conv.get("contact_name", ""), notes=str(payload.notes or "")[:2000],
+        customer_id=conv.get("customer_id", ""), project_id=conv.get("project_id", ""),
+    ).model_dump()
+    doc.update({"id": new_id(), "created_at": now_iso(), "created_by": user.get("name", ""),
+                "created_by_id": user.get("id", ""), "whatsapp_conversation_id": conv_id})
+    await normalize_task(doc, None, user)
+    await _link("tasks", doc, user)
+    stamp_fy(doc, "tasks")
+    tenancy.stamp(doc, "tasks", user)
+    await db.tasks.insert_one(dict(doc))
+    doc.pop("_id", None)
+    await record_activity("whatsapp_conversation", conv_id, "task", user,
+                          after={"customer_id": doc.get("customer_id", ""), "project_id": doc.get("project_id", "")},
+                          note=title)
+    return doc
 
 
 # ═════════════ Go-live data load (go_live_import.py) ═════════════
@@ -17109,6 +19433,206 @@ async def admin_data_check_fix(payload: DataCheckFix, user: dict = Depends(requi
     n = done["architects_created"] + sum(done["customer_links"].values()) + sum(done["architect_links"].values())
     await _audit("data_check_fix", user, f"Data check: {n} change(s) — {done}")
     return {"done": done, "report": await data_check.report(db, user)}
+
+
+# ── Staff import: the Employee Data sheet -> staff profiles and Roles (staff_import.py, docs/STAFF_IMPORT.md) ──
+# Admin only. The preview writes nothing; the save takes the list the admin left on screen, re-checks every row, and
+# records what it changed on the activity trail. The profile lives on the account as `employee`, outside the user
+# models, so an ordinary user form save never changes it.
+_STAFF_IMPORT_LOCKS: dict = {}
+_STAFF_FIELDS = ("employee_id", "designation", "birth_date", "joining_date", "blood_group")
+
+
+async def _staff_people_and_roles(user: dict) -> tuple:
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    users = await db.users.find(
+        {"tenant_id": tid, "active": {"$ne": False}, "shared_login": {"$ne": True}},
+        {"_id": 0, "id": 1, "name": 1, "username": 1, "role": 1, "role_id": 1, "employee": 1}).to_list(500)
+    roles = await db.roles.find({"tenant_id": tid, "active": {"$ne": False}}, {"_id": 0, "id": 1, "name": 1}).to_list(200)
+    return users, roles
+
+
+@api.post("/admin/staff-import/preview")
+async def staff_import_preview(file: Optional[UploadFile] = File(None), extra: str = Form(""),
+                               user: dict = Depends(require_admin)):
+    """What saving would do: every non-helper in the sheet (and anyone added by hand), the account that is theirs,
+    and the Role each designation gets. Writes nothing."""
+    people, helpers, warnings = [], 0, []
+    if file is not None and (file.filename or ""):
+        raw = await _read_capped(file, 5 * 1024 * 1024)
+        try:
+            read = await asyncio.to_thread(si.read_workbook, raw)
+        except si.SheetError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        people, helpers, warnings = read["people"], read["helpers_skipped"], read["warnings"]
+    try:
+        typed = json.loads(extra) if extra.strip() else []
+    except ValueError:
+        raise HTTPException(status_code=400, detail="The people added by hand couldn't be read.")
+    if not isinstance(typed, list) or len(typed) > 50:
+        raise HTTPException(status_code=400, detail="Add up to 50 people by hand.")
+    for raw_person in typed:
+        try:
+            person = si.clean_person(raw_person if isinstance(raw_person, dict) else {})
+        except si.SheetError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if any(si._tokens(person["name"]) == si._tokens(p["name"]) and
+               si._family(person["designation"]) == si._family(p["designation"]) for p in people):
+            warnings.append(f"{person['name']} is already in the sheet, so the one added by hand was left out.")
+            continue
+        people.append(person)
+    if not people:
+        raise HTTPException(status_code=400, detail="Choose the Employee Data sheet, or add a person by hand.")
+    users, roles = await _staff_people_and_roles(user)
+    rows = si.build_plan(people, users, roles)
+    have = {si._plain(r["name"]) for r in roles}
+    role_names = {r["id"]: r.get("name", "") for r in roles}
+    # Every active staff account, so a person the sheet could not be matched to can be pointed at theirs by hand.
+    accounts = sorted(({"id": u["id"], "name": u.get("name", ""), "username": u.get("username", ""),
+                        "role": role_names.get(u.get("role_id") or "", ""), "admin": u.get("role") == "admin"} for u in users),
+                      key=lambda a: a["name"].lower())
+    return {"rows": rows, "accounts": accounts, "helpers_skipped": helpers, "warnings": warnings,
+            "roles_to_create": sorted({r["role"]["name"] for r in rows if r["role"]["name"] and si._plain(r["role"]["name"]) not in have})}
+
+
+def _generated_password(username: str, name: str) -> str:
+    """A temporary password the person must change at first sign-in: 12 letters and digits, no look-alikes."""
+    alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
+    for _ in range(50):
+        pw = "".join(secrets.choice(alphabet) for _ in range(12))
+        if re.search(r"[A-Za-z]", pw) and re.search(r"\d", pw) and not auth_mod.password_problem(pw, username, name):
+            return pw
+    raise HTTPException(status_code=500, detail="Couldn't make a temporary password. Try again.")
+
+
+@api.post("/admin/staff-import/apply")
+async def staff_import_apply(payload: StaffImportApply, user: dict = Depends(require_admin)):
+    """Saves the staff import. Per row: update the chosen account's profile and/or give it the designation's Role,
+    or make a new login. A Role the company lacks is made first (permissions copied from the closest standard Role,
+    see staff_import.ROLE_FOR); one it has is used as it is. Never touches an administrator's Role, an existing
+    password, or anything but the profile and Role. New logins get a temporary password, shown once in the answer."""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    people = []
+    for row in payload.rows:
+        try:
+            people.append((row, si.clean_person(row.model_dump(), "import")))
+        except si.SheetError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    out: dict = {"updated": [], "created": [], "roles_created": [], "skipped": []}
+    async with _tenant_turn(_STAFF_IMPORT_LOCKS, user):
+        roles = await db.roles.find({"tenant_id": tid}, {"_id": 0}).to_list(500)
+        reserved_usernames: set = set()
+
+        async def free_username(name: str) -> str:
+            # Usernames are unique across companies (as in create_user), so each candidate is looked up, never listed.
+            base = si.username_base(name)
+            for n in range(1, 500):
+                candidate = base if n == 1 else f"{base}{n}"
+                if candidate not in reserved_usernames and not await db.users.find_one({"username": candidate}, {"_id": 1}):
+                    reserved_usernames.add(candidate)
+                    return candidate
+            raise HTTPException(status_code=400, detail="Couldn't find a free username.")
+        claimed: set = set()
+
+        async def role_for(designation: str):
+            """(role, why not): the company's Role for a designation, made from the template if it has none."""
+            if designation not in si.ROLE_FOR:
+                return None, f"there is no Role for “{designation}”"
+            found = next((r for r in roles if si._plain(r.get("name")) == si._plain(designation)), None)
+            if found:
+                return (found, "") if found.get("active") is not False else (None, f"the Role “{found['name']}” is switched off")
+            doc = {"id": new_id(), "created_at": now_iso(), "name": designation, "active": True, "divisions": [],
+                   "permissions": si.role_permissions(designation, DEFAULT_ROLES) or []}
+            tenancy.stamp(doc, "roles", user)
+            await db.roles.insert_one(dict(doc))
+            _roles_changed(user)
+            doc.pop("_id", None)
+            roles.append(doc)
+            out["roles_created"].append(designation)
+            return doc, ""
+
+        def merged_profile(existing: dict, person: dict) -> dict:
+            emp = dict(existing or {})
+            for k in _STAFF_FIELDS:
+                if person.get(k):
+                    emp[k] = person[k]
+            if person.get("documents"):
+                emp["documents"] = person["documents"]
+            return emp
+
+        async def id_held_elsewhere(eid: str, user_id: str = "") -> Optional[dict]:
+            if not eid:
+                return None
+            return await db.users.find_one({"tenant_id": tid, "employee.employee_id": eid, "id": {"$ne": user_id}},
+                                           {"_id": 0, "name": 1})
+
+        for row, person in people:
+            who = person["name"]
+            try:
+                if row.user_id and (row.apply or row.set_role):
+                    account = await db.users.find_one({"id": row.user_id, "tenant_id": tid})
+                    if not account or account.get("shared_login") or account.get("active") is False:
+                        out["skipped"].append({"name": who, "reason": "that account isn't one of your active staff"})
+                        continue
+                    if account["id"] in claimed:
+                        out["skipped"].append({"name": who, "reason": "that account was already used for someone else in this list"})
+                        continue
+                    claimed.add(account["id"])
+                    patch, before, after, notes = {}, {}, {}, []
+                    if row.apply:
+                        held = await id_held_elsewhere(person["employee_id"], account["id"])
+                        if held:
+                            out["skipped"].append({"name": who, "reason": f"employee ID {person['employee_id']} already belongs to {held.get('name', 'someone else')}"})
+                            continue
+                        emp = merged_profile(account.get("employee"), person)
+                        if emp != (account.get("employee") or {}):
+                            before["employee"], after["employee"], patch["employee"] = account.get("employee") or {}, emp, emp
+                            notes.append("details")
+                    if row.set_role and account.get("role") != "admin":
+                        role, why = await role_for(person["designation"])
+                        if role is None:
+                            notes.append(f"Role not set: {why}")
+                        elif account.get("role_id") != role["id"]:
+                            before["role_id"], after["role_id"], patch["role_id"] = account.get("role_id", ""), role["id"], role["id"]
+                            notes.append(f"Role {role['name']}")
+                    if patch:
+                        await db.users.update_one({"id": account["id"], "tenant_id": tid}, {"$set": patch})
+                        await record_activity("user", account["id"], "staff_import", user, before=before, after=after,
+                                              note="Staff import: " + ", ".join(notes))
+                        out["updated"].append({"name": account.get("name", who), "changes": notes})
+                    else:
+                        out["skipped"].append({"name": who, "reason": "nothing to change" + (f" ({'; '.join(notes)})" if notes else "")})
+                elif row.create_login and not row.user_id:
+                    held = await id_held_elsewhere(person["employee_id"])
+                    if held:
+                        out["skipped"].append({"name": who, "reason": f"{held.get('name', 'someone')} already has employee ID {person['employee_id']}"})
+                        continue
+                    role, why = await role_for(person["designation"])
+                    if role is None:
+                        out["skipped"].append({"name": who, "reason": f"no login made: {why}"})
+                        continue
+                    username = await free_username(who)
+                    password = _generated_password(username, who)
+                    doc = {
+                        "id": new_id(), "username": username, "name": who, **_temporary_password(password, username, who),
+                        "role": "user", "icon": who[:1].upper(), "color": "#C85A32", "pages": None, "reports_to": "",
+                        "team_id": "", "role_id": role["id"], "phone": "", "email": "", "active": True,
+                        "shared_login": False, "can_view_cost": False, "landing_page": "", "division": "",
+                        "pay_model": "monthly", "base_pay_rate": 0.0, "overtime_eligible": False,
+                        "overtime_rate_multiplier": 1.0, "created_at": now_iso(),
+                        "employee": merged_profile({}, person), "tenant_id": tenancy.tenant_of(user) or DEFAULT_TENANT,
+                    }
+                    await db.users.insert_one(doc)
+                    await record_activity("user", doc["id"], "staff_import", user, after={"role_id": role["id"], "employee": doc["employee"]},
+                                          note="Staff import: login made")
+                    out["created"].append({"name": who, "username": username, "temporary_password": password, "role": role["name"]})
+                else:
+                    out["skipped"].append({"name": who, "reason": "nothing was ticked for this person"})
+            except HTTPException as e:
+                out["skipped"].append({"name": who, "reason": str(e.detail)})
+    await _audit("staff_import", user, f"Staff import: {len(out['updated'])} account(s) updated, {len(out['created'])} login(s) made, "
+                                       f"Roles made: {', '.join(out['roles_created']) or 'none'}, {len(out['skipped'])} skipped")
+    return JSONResponse(content=out, headers={"Cache-Control": "no-store"})
 
 
 @api.post("/admin/go-live/load")
@@ -19058,6 +21582,52 @@ async def _agent_task_dispatch_loop():
         await asyncio.sleep(15)
 
 
+# ══════════════════════════════════════════════════════════════════
+# INDEXES every screen leans on (docs/PERFORMANCE.md "Indexes").
+# ══════════════════════════════════════════════════════════════════
+# Lookups by quote / record that a page makes on every open and that had nothing to use.
+EXTRA_INDEXES = (
+    ("quote_lines", [("tenant_id", 1), ("quote_id", 1)]),
+    ("users", [("id", 1)]),                    # read on every request (auth.get_current_user), before a tenant is known
+    ("sessions", [("id", 1)]),                 # the signed-in device, same moment
+    ("sessions", [("user_id", 1)]),            # "signed-in devices" and sign out everywhere
+)
+
+
+def index_plan() -> list:
+    """(collection, keys) for every index the app wants beyond the ones made in `startup`:
+
+    - `tenant_id, id` on every company-data collection: records are opened, saved and linked by `id` inside their
+      company (tenancy.scope), and without it each of those reads the whole collection. It also answers the
+      start-up question "which rows have no company yet" (backfill_tenant) without reading every row.
+    - `tenant_id` + the list order (lifecycle.list_order) on every collection with a list: the database hands the
+      rows over already sorted instead of sorting the whole company's records on each open.
+    - EXTRA_INDEXES.
+
+    None is unique: an index here must never be the reason a record cannot be saved."""
+    plan = [(c, [("tenant_id", 1), ("id", 1)]) for c in sorted(tenancy.TENANT_COLLECTIONS)]
+    plan += [(c, [("tenant_id", 1), *lc.list_order(c)]) for c in sorted(lc.LIST_ORDER)
+             if c in tenancy.TENANT_COLLECTIONS]
+    return plan + list(EXTRA_INDEXES)
+
+
+async def ensure_indexes() -> dict:
+    """Make the indexes in `index_plan` that are not there yet. Each on its own: one the database refuses (or a
+    database that is away) is logged and never stops the others, the server starting, or anyone's request."""
+    async def one(coll: str, keys: list) -> bool:
+        try:
+            await db[coll].create_index(keys)
+            return True
+        except Exception as e:
+            logger.warning("Index %s on %s not created: %s", keys, coll, e)
+            return False
+    plan = index_plan()
+    done = await asyncio.gather(*[one(c, k) for c, k in plan])
+    result = {"wanted": len(plan), "ok": sum(done)}
+    logger.info("Indexes checked: %(ok)s of %(wanted)s in place.", result)
+    return result
+
+
 @app.on_event("startup")
 async def startup():
     global _dispatch_task
@@ -19154,8 +21724,31 @@ async def startup():
     except Exception as e:
         logger.warning(f"Dashboard/session indexes not created: {e}")
 
+    # WhatsApp: a redelivered webhook (Meta retries anything but a 2xx) must not
+    # duplicate a message already on file — partialFilterExpression so two
+    # messages with no id yet (shouldn't happen, but never fail the whole
+    # webhook over it) don't collide. phone_number_id is looked up on every
+    # inbound delivery before a tenant is even known, so it needs its own index.
+    try:
+        await asyncio.gather(
+            db.whatsapp_messages.create_index(
+                [("tenant_id", 1), ("wa_message_id", 1)], unique=True,
+                partialFilterExpression={"wa_message_id": {"$type": "string", "$gt": ""}}),
+            db.whatsapp_messages.create_index([("tenant_id", 1), ("phone", 1), ("created_at", 1)]),
+            db.whatsapp_messages.create_index([("tenant_id", 1), ("conversation_id", 1), ("created_at", 1)]),
+            db.whatsapp_numbers.create_index("phone_number_id", unique=True),
+            # One conversation per number per tenant — a webhook delivery racing its own
+            # retry (or two deliveries in one batch) must not open a second thread for it.
+            db.whatsapp_conversations.create_index([("tenant_id", 1), ("phone", 1)], unique=True),
+            db.whatsapp_conversations.create_index([("tenant_id", 1), ("status", 1), ("last_message_at", -1)]))
+    except Exception as e:
+        logger.warning(f"WhatsApp indexes not created: {e}")
+
     if "pytest" not in sys.modules:
         asyncio.create_task(_warm_thumbnails())
+        # In the background: on a database that has them already this is a quick check, and the first time (when
+        # they are really built) nobody's first page waits for it.
+        asyncio.create_task(ensure_indexes())
 
     # One-time go-live load from SharePoint, in the background so a slow
     # download never delays the server answering health checks.

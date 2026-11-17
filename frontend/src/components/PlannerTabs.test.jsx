@@ -30,18 +30,19 @@ afterEach(() => {
   mockPath = "/daily-planner";
 });
 
-test("shows all five day-planning screens as tabs, with the current one highlighted", async () => {
+test("shows the day-planning screens as tabs, with the current one highlighted", async () => {
   await mount();
   const tabs = [...host.querySelectorAll("a")];
-  expect(tabs.map((a) => a.textContent)).toEqual(["Today", "Tasks", "Meetings", "Follow-ups", "Team"]);
+  // Lead Follow-ups is on the Leads strip now (SectionTabs), not here.
+  expect(tabs.map((a) => a.textContent)).toEqual(["Today", "Tasks", "Meetings", "Team"]);
   expect(tabs.find((a) => a.textContent === "Today").className).toContain("bg-white");
   expect(tabs.find((a) => a.textContent === "Tasks").className).not.toContain("bg-white");
 });
 
 test("a screen the person has no grant for is left out, same rule as the sidebar", async () => {
-  mockCanAccess = (p) => p !== "leads"; // no Lead Follow-ups grant
+  mockCanAccess = (p) => p !== "meetplan"; // no Meet Planner grant
   await mount();
-  expect([...host.querySelectorAll("a")].map((a) => a.textContent)).toEqual(["Today", "Tasks", "Meetings", "Team"]);
+  expect([...host.querySelectorAll("a")].map((a) => a.textContent)).toEqual(["Today", "Tasks", "Team"]);
 });
 
 test("renders nothing when there is only one screen (or none) to switch between", async () => {

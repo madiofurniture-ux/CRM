@@ -36,7 +36,35 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Analytics hub (`backend/analytics.py`, `GET /api/analytics/hub/{tab}`,
   `frontend/src/pages/Analytics.jsx`), and the division Sales Tracker
   (`GET /api/analytics/tracker`, `analytics.division_tracker`,
-  `frontend/src/pages/SalesTracker.jsx`). See `docs/ANALYTICS_AND_CALLS.md`.
+  `frontend/src/pages/SalesTracker.jsx`). See `docs/ANALYTICS_AND_CALLS.md` The hub's Overview / Collections / Expenses /
+  Follow-ups / Projects tabs are `backend/analytics_plus.py` (`_analytics_plus` in `server.py`; spending needs the Cashbook / Invoices grant over all records).
+- WhatsApp Business Cloud API (`backend/notifications.py`, webhook +
+  `/whatsapp/conversations` in `server.py`, Inbox at `/whatsapp` —
+  `frontend/src/pages/WhatsAppInbox.jsx`): credentialed outbound send +
+  signature-verified, dedup'd, multi-tenant-ready inbound webhook; inbound
+  messages open a `whatsapp_conversations` thread auto-matched to an
+  existing customer/lead (else a new Visitor), with manual link/unlink
+  (Customer/Project via `CustomerProjectPicker`, or a Lead), status/
+  assignment and a reply endpoint, all behind the `whatsapp` Role grant.
+  `notify()`'s own outbound sends (quote created, payment cleared, …) attach
+  to an existing conversation (never create one) so they show in the Inbox
+  thread too, not just `GET /journey/{phone}`. From a conversation: Make
+  lead (`POST …/convert-to-lead`, once; a Visitor goes through
+  `visitor_to_lead`) and a follow-up task (`POST …/tasks`, never category
+  "Follow-up"); each also needs that module's create grant. Files: a
+  customer's photo / document / voice note opens through
+  `GET /whatsapp/messages/{id}/media` (fetched from WhatsApp, a copy kept in
+  storage.py, never a public address; `media_file_url` stays server-side);
+  staff attach a PDF / picture / Excel / Word file (`POST …/media`) or send a
+  quotation's PDF (`POST …/quotation`, only to the person it was made for).
+  Not live for any tenant yet (no real Meta credentials configured) — see
+  `docs/WHATSAPP.md` for exactly what's built vs. planned before assuming
+  more exists (template messages, historical import and AI fields are still
+  unbuilt).
+- Lead assistant (`docs/LEAD_ASSISTANT.md`, Leads → Lead assistant, `/leads/assistant`, `pages/LeadAssistant.jsx`): a chat (typed or spoken; browser speech-to-text en / hi / te)
+  that gathers a lead by asking for what is missing, confirms, and also does "find a lead" and "my follow-ups". Each turn is `POST /assistant/chat` (`backend/lead_chat.py`;
+  stateless, draft re-checked; reading text via `backend/voice_lead.py`: rules always, Claude too when `ANTHROPIC_API_KEY` is set). It never saves: on yes the screen
+  makes the lead through the normal `POST /leads`. Audio files are not transcribed.
 - Finance: money requests (`backend/expenses.py`,
   `frontend/src/pages/MoneyRequests.jsx`) paid out of Cashbook wallets;
   visitor-to-profit lineage, Deal P&L and Company P&L
@@ -45,6 +73,14 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Flows (tenant-built automations: triggers incl. scheduled, conditions,
   multi-step actions, waits, run log): `backend/flows.py`, "Flows" section of
   `server.py`, `frontend/src/pages/Flows.jsx`. See `docs/FLOWS.md`.
+- Approval processes (`docs/APPROVALS.md`): admin-built sign-off chains per record type (Flows → Approval processes;
+  `backend/approvals.py`, "Approval processes" block of `server.py`, `approval_processes` / `approval_requests`). Up to 5
+  steps (person / Role / submitter's manager / owner's manager / administrator), entry conditions, actions on approve and
+  reject through the flow step runner. Record page `ApprovalBar`, inbox `/items-to-approve` (`pages/Approvals.jsx`, module
+  `approvals`, an open page); one decision wins (409 otherwise); the fixed quote-discount / PO approvals are separate.
+  Flows also gained Decision (if / else), Move to a stage, Update a related record, round-robin owner and Submit for
+  approval (`docs/FLOWS.md`; `components/FlowSteps.jsx`). The GET cache in `lib/api.js` ignores `params`: put query
+  strings in the URL or use `skipCache`.
 - New module ids must also go in `MODULES_ADDED_AFTER_TRACKING` in
   `server.py` (tenants with a saved module list then see them switched on).
 - Delivery go-live (`backend/operations.py`, routes in server.py's "Delivery
@@ -126,14 +162,18 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   delivery challans) and `backend/assets/brand/madio/` (quotation, delivery challan, catalogue and PO PDFs via the
   division preset `logo`; `madio.png` when a PO has no division). `lib/brand.js` + `components/BrandLogo.jsx`: another
   company shows its own `logo_url` (Business Settings, also per division) or a letter mark, never MADIO's.
-- UI shell: the "modern" shell by default (`components/modern/*`: top bar with search + reminders over a grouped
+- UI shell: since 2026-11-12 the Salesforce Lightning-style shell is the default (`components/lightning/*`, tabs from `lib/apps.js`; staff are Salesforce-trained); `REACT_APP_UI_SHELL=modern` restores the previous "modern" shell (`components/modern/*`: top bar with search + reminders over a grouped
   sidebar whose order is set by daily use, `lib/navModel.js` `SECTIONS`; below 1024px a drawer plus a bottom tab bar
   `MobileTabBar` with the person's four most-used pages, `QUICK_IDS`). A page can be folded into another screen
   instead of keeping its own sidebar row (`navModel.js` `HIDDEN_FROM_SIDEBAR` — Follow-Up Alerts into Daily
   Planner's own panel; Tasks, Meet Planner, Lead Follow-ups and Work Scheduler behind Daily Planner's shared tab
   strip, `components/PlannerTabs.jsx`) — still its own route, tests and permission grant, just not a separate
-  menu click. See `docs/NAVIGATION.md`.
-  `REACT_APP_UI_SHELL=lightning` gives the Lightning-style shell (`components/lightning/*`, tabs from `lib/apps.js`),
+  menu click. In the Lightning shell a tab stands for a whole job (`lib/apps.js` `TAB_GROUPS`, `tabsFor`, `activeTabId`,
+  `appForPage`): Daily Planner (Tasks, Meet Planner, Work Scheduler), Leads (Lead Follow-ups, Call Log), Quotes (Pipeline,
+  Quote Follow-ups, Quote Builder), Customers (Architects), Catalogues (Virtual Catalogue, Architect Studio, Vendor
+  Brochures); the others are reached from the strip under the page header (`components/SectionTabs.jsx`, mounted on each
+  page of a group) and keep the tab lit. Sales is ten tabs; a new page in a group needs the strip mounted on it.
+  See `docs/NAVIGATION.md`.
   `=sidebar` the older one. `Topbar` renders each page's header.
 - Master data lists: `PICKLISTS` in server.py (lead sources, project types,
   task categories, service types, architect types, D&W opening types /
@@ -224,15 +264,44 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   .xls, .csv: `po_reader.sheet_rows` + `read_sheet`, heading row or PDF-style text) / photo into a draft PO
   (nothing saved; `po_reader.py`). Text PDFs on the server (pypdf); photos/scans via Claude only when
   `ANTHROPIC_API_KEY` is set. Vendor matched within the tenant by GSTIN, then printed name.
+- Purchase order import (`docs/PO_IMPORT.md`, Purchase Orders → Import from book, admin): adds the POs in MADIO's Purchase Order
+  workbook without replacing anything (`backend/po_import.py`, `POST /purchase-orders/import/preview|apply`): preview first, a PO
+  number already there is skipped, vendors matched by name else made, stock ignored. New POs then continue the book's own series
+  (`lifecycle.next_po_no`: `AF/26-27/179`), else `PO-YYMM-NNN`.
+- Add stock from a vendor document (`docs/STOCK_DOCUMENT_IMPORT.md`, Inventory → Add from vendor document): reads a vendor's PDF / Excel /
+  photo into a preview of stock items (code, name, category, picture, qty, landing cost, MRP = landing × catalogue markup), then
+  creates the ticked ones and puts their quantities on the shelf (`POST /inventory/import-document/read|apply`, same reader and
+  `_stock_item_from_po` as Receive goods; no PO). Not for goods already on a PO (use Receive goods). `StockDocumentDialog`.
+- Stock in several places (`docs/STOCK_PLACES.md`): an item's `location` holds the rest and `places` [{location, qty}] the pieces kept elsewhere
+  (`lifecycle.clean_places` / `trim_places` / `stock_places`; never more than `qty`, trimmed when stock falls in `_bump_item_qty`); the lookup floor
+  filter, facets, Inventory filter and location analytics follow every place; a count for one place counts the pieces there and approval moves that
+  piece with the total, `lc.move_piece`). `components/stock/PlacesEditor.jsx`.
+- Stock categories (`docs/STOCK_CATEGORIES.md`): Inventory filters by division / status / category (with counts and "No category") /
+  location; Inventory → Fix categories (admin) lists items with no category, a model name in its place, or a name that reads as
+  another category, each with a suggestion in the company's own names (`backend/stock_categories.py`: `suggest`, `own_name`,
+  `acceptable`), and applies the ticked ones, bringing the `inventory_categories` list in step
+  (`GET /inventory/categories/review`, `POST /inventory/categories/apply`). `StockCategoriesDialog`.
+- Price tags (`docs/PRICE_TAGS.md`): Inventory → Print price tags prints the listed items on A4, six to a page (picture, Product Code =
+  `sku` (our stock code), Model No = `model_no` when different, Product Type = `name`, Material = `material_finish`, Dimensions = free-text `dimensions` else the `*_mm` sizes,
+  Price = `mrp`; `backend/price_tags.py`, `POST /inventory/price-tags.pdf`; never the cost). Receive goods and Add from vendor document
+  take Material, Dimensions and a multiplier typed at loading: MRP = landing × multiplier, worked out on the server
+  (`mrp_auto` + `markup`, `_mrp_from_landing`; a typed MRP is kept).
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a
   draft `po_invoices` compared line by line (`po_reader.compare_invoice`); attach applies only ticked rows through the
   PO's own PUT; kept in `vendor_invoices` + a Document (`entity_type=purchase_order`). `PoInvoiceDialog`.
+- Landing cost (`docs/PURCHASE_RECEIPT.md` "Landing cost", `lifecycle.po_landing_units`): PO lines marked `is_charge`
+  (transport, packing, loading … billed by the vendor; not stock) plus the PO's `extra_costs` are spread over the product
+  lines by `cost_split` (value / qty / equal) into each new stock item's cost; none of it changes the PO's money. The vendor
+  invoice dialog flags half-billed invoices (`po_reader.suggest_billing_pct`), marks charge rows and previews landing prices
+  (`POST …/invoice/{inv}/preview`) before attaching (`docs/PO_INVOICES.md`).
 - Purchase receipt (`docs/PURCHASE_RECEIPT.md`): half billing: PO `billing_pct` (form default 50, saved default
   100) → server-computed `cash_part`, `landing_total`, `payable_total` (cost-viewers only, `redact_purchase_order`);
   `lc.po_net` includes the cash part (P&L), `lc.po_payable` is the PO balance / approval amount. Vendor PDF row
   pictures → `po_pictures` + line `picture_id`/`thumb`. Receive goods (`/purchase-orders/{id}/receive-plan`, `/receive`
   with `item_id` or `new_item`) puts each line into an existing or new stock item (pictures, landing cost, MRP =
   landing × catalogue markup).
+- PO sign-off: a PO above `lc.PO_APPROVAL_AMOUNT` (₹1,00,000) is `approval: "pending"` and can't be Issued until someone with the Stock
+  approve grant presses Approve on the PO form (`po-signoff` banner → `POST /purchase-orders/{id}/approve`); a changed total asks again.
 - Data check (`docs/DATA_CHECK.md`, Admin → Data check): `data_check.report` / `fix` tie leads and walk-ins to their
   customer (relations.backfill) and architect (reference text → leads `architect_id`, visitors `reference_id`,
   projects `architect_id`; unique matches only, empty links only); also run after every go-live load.
@@ -243,7 +312,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `site_ids`, `tracking`), `holidays`, `attendance_tracks` (opt-in route points, only while checked in; audited;
   purged with raw GPS). Leave = `/api/v1/leave` with `category` CL/SL/EL/LOP. Managers = admin / accountant / Role
   attendance approve. Muster Excel `/attendance/muster.xlsx`; `RouteTracker` in App.js.
-- Guidance (`docs/GUIDANCE.md`): Start here (`/start`, `pages/StartHere.jsx`; sales logins land there once per sign-in),
+- Guidance (`docs/GUIDANCE.md`): Start here (`/start`, `pages/StartHere.jsx`; sales logins land there once per sign-in) opens
+  "Your first week" for the person's kind of work (`PATHS` + `guideRole` in `lib/guides.js`, chosen from grants, switchable),
   a Help button in every page header (`Topbar` → `HelpButton`), "Show me" walkthroughs on the real screen, tips on
   empty lists (`EmptyState` `tip`/`tour`). All wording and walkthrough targets (`data-testid`s) in `lib/guides.js`;
   engine `components/guide/GuideProvider.jsx`; progress `GET/PUT /me/guide` (`users.guide`).
@@ -278,6 +348,27 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   never `updated_at`) for 3 / 7 / 14 days (needs attention / going cold / at risk, `settings` key `going_cold`); a
   lead and its open quotes are one deal; booked or lapsed ones only on request; suggested next step; totals by step,
   owner, division (money once); 90-day lost reasons apart. Follow-ups tab `GoingColdPanel`, Daily Planner `going_cold`.
+- Sales access (`docs/ROLE_ACCESS.md`): the sales Roles (Sales Executive / Associate / Manager / Salesperson / Sales Manager) can be opened so the
+  sales team sees everyone's sales records plus Stock (view), Catalogues and the WhatsApp Inbox: Roles & Permissions → Open up sales access
+  (`backend/role_access.py`, admin routes `/admin/role-access/sales[/apply]`); only widens, never delete/approve/export, tasks stay personal. New
+  Roles from the staff import start open. People and access on the same screen (`access_review.py`, `components/AccessPanel.jsx`): give a Role to several people
+  (`POST /admin/access/assign`), per-person access check (`GET /admin/access/review`), backups of Roles + people's access (`access_backups`,
+  `/admin/access/backups[/{id}/file|restore]`; never secrets, never account type). "Own" scope needs the owner name to equal the login name exactly, "team" needs a `team_id`.
+- Staff import (`docs/STAFF_IMPORT.md`, Admin → Staff import): reads the Employee Data sheet (helpers never imported;
+  the main table and the ID-number list are joined by name + designation + ID month), previews, then saves
+  `users.employee` (employee ID, designation, birth / joining dates, blood group), makes the Role for each designation
+  if the company has none (`staff_import.ROLE_FOR`; an existing Role is never rewritten) and gives it, and makes
+  logins with a one-time temporary password. A current Role changes only where ticked. `backend/staff_import.py`.
+- List order (`docs/LIST_ORDER.md`): every list is sent date newest-first then by document number (`lifecycle.LIST_ORDER`,
+  `list_order(collection)`: used by `make_crud` and the custom list routes; code / name order where a list has no date);
+  the main list headings sort on click (`SortTh`, `useTableSort`). Add a new list's order to `LIST_ORDER`.
+- Performance (`docs/PERFORMANCE.md`): production's API is on Render's **free plan, in Oregon** (sleeps when idle, 0.15 CPU) — the main
+  cause of "slow"; the owner's fixes are in that doc. In code, `tenant_cache.py` remembers a company's Roles and hide rules for 10 s
+  (`TENANT_CACHE_SECONDS`, 0 = off; dropped by `_roles_changed` / `_save_fy_settings`; never the user's own record), and
+  independent reads in one request should run together (`asyncio.gather`, as `/my-day` does). A write to Roles or the `fy` settings must
+  drop the cache.
+  The app shell loads through one call, `GET /bootstrap` (profile, company, Roles, business profile, guide, linked accounts;
+  `lib/bootstrap.js`, shared by `AuthContext`, `TenantConfigContext`, `GuideProvider`, `OrgSwitcher`, each with its own call as fallback).
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 
@@ -307,11 +398,19 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   workspace lines carry `group` (printed with subtotals) and `image_url`
   (typology / product picture). Money rules per division/company:
   `tax_transport` (D&W: GST on transport too), `gst_extra` (MAP: printed
-  total before GST; stored `grand_total` still includes it), `discount_pct`,
+  total before GST; stored `grand_total` still includes it), a quotation's own
+  `tax_pct` (any rate 0–28, `_quote_gst_rate`; the standard GST term is restated at
+  it, `retarget_gst_terms`), `discount_pct`,
   `markup` (D&W rate = line `cost_rate` × 1.6; `cost_rate` is a landing price,
   redacted for non-cost staff, never on the sale), `validity_days`,
-  `payment_plans`, `quote_fields` (aluminium rate term). Stored quote totals
-  follow the lines (`_refresh_quote_totals`). Typologies + markup live in
+  `payment_plans`, `quote_fields` (aluminium rate term). The workspace shows each
+  division's own line columns (`preset.layout`: catalogue / finish / openings). A line's
+  own `discount_pct` keeps the list price in `mrp` and the discounted one in `rate`
+  (server-side); past the company's `line_discount_limit` (Master Data → Quotations, 45)
+  it needs the same admin sign-off as the 10% rule (`_quote_approval`). Stored quote totals
+  follow the lines (`_refresh_quote_totals`). Preview / Export (`PdfPreviewModal`, PDF.js) shows the
+  quotation, then downloads the PDF or an Excel workbook (`GET /quotes/{id}/xlsx`, `quote_xlsx.py`, same data
+  and `quote_pdf.totals_rows` as the PDF). Typologies + markup live in
   Master Data → Quotations (`/quote-settings`); MADIO's D&W typology library
   is 84 designs (`T-01`…`T-84`, `server.QUOTE_TYPOLOGY_DEFAULTS`, diagrams
   from `backend/tools/gen_typologies.py`), each with an optional `category`
@@ -326,7 +425,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `STRICT_ROLES = True`. Projects: cost, margin, incentive and petty-cash budget only for
   `_may_see_project_financials`; own/team scope = projects the person takes part in plus unassigned ones
   (`_projects_scoped`). Leads: own/team scope also covers unassigned leads (the team's pool,
-  `UNASSIGNED_IN_SCOPE` in `_scope_owners`), so imported leads and shared division logins (MF, MAP) see them. Quote conversion takes turns per company (`_ORDER_LOCKS`). Backups: `tools/db_backup.py`,
+  `UNASSIGNED_IN_SCOPE` in `_scope_owners`), so imported leads and shared division logins (MF, MAP) see them.
+  A Role can be limited to one or several divisions (`roles.divisions`, empty = all; `docs/ROLE_DIVISIONS.md`):
+  visitors, leads, quotations and sales orders outside them read as not found and can't be made
+  (`perm.divisions_for`, `_division_clause` / `_division_ok` / `_require_division`, `DIVISION_LIMITED`); records
+  with no division stay open to all; other modules and analytics are not limited by it. Quote conversion takes turns per company (`_ORDER_LOCKS`). Backups: `tools/db_backup.py`,
   `tools/restore_drill.py`, `docs/BACKUP_RESTORE.md`. Never commit a secret, a backup, or business data.
 
 ## End-to-end flow (the spine)

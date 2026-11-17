@@ -226,7 +226,7 @@ def test_revision_number_and_aluminium_rate_term(monkeypatch):
         assert ws["quote"]["display_no"] == f"{q['quote_no']} /1"
         await server.quote_pdf("q1", user=ADMIN)
         assert seen["quote"]["quote_no"] == f"{q['quote_no']} /1"
-        assert seen["terms"][-1] == "Aluminium alloy 6063 price at the time of quotation: ₹480/kg plus GST."
+        assert seen["terms"][-1] == "Aluminium Alloy 6063 price at the time of quotation: ₹480/kg plus GST."
         assert seen["quote"]["by_user"] == "GK"                   # printed as "Prepared by"
     run(go())
 
@@ -254,8 +254,9 @@ def test_furniture_sohini_builders_quote(monkeypatch):
         assert saved["subtotal"] == 169920 and saved["value"] == 120000          # After Discount
         assert saved["tax_total"] == 21600 and saved["grand_total"] == 145600    # H&T untaxed
         ws = await server.quote_workspace("q1", user=ADMIN)
-        assert [(s["label"], s["amount"]) for s in ws["payment_schedule"]] == [("Advance with PO", 116480),
-                                                                              ("Before dispatch", 29120)]
+        # 90% / 10%, the split the Furniture terms themselves state.
+        assert [(s["label"], s["amount"]) for s in ws["payment_schedule"]] == [("Advance with PO", 131040),
+                                                                              ("Before delivery", 14560)]
         resp = await server.quote_pdf("q1", user=ADMIN)
         assert resp.body[:4] == b"%PDF"
         assert seen["preset"]["discount_style"] == "after" and seen["lines"][0]["model_no"] == "FRN-1012"
@@ -282,10 +283,12 @@ def test_map_gammadion_quote_gst_extra(monkeypatch):
         assert ws["totals"]["before_tax"] == 936000 and ws["preset"]["gst_extra"] is True
         assert saved["grand_total"] == 1104480 and saved["tax_total"] == 168480
         assert len(ws["payment_schedule"]) == 1
-        # The bottom-line figure on a MAP quote is the pre-GST amount; the terms say so in words,
-        # since the printed "GST (18%) Extra" row carries no rupee amount of its own.
+        # The sheet shows Total Before GST, the GST in rupees and a GRAND TOTAL that includes it; the terms say so.
         map_terms = qt.division_preset("madio", "MAP")["terms"]
-        assert any("GST" in t and "extra" in t.lower() for t in map_terms)
+        assert any("GST" in t and "included in the grand total" in t for t in map_terms)
+        rows = quote_pdf.totals_rows(ws["quote"], ws["totals"], ws["preset"])
+        assert ("Total Before GST", 936000, True) in rows and ("GST (18%)", 168480, False) in rows
+        assert quote_pdf.payable(ws["totals"], ws["preset"]) == ("GRAND TOTAL (INCL. GST)", 1104480)
         resp = await server.quote_pdf("q1", user=ADMIN)
         assert resp.body[:4] == b"%PDF" and seen["preset"]["layout"] == "finish"
     run(go())
@@ -425,3 +428,308 @@ def test_payment_schedule_and_validity_rules():
         other = await _quote("D&W", user=OTHER, qid="q9")
         assert other["valid_until"] == (date(2026, 10, 7) + timedelta(days=lc.QUOTE_VALIDITY_DAYS)).isoformat()
     run(go())
+
+
+# ---------- GST: any rate from 0 to 28 can be typed, and the printed GST term follows it ----------
+
+def test_gst_rate_can_be_typed_and_the_totals_follow():
+    async def go():
+        await _quote("Furniture")
+        await _line("q1", description="Sofa", qty=1, rate=100000)
+        # 18% on half the value of a part-billed order is quoted as 9%.
+        saved = await server.quote_save_total("q1", {"discount": 0, "tax_pct": 9}, user=ADMIN)
+        assert (saved["tax_pct"], saved["tax_total"], saved["grand_total"]) == (9, 9000, 109000)
+        saved = await server.quote_save_total("q1", {"discount": 0, "tax_pct": "7.5"}, user=ADMIN)
+        assert (saved["tax_pct"], saved["tax_total"]) == (7.5, 7500)
+        saved = await server.quote_save_total("q1", {"discount": 0, "tax_pct": 0}, user=ADMIN)
+        assert (saved["tax_pct"], saved["grand_total"]) == (0, 100000)
+        for bad in (28.5, -1, "eighteen"):
+            with pytest.raises(HTTPException) as e:
+                await server.quote_save_total("q1", {"discount": 0, "tax_pct": bad}, user=ADMIN)
+            assert e.value.status_code == 400
+        assert (await server.db.quotes.find_one({"id": "q1"}))["tax_pct"] == 0          # a refused rate changes nothing
+    run(go())
+
+
+def test_the_standard_gst_term_states_the_quotations_own_rate():
+    dw_18 = "GST @ 18% will be applied on all applicable charges."
+
+    async def go():
+        q = await _quote("D&W")
+        assert dw_18 in q["terms"] and q["tax_pct"] == 18
+        await _line("q1", dim_unit="mm", w=1800, h=1200, rate=1720)
+        saved = await server.quote_save_total("q1", {"discount": 0, "tax_pct": 12}, user=ADMIN)
+        assert "GST @ 12% will be applied on all applicable charges." in saved["terms"] and dw_18 not in saved["terms"]
+        assert saved["terms"].index("GST @ 12% will be applied on all applicable charges.") == q["terms"].index(dw_18)
+        assert "GST @ 12%" in saved["remarks"]                      # the text block older screens read stays in step
+        # A quotation made at its own rate says so from the start; MAP's "GST extra" term too.
+        q2 = await _quote("D&W", qid="q2", tax_pct=5)
+        assert "GST @ 5% will be applied on all applicable charges." in q2["terms"]
+        q3 = await _quote("MAP", qid="q3", tax_pct=12)
+        assert "GST (12%) is shown above and included in the grand total." in q3["terms"]
+        # Changing the rate from the quotation form restates it as well.
+        out = await update_quote("q3", {"tax_pct": 18}, user=ADMIN)
+        assert "GST (18%) is shown above and included in the grand total." in out["terms"]
+    run(go())
+
+
+def test_older_and_hand_written_gst_terms():
+    async def go():
+        q = await _quote("D&W")
+        own = "GST as per Government norms at the time of billing."
+        legacy = "18% GST will be applied on all applicable charges."        # how the term read before Nov 2026
+        await server.db.quotes.update_one({"id": "q1"}, {"$set": {"terms": [q["terms"][0], legacy, own]}})
+        await _line("q1", dim_unit="mm", w=1800, h=1200, rate=1720)
+        saved = await server.quote_save_total("q1", {"discount": 0, "tax_pct": 9}, user=ADMIN)
+        # the old standard wording is restated; a term someone worded themselves is theirs
+        assert saved["terms"] == [q["terms"][0], "GST @ 9% will be applied on all applicable charges.", own]
+        # Furniture's terms name no rate, so nothing is rewritten there.
+        f = await _quote("Furniture", qid="q5")
+        await _line("q5", description="Chair", qty=1, rate=1000)
+        assert (await server.quote_save_total("q5", {"discount": 0, "tax_pct": 9}, user=ADMIN))["terms"] == f["terms"]
+    run(go())
+
+
+def test_new_furniture_and_dw_quotations_start_with_the_sheets_terms():
+    furn = qt.division_preset("madio", "Furniture")["terms"]
+    assert len(furn) == 16 and furn[0].startswith("Individual product prices quoted are exclusive of GST")
+    assert any("90% advance" in t for t in furn) and furn[-1] == "All disputes are subject to Hyderabad jurisdiction."
+    dw = qt.division_preset("madio", "D&W")["terms"]
+    assert len(dw) == 14 and "GST @ 18% will be applied on all applicable charges." in dw
+    assert not any("{gst}" in t for d in ("Furniture", "D&W", "MAP") for t in qt.division_preset("madio", d)["terms"])
+
+
+# ---------- A line's own discount (Furniture: unit price, discount %, After Discount) ----------
+
+def _pdf_text(body: bytes) -> str:
+    import io
+    from pypdf import PdfReader
+    return "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(body)).pages)
+
+
+def test_a_line_discount_keeps_the_list_price_and_bills_the_discounted_one():
+    async def go():
+        await _quote("Furniture")
+        sofa = await _line("q1", description="Sofa", qty=1, rate=480000, mrp=480000, discount_pct=30)
+        assert (sofa["mrp"], sofa["rate"], sofa["discount_pct"]) == (480000, 336000, 30)
+        # No list price given: the rate typed is the list price.
+        chair = await _line("q1", description="Chair", qty=6, rate=28000, discount_pct=40)
+        assert (chair["mrp"], chair["rate"]) == (28000, 16800)
+        plain = await _line("q1", description="Stool", qty=1, rate=28500)
+        assert (plain["rate"], plain["discount_pct"]) == (28500, 0)
+        ws = await server.quote_workspace("q1", user=ADMIN)
+        by = {l["description"]: l for l in ws["lines"]}
+        assert (by["Sofa"]["amount"], by["Sofa"]["list_amount"]) == (336000, 480000)
+        assert (by["Chair"]["amount"], by["Chair"]["list_amount"]) == (100800, 168000)
+        assert "list_amount" not in by["Stool"]
+        # The quotation's subtotal, and so the order value, is after the lines' discounts.
+        assert ws["subtotal"] == 336000 + 100800 + 28500
+        assert ws["discounts"]["list_total"] == 480000 + 168000 + 28500
+        assert ws["discounts"]["saved"] == 144000 + 67200
+        assert (await _stored())["subtotal"] == 465300
+        # Saving the line again (the screen sends the whole line) changes nothing; a new unit price re-prices it.
+        again = await update_line(sofa["id"], {**sofa, "qty": 1}, user=ADMIN)
+        assert (again["mrp"], again["rate"]) == (480000, 336000)
+        dearer = await update_line(sofa["id"], {"mrp": 500000}, user=ADMIN)
+        assert dearer["rate"] == 350000
+        # Taking the discount off puts the line back at its list price.
+        cleared = await update_line(chair["id"], {"discount_pct": 0}, user=ADMIN)
+        assert (cleared["rate"], cleared["discount_pct"]) == (28000, 0)
+        for bad in (101, -5):
+            with pytest.raises(HTTPException) as e:
+                await update_line(chair["id"], {"discount_pct": bad}, user=ADMIN)
+            assert e.value.status_code == 400
+    run(go())
+
+
+def test_a_line_discount_past_the_limit_needs_sign_off():
+    async def go():
+        await _quote("Furniture")
+        a = await _line("q1", description="Sofa", qty=1, rate=100000, discount_pct=45)
+        b = await _line("q1", description="Chair", qty=2, rate=10000)
+        assert (await _stored())["approval"] == ""                       # 45% is the limit, not past it
+        await update_line(a["id"], {"discount_pct": 50}, user=ADMIN)
+        ws = await server.quote_workspace("q1", user=FLOOR)
+        assert ws["quote"]["approval"] == "pending"
+        assert ws["discounts"]["over"] == [{"id": a["id"], "pct": 50}] and ws["discounts"]["limit"] == 45
+        assert ws["discounts"]["by_total"] is False
+        # Signed off at 50%: a smaller discount on that line still stands, a bigger one or another line does not.
+        await server.db.quotes.update_one({"id": "q1"}, {"$set": {"approval": "approved", "approved_by": "admin"}})
+        await update_line(a["id"], {"discount_pct": 48}, user=ADMIN)
+        assert (await _stored())["approval"] == "approved"
+        await update_line(b["id"], {"qty": 3}, user=ADMIN)                # an ordinary edit keeps the sign-off
+        assert (await _stored())["approval"] == "approved"
+        await update_line(a["id"], {"discount_pct": 55}, user=ADMIN)
+        assert (await _stored())["approval"] == "pending" and (await _stored())["approved_by"] == ""
+        await server.db.quotes.update_one({"id": "q1"}, {"$set": {"approval": "approved"}})
+        await update_line(b["id"], {"discount_pct": 60}, user=ADMIN)       # a second line past the limit
+        assert (await _stored())["approval"] == "pending"
+        # Rejected, then changed: it is asked again. Back within the limit: nothing to sign.
+        await server.db.quotes.update_one({"id": "q1"}, {"$set": {"approval": "rejected"}})
+        await update_line(b["id"], {"discount_pct": 50}, user=ADMIN)
+        assert (await _stored())["approval"] == "pending"
+        await update_line(a["id"], {"discount_pct": 40}, user=ADMIN)
+        await update_line(b["id"], {"discount_pct": 0}, user=ADMIN)
+        st = await _stored()
+        assert (st["approval"], st["line_discount_sig"]) == ("", "")
+    run(go())
+
+
+def test_the_line_discount_limit_is_the_companys_own():
+    async def go():
+        assert (await server.get_quote_settings(user=FLOOR))["line_discount_limit"] == 45
+        await _quote("Furniture")
+        a = await _line("q1", description="Sofa", qty=1, rate=100000, discount_pct=50)
+        assert (await _stored())["approval"] == "pending"
+        out = await server.put_quote_settings({"line_discount_limit": "60"}, user=ADMIN)
+        assert out["line_discount_limit"] == 60
+        await update_line(a["id"], {"qty": 1}, user=ADMIN)
+        assert (await _stored())["approval"] == ""
+        for bad in (101, -1, "lots"):
+            with pytest.raises(HTTPException) as e:
+                await server.put_quote_settings({"line_discount_limit": bad}, user=ADMIN)
+            assert e.value.status_code == 400
+        # Another company keeps its own limit.
+        assert (await server.get_quote_settings(user=OTHER))["line_discount_limit"] == 45
+    run(go())
+
+
+def test_the_whole_quotation_discount_rule_still_applies_beside_line_discounts():
+    async def go():
+        await _quote("Furniture")
+        await _line("q1", description="Sofa", qty=1, rate=100000, discount_pct=20)       # within the line limit
+        saved = await server.quote_save_total("q1", {"discount": 9000}, user=ADMIN)       # > 10% of 80,000
+        assert saved["approval"] == "pending"
+        ws = await server.quote_workspace("q1", user=ADMIN)
+        assert ws["discounts"]["by_total"] is True and ws["discounts"]["over"] == []
+        saved = await server.quote_save_total("q1", {"discount": 8000}, user=ADMIN)
+        assert saved["approval"] == ""
+    run(go())
+
+
+def test_the_furniture_quotation_prints_unit_price_amount_and_after_discount():
+    async def go():
+        await _quote("Furniture")
+        await _line("q1", description="Sofa", qty=1, rate=480000, discount_pct=30, model_no="MFWC")
+        await _line("q1", description="Chair", qty=6, rate=28000)
+        text = _pdf_text((await server.quote_pdf("q1", user=ADMIN)).body)
+        assert "After Discount" in text and "(30% off)" in text
+        flat = text.replace(",", "")
+        assert "480000" in flat and "336000" in flat          # the unit price and what it comes to
+        assert "648000" in flat and "504000" in flat          # Sub Total at list prices, then After Discount
+        # Without any line discount the catalogue prints as before: no extra column.
+        await _quote("Furniture", qid="q2")
+        await _line("q2", description="Chair", qty=6, rate=28000)
+        assert "After Discount" not in _pdf_text((await server.quote_pdf("q2", user=ADMIN)).body)
+    run(go())
+
+
+def test_doors_and_windows_prints_section_and_finish_as_on_its_quotation():
+    async def go():
+        await _quote("D&W")
+        await _line("q1", dim_unit="mm", w=2440, h=1830, qty=2, rate=2635,
+                    specs={"pattern": "2 Track 2 Shutter", "section": "CPHN REGULAR", "color_type": "Akzonobel Coating"})
+        text = _pdf_text((await server.quote_pdf("q1", user=ADMIN)).body)
+        assert "Section: CPHN REGULAR" in text and "Finish: Akzonobel Coating" in text
+        assert "Section Company:" not in text and "Color Type:" not in text
+    run(go())
+
+
+# ---------- Export: the quotation as an Excel workbook, from the same data as the PDF ----------
+
+def _sheet(body: bytes):
+    import io
+    import openpyxl
+    return openpyxl.load_workbook(io.BytesIO(body)).active
+
+
+def _cells(ws) -> list:
+    return [[v for v in row if v not in (None, "")] for row in ws.iter_rows(values_only=True)]
+
+
+def test_excel_export_carries_each_divisions_table_and_the_pdfs_totals():
+    async def go():
+        await _quote("Furniture")
+        await _line("q1", description="Sofa", qty=1, rate=480000, discount_pct=30, model_no="MFWC", specs={"colour": "Tan"})
+        await _line("q1", description="Chair", qty=6, rate=28000)
+        resp = await server.quote_xlsx_export("q1", user=ADMIN)
+        assert resp.media_type == server.XLSX_MEDIA_TYPE and resp.headers["content-disposition"].endswith('.xlsx"')
+        rows = _cells(_sheet(resp.body))
+        assert ["Sl No", "Product Picture", "Model Number", "Colour / Finish", "Description", "Unit Price", "Qty", "Amount",
+                "Disc %", "After Discount"] in rows
+        assert [1, "MFWC", "Tan", "Sofa", 480000, 1, 480000, 30, 336000] in rows       # numbers, not text
+        assert ["Sub Total", 648000] in rows and ["After Discount", 504000] in rows
+        assert ["GST @ 18%", 90720] in rows and ["TOTAL", 594720] in rows
+        assert any(r and str(r[0]).startswith("16. All disputes") for r in rows)       # the terms, numbered
+        # the rows between table and total are the PDF's own, so the two can't disagree
+        ws = await server.quote_workspace("q1", user=ADMIN)
+        preset = qt.division_preset("madio", "Furniture")
+        expect = quote_pdf.totals_rows(ws["quote"], {**ws["totals"], "list_total": ws["discounts"]["list_total"]}, preset, True)
+        assert [[label, amount] for label, amount, _ in expect if amount is not None] == \
+            [r for r in rows if r and r[0] in {label for label, _, _ in expect}]
+
+        await _quote("MAP", qid="q2")
+        await _line("q2", description="GBR wall", qty=113, rate=220, specs={"finish": "Cimento - WS", "colour": "Pending"})
+        rows = _cells(_sheet((await server.quote_xlsx_export("q2", user=ADMIN)).body))
+        assert ["Sl No", "Product Picture", "Finish", "Description", "Rate (₹/Sft)", "Area (Sft)", "Amount (₹)"] in rows
+        assert [1, "Cimento - WS\nColour code: Pending", "GBR wall", 220, 113, 24860] in rows
+        # the GST is a rupee amount and the grand total includes it (24,860 + 18% = 29,334.8, rounded to the rupee)
+        assert ["Total Before GST", 24860] in rows and ["GST (18%)", 4474.8] in rows
+        assert ["GRAND TOTAL (INCL. GST)", 29335] in rows
+
+        await _quote("D&W", qid="q3")
+        await _line("q3", dim_unit="mm", w=2440, h=1830, qty=2, rate=2635, specs={"pattern": "2 Track 2 Shutter"})
+        sheet = _sheet((await server.quote_xlsx_export("q3", user=ADMIN)).body)
+        rows = _cells(sheet)
+        assert rows[0] == [] and rows[1] == ["|| Shree Ganeshaya Namah ||"] and sheet.page_setup.orientation == "landscape"
+        assert ["S.No", "Typology", "Description of Goods", "Width (mm)", "Height (mm)", "Sft", "Qty", "Total Sft",
+                "Rate (₹/Sft)", "Amount (₹)"] in rows
+        assert ["NET AMOUNT PAYABLE (₹)", 308500] in rows
+    run(go())
+
+
+def test_excel_export_keeps_the_pdfs_access_rules_and_hides_landing_prices():
+    async def go():
+        await _quote("D&W")
+        await _line("q1", dim_unit="mm", w=1800, h=1200, qty=1, cost_rate=1075, rate_auto=True)
+        body = (await server.quote_xlsx_export("q1", user=ADMIN)).body
+        flat = [v for row in _cells(_sheet(body)) for v in row]
+        assert 1720 in flat and 1075 not in flat                    # the customer rate; never the MFG rate
+        with pytest.raises(HTTPException) as e:                     # another company's quotation
+            await server.quote_xlsx_export("q1", user=OTHER)
+        assert e.value.status_code == 404
+    run(go())
+
+
+def test_excel_export_places_a_lines_picture():
+    import base64
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 30), (200, 30, 30)).save(buf, format="PNG")
+    src = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+    async def go():
+        await _quote("Furniture")
+        await _line("q1", description="Sofa", qty=1, rate=1000, image_url=src)
+        await _line("q1", description="No picture", qty=1, rate=1000)
+        sheet = _sheet((await server.quote_xlsx_export("q1", user=ADMIN)).body)
+        assert len(sheet._images) == 2                  # the product picture, and the division logo at the top
+    run(go())
+
+
+def test_map_older_quotation_terms_agree_with_the_new_totals_and_excel_carries_the_logo():
+    """An older MAP quotation still holds "the amount above is before GST": it prints as included now; the
+    workbook has the division logo at the top (it had none)."""
+    old = "GST (12%) is extra and will be added to the invoice: the amount above is before GST."
+    preset = qt.division_preset("madio", "MAP")
+    assert quote_pdf.print_terms(["Area includes wastage.", old], preset) == [
+        "Area includes wastage.", "GST (12%) is shown above and included in the grand total."]
+    assert quote_pdf.print_terms([old], qt.division_preset("madio", "Furniture")) == [old]      # other divisions untouched
+    import quote_xlsx
+    from io import BytesIO
+    import openpyxl
+    wb = openpyxl.load_workbook(BytesIO(quote_xlsx.render(
+        quote={"quote_no": "AF-1", "customer": "ZZ"}, lines=[], totals={"subtotal": 0, "before_tax": 0, "tax_total": 0},
+        summary={}, preset=preset, office={}, customer=None, tenant_id="madio", terms=[])))
+    assert len(wb.active._images) == 1

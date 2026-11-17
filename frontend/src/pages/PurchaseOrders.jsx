@@ -6,9 +6,13 @@ import { downloadPdf } from "@/lib/pdf";
 import api, { formatApiError } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
-import { X, Plus, Trash2, FileText, ScanText, Loader2, PackageCheck, Receipt } from "lucide-react";
+import { X, Plus, Trash2, FileText, ScanText, Loader2, PackageCheck, Receipt, Upload, ShieldCheck } from "lucide-react";
+import SortTh from "@/components/SortTh";
+import useTableSort from "@/hooks/useTableSort";
 import ReceiveGoodsDialog from "@/components/purchasing/ReceiveGoodsDialog";
 import PoInvoiceDialog from "@/components/purchasing/PoInvoiceDialog";
+import PoImportDialog from "@/components/purchasing/PoImportDialog";
+import ApprovalBar from "@/components/ApprovalBar";
 import { toast } from "sonner";
 import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
@@ -54,8 +58,13 @@ async function openPoPdf(po) {
   }
 }
 
+// Heading clicks (useTableSort): dates, numbers and amounts start newest / biggest first.
+const PO_SORT = { po_no: { first: "desc" }, date: { first: "desc" }, subtotal: { first: "desc" }, tax_total: { first: "desc" }, grand_total: { first: "desc" } };
+
 export default function PurchaseOrders() {
-  const { canAccess, canDo, canSeeCost } = useAuth();
+  const { user, canAccess, canDo, canSeeCost } = useAuth();
+  const [showImport, setShowImport] = useState(false);
+  const [nextNo, setNextNo] = useState("");
   const [rows, setRows] = useState([]);
   const [vendors, setVendors] = useState([]);
   const [projects, setProjects] = useState([]);
@@ -77,8 +86,10 @@ export default function PurchaseOrders() {
   const empty = {
     date: todayIST(), vendor_id: "", project_id: "", sale_id: "",
     payment_terms: "", delivery_address: "", expected_date: todayIST(), status: "Draft",
+    po_no: "",                // an administrator may type the number of an order raised outside the CRM
     remarks: "", line_items: [emptyLine()],
     billing_pct: 50,          // half billing is the usual case (docs/PURCHASE_RECEIPT.md); 100 = fully billed
+    extra_costs: [], cost_split: "value",
   };
   const [form, setForm] = useState(empty);
 
@@ -109,14 +120,21 @@ export default function PurchaseOrders() {
         (r.vendor_code || "").toLowerCase().includes(q))
     ));
   }, [rows, fStatus, search, applyColumns]);
+  const sorter = useTableSort("po", PO_SORT);
+  const sorted = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
 
   const totals = totalsOf(form.line_items || []);
   // Half billing: the vendor bills `billing_pct` %, the rest is paid in cash (server-computed on save, lc.po_cash_part).
   const billing = +form.billing_pct || 100;
   const cashPart = canSeeCost && billing > 0 && billing < 100 ? +(totals.subtotal * (100 / billing - 1)).toFixed(2) : 0;
+  const extraTotal = canSeeCost ? +(form.extra_costs || []).reduce((a, c) => a + Math.max(+c.amount || 0, 0), 0).toFixed(2) : 0;
   const editingPo = editingId ? rows.find((r) => r.id === editingId) : null;
+  const [signing, setSigning] = useState(false);
 
-  const openNew = () => { setForm(empty); setEditingId(null); setReadNote(null); setShow(true); };
+  const loadNextNo = () => {
+    if (user?.role === "admin") api.get("/purchase-orders/next-number", { skipCache: true }).then(({ data }) => setNextNo(data.next)).catch(() => setNextNo(""));
+  };
+  const openNew = () => { loadNextNo(); setForm(empty); setEditingId(null); setReadNote(null); setShow(true); };
 
   // A vendor's PO / proforma / invoice (PDF or photo) → a new PO form filled for review; saved only by "Create".
   // docs/PO_READER.md
@@ -128,6 +146,7 @@ export default function PurchaseOrders() {
       fd.append("file", file);
       const { data } = await api.post("/purchase-orders/read", fd, { timeout: 180000 });
       const lines = data.po.line_items || [];
+      loadNextNo();
       setForm({ ...empty, ...data.po, expected_date: empty.expected_date, line_items: lines.length ? lines : [emptyLine()] });
       setEditingId(null);
       setReadNote({ file: data.file_name || file.name, source: data.source, vendor: data.vendor, ...data.draft });
@@ -146,6 +165,7 @@ export default function PurchaseOrders() {
       remarks: po.remarks || "",
       line_items: (po.line_items || []).length ? po.line_items : [emptyLine()],
       billing_pct: po.billing_pct ?? 100,
+      extra_costs: po.extra_costs || [], cost_split: po.cost_split || "value",
     });
     setEditingId(po.id);
     setReadNote(null);
@@ -155,6 +175,9 @@ export default function PurchaseOrders() {
     setShow(true);
   };
 
+  const setExtra = (i, key, value) => setForm((f) => ({
+    ...f, extra_costs: (f.extra_costs || []).map((c, idx) => (idx === i ? { ...c, [key]: value } : c)),
+  }));
   const setLine = (i, key, value) => setForm((f) => ({
     ...f, line_items: f.line_items.map((l, idx) => (idx === i ? { ...l, [key]: value } : l)),
   }));
@@ -198,6 +221,20 @@ export default function PurchaseOrders() {
     } finally { setSaving(false); }
   };
 
+  // Sign-off on a PO above the approval limit (the server's fixed rule, not an approval process): until it is
+  // approved the PO can be saved as Draft but not Issued.
+  const signOff = async (approved) => {
+    if (!editingId || signing) return;
+    setSigning(true);
+    try {
+      await api.post(`/purchase-orders/${editingId}/approve`, { approved });
+      toast.success(approved ? "Approved. Set the status to Issued and save." : "Rejected");
+      await load();
+    } catch (e) {
+      toast.error(formatApiError(e.response?.data?.detail) || "Couldn't save the sign-off");
+    } finally { setSigning(false); }
+  };
+
   const remove = async () => {
     if (!editingId) return;
     if (!window.confirm("Delete this purchase order? This cannot be undone.")) return;
@@ -219,6 +256,12 @@ export default function PurchaseOrders() {
         addLabel="New PO"
         actions={canDo("inventory", "create") && (
           <>
+            {user?.role === "admin" && (
+              <button type="button" onClick={() => setShowImport(true)} className="btn-ghost text-sm" data-testid="po-import-open"
+                title="Add the purchase orders in MADIO's Purchase Order book">
+                <Upload size={15} /><span className="hidden sm:inline">Import from book</span>
+              </button>
+            )}
             <button type="button" onClick={() => fileRef.current?.click()} disabled={reading}
               className="btn-ghost text-sm disabled:opacity-60" data-testid="po-read-document"
               title="Upload the vendor's PO, proforma or invoice (PDF, Excel or photo) to fill a new PO">
@@ -252,19 +295,19 @@ export default function PurchaseOrders() {
             <table className="w-full text-sm">
               <thead className="bg-[var(--surface-2)]">
                 <tr className="text-[11px] uppercase tracking-wider text-[var(--ink-3)]">
-                  <th className="text-left font-semibold px-4 py-2.5">PO #</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Date</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Vendor</th>
+                  <SortTh sorter={sorter} k="po_no" className="text-left font-semibold px-4 py-2.5">PO #</SortTh>
+                  <SortTh sorter={sorter} k="date" className="text-left font-semibold px-4 py-2.5">Date</SortTh>
+                  <SortTh sorter={sorter} k="vendor_name" className="text-left font-semibold px-4 py-2.5">Vendor</SortTh>
                   <th className="text-left font-semibold px-4 py-2.5">Project</th>
-                  <th className="text-right font-semibold px-4 py-2.5">Subtotal</th>
-                  <th className="text-right font-semibold px-4 py-2.5">GST</th>
-                  <th className="text-right font-semibold px-4 py-2.5">Total</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Status</th>
+                  <SortTh sorter={sorter} k="subtotal" right className="text-right font-semibold px-4 py-2.5">Subtotal</SortTh>
+                  <SortTh sorter={sorter} k="tax_total" right className="text-right font-semibold px-4 py-2.5">GST</SortTh>
+                  <SortTh sorter={sorter} k="grand_total" right className="text-right font-semibold px-4 py-2.5">Total</SortTh>
+                  <SortTh sorter={sorter} k="status" className="text-left font-semibold px-4 py-2.5">Status</SortTh>
                   <th className="w-12"></th>
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((po) => (
+                {sorted.map((po) => (
                   <tr key={po.id} onClick={() => openEdit(po)}
                     className="border-t border-[var(--border-light)] hover:bg-[var(--surface-2)]/50 cursor-pointer"
                     data-testid={`po-${po.id}`}>
@@ -279,6 +322,11 @@ export default function PurchaseOrders() {
                     <td className="px-4 py-3 text-right font-mono font-semibold">{inrFull(po.grand_total)}</td>
                     <td className="px-4 py-3">
                       <StageBadge stage={po.status} />
+                      {po.approval === "pending" && (
+                        <span className="ml-1 inline-flex items-center gap-0.5 text-[10px] text-amber-700" title="Above the sign-off limit: open it to approve" data-testid={`po-needs-signoff-${po.id}`}>
+                          <ShieldCheck size={11} /> needs sign-off
+                        </span>
+                      )}
                       {po.vendor_invoices?.length > 0 && (
                         <span className="ml-1 inline-flex items-center gap-0.5 text-[10px] text-emerald-700" title="Vendor invoice attached">
                           <Receipt size={11} /> invoice
@@ -306,6 +354,7 @@ export default function PurchaseOrders() {
         </div>
       </div>
 
+      {showImport && <PoImportDialog onClose={() => setShowImport(false)} onDone={load} />}
       {show && (
         <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => setShow(false)}>
           <div className="bg-white rounded-xl border w-full max-w-4xl max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
@@ -317,6 +366,37 @@ export default function PurchaseOrders() {
             </div>
 
             <div className="p-5 space-y-4">
+              {editingPo && ["pending", "rejected"].includes(editingPo.approval) && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 flex flex-wrap items-center gap-3" data-testid="po-signoff">
+                  <ShieldCheck size={18} className="shrink-0" />
+                  <div className="flex-1 min-w-[14rem]">
+                    <div className="font-semibold">
+                      {editingPo.approval === "rejected" ? "Sign-off was refused" : "Needs sign-off before it can be issued"}
+                    </div>
+                    <div className="text-xs">
+                      This order is {inrFull(editingPo.payable_total ?? editingPo.grand_total)}, above the sign-off limit. It can stay
+                      a Draft. Once it is approved, set the status to Issued and save.
+                      {!canDo("inventory", "approve") && " Ask an administrator or the accountant to approve it."}
+                    </div>
+                  </div>
+                  {canDo("inventory", "approve") && (
+                    <>
+                      <button type="button" className="btn-primary text-sm disabled:opacity-60" disabled={signing} onClick={() => signOff(true)} data-testid="po-approve">
+                        {signing ? "Saving…" : "Approve"}
+                      </button>
+                      {editingPo.approval === "pending" && (
+                        <button type="button" className="btn-ghost text-sm text-red-700" disabled={signing} onClick={() => signOff(false)} data-testid="po-reject">Reject</button>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+              {editingPo?.approval === "approved" && (
+                <div className="text-xs text-emerald-700 flex items-center gap-1.5" data-testid="po-signed-off">
+                  <ShieldCheck size={14} /> Signed off{editingPo.approved_by ? ` by ${editingPo.approved_by}` : ""}
+                </div>
+              )}
+              {editingId && <ApprovalBar entity="purchase_order" recordId={editingId} />}
               {readNote && !editingId && (
                 <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900" data-testid="po-read-note">
                   <div className="font-semibold">
@@ -335,6 +415,15 @@ export default function PurchaseOrders() {
                   {(readNote.notes || []).length > 0 && (
                     <ul className="text-xs mt-1 list-disc pl-4">{readNote.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>
                   )}
+                </div>
+              )}
+              {user?.role === "admin" && !editingId && (
+                <div data-testid="po-number-field">
+                  <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1" htmlFor="po-no-input">PO number</label>
+                  <input id="po-no-input" value={form.po_no || ""} onChange={(e) => setForm({ ...form, po_no: e.target.value })}
+                    placeholder={nextNo ? `Leave blank for ${nextNo}` : "Leave blank for the next number"}
+                    className="w-full px-3 py-2 text-sm border border-[var(--border)] rounded-lg font-mono" data-testid="po-no-input" />
+                  <p className="text-xs text-[var(--ink-3)] mt-1">Only for an order that already has its own number (for example AF/26-27/213). It must not exist yet.</p>
                 </div>
               )}
               <div className="grid grid-cols-2 gap-4">
@@ -431,6 +520,45 @@ export default function PurchaseOrders() {
                     </div>
                   </div>
                 )}
+                {canSeeCost && (
+                  <div className="col-span-2" data-testid="po-extra-costs">
+                    <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">
+                      Other costs of getting the goods here
+                    </label>
+                    <div className="space-y-1.5">
+                      {(form.extra_costs || []).map((c, i) => (
+                        <div key={i} className="flex items-center gap-2">
+                          <input value={c.label} onChange={(e) => setExtra(i, "label", e.target.value)} placeholder="Transport, unloading, packing…"
+                            aria-label={`Extra cost ${i + 1}`} className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-white text-sm"
+                            data-testid={`po-extra-label-${i}`} />
+                          <input type="number" min="0" value={c.amount} onChange={(e) => setExtra(i, "amount", parseFloat(e.target.value) || 0)}
+                            aria-label={`Extra cost ${i + 1} amount`} className="w-28 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-white text-sm text-right font-mono"
+                            data-testid={`po-extra-amount-${i}`} />
+                          <button type="button" className="p-1 rounded hover:bg-red-50 text-red-600" aria-label={`Remove extra cost ${i + 1}`}
+                            onClick={() => setForm((f) => ({ ...f, extra_costs: f.extra_costs.filter((_, j) => j !== i) }))}><Trash2 size={13} /></button>
+                        </div>
+                      ))}
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button type="button" className="btn-ghost text-xs" data-testid="po-extra-add"
+                          onClick={() => setForm((f) => ({ ...f, extra_costs: [...(f.extra_costs || []), { label: "", amount: 0 }] }))}>
+                          + Add a cost
+                        </button>
+                        <label className="text-xs text-[var(--ink-3)] flex items-center gap-1.5">Spread over the products by
+                          <select value={form.cost_split || "value"} onChange={(e) => setForm({ ...form, cost_split: e.target.value })}
+                            className="px-2 py-1 rounded border border-[var(--border)] bg-white text-xs" data-testid="po-cost-split">
+                            <option value="value">their value</option>
+                            <option value="qty">quantity</option>
+                            <option value="equal">equally per line</option>
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-[var(--ink-3)] mt-1">
+                      Counted in each stock item's landing cost with any line marked as a charge. They don't change this PO's total or what is
+                      owed to the vendor: pay and book them as usual (Money requests).
+                    </div>
+                  </div>
+                )}
                 <div>
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Status</label>
                   <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}
@@ -471,6 +599,13 @@ export default function PurchaseOrders() {
                               {l.thumb && <img src={l.thumb} alt="" className="w-9 h-9 rounded object-cover shrink-0" data-testid={`po-line-thumb-${i}`} />}
                               <LineInput v={l.description} oc={(v) => setLine(i, "description", v)} testId={`po-line-desc-${i}`} />
                             </div>
+                            {canSeeCost && (
+                              <label className="mt-0.5 ml-1 inline-flex items-center gap-1 text-[11px] text-[var(--ink-3)] cursor-pointer"
+                                title="Transport, packing, loading… billed by the vendor: not stock; its cost is spread over the products">
+                                <input type="checkbox" checked={!!l.is_charge} onChange={(e) => setLine(i, "is_charge", e.target.checked)}
+                                  data-testid={`po-line-charge-${i}`} /> Charge, spread over the products
+                              </label>
+                            )}
                           </td>
                           <td className="p-1"><LineInput v={l.hsn} oc={(v) => setLine(i, "hsn", v)} testId={`po-line-hsn-${i}`} /></td>
                           <td className="p-1"><LineInput t="number" right v={l.qty} oc={(v) => setLine(i, "qty", parseFloat(v) || 0)} /></td>
@@ -519,6 +654,12 @@ export default function PurchaseOrders() {
                         <span>Real cost before GST</span><span className="font-mono" data-testid="po-landing-total">{inrFull(totals.subtotal + cashPart)}</span>
                       </div>
                     </>
+                  )}
+                  {canSeeCost && extraTotal > 0 && (
+                    <div className="flex justify-between text-[var(--ink-3)] text-xs" data-testid="po-stock-cost">
+                      <span>Stock cost, with {inrFull(extraTotal)} other costs</span>
+                      <span className="font-mono">{inrFull(totals.subtotal + cashPart + extraTotal)}</span>
+                    </div>
                   )}
                   <div className="text-[10px] text-[var(--ink-3)] pt-1">Recalculated server-side on save.</div>
                 </div>

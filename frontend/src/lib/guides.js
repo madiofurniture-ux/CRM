@@ -1,11 +1,14 @@
 // Guidance for the team (docs/GUIDANCE.md): the Start here task cards, the Help panel's steps for each screen, and the
 // "Show me" walkthroughs that point at the real buttons. Plain, short English; one action per step.
 //
+// PATHS     "Your first week" for each kind of person (sales, manager, accounts, reception, store, admin, staff):
+//           the TASKS to learn, in order, in stages. `guideRole` picks the path from what the person can open.
 // TASKS     what someone wants to get done, in the order a sales day runs. `perm` is the page grant it needs
 //           (canAccess); `tour` names a walkthrough in TOURS.
 // SCREENS   matched to the current address (first match wins; `match` is a path prefix, `exact` for "/").
 // TOURS     steps: `to` (open this screen first), `target` (a CSS selector on the real screen), `text`, and
 //           `waitClick` (the person taps the highlighted button to go on, e.g. one that opens a form).
+// A task may also carry `adminOnly` (setup jobs) or `grant` (a Role module needed on top of `perm`, for pages open to all).
 
 const ADD = '[data-testid="topbar-add-btn"]';
 
@@ -72,7 +75,7 @@ export const TASKS = [
     id: "call", title: "Write down a phone call", blurb: "Every call in or out, so nothing is forgotten.",
     perm: "calls", to: "/calls", tour: "call",
     steps: [
-      "Open Call Log.",
+      "Open Leads, then Call Log on the strip under the title.",
       "Type the phone number. If the person is in the CRM, their name comes up.",
       "Tap what happened (answered, no answer, call back…).",
       "Add a short note and tap Save.",
@@ -119,7 +122,7 @@ export const TASKS = [
   },
   {
     id: "payment", title: "Record a customer payment", blurb: "Money received against an order or invoice.",
-    perm: "finance-payments", to: "/payments",
+    perm: "finance-payments", grant: ["invoice-gen"], to: "/payments",
     steps: [
       "Open Payments & Tax Invoices.",
       "Tap “Record Payment”.",
@@ -136,6 +139,144 @@ export const TASKS = [
       "Tap “Attach invoice” and choose the vendor's invoice (PDF, Excel or a photo).",
       "Look at the rows marked “Different”, “Not on invoice” or “Not on PO”.",
       "Tick only the changes the PO should take, then tap “Attach invoice to PO”.",
+    ],
+  },
+  {
+    id: "approve", title: "Approve or reject a request", blurb: "When someone sends you a quotation, order or lead for sign-off.",
+    perm: "approvals", to: "/items-to-approve", tour: "approve",
+    steps: [
+      "Open Items to Approve (under People, or the Approval bar on the record itself).",
+      "“Waiting for me” lists what needs your decision. Open one to see who sent it and why.",
+      "Look at the record (tap its name). A yellow note means it was edited after it was sent.",
+      "Tap Approve, or write the reason and tap Reject (a reason is needed to reject).",
+      "It moves to the next person, or finishes and does what the company set up (for example, moves the stage).",
+    ],
+  },
+  {
+    id: "send-approval", title: "Send something for approval", blurb: "Big discount, large order: get a sign-off before it goes out.",
+    perm: "quotes", to: "/quotes",
+    steps: [
+      "Open the lead, quotation or purchase order.",
+      "Find the Approval bar and tap “Send for approval” (it shows only when a process fits this record).",
+      "Add a note for the approvers if it helps, then tap Send.",
+      "Follow it under Items to Approve → “I sent”. Sent by mistake? Tap “Take it back” while it is waiting.",
+    ],
+  },
+  {
+    id: "team-day", title: "See and plan the team's day", blurb: "Who is doing what, hour by hour. Move work by dragging it.",
+    perm: "tasks", to: "/work-schedule",
+    steps: [
+      "Open Work Scheduler.",
+      "Pick a day, or tap Week for Monday to Sunday.",
+      "Drag a task to another person or hour to move it. Tap an empty hour to give someone a task.",
+      "“Still open from earlier days” lists unfinished work to plan again.",
+    ],
+  },
+  {
+    id: "sales-tracker", title: "See how the team is selling", blurb: "Targets, deals, lost reasons and what is going cold, by division.",
+    perm: "analytics", to: "/sales-tracker",
+    steps: [
+      "Open Sales Tracker (Insights).",
+      "Pick the division and the period.",
+      "Look at deals by stage and the reasons deals were lost.",
+      "For deals going quiet, open Lead Follow-ups → Going cold, and ask the owner to call.",
+    ],
+  },
+  {
+    id: "accounts-desk", title: "Start the day at the Accounts Desk", blurb: "What is due, what came in and what is waiting for you.",
+    perm: "invoice-gen", to: "/accounts",
+    steps: [
+      "Open Accounts Desk.",
+      "Check “Waiting on you” first: money requests to approve and invoices to issue.",
+      "Then payments due and overdue balances.",
+      "Tap any line to open it.",
+    ],
+  },
+  {
+    id: "money-request", title: "Ask for money, or pay a request", blurb: "Expenses and advances, paid out of a Cashbook wallet.",
+    perm: "expenses", to: "/money-requests",
+    steps: [
+      "Open Money Requests.",
+      "Tap New request: what it is for, the amount and who should approve.",
+      "The approver approves it; accounts pay it from a wallet and it shows in the Cashbook.",
+    ],
+  },
+  {
+    id: "goods-in", title: "Receive goods from a vendor", blurb: "From “expected” to “in stock”, step by step.",
+    perm: "inventory", to: "/goods-receipts",
+    steps: [
+      "Open Goods Receipts.",
+      "When the goods come, tap “Goods arrived”.",
+      "Count them and look for damage, then tap “Checked” and write down anything wrong.",
+      "Tap “Receive goods” to put each item into stock.",
+    ],
+  },
+  {
+    id: "stock-count", title: "Count the stock", blurb: "Check the shelves against the CRM. Someone else approves the result.",
+    perm: "inventory", to: "/stock-counts",
+    steps: [
+      "Open Stock Counts and tap “New count”: pick a floor or a category.",
+      "Walk the floor and type how many you find of each item.",
+      "Tap “Send for approval”. The approver checks the differences.",
+    ],
+  },
+  {
+    id: "delivery", title: "Send goods to a customer", blurb: "A delivery challan: what went out, in which vehicle, who received it.",
+    perm: "sales", to: "/delivery-challans",
+    steps: [
+      "Open Delivery Challans and start one against the customer's order.",
+      "Enter how many of each item goes out (partial deliveries are fine).",
+      "Tap Dispatched: add the vehicle and driver. Share the link on WhatsApp.",
+      "When it arrives, tap Delivered and add who received it and a photo of the signed copy.",
+    ],
+  },
+  {
+    id: "roles", adminOnly: true, title: "Give people the right access", blurb: "Every person needs a Role; the Role decides what they can open and do.",
+    perm: "roles", to: "/admin/roles",
+    steps: [
+      "Open Role Manager.",
+      "For each Role, tick what it may view, create, edit, delete, approve or export.",
+      "Set the reach: own records, the team's, or all. Limit a Role to one or more divisions if needed.",
+      "Give each person their Role on their card. No Role means no access.",
+    ],
+  },
+  {
+    id: "staff-import", adminOnly: true, title: "Load staff from the Employee Data sheet", blurb: "Details, Roles and logins for everyone in one go.",
+    perm: "staff-import", to: "/admin/staff-import",
+    steps: [
+      "Open Staff import and choose the Employee Data sheet.",
+      "Check the preview: who matches an account, which Role each designation gets, who needs a login.",
+      "Tick what to save, then tap Save. Copy the one-time passwords and hand them out privately.",
+    ],
+  },
+  {
+    id: "data-check", adminOnly: true, title: "Check the data is connected", blurb: "Leads, walk-ins and architects tied to the right customers.",
+    perm: "data-check", to: "/admin/data-check",
+    steps: [
+      "Open Data check.",
+      "Read what it found; it only fills links that are empty and certain.",
+      "Tap Fix to apply, and run it again after any big data load.",
+    ],
+  },
+  {
+    id: "approval-process", adminOnly: true, title: "Set up an approval", blurb: "“A quotation over ₹5,00,000 needs the sales manager, then you.”",
+    perm: "flows", to: "/admin/flows",
+    steps: [
+      "Open Flows and choose the Approval processes tab.",
+      "Tap “New approval process”: name it and choose what it approves (quotation, order, lead…).",
+      "Add the entry conditions (for example Total ≥ 500000) and the approval steps, in order.",
+      "Choose what happens when it is approved (for example move to a stage) and when it is rejected.",
+      "Switch it on. People then see “Send for approval” on those records.",
+    ],
+  },
+  {
+    id: "flow", adminOnly: true, title: "Automate a repeated job", blurb: "When something happens, do the follow-up automatically.",
+    perm: "flows", to: "/admin/flows",
+    steps: [
+      "Open Flows and tap “New flow”, or start from one of the examples.",
+      "Choose when it runs (a record is created, changes stage, a date comes up…) and any conditions.",
+      "Add steps: create a task, alert someone, set a field, move the stage, update the customer, take turns assigning, or a Decision (if / else).",
+      "Use “Test on a record” to see what it would do, then switch it on. The Run log shows what happened.",
     ],
   },
 ];
@@ -215,6 +356,22 @@ export const SCREENS = [
   { match: "/purchase-orders", title: "Purchase Orders", task: "vendor-invoice",
     tips: ["“Read vendor document” turns a vendor's quotation or proforma into a new PO.",
            "“Attach invoice” checks the vendor's invoice against a PO you already have."] },
+  { match: "/items-to-approve", title: "Items to Approve", task: "approve",
+    tips: ["Sent something by mistake? Under “I sent”, tap “Take it back” while it is still waiting.",
+           "“All” shows everything you were part of; an administrator sees the whole company.",
+           "Each request you are asked to decide also shows as a task on your Daily Planner."] },
+  { match: "/admin/flows", title: "Flows",
+    what: "Automations and approvals your company builds itself: when something happens, do the follow-up for you.",
+    steps: ["Flows tab: tap “New flow”, or start from an example.", "Approval processes tab: build a sign-off chain for quotations, orders, leads…",
+            "Run log tab: what each flow did, step by step."],
+    tips: ["Use “Test on a record” before you switch a flow on.", "A flow that messages customers asks you to confirm before it goes live."] },
+  { match: "/admin/roles", title: "Role Manager", task: "roles" },
+  { match: "/admin/staff-import", title: "Staff import", task: "staff-import" },
+  { match: "/admin/data-check", title: "Data check", task: "data-check" },
+  { match: "/sales-tracker", title: "Sales Tracker", task: "sales-tracker" },
+  { match: "/money-requests", title: "Money Requests", task: "money-request" },
+  { match: "/accounts", title: "Accounts Desk", task: "accounts-desk" },
+  { match: "/delivery-challans", title: "Delivery Challans", task: "delivery" },
   { match: "/sales", title: "Sales Register",
     what: "Orders the customers confirmed.",
     steps: ["Open an order to see its items, payments and delivery.", "Use Delivery Challans when goods go out."] },
@@ -256,6 +413,11 @@ export const TOURS = {
     { to: "/attendance", target: '[data-testid="geofence-verdict"]', text: "This shows whether you are inside the showroom area. Allow location if the phone asks." },
     { target: '[data-testid="att-checkin"]', text: "Tap “Punch Check-In” when you arrive. Come back to check out before you leave." },
   ],
+  approve: [
+    { to: "/items-to-approve", target: '[data-testid="approvals-tab-waiting"]', text: "Requests waiting for your decision are here. Open one to see who sent it and why." },
+    { target: '[data-testid="approvals-tab-submitted"]', text: "What you sent for approval is here: follow it, or take it back while it is waiting." },
+    { target: '[data-testid="approvals-page"]', text: "Each request shows its history. Approve it, or write the reason and reject it." },
+  ],
   task: [
     { to: "/tasks", target: ADD, text: "Tap “New Task”.", waitClick: true },
     { target: '[data-testid="task-title"]', text: "Write what needs doing." },
@@ -263,7 +425,105 @@ export const TOURS = {
   ],
 };
 
+/** How the screen is laid out, for the "Find your way around" card on Start here. */
+export const LAYOUT = [
+  ["Top left: the nine dots", "App Launcher. Tap it to switch between Sales, Finance, Delivery, Stock, People, Insights and Setup."],
+  ["Along the top: tabs", "The screens of the app you are in. On a phone, slide the tabs sideways."],
+  ["Under a screen's title: the strip", "More screens for the same job. Leads has Follow-ups and Call Log; Quotes has the Pipeline board, Follow-ups and Quote Builder; Customers has Architects; Daily Planner has Tasks, Meetings and Team."],
+  ["Top middle: search", "Type a name or phone number (or press Ctrl + K) to find a customer, lead, quotation or project."],
+  ["Top right: bell and your letter", "Reminders for timed tasks and meetings; your account, other devices and sign out."],
+  ["Help button on every screen", "Says what the screen is for, the steps, and “Show me on this screen”."],
+  ["People → Items to Approve", "Records waiting for your decision, and the ones you sent for approval."],
+];
+
+/**
+ * "Your first week" for each kind of person. Stages hold TASKS ids in the order to learn them; a task the person can't
+ * open (no grant) is left out, so the same path fits a Role with fewer or more modules.
+ */
+export const PATHS = [
+  { id: "sales", label: "Sales", who: "Sales Executive, Associate",
+    intro: "You bring customers in, follow them up and make quotations. Start with the first four.",
+    stages: [
+      { title: "Day 1", tasks: ["checkin", "walkin", "lead", "call"] },
+      { title: "First week", tasks: ["quote", "storewalk", "followups", "task"] },
+      { title: "When you are ready", tasks: ["customer", "catalogue", "send-approval", "approve"] },
+    ],
+    habits: ["Type the phone number first: it finds a customer who is already in the CRM.", "Give every lead a follow-up date.",
+      "Link the customer to every quotation.", "Check in when you arrive, check out when you leave."] },
+  { id: "manager", label: "Manager", who: "Manager, team lead",
+    intro: "You decide what your team sends you, and keep the team's day moving.",
+    stages: [
+      { title: "Day 1", tasks: ["checkin", "approve", "team-day"] },
+      { title: "First week", tasks: ["sales-tracker", "followups", "task"] },
+      { title: "When you are ready", tasks: ["quote", "customer", "send-approval"] },
+    ],
+    habits: ["Clear Items to Approve first thing: people are waiting on you.", "Look for deals going quiet and ask the owner to call.",
+      "Check in when you arrive, check out when you leave."] },
+  { id: "accounts", label: "Accounts", who: "Accountant, Finance Executive",
+    intro: "You record the money: receipts, vendor bills, requests and the cashbook.",
+    stages: [
+      { title: "Day 1", tasks: ["checkin", "accounts-desk", "payment"] },
+      { title: "First week", tasks: ["money-request", "vendor-invoice", "approve"] },
+      { title: "When you are ready", tasks: ["task", "customer"] },
+    ],
+    habits: ["Record every receipt the day it comes, with its reference number.", "Check “Waiting on you” on the Accounts Desk first.",
+      "Check in when you arrive, check out when you leave."] },
+  { id: "reception", label: "Reception", who: "Receptionist",
+    intro: "You are the first person a customer meets: write everyone down.",
+    stages: [
+      { title: "Day 1", tasks: ["checkin", "walkin", "call"] },
+      { title: "First week", tasks: ["task", "customer", "lead"] },
+    ],
+    habits: ["Log every walk-in, even if they only look around.", "Type the phone number first.", "Write down missed calls too.",
+      "Check in when you arrive, check out when you leave."] },
+  { id: "store", label: "Store and delivery", who: "Store keeper, delivery",
+    intro: "You receive what vendors send, keep the count right and send goods out.",
+    stages: [
+      { title: "Day 1", tasks: ["checkin", "goods-in", "stock-count"] },
+      { title: "First week", tasks: ["delivery", "vendor-invoice", "task"] },
+    ],
+    habits: ["Count and check goods before you tap Received.", "Write down anything damaged or short.",
+      "Check in when you arrive, check out when you leave."] },
+  { id: "admin", label: "Administrator", who: "Owner, administrator",
+    intro: "You decide who can do what, and how the company's rules run.",
+    stages: [
+      { title: "Day 1", tasks: ["roles", "staff-import", "data-check"] },
+      { title: "First week", tasks: ["approval-process", "flow", "approve"] },
+      { title: "When you are ready", tasks: ["sales-tracker", "team-day", "customer"] },
+    ],
+    habits: ["Every person needs a Role: no Role means no access.", "Test a flow on one record before you switch it on.",
+      "Run Data check after any big data load."] },
+  { id: "staff", label: "Everyone else", who: "Anyone",
+    intro: "The basics every person in the company uses.",
+    stages: [{ title: "Day 1", tasks: ["checkin", "task", "customer", "approve"] }],
+    habits: ["Check in when you arrive, check out when you leave.", "Give a task a time to get a reminder."] },
+];
+
+export const pathById = (id) => PATHS.find((p) => p.id === id) || PATHS[PATHS.length - 1];
+
+/**
+ * Which path fits this person, from what they can open (Roles are the company's own, so names don't decide it).
+ * `can` = { access(pageOrPages), act(module, action) } from AuthContext.
+ */
+export function guideRole(user, can) {
+  if (!user) return "staff";
+  if (user.role === "admin") return "admin";
+  const sells = can.access(["leads", "quotes"]);
+  const money = can.access(["invoice-gen", "cashbook"]);      // Role modules only: other money pages are open to all
+  if (user.role === "accountant" || (money && !sells)) return "accounts";
+  if (sells && (can.act("quotes", "approve") || can.act("leads", "approve"))) return "manager";
+  if (sells) return "sales";
+  if (can.access(["visitors", "calls"])) return "reception";
+  if (can.access("inventory")) return "store";
+  return "staff";
+}
+
 export const taskById = (id) => TASKS.find((t) => t.id === id);
+
+/** Can this person do the task? Its page grant, the Role module it really needs (`grant`, for pages open to all), and
+ * administrator-only setup tasks. */
+export const taskAvailable = (t, user, canAccess) =>
+  !!t && (!t.adminOnly || user?.role === "admin") && canAccess(t.perm) && (!t.grant || canAccess(t.grant));
 
 /** The Help panel's content for an address: the screen's own guide (its task's steps when it names one), or a short
  * general one. */

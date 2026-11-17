@@ -422,12 +422,149 @@ def normalize_location(value: str) -> str:
     return f"{n}{suffix} Floor"
 
 
+# ------------------------------------------------- one item, several places
+# An item's `location` is where most of it is; `places` lists the pieces somewhere else
+# ([{location, qty}]: 2 on display, 2 on the floor, the rest in the godown). The rest, qty minus the pieces, is
+# at the main `location`, so the places can never add up to more than what is in stock (docs/STOCK_PLACES.md).
+MAX_PLACES = 12
+
+
+def _place_key(value) -> str:
+    return " ".join(str(normalize_location(value) or "").casefold().split())
+
+
+def clean_places(places, main_location: str = "", qty=None) -> list:
+    """The pieces kept elsewhere, tidied: each place spelt as floors are (normalize_location), a place named twice
+    added up, a blank place, a zero quantity and a piece at the main location (that is just "the rest") dropped.
+    Raises ValueError for a bad quantity, too many places, or pieces that add up to more than `qty`."""
+    if places in (None, ""):
+        return []
+    if not isinstance(places, (list, tuple)):
+        raise ValueError("Places must be a list.")
+    main, merged = _place_key(main_location), {}
+    for p in places:
+        p = p if isinstance(p, dict) else getattr(p, "model_dump", lambda: {})()
+        name = " ".join(str(normalize_location(p.get("location") or "")).split())[:80]
+        try:
+            n = round(float(p.get("qty") or 0), 3)
+        except (TypeError, ValueError):
+            raise ValueError("Each place needs a quantity that is a number.")
+        if n != n or n < 0:
+            raise ValueError("A place's quantity cannot be negative.")
+        if not name or n == 0 or _place_key(name) == main:
+            continue
+        key = _place_key(name)
+        place = merged.setdefault(key, {"location": name, "qty": 0.0})
+        place["qty"] = round(place["qty"] + n, 3)
+    out = [{"location": v["location"], "qty": int(v["qty"]) if v["qty"] == int(v["qty"]) else v["qty"]} for v in merged.values()]
+    if len(out) > MAX_PLACES:
+        raise ValueError(f"An item can be in at most {MAX_PLACES} other places.")
+    total = sum(p["qty"] for p in out)
+    if qty is not None and total > money(qty) + 1e-9:
+        raise ValueError(f"The places add up to {total:g}, but only {money(qty):g} are in stock.")
+    return out
+
+
+def trim_places(places: list, qty) -> list:
+    """Pieces after the stock fell to `qty` (a sale, an issue): the main location's rest goes first, then pieces
+    from the end of the list, so the places never add up to more than is in stock."""
+    left, out = max(money(qty), 0.0), []
+    for p in places or []:
+        take = min(money(p.get("qty")), left)
+        left = round(left - take, 3)
+        if take > 0:
+            out.append({"location": p.get("location", ""), "qty": int(take) if take == int(take) else take})
+    return out
+
+
+def stock_places(item: dict) -> list:
+    """Where an item is, every place with its quantity: the main location with the rest, then the other pieces.
+    An item with no places is simply [{location, qty}]."""
+    qty, pieces = money(item.get("qty")), [p for p in (item.get("places") or []) if money(p.get("qty")) > 0]
+    rest = round(qty - sum(money(p.get("qty")) for p in pieces), 3)
+    main = str(item.get("location") or "").strip()
+    out = [{"location": main, "qty": int(rest) if rest == int(rest) else rest}] if (rest > 0 or not pieces) else []
+    return out + [{"location": p.get("location", ""), "qty": p.get("qty")} for p in pieces]
+
+
+def place_of(item: dict, wanted: str) -> str:
+    """The item's own spelling of the place `wanted` (its main location or one of its pieces), or "" if it is not there."""
+    key = _place_key(wanted)
+    for p in stock_places(item):
+        if _place_key(p["location"]) == key:
+            return p["location"]
+    return ""
+
+
+def qty_at(item: dict, place: str) -> float:
+    """How many of the item are at `place` (0 where it is not)."""
+    key = _place_key(place)
+    return round(sum(money(p["qty"]) for p in stock_places(item) if _place_key(p["location"]) == key), 3)
+
+
+def move_piece(item: dict, place: str, diff: float) -> list:
+    """The item's `places` after `diff` more (or fewer) are found at `place`. At the main location nothing changes (it
+    holds the rest, which follows the quantity); at another place that piece grows or shrinks, and goes when it
+    reaches 0; a piece not listed yet is added. Never below 0."""
+    key, out, hit = _place_key(place), [], False
+    for p in item.get("places") or []:
+        if _place_key(p.get("location")) == key:
+            hit = True
+            n = round(max(money(p.get("qty")) + diff, 0.0), 3)
+            if n > 0:
+                out.append({"location": p.get("location", ""), "qty": int(n) if n == int(n) else n})
+        else:
+            out.append({"location": p.get("location", ""), "qty": p.get("qty")})
+    if not hit and key != _place_key(item.get("location")) and diff > 0:
+        out.append({"location": normalize_location(place), "qty": int(diff) if diff == int(diff) else diff})
+    return out
+
+
+def in_place(item: dict, wanted: str) -> bool:
+    """Is any of the item at `wanted` (main location or a piece elsewhere)? Case and spacing don't matter."""
+    key = _place_key(wanted)
+    return key == _place_key(item.get("location")) or any(_place_key(p.get("location")) == key for p in item.get("places") or [])
+
+
 def _next_dated_id(items: Iterable[dict], field: str, tag: str) -> str:
     prefix = f"{tag}-{yymm()}-"
     return f"{prefix}{_max_suffix(items, field, prefix) + 1:03d}"
 
 
-def next_po_no(pos):         return _next_dated_id(pos, "po_no", "PO")
+# A company's own purchase-order series, as MADIO's book numbers them: "AF/25-26/174" = prefix / financial year /
+# a running number that carries on across years (AF/25-26/174 is followed by AF/26-27/175). Once any PO is numbered
+# like this, new POs carry on that series instead of starting PO-YYMM-001 (docs/PO_IMPORT.md). A tail like "/2"
+# (a split) counts as its base number; anything that doesn't fit the pattern is ignored.
+_PO_SERIES = re.compile(r"^\s*([A-Za-z]{1,6})\s*/\s*\d{2}\s*-\s*\d{2}\s*/\s*0*(\d{1,6})(?:\s*/\s*\d+)?\s*$")
+
+
+def fin_year_short(when: Optional[date] = None) -> str:
+    """Indian financial year as printed in PO numbers: 2026-11-12 -> "26-27"."""
+    d = when or date.today()
+    start = d.year if d.month >= 4 else d.year - 1
+    return f"{start % 100:02d}-{(start + 1) % 100:02d}"
+
+
+def po_series(pos: Iterable[dict]) -> Optional[tuple]:
+    """(prefix, highest running number) of the company's own series, or None when none of its POs follow one.
+    When several prefixes appear (a typo in an old book), the one with the highest number wins."""
+    best: Optional[tuple] = None
+    for p in pos:
+        m = _PO_SERIES.match(str(p.get("po_no") or ""))
+        if m:
+            cand = (m.group(1).upper(), int(m.group(2)))
+            if best is None or cand[1] > best[1]:
+                best = cand
+    return best
+
+
+def next_po_no(pos, when: Optional[date] = None):
+    pos = list(pos)
+    series = po_series(pos)
+    if series:
+        prefix, top = series
+        return f"{prefix}/{fin_year_short(when)}/{top + 1:03d}"
+    return _next_dated_id(pos, "po_no", "PO")
 def next_lead_id(leads):     return _next_dated_id(leads, "lead_id", "LD")
 def next_payment_id(pays):   return _next_dated_id(pays, "payment_id", "PY")
 def next_project_id(projs):  return _next_dated_id(projs, "id", "PM")
@@ -662,6 +799,102 @@ def po_cash_part(subtotal, billing_pct) -> float:
     return round(money(subtotal) * (100 / b - 1), 2)
 
 
+# ── The order every list comes in ───────────────────────────────────────────
+# A list shows the record's own date (newest first), then its document number, so quotation AF-2611-012 sits above
+# AF-2611-011 and today's work above last month's. Then when it was made and its id, so records of one day, or a batch
+# loaded in one go (the go-live import stamps every record of a day alike), come in a steady order instead of however
+# the database held them. Lists with no date are in code / name order. A record missing the field sorts last.
+LIST_ORDER = {
+    "visitors": [("date", -1)],
+    "leads": [("date", -1), ("lead_id", -1)],
+    "calls": [("date", -1)],
+    "quotes": [("date", -1), ("quote_no", -1)],
+    "sales": [("date", -1), ("sale_no", -1)],
+    "invoices": [("date", -1), ("invoice_no", -1)],
+    "purchase_orders": [("date", -1), ("po_no", -1)],
+    "manufacturer_orders": [("date", -1), ("order_code", -1)],
+    "delivery_challans": [("date", -1), ("dc_no", -1)],
+    "payments": [("date", -1), ("payment_id", -1)],
+    "finance_payments": [("date", -1)],
+    "stock_movements": [("date", -1), ("movement_no", -1)],
+    "petty_cash": [("date", -1)],
+    "cashbook_entries": [("date", -1)],
+    "cashbook_transactions": [("date", -1)],
+    "meets": [("date", -1), ("start_time", -1)],
+    "projects": [("project_no", -1)],
+    "service_tickets": [("visit_date", -1)],
+    "site_surveys": [("survey_date", -1)],
+    "customers": [("code", -1)],
+    "vendors": [("code", 1)],
+    "inventory": [("sku", 1)],
+    "architects": [("name", 1)],
+    "teams": [("name", 1)],
+    "roles": [("name", 1)],
+    "sites": [("name", 1)],
+    "floors": [("name", 1)],
+}
+
+
+def list_order(collection: str) -> list:
+    """The sort for a collection's list: LIST_ORDER, then newest made first, then id (a fixed last word)."""
+    spec = list(LIST_ORDER.get(collection, []))
+    have = {f for f, _ in spec}
+    return spec + [(f, -1) for f in ("created_at", "id") if f not in have]
+
+
+COST_SPLITS = ("value", "qty", "equal")
+
+
+def po_extra_total(po: dict) -> float:
+    """Costs on top of the vendor's bill that belong in the stock's landing cost (transport, unloading, ...)."""
+    return round(sum(max(money(c.get("amount")), 0) for c in (po.get("extra_costs") or []) if isinstance(c, dict)), 2)
+
+
+def _cost_parts(po: dict) -> tuple:
+    """(lines, each line's real value, which lines are charges, the pool the charges and extra costs make)."""
+    lines = [ln for ln in (po.get("line_items") or [])]
+    share = money(po.get("billing_pct")) or 100
+    gross = (lambda v: v * 100 / share) if 0 < share < 100 else (lambda v: v)
+    amounts = [gross(po_line_amount(ln)) for ln in lines]
+    charge = [bool(ln.get("is_charge")) for ln in lines]
+    if all(charge):
+        charge = [False] * len(lines)
+    return lines, amounts, charge, sum(a for a, c in zip(amounts, charge) if c) + po_extra_total(po)
+
+
+def po_spread_pool(po: dict) -> float:
+    """What gets spread over the products: the charge lines (real value) plus the extra costs."""
+    return round(_cost_parts(po)[3], 2)
+
+
+def po_landing_units(po: dict) -> list:
+    """One unit's real cost before GST for every PO line, in line order (0 for a charge line, which is not stock).
+
+    - A product line costs its billed value grossed up by the PO's billed share (billed at 50% -> x 2).
+    - A line marked as a charge (`is_charge`: the vendor billed transport, packing, loading ...) is not stock: its
+      value, grossed up the same way, and the PO's own extra costs (`extra_costs`, real amounts) are one pool,
+      spread over the product lines by `cost_split`: "value" (each line's share of the products' real value, the
+      default), "qty" (per unit) or "equal" (the same amount for every product line). The per-unit figure divides a
+      line's share by its qty.
+    With no product line at all (everything is a charge) the lines are all treated as products: nothing to spread over.
+    Over the product lines, qty x unit adds up to the PO's real cost (`landing_total`) plus the extra costs, to the paisa
+    per unit. docs/PURCHASE_RECEIPT.md"""
+    lines, amounts, charge, pool = _cost_parts(po)
+    products = [i for i, c in enumerate(charge) if not c]
+    split = po.get("cost_split") if po.get("cost_split") in COST_SPLITS else "value"
+    weights = {"value": [amounts[i] for i in products],
+               "qty": [money(lines[i].get("qty")) or 1 for i in products],
+               "equal": [1.0 for _ in products]}[split]
+    if sum(weights) <= 0:                         # products with no value: spread by quantity instead
+        weights = [money(lines[i].get("qty")) or 1 for i in products]
+    total_w = sum(weights) or 1.0
+    out = [0.0] * len(lines)
+    for i, w in zip(products, weights):
+        qty = money(lines[i].get("qty")) or 1
+        out[i] = round((amounts[i] + pool * w / total_w) / qty, 2)
+    return out
+
+
 def po_net(po: dict) -> float:
     """A purchase order's cost before GST: the billed value plus its cash part."""
     cash = money(po.get("cash_part"))
@@ -688,6 +921,47 @@ def lines_subtotal(lines: Iterable[dict]) -> float:
 
 def needs_approval(subtotal: float, discount: float) -> bool:
     return subtotal > 0 and money(discount) > subtotal * APPROVAL_DISC_PCT / 100
+
+
+# ---- A line's own discount (Furniture: unit price, discount %, "After Discount") ----
+# The line keeps its list price in `mrp` and the discounted price in `rate`, so its amount, the quotation's
+# subtotal and everything made from it (order, invoice, P&L) are already after the discount.
+
+def discounted_rate(list_rate: Any, discount_pct: Any) -> float:
+    return round(money(list_rate) * (1 - min(max(money(discount_pct), 0), 100) / 100), 2)
+
+
+def line_list_amount(line: dict) -> float:
+    """What the line comes to at its list price (its amount before its own discount)."""
+    if money(line.get("discount_pct")) <= 0 or money(line.get("mrp")) <= 0:
+        return money(line.get("amount"))
+    return calc_line({**line, "rate": money(line["mrp"])})["amount"]
+
+
+def lines_list_total(lines: Iterable[dict]) -> float:
+    return round(sum(line_list_amount(l) for l in lines), 2)
+
+
+def lines_over_discount(lines: Iterable[dict], limit: Any) -> list:
+    """[(line id, discount %)] for lines discounted past the company's limit, in a stable order."""
+    cap = money(limit)
+    return sorted((str(l.get("id") or ""), round(money(l.get("discount_pct")), 2))
+                  for l in lines if money(l.get("discount_pct")) > cap)
+
+
+def discount_sig(over: list) -> str:
+    return ";".join(f"{i}:{p:g}" for i, p in over)
+
+
+def discounts_covered(approved_sig: str, over: list) -> bool:
+    """Was every over-limit line discount signed off at this % or more? (Lowering one needs no new sign-off;
+    raising one, or discounting another line, does.)"""
+    ok = {}
+    for part in str(approved_sig or "").split(";"):
+        line_id, _, pct = part.rpartition(":")
+        if line_id:
+            ok[line_id] = money(pct)
+    return all(ok.get(i, 0) >= p for i, p in over)
 
 
 # A purchase order committing more than this needs admin/accountant sign-off

@@ -1,33 +1,142 @@
-# Performance (2026-10-21)
+# Why the CRM feels slow, and what to do (2026-11-12)
 
-## What makes the CRM slow, measured
-Production API (`madio-crm-api`, Render):
-- **Free plan.** 0.15 of one CPU and 512 MB, and the service **sleeps after ~15 idle minutes**. On 20 Oct it
-  started 10+ times between 08:50 and 16:00 IST; whoever opened the CRM next waited for it to wake.
-- **Far from its database.** Startup made ~145 database calls in ~33 s: about **225 ms per call**. The service runs
-  in Oregon (US); the MongoDB Atlas cluster is evidently in Asia. Every screen pays this per call (4–6 calls for a
-  list = ~1 s of waiting before any work).
-- People are in Hyderabad, so the browser → Oregon leg adds ~250 ms to every request as well.
+Measured on the live Render service and on the app itself (`backend/tests` can count database reads per request; the
+script used is described at the end).
 
-## Fixed in code
-| | Before | After (simulated 225 ms per database call) |
+## What was found
+
+1. **The API runs on Render's free plan** (`madio-crm-api`, plan `free`). It gets **0.15 of a CPU and 512 MB**, and it
+   **goes to sleep after 15 minutes without a request**; the first person to open the CRM after a quiet spell waits
+   for it to start again (typically 30 to 60 seconds). Render's metrics show six different server instances in the last
+   14 hours, which is that sleeping and waking (plus our own deploys). Memory use is 160 to 340 MB of 512, CPU is low on
+   average but the 0.15 limit makes every busy moment slow.
+2. **The API is in Oregon (US West); the staff are in Hyderabad.** Every click is one or more requests across the world
+   (very roughly a quarter of a second each way before any work is done). A screen that makes several calls in a row
+   multiplies it. **Where the MongoDB Atlas cluster is, was not visible from here** (Atlas access is switched off for
+   the assistant). If it is in a different region from the API, every database read inside a request pays the same
+   delay again, which is the single biggest multiplier.
+3. **Each request read the database four times, one after another**: the signed-in person, the company's hide rules, the
+   company's Roles, then the data. The Daily Planner (`/api/my-day`) made 22 reads in a row.
+
+## What changed in the code (this release)
+
+- `backend/tenant_cache.py`: a company's **Roles** and **hide rules** are remembered for 10 seconds
+  (`TENANT_CACHE_SECONDS`, `0` switches it off) and forgotten the moment this server changes them, so a Role edit shows
+  at once. A list screen now makes **2 reads instead of 4**. The person's own record is never remembered: deactivating
+  someone, a changed password or "sign out everywhere" still end access on the next request.
+- `/api/my-day` asks for its six independent reads together (22 → about 20 reads, but the wait is now the longest one,
+  not the sum).
+
+## What only the owner can do (biggest first)
+
+1. **Move off the free plan.** Render dashboard → madio-crm-api → Settings → Instance type. *Starter* (about US$7 a
+   month) is always on, so no more waking-up waits. *Standard* (about US$25 a month, 1 CPU and 2 GB) is what to choose
+   if it is still slow for several people at once. Check the current prices on Render's pricing page.
+   - **Free stopgap until then:** a monitor (for example UptimeRobot, free) that opens
+     `https://madio-crm-api.onrender.com/api/` every 5 minutes keeps it awake during working hours. It does not
+     remove the 0.15 CPU limit.
+2. **Put the API and the database in the same region, near Hyderabad.** In Atlas: the cluster's *Cloud provider and
+   region*. Render's nearest region is **Singapore**; Atlas offers AWS Singapore (ap-southeast-1) and Mumbai
+   (ap-south-1). Best is API and database both in Singapore (or database in Mumbai with the API in Singapore).
+   A Render service's region can't be changed, so this means creating a new service in Singapore, pointing it at
+   the same repository and environment variables, then switching the Cloudflare API address (`BACKEND_URL` /
+   `functions/api`) to it; the old one stays as the rollback. Moving an Atlas cluster to another region is an Atlas
+   setting (live migration). Do both in a quiet window and tell me before you start.
+3. **Check Atlas's size.** A free (M0) or shared tier is slow for sorting and counting on larger lists; the Performance
+   Advisor in Atlas lists missing indexes (the app creates the main ones at start-up).
+
+## How to see the effect
+After the plan change, open the CRM after 30 minutes of nobody using it: the first page should load in a few seconds,
+not a minute. In Render → madio-crm-api → Metrics, HTTP latency and instance count show the improvement.
+
+## The measuring script
+It runs the real FastAPI app on an in-memory database with every collection call counted, signs in as an administrator
+and opens the common screens twice (the second visit is what a person sees after the first). Reads per screen after this
+release: lists 2, Alerts 5, Lead follow-ups 4, Daily Planner about 20 (in parallel).
+
+
+# Second look (2026-11-16)
+
+Live metrics for `madio-crm-api` (Render, plan **free**, region **Oregon**) for the 42 hours to 16 Nov:
+
+- **About 17 different server instances in 42 hours**: the server went to sleep and woke again roughly every 2 to 3 hours,
+  and every wake is a cold start (up to a minute) for whoever opens the CRM first.
+- **CPU is not the problem on average** (about 0.004 of the 0.15 CPU in use). It is the **cold starts and the distance**.
+- **Memory touched 510 MB of the 512 MB limit** on 14 Nov (07:00), otherwise 160 to 250 MB. A server at its memory limit
+  is restarted by Render, which looks like another sleep. The likeliest cause is the Stock list (below).
+- Render's HTTP latency and request logs are empty on the free plan, so per-request times can't be read there.
+
+What a screen costs, measured on the app (calls made when a page is opened; every call is a trip to Oregon):
+
+| Screen | Before | After this release |
 |---|---|---|
-| Server start (`startup`) | 212 s (979 calls one after another) | 3.9 s |
-| First picture-gallery page (thumbnails made one by one, 2 calls each) | ~13 s on production for 30 items | 1.2 s |
-| Lists (quotes, visitors…: settings and Role read together) | 0.91 s | 0.68 s |
-- `backfill_tenant`, `backfill_fy` (one write per financial year), the role-login seeding and the index creation run
-  side by side instead of one call at a time.
-- `_fill_thumbs`: the missing pictures in one read, the thumbnails written together; `_warm_thumbnails` makes the
-  rest in the background after a start (40 at a time, pausing between batches), so nobody waits for them.
-- `make_crud` lists read the company's hide rules and the caller's Role at the same time.
-- Measured with a harness that delays every database call by the production round trip (`latency.py` in the
-  session notes); the website itself is small (main script 143 KB compressed, screens load on demand) and API
-  responses are already gzip-compressed.
+| Leads | 33 | 19 |
+| Quotations | 28 | 14 |
+| Others | 12 to 17 | unchanged |
 
-## What only the Render / Atlas settings can fix (owner decisions)
-1. **Starter plan for `madio-crm-api`** (Render → service → Settings → Instance type): no sleeping, ~3× the CPU.
-   The single biggest change for staff: no 30–60 s wake-ups.
-2. **Server next to the database, near India.** Check the Atlas cluster's region (Atlas → Database → cluster). Render
-   cannot move a service between regions; a new service in **Singapore** (same repo, `main`, same environment
-   variables) then pointing the Cloudflare `BACKEND_URL` / Pages project at it, and retiring the Oregon one. With
-   Atlas in Mumbai or Singapore that turns ~225 ms per database call into ~5–35 ms and the browser leg into ~60 ms.
+## What changed in the code
+
+1. **Identical requests made at the same moment are sent once** (`frontend/src/lib/api.js`). The cache only filled when an
+   answer arrived, so a screen whose parts all asked for the same thing together sent every request (Leads asked for
+   `/notifications/templates` 15 times, one per row; Quotations 14 extra). Now a read already on its way is shared, each
+   caller keeps its own copy of the data, a failure reaches everyone waiting and is not kept, and an answer that was
+   already on its way when something was saved is not cached as fresh.
+2. **The Stock list no longer reads every item's full-size pictures** (`INVENTORY_LEAN_STAGES` in `server.py`,
+   `make_crud(lean_list=)`). It used to read up to 8 pictures of about 100 KB per item out of the database and hold them in
+   memory, then discard them and send a small thumbnail. The database now drops them first and works out the picture
+   count and flag itself (same result as `redact_inventory`, tested row for row). If the database ever refuses that
+   read the list falls back to the old one. The stock analytics, data-health report and Tally stock refresh skip pictures
+   too (`NO_PICTURES`).
+3. **The sign-in screen wakes the server** while the person types (`pages/Login.jsx`), so the sign-in itself is not the one
+   that waits.
+
+## Still the biggest wins, and only the owner can do them
+1. **Render plan: Starter or higher** (always on, no cold starts, no 15-minute sleep). Free stopgap: UptimeRobot (free)
+   opening `https://madio-crm-api.onrender.com/api/` every 5 minutes during working hours.
+2. **API and database in the same region, near Hyderabad** (Render Singapore; Atlas AWS Singapore or Mumbai). Where the
+   Atlas cluster is was not visible from here. If it is not next to the API, every database read inside a request pays the
+   distance again.
+3. **Every full page load makes about 12 shell calls** (profile, tenant, Roles, attendance, guide, linked accounts,
+   presence, reminders, custom fields…), each a trip to Oregon. Combining them into one call, or running the ones the screen
+   does not need until it has drawn, is the next code step.
+
+
+# Indexes (2026-11-17)
+
+The app opens, saves and links every record by its `id` inside its company, and sends every list sorted by date and
+document number, but the database had an index for almost none of that: each such read went through the whole
+collection, and each list was sorted from scratch on every open. It does not show with a few hundred records and gets
+steadily slower as the data grows.
+
+`server.ensure_indexes` (plan in `server.index_plan`, tests in `tests/test_startup_indexes.py`) now makes, at start-up
+and in the background:
+
+- `tenant_id, id` on every company-data collection (`tenancy.TENANT_COLLECTIONS`). The same index answers the start-up
+  check for rows with no company (`backfill_tenant`) without reading every row.
+- `tenant_id` + the list's own order (`lifecycle.list_order`) on every collection with a list, so a new entry in
+  `LIST_ORDER` gets its index by itself.
+- `quote_lines` by quotation; `users` and `sessions` by `id` (read on every request), `sessions` by person.
+
+None is unique, each is made on its own (one the database refuses is logged, the rest go on), and on a database that
+has them already the step is a quick check. The first start after this release builds them; on a small or shared Atlas
+tier that can take a minute or two in the background.
+
+Not done here: an index for the financial-year start-up check (`backfill_fy`), paging on the lists, and moving
+pictures out of the database.
+
+# One page-load call (2026-11-17)
+
+Every full page load asked for six things one after another, and the menu had to wait for two trips in a row
+(`/auth/me`, then the company and Roles). `GET /api/bootstrap` now answers all six in one trip: `user` (= `/auth/me`),
+`tenant` (`/tenants/me`), `roles` (`/roles`), `business_profile` (`/settings/business-profile`), `guide` (`/me/guide`)
+and `linked_accounts` (`/auth/linked-accounts`). Each part is the very function its own route runs, read together
+(`asyncio.gather`); the six routes are unchanged. An account that still has to choose its password gets `user` only.
+
+In the app, `lib/bootstrap.js` makes the call once per sign-in and shares it: `AuthContext` (profile, company, Roles),
+`TenantConfigContext` (divisions; a reload after a save always asks afresh), `GuideProvider` and `OrgSwitcher`. Each keeps
+its own call as the fallback when the combined answer is not to be had (an older server), so frontend and backend can
+deploy in either order. Measured on the local app: the dashboard went from 15 calls to 10, Leads from 19 to 14.
+Tests: `tests/test_bootstrap.py` (each part equals its route, no other company's data, password-setup accounts),
+`AuthContext.test.jsx`.
+
+Still separate, on their own timers: presence, reminders, attendance, picklists.

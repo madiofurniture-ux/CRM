@@ -10,6 +10,8 @@ import { shrinkImage, dataUrlKb } from "@/lib/image";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
 import { GST_SLABS } from "@/lib/constants";
 import { X, Factory, ImagePlus, Trash2 } from "lucide-react";
+import SortTh from "@/components/SortTh";
+import useTableSort from "@/hooks/useTableSort";
 import { toast } from "sonner";
 import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
@@ -56,6 +58,9 @@ function deliveryNote(o) {
     || (!o.delivered_date && o.promised_date < today));
   return { late, text: o.delivered_date ? `Delivered ${fmtDate(o.delivered_date)}` : `Due ${fmtDate(o.promised_date)}` };
 }
+
+// Heading clicks (useTableSort): dates, numbers and amounts start newest / biggest first.
+const MO_SORT = { order_code: { first: "desc" }, actual_amount: { first: "desc" }, final_total: { first: "desc" } };
 
 export default function ManufacturerOrders() {
   const { isOtherHidden, requestUnlock } = usePrivacyMode();
@@ -208,6 +213,8 @@ export default function ManufacturerOrders() {
   };
 
   const shown = cf.apply(rows);
+  const sorter = useTableSort("mo", MO_SORT);
+  const sorted = useMemo(() => sorter.apply(shown), [sorter, shown]);
   const totals = shown.reduce((a, r) => ({
     final: a.final + (r.final_total || 0),
     // A masked row contributes nothing to a running total, so the footer is
@@ -260,22 +267,22 @@ export default function ManufacturerOrders() {
               <thead className="bg-[var(--surface-2)]">
                 <tr className="text-[11px] uppercase tracking-wider text-[var(--ink-3)]">
                   <th className="text-left font-semibold px-4 py-2.5 w-16">Image</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Order #</th>
+                  <SortTh sorter={sorter} k="order_code" className="text-left font-semibold px-4 py-2.5">Order #</SortTh>
                   <th className="text-left font-semibold px-4 py-2.5">Site</th>
                   <th className="text-left font-semibold px-4 py-2.5">Project / Description</th>
                   <th className="text-right font-semibold px-4 py-2.5">Actual</th>
                   <th className="text-right font-semibold px-4 py-2.5">Tax</th>
-                  <th className="text-right font-semibold px-4 py-2.5">Final Total</th>
+                  <SortTh sorter={sorter} k="final_total" right className="text-right font-semibold px-4 py-2.5">Final Total</SortTh>
                   <th className="text-right font-semibold px-4 py-2.5">Bank Due</th>
                   <th className="text-right font-semibold px-4 py-2.5">Other Due</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Status</th>
-                  <th className="text-left font-semibold px-4 py-2.5">Quote #</th>
+                  <SortTh sorter={sorter} k="status" className="text-left font-semibold px-4 py-2.5">Status</SortTh>
+                  <SortTh sorter={sorter} k="quote_no" className="text-left font-semibold px-4 py-2.5">Quote #</SortTh>
                   <th className="text-left font-semibold px-4 py-2.5">Notes</th>
                   <th className="w-24" />
                 </tr>
               </thead>
               <tbody>
-                {!loading && shown.map((o) => (
+                {!loading && sorted.map((o) => (
                   <tr key={o.id} className="border-t border-[var(--border-light)] hover:bg-[var(--surface-2)]/50"
                     data-testid={`mo-${o.id}`}>
                     <td className="px-4 py-2">

@@ -91,7 +91,9 @@ TENANT_COLLECTIONS = {
     "projects", "payments", "stock_movements", "customers", "activities",
     "settings", "workflows", "attendance", "vendors", "floors",
     # Flows (flows.py): definitions and their run log.
-    "flows", "flow_runs",
+    "flows", "flow_runs", "rr_cursors",
+    # Approval processes (approvals.py, docs/APPROVALS.md): definitions and the requests sent through them.
+    "approval_processes", "approval_requests",
     # Goods receipts (docs/STOCK_FLOW.md): one per issued purchase order, Expected -> Received.
     "goods_receipts",
     # Stock counts (stock_counts.py, docs/STOCK_FLOW.md): Draft -> Counted -> Approved, variances to the ledger.
@@ -116,7 +118,7 @@ TENANT_COLLECTIONS = {
     "record_contacts", "saved_views", "custom_field_defs", "finance_payments",
     "project_daily_logs", "business_profiles", "purchase_orders",
     "sites", "cashbook_transactions", "manufacturer_orders", "documents",
-    "discussions", "whatsapp_messages", "form_configs",
+    "discussions", "whatsapp_messages", "whatsapp_numbers", "whatsapp_conversations", "form_configs",
     # Canonical CRM v1 (models_canonical.py / api_canonical.py) — same
     # tenant_id chokepoint as everything else, just new collections.
     "crm_accounts", "crm_contacts", "crm_leads", "crm_opportunities",
@@ -140,7 +142,7 @@ TENANT_COLLECTIONS = {
     # Delivery challans (delivery_challans.py): goods sent against a sales order.
     "delivery_challans",
     # Go-live data load (go_live_import.py): each load and the records it archived.
-    "data_resets", "data_reset_archive",
+    "data_resets", "data_reset_archive", "access_backups",
     # Product pictures added to already-loaded stock from the same books.
     "go_live_picture_runs",
     # Catalogues (catalogues.py): versions, and the links shared outside.

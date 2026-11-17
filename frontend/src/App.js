@@ -29,9 +29,11 @@ const Sales = lazy(() => import("@/pages/Sales"));
 const DeliveryChallans = lazy(() => import("@/pages/DeliveryChallans"));
 const Visitors = lazy(() => import("@/pages/Visitors"));
 const Calls = lazy(() => import("@/pages/Calls"));
+const WhatsAppInbox = lazy(() => import("@/pages/WhatsAppInbox"));
 const Analytics = lazy(() => import("@/pages/Analytics"));
 const SalesTracker = lazy(() => import("@/pages/SalesTracker"));
 const Leads = lazy(() => import("@/pages/Leads"));
+const LeadAssistant = lazy(() => import("@/pages/LeadAssistant"));
 const Architects = lazy(() => import("@/pages/Architects"));
 const Inventory = lazy(() => import("@/pages/Inventory"));
 const InventoryAnalytics = lazy(() => import("@/pages/InventoryAnalytics"));
@@ -74,6 +76,8 @@ const Workflows = lazy(() => import("@/pages/Workflows"));
 const FormBuilder = lazy(() => import("@/pages/FormBuilder"));
 const Flows = lazy(() => import("@/pages/Flows"));
 const GoLiveData = lazy(() => import("@/pages/GoLiveData"));
+const StaffImport = lazy(() => import("@/pages/StaffImport"));
+const Approvals = lazy(() => import("@/pages/Approvals"));
 const DataCheck = lazy(() => import("@/pages/DataCheck"));
 const Greetings = lazy(() => import("@/pages/Greetings"));
 const StartHere = lazy(() => import("@/pages/StartHere"));
@@ -202,9 +206,11 @@ function App() {
           <Route path="/delivery-challans" element={<ProtectedRoute page="sales"><Layout><DeliveryChallans /></Layout></ProtectedRoute>} />
           <Route path="/visitors" element={<ProtectedRoute page="visitors"><Layout><Visitors /></Layout></ProtectedRoute>} />
           <Route path="/calls" element={<ProtectedRoute page="calls"><Layout><Calls /></Layout></ProtectedRoute>} />
+          <Route path="/whatsapp" element={<ProtectedRoute page="whatsapp"><Layout><WhatsAppInbox /></Layout></ProtectedRoute>} />
           <Route path="/analytics" element={<ProtectedRoute page="analytics"><Layout><Analytics /></Layout></ProtectedRoute>} />
           <Route path="/sales-tracker" element={<ProtectedRoute page="analytics"><Layout><SalesTracker /></Layout></ProtectedRoute>} />
           <Route path="/leads" element={<ProtectedRoute page="leads"><Layout><Leads /></Layout></ProtectedRoute>} />
+          <Route path="/leads/assistant" element={<ProtectedRoute page="leads"><Layout><LeadAssistant /></Layout></ProtectedRoute>} />
           <Route path="/architects" element={<ProtectedRoute page="architects"><Layout><Architects /></Layout></ProtectedRoute>} />
           <Route path="/inventory" element={<ProtectedRoute page="inventory"><Layout><Inventory /></Layout></ProtectedRoute>} />
           <Route path="/inventory/analytics" element={<ProtectedRoute page="inv-analytics"><Layout><InventoryAnalytics /></Layout></ProtectedRoute>} />
@@ -243,6 +249,7 @@ function App() {
           {/* Recovered parity modules */}
           <Route path="/reports" element={<ProtectedRoute page="reports"><Layout><Reports /></Layout></ProtectedRoute>} />
           <Route path="/executive" element={<ProtectedRoute page="executive"><Layout><ExecutiveDashboard /></Layout></ProtectedRoute>} />
+          <Route path="/items-to-approve" element={<ProtectedRoute page="approvals"><Layout><Approvals /></Layout></ProtectedRoute>} />
           <Route path="/alerts" element={<ProtectedRoute page="alerts"><Layout><Alerts /></Layout></ProtectedRoute>} />
           <Route path="/discussions" element={<ProtectedRoute page="discussions"><Layout><Discussions /></Layout></ProtectedRoute>} />
           <Route path="/dw-survey" element={<ProtectedRoute page="dwsurvey"><Layout><DWSurvey /></Layout></ProtectedRoute>} />
@@ -258,6 +265,7 @@ function App() {
           <Route path="/admin/forms" element={<ProtectedRoute page="forms"><Layout><FormBuilder /></Layout></ProtectedRoute>} />
           <Route path="/admin/flows" element={<ProtectedRoute page="flows"><Layout><Flows /></Layout></ProtectedRoute>} />
           <Route path="/admin/go-live" element={<ProtectedRoute page="go-live"><Layout><GoLiveData /></Layout></ProtectedRoute>} />
+          <Route path="/admin/staff-import" element={<ProtectedRoute page="staff-import"><Layout><StaffImport /></Layout></ProtectedRoute>} />
           {/* Start here (docs/GUIDANCE.md) rides grants people already have, so nobody needs re-permissioning. */}
           <Route path="/start" element={<ProtectedRoute page={["dashboard", "leads", "quotes", "visitors", "tasks", "calls", "customers", "attendance", "invoice-gen", "cashbook", "finance-payments", "inventory", "purchase-orders", "projects"]}><Layout><StartHere /></Layout></ProtectedRoute>} />
           <Route path="/admin/data-check" element={<ProtectedRoute page="data-check"><Layout><DataCheck /></Layout></ProtectedRoute>} />

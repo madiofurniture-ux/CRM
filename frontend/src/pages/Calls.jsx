@@ -17,6 +17,7 @@ const COLUMNS = [
   { key: "converted", label: "Lead", type: "select", get: (r) => (r.lead_id ? "Converted" : "Not converted"), options: ["Converted", "Not converted"] },
 ];
 import Topbar from "@/components/Topbar";
+import SectionTabs from "@/components/SectionTabs";
 import EmptyState from "@/components/EmptyState";
 import ErrorState from "@/components/ErrorState";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -170,6 +171,7 @@ export default function Calls() {
   return (
     <>
       <Topbar title="Call Log" subtitle="Log every call as you make it, and convert interested callers to leads" />
+      <SectionTabs group="leads" />
       <div className="p-4 md:p-6 space-y-5" data-testid="calls-page">
         {canCreate && (
           <form onSubmit={save} className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] p-4 space-y-3" data-testid="call-form">

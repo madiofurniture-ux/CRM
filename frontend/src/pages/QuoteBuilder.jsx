@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import Topbar from "@/components/Topbar";
+import SectionTabs from "@/components/SectionTabs";
 import api, { formatApiError } from "@/lib/api";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import PdfPreviewModal from "@/components/PdfPreviewModal";
@@ -248,6 +249,7 @@ export default function QuoteBuilder() {
     <>
       <Topbar title="Quote Builder" subtitle={quote ? `${quote.quote_no} — ${quote.customer}` : "Choose a starting point"}
         actions={<button onClick={() => setShowTemplates(true)} className="btn-ghost" data-testid="qb-load-template"><LayoutTemplate size={14} /> Load Industry Template</button>} />
+      <SectionTabs group="quotes" />
 
       {loading && <div className="p-6 text-sm text-[var(--ink-3)]">Loading…</div>}
 
@@ -538,7 +540,8 @@ export default function QuoteBuilder() {
         </div>
       )}
       {showPdfPreview && quote && (
-        <PdfPreviewModal path={`/quotes/${quote.id}/pdf`} filename={`Quotation ${quote.quote_no || quote.id}`}
+        <PdfPreviewModal path={`/quotes/${quote.id}/pdf`} excelPath={`/quotes/${quote.id}/xlsx`} filename={`Quotation ${quote.quote_no || quote.id}`}
+          saveTo={{ entity_type: "quote", entity_id: quote.id, category: "Quotation" }}
           onClose={() => setShowPdfPreview(false)} />
       )}
     </>

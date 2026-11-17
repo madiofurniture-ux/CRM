@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
+import SectionTabs from "@/components/SectionTabs";
+import GstRateInput from "@/components/GstRateInput";
 import StageBadge from "@/components/StageBadge";
 import api from "@/lib/api";
 import useWorkflow from "@/hooks/useWorkflow";
@@ -16,6 +18,8 @@ import ErrorState from "@/components/ErrorState";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Link, useSearchParams } from "react-router-dom";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
+import SortTh from "@/components/SortTh";
+import useTableSort from "@/hooks/useTableSort";
 import ColumnFilters from "@/components/ColumnFilters";
 import ProductPicker, { StockSplit, rateFromMrp } from "@/components/ProductPicker";
 import PicklistSelect from "@/components/PicklistSelect";
@@ -43,6 +47,9 @@ const COLUMNS = [
 ];
 
 // The New Quotation form's lines as the stock check reads them (the form shows them only while it is open).
+// Heading clicks: dates and amounts start newest / biggest first.
+const QUOTE_SORT = { quote_no: { first: "desc" }, date: { first: "desc" }, value: { first: "desc" } };
+
 const showFormLines = (form) => (form?.line_items || []).map((it) => ({ sku: it.sku || "", qty: it.qty }));
 
 export default function Quotes() {
@@ -54,8 +61,10 @@ export default function Quotes() {
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
-  const { divisions } = useTenantConfig();
-  const { canDo, user } = useAuth();
+  const { divisions: allDivisions } = useTenantConfig();
+  const { canDo, user, allowedDivisions } = useAuth();
+  // A Role limited to some divisions quotes in those only.
+  const divisions = allowedDivisions ? allDivisions.filter((d) => allowedDivisions.includes(d.slug)) : allDivisions;
   const isAdmin = user?.role === "admin";
   const canCreate = canDo("quotes", "create");
   const canEdit = canDo("quotes", "edit");
@@ -82,7 +91,8 @@ export default function Quotes() {
   // discount_pct from a plain save, POST /quotes/{id}/save-total is the only path that sets it, since that's
   // also where the admin-approval threshold is checked). Optional: left at 0, no save-total call is made.
   const [overallDiscountPct, setOverallDiscountPct] = useState(0);
-  const lineAmount = (it) => (Number(it.unit_price) || 0) * (Number(it.qty) || 0);
+  // A line's own discount (set in the Quote Workspace) is kept when the form saves it again.
+  const lineAmount = (it) => (Number(it.unit_price) || 0) * (Number(it.qty) || 0) * (1 - (Number(it.discount_pct) || 0) / 100);
 
   const empty = {
     quote_no: "",
@@ -92,7 +102,7 @@ export default function Quotes() {
     project_id: "",
     reference: "",
     phone: "",
-    division: "Furniture",
+    division: allowedDivisions?.[0] || "Furniture",
     by_user: "",
     stage: "Quoted",
     value: 0,
@@ -150,6 +160,9 @@ export default function Quotes() {
         (!q || [r.customer, r.quote_no, r.reference, r.phone].some((v) => String(v || "").toLowerCase().includes(q)))
     ));
   }, [rows, search, fDiv, fStage, applyColumns]);
+
+  const sorter = useTableSort("quotes", QUOTE_SORT);
+  const sorted = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
 
   const openNew = (prefill = {}) => {
     setEditing(null);
@@ -209,7 +222,9 @@ export default function Quotes() {
       setFormLineIds(mine.map((l) => l.id));
       if (mine.length) {
         setForm((f) => ({ ...f, line_items: mine.map((l) => {
-          const it = { sku: l.sku || "", name: l.description || "", qty: l.qty || 1, unit_price: l.rate || 0,
+          const off = Number(l.discount_pct) > 0 && Number(l.mrp) > 0 ? Number(l.discount_pct) : 0;
+          const it = { sku: l.sku || "", name: l.description || "", qty: l.qty || 1, unit_price: (off ? l.mrp : l.rate) || 0,
+                       discount_pct: off,
                        price_auto: Boolean(l.price_auto), specs: l.specs || {}, group: l.group || "" };
           return { ...it, total_amount: lineAmount(it) };
         }) }));
@@ -290,6 +305,7 @@ export default function Quotes() {
     const terms = (form.terms || []).map((t) => t.trim()).filter(Boolean);
     const payload = { ...form, terms, remarks: terms.join("\n"),
                       line_items: form.line_items.map(({ thumb, ...it }) => it) };     // pictures stay on the stock item
+    if (payload.tax_pct === "" || payload.tax_pct == null) delete payload.tax_pct;     // blank = the division's own rate
     try {
       if (editing && formLineIds.length && !form.line_items.length) {
         // Every form line was removed: take them off the quotation (the server rebuilds them only from a non-empty list).
@@ -338,6 +354,7 @@ export default function Quotes() {
   return (
     <>
       <Topbar title="Quotations Engine" subtitle={`${filtered.length} quotes · Total Value ${inrFull(total)}`} onAdd={canCreate ? () => openNew() : undefined} addLabel="New Quotation" />
+      <SectionTabs group="quotes" />
 
       <div className="p-6" data-testid="quotes-page">
         {canCreate && (
@@ -386,12 +403,12 @@ export default function Quotes() {
             <table className="w-full text-sm">
               <thead className="bg-[var(--color-surface-muted)] text-[11px] uppercase tracking-wider text-[var(--color-text-muted)] border-b border-[var(--color-border)]">
                 <tr>
-                  <th className="text-left font-semibold px-4 py-3">Quote #</th>
-                  <th className="text-left font-semibold px-4 py-3">Date</th>
-                  <th className="text-left font-semibold px-4 py-3">Customer</th>
-                  <th className="text-left font-semibold px-4 py-3">Division</th>
-                  <th className="text-left font-semibold px-4 py-3">Stage</th>
-                  <th className="text-right font-semibold px-4 py-3">Quote Value</th>
+                  <SortTh sorter={sorter} k="quote_no" className="text-left font-semibold px-4 py-3">Quote #</SortTh>
+                  <SortTh sorter={sorter} k="date" className="text-left font-semibold px-4 py-3">Date</SortTh>
+                  <SortTh sorter={sorter} k="customer" className="text-left font-semibold px-4 py-3">Customer</SortTh>
+                  <SortTh sorter={sorter} k="division" className="text-left font-semibold px-4 py-3">Division</SortTh>
+                  <SortTh sorter={sorter} k="stage" className="text-left font-semibold px-4 py-3">Stage</SortTh>
+                  <SortTh sorter={sorter} k="value" right className="text-right font-semibold px-4 py-3">Quote Value</SortTh>
                   <th className="text-right font-semibold px-4 py-3">Actions</th>
                 </tr>
               </thead>
@@ -401,7 +418,7 @@ export default function Quotes() {
                     <td className="px-4 py-3" colSpan={7}><Skeleton className="h-5 w-full" /></td>
                   </tr>
                 ))}
-                {!loading && filtered.map((r) => (
+                {!loading && sorted.map((r) => (
                   <tr key={r.id} className="hover:bg-[var(--color-surface-muted)]/50 transition">
                     <td className="px-4 py-3 font-mono text-xs font-semibold"><Link to={`/quotes/ws/${r.id}`} className="text-[var(--color-text)] hover:text-[var(--color-primary)] hover:underline">{r.quote_no}</Link></td>
                     <td className="px-4 py-3 font-mono text-xs text-[var(--color-text-muted)]">{r.date}</td>
@@ -513,6 +530,7 @@ export default function Quotes() {
                     onChange={(e) => setForm({ ...form, division: e.target.value })}
                     className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--color-border)] outline-none focus:border-[var(--color-primary)] bg-[var(--color-surface)] font-semibold text-[var(--color-primary)]"
                   >
+                    {form.division && !divisions.some((d) => d.slug === form.division) && <option value={form.division}>{form.division}</option>}
                     {divisions.map((d) => (
                       <option key={d.id} value={d.slug}>{d.name}</option>
                     ))}
@@ -530,6 +548,11 @@ export default function Quotes() {
                     onChange={(e) => setForm({ ...form, reference: e.target.value })}
                     className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--color-border)] outline-none focus:border-[var(--color-primary)]"
                   />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">GST %</label>
+                  <GstRateInput value={form.tax_pct ?? ""} onChange={(v) => setForm({ ...form, tax_pct: v })}
+                                defaultLabel={editing ? "" : "Division's rate"} testId="quote-form-gst" />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">Quote Stage</label>

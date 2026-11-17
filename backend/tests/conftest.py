@@ -13,7 +13,13 @@ Likewise most tests sign in accounts that have only a PIN. In production a PIN s
 but choose a password (auth.password_setup_required); the suite runs with ALLOW_PIN_SESSIONS on unless a
 module sets `STRICT_PASSWORDS = True` (test_login_security does).
 """
+import os
+
 import pytest
+
+# The per-company memory (tenant_cache.py) is off for the suite: most tests write Roles or settings straight into the
+# database and read them back at once. tests/test_tenant_cache.py switches it on for its own cases.
+os.environ.setdefault("TENANT_CACHE_SECONDS", "0")
 
 import auth
 import permissions

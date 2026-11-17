@@ -25,9 +25,9 @@ export const ITEM_FLAG = {
 // setup) come after. A person only sees the sections they can open, so an accounts login gets My Day → Accounts.
 // `ids` fixes the order inside a section (most used first). Every page is in exactly one section.
 export const SECTIONS = [
-  { id: "today", label: "My Day", ids: ["dashboard", "daily-planner", "start-here"] },
-  { id: "sell", label: "Sales", ids: ["leads", "store-walk", "quotes", "quote-followups", "visitors", "calls", "customers",
-    "architects", "pipeline", "quote-builder"] },
+  { id: "today", label: "My Day", ids: ["dashboard", "daily-planner", "start-here", "approvals"] },
+  { id: "sell", label: "Sales", ids: ["leads", "store-walk", "quotes", "quote-followups", "visitors", "calls", "whatsapp",
+    "customers", "architects", "pipeline", "quote-builder"] },
   { id: "orders", label: "Orders & Delivery", ids: ["sales", "delivery-challans", "projects", "dwsurvey", "service",
     "manufacturer-orders"] },
   { id: "accounts", label: "Accounts", ids: ["accounts-home", "outstanding", "invoice-gen", "finance-payments", "expenses", "cashbook", "pnl",
@@ -36,7 +36,7 @@ export const SECTIONS = [
   { id: "stock", label: "Stock & Purchasing", ids: ["inventory", "stock-ledger", "purchase-orders", "goods-receipts", "stock-counts", "inv-analytics"] },
   { id: "insights", label: "Reports", ids: ["sales-tracker", "analytics", "reports", "executive", "record-chain"] },
   { id: "people", label: "People & Admin", ids: ["attendance", "discussions", "roles", "audit-trail", "greetings"] },
-  { id: "setup", label: "Setup", ids: ["forms", "workflows", "flows", "data-centre", "go-live", "data-check"] },
+  { id: "setup", label: "Setup", ids: ["forms", "workflows", "flows", "data-centre", "go-live", "staff-import", "data-check"] },
 ];
 
 // Sections folded until the person opens them (their choice is remembered): used weekly, not daily.

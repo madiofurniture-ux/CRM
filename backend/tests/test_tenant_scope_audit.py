@@ -58,6 +58,7 @@ REVIEWED = {
     ("server.py", "run_scheduled_flows", "flow_runs", "find"): "scheduler: waiting runs, narrowed to a tenant when given",
     # `owned` is the scoped filter returned by the lookup that found the row.
     ("server.py", "_run_flow_step", "<dynamic>", "update_one"): "owned = scoped lookup",
+    ("server.py", "_flow_move_stage", "<dynamic>", "update_one"): "owned = scoped lookup (passed in by the step runner)",
     ("server.py", "_run_rule", "<dynamic>", "update_one"): "owned = scoped lookup",
     ("server.py", "add_to_shortlist", "<dynamic>", "update_one"): "owned from _shortlist_record (scoped)",
     ("server.py", "remove_from_shortlist", "<dynamic>", "update_one"): "owned from _shortlist_record (scoped)",
@@ -75,6 +76,13 @@ REVIEWED = {
     ("server.py", "_tally_connector_from_key", "tally_connector_keys", "find_one"): "connector key hash names its company (ingest and the Tally outbox both authenticate here)",
     ("server.py", "_shared_catalogue", "catalogue_shares", "find_one"): "unguessable share token names its company",
     ("server.py", "public_delivery_challan", "delivery_challans", "find_one"): "unguessable share token names its company",
+    # Meta's webhook is unauthenticated and company-agnostic: phone_number_id itself names the
+    # company (one registered owner per number, enforced by its unique index), so this lookup is
+    # exactly how the tenant for the rest of the delivery gets resolved — there is no tenant yet
+    # to scope by. The duplicate-registration check is the same: it must see every tenant's rows,
+    # not just the caller's, or two tenants could register the same WhatsApp number.
+    ("server.py", "_whatsapp_tenant_for", "whatsapp_numbers", "find_one"): "phone_number_id names its company, same as the Tally connector key",
+    ("server.py", "add_whatsapp_number", "whatsapp_numbers", "find_one"): "global uniqueness check: a number can be registered to only one company",
 }
 
 

@@ -42,7 +42,7 @@ MAX_FILE_BYTES = 40 * 1024 * 1024   # the Receipts & Payments book is ~30 MB (pi
 DIVISIONS = ("Furniture", "MAP", "D&W")
 
 # Business collections a go-live reset clears for the tenant. Configuration
-# (users, roles, teams, settings, workflows, flows, custom fields, saved
+# (users, roles, teams, settings, workflows, flows, approval processes, custom fields, saved
 # views, business profile, floors, Tally connection/key) and the audit log
 # are kept.
 WIPE_COLLECTIONS = (
@@ -50,7 +50,7 @@ WIPE_COLLECTIONS = (
     "inventory", "stock_movements", "vendors", "purchase_orders", "manufacturer_orders",
     "invoices", "payments", "finance_payments", "projects", "project_daily_logs",
     "tasks", "meets", "calls", "activities", "record_contacts", "documents", "discussions",
-    "whatsapp_messages", "notification_logs", "flow_runs", "service_tickets",
+    "whatsapp_messages", "notification_logs", "flow_runs", "approval_requests", "service_tickets",
     "site_surveys", "dw_openings", "dw_surveys", "sites",
     "commission_payouts", "money_requests", "petty_cash", "cashbooks", "cashbook_entries",
     "cashbook_transactions", "wallets", "wallet_transactions",
@@ -95,7 +95,8 @@ def sheet_date(value: Any) -> str:
         return d.isoformat() if 2015 <= d.year <= 2035 else ""
     if isinstance(value, (int, float)):
         return ""
-    d = lc.parse_date(re.sub(r"[\/\-.]{2,}", "/", str(value)))
+    typed = re.sub(r"\s*([\/\-.])\s*", r"\1", str(value).strip())       # " 29- 7 -26 " is 29-7-26
+    d = lc.parse_date(re.sub(r"[\/\-.]{2,}", "/", typed))
     return d.isoformat() if d and 2015 <= d.year <= 2035 else ""
 
 
@@ -1012,6 +1013,33 @@ def _qty(value: Any) -> tuple[float, str]:
                                "sq mt": "sqm", "sq. mt": "sqm", "sft": "sqft", "sqft": "sqft"}.get(unit, unit[:12])
 
 
+_PO_NO_SLASHED = re.compile(r"([A-Z]+)/(\d{2})/(\d{2})/(\d+(?:/\d+)?)")
+_PO_NO_YEARED = re.compile(r"([A-Z]+)/(\d{2}-\d{2})/(.+)")
+
+
+def _tidy_po_no(pno: str) -> str:
+    """"AF/26/27/187" is "AF/26-27/187" with the year's dash typed as a slash."""
+    m = _PO_NO_SLASHED.fullmatch(pno)
+    return f"{m.group(1)}/{m.group(2)}-{m.group(3)}/{m.group(4)}" if m else pno
+
+
+def _po_no_in_year(pno: str, iso_date: str) -> str:
+    """The same PO number under the financial year its date falls in ("AF/25-26/167" dated May 2026 ->
+    "AF/26-27/167"); unchanged when it has no year label or no date."""
+    m = _PO_NO_YEARED.fullmatch(pno)
+    d = lc.parse_date(iso_date) if iso_date else None
+    if not m or not d:
+        return pno
+    return f"{m.group(1)}/{lc.fin_year_short(d)}/{m.group(3)}"
+
+
+def _counted(value: Any) -> bool:
+    """A quantity cell that says something arrived: a number above zero or "20kg"; not blank, "-" or 0."""
+    if is_number(value):
+        return float(value) > 0
+    return _qty(value)[0] > 0
+
+
 def _purchase_orders(sheets, rep, out, quotes_by_no, vendor):
     """One PO per PO number. Rows without a number add lines to the PO above;
     a repeated number adds its lines to that PO; 'Batch : …' rows annotate
@@ -1022,18 +1050,38 @@ def _purchase_orders(sheets, rep, out, quotes_by_no, vendor):
     headers, rows, h = _table(sheets[name], ["DATE"])
     col = _getter(headers)
     c = {k: col(*v) for k, v in {
-        "date": ["DATE"], "no": ["PO NUMBER", "PO"], "qno": ["Quotation Number"],
-        "cust": ["CUSTOMER / STOCK", "CUSTOMER"], "vendor": ["VENDOR"], "product": ["PRODUCT DETAILS"],
+        "date": ["DATE"], "no": ["PO NUMBER", "PURCHASE NO", "PO"], "qno": ["Quotation Number", "Q NO"],
+        "cust": ["CUSTOMER / STOCK", "STOCK CUSTOMER", "CUSTOMER"], "vendor": ["VENDOR"],
+        "product": ["PRODUCT DETAILS"],
         "qty": ["QTY"], "value": ["VALUE"], "inv": ["INVOICE NO"], "invdate": ["INVOICE DATE"],
-        "recv": ["Receive Date"]}.items()}
+        "recv": ["Receive Date"], "used": ["USED SITE"], "used_qty": ["USED QTY"], "stock_qty": ["STOCK QTY"]}.items()}
+    # The MAP stock register ("Purchase No … Used Site, Used QTY, Stock QTY") is a running log, not a clean book: an
+    # entry can be typed without a PO number, and a number can carry last year's label. Its extra rules apply only to it.
+    register = c["used"] is not None
     pos: "OrderedDict[str, dict]" = OrderedDict()
     current = None
     last_date = ""
     for i, r in enumerate(rows, h + 2):
-        pno = re.sub(r"\s+", "", text(_cell(r, c["no"]), 40)).upper()
+        pno = _tidy_po_no(re.sub(r"\s+", "", text(_cell(r, c["no"]), 40)).upper())
         product = text(_cell(r, c["product"]), 300)
         inv = text(_cell(r, c["inv"]), 60)
         recv = sheet_date(_cell(r, c["recv"]))
+        if register:
+            row_date = past_date(_cell(r, c["date"]))
+            row_vendor = vendor_key(vendor_name(_cell(r, c["vendor"]))[0]) if text(_cell(r, c["vendor"])) else ""
+            if pno and pno not in pos:
+                same = _po_no_in_year(pno, row_date or last_date)
+                if same != pno and same in pos:           # "AF/25-26/167" typed in May 2026 for AF/26-27/167
+                    rep.note(name, "PO number typed with last year's label, read as this year's")
+                    pno = same
+            if not pno and (row_date or (row_vendor and current is not None and current.get("_vkey")
+                                         and row_vendor != current["_vkey"])):
+                # Its own date, or another vendor, and no PO number: a separate entry. It is not a line of the PO
+                # above, and with no number it can't be a PO of its own.
+                if product or text(_cell(r, c["cust"])) or text(_cell(r, c["vendor"])):
+                    rep.note(name, "entry without a PO number (not loaded)")
+                current = None
+                continue
         if pno:
             rep.sheet(name)["rows"] += 1
             if pno in pos:
@@ -1059,6 +1107,8 @@ def _purchase_orders(sheets, rep, out, quotes_by_no, vendor):
                     "quote_id": (quote or {}).get("id", ""), "for_customer": cust,
                     "vendor_invoices": [], "received_date": "", "remarks": "",
                 }, d)
+                if register:
+                    current["_vkey"] = vendor_key(v["name"]) if text(_cell(r, c["vendor"])) else ""
                 pos[pno] = current
             if inv and inv not in current["vendor_invoices"]:
                 current["vendor_invoices"].append(inv)
@@ -1067,6 +1117,9 @@ def _purchase_orders(sheets, rep, out, quotes_by_no, vendor):
                 current["received_date"] = max(current["received_date"], recv)
         elif current is None:
             continue
+        if register and current["status"] != "Received" and (
+                _counted(_cell(r, c["used_qty"])) or _counted(_cell(r, c["stock_qty"]))):
+            current["status"] = "Received"            # the register shows it used on site or in stock: it arrived
         value = amount(_cell(r, c["value"]))
         if not product:
             if not (pno and value):
@@ -1090,6 +1143,10 @@ def _purchase_orders(sheets, rep, out, quotes_by_no, vendor):
             "rate": rate, "discount_pct": 0, "tax_pct": 0})
 
     for po in pos.values():
+        po.pop("_vkey", None)
+        if register and po["division"] == "Furniture" and not po["quote_id"]:
+            # Judged from the first row alone ("Oyester Silver 1 kg"); the PO's other lines may name the division.
+            po["division"] = division_of(*[ln["description"] for ln in po["line_items"]])
         if not po["line_items"]:
             po["line_items"] = [{"sku": "", "description": "As per order", "hsn": "", "qty": 1,
                                  "rate": 0, "unit": "", "discount_pct": 0, "tax_pct": 0}]

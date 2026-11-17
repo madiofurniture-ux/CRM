@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ChevronLeft, ChevronRight, Compass, HelpCircle, Lightbulb, PlayCircle, X } from "lucide-react";
 import api from "@/lib/api";
+import { bootstrap } from "@/lib/bootstrap";
 import { useAuth } from "@/context/AuthContext";
 import { TOURS, screenGuide } from "@/lib/guides";
 
@@ -31,7 +32,13 @@ export function GuideProvider({ children }) {
 
   useEffect(() => {
     if (!user?.id) { setReady(false); return; }
-    api.get("/me/guide", { skipCache: true }).then(({ data }) => setState(data)).catch(() => {}).finally(() => setReady(true));
+    let alive = true;
+    // From the app's page-load call when it is this person's; otherwise asked for on its own.
+    bootstrap()
+      .then((boot) => (boot?.user?.id === user.id && boot.guide ? boot.guide
+        : api.get("/me/guide", { skipCache: true }).then(({ data }) => data)))
+      .then((data) => { if (alive) setState(data); }).catch(() => {}).finally(() => { if (alive) setReady(true); });
+    return () => { alive = false; };
   }, [user?.id]);
 
   const update = useCallback((patch) => {

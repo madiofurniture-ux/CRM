@@ -30,6 +30,40 @@ order records this with its **billed share** (`billing_pct`):
   PO reduces its balance like any other payment.
 - The PO PDF sent to the vendor shows the vendor's bill only.
 
+## Landing cost: charges and other costs spread over the products
+
+A stock item's landing cost is its real price before GST **plus its share of what it cost to get the goods here**.
+`lifecycle.po_landing_units(po)` works it out per PO line (receive plan, new stock items and the invoice preview all
+use it, so they cannot disagree):
+
+- A **product** line = its billed value ÷ billed share (billed at 50% → × 2).
+- A line marked **Charge** (`is_charge`: the vendor billed transport, packing, loading … on the bill) is not stock:
+  its value, grossed up by the billed share like every other line, goes into a pool. Receive goods never offers it, and
+  it counts as received so the PO can turn Received once every product has arrived.
+- **Other costs** (`extra_costs`: transport paid in cash, unloading labour … a label and an amount each, up to 20,
+  real amounts) join the same pool.
+- The pool is spread over the product lines by `cost_split`: `value` (default: each line's share of the products'
+  real value), `qty` (per unit) or `equal` (the same amount to every product line). A line's share ÷ its qty is added
+  to each unit. Across the products, qty × landing cost adds up to the PO's real cost (`landing_total`) plus the
+  other costs, to the paisa per unit. With no product line at all nothing is spread.
+
+| Figure | Example (billed at 50%) | Meaning |
+|---|---|---|
+| Chair 2 × ₹10,000, Table 1 × ₹30,000, Transport ₹5,000 (charge) | real ₹40,000 / ₹60,000 / ₹10,000 | billed lines grossed up |
+| Other cost: Unloading ₹2,000 | pool = ₹10,000 + ₹2,000 = ₹12,000 | charges + other costs |
+| Landing cost each, by value | chair ₹22,400, table ₹67,200 | 40% / 60% of the pool added |
+| `stock_cost_total` | ₹1,12,000 | `landing_total` + `extra_total` |
+
+**It changes no money.** Subtotal, GST, the vendor's bill, cash part, payable total, the approval gate, P&L and the PO's
+balance are exactly what they were: a billed charge was already part of the bill, and other costs are only counted in
+the stock's landing cost (pay and book them through Money requests / Cashbook as before). `extra_total` and
+`stock_cost_total` are server-computed. Like the billed share, `extra_costs`, `cost_split` and these figures are for
+people who may see landing prices: anyone else's save keeps what is there and never sees them.
+
+In the PO form: "Charge, spread over the products" under a line, "Other costs of getting the goods here" and "Spread
+over the products by" beside the billed share, and a "Stock cost" line under the totals. Receive goods says how much is
+being spread.
+
 ## Pictures from the vendor's PDF
 
 "Read vendor document" (docs/PO_READER.md) also takes the product pictures printed beside each numbered item row
@@ -74,3 +108,11 @@ API:
   category, mrp}}]}` and returns the PO plus `created_items`.
 
 It needs Stock edit rights, plus Stock create rights to make new items.
+
+## Sign-off on a large purchase order
+A PO whose payable total is above the sign-off limit (`lifecycle.PO_APPROVAL_AMOUNT`, ₹1,00,000) carries
+`approval: "pending"`: it can be saved as Draft but not Issued. The PO form shows a **Needs sign-off** banner with
+**Approve** / **Reject** for people with the Stock *approve* grant (administrators, the accountant); everyone else is told
+to ask them. The list shows a "needs sign-off" mark beside the status. After Approve, set the status to Issued and save.
+Changing the total afterwards asks for sign-off again. (`POST /purchase-orders/{id}/approve`; the button was missing until
+2026-11-12, so a large PO could not be issued from the website. Approval *processes* built in Flows are separate.)

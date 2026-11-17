@@ -95,6 +95,78 @@ def _image(src: str, max_w: float, max_h: float):
         return None
 
 
+def has_line_discounts(lines: list) -> bool:
+    """Lines carrying their own discount off a list price (Furniture): the quotation then prints both."""
+    return any(float(l.get("discount_pct") or 0) > 0 and float(l.get("mrp") or 0) > 0 for l in lines)
+
+
+def totals_rows(quote: dict, totals: dict, preset: dict, line_discounts: bool = False) -> list:
+    """The rows between the line table and the amount payable, as [(label, amount or None, bold)], shared by the
+    PDF and the Excel export. Per division (quotation_templates): Doors & Windows "Less : Discount" then the
+    taxable value, transport, GST (on value + transport), round off; Furniture Sub Total, After Discount, H&T,
+    GST; MAP areas + H & T with "GST (18%) Extra" (no amount: its grand total is before GST)."""
+    tax_pct = quote.get("tax_pct") if quote.get("tax_pct") is not None else 18
+    gst_extra = bool(preset.get("gst_extra"))
+    disc = float(totals.get("discount") or 0)
+    pct = float(totals.get("discount_pct") or 0)
+    listed = float(totals.get("list_total") or 0)
+    sub, value = totals.get("subtotal"), totals.get("value")
+    if line_discounts and listed > float(sub or 0):
+        # Sub Total at the list prices, then the value after the lines' discounts (and any on the whole quotation).
+        rows = [("Sub Total", listed, True), ("After Discount", value, True)]
+    elif disc > 0 and preset.get("discount_style") == "after":
+        rows = [("Sub Total", sub, True), ("After Discount", value, True)]
+    elif disc > 0:
+        rows = [("Sub Total", sub, True), (f"Less : Discount{f' ({pct:g}%)' if pct else ''}", -disc, False),
+                ("Taxable Value (After Discount)", value, True)]
+    elif not gst_extra:
+        rows = [("Sub Total", sub, True), ("Taxable Value", value, True)]
+    else:
+        rows = [("Sub Total", sub, True)]
+    if float(totals.get("transport") or 0) > 0:
+        rows.append((f"Add : {preset.get('transport_label') or 'Transport / Handling'}", totals.get("transport"), False))
+    if gst_extra:
+        # MAP: the value (+ H & T), then the GST on it in rupees, then the grand total with it (the CRM's order value),
+        # so the sheet adds up on its own; it used to print "GST (18%) Extra" with no amount and a total without it.
+        rows.append(("Total Before GST", totals.get("before_tax"), True))
+        rows.append((f"GST ({float(tax_pct):g}%)", totals.get("tax_total"), False))
+        if abs(float(totals.get("round_off") or 0)) >= 0.5:         # a few paise is not worth a row of "₹0"
+            rows.append(("Round Off", totals.get("round_off"), False))
+    else:
+        rows.append((totals.get("tax_label") or f"GST @ {float(tax_pct):g}%", totals.get("tax_total"), False))
+        if float(totals.get("round_off") or 0):
+            rows.append(("Round Off", totals.get("round_off"), False))
+    return rows
+
+
+def payable(totals: dict, preset: dict) -> tuple:
+    """(label, amount) of the closing line: the grand total (with GST, which a GST-extra division now shows above it)."""
+    label = preset.get("total_label") or "NET AMOUNT PAYABLE (₹)"
+    return (f"{label} (INCL. GST)" if preset.get("gst_extra") else label, totals.get("grand_total"))
+
+
+# MAP's standard term used to say the printed total was before GST; the total now includes it.
+_OLD_GST_EXTRA = re.compile(r"GST \((\d+(?:\.\d+)?)%\) is extra and will be added to the invoice: the amount above is before GST\.")
+
+
+def print_terms(terms: list, preset: dict) -> list:
+    """The terms as printed: for a GST-extra division an earlier "amount above is before GST" wording (kept on older
+    quotations) is restated so it agrees with the totals above it."""
+    if not preset.get("gst_extra"):
+        return list(terms or [])
+    return [_OLD_GST_EXTRA.sub(lambda m: f"GST ({m.group(1)}%) is shown above and included in the grand total.", str(t))
+            for t in terms or []]
+
+
+def day(value) -> str:
+    """2026-11-10 -> 10/Nov/2026, as the quotation prints dates."""
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", str(value or ""))
+    if not m:
+        return str(value or "")
+    months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+    return f"{m.group(3)}/{months[int(m.group(2)) - 1]}/{m.group(1)}"
+
+
 def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dict, office: dict,
            customer: Optional[dict], tenant_id: str, terms: list, extras: Optional[list] = None,
            schedule: Optional[list] = None) -> bytes:
@@ -170,12 +242,6 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
             f"Contact No. : {e(quote.get('phone') or cust.get('phone') or '')}",
             f"Ref : {e(quote.get('reference') or '')}"]
     bill = [x for x in bill if x]
-    def day(value) -> str:
-        m = re.match(r"(\d{4})-(\d{2})-(\d{2})", str(value or ""))
-        if not m:
-            return str(value or "")
-        months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
-        return f"{m.group(3)}/{months[int(m.group(2)) - 1]}/{m.group(1)}"
     qdate = day(quote.get("date"))
     info = ["<b>QUOTATION</b>", f"Quotation No. : {e(quote.get('quote_no'))}", f"Quotation Date : {e(qdate)}",
             f"Valid Until : {e(day(quote.get('valid_until')))}" if quote.get("valid_until") else "",
@@ -197,6 +263,7 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
     # Picture price list (Furniture, e.g. the Ar Swathi quote): a large photo,
     # MRP beside the offer price and what the customer saves.
     pricelist = layout == "pricelist"
+    line_discounts = has_line_discounts(lines)
     spec_fields = preset.get("spec_fields") or []
     # Specification printed in its own column (Furniture colour, MAP finish)
     # when any line has it; the rest print under the description.
@@ -215,9 +282,16 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
         cw = [.05, .30, .21, .11, .12, .06, .15]
     elif catalogue:
         extra = [f["label"] for f in col_fields]
-        hdr = ["Sl No", "Product Picture", "Model Number"] + extra + ["Description", "Unit Price", "Qty", "Amount"]
-        desc_w = .30 - .11 * len(extra)
-        cw = [.06, .18, .12] + [.11] * len(extra) + [max(desc_w, .16), .13, .07, .14]
+        if line_discounts:
+            # Unit price, quantity and amount at the list price, then what the line comes to after its discount.
+            hdr = ["Sl No", "Product Picture", "Model Number"] + extra + ["Description", "Unit Price", "Qty", "Amount",
+                                                                           "After Discount"]
+            desc_w = .25 - .09 * len(extra)
+            cw = [.05, .15, .10] + [.09] * len(extra) + [max(desc_w, .14), .11, .05, .13, .16]
+        else:
+            hdr = ["Sl No", "Product Picture", "Model Number"] + extra + ["Description", "Unit Price", "Qty", "Amount"]
+            desc_w = .30 - .11 * len(extra)
+            cw = [.06, .18, .12] + [.11] * len(extra) + [max(desc_w, .16), .13, .07, .14]
     elif finish_layout:
         hdr = ["Sl No", "Product Picture", (col_fields[0]["label"] if col_fields else "Finish"), "Description",
                "Rate\n(₹/Sft)", "Area\n(Sft)", "Amount (₹)"]
@@ -236,7 +310,7 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
     def row_for(n: int, l: dict) -> list:
         desc = e(l.get("description"))
         specs = l.get("specs") or {}
-        spec_lines = [f"{e(f['label'])}: {e(specs.get(f['key']))}" for f in desc_fields
+        spec_lines = [f"{e(f.get('print') or f['label'])}: {e(specs.get(f['key']))}" for f in desc_fields
                       if str(specs.get(f["key"]) or "").strip()]
         if l.get("finish"):
             spec_lines.append(f"Finish: {e(l['finish'])}")
@@ -258,7 +332,15 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
                     P(inr(l.get("amount"), 2), right)]
         if catalogue:
             img = _image(l.get("image_url"), cw[1] * width - 4, 32 * mm)
-            return [P(str(n), centre), img or P("", centre), P(e(l.get("model_no") or l.get("sku")), centre)] + cols + [
+            lead = [P(str(n), centre), img or P("", centre), P(e(l.get("model_no") or l.get("sku")), centre)] + cols
+            if line_discounts:
+                off = float(l.get("discount_pct") or 0) if float(l.get("mrp") or 0) > 0 else 0
+                unit = float(l.get("mrp") or 0) if off else float(l.get("rate") or 0)
+                at_list = float(l.get("list_amount") or l.get("amount") or 0)
+                after = f"<b>{inr(l.get('amount'), 2)}</b>" + (f"<br/>({off:g}% off)" if off else "")
+                return lead + [P(cell, small), P(inr(unit, 2), right), P(_num(l.get("qty"), 0), centre),
+                               P(inr(at_list, 2), right), P(after, right)]
+            return lead + [
                     P(cell, small), P(inr(l.get("rate"), 2), right), P(_num(l.get("qty"), 0), centre),
                     P(inr(l.get("amount"), 2), right)]
         if finish_layout:
@@ -338,27 +420,8 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
     # round off, NET AMOUNT PAYABLE; Furniture Subtotal, After Discount, H&T,
     # GST, TOTAL; MAP areas + H & T with "GST (18%) Extra" and the GRAND
     # TOTAL before GST.
-    tax_pct = quote.get("tax_pct") if quote.get("tax_pct") is not None else 18
-    gst_extra = bool(preset.get("gst_extra"))
-    disc = float(totals.get("discount") or 0)
-    pct = float(totals.get("discount_pct") or 0)
-    tot = [("Sub Total", inr(totals.get("subtotal")), True)]
-    if disc > 0 and preset.get("discount_style") == "after":
-        tot.append(("After Discount", inr(totals.get("value")), True))
-    elif disc > 0:
-        tot += [(f"Less : Discount{f' ({pct:g}%)' if pct else ''}", "-" + inr(disc), False),
-                ("Taxable Value (After Discount)", inr(totals.get("value")), True)]
-    elif not gst_extra:
-        tot.append(("Taxable Value", inr(totals.get("value")), True))
-    if float(totals.get("transport") or 0) > 0:
-        tot.append((f"Add : {e(preset.get('transport_label') or 'Transport / Handling')}",
-                    inr(totals.get("transport")), False))
-    if gst_extra:
-        tot.append((f"GST ({float(tax_pct):g}%) Extra", "", False))
-    else:
-        tot.append((totals.get("tax_label") or f"GST @ {float(tax_pct):g}%", inr(totals.get("tax_total")), False))
-        if float(totals.get("round_off") or 0):
-            tot.append(("Round Off", inr(totals.get("round_off")), False))
+    tot = [(e(lab), "" if amount is None else ("-" + inr(-amount) if amount < 0 and lab.startswith("Less") else inr(amount)), b)
+           for lab, amount, b in totals_rows(quote, totals, preset, line_discounts)]
     trows = [[P(""), P(f"<b>{lab}</b>" if b else lab, right), P(f"<b>{val}</b>" if b else val, right)]
              for lab, val, b in tot]
     t = Table(trows, colWidths=[width * .55, width * .28, width * .17])
@@ -366,10 +429,9 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
                            ("BACKGROUND", (1, 0), (-1, -1), pale),
                            ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]))
     story.append(t)
-    payable = totals.get("before_tax") if gst_extra else totals.get("grand_total")
-    net = Table([[P(e(preset.get("total_label") or "NET AMOUNT PAYABLE (₹)"),
-                    ParagraphStyle("n", parent=right_b, textColor=gold, fontSize=10.5)),
-                  P(inr(payable), ParagraphStyle("nv", parent=right_b, textColor=colors.white, fontSize=11))]],
+    pay_label, pay_amount = payable(totals, preset)
+    net = Table([[P(e(pay_label), ParagraphStyle("n", parent=right_b, textColor=gold, fontSize=10.5)),
+                  P(inr(pay_amount), ParagraphStyle("nv", parent=right_b, textColor=colors.white, fontSize=11))]],
                 colWidths=[width * .78, width * .22])
     net.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), navy), ("TOPPADDING", (0, 0), (-1, -1), 5),
                              ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
@@ -420,7 +482,7 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
     story += section("Executive Highlights", preset.get("highlights") or [], False)
     for extra in extras or []:
         story += section(extra.get("title") or "", extra.get("items") or [], bool(extra.get("numbered")))
-    story += section("Terms & Conditions", terms, True)
+    story += section("Terms & Conditions", print_terms(terms, preset), True)
     if preset.get("bank"):
         story += [Spacer(1, 3 * mm), P("<b>Bank details</b>", base)] + [P(e(b), base) for b in preset["bank"]]
 

@@ -136,3 +136,23 @@ def test_invoice_from_another_vendor_is_flagged(api):
     raw = INVOICE_CSV.replace(GSTIN.encode(), b"36AAACO9999E1Z1")
     inv = _read(client, po["id"], raw).json()
     assert "Other Traders" in inv["warnings"][0]
+
+
+def test_attaching_to_an_issued_po_past_the_approval_limit_says_what_to_do(api):
+    """A PO already Issued can't take an invoice that lifts it past the sign-off limit: the refusal says to set it back
+    to Draft, attach, get it approved, then issue it (it used to show only the bare approval rule)."""
+    client, db, _ = api
+    po = client.post("/api/purchase-orders", headers=ADMIN, json={"vendor_id": "v1", "line_items": [
+        {"description": "Placeholder", "qty": 1, "rate": 0, "tax_pct": 0}]}).json()
+    assert client.put(f"/api/purchase-orders/{po['id']}", headers=ADMIN, json={"status": "Issued"}).status_code == 200
+    big = ("Tax Invoice\nDate: 20/10/2026\nGSTIN: " + GSTIN + "\nDescription,HSN,Qty,Rate,GST %,Amount\n"
+           "Sofa set,94018000,1,900000,18,900000\nTotal,,,,,900000\n").encode()
+    inv = _read(client, po["id"], big).json()
+    r = client.post(f"/api/purchase-orders/{po['id']}/invoice/{inv['id']}/attach", headers=ADMIN,
+                    json={"use_invoice": list(range(len(inv["rows"])))})
+    assert r.status_code == 400 and "back to Draft" in r.json()["detail"]
+    # In Draft the same invoice attaches, and the PO then waits for sign-off.
+    assert client.put(f"/api/purchase-orders/{po['id']}", headers=ADMIN, json={"status": "Draft"}).status_code == 200
+    ok = client.post(f"/api/purchase-orders/{po['id']}/invoice/{inv['id']}/attach", headers=ADMIN,
+                     json={"use_invoice": list(range(len(inv["rows"])))})
+    assert ok.status_code == 200 and ok.json()["po"]["approval"] == "pending"

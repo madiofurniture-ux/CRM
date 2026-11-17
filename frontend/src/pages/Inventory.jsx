@@ -3,16 +3,19 @@ import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
 import SearchSelect from "@/components/SearchSelect";
-import { downloadPdf } from "@/lib/pdf";
+import { downloadPdf, downloadFile } from "@/lib/pdf";
 import api from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import { shrinkImage } from "@/lib/image";
-import { Package, Grid3x3, List, X, Tag, Camera, History, Images } from "lucide-react";
+import { Package, Grid3x3, List, X, Tag, Camera, History, Images, FileUp } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import TallyStockCompare from "@/components/TallyStockCompare";
 import StockPictures from "@/components/stock/StockPictures";
 import BulkPicturesDialog from "@/components/stock/BulkPicturesDialog";
+import StockDocumentDialog from "@/components/stock/StockDocumentDialog";
+import StockCategoriesDialog from "@/components/stock/StockCategoriesDialog";
+import PlacesEditor, { placesTotal, stockPlaces } from "@/components/stock/PlacesEditor";
 import PicklistSelect from "@/components/PicklistSelect";
 import CurrencyInput from "@/components/CurrencyInput";
 
@@ -85,6 +88,8 @@ const canSeeCost = (rows) => rows.some((r) => "cost" in r);
 // A row's `vendor` (name) key is only present at all when the API decided this
 // viewer may see it (admin/accountant) — see server.py's redact_vendor_field.
 // So display logic never needs its own role check; it just shows what's there.
+const MAX_TAGS = 300;                    // price tags per print (the server's limit too)
+const NO_CATEGORY = "__none__";          // the category filter's "No category" choice
 const vendorLabel = (r) => [r.vendor_code, r.vendor].filter(Boolean).join(" · ");
 
 // The barcode price tag is a server-rendered PDF and the API is bearer-token
@@ -114,6 +119,18 @@ function locationBadge(location) {
   return <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full shrink-0" style={{ background: hit.color }} />{loc} <span className="text-[10px] text-[var(--ink-3)]">({hit.code})</span></span>;
 }
 
+// One badge for an item in one place; for an item split across places, each with how many are there.
+function placesBadges(item) {
+  if (!(item.places || []).length) return locationBadge(item.location);
+  return (
+    <span className="inline-flex flex-col gap-0.5" data-testid="item-places">
+      {stockPlaces(item).map((p) => (
+        <span key={p.location} className="inline-flex items-center gap-1"><b className="font-mono">{p.qty}</b>× {locationBadge(p.location)}</span>
+      ))}
+    </span>
+  );
+}
+
 function EmptyNote({ total, filtersOn, onClear }) {
   if (!total) return "No inventory items";
   if (!filtersOn) return "No inventory items";
@@ -129,6 +146,7 @@ export default function Inventory() {
   const { user: authUser, canDo } = useAuth();
   const canEditStock = canDo("inventory", "edit");
   const [bulkPics, setBulkPics] = useState(false);
+  const [stockDoc, setStockDoc] = useState(false);
   const isAdmin = authUser?.role === "admin";
   const [rows, setRows] = useState([]);
   const [vendors, setVendors] = useState([]);
@@ -137,6 +155,8 @@ export default function Inventory() {
   const [fStatus, setFStatus] = usePersistedState("inventory.status", "All");
   const [fCat, setFCat] = usePersistedState("inventory.category", "All");
   const [fLoc, setFLoc] = usePersistedState("inventory.location", "All");
+  const [fDiv, setFDiv] = usePersistedState("inventory.division", "All");
+  const [fixCats, setFixCats] = useState(false);
   const [view, setView] = usePersistedState("inventory.view", "grid");
   const [show, setShow] = useState(false);
   const [editingId, setEditingId] = useState(null); // null = creating, else the item id being edited
@@ -167,8 +187,8 @@ export default function Inventory() {
   const empty = {
     sku: "", name: "", category: "", vendor_id: "", vendor: "", vendor_code: "", model_no: "",
     qty: 1, cost: 0, mrp: 0, margin: 0, status: "In Stock", location: "", image_url: "",
-    width_mm: "", height_mm: "", depth_mm: "", dimension_unit: "mm", material_finish: "",
-    price_tiers: [],
+    width_mm: "", height_mm: "", depth_mm: "", dimension_unit: "mm", material_finish: "", dimensions: "",
+    price_tiers: [], places: [],
   };
   const [form, setForm] = useState(empty);
 
@@ -193,8 +213,8 @@ export default function Inventory() {
       mrp: item.mrp ?? 0,
       status: item.status || "In Stock", location: item.location || "", image_url: item.image_url || "",
       width_mm: item.width_mm ?? "", height_mm: item.height_mm ?? "", depth_mm: item.depth_mm ?? "",
-      dimension_unit: item.dimension_unit || "mm", material_finish: item.material_finish || "",
-      price_tiers: item.price_tiers || [],
+      dimension_unit: item.dimension_unit || "mm", material_finish: item.material_finish || "", dimensions: item.dimensions || "",
+      price_tiers: item.price_tiers || [], places: item.places || [],
     });
     setEditingId(item.id);
     setShow(true);
@@ -224,12 +244,22 @@ export default function Inventory() {
     api.get("/floors").then(({ data }) => setFloors(data));
   }, []);
 
-  const categories = useMemo(() => Array.from(new Set(rows.map((r) => r.category).filter(Boolean))).sort(), [rows]);
+  // The filters narrow each other: the category list (with how many items each holds) is that of the division
+  // chosen, and "No category" is a choice of its own, so uncategorised stock can be found and fixed.
+  const divisions = useMemo(() => Array.from(new Set(rows.map((r) => r.division).filter(Boolean))).sort(), [rows]);
+  const inDivision = useMemo(() => (fDiv === "All" ? rows : rows.filter((r) => (r.division || "") === fDiv)), [rows, fDiv]);
+  const categoryCounts = useMemo(() => {
+    const m = {};
+    inDivision.forEach((r) => { const c = (r.category || "").trim(); m[c] = (m[c] || 0) + 1; });
+    return m;
+  }, [inDivision]);
+  const categories = useMemo(() => Object.keys(categoryCounts).filter(Boolean).sort((a, b) => a.localeCompare(b)), [categoryCounts]);
+  const uncategorised = categoryCounts[""] || 0;
 
   // Locations come from the data plus the tenant's own Floor records — this
   // app has no fixed warehouse list, floors are configurable on Stock Ledger.
   const locations = useMemo(() => Array.from(new Set([
-    ...rows.map((r) => r.location).filter(Boolean),
+    ...rows.flatMap((r) => [r.location, ...(r.places || []).map((p) => p.location)]).filter(Boolean),
     ...floors.map((f) => f.name),
   ])).sort(), [rows, floors]);
 
@@ -237,23 +267,38 @@ export default function Inventory() {
     const q = search.toLowerCase();
     return rows.filter((r) =>
       (fStatus === "All" || r.status === fStatus) &&
-      (fCat === "All" || r.category === fCat) &&
-      (fLoc === "All" || (r.location || "") === fLoc) &&
+      (fDiv === "All" || (r.division || "") === fDiv) &&
+      (fCat === "All" || (fCat === NO_CATEGORY ? !(r.category || "").trim() : (r.category || "").trim() === fCat)) &&
+      (fLoc === "All" || (r.location || "") === fLoc || (r.places || []).some((p) => p.location === fLoc)) &&
       (!q || (r.name || "").toLowerCase().includes(q) || (r.sku || "").toLowerCase().includes(q) ||
         (r.model_no || "").toLowerCase().includes(q) || vendorLabel(r).toLowerCase().includes(q))
     );
-  }, [rows, search, fStatus, fCat, fLoc]);
+  }, [rows, search, fStatus, fCat, fLoc, fDiv]);
 
   // Filters are remembered between visits, so a stale pair (say In Stock +
   // a category whose items are all on Display) can hide every item. Say so.
   useEffect(() => {
     if (!rows.length) return;
-    if (fCat !== "All" && !categories.includes(fCat)) setFCat("All");
+    if (fDiv !== "All" && !divisions.includes(fDiv)) setFDiv("All");
+    if (fCat === NO_CATEGORY ? !uncategorised : (fCat !== "All" && !categories.includes(fCat))) setFCat("All");
     if (fLoc !== "All" && !locations.includes(fLoc)) setFLoc("All");
-  }, [rows.length, categories, locations, fCat, fLoc, setFCat, setFLoc]);
+  }, [rows.length, categories, divisions, uncategorised, locations, fCat, fLoc, fDiv, setFCat, setFLoc, setFDiv]);
 
-  const filtersOn = !!search || fStatus !== "All" || fCat !== "All" || fLoc !== "All";
-  const clearFilters = () => { setSearch(""); setFStatus("All"); setFCat("All"); setFLoc("All"); };
+  // Price tags for what is listed (use the filters or the search to choose): A4, six to a page, the showroom's layout.
+  const [printing, setPrinting] = useState(false);
+  const printTags = async () => {
+    if (printing || !filtered.length) return;
+    if (filtered.length > MAX_TAGS) toast.message(`Printing the first ${MAX_TAGS} of ${filtered.length}. Narrow the list with the filters to choose others.`);
+    setPrinting(true);
+    try {
+      await downloadFile("/inventory/price-tags.pdf", "Price tags.pdf", { ids: filtered.slice(0, MAX_TAGS).map((r) => r.id) });
+    } catch {
+      toast.error("Couldn't make the price tags");
+    } finally { setPrinting(false); }
+  };
+
+  const filtersOn = !!search || fStatus !== "All" || fCat !== "All" || fLoc !== "All" || fDiv !== "All";
+  const clearFilters = () => { setSearch(""); setFStatus("All"); setFCat("All"); setFLoc("All"); setFDiv("All"); };
 
   // One signal for the whole page: whether the API is sending cost at all.
   // An empty inventory has nothing to reveal either way, so it falls through
@@ -268,6 +313,8 @@ export default function Inventory() {
     if (!form.sku.trim() || !form.name.trim()) { toast.error("SKU and Name are required"); return; }
     if (!editingId && !form.vendor_code.trim()) { toast.error("Vendor code is required for new items"); return; }
     if ((form.qty ?? 0) < 0 || (form.mrp ?? 0) < 0 || (showCost && (form.cost ?? 0) < 0)) { toast.error("Qty and prices cannot be negative"); return; }
+    if ((form.places || []).some((p) => !p.location || !(Number(p.qty) > 0))) { toast.error("Give every other place a name and a quantity, or remove it"); return; }
+    if (placesTotal(form.places) > (Number(form.qty) || 0)) { toast.error(`The places add up to ${placesTotal(form.places)}, but only ${form.qty} are in stock`); return; }
     if (showCost && form.cost > 0 && form.mrp > 0 && form.mrp < form.cost &&
         !window.confirm("MRP is below the landing cost — this item would sell at a loss. Save anyway?")) return;
     const unit = form.dimension_unit || "mm";
@@ -320,6 +367,11 @@ export default function Inventory() {
         addLabel="Add Item"
         actions={
           <div className="flex items-center gap-2">
+          {canDo("inventory", "create") && (
+            <button type="button" onClick={() => setStockDoc(true)} className="btn-ghost text-sm" data-testid="inv-stock-document">
+              <FileUp size={15} /> <span className="hidden sm:inline">Add from vendor document</span>
+            </button>
+          )}
           {canEditStock && (
             <button type="button" onClick={() => setBulkPics(true)} className="btn-ghost text-sm" data-testid="inv-bulk-pictures">
               <Images size={15} /> <span className="hidden sm:inline">Upload pictures</span>
@@ -333,17 +385,26 @@ export default function Inventory() {
         }
       />
       {bulkPics && <BulkPicturesDialog onClose={() => setBulkPics(false)} onDone={load} />}
+      {stockDoc && <StockDocumentDialog onClose={() => setStockDoc(false)} onDone={load} />}
+      {fixCats && <StockCategoriesDialog onClose={() => setFixCats(false)} onDone={load} />}
       <div className="p-6" data-testid="inventory-page">
         <TallyStockCompare onChanged={load} />
         <div className="flex flex-wrap gap-2 mb-4">
           <input placeholder="Search SKU, name, model no, vendor, vendor code…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-72" data-testid="inv-search" />
+          {divisions.length > 1 && (
+            <select aria-label="Filter by division" value={fDiv} onChange={(e) => setFDiv(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm" data-testid="inv-division-filter">
+              <option value="All">All divisions</option>
+              {divisions.map((d) => <option key={d} value={d}>{d}</option>)}
+            </select>
+          )}
           <select aria-label="Filter by status" value={fStatus} onChange={(e) => setFStatus(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm">
-            <option>All</option>
+            <option value="All">All statuses</option>
             {STATUSES.map((s) => <option key={s}>{s}</option>)}
           </select>
-          <select aria-label="Filter by category" value={fCat} onChange={(e) => setFCat(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm">
-            <option>All</option>
-            {categories.map((c) => <option key={c}>{c}</option>)}
+          <select aria-label="Filter by category" value={fCat} onChange={(e) => setFCat(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm" data-testid="inv-category-filter">
+            <option value="All">All categories</option>
+            {categories.map((c) => <option key={c} value={c}>{c} ({categoryCounts[c]})</option>)}
+            {uncategorised > 0 && <option value={NO_CATEGORY}>No category ({uncategorised})</option>}
           </select>
           <select value={fLoc} onChange={(e) => setFLoc(e.target.value)} aria-label="Filter by location"
             className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm" data-testid="inv-location-filter">
@@ -353,6 +414,15 @@ export default function Inventory() {
           {filtersOn && (
             <button type="button" onClick={clearFilters} className="btn-ghost text-sm" data-testid="inv-clear-filters">
               Clear filters
+            </button>
+          )}
+          <button type="button" onClick={printTags} disabled={printing || !filtered.length} className="btn-ghost text-sm ml-auto disabled:opacity-50"
+            title="A4 sheets, six tags to a page, for the items listed below" data-testid="inv-print-tags">
+            <Tag size={15} /> {printing ? "Preparing…" : `Print price tags (${Math.min(filtered.length, MAX_TAGS)})`}
+          </button>
+          {authUser?.role === "admin" && (
+            <button type="button" onClick={() => setFixCats(true)} className="btn-ghost text-sm" data-testid="inv-fix-categories">
+              <Tag size={15} /> Fix categories{uncategorised > 0 ? ` (${uncategorised} with none)` : ""}
             </button>
           )}
         </div>
@@ -392,7 +462,7 @@ export default function Inventory() {
                   {dimsLabel(i) && <div className="text-[11px] text-[var(--ink-3)] mt-2">{dimsLabel(i)}</div>}
                   <div className="mt-auto pt-2 border-t border-[var(--border-light)] flex items-center justify-between gap-2 text-[11px] text-[var(--ink-3)]">
                     <span className="truncate">{vendorLabel(i)}</span>
-                    <span className="shrink-0">{locationBadge(i.location)}</span>
+                    <span className="shrink-0">{placesBadges(i)}</span>
                   </div>
                 </div>
               </div>
@@ -437,7 +507,7 @@ export default function Inventory() {
                       <td className="px-4 py-3 text-right font-mono font-semibold">{inrFull(i.mrp)}</td>
                       {seesCost && <td className="px-4 py-3 text-right font-mono text-[var(--moss)]">{i.margin?.toFixed(0)}%</td>}
                       <td className="px-4 py-3"><StageBadge stage={i.status} /></td>
-                      <td className="px-4 py-3 text-[var(--ink-2)] text-xs">{locationBadge(i.location)}</td>
+                      <td className="px-4 py-3 text-[var(--ink-2)] text-xs">{placesBadges(i)}</td>
                       <td className="px-4 py-3 text-[var(--ink-3)] text-xs whitespace-nowrap">{dimsLabel(i).replace(" (W×H×D)", "") || "—"}</td>
                       <td className="px-2 py-3">
                         <button
@@ -533,6 +603,8 @@ export default function Inventory() {
                   <div className="text-[11px] text-[var(--ink-3)] mt-1">No floors yet — create one on the Master Data page.</div>
                 )}
               </div>
+              <PlacesEditor location={form.location} qty={form.qty} places={form.places} options={floors.map((f) => f.name)}
+                            onChange={(places) => setForm((f) => ({ ...f, places }))} />
               <div className="col-span-2 grid grid-cols-4 gap-3 items-end">
                 <F l={`Width (${form.dimension_unit})`} t="number" v={toDisplay(form.width_mm, form.dimension_unit)}
                    oc={(v) => setForm({ ...form, width_mm: v })} t2="if-width" />
@@ -557,6 +629,7 @@ export default function Inventory() {
                 </div>
               </div>
               <F l="Material / Finish" v={form.material_finish} oc={(v) => setForm({ ...form, material_finish: v })} cls="col-span-2" placeholder="e.g. Walnut veneer, matte" />
+              <F l="Dimensions on the price tag" v={form.dimensions} oc={(v) => setForm({ ...form, dimensions: v })} cls="col-span-2" placeholder="e.g. L-8.9*W-3.2*H-1.7, or 141 x 52 x 77 cm" />
 
               {editingId ? (
                 <div className="col-span-2">

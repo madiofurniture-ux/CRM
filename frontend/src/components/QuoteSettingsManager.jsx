@@ -91,6 +91,17 @@ export default function QuoteSettingsManager() {
                                 onClick={() => save({ aluminium_rate: document.getElementById("alu-rate")?.value || "" }, "Aluminium rate")}>Save</button>}
           </div>
         </div>
+        <div className="space-y-2">
+          <div className="text-sm font-medium">Line discount limit (%)</div>
+          <p className="text-xs text-[var(--ink-3)]">A quotation line discounted by more than this off its unit price needs an admin&apos;s approval before the quotation can become an order.</p>
+          <div className="flex gap-2">
+            <input type="number" min="0" max="100" step="1" defaultValue={st.line_discount_limit} disabled={!isAdmin} id="line-disc-limit"
+                   className={`${field} w-28 text-right`} data-testid="quote-line-discount-limit" />
+            {isAdmin && <button type="button" className="btn-ghost text-sm" disabled={saving === "Line discount limit"}
+                                data-testid="quote-line-discount-limit-save"
+                                onClick={() => save({ line_discount_limit: document.getElementById("line-disc-limit")?.value || 0 }, "Line discount limit")}>Save</button>}
+          </div>
+        </div>
       </div>
 
       <TypologyLibrary rows={st.typologies || []} isAdmin={isAdmin} busy={saving === "Typology library"}

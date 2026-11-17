@@ -744,6 +744,7 @@ def item_from_line(description: str) -> dict:
         out.update(width_mm=round(w * 25.4), depth_mm=round(d * 25.4), dimension_unit="in")
         if h:
             out["height_mm"] = round(h * 25.4)
+        out["dimensions"] = re.sub(r"\s+", " ", size.group(0)).strip(" :-")[:160]      # as the vendor wrote it, for the tag
         rest = (rest[:size.start()] + " " + rest[size.end():])
     out["material_finish"] = re.sub(r"\s{2,}", " ", re.sub(r"(^|\s)[:\-]+(?=\s|$)", " ", rest)).strip(" :-")[:120]
     return out
@@ -836,6 +837,42 @@ def _words(desc: str) -> set:
             for w in re.findall(r"[a-z]{3,}", str(desc or "").lower()) if w not in _FILLER}
 
 
+# What a vendor bills besides products: transport, packing, loading ... These are costs of getting the goods here, not
+# items: they are spread over the products' landing cost (lifecycle.po_landing_units), never made into stock.
+CHARGE_RE = re.compile(
+    r"\b(transport(?:ation)?|freight|cartage|carriage|packing|packaging|forwarding|loading|unloading|handling|insurance|"
+    r"courier|logistics|shipping|hamali|labou?r|(?:delivery|installation|service)\s+charges?)\b", re.I)
+
+
+def is_charge_description(description) -> bool:
+    d = re.sub(r"\s+", " ", str(description or "")).strip()
+    return bool(d) and len(d) <= 80 and bool(CHARGE_RE.search(d))
+
+
+def suggest_billing_pct(po_lines: list, rows: list, po_billing) -> Optional[int]:
+    """The billed share an invoice implies. A PO raised at the real price, whose invoice bills the same items and
+    quantities at one steady fraction of it (usually half), was billed at that share: the lines take the invoice's
+    rates and the PO is billed at that % (the rest is the cash part, docs/PURCHASE_RECEIPT.md). None when the PO is
+    already part-billed, nothing pairs up, or the rates are not one steady fraction."""
+    if money(po_billing) and money(po_billing) < 100:
+        return None
+    ratios = []
+    for r in rows:
+        if r.get("po") is None or r.get("invoice") is None or r["po"].get("is_charge") or r["invoice"].get("is_charge"):
+            continue
+        p, q = _net(r["po"]), _net(r["invoice"])
+        if r["po"]["qty"] != r["invoice"]["qty"] or p <= 0 or q <= 0:
+            continue
+        ratios.append(q / p)
+    if not ratios:
+        return None
+    mean = sum(ratios) / len(ratios)
+    if max(abs(x - mean) for x in ratios) > 0.03 * mean or not 0.2 <= mean <= 0.95:
+        return None
+    pct = round(mean * 100)
+    return pct if abs(mean * 100 - pct) <= 1.5 else None
+
+
 def _net(line: dict) -> float:
     return money(line.get("rate")) * (1 - money(line.get("discount_pct")) / 100)
 
@@ -857,7 +894,8 @@ def _pair_score(po: dict, inv: dict) -> float:
 def _cmp_line(ln: dict) -> dict:
     return {"description": str(ln.get("description") or ""), "qty": money(ln.get("qty")), "rate": money(ln.get("rate")),
             "discount_pct": money(ln.get("discount_pct")), "tax_pct": money(ln.get("tax_pct", ln.get("gst_pct"))),
-            "hsn": str(ln.get("hsn") or "")}
+            "hsn": str(ln.get("hsn") or ""),
+            "is_charge": bool(ln.get("is_charge")) or is_charge_description(ln.get("description"))}
 
 
 def compare_invoice(po_lines: list, inv_lines: list) -> list:
@@ -900,5 +938,30 @@ def to_po_lines(draft: dict) -> list:
                     "qty": money(ln.get("qty")) or 1, "rate": money(ln.get("rate")), "unit": str(ln.get("unit") or "")[:12],
                     "discount_pct": min(max(money(ln.get("discount_pct")), 0), 100),
                     "tax_pct": money(ln.get("gst_pct")),
+                    "is_charge": is_charge_description(ln.get("description")),
                     "picture_id": str(ln.get("picture_id") or ""), "thumb": str(ln.get("thumb") or "")})
+    if any(ln.get("rate_incl_gst") for ln in draft.get("lines") or []):
+        out = _settle_pennies(out, money(draft.get("grand_total")))
     return out
+
+
+def _settle_pennies(lines: list, target: float) -> list:
+    """Rates quoted with GST included are divided by 1.18 to get the rate before GST, and rounding each to paise can
+    leave the PO a paisa or two off the vendor's own total (76,899.98 for 76,900.00), which would then show as a balance.
+    When one line's rate moved by a few paise makes the PO's total exactly the document's, do that. Nothing larger than
+    a rupee is ever adjusted, and a document with no total is left alone."""
+    import lifecycle as lc
+    if not target or not lines:
+        return lines
+    now = lc.po_totals(lines)["grand_total"]
+    diff = round(target - now, 2)
+    if diff == 0 or abs(diff) > 1.0:
+        return lines
+    steps = [d / 100 for d in (1, -1, 2, -2, 3, -3, 4, -4, 5, -5)]
+    for i in range(len(lines) - 1, -1, -1):
+        for d in steps:
+            trial = [dict(x) for x in lines]
+            trial[i]["rate"] = round(trial[i]["rate"] + d, 2)
+            if lc.po_totals(trial)["grand_total"] == round(target, 2):
+                return trial
+    return lines
