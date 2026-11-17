@@ -733,3 +733,31 @@ def test_map_older_quotation_terms_agree_with_the_new_totals_and_excel_carries_t
         quote={"quote_no": "AF-1", "customer": "ZZ"}, lines=[], totals={"subtotal": 0, "before_tax": 0, "tax_total": 0},
         summary={}, preset=preset, office={}, customer=None, tenant_id="madio", terms=[])))
     assert len(wb.active._images) == 1
+
+
+def _map_sheet(n_lines: int = 5):
+    preset = qt.division_preset("madio", "MAP")
+    t = lc.quote_total(529660, 0, 18, 6000, 1, tax_transport=True, discount_pct=15)
+    lines = [{"description": f"Finish {i}", "rate": 240, "sft": 100, "amount": 24000, "group": f"Area {i % 4}",
+              "specs": {"finish": f"Finish {i}"}} for i in range(n_lines)]
+    return dict(quote={"quote_no": "AF-1", "customer": "ZZ Test", "tax_pct": 18, "date": "2026-11-16"}, lines=lines,
+                totals={**t, "list_total": 529660}, summary={"sft": 500, "openings": n_lines, "avg_rate": 240},
+                preset=preset, office={}, customer=None, tenant_id="madio", terms=preset["terms"],
+                schedule=[{"label": "Before delivery", "pct": 100, "amount": t["grand_total"]}])
+
+
+def test_a_quotation_that_spills_one_line_onto_a_new_page_is_laid_out_tighter_to_fit():
+    """The signature block alone on a second page: the same quotation is laid out again with tighter gaps and
+    margins and that one is kept when it needs fewer pages."""
+    kw = _map_sheet(5)
+    normal = quote_pdf._page_count(quote_pdf._render(tight=1.0, **kw))       # noqa: SLF001
+    assert normal == 2                                                         # spills at the normal spacing
+    assert quote_pdf._page_count(quote_pdf.render(**kw)) == 1                  # noqa: SLF001
+    fits = _map_sheet(2)
+    assert quote_pdf._page_count(quote_pdf.render(**fits)) == 1                # a short one is untouched  # noqa: SLF001
+
+
+def test_a_long_quotation_still_runs_over_and_never_gets_more_pages_than_before():
+    kw = _map_sheet(60)
+    pages = quote_pdf._page_count(quote_pdf.render(**kw))                      # noqa: SLF001
+    assert 2 <= pages <= quote_pdf._page_count(quote_pdf._render(tight=1.0, **kw))   # noqa: SLF001
