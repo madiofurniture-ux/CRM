@@ -60,7 +60,8 @@ COMMON_PASSWORDS = {
 # A PIN-only account, or one given a temporary password, may sign in, but until it chooses a password its
 # session opens only these. ALLOW_PIN_SESSIONS=1 is the emergency switch back to the old behaviour (PIN
 # sessions work as before); tests/conftest.py turns it on for the suite unless a module sets STRICT_PASSWORDS.
-PASSWORD_SETUP_PATHS = {"/api/auth/me", "/api/auth/set-password", "/api/auth/logout"}
+PASSWORD_SETUP_PATHS = {"/api/auth/me", "/api/auth/set-password", "/api/auth/logout",
+                        "/api/bootstrap"}     # answers with the profile only until the password is chosen
 PIN_SESSIONS_ALLOWED = os.environ.get("ALLOW_PIN_SESSIONS", "").strip().lower() in ("1", "true", "yes")
 
 

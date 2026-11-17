@@ -18417,6 +18417,22 @@ async def my_guide(user: dict = Depends(get_current_user)):
     return _guide_of(u)
 
 
+@api.get("/bootstrap")
+async def bootstrap(request: Request, user: dict = Depends(get_current_user)):
+    """Everything the app shell asks for on a page load, in one trip instead of six (docs/PERFORMANCE.md "One
+    page-load call"): the caller's profile (= /auth/me), company (/tenants/me), Roles (/roles), business profile
+    (/settings/business-profile), guide progress (/me/guide) and linked accounts (/auth/linked-accounts). Each part
+    is the same function its own route runs, read together. An account that still has to choose its password gets
+    its profile and nothing else, as those routes would refuse it."""
+    profile = await me(request, user)
+    if user.get("must_set_password"):
+        return {"user": profile}
+    tenant, roles, business, guide, linked = await asyncio.gather(
+        tenant_me(user), list_roles(user), _get_business_profile(user), my_guide(user), _linked_accounts(user))
+    return {"user": profile, "tenant": tenant, "roles": roles, "business_profile": business, "guide": guide,
+            "linked_accounts": linked}
+
+
 @api.put("/me/guide")
 async def my_guide_update(payload: GuideUpdate, user: dict = Depends(get_current_user)):
     """Only your own: finished tasks (short ids, at most 60), Start-here-at-sign-in and tips on or off."""
