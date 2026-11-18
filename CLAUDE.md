@@ -242,7 +242,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Step 1 of 2: customers and architects keep their records and carry `contact_id`; saving either runs `_contact_sync` (a new card
   takes the record's id); editing the card writes back to both; "Add a role" makes the record through the screen's own create
   (`make_crud` returns `{"create"}`, `_PRESET_ID` gives it the contact's id); admin link-up `GET|POST /contacts-backfill` (exact
-  phone only). Rides the customers / architects grants. Step 2 (retire the separate lists) is the owner's call.
+  phone only). Rides the customers / architects grants. Step 2a (admin, `GET|POST /contacts-align`, `/contacts-align/undo`,
+  `contacts.plan_alignment`, `contact_merges`): one id per person, the customer's id kept, a moved architect's links rewritten
+  (`contacts.ARCHITECT_REFS` + documents / people tables); owner runs it after a backup. Step 2b (merge the screens) is next.
 - People extras (`docs/PEOPLE_DATES.md`): birthday / anniversary / special dates on customers and architects
   (`birth_date`, `anniversary`, `special_dates`, deliberately outside the models so form saves never touch them),
   photos (`profile_photos`), links between people (`people_links`), dashboard calendar

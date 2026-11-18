@@ -76,3 +76,22 @@ test("only an administrator sees the one-time link-up; a Role that can't create 
   await act(async () => { $("[data-testid=contacts-backfill-apply]").click(); });
   expect(api.post).toHaveBeenCalledWith("/contacts-backfill");
 });
+
+test("step 2: an administrator checks, runs and can undo giving each person one id", async () => {
+  mockUser = { id: "a1", role: "admin" };
+  api.get.mockResolvedValue({ data: [] });
+  await mount();
+  api.get.mockResolvedValueOnce({ data: { cards: 1, architects: 1, people: [{ name: "ZZ Split", architect: true }], check: [],
+    last_run: { id: "r1", count: 2 } } });
+  await act(async () => { $("[data-testid=contacts-align-preview]").click(); });
+  expect($("[data-testid=contacts-one-id]").textContent).toContain("ZZ Split");
+  api.post.mockResolvedValueOnce({ data: { moved: 1 } });
+  await act(async () => { $("[data-testid=contacts-align-apply]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/contacts-align");
+  api.get.mockResolvedValueOnce({ data: { cards: 0, architects: 0, people: [], check: [], last_run: { id: "r1", count: 1 } } });
+  await act(async () => { $("[data-testid=contacts-align-preview]").click(); });
+  expect($("[data-testid=contacts-align-apply]").disabled).toBe(true);
+  api.post.mockResolvedValueOnce({ data: { restored: 1 } });
+  await act(async () => { $("[data-testid=contacts-align-undo]").click(); });
+  expect(api.post).toHaveBeenLastCalledWith("/contacts-align/undo");
+});

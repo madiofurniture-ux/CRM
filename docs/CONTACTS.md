@@ -38,17 +38,36 @@ person; what they are to us is a **role** on that card:
 Code: `backend/contacts.py` (rules, backfill plan), the "Contacts" block of `server.py`, `frontend/src/pages/Contacts.jsx`.
 Tests: `backend/tests/test_contacts.py`, `frontend/src/pages/Contacts.test.jsx`.
 
-## Step 2 (not built yet; needs the owner's go-ahead)
+## Step 2a: one id per person (built 2026-11-18)
+
+Contacts → **Step 2: give each person one id** (admin; `GET|POST /contacts-align`, `POST /contacts-align/undo`;
+`contacts.plan_alignment`, `server._move_person`). After step 1 a person can still have several ids: an architect added
+first and the same person later added as a customer have two, with the card on the architect's. This run makes the
+card, the customer and the architect share **one id**:
+
+- **The customer's id is kept** (it is on quotations, orders, invoices, payments and the Tally link; none of those
+  change). Someone who is not a customer keeps the architect's id.
+- The card is re-keyed (only `customers.contact_id` / `architects.contact_id` point at it).
+- A moved architect is re-keyed and every link to it follows: leads, tasks, meetings, projects and D&W surveys
+  (`architect_id`), walk-ins (`reference_id`), catalogue shares, attachments (`documents` of type architect),
+  people links and photos (`contacts.ARCHITECT_REFS` plus the people tables). Only the company's own records.
+- Skipped and listed, never forced: a card whose customer or architect record is missing, or whose customer id is
+  already some other architect's id.
+- **Preview first, then run, then undo if needed:** every changed id and every rewritten link is kept in
+  `contact_merges`, and "Undo last run" puts them back exactly. Take a backup before running it on production
+  (`tools/db_backup.py`); running it twice changes nothing.
+
+Tests: `tests/test_contacts.py` (re-key, links, another company untouched, undo, admin only).
+
+## Step 2b (next; needs the owner's go-ahead)
+
+
 
 Retire the separate Customers and Architects lists so the card is the only record of a person:
 
-1. Every `customer_id` already equals its contact's id for customers made or linked in step 1, so quotations, orders,
-   invoices and payments need no rewrite.
-2. `architect_id` on leads, visitors and projects is rewritten **only** for people who are both a customer and an
-   architect from before step 1 (their architect record has its own id, `contact_id` = the customer's id). The count is
-   the backfill preview's "both".
-3. The Customers and Architects screens become filtered views of Contacts (role = customer / architect); their
+With step 2a run, every person's records already share one id, so the screens can merge without rewriting links:
+
+1. The Customers and Architects screens become filtered views of Contacts (role = customer / architect); their
    role-specific fields (customer stage, lifetime value; architect type, handled by) move onto the card.
 
-This is a data migration on live records: it is run by the owner, after a backup (`tools/db_backup.py`), with a
-preview and an undo, like the go-live data load.
+2. New customers and architects are made only from a card ("Add a role"), so the separate create forms go.

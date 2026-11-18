@@ -14425,6 +14425,114 @@ async def contacts_backfill_apply(user: dict = Depends(require_admin)):
     return {"created": len(made), "linked": len(plan["link"]), "check": plan["check"][:200]}
 
 
+# ── Contacts step 2: one id per person (docs/CONTACTS.md "Step 2"). Admin, preview first, every change recorded in
+# `contact_merges` so the last run can be undone. Customer ids never change. ──
+async def _alignment_plan(user: dict) -> dict:
+    cards, customers, architects = await asyncio.gather(
+        db.contacts.find(tenancy.scope({}, "contacts", user),
+                         {"_id": 0, "id": 1, "name": 1, "customer_id": 1, "architect_id": 1}).to_list(50000),
+        db.customers.find(tenancy.scope({}, "customers", user), {"_id": 0, "id": 1}).to_list(50000),
+        db.architects.find(tenancy.scope({}, "architects", user), {"_id": 0, "id": 1}).to_list(50000))
+    return contacts_mod.plan_alignment(cards, {c["id"] for c in customers}, {a["id"]: a for a in architects})
+
+
+async def _rekey(collection: str, old: str, new: str, user: dict) -> None:
+    """Give one record a new id (copy under the new id, then remove the old one)."""
+    doc = await db[collection].find_one(tenancy.scope({"id": old}, collection, user), {"_id": 0})
+    if not doc:
+        return
+    await db[collection].insert_one(dict(tenancy.stamp({**doc, "id": new}, collection, user)))
+    await db[collection].delete_one(tenancy.scope({"id": old}, collection, user))
+
+
+async def _repoint(collection: str, query: dict, field: str, new: str, user: dict) -> list:
+    """Point `field` at `new` on every row matching `query`; returns the ids changed (for undo)."""
+    rows = await db[collection].find(tenancy.scope(query, collection, user), {"_id": 0, "id": 1}).to_list(100000)
+    ids = [r["id"] for r in rows if r.get("id")]
+    if ids:
+        await db[collection].update_many(tenancy.scope({"id": {"$in": ids}}, collection, user), {"$set": {field: new}})
+    return ids
+
+
+async def _move_person(m: dict, user: dict) -> dict:
+    """Carry out one move of plan_alignment; returns what changed, so it can be put back."""
+    old_card, to, old_arch = m["contact"], m["to"], m.get("architect") or ""
+    touched: dict = {}
+    if old_card != to:
+        await _rekey("contacts", old_card, to, user)
+        touched["customers.contact_id"] = await _repoint("customers", {"contact_id": old_card}, "contact_id", to, user)
+        touched["architects.contact_id"] = await _repoint("architects", {"contact_id": old_card}, "contact_id", to, user)
+    if old_arch:
+        await _rekey("architects", old_arch, to, user)
+        for coll, field in contacts_mod.ARCHITECT_REFS:
+            touched[f"{coll}.{field}"] = await _repoint(coll, {field: old_arch}, field, to, user)
+        touched["documents.entity_id"] = await _repoint(
+            "documents", {"entity_type": "architect", "entity_id": old_arch}, "entity_id", to, user)
+        touched["people_links.a_id"] = await _repoint(
+            "people_links", {"a_kind": "architect", "a_id": old_arch}, "a_id", to, user)
+        touched["people_links.b_id"] = await _repoint(
+            "people_links", {"b_kind": "architect", "b_id": old_arch}, "b_id", to, user)
+        touched["profile_photos.owner_id"] = await _repoint(
+            "profile_photos", {"owner_kind": "architect", "owner_id": old_arch}, "owner_id", to, user)
+        await db.contacts.update_one(tenancy.scope({"id": to}, "contacts", user), {"$set": {"architect_id": to}})
+    return {**m, "touched": {k: v for k, v in touched.items() if v}}
+
+
+@api.get("/contacts-align")
+async def contacts_align_preview(user: dict = Depends(require_admin)):
+    """What giving every person one id would change (nothing is written)."""
+    plan = await _alignment_plan(user)
+    last = await db.contact_merges.find_one(tenancy.scope({"undone": {"$ne": True}}, "contact_merges", user),
+                                            {"_id": 0, "id": 1, "created_at": 1, "count": 1}, sort=[("created_at", -1)])
+    return {"cards": sum(1 for m in plan["moves"] if m["contact"] != m["to"]),
+            "architects": sum(1 for m in plan["moves"] if m["architect"]),
+            "people": [{"name": m["name"], "architect": bool(m["architect"])} for m in plan["moves"][:200]],
+            "check": plan["check"][:200], "last_run": last}
+
+
+@api.post("/contacts-align")
+async def contacts_align_apply(user: dict = Depends(require_admin)):
+    """Give every person one id: the card and the architect record take the customer's id (or, for someone who is
+    not a customer, the architect's), and every link to a moved architect follows. Recorded for undo."""
+    plan = await _alignment_plan(user)
+    done = [await _move_person(m, user) for m in plan["moves"]]
+    run_id = new_id()
+    if done:
+        await db.contact_merges.insert_one(tenancy.stamp({"id": run_id, "created_at": now_iso(),
+                                                          "created_by": user.get("name", ""), "count": len(done),
+                                                          "moves": done, "undone": False}, "contact_merges", user))
+    await _audit("contacts.align", user, f"{len(done)} people given one id")
+    return {"moved": len(done), "run_id": run_id if done else "", "check": plan["check"][:200]}
+
+
+@api.post("/contacts-align/undo")
+async def contacts_align_undo(user: dict = Depends(require_admin)):
+    """Put back the last run exactly: every rewritten link, then the architect and card ids."""
+    run = await db.contact_merges.find_one(tenancy.scope({"undone": {"$ne": True}}, "contact_merges", user),
+                                           {"_id": 0}, sort=[("created_at", -1)])
+    if not run:
+        raise HTTPException(status_code=400, detail="Nothing to undo")
+    for m in reversed(run.get("moves") or []):
+        old_card, to, old_arch = m["contact"], m["to"], m.get("architect") or ""
+        # Ids first (the architect's own contact_id row is found under its old id again), then the links.
+        if old_arch:
+            await _rekey("architects", to, old_arch, user)
+        if old_card != to:
+            await _rekey("contacts", to, old_card, user)
+        for key, ids in (m.get("touched") or {}).items():
+            coll, field = key.split(".", 1)
+            back = old_card if field == "contact_id" else old_arch
+            if back and ids:
+                await db[coll].update_many(tenancy.scope({"id": {"$in": ids}}, coll, user), {"$set": {field: back}})
+        if old_arch:
+            await db.contacts.update_one(tenancy.scope({"id": old_card}, "contacts", user),
+                                         {"$set": {"architect_id": old_arch}})
+    await db.contact_merges.update_one(tenancy.scope({"id": run["id"]}, "contact_merges", user),
+                                       {"$set": {"undone": True, "undone_at": now_iso()}})
+    await _audit("contacts.align_undo", user, f"{run.get('count', 0)} people put back")
+    return {"restored": run.get("count", 0)}
+
+
 async def _contacts_plan(user: dict) -> dict:
     fields = {"_id": 0, "id": 1, "name": 1, "phone": 1, "email": 1, "company": 1, "address": 1, "firm": 1,
               "location": 1, "contact_id": 1}

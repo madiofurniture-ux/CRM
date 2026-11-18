@@ -134,3 +134,47 @@ def plan_backfill(customers: Iterable[dict], architects: Iterable[dict], contact
     for rec in architects:
         place("architect", rec)
     return {"create": create, "link": link, "check": check}
+
+
+# ── Step 2: one id per person ────────────────────────────────────────────────────────────────────────────────────
+# Every record that points at an architect by id: (collection, field). Documents, people links and photos are keyed
+# by (kind, id) pairs and are handled beside these in server.py.
+ARCHITECT_REFS = (("leads", "architect_id"), ("tasks", "architect_id"), ("meets", "architect_id"),
+                  ("projects", "architect_id"), ("dw_surveys", "architect_id"), ("visitors", "reference_id"),
+                  ("catalogue_shares", "architect_id"))
+
+
+def plan_alignment(contacts: Iterable[dict], customer_ids: set, architects: dict) -> dict:
+    """Give each person one id: the contact card, the customer and the architect record all share it.
+
+    The id kept is the customer's (it is on quotations, orders, invoices, payments and the Tally link, so it never
+    changes); a person who is not a customer keeps the architect's. A card whose id differs is re-keyed (only
+    customers.contact_id / architects.contact_id point at it); an architect whose id differs is re-keyed and every
+    link to it rewritten (ARCHITECT_REFS and the people tables). `architects` is {id: record}.
+    Returns {"moves": [{"contact": old card id, "to": kept id, "architect": old architect id or ""}], "check": [...]}"""
+    contacts = list(contacts)
+    taken = {c["id"] for c in contacts}
+    moves, check = [], []
+    for c in contacts:
+        cust, arch = c.get("customer_id") or "", c.get("architect_id") or ""
+        if cust and cust not in customer_ids:
+            check.append({"contact": c["id"], "name": c.get("name", ""), "why": "its customer record is missing"})
+            continue
+        if arch and arch not in architects:
+            check.append({"contact": c["id"], "name": c.get("name", ""), "why": "its architect record is missing"})
+            continue
+        to = cust or arch or c["id"]
+        if c["id"] == to and (not arch or arch == to):
+            continue
+        if c["id"] != to and to in taken:
+            check.append({"contact": c["id"], "name": c.get("name", ""), "why": "another card already has that id"})
+            continue
+        if arch and arch != to and to in architects:
+            check.append({"contact": c["id"], "name": c.get("name", ""),
+                          "why": "another architect record already has the customer's id"})
+            continue
+        moves.append({"contact": c["id"], "to": to, "architect": arch if arch and arch != to else "",
+                      "name": c.get("name", "")})
+        taken.discard(c["id"])
+        taken.add(to)
+    return {"moves": moves, "check": check}
