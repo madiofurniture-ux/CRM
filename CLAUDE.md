@@ -296,6 +296,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Price = `mrp`; `backend/price_tags.py`, `POST /inventory/price-tags.pdf`; never the cost). Receive goods and Add from vendor document
   take Material, Dimensions and a multiplier typed at loading: MRP = landing × multiplier, worked out on the server
   (`mrp_auto` + `markup`, `_mrp_from_landing`; a typed MRP is kept).
+  Each tag carries a QR code (`price_tags.qr_text`: `<app>/scan/<sku>`, `link_base` from the browser, checked): any phone
+  camera opens `/scan/:code` → Store Walk `?add=<code>`; Store Walk's scanner reads it too (`codeFromScan`).
+- Reorder levels (`docs/STOCK_REORDER.md`): items carry `reorder_level` / `reorder_qty` (None = not watched); low = on hand −
+  order reservations ≤ level (`lc.low_stock`, `GET /inventory/low-stock`); Inventory "Low stock" filter + "Reorder N".
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a
   draft `po_invoices` compared line by line (`po_reader.compare_invoice`); attach applies only ticked rows through the
   PO's own PUT; kept in `vendor_invoices` + a Document (`entity_type=purchase_order`). `PoInvoiceDialog`.

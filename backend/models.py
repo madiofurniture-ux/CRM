@@ -587,6 +587,10 @@ class InventoryBase(BaseModel):
     cost: float = 0
     mrp: float = 0
     price_tiers: List[dict] = Field(default_factory=list)   # [{min_qty, price}] — quantity price breaks, MRP basis
+    # Reorder point (docs/STOCK_REORDER.md): when what is free to sell (on hand − reserved by orders) falls to
+    # `reorder_level` the item is low on stock; `reorder_qty` is how many to buy then. None = not watched.
+    reorder_level: Optional[float] = Field(None, ge=0)
+    reorder_qty: Optional[float] = Field(None, ge=0)
     margin: float = 0
     status: str = "In Stock"  # In Stock / Display / Sold / Missing / Reserved
     location: Optional[str] = "Warehouse"     # where most of it is; the rest of the quantity (see `places`) is here

@@ -9,6 +9,7 @@ import base64
 import re
 from io import BytesIO
 from typing import Iterable
+from urllib.parse import quote
 
 PER_PAGE = 6
 MAX_TAGS = 300
@@ -56,6 +57,36 @@ def tag_fields(item: dict) -> dict:
             "price": inr(item.get("mrp"))}
 
 
+_LINK_BASE = re.compile(r"https?://[A-Za-z0-9.-]+(:\d{1,5})?")
+
+
+def clean_link_base(value) -> str:
+    """The app's own address (scheme + host, as the browser printing the tags sees it), or "" when it isn't one."""
+    v = str(value or "").strip().rstrip("/")
+    return v if _LINK_BASE.fullmatch(v) else ""
+
+
+def qr_text(item: dict, link_base: str = "") -> str:
+    """What a tag's QR code holds: the app's scan address for the stock code (a phone's own camera opens Store Walk
+    with the product added), or the bare code when the address isn't known. "" for an item with no stock code."""
+    code = str(item.get("sku") or "").strip()
+    if not code:
+        return ""
+    base = clean_link_base(link_base)
+    return f"{base}/scan/{quote(code, safe='')}" if base else code
+
+
+def _draw_qr(c, text: str, x: float, y: float, size: float) -> None:
+    from reportlab.graphics import renderPDF
+    from reportlab.graphics.barcode.qr import QrCodeWidget
+    from reportlab.graphics.shapes import Drawing
+    w = QrCodeWidget(text, barLevel="M", barBorder=0)
+    x0, y0, x1, y1 = w.getBounds()
+    d = Drawing(size, size, transform=[size / (x1 - x0), 0, 0, size / (y1 - y0), 0, 0])
+    d.add(w)
+    renderPDF.draw(d, c, x, y)
+
+
 def _picture(item: dict):
     from reportlab.lib.utils import ImageReader
     urls = [u for u in (item.get("images") or []) if str(u or "").startswith("data:image/")] or [item.get("image_url")]
@@ -68,7 +99,8 @@ def _picture(item: dict):
         return None
 
 
-def render(items: Iterable[dict]) -> bytes:
+def render(items: Iterable[dict], link_base: str = "") -> bytes:
+    """The tag sheets. Each tag with a stock code carries a QR code beside its price (qr_text)."""
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.units import mm
     from reportlab.pdfbase.pdfmetrics import stringWidth
@@ -124,12 +156,17 @@ def render(items: Iterable[dict]) -> bytes:
         c.setDash(2, 1.6)
         c.line(x + pad, line_y, x + tag_w - pad, line_y)
         c.setDash()
+        code_text = qr_text(item, link_base)
+        qr = 16 * mm if code_text else 0
+        if code_text:
+            _draw_qr(c, code_text, x + tag_w - pad - qr, y + 2.5 * mm, qr)
+        room = tag_w - 2 * pad - (qr + 2 * mm if qr else 0)
         text = f"PRICE:  {f['price']}/-"
         size = 14
-        while size > 9 and stringWidth(text, "Helvetica-Bold", size) > tag_w - 2 * pad:
+        while size > 8 and stringWidth(text, "Helvetica-Bold", size) > room:
             size -= 0.5
         c.setFont("Helvetica-Bold", size)
-        c.drawCentredString(x + tag_w / 2, y + 8.5 * mm, text)
+        c.drawCentredString(x + pad + room / 2, y + 8.5 * mm, text)
     if not items:
         c.setFont("Helvetica", 11)
         c.drawString(margin_x, page_h - margin_y - 12, "No stock items were chosen.")

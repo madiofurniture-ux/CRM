@@ -1743,6 +1743,34 @@ def stock_position(on_hand: Any, reserved: Any) -> dict:
     return {"on_hand": oh, "reserved": rs, "available": round(oh - rs, 3)}
 
 
+def low_stock(items: Iterable[dict], positions: dict) -> list:
+    """Stock items at or below their reorder level (docs/STOCK_REORDER.md), lowest first relative to the level.
+
+    `positions` is {sku: {on_hand, reserved, available}} (_stock_positions); an item there is judged on what is free
+    to sell (on hand − reserved by orders), else on its own qty. Items without a reorder level, sold or written off
+    ("Sold", "Missing") are not watched. `to_order` is the item's reorder quantity, else enough to bring it back up to
+    the level (never less than one)."""
+    out = []
+    for it in items:
+        level = it.get("reorder_level")
+        if level is None or level == "" or str(it.get("status") or "") in ("Sold", "Missing"):
+            continue
+        level = money(level)
+        pos = positions.get(str(it.get("sku") or "")) or stock_position(it.get("qty"), 0)
+        available = money(pos.get("available"))
+        if available > level:
+            continue
+        rq = money(it.get("reorder_qty"))
+        out.append({"id": it.get("id"), "sku": it.get("sku") or "", "name": it.get("name") or "",
+                    "category": it.get("category") or "", "division": it.get("division") or "",
+                    "location": it.get("location") or "", "on_hand": money(pos.get("on_hand")),
+                    "reserved": money(pos.get("reserved")), "available": available, "reorder_level": level,
+                    "reorder_qty": rq or None, "to_order": rq if rq > 0 else max(1.0, round(level - available, 3)),
+                    "out": available <= 0})
+    out.sort(key=lambda r: (r["available"] - r["reorder_level"], r["name"].lower()))
+    return out
+
+
 def stock_split(lines: Iterable[dict], positions: dict) -> list:
     """For quotation lines [{sku, qty}], how much of each comes from stock and how much is to order, given
     positions {sku: {on_hand, reserved, available}} (available = on hand − reserved by confirmed orders). The same item

@@ -84,7 +84,7 @@ const EXTRA_ROUTES = [
   ["/quotes/builder", "quote-builder"], ["/admin/master-data", "data-centre"], ["/admin/business", "data-centre"],
   ["/admin/custom-fields", "data-centre"], ["/admin/teams", "roles"], ["/admin/roles-permissions", "roles"],
   ["/admin/data-health", "data-centre"], ["/admin/financial-year", "data-centre"], ["/finance/tally", "cashbook"],
-  ["/approvals", "expenses"],
+  ["/approvals", "expenses"], ["/scan/", "store-walk"],
 ];
 
 /** The nav item a path belongs to: exact route first, then known
