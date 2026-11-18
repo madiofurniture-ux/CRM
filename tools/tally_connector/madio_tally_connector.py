@@ -53,7 +53,10 @@ from pathlib import Path
 VERSION = "2.0"
 HERE = Path(__file__).resolve().parent
 BATCH = 500
-ALL_KINDS = "stock_items,ledgers,sales_vouchers,receipts,vendor_ledgers,purchase_vouchers"
+ALL_KINDS = "stock_items,ledgers,sales_vouchers,receipts,vendor_ledgers,purchase_vouchers,cash_bank_ledgers,money_vouchers"
+# The list every settings file had before wallets came from Tally: read as "everything", so an installed connector
+# starts sending cash / bank ledgers and money vouchers once updated, without anyone editing tally_connector.ini.
+OLD_DEFAULT_KINDS = "stock_items,ledgers,sales_vouchers,receipts,vendor_ledgers,purchase_vouchers"
 log = logging.getLogger("madio-tally")
 
 
@@ -72,9 +75,13 @@ def load_settings(path: Path) -> dict:
         "company": str(s.get("company", "")).strip(),
         "days_back": int(s.get("days_back", "45")),
         "interval_minutes": int(s.get("interval_minutes", "15")),
-        "kinds": [k.strip() for k in str(s.get("kinds", ALL_KINDS)).split(",") if k.strip()],
+        "kinds": [k.strip() for k in str(ALL_KINDS if re.sub(r"\s", "", str(s.get("kinds", ""))) in ("", OLD_DEFAULT_KINDS)
+                                         else s.get("kinds")).split(",") if k.strip()],
         "debtor_group": str(s.get("debtor_group", "Sundry Debtors")).strip(),
         "creditor_group": str(s.get("creditor_group", "Sundry Creditors")).strip(),
+        # The groups whose ledgers are wallets: cash in hand and bank accounts (an overdraft account too, if used).
+        "cash_groups": [g.strip() for g in str(s.get("cash_groups", "Cash-in-Hand,Bank Accounts,Bank OD A/c")).split(",")
+                        if g.strip()],
         "live_seconds": max(30, int(s.get("live_seconds", "60"))),
         "live_days": max(1, int(s.get("live_days", "3"))),
         "full_minutes": max(5, int(s.get("full_minutes", "30"))),
@@ -147,6 +154,36 @@ def vouchers_request(company: str, from_date: date, to_date: date) -> str:
         "LedgerEntries", "InventoryEntries"], company,
         filters={"MadioSalesOrReceipt": "$$IsSales:$VoucherTypeName OR $$IsReceipt:$VoucherTypeName"},
         from_date=from_date.strftime("%Y%m%d"), to_date=to_date.strftime("%Y%m%d"))
+
+
+def money_request(company: str, from_date: date, to_date: date) -> str:
+    """Payment, Receipt and Contra vouchers with every ledger leg: what moves money in and out of cash and bank."""
+    return collection_request("MadioCrmMoney", "Voucher", [
+        "GUID", "VoucherNumber", "Date", "VoucherTypeName", "PartyLedgerName", "IsCancelled", "Narration", "Amount",
+        "AllLedgerEntries", "LedgerEntries"], company,
+        filters={"MadioMoney": "$$IsPayment:$VoucherTypeName OR $$IsReceipt:$VoucherTypeName OR $$IsContra:$VoucherTypeName"},
+        from_date=from_date.strftime("%Y%m%d"), to_date=to_date.strftime("%Y%m%d"))
+
+
+def parse_money(root: ET.Element) -> list[dict]:
+    """Each money voucher with all its legs: amount = the debit (positive = into that ledger). Tally's XML writes a
+    debit as a negative amount, so the sign is turned round here."""
+    out = []
+    for v in _all(root, "VOUCHER"):
+        entries = []
+        for e in _all(v, "ALLLEDGERENTRIES.LIST") or _all(v, "LEDGERENTRIES.LIST"):
+            name = _direct(e, "LEDGERNAME")
+            if not name:
+                continue
+            entries.append({"ledger": name, "amount": -_num(_direct(e, "AMOUNT")),
+                            "bill_refs": [{"name": _direct(b, "NAME")} for b in _all(e, "BILLALLOCATIONS.LIST")
+                                          if _direct(b, "NAME") and _direct(b, "BILLTYPE").lower() != "on account"]})
+        out.append({"guid": _direct(v, "GUID"), "voucher_no": _direct(v, "VOUCHERNUMBER"), "date": _direct(v, "DATE"),
+                    "voucher_type": (v.get("VCHTYPE") or _direct(v, "VOUCHERTYPENAME")).strip(),
+                    "remote_id": (v.get("REMOTEID") or _direct(v, "REMOTEID")).strip(),
+                    "cancelled": _tally_bool(_direct(v, "ISCANCELLED")), "narration": _direct(v, "NARRATION"),
+                    "entries": entries})
+    return out
 
 
 def purchases_request(company: str, from_date: date, to_date: date) -> str:
@@ -468,6 +505,14 @@ def refresh(settings: dict, days: int | None = None, push: bool = True) -> dict:
     if "purchase_vouchers" in kinds:
         purchases = parse_purchases(ask_tally(url, purchases_request(company, since, today)))
         summary["purchase_vouchers"] = send(settings, "purchase_vouchers", purchases)
+    if "cash_bank_ledgers" in kinds:
+        books = []
+        for group in settings.get("cash_groups") or []:
+            books += parse_ledgers(ask_tally(url, ledgers_request(company, group)))
+        summary["cash_bank_ledgers"] = send(settings, "cash_bank_ledgers", books)
+    if "money_vouchers" in kinds:
+        money = parse_money(ask_tally(url, money_request(company, since, today)))
+        summary["money_vouchers"] = send(settings, "money_vouchers", money)
     return summary
 
 

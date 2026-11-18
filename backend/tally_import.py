@@ -18,6 +18,12 @@ from Tally's own XML export:
   purchase_vouchers  Purchase bills entered in Tally: a read-only copy
                   (tally_purchases), never stock and never in the P&L, which
                   takes purchases from the CRM's own purchase orders.
+  cash_bank_ledgers  Ledgers under Cash-in-Hand and Bank Accounts with their
+                  closing balance. One linked to a Cashbook wallet makes Tally
+                  the record for it (docs/TALLY_CONNECTOR.md "Wallets").
+  money_vouchers  Payment, Receipt and Contra vouchers with every ledger leg
+                  (debit positive): each leg on a linked wallet becomes that
+                  wallet's entry (cash_moves).
 
 The live connector also posts a heartbeat (Tally open or not, change
 counters); live_status() reads it into online / offline.
@@ -33,7 +39,9 @@ from typing import Any, Optional
 
 import lifecycle as lc
 
-KINDS = ("stock_items", "ledgers", "sales_vouchers", "receipts", "vendor_ledgers", "purchase_vouchers")
+KINDS = ("stock_items", "ledgers", "sales_vouchers", "receipts", "vendor_ledgers", "purchase_vouchers",
+         "cash_bank_ledgers", "money_vouchers")
+MONEY_TYPES = ("payment", "receipt", "contra")
 MAX_BATCH = 2000
 
 
@@ -213,8 +221,63 @@ def receipt(raw: dict) -> list[dict]:
     return rows
 
 
+def cash_bank_ledger(raw: dict) -> dict:
+    """A Cash-in-Hand / Bank Accounts ledger: `balance` is the money held (Dr positive; an overdrawn bank is negative)."""
+    name = _s(raw.get("name"))
+    if not name:
+        raise ValueError("cash / bank ledger without a name")
+    return {"name": name, "group": _s(raw.get("group"), 80), "balance": _num(raw.get("closing_balance"))}
+
+
+def money_voucher(raw: dict) -> dict:
+    """A Payment / Receipt / Contra voucher. `entries` [{ledger, amount, bill_refs}]: amount is the debit (positive =
+    money into that ledger, negative = out of it), as the connector sends it."""
+    guid = _s(raw.get("guid"), 120)
+    if not guid:
+        raise ValueError("money voucher without a GUID")
+    vtype = _s(raw.get("voucher_type"), 60)
+    if not any(t in vtype.lower() for t in MONEY_TYPES):
+        raise ValueError(f"voucher {raw.get('voucher_no') or guid} is a {vtype or 'voucher'}, not a payment, receipt or contra")
+    entries = []
+    for e in raw.get("entries") or []:
+        ledger_name, amount = _s((e or {}).get("ledger")), _num((e or {}).get("amount"))
+        if ledger_name and amount:
+            entries.append({"ledger": ledger_name, "amount": amount,
+                            "bill_refs": [_s(b.get("name"), 60) for b in (e.get("bill_refs") or [])
+                                          if isinstance(b, dict) and _s(b.get("name"))][:20]})
+    if not entries:
+        raise ValueError(f"voucher {raw.get('voucher_no') or guid} has no ledger amounts")
+    return {"guid": guid, "voucher_no": _s(raw.get("voucher_no"), 60), "voucher_type": vtype,
+            "date": tally_date(raw.get("date")), "narration": _s(raw.get("narration"), 500),
+            "cancelled": bool(raw.get("cancelled")), "remote_id": _s(raw.get("remote_id"), 200), "entries": entries}
+
+
+def kind_of(voucher_type: str) -> str:
+    low = str(voucher_type or "").lower()
+    return next((t for t in MONEY_TYPES if t in low), "")
+
+
+def cash_moves(voucher: dict, linked: dict) -> list[dict]:
+    """The wallet entries a money voucher makes: one per leg on a ledger linked to a wallet (`linked` {ledger name:
+    cashbook id}). A debit is money into the wallet (CASH_IN), a credit money out (CASH_OUT). `party` is the other
+    side (the largest leg not on that wallet), `bill_refs` that side's bill names (for matching a PO)."""
+    out = []
+    for e in voucher["entries"]:
+        book = linked.get(e["ledger"])
+        if not book:
+            continue
+        others = sorted((o for o in voucher["entries"] if o["ledger"] != e["ledger"]), key=lambda o: -abs(o["amount"]))
+        party = others[0] if others else {"ledger": "", "bill_refs": []}
+        out.append({"cashbook_id": book, "ledger": e["ledger"], "key": f"{voucher['guid']}#{e['ledger']}",
+                    "type": "CASH_IN" if e["amount"] > 0 else "CASH_OUT", "amount": round(abs(e["amount"]), 2),
+                    "party": party["ledger"], "party_is_wallet": party["ledger"] in linked,
+                    "bill_refs": party.get("bill_refs") or [], "kind": kind_of(voucher["voucher_type"])})
+    return out
+
+
 VALIDATORS = {"stock_items": stock_item, "ledgers": ledger, "sales_vouchers": sales_voucher,
-              "vendor_ledgers": vendor_ledger, "purchase_vouchers": purchase_voucher}
+              "vendor_ledgers": vendor_ledger, "purchase_vouchers": purchase_voucher,
+              "cash_bank_ledgers": cash_bank_ledger, "money_vouchers": money_voucher}
 
 
 def validate_batch(kind: str, items: Any) -> tuple[list, list[str]]:

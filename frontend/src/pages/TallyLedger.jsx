@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import Topbar from "@/components/Topbar";
 import EmptyState from "@/components/EmptyState";
 import TallyConnectorPanel from "@/components/TallyConnectorPanel";
+import TallyWalletsPanel from "@/components/finance/TallyWalletsPanel";
 import CurrencyInput from "@/components/CurrencyInput";
 import TallyPushPanel from "@/components/finance/TallyPushPanel";
 import TallyBalancesPanel from "@/components/finance/TallyBalancesPanel";
@@ -163,6 +164,7 @@ export default function TallyLedger() {
 
       <div className="p-6 space-y-6" data-testid="tally-ledger-page">
         <TallyConnectorPanel />
+        <TallyWalletsPanel isAdmin={user?.role === "admin"} />
         <TallyBalancesPanel canSeeSuppliers={["admin", "accountant"].includes(user?.role)} />
         <TallyPushPanel />
         {/* Tabs + actions */}
