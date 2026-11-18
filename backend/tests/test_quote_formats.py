@@ -761,3 +761,26 @@ def test_a_long_quotation_still_runs_over_and_never_gets_more_pages_than_before(
     kw = _map_sheet(60)
     pages = quote_pdf._page_count(quote_pdf.render(**kw))                      # noqa: SLF001
     assert 2 <= pages <= quote_pdf._page_count(quote_pdf._render(tight=1.0, **kw))   # noqa: SLF001
+
+
+def test_a_quotation_with_no_terms_saved_prints_the_divisions_standard_terms(monkeypatch):
+    """Quotations loaded from the AF sheet at go-live carry no terms (terms: []): their PDF and Excel print the
+    division's standard terms at the quotation's own GST rate. A quotation with its own terms keeps them."""
+    seen = {}
+    real = quote_pdf.render
+    monkeypatch.setattr(server.qpdf, "render", lambda **kw: (seen.update(kw), real(**kw))[1])
+
+    async def go():
+        await server.db.quotes.insert_one({"id": "imp", "tenant_id": ADMIN["tenant_id"], "quote_no": "AF-2610-183",
+                                           "date": "2026-10-01", "customer": "ZZ Shiv", "division": "MAP",
+                                           "terms": [], "remarks": "", "tax_pct": 12, "version": 1})
+        await _line("imp", description="Marmarino", qty=100, rate=125)
+        await server.quote_pdf("imp", user=ADMIN)
+        standard = qt.division_preset("madio", "MAP")["terms"]
+        assert len(seen["terms"]) == len(standard)
+        assert seen["terms"][0] == standard[0]
+        assert seen["terms"][-1] == "GST (12%) is shown above and included in the grand total."   # its own rate
+        await server.db.quotes.update_one({"id": "imp"}, {"$set": {"terms": ["Our own single term."]}})
+        await server.quote_pdf("imp", user=ADMIN)
+        assert seen["terms"] == ["Our own single term."]
+    run(go())

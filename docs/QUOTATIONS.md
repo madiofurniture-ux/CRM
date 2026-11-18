@@ -142,6 +142,14 @@ print, with **Download PDF** and **Download Excel** in the same window (`compone
   older quotation in the new words so it never contradicts the totals).
 - The Excel workbook has the division logo at the top (row 1, the file the PDF prints), as the PDF has.
 
+## A quotation with no terms saved prints the standard terms (2026-11-18)
+
+Quotations loaded from MADIO's AF sheet at go-live were saved with no terms (`terms: []`; the sheet's remarks are
+follow-up notes, not terms), so once lines were added their PDF and Excel had no Terms & Conditions at all
+(AF-2610-183). A quotation with nothing saved now prints its division's standard terms, with the GST term restated at
+the quotation's own rate (`_branded_quote_pdf`). Saved terms, even a single one, are printed as they are. Editing such a
+quotation's terms still starts from an empty list; nothing is written to the record by printing it.
+
 ## One page where it can (2026-11-17)
 
 A quotation whose last block (often just the signatures) spilled onto a second page is laid out again with tighter
