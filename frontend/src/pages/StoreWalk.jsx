@@ -127,6 +127,13 @@ export default function StoreWalk() {
     if (i >= 0) return ls.map((l, j) => (j === i ? { ...l, qty: l.qty + n } : l));
     return [...ls, { item, qty: n, room }];
   });
+  // One less of a product from its card: the line in the room being filled, else the last line holding it.
+  const less = (item) => setLines((ls) => {
+    let i = ls.findIndex((l) => keyOf(l.item, l.room) === keyOf(item, room));
+    if (i < 0) i = ls.map((l) => l.item.sku).lastIndexOf(item.sku);
+    if (i < 0) return ls;
+    return ls[i].qty <= 1 ? ls.filter((_, j) => j !== i) : ls.map((l, j) => (j === i ? { ...l, qty: l.qty - 1 } : l));
+  });
   const addManual = ({ item, qty, room: r }) => { setLines((ls) => [...ls, { item, qty, room: r }]); toast.success(`Added ${item.name}`); };
   const setQty = (idx, qty) => setLines((ls) => (qty <= 0 ? ls.filter((_, j) => j !== idx) : ls.map((l, j) => (j === idx ? { ...l, qty } : l))));
   const patch = (idx, p) => setLines((ls) => ls.map((l, j) => (j === idx ? { ...l, ...p } : l)));
@@ -293,8 +300,20 @@ export default function StoreWalk() {
                   </div>
                 </div>
               </button>
-              <button type="button" onClick={() => add(r)} className="m-2 mt-0 py-2 rounded-lg bg-[var(--color-primary,#2563eb)] text-white text-sm font-semibold flex items-center justify-center gap-1"
-                      data-testid={`walk-add-${r.sku}`}><Plus size={15} /> {n ? "One more" : "Add"}</button>
+              {n ? (
+                <div className="m-2 mt-0 flex items-center gap-1.5" data-testid={`walk-stepper-${r.sku}`}>
+                  <button type="button" onClick={() => less(r)} aria-label={n === 1 ? `Remove ${r.name}` : `One less ${r.name}`}
+                          className="w-10 py-2 rounded-lg border border-[var(--color-border,#e5e7eb)] grid place-items-center"
+                          data-testid={`walk-less-${r.sku}`}>{n === 1 ? <Trash2 size={15} /> : <Minus size={15} />}</button>
+                  <span className="flex-1 text-center text-sm font-semibold">{n} added</span>
+                  <button type="button" onClick={() => add(r)} aria-label={`One more ${r.name}`}
+                          className="w-10 py-2 rounded-lg bg-[var(--color-primary,#2563eb)] text-white grid place-items-center"
+                          data-testid={`walk-add-${r.sku}`}><Plus size={15} /></button>
+                </div>
+              ) : (
+                <button type="button" onClick={() => add(r)} className="m-2 mt-0 py-2 rounded-lg bg-[var(--color-primary,#2563eb)] text-white text-sm font-semibold flex items-center justify-center gap-1"
+                        data-testid={`walk-add-${r.sku}`}><Plus size={15} /> Add</button>
+              )}
             </div>
           );
         })}
@@ -400,7 +419,12 @@ function Basket({ lines, split = [], setQty, patch, rooms, lineMrp, approx, cust
                         {!l.item.virtual && <StockSplit split={split[idx]} testId={`walk-stock-${l.item.sku || "manual"}`} />}
                       </div>
                     </div>
-                    <span className="text-sm font-mono font-semibold">{inrFull(Math.round(lineMrp(l)))}</span>
+                    <div className="flex flex-col items-end gap-1">
+                      <span className="text-sm font-mono font-semibold">{inrFull(Math.round(lineMrp(l)))}</span>
+                      <button type="button" onClick={() => setQty(idx, 0)} aria-label={`Remove ${l.item.name}`}
+                              className="text-xs text-[var(--color-danger,#dc2626)] flex items-center gap-1"
+                              data-testid={`walk-remove-${l.item.sku || "manual"}`}><X size={13} /> Remove</button>
+                    </div>
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <div className="flex items-center gap-1">
