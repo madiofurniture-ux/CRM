@@ -4552,6 +4552,10 @@ async def _branded_quote_pdf(quote: dict, lines: list, user: dict, render=None) 
     totals["list_total"] = view["discounts"]["list_total"]          # the lines at their list prices (line discounts)
     preset["highlights"] = [quotation_templates.glass_highlight(h, view["lines"]) for h in preset.get("highlights") or []]
     terms, _ = lc.quote_terms(quote.get("terms") or None, quote.get("remarks"))
+    if not terms and preset.get("terms"):
+        # Nothing saved (quotations loaded from the AF sheet at go-live, which carried none): a customer's quotation
+        # never goes out without terms, so it prints the division's standard ones at this quotation's own GST rate.
+        terms = quotation_templates.retarget_gst_terms(list(preset["terms"]), preset, _quote_gst_rate(quote.get("tax_pct")))
     terms = terms + [t for t in quotation_templates.quote_field_terms(preset, quote.get("extra")) if t not in terms]
     office = await _get_settings(user)
     printed = {**quote, "quote_no": _quote_display_no(quote)}
