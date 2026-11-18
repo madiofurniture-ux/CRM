@@ -261,6 +261,13 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   sessions, "sign out of all other devices" (`users.sessions_revoked_at`), admin "Sign out everywhere",
   `POST /auth/logout` ends the session server-side; "This is a shared computer" at sign-in → idle sign-out after
   `settings.security.idle_signout_hours` (Role Manager, default 4; browser `IdleSignOut` + server `sessions.check`).
+- Payment reminders (`docs/PAYMENT_REMINDERS.md`): invoices (due date, else invoice date) and project payments owed →
+  `payment_reminders.plan` (before / due / overdue / over 30 days; every N days, at most M, settings `payment_reminders`);
+  Accounts Desk panel opens WhatsApp click-to-chat and logs `payment_reminder_log`; automatic sends (`run_payment_reminders`,
+  10:00 IST) only when WhatsApp is connected and `auto` is on.
+- Customer feedback (`docs/FEEDBACK.md`): a project moving to Completed gets one `feedback_requests` row (`_feedback_on_close`);
+  public `/f/:token` (`GET|POST /public/feedback/{token}`, 1–5 stars once, Google review link at 4+, settings `feedback`);
+  project page card, Delivery → Customer Feedback (`/feedback`, projects grant).
 - Accounts Desk (`docs/ACCOUNTS_HOME.md`): `GET /accounts/desk` (`accounts_desk.py`), `pages/AccountsHome.jsx`; `/`
   opens it for money-only logins. Menu items also need the Role grant for the module their data uses
   (`PAGE_MODULES` in `AuthContext`); `canCompanyWide` mirrors the server's `company_wide`.

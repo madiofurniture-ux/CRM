@@ -36,6 +36,9 @@ EVENTS = {
     "payment_cleared": "Hi {customer_name}, payment for {ref} is fully received. Balance is now zero.",
     "payment_reminder": "Hi {customer_name}, a friendly reminder that payment for {ref} is pending. Let us know if you have any questions.",
     "follow_up": "Hi {customer_name}, just following up on {ref}. Let us know how we can help.",
+    # Worded by the caller (payment_reminders.py, feedback.py), sent and logged like the others.
+    "payment_reminder_text": "{text}",
+    "feedback_request": "{text}",
 }
 
 # Click-to-chat contexts (manual WhatsApp button on Leads/Quotes/JourneyDrawer)
@@ -223,12 +226,13 @@ _CHANNELS = {"whatsapp": _send_whatsapp, "sms": _send_sms, "email": _send_email}
 
 
 async def notify(db, user: dict, event: str, *, to: str, customer_name: str = "",
-                  ref_type: str = "", ref_id: str = "", channel: str = "whatsapp", **fmt) -> None:
-    """Fire-and-log a customer notification. Never raises — same guarantee
+                  ref_type: str = "", ref_id: str = "", channel: str = "whatsapp", **fmt) -> str:
+    """Fire-and-log a customer notification; returns the status logged ("Sent", "Not sent", "Failed", or "" when
+    there is no number). Never raises — same guarantee
     server.py's _audit() makes for the audit log: a notification failure
     must not roll back or block the business write that triggered it."""
     if not to:
-        return
+        return ""
     message = _render(event, customer_name=customer_name, ref=ref_id, **fmt)
     send = _CHANNELS.get(channel)
     meta: dict = {}
@@ -277,6 +281,7 @@ async def notify(db, user: dict, event: str, *, to: str, customer_name: str = ""
                     {"$set": {"last_message_at": wa_doc["created_at"], "last_message_text": message}})
         except Exception:
             pass
+    return status
 
 
 async def log_manual_click(db, user: dict, context: str, *, to: str, customer_name: str = "",
@@ -302,3 +307,9 @@ async def log_manual_click(db, user: dict, context: str, *, to: str, customer_na
         await db.notification_logs.insert_one(doc)
     except Exception:
         pass
+
+
+def whatsapp_connected() -> bool:
+    """True when the Cloud API credentials are set (a send can be attempted)."""
+    token, phone_id = _credentials()
+    return bool(token and phone_id)

@@ -829,6 +829,8 @@ LIST_ORDER = {
     "inventory": [("sku", 1)],
     "architects": [("name", 1)],
     "contacts": [("name", 1)],
+    "feedback_requests": [("created_at", -1)],
+    "payment_reminder_log": [("at", -1)],
     "teams": [("name", 1)],
     "roles": [("name", 1)],
     "sites": [("name", 1)],
