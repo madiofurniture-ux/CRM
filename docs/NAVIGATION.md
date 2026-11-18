@@ -107,7 +107,7 @@ a sale goes, with nothing under "More":
 | Store Walk Quote | (its own tab: it is used on the showroom floor) |
 | Deals / Quotes | Pipeline board, Follow-ups (Quote Follow-ups), Quote Builder |
 | Sales Register | |
-| Customers | Architects |
+| Contacts | Customers, Architects |
 | Catalogues | Virtual Catalogue, Architect Studio, Vendor Brochures (landing-price holders) |
 | Daily Planner | Tasks, Meetings, Team |
 | Start here | |

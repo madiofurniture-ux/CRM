@@ -7,6 +7,9 @@ import { validateIndianPhone } from "@/lib/phone";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
 import { Phone, Mail, Building, X, Search, UserPlus, Link2 } from "lucide-react";
+import StaffPicker from "@/components/StaffPicker";
+import PersonProfilePanel from "@/components/PersonProfilePanel";
+import { fmtDate, inr, todayIST } from "@/lib/format";
 
 /**
  * Contacts (docs/CONTACTS.md): one card per person, with the roles they play for the company — customer, architect /
@@ -35,8 +38,16 @@ export function RoleChips({ roles }) {
 }
 
 function ContactForm({ initial, onSaved, onClose }) {
+  const { canDo } = useAuth();
   const [form, setForm] = useState({ ...EMPTY, ...initial });
   const [saving, setSaving] = useState(false);
+  // A new person and what they are to us in one save (step 2b): customer and / or architect, made through the same
+  // checks as their own screens.
+  const isNew = !initial?.id;
+  const [asCustomer, setAsCustomer] = useState(false);
+  const [asArchitect, setAsArchitect] = useState(false);
+  const [division, setDivision] = useState("Furniture");
+  const [archType, setArchType] = useState("Architect");
   const phoneCheck = useMemo(() => (form.phone ? validateIndianPhone(form.phone) : { valid: true }), [form.phone]);
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const save = async () => {
@@ -44,9 +55,14 @@ function ContactForm({ initial, onSaved, onClose }) {
     if (!phoneCheck.valid) { toast.error(phoneCheck.message); return; }
     setSaving(true);
     try {
+      if (isNew && asCustomer && !form.phone.trim()) { toast.error("A customer needs a mobile number"); setSaving(false); return; }
       const body = Object.fromEntries(Object.keys(EMPTY).map((k) => [k, form[k] ?? ""]));
+      if (isNew) {
+        body.roles = [asCustomer && { role: "customer", division }, asArchitect && { role: "architect", type: archType }].filter(Boolean);
+      }
       const { data } = initial?.id ? await api.put(`/contacts/${initial.id}`, body) : await api.post("/contacts", body);
-      toast.success(initial?.id ? "Saved" : "Contact added");
+      if (data.problems?.length) toast.warning(`Contact added, but: ${data.problems.join("; ")}`);
+      else toast.success(initial?.id ? "Saved" : "Contact added");
       onSaved(data);
     } catch (e) {
       const d = e?.response?.data?.detail;
@@ -79,6 +95,33 @@ function ContactForm({ initial, onSaved, onClose }) {
         <label className="block text-xs text-[var(--ink-2)]">Notes
           <textarea className="input mt-1 w-full" rows={2} value={form.notes || ""} onChange={set("notes")} />
         </label>
+        {isNew && (canDo("customers", "create") || canDo("architects", "create")) && (
+          <div className="rounded-lg bg-[var(--surface-2)] p-3 space-y-2" data-testid="contact-new-roles">
+            <div className="text-xs font-semibold text-[var(--ink-2)]">This person is a…</div>
+            {canDo("customers", "create") && (
+              <label className="flex flex-wrap items-center gap-2 text-sm">
+                <input type="checkbox" checked={asCustomer} onChange={(e) => setAsCustomer(e.target.checked)} data-testid="contact-new-customer" />
+                Customer
+                {asCustomer && (
+                  <select className="input py-1 text-xs" value={division} onChange={(e) => setDivision(e.target.value)} aria-label="Main division">
+                    {["Furniture", "MAP", "D&W"].map((d) => <option key={d}>{d}</option>)}
+                  </select>
+                )}
+              </label>
+            )}
+            {canDo("architects", "create") && (
+              <label className="flex flex-wrap items-center gap-2 text-sm">
+                <input type="checkbox" checked={asArchitect} onChange={(e) => setAsArchitect(e.target.checked)} data-testid="contact-new-architect" />
+                Architect / Interior designer
+                {asArchitect && (
+                  <select className="input py-1 text-xs" value={archType} onChange={(e) => setArchType(e.target.value)} aria-label="Type">
+                    {["Architect", "Designer", "Builder", "Vendor"].map((d) => <option key={d}>{d}</option>)}
+                  </select>
+                )}
+              </label>
+            )}
+          </div>
+        )}
         {!phoneCheck.valid && <p className="text-xs text-red-600">{phoneCheck.message}</p>}
         <div className="flex justify-end gap-2">
           <button className="btn-ghost" onClick={onClose}>Cancel</button>
@@ -169,6 +212,66 @@ function AddRole({ contact, onDone }) {
   );
 }
 
+/** The architect role's own fields, edited on the card through the Architects record (PUT /architects/{id}). */
+function ArchitectRole({ contact, architect, onSaved }) {
+  const { canDo } = useAuth();
+  const [f, setF] = useState(null);
+  useEffect(() => {
+    let live = true;
+    api.get("/architects", { skipCache: false }).then(({ data }) => {
+      const a = (data || []).find((x) => x.id === architect.id);
+      if (live && a) setF({ type: a.type || "Architect", assigned_to: a.assigned_to || "", assigned_to_id: a.assigned_to_id || "",
+        last_contact: a.last_contact || "", visited: !!a.visited, remarks: a.remarks || "" });
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [architect.id]);
+  const [saving, setSaving] = useState(false);
+  const canEdit = canDo("architects", "edit");
+  const save = async () => {
+    setSaving(true);
+    try {
+      await api.put(`/architects/${architect.id}`, f);
+      toast.success("Saved");
+      onSaved?.();
+    } catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't save"); }
+    finally { setSaving(false); }
+  };
+  return (
+    <div className="rounded-lg border p-2.5 text-sm space-y-2" data-testid="contact-role-architect">
+      <div className="flex items-center justify-between">
+        <b>{(f && f.type) || architect.type || "Architect"}{architect.firm ? ` · ${architect.firm}` : ""}</b>
+        <Link to="/architects" className="text-xs text-[var(--ink-3)] inline-flex items-center gap-1" data-testid="contact-link-architect"><Link2 size={12} /> List</Link>
+      </div>
+      {f && canEdit ? (
+        <div className="grid grid-cols-2 gap-2">
+          <label className="text-xs text-[var(--ink-2)]">Type
+            <select className="input mt-1 w-full" value={f.type} onChange={(e) => setF({ ...f, type: e.target.value })}>
+              {["Architect", "Designer", "Builder", "Vendor"].map((d) => <option key={d}>{d}</option>)}
+            </select>
+          </label>
+          <label className="text-xs text-[var(--ink-2)]">Last in touch
+            <input type="date" className="input mt-1 w-full" value={f.last_contact} max={todayIST()} onChange={(e) => setF({ ...f, last_contact: e.target.value })} />
+          </label>
+          <div className="col-span-2 text-xs text-[var(--ink-2)]">Handled by
+            <div className="mt-1"><StaffPicker value={f.assigned_to} onChange={(name, u) => setF({ ...f, assigned_to: name, assigned_to_id: u?.id || "" })} testId="contact-architect-owner" /></div>
+          </div>
+          <label className="col-span-2 flex items-center gap-2 text-xs"><input type="checkbox" checked={f.visited} onChange={(e) => setF({ ...f, visited: e.target.checked })} /> Has visited the showroom</label>
+          <label className="col-span-2 text-xs text-[var(--ink-2)]">Remarks
+            <textarea className="input mt-1 w-full" rows={2} value={f.remarks} onChange={(e) => setF({ ...f, remarks: e.target.value })} />
+          </label>
+          <div className="col-span-2 flex justify-end">
+            <button className="btn-primary text-xs disabled:opacity-60" disabled={saving} onClick={save} data-testid="contact-architect-save">{saving ? "Saving…" : "Save architect details"}</button>
+          </div>
+        </div>
+      ) : (
+        <div className="text-xs text-[var(--ink-3)]">
+          {[architect.assigned_to && `Handled by ${architect.assigned_to}`, architect.last_contact && `last in touch ${fmtDate(architect.last_contact)}`].filter(Boolean).join(" · ") || ""}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ContactPanel({ id, onChanged, onClose }) {
   const { canDo } = useAuth();
   const [c, setC] = useState(null);
@@ -207,12 +310,7 @@ function ContactPanel({ id, onChanged, onClose }) {
             <Link2 size={14} />
           </Link>
         )}
-        {links.architect && (
-          <Link to="/architects" className="flex items-center justify-between rounded-lg border p-2.5 text-sm hover:bg-[var(--surface-hover)]" data-testid="contact-link-architect">
-            <span><b>{links.architect.type || "Architect"}</b>{links.architect.firm ? ` · ${links.architect.firm}` : ""}{links.architect.assigned_to ? ` · handled by ${links.architect.assigned_to}` : ""}</span>
-            <Link2 size={14} />
-          </Link>
-        )}
+        {links.architect && <ArchitectRole contact={c} architect={links.architect} onSaved={load} />}
         {links.vendor && (
           <div className="rounded-lg border p-2.5 text-sm"><b>Vendor contact</b> · {links.vendor.name || links.vendor.code}{c.vendor_title ? ` · ${c.vendor_title}` : ""}</div>
         )}
@@ -221,6 +319,11 @@ function ContactPanel({ id, onChanged, onClose }) {
         )}
       </div>
       <AddRole contact={c} onDone={changed} />
+      {/* Birthdays, anniversaries, photo and family / partner links: kept on the customer (else architect) record. */}
+      {(links.customer || links.architect) && (
+        <PersonProfilePanel kind={links.customer ? "customer" : "architect"} id={(links.customer || links.architect).id} name={c.name}
+                            canEdit={canDo(links.customer ? "customers" : "architects", "edit")} testid="contact-profile" />
+      )}
       {editing && <ContactForm initial={c} onClose={() => setEditing(false)} onSaved={(data) => { setEditing(false); changed(data); }} />}
     </aside>
   );
@@ -335,7 +438,12 @@ export default function Contacts() {
   const nav = useNavigate();
   const [rows, setRows] = useState([]);
   const [q, setQ] = useState("");
-  const [role, setRole] = useState("");
+  // ?role=customer / architect opens a role's view (links from elsewhere in the app).
+  const [role, setRole] = useState(() => {
+    const r = new URLSearchParams(window.location.search).get("role") || "";
+    return Object.keys(ROLE_LABELS).includes(r) ? r : "";
+  });
+  const [counts, setCounts] = useState(null);
   const [adding, setAdding] = useState(false);
   const [loading, setLoading] = useState(true);
 
@@ -349,19 +457,30 @@ export default function Contacts() {
       .then(({ data }) => setRows(data || [])).catch(() => setRows([])).finally(() => setLoading(false));
   }, [q, role]);
   useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [load]);
+  const loadCounts = useCallback(() => api.get("/contacts-summary", { skipCache: true })
+    .then(({ data }) => setCounts(data)).catch(() => setCounts(null)), []);
+  useEffect(() => { loadCounts(); }, [loadCounts]);
 
   const canCreate = canDo("customers", "create") || canDo("architects", "create");
   const open = (cid) => nav(`/contacts/${cid}`);
-  const changed = (data) => setRows((rs) => rs.map((r) => (r.id === data.id ? { ...r, ...data } : r)));
+  const changed = (data) => { setRows((rs) => rs.map((r) => (r.id === data.id ? { ...r, ...data } : r))); loadCounts(); };
 
   return (
     <>
       <Topbar title="Contacts" subtitle={`${rows.length} people`} onAdd={canCreate ? () => setAdding(true) : undefined} addLabel="New contact" />
-      <SectionTabs group="customers" />
+      <SectionTabs group="contacts" />
       <div className="px-3 sm:px-6 pb-6 grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
         <div className="space-y-3 min-w-0">
-          {user?.role === "admin" && <LinkExisting onDone={load} />}
-          {user?.role === "admin" && <OneIdPerPerson onDone={load} />}
+          {user?.role === "admin" && (
+            // One-off set-up (new people are linked by themselves), so folded away from the everyday list.
+            <details className="text-sm" data-testid="contacts-setup-tools">
+              <summary className="cursor-pointer text-xs text-[var(--ink-3)] select-none">Set-up tools (administrator)</summary>
+              <div className="space-y-2 mt-2">
+                <LinkExisting onDone={load} />
+                <OneIdPerPerson onDone={load} />
+              </div>
+            </details>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative flex-1 min-w-[200px]">
               <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-3)]" />
@@ -372,7 +491,7 @@ export default function Contacts() {
               {["", "customer", "architect", "vendor", "referrer"].map((r) => (
                 <button key={r || "all"} onClick={() => setRole(r)} data-testid={`contacts-role-${r || "all"}`}
                   className={`text-xs px-2.5 py-1 rounded-full border ${role === r ? "bg-[var(--ink)] text-white border-[var(--ink)]" : "border-[var(--border)]"}`}>
-                  {r ? ROLE_LABELS[r] : "All"}
+                  {r ? ROLE_LABELS[r] : "All"}{counts ? ` ${counts[r || "all"] ?? 0}` : ""}
                 </button>
               ))}
             </div>
@@ -389,6 +508,16 @@ export default function Contacts() {
                 <span className="min-w-0">
                   <span className="block font-medium truncate">{r.name}</span>
                   <span className="block text-xs text-[var(--ink-3)] truncate">{[r.phone, r.company, r.location].filter(Boolean).join(" · ")}</span>
+                  {role === "customer" && r.customer && (
+                    <span className="block text-xs text-[var(--ink-2)] truncate" data-testid="contact-row-customer">
+                      {[r.customer.code, r.customer.stage || "Prospect", r.customer.division, r.customer.lifetime_value ? inr(r.customer.lifetime_value) : ""].filter(Boolean).join(" · ")}
+                    </span>
+                  )}
+                  {role === "architect" && r.architect && (
+                    <span className="block text-xs text-[var(--ink-2)] truncate" data-testid="contact-row-architect">
+                      {[r.architect.type, r.architect.assigned_to && `handled by ${r.architect.assigned_to}`, r.architect.last_contact && `last in touch ${fmtDate(r.architect.last_contact)}`].filter(Boolean).join(" · ")}
+                    </span>
+                  )}
                 </span>
                 <RoleChips roles={r.roles} />
               </button>
@@ -398,7 +527,7 @@ export default function Contacts() {
         {id && <ContactPanel key={id} id={id} onChanged={changed} onClose={() => nav("/contacts")} />}
       </div>
       {adding && <ContactForm initial={{}} onClose={() => setAdding(false)}
-                              onSaved={(data) => { setAdding(false); setRows((rs) => [data, ...rs]); open(data.id); }} />}
+                              onSaved={(data) => { setAdding(false); setRows((rs) => [data, ...rs]); loadCounts(); open(data.id); }} />}
     </>
   );
 }

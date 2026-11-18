@@ -59,7 +59,29 @@ card, the customer and the architect share **one id**:
 
 Tests: `tests/test_contacts.py` (re-key, links, another company untouched, undo, admin only).
 
-## Step 2b (next; needs the owner's go-ahead)
+## Step 2b: one screen for people (built 2026-11-18)
+
+- **Contacts is the tab** (Sales and Delivery apps, `lib/apps.js`); **Customers and Architects sit on its strip**
+  (`TAB_GROUPS.contacts`), and keep their lists for export, column filters and custom fields. Customer pages
+  (`/customers/:id`) are unchanged and light the Contacts tab.
+- **Filters show counts** (`GET /contacts-summary`); `/contacts?role=customer` / `architect` opens that view.
+- **Each row shows its role details** (`server._with_role_details`): a customer's number, stage, division and value;
+  an architect's type, who handles them and when they were last in touch.
+- **A new person and their roles in one save:** New contact ticks Customer (main division) and / or Architect (type);
+  `POST /contacts` with `roles` runs Add a role for each (same checks and grants). A role that is refused leaves the
+  card made and says why (`problems`).
+- **The architect's own fields are edited on the card** (type, handled by, last in touch, visited, remarks), saved
+  through the Architects record (`PUT /architects/{id}`). Birthdays, photo and family / partner links
+  (`PersonProfilePanel`) show on the card.
+- **No admin step needed for new data:** customers and architects made outside their screens (Tally, the go-live
+  load, a conversion that makes a customer, the data check) are linked to a card as soon as Contacts is opened
+  (`server._contacts_autolink`, the same rules as "Link existing people").
+
+Not changed: pickers, quotations, orders, permissions (Contacts still rides the Customers / Architects grants).
+
+## Later
+
+
 
 
 

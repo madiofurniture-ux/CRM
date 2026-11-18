@@ -12,6 +12,9 @@ jest.mock("react-router-dom", () => ({
 }), { virtual: true });
 jest.mock("@/components/Topbar", () => ({ onAdd, addLabel }) => (onAdd ? <button data-testid="topbar-add" onClick={onAdd}>{addLabel}</button> : null));
 jest.mock("@/components/SectionTabs", () => () => null);
+jest.mock("@/components/PersonProfilePanel", () => ({ kind, id }) => <div data-testid="profile-mock">{kind}:{id}</div>);
+jest.mock("@/components/StaffPicker", () => ({ value, onChange }) => (
+  <input data-testid="staff-mock" value={value} onChange={(e) => onChange(e.target.value, { id: "s1" })} />));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 const mockCanDo = jest.fn(() => true);
 let mockUser = { id: "u1", role: "user" };
@@ -94,4 +97,40 @@ test("step 2: an administrator checks, runs and can undo giving each person one 
   api.post.mockResolvedValueOnce({ data: { restored: 1 } });
   await act(async () => { $("[data-testid=contacts-align-undo]").click(); });
   expect(api.post).toHaveBeenLastCalledWith("/contacts-align/undo");
+});
+
+test("counts per role on the filters, role details on each row, and a new person with their roles in one save", async () => {
+  window.history.pushState({}, "", "/contacts?role=customer");
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/contacts-summary"
+    ? { all: 3, customer: 2, architect: 1, vendor: 0, referrer: 0 }
+    : [{ ...CARD, customer: { code: "C-0007", stage: "Active", division: "MAP", lifetime_value: 250000 } }] }));
+  await mount();
+  expect($("[data-testid=contacts-role-customer]").textContent).toBe("Customer 2");
+  expect(api.get).toHaveBeenCalledWith("/contacts?role=customer", { skipCache: true });
+  expect($("[data-testid=contact-row-customer]").textContent).toContain("C-0007 · Active · MAP");
+  window.history.pushState({}, "", "/contacts");
+  api.post.mockResolvedValue({ data: { id: "n1", name: "ZZ New", roles: ["customer", "architect"] } });
+  await act(async () => { $("[data-testid=topbar-add]").click(); });
+  const setVal = (el, v) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); };
+  await act(async () => { setVal($("[data-testid=contact-name]"), "ZZ New"); setVal($("[data-testid=contact-phone]"), "9000000501"); });
+  await act(async () => { $("[data-testid=contact-new-customer]").click(); $("[data-testid=contact-new-architect]").click(); });
+  await act(async () => { $("[data-testid=contact-save]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/contacts", expect.objectContaining({
+    name: "ZZ New", roles: [{ role: "customer", division: "Furniture" }, { role: "architect", type: "Architect" }] }));
+});
+
+test("an architect's own details are edited on the card through the Architects record", async () => {
+  mockParams = { id: "a1" };
+  const card = { id: "a1", name: "ZZ Arch", roles: ["architect"], links: { architect: { id: "a1", type: "Architect", firm: "ZZ F" } } };
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/contacts/a1" ? card
+    : url === "/architects" ? [{ id: "a1", type: "Architect", assigned_to: "", last_contact: "", visited: false, remarks: "" }]
+    : url === "/contacts-summary" ? {} : [card] }));
+  await mount();
+  await act(async () => {});
+  expect($("[data-testid=profile-mock]").textContent).toBe("architect:a1");
+  api.put.mockResolvedValue({ data: {} });
+  const sel = $("[data-testid=contact-role-architect] select");
+  await act(async () => { sel.value = "Designer"; sel.dispatchEvent(new Event("change", { bubbles: true })); });
+  await act(async () => { $("[data-testid=contact-architect-save]").click(); });
+  expect(api.put).toHaveBeenCalledWith("/architects/a1", expect.objectContaining({ type: "Designer" }));
 });

@@ -14206,9 +14206,42 @@ async def _contact_sync(collection: str, rec: dict, user: dict) -> None:
                                         {"$set": {"contact_id": contact["id"]}})
 
 
+async def _with_role_details(rows: list, grants: set, user: dict) -> list:
+    """The list's role columns: a customer's number, stage, division and value; an architect's type, firm, who
+    handles them and when they were last in touch. Two reads for the whole list."""
+    cids = [r["customer_id"] for r in rows if r.get("customer_id")] if "customers" in grants else []
+    aids = [r["architect_id"] for r in rows if r.get("architect_id")] if "architects" in grants else []
+    custs, archs = await asyncio.gather(
+        db.customers.find(tenancy.scope({"id": {"$in": cids}}, "customers", user),
+                          {"_id": 0, "id": 1, "code": 1, "public_id": 1, "stage": 1, "division": 1,
+                           "lifetime_value": 1}).to_list(len(cids) or 1),
+        db.architects.find(tenancy.scope({"id": {"$in": aids}}, "architects", user),
+                           {"_id": 0, "id": 1, "type": 1, "firm": 1, "assigned_to": 1, "last_contact": 1,
+                            "visited": 1}).to_list(len(aids) or 1))
+    by_c, by_a = {c["id"]: c for c in custs}, {a["id"]: a for a in archs}
+    for r in rows:
+        if r.get("customer_id") in by_c:
+            r["customer"] = by_c[r["customer_id"]]
+        if r.get("architect_id") in by_a:
+            r["architect"] = by_a[r["architect_id"]]
+    return rows
+
+
+@api.get("/contacts-summary")
+async def contacts_summary(user: dict = Depends(get_current_user)):
+    """How many people the company has, and how many play each role (the Contacts filter chips)."""
+    await _contact_grant("view", user)
+    await _contacts_autolink(user)
+    base = tenancy.scope({}, "contacts", user)
+    counts = await asyncio.gather(db.contacts.count_documents(base), *[
+        db.contacts.count_documents(tenancy.scope({"roles": r}, "contacts", user)) for r in contacts_mod.ROLES])
+    return {"all": counts[0], **dict(zip(contacts_mod.ROLES, counts[1:]))}
+
+
 @api.get("/contacts")
 async def list_contacts(q: str = "", role: str = "", user: dict = Depends(get_current_user)):
     grants = await _contact_grant("view", user)
+    await _contacts_autolink(user)
     query: dict = {}
     if role in contacts_mod.ROLES:
         query["roles"] = role
@@ -14221,8 +14254,8 @@ async def list_contacts(q: str = "", role: str = "", user: dict = Depends(get_cu
             ors.append({"phone_key": {"$regex": re.escape(digits)}})
         query["$or"] = ors
     rows = await db.contacts.find(tenancy.scope(query, "contacts", user), {"_id": 0}).sort(
-        lc.list_order("contacts")).to_list(1000)
-    return [_contact_out(r, grants, user) for r in rows]
+        lc.list_order("contacts")).to_list(5000)
+    return await _with_role_details([_contact_out(r, grants, user) for r in rows], grants, user)
 
 
 @api.get("/contacts/{contact_id}")
@@ -14270,6 +14303,20 @@ async def create_contact(payload: dict, user: dict = Depends(get_current_user)):
                          "created_by": user.get("name", ""), **fields}, "contacts", user)
     doc["phone_key"] = contacts_mod.norm_phone(doc.get("phone"))
     await db.contacts.insert_one(dict(doc))
+    # One save for a new person and what they are to us: "roles" [{role, division / type / …}] each go through
+    # Add a role (same checks and grants); one that is refused leaves the card made and says why.
+    wanted = [r for r in (payload.get("roles") or []) if isinstance(r, dict) and r.get("role") in contacts_mod.ROLES]
+    problems = []
+    for r in wanted[:4]:
+        try:
+            await add_contact_role(doc["id"], ContactRole(**r), user)
+        except HTTPException as e:
+            problems.append(f"{contacts_mod.ROLE_LABELS[r['role']]}: {e.detail if isinstance(e.detail, str) else 'refused'}")
+    if wanted:
+        out = await get_contact(doc["id"], user)
+        if problems:
+            out["problems"] = problems
+        return out
     return _contact_out(doc, grants, user)
 
 
@@ -14399,11 +14446,10 @@ async def contacts_backfill_preview(user: dict = Depends(require_admin)):
             "check": plan["check"][:200]}
 
 
-@api.post("/contacts-backfill")
-async def contacts_backfill_apply(user: dict = Depends(require_admin)):
+async def _contacts_link_existing(user: dict, plan: Optional[dict] = None) -> dict:
     """Give every customer and architect without one a contact card (exact phone matches only; see contacts.py).
     Only empty links are filled, so running it again changes nothing."""
-    plan = await _contacts_plan(user)
+    plan = plan or await _contacts_plan(user)
     now = now_iso()
     made = []
     for d in plan["create"]:
@@ -14421,8 +14467,28 @@ async def contacts_backfill_apply(user: dict = Depends(require_admin)):
             await db.contacts.update_one(
                 tenancy.scope({"id": contact_id, link_field: {"$in": [None, ""]}}, "contacts", user),
                 {"$set": {link_field: rec_id}, "$addToSet": {"roles": kind}})
-    await _audit("contacts.backfill", user, f"{len(made)} made, {len(plan['link'])} linked")
     return {"created": len(made), "linked": len(plan["link"]), "check": plan["check"][:200]}
+
+
+_UNLINKED = {"$or": [{"contact_id": {"$exists": False}}, {"contact_id": {"$in": [None, ""]}}]}
+
+
+async def _contacts_autolink(user: dict) -> None:
+    """Customers and architects made outside their screens (Tally, the go-live load, a conversion that makes a
+    customer, the data check) have no card yet: link them when Contacts is opened, as the admin button would."""
+    c, a = await asyncio.gather(
+        db.customers.find_one(tenancy.scope(dict(_UNLINKED), "customers", user), {"_id": 1}),
+        db.architects.find_one(tenancy.scope(dict(_UNLINKED), "architects", user), {"_id": 1}))
+    if c or a:
+        await _contacts_link_existing(user)
+
+
+@api.post("/contacts-backfill")
+async def contacts_backfill_apply(user: dict = Depends(require_admin)):
+    """Give every customer and architect without one a contact card now (exact phone matches only)."""
+    out = await _contacts_link_existing(user)
+    await _audit("contacts.backfill", user, f"{out['created']} made, {out['linked']} linked")
+    return out
 
 
 # ── Contacts step 2: one id per person (docs/CONTACTS.md "Step 2"). Admin, preview first, every change recorded in
