@@ -9,6 +9,7 @@ import { RecordList, Timeline, GROUPS } from "@/components/ContextRecords";
 import { useAuth } from "@/context/AuthContext";
 import api from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
+import ProjectFeedback from "@/components/projects/ProjectFeedback";
 
 const TABS = ["timeline", "quotes", "sales", "payments", "invoices", "meets", "tasks", "purchase_orders",
               "manufacturer_orders", "service_tickets", "leads", "calls"];
@@ -132,6 +133,8 @@ export default function ProjectPage() {
                 ))}
               </div>
             </div>
+
+            <ProjectFeedback projectId={p.id} stage={p.stage} />
 
             <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]">
               <div className="flex gap-1 overflow-x-auto border-b border-[var(--color-border)] px-2" role="tablist">

@@ -11,6 +11,7 @@ import SectionCard from "@/components/SectionCard";
 import SecondaryButton from "@/components/SecondaryButton";
 import ErrorState from "@/components/ErrorState";
 import EmptyState from "@/components/EmptyState";
+import PaymentReminders from "@/components/finance/PaymentReminders";
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const dayWord = (days) => {
@@ -122,6 +123,7 @@ export default function AccountsHome() {
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               <div className="lg:col-span-7 space-y-6">
+                {due && <PaymentReminders />}
                 {due && (
                   <SectionCard title="Receipts due today" subtitle="Invoices and project payments with today's due date">
                     <DueList rows={due.today.items} empty="Nothing is due today." tone="text-[var(--color-primary)]" />

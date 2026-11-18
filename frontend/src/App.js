@@ -110,6 +110,8 @@ const VirtualCatalogue = lazy(() => import("@/pages/VirtualCatalogue"));
 const ArchitectStudio = lazy(() => import("@/pages/ArchitectStudio"));
 const Moodboards = lazy(() => import("@/pages/Moodboards"));
 const PublicCatalogue = lazy(() => import("@/pages/PublicCatalogue"));
+const PublicFeedback = lazy(() => import("@/pages/PublicFeedback"));
+const Feedback = lazy(() => import("@/pages/Feedback"));
 const FollowUps = lazy(() => import("@/pages/FollowUps"));
 
 // Suspense fallback while a route's lazy chunk downloads — same branded
@@ -189,6 +191,7 @@ function App() {
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route path="/c/:token" element={<PublicCatalogue />} />
+          <Route path="/f/:token" element={<PublicFeedback />} />
           <Route
             path="/"
             element={
@@ -260,6 +263,7 @@ function App() {
           <Route path="/discussions" element={<ProtectedRoute page="discussions"><Layout><Discussions /></Layout></ProtectedRoute>} />
           <Route path="/dw-survey" element={<ProtectedRoute page="dwsurvey"><Layout><DWSurvey /></Layout></ProtectedRoute>} />
           <Route path="/quotes/ws/:id" element={<ProtectedRoute page="quotes"><Layout><QuoteWorkspace /></Layout></ProtectedRoute>} />
+          <Route path="/feedback" element={<ProtectedRoute page="projects"><Layout><Feedback /></Layout></ProtectedRoute>} />
           <Route path="/scan/:code" element={<ProtectedRoute page="quotes"><ScanTag /></ProtectedRoute>} />
           <Route path="/quotes/walk" element={<ProtectedRoute page="quotes"><Layout><StoreWalk /></Layout></ProtectedRoute>} />
           <Route path="/quotes/builder" element={<ProtectedRoute page="quote-builder"><Layout><QuoteBuilder /></Layout></ProtectedRoute>} />

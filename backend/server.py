@@ -56,6 +56,8 @@ import contacts as contacts_mod
 import access_review
 import stock_categories
 import price_tags
+import payment_reminders as pr
+import feedback as fbk
 import tenant_cache
 import po_reader
 import data_check
@@ -12457,6 +12459,7 @@ async def update_project(project_id: str, data: ProjectUpdate, user=Depends(get_
     item = await db.projects.find_one(owned)
     item.pop("_id", None)
     await run_stage_automation("projects", existing.get("stage"), item, user)
+    await _feedback_on_close(existing.get("stage"), item, user)
     changed = [k for k in patch if k not in ("updated_at", "fy") and existing.get(k) != patch[k]]
     if changed:
         await record_activity("project", project_id, "update", user,
@@ -12524,6 +12527,7 @@ async def update_project_stage(project_id: str, data: ProjectStageUpdate, user=D
     await record_activity("project", project_id, "stage_change", user,
                           before={"stage": before.get("stage")}, after={"stage": data.stage})
     await run_stage_automation("projects", before.get("stage"), item, user)
+    await _feedback_on_close(before.get("stage"), item, user)
     # "Execution" is this project model's installation/fulfillment phase —
     # there's no separate "Installation Scheduling" stage, so entering
     # Execution is the trigger. Only on the transition INTO it, not every
@@ -22072,6 +22076,327 @@ async def _quote_request_reply(board: dict, div: str, quote: dict, created: bool
             "board": await _board_view(board, user, roles)}
 
 
+# ══════════════════════════════════════════════════════════════════
+# Payment reminders (docs/PAYMENT_REMINDERS.md). Rules: payment_reminders.py.
+# ══════════════════════════════════════════════════════════════════
+async def _reminder_settings(user: dict) -> dict:
+    doc = await db.settings.find_one(tenancy.scope({"key": "payment_reminders"}, "settings", user), {"_id": 0}) or {}
+    return pr.clean_settings(doc)
+
+
+async def _reminder_plan(user: dict, *, with_projects: bool) -> list:
+    """Every owed row near or past its due date, with whether a reminder is due today (pr.plan)."""
+    from datetime import date
+    today = date.today()
+    invoices, settings, office = await asyncio.gather(
+        db.invoices.find(tenancy.scope({"balance": {"$gt": 0}, "status": {"$nin": ["Draft", "Cancelled"]}},
+                                       "invoices", user),
+                         {"_id": 0, "id": 1, "invoice_no": 1, "customer": 1, "customer_id": 1, "phone": 1,
+                          "balance": 1, "date": 1, "due_date": 1, "status": 1}).to_list(20000),
+        _reminder_settings(user), _get_settings(user))
+    projects = []
+    if with_projects:
+        for p in await db.projects.find(tenancy.scope({"next_payment_due": {"$nin": ["", None]}}, "projects", user),
+                                        {"_id": 0}).to_list(5000):
+            view = ops.payment_status(p.get("value"), await _project_received(p, user), p.get("next_payment_due"))
+            projects.append({**{k: p.get(k, "") for k in ("id", "project_no", "customer", "customer_id", "phone")}, **view})
+    rows = pr.owed(invoices, projects)
+    ids = [r["id"] for r in rows]
+    sent = await db.payment_reminder_log.find(
+        tenancy.scope({"ref_id": {"$in": ids}}, "payment_reminder_log", user),
+        {"_id": 0, "kind": 1, "ref_id": 1, "due_date": 1, "at": 1}).to_list(50000) if ids else []
+    return pr.plan(rows, sent, today, settings, office.get("name", ""))
+
+
+async def _reminder_access(user: dict) -> bool:
+    """Company-wide receipts grant (as Outstanding / Accounts Desk); returns whether project payments are included."""
+    roles = await _require_any_permission(RECEIPT_MODULES, "view", user, company_wide=True)
+    return perm.can(user, roles, "projects", "view") and await _may_see_project_financials(user, roles)
+
+
+@api.get("/payment-reminders")
+async def payment_reminders_list(user: dict = Depends(get_current_user)):
+    """Who to remind about money owed today, and the message to send (docs/PAYMENT_REMINDERS.md)."""
+    with_projects = await _reminder_access(user)
+    rows = await _reminder_plan(user, with_projects=with_projects)
+    return {"settings": await _reminder_settings(user), "whatsapp_connected": notif.whatsapp_connected(),
+            "rows": rows, "due_now": sum(1 for r in rows if r["due_now"]),
+            "due_now_amount": round(sum(r["amount"] for r in rows if r["due_now"]), 2)}
+
+
+class ReminderSent(BaseModel):
+    kind: str = Field(pattern="^(invoice|project)$")
+    id: str = Field(min_length=1, max_length=80)
+    channel: str = Field("whatsapp-click", pattern="^(whatsapp-click|call|other)$")
+
+
+@api.post("/payment-reminders/sent")
+async def payment_reminder_sent(payload: ReminderSent, user: dict = Depends(get_current_user)):
+    """Record that a reminder went out by hand (WhatsApp opened from the screen, or a call), so the rhythm moves on."""
+    with_projects = await _reminder_access(user)
+    row = next((r for r in await _reminder_plan(user, with_projects=with_projects)
+                if r["kind"] == payload.kind and r["id"] == payload.id), None)
+    if not row:
+        raise HTTPException(status_code=404, detail="Nothing is owed on that record any more")
+    doc = {"id": new_id(), "kind": row["kind"], "ref_id": row["id"], "ref": row["ref"], "due_date": row["due_date"],
+           "customer": row.get("customer", ""), "customer_id": row.get("customer_id", ""), "phone": row.get("phone", ""),
+           "amount": row["amount"], "channel": payload.channel, "status": "Opened in WhatsApp"
+           if payload.channel == "whatsapp-click" else "Recorded", "message": row["message"], "at": now_iso(),
+           "by": user.get("name") or user.get("username", "")}
+    tenancy.stamp(doc, "payment_reminder_log", user)
+    await db.payment_reminder_log.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+class ReminderSettings(BaseModel):
+    auto: bool = False
+    before_days: int = Field(3, ge=0, le=30)
+    every_days: int = Field(7, ge=1, le=60)
+    max_reminders: int = Field(6, ge=1, le=20)
+
+
+@api.put("/payment-reminders/settings")
+async def payment_reminder_settings(payload: ReminderSettings, user: dict = Depends(require_admin)):
+    data = pr.clean_settings(payload.model_dump())
+    await db.settings.update_one(tenancy.scope({"key": "payment_reminders"}, "settings", user),
+                                 {"$set": tenancy.stamp({"key": "payment_reminders", **data}, "settings", user)},
+                                 upsert=True)
+    return data
+
+
+async def run_payment_reminders(*, tenant_id: str = "") -> dict:
+    """Send today's due reminders on WhatsApp for every company that switched automatic reminders on. Does nothing
+    while WhatsApp isn't connected. A send that WhatsApp refuses is logged as such and does not count."""
+    if not notif.whatsapp_connected():
+        return {"sent": 0, "failed": 0, "skipped": "WhatsApp isn't connected"}
+    q = {"key": "payment_reminders", "auto": True}
+    if tenant_id:
+        q["tenant_id"] = tenant_id
+    sent = failed = 0
+    for st in await db.settings.find(q, {"_id": 0, "tenant_id": 1}).to_list(1000):
+        sys_user = _flow_engine_user(st.get("tenant_id") or "")
+        if not tenancy.tenant_of(sys_user):
+            continue
+        try:
+            for row in await _reminder_plan(sys_user, with_projects=True):
+                if not row["due_now"] or not row.get("phone"):
+                    continue
+                status = await notif.notify(db, sys_user, "payment_reminder_text", to=row["phone"],
+                                            customer_name=row.get("customer", ""), ref_type=row["kind"],
+                                            ref_id=row["ref"], text=row["message"])
+                doc = {"id": new_id(), "kind": row["kind"], "ref_id": row["id"], "ref": row["ref"],
+                       "due_date": row["due_date"], "customer": row.get("customer", ""),
+                       "customer_id": row.get("customer_id", ""), "phone": row["phone"], "amount": row["amount"],
+                       "channel": "whatsapp-auto", "status": status, "message": row["message"], "at": now_iso(),
+                       "by": "Automatic"}
+                if status == "Sent":
+                    sent += 1
+                    tenancy.stamp(doc, "payment_reminder_log", sys_user)
+                    await db.payment_reminder_log.insert_one(doc)
+                else:
+                    failed += 1
+        except Exception as e:
+            logger.warning(f"Payment reminders failed for {st.get('tenant_id')}: {e}")
+    return {"sent": sent, "failed": failed}
+
+
+_last_reminder_day = ""
+
+
+async def _maybe_run_payment_reminders():
+    """Once a day, from 10:00 IST (the server runs on IST)."""
+    global _last_reminder_day
+    from datetime import datetime as _dt
+    now = _dt.now()
+    day = now.date().isoformat()
+    if _last_reminder_day == day or now.hour < 10:
+        return
+    _last_reminder_day = day
+    try:
+        await run_payment_reminders()
+    except Exception:
+        logger.exception("payment reminders tick failed")
+
+
+# ══════════════════════════════════════════════════════════════════
+# Customer feedback after a project closes (docs/FEEDBACK.md). Rules: feedback.py.
+# ══════════════════════════════════════════════════════════════════
+async def _feedback_settings(user: dict) -> dict:
+    doc = await db.settings.find_one(tenancy.scope({"key": "feedback"}, "settings", user), {"_id": 0}) or {}
+    try:
+        return fbk.clean_settings(doc)
+    except fbk.FeedbackError:
+        return dict(fbk.DEFAULTS)
+
+
+def _feedback_out(req: dict) -> dict:
+    return {k: req.get(k) for k in ("id", "token", "project_id", "project_no", "project_label", "customer",
+                                    "customer_id", "phone", "division", "status", "rating", "comment", "asked_at",
+                                    "asked_by", "answered_at", "created_at", "sent_count")}
+
+
+async def _feedback_request_for(project: dict, user: dict, *, create: bool) -> dict | None:
+    owned = tenancy.scope({"project_id": project["id"]}, "feedback_requests", user)
+    req = await db.feedback_requests.find_one(owned, {"_id": 0})
+    if req or not create:
+        return req
+    req = {"id": new_id(), "token": fbk.new_token(), "project_id": project["id"],
+           "project_no": project.get("project_no", ""),
+           "project_label": " - ".join(x for x in (project.get("project_no"), project.get("name") or project.get("title"))
+                                      if x) or "Your project",
+           "customer": project.get("customer", ""), "customer_id": project.get("customer_id", ""),
+           "phone": project.get("phone", ""), "division": project.get("division", ""), "status": "Not sent",
+           "rating": None, "comment": "", "created_at": now_iso(), "sent_count": 0}
+    tenancy.stamp(req, "feedback_requests", user)
+    try:
+        await db.feedback_requests.insert_one(dict(req))
+    except Exception:
+        return await db.feedback_requests.find_one(owned, {"_id": 0})
+    return req
+
+
+async def _feedback_on_close(before_stage: str, project: dict, user: dict) -> None:
+    """A project moving into Completed gets its feedback request (once). Never raises: closing a project must not
+    fail over feedback. Sent automatically only when WhatsApp is connected and the app's address is known."""
+    try:
+        if project.get("stage") != "Completed" or before_stage == "Completed":
+            return
+        if not (await _feedback_settings(user)).get("ask_on_complete", True):
+            return
+        req = await _feedback_request_for(project, user, create=True)
+        base = price_tags.clean_link_base(os.environ.get("PUBLIC_APP_URL", ""))
+        if req and base and req.get("phone") and req.get("status") == "Not sent" and notif.whatsapp_connected():
+            office = await _get_settings(user)
+            status = await notif.notify(db, user, "feedback_request", to=req["phone"], customer_name=req["customer"],
+                                        ref_type="project", ref_id=req.get("project_no", ""),
+                                        text=fbk.ask_message(req, f"{base}/f/{req['token']}", office.get("name", "")))
+            if status == "Sent":
+                await db.feedback_requests.update_one(
+                    tenancy.scope({"id": req["id"]}, "feedback_requests", user),
+                    {"$set": {"status": "Sent", "asked_at": now_iso(), "asked_by": "Automatic"}, "$inc": {"sent_count": 1}})
+    except Exception as e:
+        logger.warning(f"Feedback request for project {project.get('id')} not made: {e}")
+
+
+async def _project_for_feedback(project_id: str, user: dict, action: str) -> dict:
+    roles = await _require_permission("projects", action, user)
+    owned = await _projects_scoped(tenancy.scope({"id": project_id}, "projects", user), user, roles)
+    project = await db.projects.find_one(owned, {"_id": 0})
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return project
+
+
+@api.get("/projects/{project_id}/feedback")
+async def project_feedback(project_id: str, user: dict = Depends(get_current_user)):
+    project = await _project_for_feedback(project_id, user, "view")
+    req = await _feedback_request_for(project, user, create=False)
+    office = await _get_settings(user)
+    return {"request": _feedback_out(req) if req else None, "company": office.get("name", ""),
+            "google_review_url": (await _feedback_settings(user))["google_review_url"]}
+
+
+@api.post("/projects/{project_id}/feedback")
+async def project_feedback_create(project_id: str, user: dict = Depends(get_current_user)):
+    """Make (or return) the project's feedback request by hand, e.g. for a project closed before this existed."""
+    project = await _project_for_feedback(project_id, user, "edit")
+    return _feedback_out(await _feedback_request_for(project, user, create=True))
+
+
+@api.post("/projects/{project_id}/feedback/sent")
+async def project_feedback_sent(project_id: str, user: dict = Depends(get_current_user)):
+    """Staff opened WhatsApp with the request (click-to-chat): mark it asked."""
+    project = await _project_for_feedback(project_id, user, "edit")
+    req = await _feedback_request_for(project, user, create=True)
+    upd = {"$inc": {"sent_count": 1}, "$set": {"asked_at": now_iso(),
+                                                 "asked_by": user.get("name") or user.get("username", "")}}
+    if req.get("status") == "Not sent":
+        upd["$set"]["status"] = "Sent"
+    await db.feedback_requests.update_one(tenancy.scope({"id": req["id"]}, "feedback_requests", user), upd)
+    return _feedback_out(await _feedback_request_for(project, user, create=False))
+
+
+@api.get("/feedback")
+async def feedback_list(user: dict = Depends(get_current_user)):
+    """Every feedback request with its answer, and the totals (projects view grant, company's own records)."""
+    roles = await _require_permission("projects", "view", user)
+    project_ids = [p["id"] for p in await db.projects.find(
+        await _projects_scoped(tenancy.scope({}, "projects", user), user, roles), {"_id": 0, "id": 1}).to_list(20000)]
+    rows = await db.feedback_requests.find(
+        tenancy.scope({"project_id": {"$in": project_ids}}, "feedback_requests", user), {"_id": 0}
+    ).sort(lc.list_order("feedback_requests")).to_list(5000)
+    return {"rows": [_feedback_out(r) for r in rows], "summary": fbk.summary(rows),
+            "settings": await _feedback_settings(user)}
+
+
+class FeedbackSettingsIn(BaseModel):
+    google_review_url: str = Field("", max_length=400)
+    ask_on_complete: bool = True
+
+
+@api.put("/feedback/settings")
+async def feedback_settings(payload: FeedbackSettingsIn, user: dict = Depends(require_admin)):
+    try:
+        data = fbk.clean_settings(payload.model_dump())
+    except fbk.FeedbackError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await db.settings.update_one(tenancy.scope({"key": "feedback"}, "settings", user),
+                                 {"$set": tenancy.stamp({"key": "feedback", **data}, "settings", user)}, upsert=True)
+    return data
+
+
+async def _feedback_by_token(token: str) -> tuple[dict, dict]:
+    if not fbk.valid_token(token):
+        raise HTTPException(status_code=404, detail="This link isn't valid")
+    req = await db.feedback_requests.find_one({"token": token}, {"_id": 0})  # tenant-safe: unguessable token
+    if not req or not req.get("tenant_id"):
+        raise HTTPException(status_code=404, detail="This link isn't valid")
+    viewer = {"id": "feedback-link", "name": "Customer", "tenant_id": req["tenant_id"], "role": "viewer"}
+    return req, viewer
+
+
+async def _feedback_public(req: dict, viewer: dict) -> dict:
+    office, tenant, settings = await asyncio.gather(
+        _get_settings(viewer), db.tenants.find_one({"id": viewer["tenant_id"]}, {"_id": 0, "name": 1, "logo_url": 1}),
+        _feedback_settings(viewer))
+    tenant = tenant or {}
+    # The company's own logo, else MADIO's bundled one for MADIO (frontend lib/brand.js), else none (a letter mark).
+    logo = tenant.get("logo_url") or ("/brand/madio/madio.png" if viewer["tenant_id"] == DEFAULT_TENANT else "")
+    company = {"name": tenant.get("name") or office.get("name") or "", "logo_url": logo}
+    return fbk.public_view(req, company, settings["google_review_url"])
+
+
+@api.get("/public/feedback/{token}")
+async def public_feedback(token: str):
+    """The customer's feedback page (no login). The token is the credential; everything is read inside its company."""
+    req, viewer = await _feedback_by_token(token)
+    return await _feedback_public(req, viewer)
+
+
+class FeedbackAnswer(BaseModel):
+    rating: Optional[int] = None
+    comment: str = Field("", max_length=4000)
+
+
+@api.post("/public/feedback/{token}")
+async def public_feedback_answer(token: str, body: FeedbackAnswer):
+    """The customer's rating and comment, once."""
+    req, viewer = await _feedback_by_token(token)
+    if req.get("rating"):
+        raise HTTPException(status_code=409, detail="Thank you, we already have your feedback")
+    try:
+        answer = fbk.clean_answer(body.model_dump())
+    except fbk.FeedbackError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    res = await db.feedback_requests.update_one(
+        tenancy.scope({"id": req["id"], "rating": None}, "feedback_requests", viewer),
+        {"$set": {**answer, "status": "Answered", "answered_at": now_iso()}})
+    if not res.modified_count:
+        raise HTTPException(status_code=409, detail="Thank you, we already have your feedback")
+    return await _feedback_public({**req, **answer}, viewer)
+
+
 app.include_router(api)
 app.include_router(api_canonical.router)
 app.include_router(api_hr.router)
@@ -22134,6 +22459,8 @@ async def _dispatch_tick():
         await agent_tasks.complete_task(db, task["id"], outcome)
 
 
+
+
 async def _agent_task_dispatch_loop():
     while True:
         try:
@@ -22141,6 +22468,7 @@ async def _agent_task_dispatch_loop():
         except Exception:
             logger.exception("agent_task dispatch tick failed")
         await _maybe_run_scheduled_flows()
+        await _maybe_run_payment_reminders()
         await asyncio.sleep(15)
 
 

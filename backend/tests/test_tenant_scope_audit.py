@@ -76,6 +76,8 @@ REVIEWED = {
     ("server.py", "_tally_connector_from_key", "tally_connector_keys", "find_one"): "connector key hash names its company (ingest and the Tally outbox both authenticate here)",
     ("server.py", "_shared_catalogue", "catalogue_shares", "find_one"): "unguessable share token names its company",
     ("server.py", "public_delivery_challan", "delivery_challans", "find_one"): "unguessable share token names its company",
+    ("server.py", "_feedback_by_token", "feedback_requests", "find_one"): "unguessable feedback token names its company",
+    ("server.py", "run_payment_reminders", "settings", "find"): "scheduler: which companies switched automatic reminders on; each then runs inside its own tenant",
     # Meta's webhook is unauthenticated and company-agnostic: phone_number_id itself names the
     # company (one registered owner per number, enforced by its unique index), so this lookup is
     # exactly how the tenant for the rest of the delivery gets resolved — there is no tenant yet
