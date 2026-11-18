@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import Dialog from "@/components/ui/Dialog";
 import Button from "@/components/ui/Button";
@@ -21,10 +21,16 @@ export default function FormDialog({ module, endpoint, record = null, division =
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState("");
 
+  const shownFor = useRef(record?.id ?? null);
   useEffect(() => {
     if (!config) return;
-    // keep what the person already typed when the form widens from Quick to Detailed
-    setValues((prev) => ({ ...initialValues(fields, record), ...Object.fromEntries(Object.entries(prev).filter(([k]) => fields.some((f) => f.key === k))) }));
+    // A different record opened in the same drawer starts from that record (never the last one's values); the same one
+    // keeps what the person already typed when the form widens from Quick to Detailed.
+    const sameRecord = shownFor.current === (record?.id ?? null);
+    shownFor.current = record?.id ?? null;
+    if (!sameRecord) { setErrors({}); setFailure(""); }
+    setValues((prev) => ({ ...initialValues(fields, record),
+      ...(sameRecord ? Object.fromEntries(Object.entries(prev).filter(([k]) => fields.some((f) => f.key === k))) : {}) }));
   }, [config, fields, record]);
 
   // Closing with typed-in changes asks first, so a stray Escape or backdrop click cannot throw them away.
@@ -41,7 +47,7 @@ export default function FormDialog({ module, endpoint, record = null, division =
     if (saving) return;
     const withAuto = { ...values };
     fields.filter((f) => f.auto && blank(withAuto[f.key])).forEach((f) => { withAuto[f.key] = resolveDefault(f, withAuto); });
-    const found = problems(fields, withAuto);
+    const found = problems(fields, withAuto, record);
     if (Object.keys(found).length) { setErrors(found); setFailure("Please fix the highlighted fields."); return; }
     const payload = buildPayload(fields, withAuto, record);
     if (editing && !Object.keys(payload).length) { onClose(); return; }
