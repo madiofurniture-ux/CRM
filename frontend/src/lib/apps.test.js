@@ -44,13 +44,13 @@ test("no app shows a strip's pages as tabs beside the tab that stands for them",
 
 test("Sales is ten tabs along the way a sale goes, with Store Walk on its own", () => {
   expect(tabsFor(app("sales"), everything)).toEqual(["dashboard", "visitors", "leads", "store-walk", "quotes", "sales",
-    "customers", "catalogues", "daily-planner", "start-here"]);
+    "contacts", "catalogues", "daily-planner", "start-here"]);
 });
 
 test("every page that lost its tab is still reached from a strip", () => {
   const before = ["start-here", "dashboard", "leads", "followups", "store-walk", "quotes", "quote-followups", "tasks", "meetplan",
     "customers", "sales", "visitors", "calls", "pipeline", "architects", "catalogues", "virtual-catalogue", "architect-studio",
-    "vendor-brochures", "quote-builder"];
+    "vendor-brochures", "quote-builder", "contacts"];
   const sales = tabItems(app("sales"));
   before.forEach((page) => expect(activeTabId(page, sales)).not.toBeNull());
 });
@@ -62,7 +62,7 @@ test("someone who can't open a group's first page gets its other pages as tabs i
   // No Catalogues grant, but the Virtual Catalogue opens with the leads grant: it keeps a tab.
   const noCatalogues = (id) => id !== "catalogues" && id !== "vendor-brochures";
   expect(tabsFor(app("sales"), noCatalogues)).toEqual(["dashboard", "visitors", "leads", "store-walk", "quotes", "sales",
-    "customers", "virtual-catalogue", "architect-studio", "daily-planner", "start-here"]);
+    "contacts", "virtual-catalogue", "architect-studio", "daily-planner", "start-here"]);
 });
 
 test("a tab is lit on the pages reached from its strip", () => {
@@ -77,7 +77,8 @@ test("a tab is lit on the pages reached from its strip", () => {
   expect(activeTabId("pipeline", sales)).toBe("quotes");
   expect(activeTabId("quote-builder", sales)).toBe("quotes");
   expect(activeTabId("store-walk", sales)).toBe("store-walk");
-  expect(activeTabId("architects", sales)).toBe("customers");
+  expect(activeTabId("architects", sales)).toBe("contacts");                  // Contacts leads the people pages
+  expect(activeTabId("customers", sales)).toBe("contacts");
   expect(activeTabId("vendor-brochures", sales)).toBe("catalogues");
   expect(activeTabId("tasks", sales)).toBe("daily-planner");
   // Without Daily Planner the page's own tab is the one lit.
@@ -88,11 +89,11 @@ test("the app follows the page, and Daily Planner's home is People", () => {
   const apps = APPS.map((a) => ({ id: a.id, items: tabItems(a) }));
   // Nothing chosen yet: Daily Planner and the pages on its strip open in People, not in Sales.
   ["daily-planner", "tasks", "meetplan", "work-schedule"].forEach((page) => expect(appForPage(apps, "", page).id).toBe("people"));
-  ["followups", "calls", "pipeline", "architects", "virtual-catalogue", "customers"].forEach((page) => expect(appForPage(apps, "", page).id).toBe("sales"));
+  ["followups", "calls", "pipeline", "architects", "virtual-catalogue", "customers", "contacts"].forEach((page) => expect(appForPage(apps, "", page).id).toBe("sales"));
   // The app the person chose stays while it covers the page.
   expect(appForPage(apps, "sales", "tasks").id).toBe("sales");
   expect(appForPage(apps, "service", "daily-planner").id).toBe("service");
-  expect(appForPage(apps, "service", "architects").id).toBe("service");       // Delivery has Customers
+  expect(appForPage(apps, "service", "architects").id).toBe("service");       // Delivery has Contacts (and its strip)
   expect(appForPage(apps, "people", "followups").id).toBe("sales");           // People has no Leads tab: follow the page
   expect(appForPage(apps, "stock", "tasks").id).toBe("people");
   expect(appForPage(apps, "stock", "nowhere").id).toBe("stock");              // a page no app lists keeps the chosen app

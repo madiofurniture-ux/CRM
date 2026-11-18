@@ -170,7 +170,7 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   strip, `components/PlannerTabs.jsx`) — still its own route, tests and permission grant, just not a separate
   menu click. In the Lightning shell a tab stands for a whole job (`lib/apps.js` `TAB_GROUPS`, `tabsFor`, `activeTabId`,
   `appForPage`): Daily Planner (Tasks, Meet Planner, Work Scheduler), Leads (Lead Follow-ups, Call Log), Quotes (Pipeline,
-  Quote Follow-ups, Quote Builder), Customers (Architects), Catalogues (Virtual Catalogue, Architect Studio, Vendor
+  Quote Follow-ups, Quote Builder), Contacts (Customers, Architects), Catalogues (Virtual Catalogue, Architect Studio, Vendor
   Brochures); the others are reached from the strip under the page header (`components/SectionTabs.jsx`, mounted on each
   page of a group) and keep the tab lit. Sales is ten tabs; a new page in a group needs the strip mounted on it.
   See `docs/NAVIGATION.md`.
@@ -244,7 +244,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`make_crud` returns `{"create"}`, `_PRESET_ID` gives it the contact's id); admin link-up `GET|POST /contacts-backfill` (exact
   phone only). Rides the customers / architects grants. Step 2a (admin, `GET|POST /contacts-align`, `/contacts-align/undo`,
   `contacts.plan_alignment`, `contact_merges`): one id per person, the customer's id kept, a moved architect's links rewritten
-  (`contacts.ARCHITECT_REFS` + documents / people tables); owner runs it after a backup. Step 2b (merge the screens) is next.
+  (`contacts.ARCHITECT_REFS` + documents / people tables); owner runs it after a backup. Step 2b: Contacts is the tab (Customers and
+  Architects on its strip, `TAB_GROUPS.contacts`), counts `GET /contacts-summary`, role details on rows (`_with_role_details`), create
+  with `roles`, architect fields edited on the card, unlinked customers / architects linked on open (`_contacts_autolink`).
 - People extras (`docs/PEOPLE_DATES.md`): birthday / anniversary / special dates on customers and architects
   (`birth_date`, `anniversary`, `special_dates`, deliberately outside the models so form saves never touch them),
   photos (`profile_photos`), links between people (`people_links`), dashboard calendar

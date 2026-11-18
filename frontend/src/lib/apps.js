@@ -9,12 +9,12 @@ export const APPS = [
     // (catalogues, the builder) that go under "More". Same order as the sidebar (lib/navModel.js).
     // Ten tabs, along the way a sale goes. Each of Leads, Quotes, Customers, Catalogues and Daily Planner also
     // stands for the screens on its strip (TAB_GROUPS below), so nothing sits under "More".
-    tabs: ["dashboard", "visitors", "leads", "store-walk", "quotes", "sales", "customers", "catalogues", "daily-planner",
+    tabs: ["dashboard", "visitors", "leads", "store-walk", "quotes", "sales", "contacts", "catalogues", "daily-planner",
            "start-here"] },
   { id: "finance", label: "Finance", blurb: "Money, invoices and P&L", color: "#2E6E73",
     tabs: ["outstanding", "invoice-gen", "finance-payments", "expenses", "cashbook", "pnl", "project-pnl", "incentives", "petty"] },
   { id: "service", label: "Delivery", blurb: "Projects, surveys and service", color: "#3BA755",
-    tabs: ["sales", "delivery-challans", "projects", "dwsurvey", "service", "outstanding", "daily-planner", "customers"] },
+    tabs: ["sales", "delivery-challans", "projects", "dwsurvey", "service", "outstanding", "daily-planner", "contacts"] },
   { id: "stock", label: "Stock", blurb: "Inventory and purchasing", color: "#8A5A3B",
     tabs: ["inventory", "stock-ledger", "purchase-orders", "goods-receipts", "stock-counts", "manufacturer-orders", "inv-analytics"] },
   { id: "people", label: "People", blurb: "Your day, attendance and payroll", color: "#C98A1B",
@@ -31,7 +31,7 @@ export const OBJECT_COLOR = {
   executive: "#5867E8", "record-chain": "#5867E8",
   leads: "#F88962", followups: "#E4A201", calls: "#4BC076", pipeline: "#FCB95B", quotes: "#FCB95B",
   "quote-builder": "#FCB95B", catalogues: "#9050E9", "virtual-catalogue": "#9050E9", "architect-studio": "#9050E9", "vendor-brochures": "#A86B32", "quote-followups": "#E4A201", "store-walk": "#FCB95B", sales: "#3BA755", "delivery-challans": "#3BA755", visitors: "#F88962",
-  customers: "#7F8DE1", architects: "#7F8DE1", meetplan: "#EB7092", tasks: "#4BC076", "daily-planner": "#4BC076", "work-schedule": "#4BC076",
+  customers: "#7F8DE1", architects: "#7F8DE1", contacts: "#7F8DE1", meetplan: "#EB7092", tasks: "#4BC076", "daily-planner": "#4BC076", "work-schedule": "#4BC076",
   projects: "#3BA755", dwsurvey: "#2E6E73", service: "#F2CF5B", outstanding: "#BA0517",
   inventory: "#8A5A3B", "stock-ledger": "#8A5A3B", "purchase-orders": "#A86B32", "goods-receipts": "#A86B32", "stock-counts": "#8A5A3B", "manufacturer-orders": "#A86B32",
   "inv-analytics": "#8A5A3B",
@@ -53,7 +53,9 @@ export const TAB_GROUPS = {
   "daily-planner": ["tasks", "meetplan", "work-schedule"],
   leads: ["followups", "calls"],
   quotes: ["pipeline", "quote-followups", "quote-builder"],
-  customers: ["architects", "contacts"],
+  // Contacts (docs/CONTACTS.md step 2b) is the one place for people; the Customers and Architects lists (export,
+  // column filters, custom fields) stay one click away on its strip.
+  contacts: ["customers", "architects"],
   catalogues: ["virtual-catalogue", "architect-studio", "vendor-brochures"],
 };
 export const PLANNER_FOLDED = TAB_GROUPS["daily-planner"];

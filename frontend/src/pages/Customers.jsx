@@ -183,7 +183,7 @@ export default function Customers() {
           </>
         }
       />
-      <SectionTabs group="customers" />
+      <SectionTabs group="contacts" />
       <div className="p-6" data-testid="customers-page">
         <div className="flex flex-wrap gap-2 mb-4">
           <input

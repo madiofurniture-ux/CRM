@@ -212,3 +212,42 @@ def test_align_refuses_non_admins(world):
     run(db.users.insert_one({"id": "u2", "tenant_id": T, "username": "zzsales", "name": "ZZ Sales", "role": "user"}))
     assert c.get("/api/contacts-align", headers=hdr("u2", "zzsales", "user")).status_code == 403
     assert c.post("/api/contacts-align", headers=hdr("u2", "zzsales", "user")).status_code == 403
+
+
+# ── Step 2b: one screen ──────────────────────────────────────────────────────────────────────────────────────────
+def test_people_made_outside_their_screens_get_a_card_when_contacts_opens(world):
+    db, c = world
+    run(db.customers.insert_one({"id": "t1", "tenant_id": T, "name": "ZZ From Tally", "phone": "9000000401",
+                                 "code": "C-0101", "stage": "Active", "division": "MAP", "lifetime_value": 50000,
+                                 "created_at": "1"}))
+    rows = c.get("/api/contacts", headers=hdr()).json()
+    assert [r["name"] for r in rows] == ["ZZ From Tally"]
+    assert rows[0]["customer"] == {"id": "t1", "code": "C-0101", "stage": "Active", "division": "MAP",
+                                   "lifetime_value": 50000}
+    assert run(db.customers.find_one({"id": "t1"}))["contact_id"] == "t1"
+
+
+def test_summary_counts_each_role_and_the_list_shows_architect_details(world):
+    db, c = world
+    c.post("/api/customers", headers=hdr(), json={"name": "ZZ Buyer", "phone": "9000000402"})
+    c.post("/api/architects", headers=hdr(), json={"name": "ZZ Designer", "phone": "9000000403", "firm": "ZZ Studio",
+                                                   "type": "Designer", "assigned_to": "ZZ Boss"})
+    c.post("/api/contacts", headers=hdr(), json={"name": "ZZ Nobody"})
+    assert c.get("/api/contacts-summary", headers=hdr()).json() == {"all": 3, "customer": 1, "architect": 1,
+                                                                    "vendor": 0, "referrer": 0}
+    arch = c.get("/api/contacts?role=architect", headers=hdr()).json()
+    assert arch[0]["architect"]["type"] == "Designer" and arch[0]["architect"]["assigned_to"] == "ZZ Boss"
+    assert c.get("/api/contacts-summary", headers=hdr("o1", "zzother")).json()["all"] == 0
+
+
+def test_a_new_person_and_their_roles_in_one_save(world):
+    db, c = world
+    out = c.post("/api/contacts", headers=hdr(), json={
+        "name": "ZZ Both", "phone": "9000000404", "company": "ZZ Build",
+        "roles": [{"role": "customer", "division": "D&W"}, {"role": "architect", "type": "Builder"}]}).json()
+    assert out["roles"] == ["customer", "architect"] and "problems" not in out
+    assert run(db.customers.find_one({"id": out["id"]}))["division"] == "D&W"
+    assert run(db.architects.find_one({"id": out["id"]}))["type"] == "Builder"
+    # a role that can't be added leaves the card made and says why
+    out = c.post("/api/contacts", headers=hdr(), json={"name": "ZZ No Number", "roles": [{"role": "customer"}]}).json()
+    assert out["roles"] == [] and out["problems"][0].startswith("Customer:")
