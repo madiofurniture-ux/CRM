@@ -379,6 +379,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   drop the cache.
   The app shell loads through one call, `GET /bootstrap` (profile, company, Roles, business profile, guide, linked accounts;
   `lib/bootstrap.js`, shared by `AuthContext`, `TenantConfigContext`, `GuideProvider`, `OrgSwitcher`, each with its own call as fallback).
+  Memory (512 MB server): pictures decode at a reduced scale (`pictures._open(raw, target)`) and go through `server._prepare_picture`
+  (one at a time, `malloc_trim` after); start-up sets `M_ARENA_MAX=2` and a one-minute `malloc_trim`. New picture paths use `_prepare_picture`.
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 
