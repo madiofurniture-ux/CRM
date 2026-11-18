@@ -97,3 +97,14 @@ test("closing with typed-in changes asks first, and cancelling keeps them", asyn
   expect(document.querySelector("[data-testid=ff-name]").value).toBe("Ravi");
   confirm.mockRestore();
 });
+
+test("opening another lead in the same drawer shows that lead, never the last one's values", async () => {
+  api.get.mockResolvedValue(config([f("name"), f("location")]));
+  const deepak = { id: "L1", name: "Deepak", location: "Kondapur" };
+  const kiran = { id: "L2", name: "Kiran", location: "" };
+  await mount(<FormDialog module="lead" endpoint="leads" record={deepak} onClose={() => {}} onSaved={() => {}} />);
+  expect(document.querySelector("[data-testid=ff-name]").value).toBe("Deepak");
+  await act(async () => { root.render(<FormDialog module="lead" endpoint="leads" record={kiran} onClose={() => {}} onSaved={() => {}} />); });
+  expect(document.querySelector("[data-testid=ff-name]").value).toBe("Kiran");
+  expect(document.querySelector("[data-testid=ff-location]").value).toBe("");
+});

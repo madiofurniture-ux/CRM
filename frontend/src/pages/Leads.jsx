@@ -384,7 +384,8 @@ export default function Leads() {
   const save = async () => {
     if (saving) return;
     if (!form.first_name.trim()) return toast.error("First name is required");
-    if (!form.location.trim()) return toast.error("Location is required");
+    // An older lead saved before Location was asked for can still be edited without one (as the server allows).
+    if (!form.location.trim() && (!editing || String(editing.location || "").trim())) return toast.error("Location is required");
     if (!phoneCheck.valid) { toast.error(phoneCheck.message); return; }
     if (!form.check_with_manager && !form.phone.trim()) {
       return toast.error('Phone number is required (or tick "Check with manager")');

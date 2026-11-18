@@ -1,3 +1,4 @@
+import { splitLegacyName } from "@/lib/personName";
 // Pure helpers for the configurable forms (backend/forms.py is the authority; these mirror its rules so the screen can guide).
 import { todayIST } from "@/lib/format";
 
@@ -40,6 +41,13 @@ export function initialValues(fields, record = null) {
     const v = read(record, f.key);
     out[f.key] = v !== undefined && v !== null ? v : record ? (f.type === "boolean" ? false : "") : (f.auto ? "" : resolveDefault(f, {}));
   });
+  // A record that only ever had one `name` (made from a contact, a conversion, an import or the assistant) opens with it split
+  // into First name / Surname, as the full Leads and Visitors forms do, so the person isn't asked to type it again.
+  if (record && fields.some((f) => f.key === "first_name") && blank(out.first_name) && !blank(record.name)) {
+    const split = splitLegacyName(record.name);
+    out.first_name = split.first_name;
+    if (fields.some((f) => f.key === "surname") && blank(out.surname)) out.surname = split.surname;
+  }
   if (!record) {
     fields.filter((f) => f.auto).forEach((f) => { out[f.key] = resolveDefault(f, out); });
     // A new record starts with today in every empty date field. (Not a completion date: that would mark new work as finished.)
@@ -51,13 +59,17 @@ export function initialValues(fields, record = null) {
 /** The fields to show right now, hiding those whose show-if fails. */
 export const shownFields = (fields, values) => fields.filter((f) => !f.hidden && holds(f.show_if, values));
 
-/** Mirror of the server's required rules, for messages before saving. */
-export function problems(fields, values) {
+/** Mirror of the server's required rules, for messages before saving. Editing (`record` given): like the server
+ * (forms.enforce), a required field is only asked for when the person changed it, so an older record that never had
+ * it (no Location on a lead made before the field was required) can still be saved. */
+export function problems(fields, values, record = null) {
   const out = {};
+  const before = record ? initialValues(fields, record) : null;
   fields.forEach((f) => {
     if (f.hidden || !holds(f.show_if, values) || !f.editable) return;
     const v = values[f.key];
-    const need = f.required || (f.required_if && holds(f.required_if, values));
+    const untouched = before && norm(v) === norm(before[f.key]);
+    const need = !untouched && (f.required || (f.required_if && holds(f.required_if, values)));
     if (need && blank(v)) out[f.key] = `${f.label} is required.`;
     else if (!blank(v) && f.options?.length && !f.options.map((o) => o.toLowerCase()).includes(String(v).toLowerCase())) out[f.key] = `${f.label} must be one of: ${f.options.join(", ")}.`;
     else if (!blank(v) && f.type === "number" && Number.isNaN(Number(v))) out[f.key] = `${f.label} must be a number.`;

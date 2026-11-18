@@ -178,7 +178,7 @@ export default function Visitors() {
     if (saving) return;
     if (!phoneCheck.valid) { toast.error(phoneCheck.message); return; }
     if (!form.first_name.trim()) { toast.error(isCompany ? "Company name is required" : "First name is required"); return; }
-    if (!form.location.trim()) { toast.error("Location is required"); return; }
+    if (!form.location.trim() && (!editing || String(editing.location || "").trim())) { toast.error("Location is required"); return; }
     setSaving(true);
     let { customer_id } = form;
     const name = [form.first_name.trim(), isCompany ? "" : form.surname.trim()].filter(Boolean).join(" ");

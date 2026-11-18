@@ -56,3 +56,23 @@ test("a new record starts with today in every empty date field, but not completi
   const edit = initialValues(fields, { name: "A" });
   expect(edit.start_date).toBe("");
 });
+
+test("an older lead with only a name opens split, and saving it never asks for fields nobody touched", () => {
+  const fields = [
+    { key: "name", label: "Name", required: true, editable: true, auto: true, default: "@compose:first_name+surname" },
+    { key: "first_name", label: "First name", required: true, editable: true },
+    { key: "surname", label: "Surname", editable: true },
+    { key: "location", label: "Location", required: true, editable: true },
+    { key: "phone", label: "Phone", editable: true },
+  ];
+  const record = { id: "l1", name: "Kiran Kumar Rao", first_name: "", surname: "", location: "", phone: "7093900628" };
+  const v = initialValues(fields, record);
+  expect([v.first_name, v.surname]).toEqual(["Kiran", "Kumar Rao"]);
+  // only the phone changed: Location was blank before and still is, so it isn't demanded (the server does the same)
+  expect(problems(fields, { ...v, phone: "7093900629" }, record)).toEqual({});
+  // clearing a required field that had a value is still refused
+  expect(problems(fields, { ...v, first_name: "" }, record)).toEqual({ first_name: "First name is required." });
+  // a new record is checked in full, as before
+  expect(problems(fields, { name: "", first_name: "", location: "" })).toMatchObject({ first_name: "First name is required.", location: "Location is required." });
+  expect(buildPayload(fields, { ...v, phone: "7093900629" }, record)).toMatchObject({ first_name: "Kiran", surname: "Kumar Rao", phone: "7093900629" });
+});
