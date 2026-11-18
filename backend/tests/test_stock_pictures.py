@@ -200,3 +200,49 @@ def test_reload_sharper_replaces_only_small_main_pictures(api, monkeypatch):
     table = asyncio.run(db.inventory.find_one({"id": "i2"}))
     assert sofa["image_url"] == sharp and sofa["thumb"]                  # 300 px copy replaced
     assert max(size(table["image_url"])) == 900 and len(table["images"]) == 2   # a good picture stays
+
+
+# ── Memory (docs/PERFORMANCE.md "Memory") ────────────────────────────────────────────────────────────────────────
+def test_a_large_phone_photo_is_decoded_small_and_still_comes_out_at_the_stored_size():
+    """A 4000 × 3000 JPEG is read at a reduced scale (draft) and shrunk before cleaning: same 1000 px result."""
+    import io as _io
+    from PIL import Image as _Image
+    buf = _io.BytesIO()
+    big = _Image.new("RGB", (4000, 3000), (200, 30, 30))
+    big.save(buf, format="JPEG", quality=90)
+    img = pictures._open(buf.getvalue(), target=1000)
+    assert max(img.size) <= 2000                            # never held at full size
+    out = pictures.prepare(buf.getvalue())
+    assert (out["width"], out["height"]) == (1000, 750) and out["small"] is False
+    small = _io.BytesIO()
+    _Image.new("RGB", (300, 200), (10, 10, 10)).save(small, format="JPEG")
+    assert pictures.prepare(small.getvalue())["small"] is True    # a small picture is never enlarged or decoded down
+
+
+def test_pictures_are_prepared_one_at_a_time_and_memory_is_released():
+    import asyncio as _asyncio
+    import server as _server
+    calls, active, peak = [], [0], [0]
+    real = pictures.prepare
+
+    def slow(raw, **kw):
+        active[0] += 1
+        peak[0] = max(peak[0], active[0])
+        import time
+        time.sleep(0.05)
+        active[0] -= 1
+        calls.append(1)
+        return {"url": "data:image/jpeg;base64,AA", "width": 1, "height": 1, "small": True}
+
+    released = []
+    orig_release = _server._release_memory
+    _server.picmod.prepare = slow
+    _server._release_memory = lambda: released.append(1)
+    try:
+        async def go():
+            await _asyncio.gather(*[_server._prepare_picture(b"x") for _ in range(4)])
+        _asyncio.run(go())
+    finally:
+        _server.picmod.prepare = real
+        _server._release_memory = orig_release
+    assert len(calls) == 4 and peak[0] == 1 and len(released) == 4

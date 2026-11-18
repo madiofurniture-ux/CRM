@@ -140,3 +140,29 @@ Tests: `tests/test_bootstrap.py` (each part equals its route, no other company's
 `AuthContext.test.jsx`.
 
 Still separate, on their own timers: presence, reminders, attendance, picklists.
+
+
+# Memory (2026-11-18)
+
+Render e-mailed that `madio-crm-api` exceeded its memory limit. Its events show the 512 MB free-plan server killed
+and restarted four times on 18 Nov (06:04, 06:33, 08:45, 10:58 UTC, i.e. 11:34 am to 4:28 pm IST); each instance
+climbed through the working day (173 → 470 MB on 17 Nov) and never came back down. The requests just before a
+kill were the team adding and deleting stock pictures.
+
+Cause: every uploaded picture was decoded at full size before being shrunk to 1000 px. A 12-megapixel phone photo
+took about 140 MB at its peak, and glibc kept the freed memory instead of returning it, so a few uploads in a row
+filled the server.
+
+Fixed in code:
+
+- `pictures._open(raw, target)`: a JPEG is decoded at a reduced scale (`Image.draft`, never below twice the stored
+  size) and anything larger is shrunk to twice the stored size before border trim, contrast and sharpening. A phone
+  photo now peaks at ~38 MB (was ~141 MB); the stored picture is the same 1000 px.
+- `server._prepare_picture`: pictures are prepared one at a time across the server (`_PICTURE_TURN`), and the freed
+  memory is handed back after each (`malloc_trim`).
+- At start-up: fewer malloc arenas (`mallopt M_ARENA_MAX = 2`) and a one-minute `malloc_trim` (`_memory_housekeeping`).
+- Measured in-process, 8 phone photos in a row: before, 139 → 196 MB and it stayed; after, it never rose and ended at
+  108 MB.
+
+Still the owner's call: the free plan's 512 MB leaves little room. Render's Starter plan (also 512 MB) removes the
+idle sleep; Standard (2 GB) removes this ceiling. PNG pictures (rare; no reduced decoding) still peak at ~95 MB.

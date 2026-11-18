@@ -28,7 +28,10 @@ class PictureError(ValueError):
     """A file that is not a usable picture (the message is shown to the person)."""
 
 
-def _open(raw: bytes):
+def _open(raw: bytes, target: int = 0):
+    """The picture, upright, flattened onto white. With `target` (the longest side wanted), a JPEG is decoded at a
+    reduced scale (never below twice the target) and anything still larger is shrunk to twice the target before any
+    other work: a 12-megapixel phone photo then needs ~15 MB of memory instead of ~150 MB (the API server has 512 MB)."""
     from PIL import Image, ImageOps
 
     if not raw:
@@ -40,6 +43,9 @@ def _open(raw: bytes):
         img = Image.open(io.BytesIO(raw))
         if img.width * img.height > MAX_PIXELS:
             raise PictureError("That picture is too large.")
+        if target and img.format == "JPEG" and max(img.size) > target * 2:
+            k = target * 2 / max(img.size)                 # decode at 1/2, 1/4 or 1/8 scale where that's enough
+            img.draft("RGB", (max(1, int(img.width * k)), max(1, int(img.height * k))))
         img.load()
     except PictureError:
         raise
@@ -53,6 +59,8 @@ def _open(raw: bytes):
         img = bg
     elif img.mode != "RGB":
         img = img.convert("RGB")
+    if target and max(img.size) > target * 2:
+        img.thumbnail((target * 2, target * 2), Image.LANCZOS)   # border trim and contrast don't need more than this
     return img
 
 
@@ -111,7 +119,7 @@ def prepare(raw: bytes, *, clean: bool = True, max_px: int = MAX_PX) -> dict:
     """{"url": JPEG data URL, "width", "height", "small": the original was under SMALL_PX}. Raises PictureError."""
     from PIL import Image, ImageFilter
 
-    img = _open(raw)
+    img = _open(raw, target=max_px)
     small = max(img.size) < SMALL_PX
     if clean:
         img = trim_border(img)

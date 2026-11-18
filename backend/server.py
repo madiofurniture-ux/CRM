@@ -1351,6 +1351,57 @@ async def _link(collection: str, doc: dict, user: dict, existing: dict | None = 
         raise HTTPException(status_code=400, detail=str(e) or "These records don't belong together")
 
 
+# ── Memory (docs/PERFORMANCE.md "Memory"): the API server has 512 MB. Pictures are decoded at a reduced scale
+# (pictures._open) and one at a time, and memory Python has freed is handed back to the system, so a busy day of
+# photo uploads no longer climbs until the server is killed and restarted. ──
+_PICTURE_TURN = asyncio.Semaphore(1)
+
+
+async def _prepare_picture(raw: bytes, **kw) -> dict:
+    """pictures.prepare, one picture at a time across the whole server, with the freed memory returned after."""
+    async with _PICTURE_TURN:
+        try:
+            return await asyncio.to_thread(picmod.prepare, raw, **kw)
+        finally:
+            _release_memory()
+
+
+def _libc():
+    try:
+        import ctypes
+        import ctypes.util
+        return ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6")
+    except Exception:
+        return None
+
+
+_LIBC = _libc()
+
+
+def _release_memory() -> None:
+    """Give memory Python has already freed back to the system (glibc keeps it otherwise). No-op off Linux."""
+    try:
+        if _LIBC is not None and hasattr(_LIBC, "malloc_trim"):
+            _LIBC.malloc_trim(0)
+    except Exception:
+        pass
+
+
+def _limit_memory_arenas() -> None:
+    """Fewer malloc arenas (M_ARENA_MAX = 2): the many threads of a busy server otherwise each keep their own."""
+    try:
+        if _LIBC is not None and hasattr(_LIBC, "mallopt"):
+            _LIBC.mallopt(-8, 2)
+    except Exception:
+        pass
+
+
+async def _memory_housekeeping(every: float = 60.0) -> None:
+    while True:
+        await asyncio.sleep(every)
+        _release_memory()
+
+
 # Contacts (contacts.py) give a customer / architect made from a contact the contact's own id, so the person keeps one
 # id everywhere; set only around a server-side call of a create handler, never from a request.
 _PRESET_ID: contextvars.ContextVar = contextvars.ContextVar("preset_record_id", default="")
@@ -3574,7 +3625,7 @@ async def _normalize_inventory_picture(doc: dict, existing: dict | None) -> None
             doc.pop("image_url", None)        # a typed link never replaces stored pictures
         return                                # a web link on an item without stored pictures: kept as typed
     try:
-        pic = await asyncio.to_thread(picmod.prepare, picmod.data_url_bytes(src))
+        pic = await _prepare_picture(picmod.data_url_bytes(src))
     except picmod.PictureError as e:
         raise HTTPException(status_code=400, detail=str(e))
     doc["image_url"] = pic["url"]
@@ -4868,7 +4919,7 @@ async def add_stock_pictures(item_id: str, files: List[UploadFile] = File(...), 
     for f in files[:room]:
         raw = await f.read(picmod.MAX_BYTES + 1)
         try:
-            pic = await asyncio.to_thread(picmod.prepare, raw, clean=clean)
+            pic = await _prepare_picture(raw, clean=clean)
         except picmod.PictureError as e:
             raise HTTPException(status_code=400, detail=f"{f.filename}: {e}")
         if pic["url"] in images or pic["url"] in added:
@@ -5472,7 +5523,7 @@ async def _store_po_row_pictures(lines: list, by_line: dict, user: dict) -> None
         urls = []
         for b in found:
             try:
-                urls.append((await asyncio.to_thread(picmod.prepare, b))["url"])
+                urls.append((await _prepare_picture(b))["url"])
             except picmod.PictureError:
                 continue
         if not urls:
@@ -22246,6 +22297,8 @@ async def startup():
         # In the background: on a database that has them already this is a quick check, and the first time (when
         # they are really built) nobody's first page waits for it.
         asyncio.create_task(ensure_indexes())
+        _limit_memory_arenas()
+        asyncio.create_task(_memory_housekeeping())
 
     # One-time go-live load from SharePoint, in the background so a slow
     # download never delays the server answering health checks.
