@@ -58,6 +58,7 @@ import stock_categories
 import price_tags
 import payment_reminders as pr
 import feedback as fbk
+import sales_dashboard as sdash
 import tenant_cache
 import po_reader
 import data_check
@@ -4618,10 +4619,16 @@ async def _branded_quote_pdf(quote: dict, lines: list, user: dict, render=None) 
         schedule=view["payment_schedule"])
 
 
-async def _quote_document(quote_id: str, user: dict, render=None) -> tuple:
+async def _quote_document(quote_id: str, user: dict, render=None, version: int = 0) -> tuple:
     """(quote, bytes) of a quotation in its division's branded layout: the PDF, or with `render` another format
-    made from exactly the same data."""
+    made from exactly the same data. `version` prints an earlier revision's lines (its number shows as /N); the
+    quotation's other details (customer, terms, discount) are today's: the copy saved when it was revised is exact."""
     quote = await _quote_or_404(quote_id, user)
+    current = int(quote.get("version") or 1)
+    if version:
+        if not 1 <= int(version) <= current:
+            raise HTTPException(status_code=404, detail=f"This quotation has no version {version}")
+        quote = {**quote, "version": int(version)}
     version = int(quote.get("version") or 1)
     lines = [lc.calc_line(dict(l)) for l in await _quote_lines(quote_id, user)
              if int(l.get("version") or 1) == version]
@@ -4642,9 +4649,51 @@ def _quote_file_name(quote: dict) -> str:
     return re.sub(r'[\\/:*?"<>|\s]+', "-", _quote_display_no(quote) or "quote").strip("-") or "quote"
 
 
+async def _keep_quote_pdf(quote_id: str, user: dict, *, kind: str, version: int = 0) -> dict | None:
+    """Save the quotation's PDF in its attachments (Documents, category Quotation), so every version stays at
+    hand exactly as it was sent: `kind` "version" when it is revised (the outgoing version), "final" when it is
+    finalized or turned into an order. Once per quotation, version and kind. Never raises: saving a copy must not
+    stop a revision or an order (no file storage set up, say)."""
+    try:
+        quote, pdf = await _quote_document(quote_id, user, version=version)
+        v = int(quote.get("version") or 1)
+        owned = tenancy.scope({"entity_type": "quote", "entity_id": quote_id, "quote_version": v, "quote_pdf": kind},
+                              "documents", user)
+        found = await db.documents.find_one(owned, {"_id": 0})
+        if found:
+            return found
+        label = "Final" if kind == "final" else f"Version {v}"
+        name = f"{_quote_file_name(quote)} {label}.pdf"
+        tenant_id = tenancy.tenant_of(user) or "__no_tenant__"
+        url = await asyncio.to_thread(storage.save, tenant_id, "quote", storage.safe_filename(name, new_id()), pdf)
+        doc = tenancy.stamp({"id": new_id(), "entity_type": "quote", "entity_id": quote_id, "file_name": name,
+                             "file_url": url, "content_type": "application/pdf", "size_bytes": len(pdf),
+                             "uploaded_by": user.get("name", ""), "uploaded_at": now_iso(),
+                             "caption": f"{label} ({_quote_display_no(quote)})", "category": "Quotation",
+                             "quote_version": v, "quote_pdf": kind}, "documents", user)
+        await db.documents.insert_one(dict(doc))
+        doc.pop("_id", None)
+        return doc
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.warning(f"Quotation {quote_id} PDF not kept ({kind}): {e}")
+        return None
+
+
+@api.post("/quotes/{quote_id}/final-pdf")
+async def quote_keep_final_pdf(quote_id: str, user: dict = Depends(get_current_user)):
+    """Attach the finalized quotation's PDF to it (also done on its own when it becomes an order)."""
+    await _quote_or_404(quote_id, user, "edit")
+    doc = await _keep_quote_pdf(quote_id, user, kind="final")
+    if not doc:
+        raise HTTPException(status_code=503, detail="The PDF couldn't be saved: check file storage (Admin → Storage)")
+    return doc
+
+
 @api.get("/quotes/{quote_id}/pdf")
-async def quote_pdf(quote_id: str, user: dict = Depends(get_current_user)):
-    quote, pdf_bytes = await _quote_document(quote_id, user)
+async def quote_pdf(quote_id: str, version: int = 0, user: dict = Depends(get_current_user)):
+    quote, pdf_bytes = await _quote_document(quote_id, user, version=version)
     return Response(
         content=pdf_bytes, media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="{quote.get("quote_no", "quote")}.pdf"'},
@@ -4655,11 +4704,11 @@ XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
 
 
 @api.get("/quotes/{quote_id}/xlsx")
-async def quote_xlsx_export(quote_id: str, user: dict = Depends(get_current_user)):
+async def quote_xlsx_export(quote_id: str, version: int = 0, user: dict = Depends(get_current_user)):
     """The quotation as an Excel workbook: the same header, line table, totals, payment schedule and terms as
     the PDF, with the amounts as numbers. Same access as the PDF (the quotes grant, own / team scope, the Role's
     divisions); the manufacturer's rate and landing prices are in neither."""
-    quote, body = await _quote_document(quote_id, user, qxlsx.render)
+    quote, body = await _quote_document(quote_id, user, qxlsx.render, version=version)
     return Response(content=body, media_type=XLSX_MEDIA_TYPE,
                     headers={"Content-Disposition": f'attachment; filename="{_quote_file_name(quote)}.xlsx"'})
 
@@ -15671,11 +15720,14 @@ async def _generate_sales_order_and_project(quote: dict, user: dict) -> tuple[di
     entry[1] += 1
     try:
         async with entry[0]:
-            return await _create_sales_order_and_project(quote, user)
+            out = await _create_sales_order_and_project(quote, user)
     finally:
         entry[1] -= 1
         if entry[1] == 0:
             _ORDER_LOCKS.pop(key, None)
+    if quote.get("id"):
+        await _keep_quote_pdf(quote["id"], user, kind="final")       # the quotation the order was made from
+    return out
 
 
 async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict, dict]:
@@ -15881,6 +15933,7 @@ async def quote_revise(quote_id: str, user: dict = Depends(get_current_user)):
     """
     q = await _quote_or_404(quote_id, user, "edit")
     cur = int(q.get("version") or 1)
+    await _keep_quote_pdf(quote_id, user, kind="version", version=cur)    # the version going out, kept as it was
     new_version = cur + 1
     carried = []
     for line in await _quote_lines(quote_id, user):
@@ -22395,6 +22448,68 @@ async def public_feedback_answer(token: str, body: FeedbackAnswer):
     if not res.modified_count:
         raise HTTPException(status_code=409, detail="Thank you, we already have your feedback")
     return await _feedback_public({**req, **answer}, viewer)
+
+
+# ══════════════════════════════════════════════════════════════════
+# Sales dashboard (docs/SALES_DASHBOARD.md). Rules: sales_dashboard.py.
+# ══════════════════════════════════════════════════════════════════
+_SALES_OWNER = {"visitor": ("attend_person", "attend_person_id"), "lead": ("assigned_to", "assigned_to_id"),
+                "quote": ("by_user", ""), "sale": ("by_user", "")}
+
+
+@api.get("/dashboard/sales")
+async def sales_dashboard(period: str = "month", who: str = "me", user: dict = Depends(get_current_user)):
+    """Walk-ins, leads, quotations, follow-ups and sales for a period. `who`: "me" (records the person owns: walk-ins
+    they attended, leads assigned to them, quotations and orders they made), "team" (their team's), "all" (everyone
+    the Role lets them see) or a staff member's name (managers with an all-records Role, and administrators)."""
+    from datetime import date
+    roles = await _roles_if_needed(user)
+    if not any(perm.can(user, roles, m, "view") for m in ("leads", "quotes", "visitors", "sales")):
+        raise HTTPException(status_code=403, detail="The sales dashboard needs leads, quotations, walk-ins or sales")
+    wide = user.get("role") == "admin" or any(
+        perm.can(user, roles, m, "view") and perm.scope_for(user, roles, m) == "all" for m in ("leads", "quotes"))
+    who = str(who or "me").strip()[:80] or "me"
+    if who not in ("me", "team") and not wide:
+        who = "me"
+    visitors, leads, quotes, sales = await asyncio.gather(
+        _visible_rows(user, roles, "visitors", "visitors", "", {"_id": 0, "id": 1, "date": 1, "created_at": 1, "stage": 1,
+                                                                "status": 1, "lead_id": 1, "attend_person": 1,
+                                                                "attend_person_id": 1, "division": 1}, limit=50000),
+        _visible_rows(user, roles, "leads", "leads", "assigned_to",
+                      {"_id": 0, "id": 1, "name": 1, "phone": 1, "date": 1, "created_at": 1, "stage": 1, "status": 1,
+                       "assigned_to": 1, "assigned_to_id": 1, "follow_up_date": 1, "next_action": 1, "requirement": 1,
+                       "division": 1, "value": 1, "budget": 1}, limit=50000),
+        _visible_rows(user, roles, "quotes", "quotes", "by_user",
+                      {"_id": 0, "id": 1, "quote_no": 1, "customer": 1, "phone": 1, "date": 1, "created_at": 1,
+                       "stage": 1, "status": 1, "by_user": 1, "value": 1, "division": 1, "next_follow_up": 1},
+                      limit=50000),
+        _visible_rows(user, roles, "sales", "sales", "by_user",
+                      {"_id": 0, "id": 1, "date": 1, "created_at": 1, "stage": 1, "by_user": 1, "value": 1, "paid": 1,
+                       "balance": 1, "division": 1}, limit=50000))
+    if who == "all":
+        mine, names, ids = None, [], set()
+    else:
+        if who == "me":
+            names = [user.get("name", ""), user.get("username", "")]
+        elif who == "team":
+            names = await _team_member_names(user)
+        else:
+            names = [who]
+        names = {n.strip().lower() for n in names if str(n or "").strip()}
+        ids = {user.get("id")} if who == "me" else set()
+
+        def mine(kind: str, row: dict) -> bool:
+            name_f, id_f = _SALES_OWNER[kind]
+            return (bool(id_f) and row.get(id_f) in ids) or str(row.get(name_f) or "").strip().lower() in names
+    out = sdash.build(visitors=visitors, leads=leads, quotes=quotes, sales=sales, today=date.today(),
+                      period=period, mine=mine)
+    out["who"] = who
+    out["can_pick"] = wide
+    if wide:
+        staff = await db.users.find({"tenant_id": tenancy.tenant_of(user) or "__no_tenant__", "active": {"$ne": False},
+                                     "shared_login": {"$ne": True}}, {"_id": 0, "name": 1}).sort("name", 1).to_list(500)
+        out["people"] = [u["name"] for u in staff if u.get("name")]
+    return out
 
 
 app.include_router(api)

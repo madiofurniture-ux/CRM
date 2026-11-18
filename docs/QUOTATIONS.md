@@ -402,3 +402,16 @@ a vent only over part of a wider opening) are drawn as a close, honest simplific
 `tests/test_dw_typologies.py` keeps the library, the drawings and the template's patterns in step. A company that
 has saved its own typology list keeps it — these are the starting set until it does, or until an admin clicks
 "Load the latest library" in Master Data → Quotations and saves what they see.
+
+
+## Versions and saved PDFs
+Every revision stays at hand. **Revise** first saves the current version's PDF in the quotation's Attachments
+("… Version 2.pdf", category Quotation), then copies its lines into the next version. The **Versions** tab opens any
+version's PDF or Excel (`GET /quotes/{id}/pdf?version=N`, `/xlsx?version=N`: that version's lines; customer, terms and
+discount as they are now, so the saved copy is the exact one). **Attach final PDF** (`POST /quotes/{id}/final-pdf`)
+saves the finalized quotation's PDF; it is also saved on its own when the quotation becomes a sales order. Each copy is
+saved once per version (`documents.quote_version`, `quote_pdf` = version | final); a copy that can't be saved (no file
+storage) never stops the revision or the order (`server._keep_quote_pdf`).
+
+The Excel workbook's logo and product pictures use a two-cell anchor (the way Excel itself saves pictures):
+openpyxl's default one-cell anchor is skipped by some spreadsheet apps, which is why the MAP logo could be missing.

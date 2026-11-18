@@ -19,7 +19,7 @@ import CurrencyInput from "@/components/CurrencyInput";
 import usePicklists from "@/hooks/usePicklists";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
-import { ChevronLeft, Plus, Trash2, ArrowRightCircle, GitBranch, FileDown, SlidersHorizontal, FolderPlus, ImagePlus, X, LayoutGrid } from "lucide-react";
+import { ChevronLeft, Plus, Trash2, ArrowRightCircle, GitBranch, FileDown, SlidersHorizontal, FolderPlus, ImagePlus, X, LayoutGrid, Paperclip } from "lucide-react";
 
 // Full detail workspace for one quote: line-item builder, discount + approval, versions.
 export default function QuoteWorkspace() {
@@ -29,6 +29,7 @@ export default function QuoteWorkspace() {
   const [ws, setWs] = useState(null);
   // Preview first: the quotation is shown as it will print, then saved as a PDF or an Excel workbook.
   const [exporting, setExporting] = useState(false);
+  const [exportV, setExportV] = useState(0);            // an earlier version to open (0 = current)
   const [attachRefresh, setAttachRefresh] = useState(0);
   const [loadError, setLoadError] = useState(false);
   const [pipeline, setPipeline] = useState(null);
@@ -226,11 +227,17 @@ export default function QuoteWorkspace() {
     try { await api.post(`/quotes/${id}/approve`, { approved: ok }); toast.success(ok ? "Approved" : "Rejected"); await load(); }
     finally { setBusy(false); }
   };
+  const keepFinal = async () => {
+    setBusy(true);
+    try { await api.post(`/quotes/${id}/final-pdf`); toast.success("Final PDF attached"); setAttachRefresh((n) => n + 1); }
+    catch (e) { toast.error(e?.response?.data?.detail || "Couldn't attach the PDF"); }
+    finally { setBusy(false); }
+  };
   const revise = async () => {
     if (busy) return;
     if (!window.confirm("Start a new revision? Current lines are copied forward.")) return;
     setBusy(true);
-    try { const { data } = await api.post(`/quotes/${id}/revise`); toast.success(`Now v${data.version}`); await load(); }
+    try { const { data } = await api.post(`/quotes/${id}/revise`); toast.success(`Now v${data.version}. v${data.version - 1}'s PDF is saved in Attachments.`); setAttachRefresh((n) => n + 1); await load(); }
     finally { setBusy(false); }
   };
   const convert = async () => {
@@ -272,10 +279,11 @@ export default function QuoteWorkspace() {
           </div>
         } />
       {exporting && (
-        <PdfPreviewModal path={`/quotes/${id}/pdf`} excelPath={`/quotes/${id}/xlsx`}
-                         filename={`Quotation ${q.display_no || q.quote_no || id}`}
+        <PdfPreviewModal path={`/quotes/${id}/pdf${exportV ? `?version=${exportV}` : ""}`}
+                         excelPath={`/quotes/${id}/xlsx${exportV ? `?version=${exportV}` : ""}`}
+                         filename={`Quotation ${q.display_no || q.quote_no || id}${exportV ? ` v${exportV}` : ""}`}
                          saveTo={{ entity_type: "quote", entity_id: q.id, category: "Quotation" }}
-                         onSaved={() => setAttachRefresh((n) => n + 1)} onClose={() => setExporting(false)} />
+                         onSaved={() => setAttachRefresh((n) => n + 1)} onClose={() => { setExporting(false); setExportV(0); }} />
       )}
       <div className="p-3 sm:p-6 space-y-4" data-testid="quote-workspace">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
@@ -572,7 +580,21 @@ export default function QuoteWorkspace() {
                 <span key={v} className={`px-3 py-1.5 rounded-lg text-sm ${v === q.version ? "bg-[var(--brand-soft)] text-[var(--brand)] font-semibold" : "bg-[var(--surface-2)] text-[var(--ink-2)]"}`}>v{v}</span>
               ))}
             </div>
-            <div className="text-xs text-[var(--ink-3)] mt-3">“Revise” copies the current line items into a new version and reopens the quote as Sent.</div>
+            <ul className="mt-3 divide-y border rounded-xl" data-testid="quote-versions">
+              {[...ws.versions].reverse().map((v) => (
+                <li key={v} className="flex items-center justify-between gap-2 px-3 py-2">
+                  <span className="text-sm">Version {v}{v === q.version ? " (current)" : ""}</span>
+                  <button type="button" className="btn-ghost text-xs" data-testid={`quote-version-open-${v}`}
+                          onClick={() => { setExportV(v === q.version ? 0 : v); setExporting(true); }}><FileDown size={13} /> Open PDF / Excel</button>
+                </li>
+              ))}
+            </ul>
+            <div className="flex flex-wrap items-center gap-2 mt-3">
+              <button type="button" onClick={keepFinal} disabled={busy} className="btn-primary text-sm disabled:opacity-60" data-testid="quote-final-pdf">
+                <Paperclip size={14} /> Attach final PDF</button>
+              <span className="text-xs text-[var(--ink-3)]">Saves this quotation's PDF in Attachments. Done on its own when it becomes a sale.</span>
+            </div>
+            <div className="text-xs text-[var(--ink-3)] mt-3">“Revise” saves the current version's PDF in Attachments, then copies its line items into a new version and reopens the quote as Sent. Earlier versions open above with their own lines.</div>
           </div>
         )}
 

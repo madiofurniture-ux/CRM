@@ -3,7 +3,7 @@
 The same content as the branded PDF (quote_pdf.py) in the same order: who it is for, the division's own line
 table, the totals, the payment schedule and the terms. The amounts are numbers, not text, so the sheet can be
 sorted, summed or adjusted; the totals rows come from quote_pdf.totals_rows, so the two can't disagree. Product
-pictures a line carries are placed in the sheet; logos are not (the PDF is the document a customer is sent).
+pictures a line carries are placed in the sheet, and the division's logo heads it, as on the PDF.
 """
 from __future__ import annotations
 
@@ -128,6 +128,39 @@ def _picture(src):
         return None
 
 
+def _px_col(ws, idx: int) -> int:
+    from openpyxl.utils import get_column_letter
+    w = ws.column_dimensions[get_column_letter(idx)].width or 8.43
+    return int(w * 7 + 5)
+
+
+def _px_row(ws, idx: int) -> int:
+    h = ws.row_dimensions[idx].height or 15
+    return int(round(h * 4 / 3))
+
+
+def _place(ws, pic, col: int, row: int) -> None:
+    """Anchor a picture from the top-left of cell (col, row) across the cells its size covers: a two-cell anchor,
+    as Excel itself saves pictures. openpyxl's default one-cell anchor is dropped by some spreadsheet apps, which is
+    how the logo went missing for some people (docs/QUOTATIONS.md). Call once the column widths and row heights are
+    final."""
+    from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, TwoCellAnchor
+    from openpyxl.utils.units import pixels_to_EMU
+    c, x = col, int(pic.width)
+    while x > _px_col(ws, c) and c < col + 60:
+        x -= _px_col(ws, c)
+        c += 1
+    r, y = row, int(pic.height)
+    while y > _px_row(ws, r) and r < row + 200:
+        y -= _px_row(ws, r)
+        r += 1
+    anchor = TwoCellAnchor(editAs="oneCell")
+    anchor._from = AnchorMarker(col=col - 1, colOff=0, row=row - 1, rowOff=0)
+    anchor.to = AnchorMarker(col=c - 1, colOff=pixels_to_EMU(x), row=r - 1, rowOff=pixels_to_EMU(y))
+    pic.anchor = anchor
+    ws.add_image(pic)
+
+
 LOGO_PX = 60
 
 
@@ -192,11 +225,12 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
         ws.row_dimensions[r].height = 15 * max(1, -(-len(str(value)) // max(int(width * 1.1), 1)))
         r += 1
 
+    placed = []                         # (picture, column, row): anchored at the end, once the sizes are final
     # ── who it is from and for ──
     logo = _logo(tenant_id, preset)
     if logo:
         ws.row_dimensions[1].height = LOGO_PX * 0.78 + 4
-        ws.add_image(logo, "A1")
+        placed.append((logo, 1, 1))
         r = 2
     if preset.get("invocation"):
         band(preset["invocation"], fill=PatternFill(fill_type=None), font=Font(italic=True, color="8A6D1A"))
@@ -263,7 +297,7 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
                 if kind == "pic":
                     pic = _picture(l.get("image_url"))
                     if pic:
-                        ws.add_image(pic, c.coordinate)
+                        placed.append((pic, i, r))
                         has_pic = True
             if has_pic:
                 ws.row_dimensions[r].height = PICTURE_PX * 0.78
@@ -358,6 +392,8 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
     ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.print_title_rows = f"{head_row}:{head_row}"
+    for pic, col, row in placed:
+        _place(ws, pic, col, row)
     out = BytesIO()
     wb.save(out)
     return out.getvalue()

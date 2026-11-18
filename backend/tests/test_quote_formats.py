@@ -784,3 +784,44 @@ def test_a_quotation_with_no_terms_saved_prints_the_divisions_standard_terms(mon
         await server.quote_pdf("imp", user=ADMIN)
         assert seen["terms"] == ["Our own single term."]
     run(go())
+
+
+# ---------- Versions: every revision stays printable, and a copy of each is kept ----------
+
+def test_revising_keeps_the_outgoing_versions_pdf_and_any_version_prints(monkeypatch, tmp_path):
+    monkeypatch.setattr(server.storage, "UPLOAD_ROOT", tmp_path)
+
+    async def go():
+        await _quote("Furniture")
+        await _line("q1", description="Sofa", qty=1, rate=100000)
+        await server.quote_revise("q1", user=ADMIN)                       # v1 -> v2, v1's PDF kept
+        await _line("q1", description="Extra chair", qty=2, rate=5000, version=2)
+        docs = await server.db.documents.find({"entity_id": "q1"}, {"_id": 0}).to_list(10)
+        assert [(d["quote_pdf"], d["quote_version"], d["category"]) for d in docs] == [("version", 1, "Quotation")]
+        assert "Version 1" in docs[0]["file_name"]
+        v1 = _pdf_text((await server.quote_pdf("q1", version=1, user=ADMIN)).body)
+        v2 = _pdf_text((await server.quote_pdf("q1", user=ADMIN)).body)
+        assert "Extra chair" not in v1 and "Extra chair" in v2
+        with pytest.raises(HTTPException) as e:
+            await server.quote_pdf("q1", version=5, user=ADMIN)
+        assert e.value.status_code == 404
+        assert _cells(_sheet((await server.quote_xlsx_export("q1", version=1, user=ADMIN)).body))
+        # the final copy, once (asking again returns the same one)
+        a = await server.quote_keep_final_pdf("q1", user=ADMIN)
+        b = await server.quote_keep_final_pdf("q1", user=ADMIN)
+        assert a["id"] == b["id"] and a["quote_pdf"] == "final" and a["quote_version"] == 2
+        with pytest.raises(HTTPException):
+            await server.quote_keep_final_pdf("q1", user=OTHER)
+    run(go())
+
+
+def test_excel_pictures_use_a_two_cell_anchor():
+    """Some spreadsheet apps drop pictures anchored the openpyxl way (one cell); Excel's own two-cell anchor shows."""
+    import quote_xlsx
+    from io import BytesIO
+    from zipfile import ZipFile
+    body = quote_xlsx.render(quote={"quote_no": "AF-1", "customer": "ZZ"}, lines=[],
+                             totals={"subtotal": 0, "before_tax": 0, "tax_total": 0}, summary={},
+                             preset=qt.division_preset("madio", "MAP"), office={}, customer=None, tenant_id="madio", terms=[])
+    drawing = ZipFile(BytesIO(body)).read("xl/drawings/drawing1.xml").decode()
+    assert "<twoCellAnchor" in drawing and "<oneCellAnchor" not in drawing
