@@ -7,7 +7,7 @@ import { downloadPdf, downloadFile } from "@/lib/pdf";
 import api from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import { shrinkImage } from "@/lib/image";
-import { Package, Grid3x3, List, X, Tag, Camera, History, Images, FileUp } from "lucide-react";
+import { Package, Grid3x3, List, X, Tag, Camera, History, Images, FileUp, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import TallyStockCompare from "@/components/TallyStockCompare";
@@ -188,7 +188,7 @@ export default function Inventory() {
     sku: "", name: "", category: "", vendor_id: "", vendor: "", vendor_code: "", model_no: "",
     qty: 1, cost: 0, mrp: 0, margin: 0, status: "In Stock", location: "", image_url: "",
     width_mm: "", height_mm: "", depth_mm: "", dimension_unit: "mm", material_finish: "", dimensions: "",
-    price_tiers: [], places: [],
+    price_tiers: [], places: [], reorder_level: "", reorder_qty: "",
   };
   const [form, setForm] = useState(empty);
 
@@ -215,6 +215,7 @@ export default function Inventory() {
       width_mm: item.width_mm ?? "", height_mm: item.height_mm ?? "", depth_mm: item.depth_mm ?? "",
       dimension_unit: item.dimension_unit || "mm", material_finish: item.material_finish || "", dimensions: item.dimensions || "",
       price_tiers: item.price_tiers || [], places: item.places || [],
+      reorder_level: item.reorder_level ?? "", reorder_qty: item.reorder_qty ?? "",
     });
     setEditingId(item.id);
     setShow(true);
@@ -236,13 +237,19 @@ export default function Inventory() {
     }
   };
 
-  const load = async () => { const { data } = await api.get("/inventory"); setRows(data); };
+  // Items at or below their reorder level (on hand − held by orders), from the server: GET /inventory/low-stock.
+  const [low, setLow] = useState({ rows: [], count: 0, out: 0 });
+  const [lowOnly, setLowOnly] = useState(false);
+  const lowById = useMemo(() => Object.fromEntries(low.rows.map((r) => [r.id, r])), [low]);
+  const loadLow = () => api.get("/inventory/low-stock", { skipCache: true })
+    .then(({ data }) => setLow(Array.isArray(data?.rows) ? data : { rows: [], count: 0, out: 0 })).catch(() => {});
+  const load = async () => { const { data } = await api.get("/inventory"); setRows(data); loadLow(); };
   const hasTally = rows.some((i) => i.tally_qty !== null && i.tally_qty !== undefined);
   useEffect(() => {
     load();
     api.get("/vendors").then(({ data }) => setVendors(data));
     api.get("/floors").then(({ data }) => setFloors(data));
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The filters narrow each other: the category list (with how many items each holds) is that of the division
   // chosen, and "No category" is a choice of its own, so uncategorised stock can be found and fixed.
@@ -266,6 +273,7 @@ export default function Inventory() {
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
     return rows.filter((r) =>
+      (!lowOnly || lowById[r.id]) &&
       (fStatus === "All" || r.status === fStatus) &&
       (fDiv === "All" || (r.division || "") === fDiv) &&
       (fCat === "All" || (fCat === NO_CATEGORY ? !(r.category || "").trim() : (r.category || "").trim() === fCat)) &&
@@ -273,7 +281,7 @@ export default function Inventory() {
       (!q || (r.name || "").toLowerCase().includes(q) || (r.sku || "").toLowerCase().includes(q) ||
         (r.model_no || "").toLowerCase().includes(q) || vendorLabel(r).toLowerCase().includes(q))
     );
-  }, [rows, search, fStatus, fCat, fLoc, fDiv]);
+  }, [rows, search, fStatus, fCat, fLoc, fDiv, lowOnly, lowById]);
 
   // Filters are remembered between visits, so a stale pair (say In Stock +
   // a category whose items are all on Display) can hide every item. Say so.
@@ -291,14 +299,14 @@ export default function Inventory() {
     if (filtered.length > MAX_TAGS) toast.message(`Printing the first ${MAX_TAGS} of ${filtered.length}. Narrow the list with the filters to choose others.`);
     setPrinting(true);
     try {
-      await downloadFile("/inventory/price-tags.pdf", "Price tags.pdf", { ids: filtered.slice(0, MAX_TAGS).map((r) => r.id) });
+      await downloadFile("/inventory/price-tags.pdf", "Price tags.pdf", { ids: filtered.slice(0, MAX_TAGS).map((r) => r.id), link_base: window.location.origin });
     } catch {
       toast.error("Couldn't make the price tags");
     } finally { setPrinting(false); }
   };
 
-  const filtersOn = !!search || fStatus !== "All" || fCat !== "All" || fLoc !== "All" || fDiv !== "All";
-  const clearFilters = () => { setSearch(""); setFStatus("All"); setFCat("All"); setFLoc("All"); setFDiv("All"); };
+  const filtersOn = lowOnly || !!search || fStatus !== "All" || fCat !== "All" || fLoc !== "All" || fDiv !== "All";
+  const clearFilters = () => { setLowOnly(false); setSearch(""); setFStatus("All"); setFCat("All"); setFLoc("All"); setFDiv("All"); };
 
   // One signal for the whole page: whether the API is sending cost at all.
   // An empty inventory has nothing to reveal either way, so it falls through
@@ -313,6 +321,7 @@ export default function Inventory() {
     if (!form.sku.trim() || !form.name.trim()) { toast.error("SKU and Name are required"); return; }
     if (!editingId && !form.vendor_code.trim()) { toast.error("Vendor code is required for new items"); return; }
     if ((form.qty ?? 0) < 0 || (form.mrp ?? 0) < 0 || (showCost && (form.cost ?? 0) < 0)) { toast.error("Qty and prices cannot be negative"); return; }
+    if ([form.reorder_level, form.reorder_qty].some((v) => v !== "" && v != null && !(Number(v) >= 0))) { toast.error("Reorder level and quantity can't be negative"); return; }
     if ((form.places || []).some((p) => !p.location || !(Number(p.qty) > 0))) { toast.error("Give every other place a name and a quantity, or remove it"); return; }
     if (placesTotal(form.places) > (Number(form.qty) || 0)) { toast.error(`The places add up to ${placesTotal(form.places)}, but only ${form.qty} are in stock`); return; }
     if (showCost && form.cost > 0 && form.mrp > 0 && form.mrp < form.cost &&
@@ -325,6 +334,8 @@ export default function Inventory() {
       width_mm: toMm(form.width_mm, unit),
       height_mm: toMm(form.height_mm, unit),
       depth_mm: toMm(form.depth_mm, unit),
+      reorder_level: form.reorder_level === "" || form.reorder_level == null ? null : Number(form.reorder_level),
+      reorder_qty: form.reorder_qty === "" || form.reorder_qty == null ? null : Number(form.reorder_qty),
     };
     // Margin is only recomputed by someone who can actually see cost;
     // otherwise neither field is sent at all, leaving the stored values alone.
@@ -411,6 +422,14 @@ export default function Inventory() {
             <option value="All">All locations</option>
             {locations.map((l) => <option key={l} value={l}>{l}</option>)}
           </select>
+          {low.count > 0 && (
+            <button type="button" onClick={() => setLowOnly((v) => !v)} aria-pressed={lowOnly} data-testid="inv-low-stock"
+              title="Items at or below their reorder level (on hand less what orders hold)"
+              className={`px-3 py-2 rounded-lg border text-sm flex items-center gap-1.5 ${lowOnly
+                ? "bg-[var(--danger)] text-white border-transparent" : "bg-[var(--surface)] border-[var(--danger)] text-[var(--danger)]"}`}>
+              <AlertTriangle size={14} /> Low stock ({low.count}{low.out ? ` · ${low.out} out` : ""})
+            </button>
+          )}
           {filtersOn && (
             <button type="button" onClick={clearFilters} className="btn-ghost text-sm" data-testid="inv-clear-filters">
               Clear filters
@@ -457,6 +476,8 @@ export default function Inventory() {
                     <div className="text-right">
                       <div className="text-[10px] uppercase tracking-wider text-[var(--ink-3)]">Qty</div>
                       <div className="font-mono font-semibold">{i.qty}</div>
+                      {lowById[i.id] && <div className="text-[10px] font-semibold text-[var(--danger)]" data-testid={`low-${i.id}`}>
+                        Reorder {lowById[i.id].to_order}</div>}
                     </div>
                   </div>
                   {dimsLabel(i) && <div className="text-[11px] text-[var(--ink-3)] mt-2">{dimsLabel(i)}</div>}
@@ -501,7 +522,7 @@ export default function Inventory() {
                       <td className="px-4 py-3 text-[var(--ink-2)]">{i.category}</td>
                       <td className="px-4 py-3 text-[var(--ink-2)]">{i.vendor}</td>
                       <td className="px-4 py-3 font-mono text-xs text-[var(--ink-2)]">{i.vendor_code || "—"}</td>
-                      <td className="px-4 py-3 text-right font-mono">{i.qty}</td>
+                      <td className="px-4 py-3 text-right font-mono">{i.qty}{lowById[i.id] && <div className="text-[10px] font-semibold text-[var(--danger)] font-sans" data-testid={`low-${i.id}`}>Reorder {lowById[i.id].to_order}</div>}</td>
                       {hasTally && <td className={`px-4 py-3 text-right font-mono ${i.tally_qty != null && i.tally_qty !== i.qty ? "text-[var(--danger)]" : "text-[var(--ink-3)]"}`}>{i.tally_qty ?? "—"}</td>}
                       {seesCost && <td className="px-4 py-3 text-right font-mono text-[var(--ink-2)]">{inrFull(i.cost)}</td>}
                       <td className="px-4 py-3 text-right font-mono font-semibold">{inrFull(i.mrp)}</td>
@@ -582,6 +603,10 @@ export default function Inventory() {
               </div>
               <F l="Model No" v={form.model_no} oc={(v) => setForm({ ...form, model_no: v })} />
               <F l="Qty" t="number" v={form.qty} oc={(v) => setForm({ ...form, qty: parseInt(v) || 0 })} />
+              <F l="Reorder level" t="number" v={form.reorder_level} oc={(v) => setForm({ ...form, reorder_level: v })} t2="if-reorder-level"
+                 placeholder="Blank = not watched" />
+              <F l="Reorder qty" t="number" v={form.reorder_qty} oc={(v) => setForm({ ...form, reorder_qty: v })} t2="if-reorder-qty"
+                 placeholder="How many to buy" />
               {showCost && <F l="Cost" t="currency" v={form.cost} oc={(v) => setForm({ ...form, cost: parseFloat(v) || 0 })} t2="if-cost" />}
               <F l="MRP" t="currency" v={form.mrp} oc={(v) => setForm({ ...form, mrp: parseFloat(v) || 0 })} />
               <PriceBreaks tiers={form.price_tiers || []} mrp={form.mrp} cost={showCost ? form.cost : null}

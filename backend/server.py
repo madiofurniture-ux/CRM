@@ -5047,6 +5047,7 @@ async def inventory_price_tag(item_id: str, user: dict = Depends(get_current_use
     )
 class PriceTagRequest(BaseModel):
     ids: List[str] = Field(default_factory=list, max_length=price_tags.MAX_TAGS)
+    link_base: str = Field("", max_length=200)   # the app's address, for the QR code's scan link
 
 
 @api.post("/inventory/price-tags.pdf")
@@ -5064,7 +5065,7 @@ async def inventory_price_tag_sheet(payload: PriceTagRequest, user: dict = Depen
     items = [by_id[i] for i in payload.ids if i in by_id]
     if not items:
         raise HTTPException(status_code=404, detail="Those stock items were not found.")
-    pdf = await asyncio.to_thread(price_tags.render, items)
+    pdf = await asyncio.to_thread(price_tags.render, items, payload.link_base)
     return Response(content=pdf, media_type="application/pdf",
                     headers={"Content-Disposition": 'inline; filename="price-tags.pdf"'})
 
@@ -7120,6 +7121,19 @@ async def _stock_positions(user: dict, skus: list | None = None) -> dict:
     reserved = lc.stock_reserved(await db.stock_movements.find(
         tenancy.scope(mq, "stock_movements", user), {"_id": 0, "product_id": 1, "type": 1, "qty": 1}).to_list(50000))
     return {i["sku"]: lc.stock_position(i.get("qty"), reserved.get(i["sku"], 0)) for i in items if i.get("sku")}
+
+
+@api.get("/inventory/low-stock")
+async def inventory_low_stock(user: dict = Depends(get_current_user)):
+    """Stock items at or below their reorder level, with how many to order (lc.low_stock, docs/STOCK_REORDER.md)."""
+    await _require_permission("inventory", "view", user)
+    items, positions = await asyncio.gather(
+        db.inventory.find(tenancy.scope({"reorder_level": {"$ne": None}}, "inventory", user),
+                          {"_id": 0, "id": 1, "sku": 1, "name": 1, "category": 1, "division": 1, "location": 1,
+                           "status": 1, "qty": 1, "reorder_level": 1, "reorder_qty": 1}).to_list(20000),
+        _stock_positions(user))
+    rows = lc.low_stock(items, positions)
+    return {"rows": rows, "count": len(rows), "out": sum(1 for r in rows if r["out"])}
 
 
 async def _require_product_lookup(user: dict) -> None:

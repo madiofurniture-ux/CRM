@@ -33,8 +33,22 @@ so the figure is right even for someone who may not see landing prices. The mult
 Landing price is as before: the billed rate grossed up by the billed share, plus its share of charges and extra costs
 (`docs/PURCHASE_RECEIPT.md`).
 
+## QR code: scan a tag to quote it
+Every tag with a stock code prints a QR code beside its price. It holds the app's own address for that code,
+`https://crm.madio.in/scan/<code>` (the address of whichever site printed the sheet: Inventory sends
+`window.location.origin` as `link_base`; the server keeps it only if it is a bare `http(s)://host[:port]`, else the QR
+holds just the code, `price_tags.qr_text`).
+
+- **Any phone camera** (iPhone included): the link opens `/scan/<code>`, which goes to Store Walk with `?add=<code>`;
+  the product is added to the walk's basket (or, if several match, the search shows them). Signing in first if needed.
+- **Store Walk's own scanner** (phones whose browser can read codes, e.g. Chrome on Android) reads the same QR, or a
+  plain barcode holding the code (`codeFromScan` in `pages/StoreWalk.jsx`).
+
+Tags printed before this have no QR; reprint them from Inventory to get one.
+
 ## Where
 `backend/price_tags.py` (rendering, pure), `POST /api/inventory/price-tags.pdf`, `_stock_item_from_po`,
 `/purchase-orders/{id}/receive` and `/inventory/import-document/apply` in `server.py`;
 `components/purchasing/ReceiveGoodsDialog.jsx`, `components/stock/StockDocumentDialog.jsx`, `pages/Inventory.jsx`.
-Tests: `backend/tests/test_price_tags.py`, `StockDocumentDialog.test.jsx`.
+Tests: `backend/tests/test_price_tags.py`, `test_stock_reorder_and_qr.py`, `StockDocumentDialog.test.jsx`,
+`pages/StoreWalk.scan.test.js`.

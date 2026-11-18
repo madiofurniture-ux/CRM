@@ -19,6 +19,14 @@ const draftKey = (uid) => `store-walk:${uid || "me"}`;
 const chip = (on) => `shrink-0 text-sm px-3 py-1.5 rounded-full border whitespace-nowrap ${on
   ? "bg-[var(--color-primary,#2563eb)] text-white border-transparent" : "bg-white border-[var(--color-border,#e5e7eb)]"}`;
 
+/** The product code a scan read: a price tag's QR holds the app's scan address (…/scan/<code>), a barcode the code. */
+export function codeFromScan(raw) {
+  const v = String(raw || "").trim();
+  const m = v.match(/\/scan\/([^/?#]+)/);
+  if (!m) return v;
+  try { return decodeURIComponent(m[1]); } catch { return m[1]; }
+}
+
 /** MRP-basis price for a quantity: the best price break the quantity reaches, else the MRP (GST included). */
 function unitMrp(item, qty) {
   const tiers = (item.price_tiers || []).filter((t) => qty >= Number(t.min_qty || 0)).sort((a, b) => b.min_qty - a.min_qty);
@@ -135,7 +143,7 @@ export default function StoreWalk() {
   };
   const onScan = async (code) => {
     setScan(false);
-    const value = String(code || "").trim();
+    const value = codeFromScan(code);
     if (!value) return;
     try {
       let { data } = await api.get(`/inventory/lookup?skus=${encodeURIComponent(value)}`, { skipCache: true });
@@ -144,6 +152,17 @@ export default function StoreWalk() {
       else { setQ(value); setFloor(""); setSource("stock"); toast(data?.length ? "Several products match; pick one" : `No product with code ${value}`); }
     } catch { toast.error("Couldn't look that code up"); }
   };
+
+  // A tag scanned with the phone's own camera opens /scan/<code>, which lands here with ?add=<code>.
+  const scanned = useRef(false);
+  useEffect(() => {
+    if (scanned.current) return;
+    scanned.current = true;
+    const code = new URLSearchParams(window.location.search).get("add");
+    if (!code) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    onScan(code);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const make = async () => {
     if (!lines.length || busy) return;

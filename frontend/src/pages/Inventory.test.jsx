@@ -52,3 +52,20 @@ test("the model number is a column and can be searched", async () => {
   expect(document.body.textContent).toContain("ZZ Chair");
   expect(document.body.textContent).not.toContain("ZZ Sofa");
 });
+
+test("low stock: a count on the filters, a reorder note on the item, and the filter narrows the list", async () => {
+  const rows = [row(), row({ id: "i2", sku: "MF-0002", name: "ZZ Chair" })];
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/inventory" ? rows
+    : url === "/inventory/low-stock" ? { count: 1, out: 0, rows: [{ id: "i2", sku: "MF-0002", to_order: 6 }] } : [] }));
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<Inventory />); });
+  await act(async () => {});
+  expect($("[data-testid=inv-low-stock]").textContent).toContain("Low stock (1)");
+  expect($("[data-testid=low-i2]").textContent).toContain("Reorder 6");
+  expect($("[data-testid=low-i1]")).toBeNull();
+  await act(async () => { $("[data-testid=inv-low-stock]").click(); });
+  expect(document.body.textContent).toContain("ZZ Chair");
+  expect(document.body.textContent).not.toContain("ZZ Sofa");
+});
