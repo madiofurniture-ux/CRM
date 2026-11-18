@@ -275,6 +275,60 @@ function LinkExisting({ onDone }) {
   );
 }
 
+/** Admin, step 2: one id per person (the card, the customer and the architect share it). Preview, run, undo. */
+function OneIdPerPerson({ onDone }) {
+  const [preview, setPreview] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const call = async (fn, ok) => {
+    setBusy(true);
+    try { await fn(); if (ok) toast.success(ok); }
+    catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't do that"); }
+    finally { setBusy(false); }
+  };
+  const look = () => call(async () => setPreview((await api.get("/contacts-align", { skipCache: true })).data));
+  const apply = () => call(async () => {
+    const { data } = await api.post("/contacts-align");
+    toast.success(`${data.moved} ${data.moved === 1 ? "person" : "people"} now on one id`);
+    setPreview(null); onDone();
+  });
+  const undo = () => call(async () => {
+    const { data } = await api.post("/contacts-align/undo");
+    toast.success(`Put back ${data.restored}`);
+    setPreview(null); onDone();
+  });
+  const todo = preview ? preview.cards + preview.architects : 0;
+  return (
+    <div className="card p-3 text-sm space-y-2" data-testid="contacts-one-id">
+      {!preview ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[var(--ink-2)]">Step 2: give each person one id across their card, customer and architect records.</span>
+          <button className="btn-ghost text-sm" onClick={look} disabled={busy} data-testid="contacts-align-preview">{busy ? "Checking…" : "Check"}</button>
+        </div>
+      ) : (
+        <>
+          <p>
+            {todo ? <><b>{preview.cards}</b> card{preview.cards === 1 ? "" : "s"} and <b>{preview.architects}</b> architect record{preview.architects === 1 ? "" : "s"} will
+              take the person's customer id; every lead, walk-in, project, task, meeting, survey, attachment and link that points at a
+              moved architect follows. Customer ids, quotations, orders and payments don't change.</> : "Everyone is already on one id."}
+          </p>
+          {preview.people?.length > 0 && <p className="text-xs text-[var(--ink-3)]">{preview.people.slice(0, 10).map((p) => p.name).join(", ")}{preview.people.length > 10 ? "…" : ""}</p>}
+          {preview.check?.length > 0 && (
+            <div className="text-xs text-amber-800 bg-amber-50 rounded p-2">
+              Skipped, to look at ({preview.check.length}): {preview.check.slice(0, 8).map((x) => `${x.name} (${x.why})`).join("; ")}
+            </div>
+          )}
+          <p className="text-xs text-[var(--ink-3)]">Take a backup first. The last run can be undone exactly.</p>
+          <div className="flex flex-wrap gap-2">
+            <button className="btn-primary text-sm disabled:opacity-50" onClick={apply} disabled={busy || !todo} data-testid="contacts-align-apply">{busy ? "Working…" : "Give them one id"}</button>
+            {preview.last_run && <button className="btn-ghost text-sm" onClick={undo} disabled={busy} data-testid="contacts-align-undo">Undo last run ({preview.last_run.count})</button>}
+            <button className="btn-ghost text-sm" onClick={() => setPreview(null)}>Close</button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export default function Contacts() {
   const { canDo, user } = useAuth();
   const { id } = useParams();
@@ -307,6 +361,7 @@ export default function Contacts() {
       <div className="px-3 sm:px-6 pb-6 grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
         <div className="space-y-3 min-w-0">
           {user?.role === "admin" && <LinkExisting onDone={load} />}
+          {user?.role === "admin" && <OneIdPerPerson onDone={load} />}
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative flex-1 min-w-[200px]">
               <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-3)]" />

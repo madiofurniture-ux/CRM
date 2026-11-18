@@ -137,3 +137,78 @@ def test_plan_never_puts_two_customers_on_one_card():
     assert [d["id"] for d in plan["create"]] == ["c1"]
     assert plan["check"] == [{"collection": "customers", "id": "c2", "name": "B", "phone": "9000000111",
                               "why": "another customer has the same number"}]
+
+
+# ── Step 2: one id per person ────────────────────────────────────────────────────────────────────────────────────
+def _split_person(db):
+    """An architect added first, then the same person added as a customer: two ids, one card (the architect's)."""
+    run(db.architects.insert_one({"id": "A1", "tenant_id": T, "name": "ZZ Split", "phone": "9000000201",
+                                  "contact_id": "A1", "created_at": "1"}))
+    run(db.customers.insert_one({"id": "C1", "tenant_id": T, "name": "ZZ Split", "phone": "9000000201",
+                                 "contact_id": "A1", "code": "C-0001", "created_at": "2"}))
+    run(db.contacts.insert_one({"id": "A1", "tenant_id": T, "name": "ZZ Split", "phone": "9000000201",
+                                "phone_key": "9000000201", "roles": ["architect", "customer"],
+                                "architect_id": "A1", "customer_id": "C1"}))
+    run(db.leads.insert_many([{"id": "L1", "tenant_id": T, "name": "x", "architect_id": "A1"},
+                              {"id": "L2", "tenant_id": T, "name": "y", "architect_id": "other"}]))
+    run(db.visitors.insert_one({"id": "V1", "tenant_id": T, "name": "x", "reference_id": "A1"}))
+    run(db.projects.insert_one({"id": "P1", "tenant_id": T, "name": "x", "architect_id": "A1", "customer_id": "C1"}))
+    run(db.documents.insert_one({"id": "D1", "tenant_id": T, "entity_type": "architect", "entity_id": "A1"}))
+    run(db.people_links.insert_one({"id": "K1", "tenant_id": T, "a_kind": "customer", "a_id": "C9",
+                                    "b_kind": "architect", "b_id": "A1"}))
+    run(db.quotes.insert_one({"id": "Q1", "tenant_id": T, "customer_id": "C1"}))
+    # another company's architect with the same id is never touched
+    run(db.leads.insert_one({"id": "LX", "tenant_id": "other", "name": "z", "architect_id": "A1"}))
+
+
+def test_align_gives_a_person_the_customers_id_and_every_architect_link_follows(world):
+    db, c = world
+    _split_person(db)
+    pre = c.get("/api/contacts-align", headers=hdr()).json()
+    assert (pre["cards"], pre["architects"], pre["check"]) == (1, 1, [])
+    assert run(db.architects.find_one({"id": "A1"})) is not None                 # a preview writes nothing
+    out = c.post("/api/contacts-align", headers=hdr()).json()
+    assert out["moved"] == 1
+    get = lambda coll, i: run(db[coll].find_one({"id": i, "tenant_id": T}, {"_id": 0}))  # noqa: E731
+    assert get("contacts", "A1") is None and get("contacts", "C1")["architect_id"] == "C1"
+    assert get("architects", "A1") is None and get("architects", "C1")["contact_id"] == "C1"
+    assert get("customers", "C1")["contact_id"] == "C1" and get("customers", "C1")["code"] == "C-0001"
+    assert get("leads", "L1")["architect_id"] == "C1" and get("leads", "L2")["architect_id"] == "other"
+    assert get("visitors", "V1")["reference_id"] == "C1" and get("projects", "P1")["architect_id"] == "C1"
+    assert get("documents", "D1")["entity_id"] == "C1" and get("people_links", "K1")["b_id"] == "C1"
+    assert get("quotes", "Q1")["customer_id"] == "C1"                             # customer ids never change
+    assert run(db.leads.find_one({"id": "LX"}))["architect_id"] == "A1"          # another company untouched
+    again = c.get("/api/contacts-align", headers=hdr()).json()
+    assert (again["cards"], again["architects"]) == (0, 0) and again["last_run"]["count"] == 1
+
+
+def test_align_undo_puts_everything_back(world):
+    db, c = world
+    _split_person(db)
+    c.post("/api/contacts-align", headers=hdr())
+    assert c.post("/api/contacts-align/undo", headers=hdr()).json() == {"restored": 1}
+    get = lambda coll, i: run(db[coll].find_one({"id": i, "tenant_id": T}, {"_id": 0}))  # noqa: E731
+    assert get("contacts", "A1")["architect_id"] == "A1" and get("contacts", "C1") is None
+    assert get("architects", "A1")["contact_id"] == "A1" and get("architects", "C1") is None
+    assert get("customers", "C1")["contact_id"] == "A1"
+    assert get("leads", "L1")["architect_id"] == "A1" and get("visitors", "V1")["reference_id"] == "A1"
+    assert get("documents", "D1")["entity_id"] == "A1" and get("people_links", "K1")["b_id"] == "A1"
+    assert c.post("/api/contacts-align/undo", headers=hdr()).status_code == 400   # nothing left to undo
+
+
+def test_align_is_admin_only_and_skips_what_it_cannot_do_safely():
+    plan = contacts.plan_alignment(
+        [{"id": "K1", "name": "Gone", "customer_id": "C404"},
+         {"id": "K2", "name": "Clash", "customer_id": "C2", "architect_id": "A2"},
+         {"id": "C3", "name": "Fine", "customer_id": "C3"}],
+        {"C2", "C3"}, {"A2": {}, "C2": {}})
+    assert plan["moves"] == []
+    assert [x["why"] for x in plan["check"]] == ["its customer record is missing",
+                                                  "another architect record already has the customer's id"]
+
+
+def test_align_refuses_non_admins(world):
+    db, c = world
+    run(db.users.insert_one({"id": "u2", "tenant_id": T, "username": "zzsales", "name": "ZZ Sales", "role": "user"}))
+    assert c.get("/api/contacts-align", headers=hdr("u2", "zzsales", "user")).status_code == 403
+    assert c.post("/api/contacts-align", headers=hdr("u2", "zzsales", "user")).status_code == 403
