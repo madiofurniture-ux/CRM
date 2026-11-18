@@ -212,57 +212,117 @@ async def _approved_unpaid_leave_days(db, employee_id: str, start: str, end: str
 
 
 async def _attendance_breakdown(db, employee_id: str, start: str, end: str, user: dict) -> dict:
-    """Per-calendar-date reconciliation of hr_attendance_logs + ANY approved
-    leave (paid or unpaid — a day off with sign-off is payable either way,
-    unlike _approved_unpaid_leave_days above which only feeds the pay
-    deduction and deliberately ignores Paid leave) against
-    [start, end]. A date with no log row at all is Absent, same convention
-    as attendance_status(None, ...).
+    """Day-by-day attendance for payroll (docs/ATTENDANCE.md "Attendance and salary").
 
-    breakdown buckets: Present/Late/HalfDay/Overtime (worked), Leave
-    (Absent, covered by approved leave), LOP (Absent, not covered) — no
-    Holiday bucket, this codebase has no holiday-calendar concept to derive
-    one from.
+    Each date in [start, end] is settled in this order:
+    1. an HR correction (hr_attendance_logs, the kiosk panel) for the day: its own status, as before;
+    2. else the person's own check-in on the Attendance screen (`attendance`), judged against their shift exactly as the
+       muster does (attendance_rules.day_status): P / Late / Half day / missed check-out / short day;
+    3. else approved leave: paid, except leave marked Unpaid or category LOP (approved unpaid leave is loss of pay even
+       on a day that also has an entry: the leave is the decision);
+    4. else a company holiday or the person's weekly off: paid;
+    5. else absent: loss of pay. Days before the person started counting (their joining / attendance start) are
+       neither paid nor loss of pay.
+
+    payable_days and lop_days add up to the days counted; a half day pays half and loses half. `worked_days` (present,
+    late, overtime = 1; half day / missed check-out = 0.5) is what a daily-wage person is paid for.
     """
+    import attendance_rules as ar
+    import server as _server
     rows = await _employee_attendance_rows(db, employee_id, start, end, user)
     by_date = {r["date"]: r for r in rows}
     leave_rows = await db[LEAVE_REQUESTS].find(
         tenancy.scope({"employee_id": employee_id, "status": "Approved"}, LEAVE_REQUESTS, user),
         {"_id": 0}).to_list(500)
+    checkins = {r["date"]: r for r in await db.attendance.find(
+        tenancy.scope({"user_id": employee_id, "date": {"$gte": start, "$lte": end}}, "attendance", user),
+        {"_id": 0, "date": 1, "status": 1, "check_in_at": 1, "check_out_at": 1, "duration_min": 1}).to_list(400)}
+    settings, profiles, holidays = (await _server._attendance_settings(user), await _server._profiles(user),
+                                    await _server._holidays_between(user, start, end))
+    shift = ar.shift_for(settings, profiles.get(employee_id))
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    person = await db.users.find_one({"id": employee_id, "tenant_id": tid}, {"_id": 0, "created_at": 1}) or {}
+    counts_from = ar.counts_from(profiles.get(employee_id), person.get("created_at") or "")
 
-    def _on_approved_leave(date_str: str) -> bool:
-        return any(lr["date_from"] <= date_str <= lr["date_to"] for lr in leave_rows)
+    def _leave_on(date_str: str):
+        return next((lr for lr in leave_rows if lr["date_from"] <= date_str <= lr["date_to"]), None)
+
+    def _unpaid(lv: dict) -> bool:
+        return lv.get("leave_type") == "Unpaid" or str(lv.get("category") or "").upper() == "LOP"
 
     d1, d2 = datetime.fromisoformat(start).date(), datetime.fromisoformat(end).date()
+    today = datetime.now().date()
     breakdown: dict = {}
-    payable_days = lop_days = overtime_hours = 0.0
+    payable_days = lop_days = worked_days = overtime_hours = 0.0
+    late_count = 0
     exceptions: list[str] = []
     cur = d1
     while cur <= d2:
         ds = cur.isoformat()
+
+        def put(bucket: str, pay: float, worked: float = 0.0) -> None:
+            nonlocal payable_days, lop_days, worked_days
+            breakdown[bucket] = breakdown.get(bucket, 0) + 1
+            payable_days += pay
+            lop_days += 1 - pay
+            worked_days += worked
+
         row = by_date.get(ds)
-        status = row["status"] if row else "Absent"
-        if status == "Absent":
-            bucket = "Leave" if _on_approved_leave(ds) else "LOP"
-            if bucket == "Leave":
-                payable_days += 1
+        lv_today = _leave_on(ds)
+        if lv_today and _unpaid(lv_today) and (row or ds in checkins):
+            put("LOP", 0.0)                               # approved unpaid leave wins over an entry for the day
+        elif row:                                         # 1. an HR correction: as before
+            status = row["status"]
+            if status == "Absent":
+                lv = _leave_on(ds)
+                if lv and not _unpaid(lv):
+                    put("Leave", 1.0)
+                else:
+                    put("LOP", 0.0)
+            elif status == "HalfDay":
+                put("HalfDay", 0.5, 0.5)
             else:
-                lop_days += 1
+                put(status, 1.0, 1.0)
+            if status == "Overtime":
+                overtime_hours += max(0.0, (row.get("total_hours") or 0.0) - STANDARD_DAY_HOURS)
+            if status == "Late":
+                late_count += 1
+                exceptions.append(f"Late on {ds}")
+            if row.get("check_in") and not row.get("check_out"):
+                exceptions.append(f"Missing punch on {ds}")
+        elif counts_from and ds < counts_from and ds not in checkins:
+            breakdown["Before start"] = breakdown.get("Before start", 0) + 1
+        elif cur > today:
+            breakdown["Not yet"] = breakdown.get("Not yet", 0) + 1
         else:
-            bucket = status
-            payable_days += 1
-        breakdown[bucket] = breakdown.get(bucket, 0) + 1
-        if status == "Overtime" and row:
-            overtime_hours += max(0.0, (row.get("total_hours") or 0.0) - STANDARD_DAY_HOURS)
-        if status == "Late":
-            exceptions.append(f"Late on {ds}")
-        if row and row.get("check_in") and not row.get("check_out"):
-            exceptions.append(f"Missing punch on {ds}")
+            lv = _leave_on(ds)
+            c = ar.day_status(cur, checkins.get(ds), shift, today=today, holiday=holidays.get(ds, ""), leave=lv)
+            code = c["code"]
+            if code in ("P", "L"):
+                put("Present" if code == "P" else "Late", 1.0, 1.0)
+                if code == "L":
+                    late_count += 1
+                    exceptions.append(f"Late on {ds}")
+                if c.get("overtime_min"):
+                    overtime_hours += c["overtime_min"] / 60
+            elif code == "HD":
+                put("HalfDay", 0.5, 0.5)
+            elif code in ("MC", "IN"):
+                put("MissedCheckout", 0.5, 0.5)
+                exceptions.append(f"Missing check-out on {ds}")
+            elif code == "LV":
+                put("LOP" if _unpaid(lv or {}) else "Leave", 0.0 if _unpaid(lv or {}) else 1.0)
+            elif code == "H":
+                put("Holiday", 1.0)
+            elif code == "WO":
+                put("WeeklyOff", 1.0)
+            else:
+                put("LOP", 0.0)
         cur += timedelta(days=1)
 
     return {
-        "payable_days": payable_days, "lop_days": lop_days,
-        "overtime_hours": round(overtime_hours, 2),
+        "payable_days": round(payable_days, 2), "lop_days": round(lop_days, 2), "worked_days": round(worked_days, 2),
+        "overtime_hours": round(overtime_hours, 2), "late_count": late_count,
         "attendance_breakdown": breakdown, "attendance_exceptions": exceptions,
     }
 
@@ -336,9 +396,6 @@ async def _calculate_payroll(db, user: dict, payload: PayrollPeriodCreate, *, pe
                 "Move it back to Draft to recalculate."))
         if prior:
             await _release_draft(db, user, prior)
-    rows = await _employee_attendance_rows(
-        db, payload.employee_id, payload.period_start, payload.period_end, user)
-
     # "users" is deliberately NOT in tenancy.TENANT_COLLECTIONS (tenancy.scope()
     # would return this query UNFILTERED), so the tenant_id filter is added by
     # hand here — same reasoning as server.py's own /payroll/calculate, which
@@ -355,32 +412,27 @@ async def _calculate_payroll(db, user: dict, payload: PayrollPeriodCreate, *, pe
         d2 = datetime.fromisoformat(payload.period_end).date()
         working_days = max(1, (d2 - d1).days + 1)
 
-    # Reuse server.py's pay arithmetic — translate our rows into the shape
-    # _aggregate_effective_days already expects (see this module's docstring
-    # for why the lazy import instead of a top-level one).
+    # The days come from the same reading of attendance the muster shows (_attendance_breakdown): a monthly salary is
+    # paid for every payable day of the period (worked, paid leave, holidays, weekly offs), a daily wage for the days
+    # worked. Unpaid leave and absences are already outside both.
     import server as _server
-    synthetic_rows = [{
-        "user_id": r["employee_id"], "check_in_at": r.get("check_in"),
-        "check_out_at": r.get("check_out"),
-        "duration_min": round((r.get("total_hours") or 0) * 60),
-    } for r in rows]
-    agg = _server._aggregate_effective_days(synthetic_rows)
-    att = agg[0] if agg else {"effective_days": 0.0, "overtime_hours": 0.0, "effective_hours": 0.0}
-
+    breakdown = await _attendance_breakdown(
+        db, payload.employee_id, payload.period_start, payload.period_end, user)
+    daily = employee.get("pay_model", "monthly") == "daily"
+    effective_days = breakdown["worked_days"] if daily else breakdown["payable_days"]
     leave_days = await _approved_unpaid_leave_days(
         db, payload.employee_id, payload.period_start, payload.period_end, user)
-    effective_days = max(0.0, att.get("effective_days", 0.0) - leave_days)
 
     pay = _server.compute_gross_pay(
         pay_model=employee.get("pay_model", "monthly"),
         base_pay_rate=employee.get("base_pay_rate", 0.0),
         effective_days=effective_days,
-        overtime_hours=att.get("overtime_hours", 0.0),
+        overtime_hours=breakdown["overtime_hours"],
         overtime_eligible=employee.get("overtime_eligible", False),
         overtime_rate_multiplier=employee.get("overtime_rate_multiplier", 1.0),
         working_days_in_month=working_days,
     )
-    late_count = sum(1 for r in rows if r.get("status") == "Late")
+    late_count = breakdown["late_count"]
     incentive_bonus, payout_ids = await _earned_commission_bonus(db, employee.get("name", ""), user)
     statutory = lc.payroll_statutory(pay["gross_pay"], await _payroll_policy(db, user))
     net_salary = round(pay["gross_pay"] + payload.bonuses + incentive_bonus - payload.deductions
@@ -392,15 +444,14 @@ async def _calculate_payroll(db, user: dict, payload: PayrollPeriodCreate, *, pe
     # docs/ATTENDANCE_PAYROLL_LINK_DESIGN.md for why). lop_deduction/
     # overtime_pay reuse compute_gross_pay's OWN day_rate/overtime_pay
     # rather than recomputing a second formula — same money, same rate.
-    breakdown = await _attendance_breakdown(
-        db, payload.employee_id, payload.period_start, payload.period_end, user)
     lop_deduction = round(pay["day_rate"] * breakdown["lop_days"], 2)
 
     doc = payload.model_dump(exclude={"working_days_in_period"})
     doc.update({
         "id": new_id(),
-        "total_working_hours": att.get("effective_hours", 0.0),
-        "total_overtime_hours": att.get("overtime_hours", 0.0),
+        "total_working_hours": None,
+        "total_overtime_hours": breakdown["overtime_hours"],
+        "worked_days": breakdown["worked_days"],
         "late_count": late_count,
         "gross_pay": pay["gross_pay"],
         "leave_days_deducted": leave_days,

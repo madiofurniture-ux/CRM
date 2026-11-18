@@ -229,3 +229,52 @@ def test_existing_payroll_period_without_attendance_import_still_reads(db):
         assert out["status"] == "Paid"
         assert "payable_days" not in out  # never backfilled — additive fields, not retrofit
     asyncio.run(run())
+
+
+# ------------------------------- Attendance screen check-ins, weekly offs, holidays and leave reach salary
+def test_salary_follows_the_attendance_screen_week():
+    """Tue 1 – Mon 7 Sep 2026: full day, half day, holiday, LOP leave, casual leave, Sunday, nothing."""
+    async def run(db):
+        await _seed_employee(db, base_pay_rate=7000.0, created_at="2026-01-01T00:00:00+00:00")
+        await db.attendance.insert_many([
+            {"tenant_id": "acme", "user_id": "e1", "date": "2026-09-01", "status": "present",
+             "check_in_at": "2026-09-01T04:25:00+00:00", "check_out_at": "2026-09-01T13:35:00+00:00", "duration_min": 550},
+            {"tenant_id": "acme", "user_id": "e1", "date": "2026-09-02", "status": "present",
+             "check_in_at": "2026-09-02T04:25:00+00:00", "check_out_at": "2026-09-02T09:00:00+00:00", "duration_min": 275},
+            {"tenant_id": "globex", "user_id": "e1", "date": "2026-09-07", "status": "present",   # another company's
+             "check_in_at": "2026-09-07T04:25:00+00:00", "check_out_at": "2026-09-07T13:35:00+00:00", "duration_min": 550}])
+        await db.holidays.insert_one({"tenant_id": "acme", "id": "h1", "date": "2026-09-03", "name": "ZZ Festival"})
+        await db.leave_requests.insert_many([
+            {"tenant_id": "acme", "id": "lv1", "employee_id": "e1", "date_from": "2026-09-04", "date_to": "2026-09-04",
+             "status": "Approved", "leave_type": "Paid", "category": "LOP"},
+            {"tenant_id": "acme", "id": "lv2", "employee_id": "e1", "date_from": "2026-09-05", "date_to": "2026-09-05",
+             "status": "Approved", "leave_type": "Paid", "category": "CL"}])
+        out = await api_hr.payroll_calculate(
+            PayrollPeriodCreate(employee_id="e1", period_start="2026-09-01", period_end="2026-09-07"), _req(db), user=ADMIN)
+        assert out["attendance_breakdown"] == {"Present": 1, "HalfDay": 1, "Holiday": 1, "LOP": 2, "Leave": 1, "WeeklyOff": 1}
+        assert (out["payable_days"], out["lop_days"], out["worked_days"]) == (4.5, 2.5, 1.5)
+        assert out["gross_pay"] == 4500.0                  # 7,000 over 7 days = 1,000 a day x 4.5 payable days
+        assert out["lop_deduction"] == 2500.0
+        # a daily-wage person is paid for the days worked only
+        await db.users.update_one({"id": "e1"}, {"$set": {"pay_model": "daily", "base_pay_rate": 800.0}})
+        daily = await api_hr.payroll_calculate(
+            PayrollPeriodCreate(employee_id="e1", period_start="2026-09-01", period_end="2026-09-07"), _req(db), user=ADMIN)
+        assert daily["gross_pay"] == 1200.0                # 800 x 1.5 days worked
+
+    mock_db = AsyncMongoMockClient()["attendance_payroll_week"]
+    import pytest as _p
+    mp = _p.MonkeyPatch()
+    mp.setattr(server, "db", mock_db)
+    try:
+        asyncio.run(run(mock_db))
+    finally:
+        mp.undo()
+
+
+def test_days_before_someone_started_are_neither_paid_nor_loss_of_pay(db):
+    async def run():
+        await _seed_employee(db, created_at="2026-09-03T05:00:00+00:00")
+        out = await api_hr.payroll_calculate(
+            PayrollPeriodCreate(employee_id="e1", period_start="2026-09-01", period_end="2026-09-04"), _req(db), user=ADMIN)
+        assert out["attendance_breakdown"]["Before start"] == 2 and out["lop_days"] == 2.0      # 3rd and 4th absent
+    asyncio.run(run())

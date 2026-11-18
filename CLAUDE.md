@@ -268,6 +268,14 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Customer feedback (`docs/FEEDBACK.md`): a project moving to Completed gets one `feedback_requests` row (`_feedback_on_close`);
   public `/f/:token` (`GET|POST /public/feedback/{token}`, 1–5 stars once, Google review link at 4+, settings `feedback`);
   project page card, Delivery → Customer Feedback (`/feedback`, projects grant).
+- Sales dashboard (`docs/SALES_DASHBOARD.md`): sales logins land on `pages/SalesDashboard.jsx` (`GET /dashboard/sales?period=&who=`,
+  `sales_dashboard.build`): walk-ins / leads / quotations / follow-ups / sales vs the period before, funnel, trend; `who` me / team,
+  all or one person for admins and all-records Roles. Company view at `/overview`.
+- Quote versions (`docs/QUOTATIONS.md` "Versions and saved PDFs"): `?version=N` on the PDF / Excel routes; Revise keeps the outgoing
+  version's PDF and conversion keeps the final one in Documents (`_keep_quote_pdf`, `quote_version` / `quote_pdf`); `POST /quotes/{id}/final-pdf`.
+- Payroll reads attendance like the muster (`docs/ATTENDANCE.md` "Attendance and salary", `api_hr._attendance_breakdown`): kiosk
+  correction, else Attendance check-in vs shift, else leave (LOP unpaid), holiday / weekly off paid, else LOP; monthly = payable days,
+  daily = worked days.
 - Accounts Desk (`docs/ACCOUNTS_HOME.md`): `GET /accounts/desk` (`accounts_desk.py`), `pages/AccountsHome.jsx`; `/`
   opens it for money-only logins. Menu items also need the Role grant for the module their data uses
   (`PAGE_MODULES` in `AuthContext`); `canCompanyWide` mirrors the server's `company_wide`.
