@@ -53,7 +53,7 @@ export const TAB_GROUPS = {
   "daily-planner": ["tasks", "meetplan", "work-schedule"],
   leads: ["followups", "calls"],
   quotes: ["pipeline", "quote-followups", "quote-builder"],
-  customers: ["architects"],
+  customers: ["architects", "contacts"],
   catalogues: ["virtual-catalogue", "architect-studio", "vendor-brochures"],
 };
 export const PLANNER_FOLDED = TAB_GROUPS["daily-planner"];
@@ -78,7 +78,7 @@ export function activeTabId(pageId, items) {
 
 // Routes that aren't nav items but belong to one (record pages and editors).
 const EXTRA_ROUTES = [
-  ["/customers/", "customers"], ["/architect-studio/", "architect-studio"], ["/projects/", "projects"], ["/quotes/ws/", "quotes"],
+  ["/customers/", "customers"], ["/contacts/", "contacts"], ["/architect-studio/", "architect-studio"], ["/projects/", "projects"], ["/quotes/ws/", "quotes"],
   ["/quotes/builder", "quote-builder"], ["/admin/master-data", "data-centre"], ["/admin/business", "data-centre"],
   ["/admin/custom-fields", "data-centre"], ["/admin/teams", "roles"], ["/admin/roles-permissions", "roles"],
   ["/admin/data-health", "data-centre"], ["/admin/financial-year", "data-centre"], ["/finance/tally", "cashbook"],

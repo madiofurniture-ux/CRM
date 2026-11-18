@@ -80,6 +80,8 @@ export const NAV = [
   // Relations
   { app: "relations", id: "customers", to: "/customers", label: "Customers", icon: Contact },
   { app: "relations", id: "architects", to: "/architects", label: "Architects", icon: Building2 },
+  // Contacts (docs/CONTACTS.md): one card per person with their roles; rides the Customers / Architects grants.
+  { app: "relations", id: "contacts", perm: ["customers", "architects"], to: "/contacts", label: "Contacts", icon: Users },
   { app: "relations", id: "meetplan", to: "/meets", label: "Meet Planner", icon: CalendarDays },
 
   // Command

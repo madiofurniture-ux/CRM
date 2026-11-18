@@ -828,6 +828,7 @@ LIST_ORDER = {
     "vendors": [("code", 1)],
     "inventory": [("sku", 1)],
     "architects": [("name", 1)],
+    "contacts": [("name", 1)],
     "teams": [("name", 1)],
     "roles": [("name", 1)],
     "sites": [("name", 1)],

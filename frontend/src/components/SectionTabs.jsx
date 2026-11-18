@@ -15,6 +15,9 @@ const LABELS = {
   quotes: { quotes: "Quotes", pipeline: "Pipeline board", "quote-followups": "Follow-ups" },
 };
 
+// Screens whose own record pages (/contacts/:id) should keep their tab lit.
+const SUB_PAGES = ["contacts"];
+
 export default function SectionTabs({ group }) {
   const { user, canAccess, canSeeCost } = useAuth();
   const tabs = [group, ...(TAB_GROUPS[group] || [])]
@@ -28,7 +31,7 @@ export default function SectionTabs({ group }) {
     <div className="px-4 sm:px-6 -mt-1 mb-4">
       <div className="inline-flex items-center gap-1 bg-[var(--surface-2)] rounded-lg p-0.5 max-w-full overflow-x-auto" data-testid={`section-tabs-${group}`}>
         {tabs.map((item) => (
-          <NavLink key={item.id} to={item.to} end data-testid={`section-tab-${item.id}`}
+          <NavLink key={item.id} to={item.to} end={!SUB_PAGES.includes(item.id)} data-testid={`section-tab-${item.id}`}
             className={({ isActive }) => `px-3 py-1.5 text-sm rounded-md font-medium whitespace-nowrap shrink-0 transition ${
               isActive ? "bg-white shadow-sm text-[var(--ink)]" : "text-[var(--ink-2)]"}`}>
             {LABELS[group]?.[item.id] || item.label}
