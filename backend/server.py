@@ -21582,6 +21582,52 @@ async def _agent_task_dispatch_loop():
         await asyncio.sleep(15)
 
 
+# ══════════════════════════════════════════════════════════════════
+# INDEXES every screen leans on (docs/PERFORMANCE.md "Indexes").
+# ══════════════════════════════════════════════════════════════════
+# Lookups by quote / record that a page makes on every open and that had nothing to use.
+EXTRA_INDEXES = (
+    ("quote_lines", [("tenant_id", 1), ("quote_id", 1)]),
+    ("users", [("id", 1)]),                    # read on every request (auth.get_current_user), before a tenant is known
+    ("sessions", [("id", 1)]),                 # the signed-in device, same moment
+    ("sessions", [("user_id", 1)]),            # "signed-in devices" and sign out everywhere
+)
+
+
+def index_plan() -> list:
+    """(collection, keys) for every index the app wants beyond the ones made in `startup`:
+
+    - `tenant_id, id` on every company-data collection: records are opened, saved and linked by `id` inside their
+      company (tenancy.scope), and without it each of those reads the whole collection. It also answers the
+      start-up question "which rows have no company yet" (backfill_tenant) without reading every row.
+    - `tenant_id` + the list order (lifecycle.list_order) on every collection with a list: the database hands the
+      rows over already sorted instead of sorting the whole company's records on each open.
+    - EXTRA_INDEXES.
+
+    None is unique: an index here must never be the reason a record cannot be saved."""
+    plan = [(c, [("tenant_id", 1), ("id", 1)]) for c in sorted(tenancy.TENANT_COLLECTIONS)]
+    plan += [(c, [("tenant_id", 1), *lc.list_order(c)]) for c in sorted(lc.LIST_ORDER)
+             if c in tenancy.TENANT_COLLECTIONS]
+    return plan + list(EXTRA_INDEXES)
+
+
+async def ensure_indexes() -> dict:
+    """Make the indexes in `index_plan` that are not there yet. Each on its own: one the database refuses (or a
+    database that is away) is logged and never stops the others, the server starting, or anyone's request."""
+    async def one(coll: str, keys: list) -> bool:
+        try:
+            await db[coll].create_index(keys)
+            return True
+        except Exception as e:
+            logger.warning("Index %s on %s not created: %s", keys, coll, e)
+            return False
+    plan = index_plan()
+    done = await asyncio.gather(*[one(c, k) for c, k in plan])
+    result = {"wanted": len(plan), "ok": sum(done)}
+    logger.info("Indexes checked: %(ok)s of %(wanted)s in place.", result)
+    return result
+
+
 @app.on_event("startup")
 async def startup():
     global _dispatch_task
@@ -21700,6 +21746,9 @@ async def startup():
 
     if "pytest" not in sys.modules:
         asyncio.create_task(_warm_thumbnails())
+        # In the background: on a database that has them already this is a quick check, and the first time (when
+        # they are really built) nobody's first page waits for it.
+        asyncio.create_task(ensure_indexes())
 
     # One-time go-live load from SharePoint, in the background so a slow
     # download never delays the server answering health checks.

@@ -101,6 +101,29 @@ What a screen costs, measured on the app (calls made when a page is opened; ever
    does not need until it has drawn, is the next code step.
 
 
+# Indexes (2026-11-17)
+
+The app opens, saves and links every record by its `id` inside its company, and sends every list sorted by date and
+document number, but the database had an index for almost none of that: each such read went through the whole
+collection, and each list was sorted from scratch on every open. It does not show with a few hundred records and gets
+steadily slower as the data grows.
+
+`server.ensure_indexes` (plan in `server.index_plan`, tests in `tests/test_startup_indexes.py`) now makes, at start-up
+and in the background:
+
+- `tenant_id, id` on every company-data collection (`tenancy.TENANT_COLLECTIONS`). The same index answers the start-up
+  check for rows with no company (`backfill_tenant`) without reading every row.
+- `tenant_id` + the list's own order (`lifecycle.list_order`) on every collection with a list, so a new entry in
+  `LIST_ORDER` gets its index by itself.
+- `quote_lines` by quotation; `users` and `sessions` by `id` (read on every request), `sessions` by person.
+
+None is unique, each is made on its own (one the database refuses is logged, the rest go on), and on a database that
+has them already the step is a quick check. The first start after this release builds them; on a small or shared Atlas
+tier that can take a minute or two in the background.
+
+Not done here: an index for the financial-year start-up check (`backfill_fy`), paging on the lists, and moving
+pictures out of the database.
+
 # One page-load call (2026-11-17)
 
 Every full page load asked for six things one after another, and the menu had to wait for two trips in a row
