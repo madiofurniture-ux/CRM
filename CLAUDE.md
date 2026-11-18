@@ -237,6 +237,12 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`users.linked_user_ids`, mutual); `POST /auth/switch/{id}` signs in to the linked account (`OrgSwitcher`).
   Lucente quote preset: Kitchens/Wardrobes, 50/40/10 plan.
 
+- Contacts (`docs/CONTACTS.md`, Customers → Contacts, `/contacts`, `pages/Contacts.jsx`): one card per person (one per phone,
+  `phone_key`) with roles customer / architect / vendor / referrer (`customer_id`, `architect_id`, `vendor_id`, `referrer_note`).
+  Step 1 of 2: customers and architects keep their records and carry `contact_id`; saving either runs `_contact_sync` (a new card
+  takes the record's id); editing the card writes back to both; "Add a role" makes the record through the screen's own create
+  (`make_crud` returns `{"create"}`, `_PRESET_ID` gives it the contact's id); admin link-up `GET|POST /contacts-backfill` (exact
+  phone only). Rides the customers / architects grants. Step 2 (retire the separate lists) is the owner's call.
 - People extras (`docs/PEOPLE_DATES.md`): birthday / anniversary / special dates on customers and architects
   (`birth_date`, `anniversary`, `special_dates`, deliberately outside the models so form saves never touch them),
   photos (`profile_photos`), links between people (`people_links`), dashboard calendar

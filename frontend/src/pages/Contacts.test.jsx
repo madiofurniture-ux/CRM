@@ -1,0 +1,78 @@
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import Contacts from "./Contacts";
+import api from "@/lib/api";
+
+jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn(), put: jest.fn() }, formatApiError: (d) => (typeof d === "string" ? d : "") }));
+const mockNav = jest.fn();
+let mockParams = {};
+jest.mock("react-router-dom", () => ({
+  Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a>,
+  useNavigate: () => mockNav, useParams: () => mockParams,
+}), { virtual: true });
+jest.mock("@/components/Topbar", () => ({ onAdd, addLabel }) => (onAdd ? <button data-testid="topbar-add" onClick={onAdd}>{addLabel}</button> : null));
+jest.mock("@/components/SectionTabs", () => () => null);
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+const mockCanDo = jest.fn(() => true);
+let mockUser = { id: "u1", role: "user" };
+jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ canDo: mockCanDo, user: mockUser }) }));
+global.IS_REACT_ACT_ENVIRONMENT = true;
+
+let root;
+beforeEach(() => { jest.useFakeTimers(); mockCanDo.mockReturnValue(true); mockParams = {}; mockUser = { id: "u1", role: "user" }; });
+afterEach(() => { if (root) act(() => root.unmount()); document.body.innerHTML = ""; root = undefined; jest.clearAllMocks(); jest.useRealTimers(); });
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+const mount = async () => {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<Contacts />); });
+  await act(async () => { jest.advanceTimersByTime(300); });
+  await act(async () => {});
+};
+const CARD = { id: "c1", name: "ZZ Anita Rao", phone: "9000000102", company: "ZZ Interiors", roles: ["customer"],
+  links: { customer: { id: "c1", public_id: "p1", code: "C-0007", stage: "Prospect", division: "MAP" } } };
+
+test("lists people with their roles and searches as you type", async () => {
+  api.get.mockResolvedValue({ data: [CARD, { id: "c2", name: "ZZ Kiran", roles: [] }] });
+  await mount();
+  expect($$("[data-testid=contact-row]").map((r) => r.textContent)).toEqual([
+    expect.stringContaining("ZZ Anita Rao"), expect.stringContaining("No role yet")]);
+  expect($("[data-testid=role-customer]").textContent).toBe("Customer");
+  await act(async () => { $("[data-testid=contacts-role-architect]").click(); });
+  await act(async () => { jest.advanceTimersByTime(300); });
+  expect(api.get).toHaveBeenLastCalledWith("/contacts?role=architect", { skipCache: true });
+});
+
+test("an open contact links to the customer record and adds a role through the contacts API", async () => {
+  mockParams = { id: "c1" };
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/contacts/c1" ? CARD : [CARD] }));
+  await mount();
+  expect($("[data-testid=contact-link-customer]").getAttribute("href")).toBe("/customers/p1");
+  expect($("[data-testid=add-role-customer]")).toBeNull();                      // already a customer
+  api.post.mockResolvedValue({ data: { ...CARD, roles: ["customer", "architect"] } });
+  await act(async () => { $("[data-testid=add-role-architect]").click(); });
+  await act(async () => { $("[data-testid=add-role-save]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/contacts/c1/roles", expect.objectContaining({ role: "architect", type: "Architect" }));
+  expect($("[data-testid=role-architect]")).not.toBeNull();
+});
+
+test("only an administrator sees the one-time link-up; a Role that can't create sees no New contact", async () => {
+  api.get.mockResolvedValue({ data: [] });
+  mockCanDo.mockReturnValue(false);
+  await mount();
+  expect($("[data-testid=contacts-link-existing]")).toBeNull();
+  expect($("[data-testid=topbar-add]")).toBeNull();
+  act(() => root.unmount());
+  mockUser = { id: "a1", role: "admin" };
+  mockCanDo.mockReturnValue(true);
+  await mount();
+  expect($("[data-testid=contacts-link-existing]")).not.toBeNull();
+  api.get.mockResolvedValueOnce({ data: { create: 2, link: 3, both: 1, check: [] } });
+  await act(async () => { $("[data-testid=contacts-backfill-preview]").click(); });
+  expect($("[data-testid=contacts-link-existing]").textContent).toContain("both a customer and an architect");
+  api.post.mockResolvedValue({ data: { created: 2, linked: 3, check: [] } });
+  await act(async () => { $("[data-testid=contacts-backfill-apply]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/contacts-backfill");
+});

@@ -52,6 +52,7 @@ import vendor_catalogue as vcat
 import pictures as picmod
 import po_import
 import role_access
+import contacts as contacts_mod
 import access_review
 import stock_categories
 import price_tags
@@ -1350,6 +1351,11 @@ async def _link(collection: str, doc: dict, user: dict, existing: dict | None = 
         raise HTTPException(status_code=400, detail=str(e) or "These records don't belong together")
 
 
+# Contacts (contacts.py) give a customer / architect made from a contact the contact's own id, so the person keeps one
+# id everywhere; set only around a server-side call of a create handler, never from a request.
+_PRESET_ID: contextvars.ContextVar = contextvars.ContextVar("preset_record_id", default="")
+
+
 def make_crud(router: APIRouter, base: str, collection: str, create_model, out_model,
               after_write=None, module: str = None, owner_field: str = None, on_create=None,
               normalize=None, redact=None, mask=None, personal: bool = False,
@@ -1487,7 +1493,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
         await _check_writer(user, "create")
         roles = await _require_permission(module, "create", user) if module else []
         doc = payload.model_dump()
-        doc["id"] = new_id()
+        doc["id"] = _PRESET_ID.get() or new_id()
         doc["created_at"] = now_iso()
         doc["updated_at"] = doc["created_at"]
         if personal:
@@ -1615,6 +1621,10 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
         if after_delete:
             await after_delete(existing, user)
         return {"ok": True}
+
+    # The create handler, for a route that must make a record exactly as the screen would (Contacts: "Add as
+    # customer"). Callers that ignore the return are unaffected.
+    return {"create": _create}
 
 
 DEFAULT_TENANT = os.environ.get("DEFAULT_TENANT", "madio")
@@ -4059,7 +4069,12 @@ async def convert_call_to_lead(call_id: str, user: dict = Depends(get_current_us
     await run_stage_automation("leads", None, doc, user, created=True)
     await db.calls.update_one(owned, {"$set": {"lead_id": doc["id"]}})
     return {"lead_id": doc["id"], "created": True, "lead": _lead_out(doc, user)}
-make_crud(api, "architects", "architects", ArchitectCreate, Architect, module="architects", normalize=normalize_architect)
+async def _architect_written(doc: dict, user: dict) -> None:
+    await _contact_sync("architects", doc, user)           # the person's contact card follows (contacts.py)
+
+
+_ARCHITECT_CRUD = make_crud(api, "architects", "architects", ArchitectCreate, Architect, module="architects",
+                            normalize=normalize_architect, after_write=_architect_written)
 
 
 def _price_item(item: dict) -> dict:
@@ -13971,6 +13986,7 @@ async def _customer_written(doc: dict, user: dict) -> None:
     # Live copies (leads, projects, meetings, calls…) follow the customer;
     # issued quotations, orders and invoices keep what they said.
     await rel.propagate_customer(db, doc, user)
+    await _contact_sync("customers", doc, user)            # the person's contact card follows (contacts.py)
 
 
 # ---------- People: birthdays, anniversaries, special dates, photos and links (customers, architects) ----------
@@ -14108,8 +14124,311 @@ async def people_upcoming_dates(start: str = "", days: int = 30, user: dict = De
     return {"start": first.isoformat(), "end": last.isoformat(), "events": out[:500]}
 
 
-make_crud(api, "customers", "customers", CustomerCreate, Customer, module="customers",
-          normalize=normalize_customer_configured, after_write=_customer_written, entity="customer")
+_CUSTOMER_CRUD = make_crud(api, "customers", "customers", CustomerCreate, Customer, module="customers",
+                           normalize=normalize_customer_configured, after_write=_customer_written, entity="customer")
+
+
+# ══════════════════════════════════════════════════════════════════
+# Contacts (contacts.py, docs/CONTACTS.md): one card per person with the roles they play — customer, architect /
+# interior designer, vendor contact, referrer. Step 1 of 2: customers and architects keep their records and links and
+# each carries `contact_id`; the card is kept in step from both sides. Rides the customers / architects grants.
+# ══════════════════════════════════════════════════════════════════
+_CONTACT_KIND = {"customers": "customer", "architects": "architect"}
+
+
+async def _contact_grant(action: str, user: dict) -> set:
+    """Which of the two modules (customers, architects) the person may `action`; 403 when neither."""
+    ok = set()
+    for module in ("customers", "architects"):
+        try:
+            await _require_permission(module, action, user)
+            ok.add(module)
+        except HTTPException:
+            pass
+    if not ok:
+        raise HTTPException(status_code=403, detail="Your Role can't open contacts (it needs Customers or Architects)")
+    return ok
+
+
+def _contact_out(c: dict, grants: set, user: dict) -> dict:
+    out = {k: v for k, v in c.items() if k not in ("_id", "tenant_id", "phone_key")}
+    if "customers" not in grants:
+        out.pop("customer_id", None)
+    if "architects" not in grants:
+        out.pop("architect_id", None)
+    if not _can_see_vendor_names(user):
+        out.pop("vendor_id", None)
+    out["roles"] = contacts_mod.roles_of(c)
+    return out
+
+
+async def _contact_by_phone(phone, user: dict, not_id: str = "") -> Optional[dict]:
+    key = contacts_mod.norm_phone(phone)
+    if not key:
+        return None
+    q = {"phone_key": key, **({"id": {"$ne": not_id}} if not_id else {})}
+    return await db.contacts.find_one(tenancy.scope(q, "contacts", user), {"_id": 0})
+
+
+async def _contact_sync(collection: str, rec: dict, user: dict) -> None:
+    """After a customer / architect is saved: make sure it has a contact card and the card shows what it says. The card
+    is found by the record's `contact_id`, else a card with the record's own id, else one with the same phone number;
+    failing all three a new card takes the record's id. A record never takes over a card that is already some other
+    customer's / architect's."""
+    kind = _CONTACT_KIND[collection]
+    link_field = contacts_mod.ROLE_LINK[kind]
+    fields = {k: v for k, v in contacts_mod.from_record(collection, rec).items() if v}
+    contact = None
+    if rec.get("contact_id"):
+        contact = await db.contacts.find_one(tenancy.scope({"id": rec["contact_id"]}, "contacts", user), {"_id": 0})
+    if contact is None:
+        contact = await db.contacts.find_one(tenancy.scope({"id": rec["id"]}, "contacts", user), {"_id": 0})
+    if contact is None:
+        contact = await _contact_by_phone(rec.get("phone"), user)
+    if contact is not None and contact.get(link_field) and contact[link_field] != rec["id"]:
+        if rec.get("contact_id") != contact["id"]:
+            return                                   # that card is someone else's: leave this record unlinked
+    if contact is None:
+        contact = tenancy.stamp({"id": rec["id"], "division": "", "created_at": now_iso(),
+                                 "created_by": user.get("name", ""), "roles": [], **fields}, "contacts", user)
+        contact["phone_key"] = contacts_mod.norm_phone(contact.get("phone"))
+        await db.contacts.insert_one(dict(contact))
+    upd = {**fields, **contacts_mod.with_role(contact, kind, rec["id"]), "updated_at": now_iso()}
+    if "phone" in fields:
+        upd["phone_key"] = contacts_mod.norm_phone(fields["phone"])
+    await db.contacts.update_one(tenancy.scope({"id": contact["id"]}, "contacts", user), {"$set": upd})
+    if rec.get("contact_id") != contact["id"]:
+        await db[collection].update_one(tenancy.scope({"id": rec["id"]}, collection, user),
+                                        {"$set": {"contact_id": contact["id"]}})
+
+
+@api.get("/contacts")
+async def list_contacts(q: str = "", role: str = "", user: dict = Depends(get_current_user)):
+    grants = await _contact_grant("view", user)
+    query: dict = {}
+    if role in contacts_mod.ROLES:
+        query["roles"] = role
+    text = str(q or "").strip()[:80]
+    if text:
+        rx = {"$regex": re.escape(text), "$options": "i"}
+        digits = re.sub(r"\D", "", text)
+        ors = [{"name": rx}, {"company": rx}, {"email": rx}]
+        if len(digits) >= 3:
+            ors.append({"phone_key": {"$regex": re.escape(digits)}})
+        query["$or"] = ors
+    rows = await db.contacts.find(tenancy.scope(query, "contacts", user), {"_id": 0}).sort(
+        lc.list_order("contacts")).to_list(1000)
+    return [_contact_out(r, grants, user) for r in rows]
+
+
+@api.get("/contacts/{contact_id}")
+async def get_contact(contact_id: str, user: dict = Depends(get_current_user)):
+    """The card and, for each role the person may see, the record it points at (the customer's number and page id,
+    the architect's type and firm, the vendor's code)."""
+    grants = await _contact_grant("view", user)
+    c = await db.contacts.find_one(tenancy.scope({"id": contact_id}, "contacts", user), {"_id": 0})
+    if not c:
+        raise HTTPException(status_code=404, detail="Not found")
+    out = _contact_out(c, grants, user)
+    links = {}
+    if "customers" in grants and c.get("customer_id"):
+        links["customer"] = await db.customers.find_one(
+            tenancy.scope({"id": c["customer_id"]}, "customers", user),
+            {"_id": 0, "id": 1, "code": 1, "public_id": 1, "stage": 1, "division": 1, "lifetime_value": 1, "balance": 1})
+    if "architects" in grants and c.get("architect_id"):
+        links["architect"] = await db.architects.find_one(
+            tenancy.scope({"id": c["architect_id"]}, "architects", user),
+            {"_id": 0, "id": 1, "type": 1, "firm": 1, "assigned_to": 1})
+    if c.get("vendor_id"):
+        v = await db.vendors.find_one(tenancy.scope({"id": c["vendor_id"]}, "vendors", user), {"_id": 0})
+        if v:
+            links["vendor"] = redact_vendor({k: v.get(k) for k in ("id", "code", "name", "vendor_type", "division")}, user)
+    out["links"] = {k: v for k, v in links.items() if v}
+    return out
+
+
+@api.post("/contacts")
+async def create_contact(payload: dict, user: dict = Depends(get_current_user)):
+    grants = await _contact_grant("create", user)
+    try:
+        fields = contacts_mod.clean(payload)
+    except contacts_mod.ContactError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not fields.get("name"):
+        raise HTTPException(status_code=400, detail="A contact needs a name")
+    if fields.get("phone"):
+        fields["phone"] = _phone_or_400(fields["phone"])
+        same = await _contact_by_phone(fields["phone"], user)
+        if same:
+            raise HTTPException(status_code=409, detail={"message": "A contact with this phone number already exists.",
+                                                         "existing_id": same["id"], "existing_name": same.get("name", "")})
+    doc = tenancy.stamp({"id": new_id(), "division": "", "roles": [], "created_at": now_iso(), "updated_at": now_iso(),
+                         "created_by": user.get("name", ""), **fields}, "contacts", user)
+    doc["phone_key"] = contacts_mod.norm_phone(doc.get("phone"))
+    await db.contacts.insert_one(dict(doc))
+    return _contact_out(doc, grants, user)
+
+
+@api.put("/contacts/{contact_id}")
+async def update_contact(contact_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Edit the card. Name, phone, email and company also go to the linked customer and architect (and on from the
+    customer to its live copies — leads, projects, meetings — as a customer edit does)."""
+    grants = await _contact_grant("edit", user)
+    c = await db.contacts.find_one(tenancy.scope({"id": contact_id}, "contacts", user), {"_id": 0})
+    if not c:
+        raise HTTPException(status_code=404, detail="Not found")
+    try:
+        fields = contacts_mod.clean(payload)
+    except contacts_mod.ContactError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if "phone" in fields and contacts_mod.norm_phone(fields["phone"]) != c.get("phone_key"):
+        if fields["phone"]:
+            fields["phone"] = _phone_or_400(fields["phone"])
+            same = await _contact_by_phone(fields["phone"], user, not_id=contact_id)
+            if same:
+                raise HTTPException(status_code=409, detail={"message": "Another contact has this phone number.",
+                                                             "existing_id": same["id"], "existing_name": same.get("name", "")})
+        if c.get("customer_id"):
+            if not fields["phone"]:
+                raise HTTPException(status_code=400, detail="A customer needs a phone number")
+            other = await rel.customer_by_phone(db, fields["phone"], user)
+            if other and other["id"] != c["customer_id"]:
+                raise HTTPException(status_code=409, detail="A customer with this phone number already exists.")
+    elif "phone" in fields:
+        fields.pop("phone")                                   # the same number, however it was typed
+    for coll, link in (("customers", "customer_id"), ("architects", "architect_id")):
+        if c.get(link) and contacts_mod.to_record(coll, fields) and coll not in grants:
+            raise HTTPException(status_code=403, detail=f"Your Role can't change {coll}, and this person is one")
+    await db.contacts.update_one(tenancy.scope({"id": contact_id}, "contacts", user), {"$set": {
+        **fields, **({"phone_key": contacts_mod.norm_phone(fields["phone"])} if "phone" in fields else {}),
+        "updated_at": now_iso()}})
+    if c.get("customer_id") and contacts_mod.to_record("customers", fields):
+        await db.customers.update_one(tenancy.scope({"id": c["customer_id"]}, "customers", user),
+                                      {"$set": {**contacts_mod.to_record("customers", fields), "updated_at": now_iso()}})
+        cust = await db.customers.find_one(tenancy.scope({"id": c["customer_id"]}, "customers", user), {"_id": 0})
+        if cust:
+            await rel.propagate_customer(db, cust, user)
+    if c.get("architect_id") and contacts_mod.to_record("architects", fields):
+        await db.architects.update_one(tenancy.scope({"id": c["architect_id"]}, "architects", user),
+                                       {"$set": contacts_mod.to_record("architects", fields)})
+    await _audit("contact.updated", user, f"{c.get('name', '')} ({contact_id})")
+    return await get_contact(contact_id, user)
+
+
+class ContactRole(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    role: str
+    division: Optional[str] = ""          # customer: their main division
+    type: Optional[str] = ""              # architect: Architect / Designer / Builder …
+    vendor_id: Optional[str] = ""         # vendor contact: which vendor
+    vendor_title: Optional[str] = ""      # vendor contact: their job there
+    referrer_note: Optional[str] = ""     # referrer: who they are to us
+
+
+@api.post("/contacts/{contact_id}/roles")
+async def add_contact_role(contact_id: str, payload: ContactRole, user: dict = Depends(get_current_user)):
+    """Add a role. Customer and architect make the record exactly as the Customers / Architects screens do (same
+    checks, same numbering), with the contact's own id, and need that screen's create grant; a vendor contact needs
+    an administrator or accountant (vendor names are theirs); a referrer is a note on the card."""
+    role = payload.role
+    if role not in contacts_mod.ROLES:
+        raise HTTPException(status_code=400, detail="Unknown role")
+    await _contact_grant("view", user)
+    c = await db.contacts.find_one(tenancy.scope({"id": contact_id}, "contacts", user), {"_id": 0})
+    if not c:
+        raise HTTPException(status_code=404, detail="Not found")
+    if role in contacts_mod.ROLE_LINK and c.get(contacts_mod.ROLE_LINK[role]) and role != "vendor":
+        raise HTTPException(status_code=409, detail=f"This contact is already a {contacts_mod.ROLE_LABELS[role].lower()}")
+    if role == "customer":
+        await _require_permission("customers", "create", user)
+        if not c.get("phone"):
+            raise HTTPException(status_code=400, detail="Add a phone number to the contact first: a customer needs one")
+        same = await rel.customer_by_phone(db, c["phone"], user)
+        if same:                                       # already a customer under this number: link that one
+            cust = await db.customers.find_one(tenancy.scope({"id": same["id"]}, "customers", user), {"_id": 0})
+            await db.customers.update_one(tenancy.scope({"id": same["id"]}, "customers", user),
+                                          {"$set": {"contact_id": contact_id}})
+            await _contact_sync("customers", {**cust, "contact_id": contact_id}, user)
+        else:
+            body = CustomerCreate(name=c["name"], phone=c["phone"], email=c.get("email", ""), company=c.get("company", ""),
+                                  address=c.get("address", ""), gstin=c.get("gstin", ""),
+                                  division=payload.division or "Furniture")
+            token = _PRESET_ID.set(contact_id)
+            try:
+                await _CUSTOMER_CRUD["create"](body, user=user)
+            finally:
+                _PRESET_ID.reset(token)
+    elif role == "architect":
+        await _require_permission("architects", "create", user)
+        body = ArchitectCreate(name=c["name"], phone=c.get("phone", ""), email=c.get("email", ""),
+                               firm=c.get("company", ""), location=c.get("location", ""),
+                               type=payload.type or "Architect")
+        token = _PRESET_ID.set(contact_id)
+        try:
+            await _ARCHITECT_CRUD["create"](body, user=user)
+        finally:
+            _PRESET_ID.reset(token)
+    elif role == "vendor":
+        if not _can_see_vendor_names(user):
+            raise HTTPException(status_code=403, detail="Only an administrator or accountant can link a vendor contact")
+        v = await db.vendors.find_one(tenancy.scope({"id": payload.vendor_id or ""}, "vendors", user), {"_id": 0, "id": 1})
+        if not v:
+            raise HTTPException(status_code=400, detail="Pick the vendor this person works for")
+        await db.contacts.update_one(tenancy.scope({"id": contact_id}, "contacts", user), {"$set": {
+            **contacts_mod.with_role(c, "vendor", v["id"]), "vendor_title": str(payload.vendor_title or "")[:120],
+            "updated_at": now_iso()}})
+    else:
+        await _contact_grant("edit", user)
+        await db.contacts.update_one(tenancy.scope({"id": contact_id}, "contacts", user), {"$set": {
+            **contacts_mod.with_role(c, "referrer"), "referrer_note": str(payload.referrer_note or "")[:2000],
+            "updated_at": now_iso()}})
+    await _audit("contact.role_added", user, f"{c.get('name', '')}: {role}")
+    return await get_contact(contact_id, user)
+
+
+@api.get("/contacts-backfill")
+async def contacts_backfill_preview(user: dict = Depends(require_admin)):
+    """What linking existing customers and architects to contact cards would do (nothing is written)."""
+    plan = await _contacts_plan(user)
+    return {"create": len(plan["create"]), "link": len(plan["link"]),
+            "both": sum(1 for d in plan["create"] if len(d.get("roles", [])) > 1),
+            "check": plan["check"][:200]}
+
+
+@api.post("/contacts-backfill")
+async def contacts_backfill_apply(user: dict = Depends(require_admin)):
+    """Give every customer and architect without one a contact card (exact phone matches only; see contacts.py).
+    Only empty links are filled, so running it again changes nothing."""
+    plan = await _contacts_plan(user)
+    now = now_iso()
+    made = []
+    for d in plan["create"]:
+        made.append(tenancy.stamp({**d, "division": "", "phone_key": contacts_mod.norm_phone(d.get("phone")),
+                                   "created_at": now, "updated_at": now, "created_by": user.get("name", "")},
+                                  "contacts", user))
+    if made:
+        await db.contacts.insert_many([dict(m) for m in made])
+    new_ids = {m["id"] for m in made}
+    for coll, rec_id, contact_id, kind in plan["link"]:
+        await db[coll].update_one(tenancy.scope({"id": rec_id, "contact_id": {"$in": [None, ""]}}, coll, user),
+                                  {"$set": {"contact_id": contact_id}})
+        if contact_id not in new_ids:
+            link_field = contacts_mod.ROLE_LINK[kind]
+            await db.contacts.update_one(
+                tenancy.scope({"id": contact_id, link_field: {"$in": [None, ""]}}, "contacts", user),
+                {"$set": {link_field: rec_id}, "$addToSet": {"roles": kind}})
+    await _audit("contacts.backfill", user, f"{len(made)} made, {len(plan['link'])} linked")
+    return {"created": len(made), "linked": len(plan["link"]), "check": plan["check"][:200]}
+
+
+async def _contacts_plan(user: dict) -> dict:
+    fields = {"_id": 0, "id": 1, "name": 1, "phone": 1, "email": 1, "company": 1, "address": 1, "firm": 1,
+              "location": 1, "contact_id": 1}
+    customers, architects, existing = await asyncio.gather(
+        db.customers.find(tenancy.scope({}, "customers", user), fields).sort([("created_at", 1)]).to_list(20000),
+        db.architects.find(tenancy.scope({}, "architects", user), fields).sort([("created_at", 1)]).to_list(20000),
+        db.contacts.find(tenancy.scope({}, "contacts", user), {"_id": 0, "id": 1, "phone": 1}).to_list(50000))
+    return contacts_mod.plan_backfill(customers, architects, existing)
 # No owner-name field exists on Customer (it's a post-sale lifecycle record,
 # not something one salesperson "owns") — "own"/"team" scope on the
 # Customers module currently behaves like "all". Documented limitation, not

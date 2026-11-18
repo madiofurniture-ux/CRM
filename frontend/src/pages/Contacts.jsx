@@ -1,0 +1,349 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import Topbar from "@/components/Topbar";
+import SectionTabs from "@/components/SectionTabs";
+import api, { formatApiError } from "@/lib/api";
+import { validateIndianPhone } from "@/lib/phone";
+import { useAuth } from "@/context/AuthContext";
+import { toast } from "sonner";
+import { Phone, Mail, Building, X, Search, UserPlus, Link2 } from "lucide-react";
+
+/**
+ * Contacts (docs/CONTACTS.md): one card per person, with the roles they play for the company — customer, architect /
+ * interior designer, vendor contact, referrer. Customers and architects made anywhere get their card by themselves;
+ * here a person is found, edited once for every role, and given a new role. Step 1 of 2: the Customers and
+ * Architects screens stay as they are.
+ */
+export const ROLE_LABELS = { customer: "Customer", architect: "Architect / Designer", vendor: "Vendor contact", referrer: "Referrer" };
+const ROLE_STYLE = {
+  customer: "bg-indigo-50 text-indigo-700", architect: "bg-amber-50 text-amber-800",
+  vendor: "bg-slate-100 text-slate-700", referrer: "bg-emerald-50 text-emerald-700",
+};
+const EMPTY = { name: "", phone: "", email: "", company: "", address: "", location: "", notes: "" };
+
+export function RoleChips({ roles }) {
+  if (!roles?.length) return <span className="text-[11px] text-[var(--ink-3)]">No role yet</span>;
+  return (
+    <span className="inline-flex flex-wrap gap-1">
+      {roles.map((r) => (
+        <span key={r} className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${ROLE_STYLE[r] || ""}`} data-testid={`role-${r}`}>
+          {ROLE_LABELS[r] || r}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function ContactForm({ initial, onSaved, onClose }) {
+  const [form, setForm] = useState({ ...EMPTY, ...initial });
+  const [saving, setSaving] = useState(false);
+  const phoneCheck = useMemo(() => (form.phone ? validateIndianPhone(form.phone) : { valid: true }), [form.phone]);
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const save = async () => {
+    if (!form.name.trim()) { toast.error("A contact needs a name"); return; }
+    if (!phoneCheck.valid) { toast.error(phoneCheck.message); return; }
+    setSaving(true);
+    try {
+      const body = Object.fromEntries(Object.keys(EMPTY).map((k) => [k, form[k] ?? ""]));
+      const { data } = initial?.id ? await api.put(`/contacts/${initial.id}`, body) : await api.post("/contacts", body);
+      toast.success(initial?.id ? "Saved" : "Contact added");
+      onSaved(data);
+    } catch (e) {
+      const d = e?.response?.data?.detail;
+      toast.error((d && d.message) || formatApiError(d) || "Couldn't save");
+    } finally { setSaving(false); }
+  };
+  const field = (k, label, extra = {}) => (
+    <label className="block text-xs text-[var(--ink-2)]">{label}
+      <input className="input mt-1 w-full" value={form[k] || ""} onChange={set(k)} data-testid={`contact-${k}`} {...extra} />
+    </label>
+  );
+  return (
+    <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center sm:p-4" onClick={onClose}>
+      <div role="dialog" aria-modal="true" className="bg-white rounded-t-2xl sm:rounded-xl w-full max-w-lg p-5 space-y-3" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between">
+          <h3 className="font-heading font-semibold">{initial?.id ? "Edit contact" : "New contact"}</h3>
+          <button onClick={onClose} aria-label="Close"><X size={16} /></button>
+        </div>
+        {initial?.roles?.length ? (
+          <p className="text-xs text-[var(--ink-3)]">Name, phone, email and company also change on the person's customer and architect records.</p>
+        ) : null}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {field("name", "Name *")}
+          {field("phone", "Mobile", { inputMode: "tel" })}
+          {field("email", "Email", { type: "email" })}
+          {field("company", "Company / firm")}
+          {field("location", "Area / city")}
+          {field("address", "Address")}
+        </div>
+        <label className="block text-xs text-[var(--ink-2)]">Notes
+          <textarea className="input mt-1 w-full" rows={2} value={form.notes || ""} onChange={set("notes")} />
+        </label>
+        {!phoneCheck.valid && <p className="text-xs text-red-600">{phoneCheck.message}</p>}
+        <div className="flex justify-end gap-2">
+          <button className="btn-ghost" onClick={onClose}>Cancel</button>
+          <button className="btn-primary disabled:opacity-60" onClick={save} disabled={saving} data-testid="contact-save">{saving ? "Saving…" : "Save"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AddRole({ contact, onDone }) {
+  const { canDo, user } = useAuth();
+  const [role, setRole] = useState("");
+  const [extra, setExtra] = useState({ division: "Furniture", type: "Architect", vendor_id: "", vendor_title: "", referrer_note: "" });
+  const [vendors, setVendors] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const isMoney = ["admin", "accountant"].includes(user?.role);
+  const has = new Set(contact.roles || []);
+  const options = [
+    !has.has("customer") && canDo("customers", "create") && "customer",
+    !has.has("architect") && canDo("architects", "create") && "architect",
+    isMoney && "vendor",
+    !has.has("referrer") && "referrer",
+  ].filter(Boolean);
+  useEffect(() => { if (role === "vendor" && !vendors.length) api.get("/vendors").then(({ data }) => setVendors(data || [])).catch(() => {}); }, [role, vendors.length]);
+  if (!options.length) return null;
+  const go = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.post(`/contacts/${contact.id}/roles`, { role, ...extra });
+      toast.success(`Added as ${ROLE_LABELS[role].toLowerCase()}`);
+      setRole("");
+      onDone(data);
+    } catch (e) {
+      toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't add the role");
+    } finally { setBusy(false); }
+  };
+  return (
+    <div className="border border-dashed border-[var(--border)] rounded-lg p-3 space-y-2" data-testid="contact-add-role">
+      <div className="text-xs font-semibold text-[var(--ink-2)] flex items-center gap-1"><UserPlus size={13} /> Add a role</div>
+      <div className="flex flex-wrap gap-1.5">
+        {options.map((r) => (
+          <button key={r} onClick={() => setRole(r)} data-testid={`add-role-${r}`}
+            className={`text-xs px-2.5 py-1 rounded-full border ${role === r ? "bg-[var(--ink)] text-white border-[var(--ink)]" : "border-[var(--border)]"}`}>
+            {ROLE_LABELS[r]}
+          </button>
+        ))}
+      </div>
+      {role === "customer" && (
+        <label className="block text-xs text-[var(--ink-2)]">Main division
+          <select className="input mt-1" value={extra.division} onChange={(e) => setExtra({ ...extra, division: e.target.value })}>
+            {["Furniture", "MAP", "D&W"].map((d) => <option key={d}>{d}</option>)}
+          </select>
+        </label>
+      )}
+      {role === "architect" && (
+        <label className="block text-xs text-[var(--ink-2)]">Type
+          <select className="input mt-1" value={extra.type} onChange={(e) => setExtra({ ...extra, type: e.target.value })}>
+            {["Architect", "Designer", "Builder", "Vendor"].map((d) => <option key={d}>{d}</option>)}
+          </select>
+        </label>
+      )}
+      {role === "vendor" && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <label className="block text-xs text-[var(--ink-2)]">Vendor
+            <select className="input mt-1 w-full" value={extra.vendor_id} onChange={(e) => setExtra({ ...extra, vendor_id: e.target.value })} data-testid="add-role-vendor-id">
+              <option value="">Choose…</option>
+              {vendors.map((v) => <option key={v.id} value={v.id}>{v.name || v.code}</option>)}
+            </select>
+          </label>
+          <label className="block text-xs text-[var(--ink-2)]">Their job there
+            <input className="input mt-1 w-full" value={extra.vendor_title} onChange={(e) => setExtra({ ...extra, vendor_title: e.target.value })} />
+          </label>
+        </div>
+      )}
+      {role === "referrer" && (
+        <label className="block text-xs text-[var(--ink-2)]">Who they are to us
+          <input className="input mt-1 w-full" placeholder="e.g. friend of the owner, past client" value={extra.referrer_note}
+                 onChange={(e) => setExtra({ ...extra, referrer_note: e.target.value })} />
+        </label>
+      )}
+      {role && (
+        <button className="btn-primary text-sm disabled:opacity-60" disabled={busy || (role === "vendor" && !extra.vendor_id)} onClick={go} data-testid="add-role-save">
+          {busy ? "Adding…" : `Add as ${ROLE_LABELS[role].toLowerCase()}`}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function ContactPanel({ id, onChanged, onClose }) {
+  const { canDo } = useAuth();
+  const [c, setC] = useState(null);
+  const [editing, setEditing] = useState(false);
+  const load = useCallback(() => api.get(`/contacts/${id}`, { skipCache: true }).then(({ data }) => setC(data))
+    .catch(() => { toast.error("Couldn't open the contact"); onClose(); }), [id, onClose]);
+  useEffect(() => { load(); }, [load]);
+  // On a phone the open card comes first (above the list); beside it from lg up.
+  if (!c) return <aside className="card p-4 text-sm text-[var(--ink-3)] order-first lg:order-last">Loading…</aside>;
+  const canEdit = canDo("customers", "edit") || canDo("architects", "edit");
+  const links = c.links || {};
+  const changed = (data) => { setC(data); onChanged(data); };
+  return (
+    <aside className="card p-4 space-y-3 order-first lg:order-last lg:sticky lg:top-4 self-start" data-testid="contact-panel">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="font-heading font-semibold text-lg truncate">{c.name}</h2>
+          <RoleChips roles={c.roles} />
+        </div>
+        <div className="flex gap-1 shrink-0">
+          {canEdit && <button className="btn-ghost text-sm" onClick={() => setEditing(true)} data-testid="contact-edit">Edit</button>}
+          <button onClick={onClose} aria-label="Close contact" className="p-1.5"><X size={16} /></button>
+        </div>
+      </div>
+      <div className="text-sm space-y-1 text-[var(--ink-2)]">
+        {c.phone && <div className="flex items-center gap-2"><Phone size={13} /><a href={`tel:${c.phone}`}>{c.phone}</a></div>}
+        {c.email && <div className="flex items-center gap-2"><Mail size={13} />{c.email}</div>}
+        {c.company && <div className="flex items-center gap-2"><Building size={13} />{c.company}</div>}
+        {(c.location || c.address) && <div className="text-xs">{[c.address, c.location].filter(Boolean).join(", ")}</div>}
+        {c.notes && <div className="text-xs whitespace-pre-line">{c.notes}</div>}
+      </div>
+      <div className="space-y-2">
+        {links.customer && (
+          <Link to={`/customers/${links.customer.public_id || links.customer.id}`} className="flex items-center justify-between rounded-lg border p-2.5 text-sm hover:bg-[var(--surface-hover)]" data-testid="contact-link-customer">
+            <span><b>Customer</b> {links.customer.code} · {links.customer.stage || "Prospect"} · {links.customer.division}</span>
+            <Link2 size={14} />
+          </Link>
+        )}
+        {links.architect && (
+          <Link to="/architects" className="flex items-center justify-between rounded-lg border p-2.5 text-sm hover:bg-[var(--surface-hover)]" data-testid="contact-link-architect">
+            <span><b>{links.architect.type || "Architect"}</b>{links.architect.firm ? ` · ${links.architect.firm}` : ""}{links.architect.assigned_to ? ` · handled by ${links.architect.assigned_to}` : ""}</span>
+            <Link2 size={14} />
+          </Link>
+        )}
+        {links.vendor && (
+          <div className="rounded-lg border p-2.5 text-sm"><b>Vendor contact</b> · {links.vendor.name || links.vendor.code}{c.vendor_title ? ` · ${c.vendor_title}` : ""}</div>
+        )}
+        {c.roles?.includes("referrer") && (
+          <div className="rounded-lg border p-2.5 text-sm"><b>Referrer</b>{c.referrer_note ? ` · ${c.referrer_note}` : ""}</div>
+        )}
+      </div>
+      <AddRole contact={c} onDone={changed} />
+      {editing && <ContactForm initial={c} onClose={() => setEditing(false)} onSaved={(data) => { setEditing(false); changed(data); }} />}
+    </aside>
+  );
+}
+
+/** Admin: give every existing customer and architect a contact card (exact phone matches only), preview first. */
+function LinkExisting({ onDone }) {
+  const [preview, setPreview] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const look = async () => {
+    setBusy(true);
+    try { setPreview((await api.get("/contacts-backfill", { skipCache: true })).data); }
+    catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't check"); }
+    finally { setBusy(false); }
+  };
+  const apply = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.post("/contacts-backfill");
+      toast.success(`${data.created} contact${data.created === 1 ? "" : "s"} made, ${data.linked} record${data.linked === 1 ? "" : "s"} linked`);
+      setPreview(null);
+      onDone();
+    } catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't link them"); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="card p-3 text-sm space-y-2" data-testid="contacts-link-existing">
+      {!preview ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[var(--ink-2)]">Customers and architects added before Contacts existed need a card once.</span>
+          <button className="btn-ghost text-sm" onClick={look} disabled={busy} data-testid="contacts-backfill-preview">{busy ? "Checking…" : "Link existing people"}</button>
+        </div>
+      ) : (
+        <>
+          <p>
+            <b>{preview.create}</b> new card{preview.create === 1 ? "" : "s"} for <b>{preview.link}</b> customer / architect record{preview.link === 1 ? "" : "s"}
+            {preview.both ? <>, of which <b>{preview.both}</b> {preview.both === 1 ? "person is" : "people are"} both a customer and an architect (same number)</> : null}.
+            Only exact phone matches are joined; nothing else changes.
+          </p>
+          {preview.check?.length > 0 && (
+            <div className="text-xs text-amber-800 bg-amber-50 rounded p-2">
+              Left for you to look at ({preview.check.length}): {preview.check.slice(0, 8).map((x) => `${x.name} (${x.why})`).join("; ")}
+            </div>
+          )}
+          <div className="flex gap-2">
+            <button className="btn-primary text-sm" onClick={apply} disabled={busy || (!preview.create && !preview.link)} data-testid="contacts-backfill-apply">{busy ? "Linking…" : "Link them"}</button>
+            <button className="btn-ghost text-sm" onClick={() => setPreview(null)}>Cancel</button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+export default function Contacts() {
+  const { canDo, user } = useAuth();
+  const { id } = useParams();
+  const nav = useNavigate();
+  const [rows, setRows] = useState([]);
+  const [q, setQ] = useState("");
+  const [role, setRole] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(() => {
+    const params = new URLSearchParams();
+    if (q.trim()) params.set("q", q.trim());
+    if (role) params.set("role", role);
+    const qs = params.toString();
+    setLoading(true);
+    return api.get(`/contacts${qs ? `?${qs}` : ""}`, { skipCache: true })
+      .then(({ data }) => setRows(data || [])).catch(() => setRows([])).finally(() => setLoading(false));
+  }, [q, role]);
+  useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [load]);
+
+  const canCreate = canDo("customers", "create") || canDo("architects", "create");
+  const open = (cid) => nav(`/contacts/${cid}`);
+  const changed = (data) => setRows((rs) => rs.map((r) => (r.id === data.id ? { ...r, ...data } : r)));
+
+  return (
+    <>
+      <Topbar title="Contacts" subtitle={`${rows.length} people`} onAdd={canCreate ? () => setAdding(true) : undefined} addLabel="New contact" />
+      <SectionTabs group="customers" />
+      <div className="px-3 sm:px-6 pb-6 grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
+        <div className="space-y-3 min-w-0">
+          {user?.role === "admin" && <LinkExisting onDone={load} />}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-3)]" />
+              <input className="input w-full pl-8" placeholder="Search name, company, email or phone" value={q}
+                     onChange={(e) => setQ(e.target.value)} data-testid="contacts-search" />
+            </div>
+            <div className="flex flex-wrap gap-1" role="group" aria-label="Role">
+              {["", "customer", "architect", "vendor", "referrer"].map((r) => (
+                <button key={r || "all"} onClick={() => setRole(r)} data-testid={`contacts-role-${r || "all"}`}
+                  className={`text-xs px-2.5 py-1 rounded-full border ${role === r ? "bg-[var(--ink)] text-white border-[var(--ink)]" : "border-[var(--border)]"}`}>
+                  {r ? ROLE_LABELS[r] : "All"}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="card divide-y" data-testid="contacts-list">
+            {!loading && rows.length === 0 && (
+              <div className="p-6 text-sm text-[var(--ink-3)] text-center">
+                No contacts {q || role ? "match" : "yet"}. Customers and architects you add get a card here by themselves.
+              </div>
+            )}
+            {rows.map((r) => (
+              <button key={r.id} onClick={() => open(r.id)} data-testid="contact-row"
+                className={`w-full text-left p-3 flex items-center justify-between gap-3 hover:bg-[var(--surface-hover)] ${r.id === id ? "bg-[var(--surface-2)]" : ""}`}>
+                <span className="min-w-0">
+                  <span className="block font-medium truncate">{r.name}</span>
+                  <span className="block text-xs text-[var(--ink-3)] truncate">{[r.phone, r.company, r.location].filter(Boolean).join(" · ")}</span>
+                </span>
+                <RoleChips roles={r.roles} />
+              </button>
+            ))}
+          </div>
+        </div>
+        {id && <ContactPanel key={id} id={id} onChanged={changed} onClose={() => nav("/contacts")} />}
+      </div>
+      {adding && <ContactForm initial={{}} onClose={() => setAdding(false)}
+                              onSaved={(data) => { setAdding(false); setRows((rs) => [data, ...rs]); open(data.id); }} />}
+    </>
+  );
+}
