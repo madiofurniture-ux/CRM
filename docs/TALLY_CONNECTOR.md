@@ -180,3 +180,35 @@ Livekeeping is a mobile view of Tally: its own connector on the Tally computer s
 Livekeeping API was found to read from or post to, so the CRM does not talk to Livekeeping. It runs its own live connector
 beside Livekeeping's, the same way: both read the same Tally, so the two never conflict. Anything the CRM puts into
 Tally appears in Livekeeping after its next sync. If Livekeeping offers a partner API later, it can be added beside this.
+
+## Wallets (bank and cash) follow Tally
+The connector also sends:
+- **Bank & cash ledgers**: every ledger under Cash-in-Hand, Bank Accounts and Bank OD A/c (setting `cash_groups`) with
+  its closing balance (`kind: cash_bank_ledgers`, stored in `tally_cash_ledgers`);
+- **Money vouchers**: Payment, Receipt and Contra vouchers for the last `days_back` days with every ledger leg
+  (`kind: money_vouchers`).
+
+On **Finance → Tally → Bank & cash ledgers → wallets** an administrator links each Tally ledger to a Cashbook wallet:
+an existing one (e.g. go-live's "B.T") or a new one named after the ledger. From then on Tally is the record for that
+wallet:
+- its **balance** is Tally's closing balance on every refresh;
+- each voucher leg on it becomes an **entry**, updated in place on re-send and removed when the voucher is cancelled:
+  a debit is money in, a credit money out; Contra (and any payment between two linked wallets) is a **Transfer**, kept
+  out of P&L; a Receipt is a customer receipt;
+- a supplier **Payment** whose bill reference matches one purchase order (its PO number, or the number of a vendor
+  invoice attached to it) is recorded **against that PO** (paid / balance on the PO, kept out of P&L because the PO is
+  the cost); other payments count as spending in P&L, under the voucher type, with Tally's party and narration in the
+  remark;
+- the CRM can't add, top up, spend from or delete in it ("record it in Tally"); money-request payouts, customer
+  receipts banked to it, split-payment collections and manufacturer-order payouts leave no CRM entry in it (Tally's
+  voucher brings the money in once). Unlinking hands the wallet back to the CRM with its entries kept.
+Vouchers that only touch unlinked ledgers are skipped (the import log says so) and come in on the next refresh after
+linking, within `days_back`. Petty-cash wallets not in Tally stay CRM-only.
+
+An installed connector picks up both kinds once its program file is updated (re-run the setup from Finance → Tally);
+its settings file needs no edit (`kinds` with the old default list is read as everything).
+
+Where: `tally_import.cash_bank_ledger` / `money_voucher` / `cash_moves`, `server._ingest_cash_bank_ledgers` /
+`_ingest_money_vouchers` / `_po_for_bills`, `GET /finance/tally/cash-ledgers`, `POST /finance/tally/cash-ledgers/link`
+(admin), `_refuse_tally_wallet`; connector `money_request` / `parse_money`; screen `components/finance/TallyWalletsPanel.jsx`.
+Tests: `backend/tests/test_tally_wallets.py`.

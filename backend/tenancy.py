@@ -87,7 +87,7 @@ LOCKED_STAGES: dict[str, list] = {
 # Collections that hold per-tenant business data and must always be scoped.
 TENANT_COLLECTIONS = {
     "visitors", "leads", "architects", "quotes", "sales", "inventory", "tasks",
-    "invoices", "meets", "meets_merge_archive", "contacts", "contact_merges", "payment_reminder_log", "feedback_requests", "petty_cash", "quote_lines", "dw_openings", "dw_surveys",
+    "invoices", "meets", "meets_merge_archive", "contacts", "contact_merges", "payment_reminder_log", "feedback_requests", "tally_cash_ledgers", "petty_cash", "quote_lines", "dw_openings", "dw_surveys",
     "projects", "payments", "stock_movements", "customers", "activities",
     "settings", "workflows", "attendance", "vendors", "floors",
     # Flows (flows.py): definitions and their run log.

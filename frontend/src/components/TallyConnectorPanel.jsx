@@ -7,6 +7,7 @@ import { toast } from "sonner";
 const KIND_LABEL = {
   stock_items: "Stock items", ledgers: "Customer ledgers", vendor_ledgers: "Supplier ledgers",
   sales_vouchers: "Sales invoices", receipts: "Receipts", purchase_vouchers: "Purchase bills",
+  cash_bank_ledgers: "Bank & cash ledgers", money_vouchers: "Payments, receipts & transfers (wallets)",
 };
 const SETUP_FILES = "/downloads/tally-connector";
 

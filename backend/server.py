@@ -7082,7 +7082,7 @@ async def record_manufacturer_payment(order_id: str, payload: ManufacturerPaymen
     if payload.wallet_id:
         book_owned = tenancy.scope({"id": payload.wallet_id}, "cashbooks", user)
         book = await db.cashbooks.find_one(book_owned, {"_id": 0})
-        if book and book.get("status") == "ACTIVE":
+        if book and book.get("status") == "ACTIVE" and not book.get("tally_ledger"):    # a Tally wallet: Tally records it
             ledger = {
                 "id": new_id(), "cashbook_id": payload.wallet_id, "type": "CASH_OUT",
                 "status": "Approved", "amount": amount, "category": "Manufacturing",
@@ -8641,6 +8641,7 @@ async def create_cashbook_entry(cashbook_id: str, payload: CashbookEntryCreate, 
     await _require_permission("cashbook", "create", user)
     owned = tenancy.scope({"id": cashbook_id}, "cashbooks", user)
     book = await db.cashbooks.find_one(owned, {"_id": 0})
+    await _refuse_tally_wallet(book)
     if not book:
         raise HTTPException(status_code=404, detail="Cashbook not found")
     if book.get("status") != "ACTIVE":
@@ -8682,6 +8683,8 @@ async def delete_cashbook_entry(entry_id: str, user: dict = Depends(get_current_
     entry = await db.cashbook_entries.find_one(owned, {"_id": 0})
     if not entry:
         raise HTTPException(status_code=404, detail="Entry not found")
+    if entry.get("source") == "tally":
+        raise HTTPException(status_code=409, detail="This entry comes from Tally: cancel the voucher in Tally instead")
     await db.cashbook_entries.delete_one(owned)
     if entry.get("customer_payment_id"):
         await db.payments.update_one(
@@ -8703,6 +8706,7 @@ async def cashbook_top_up(cashbook_id: str, payload: CashbookTopUp, user: dict =
     await _require_permission("cashbook", "create", user)
     owned = tenancy.scope({"id": cashbook_id}, "cashbooks", user)
     book = await db.cashbooks.find_one(owned, {"_id": 0})
+    await _refuse_tally_wallet(book)
     if not book:
         raise HTTPException(status_code=404, detail="Cashbook not found")
     if book.get("status") != "ACTIVE":
@@ -8724,6 +8728,7 @@ async def cashbook_expense(cashbook_id: str, payload: CashbookExpense, user: dic
     await _require_permission("cashbook", "create", user)
     owned = tenancy.scope({"id": cashbook_id}, "cashbooks", user)
     book = await db.cashbooks.find_one(owned, {"_id": 0})
+    await _refuse_tally_wallet(book)
     if not book:
         raise HTTPException(status_code=404, detail="Cashbook not found")
     if book.get("status") != "ACTIVE":
@@ -9120,10 +9125,16 @@ async def transfer_money_request(request_id: str, payload: MoneyRequestTransfer,
         "purchase_order_id": req.get("purchase_order_id", ""),
         "manufacturer_order_id": req.get("manufacturer_order_id", ""), "vendor_id": req.get("vendor_id", ""),
     }
-    tenancy.stamp(entry, "cashbook_entries", user)
-    await db.cashbook_entries.insert_one(dict(entry))
-    await db.cashbooks.update_one(book_owned, {"$inc": {"current_balance": -amount}})
-    transfer = {"cashbook_id": book["id"], "cashbook_name": book.get("book_name", ""),
+    from_tally = bool(book.get("tally_ledger"))
+    if from_tally:
+        # The wallet follows Tally: the payment comes in from Tally's own voucher, so writing it here would count it
+        # twice (docs/TALLY_CONNECTOR.md "Wallets").
+        entry["id"] = ""
+    else:
+        tenancy.stamp(entry, "cashbook_entries", user)
+        await db.cashbook_entries.insert_one(dict(entry))
+        await db.cashbooks.update_one(book_owned, {"$inc": {"current_balance": -amount}})
+    transfer = {"cashbook_id": book["id"], "cashbook_name": book.get("book_name", ""), "via_tally": from_tally,
                 "payment_mode": payload.payment_mode, "utr": utr,
                 "date": payload.date or _today(), "by": user.get("name", ""), "at": at}
     await db.money_requests.update_one(owned, {"$set": {
@@ -9448,7 +9459,8 @@ async def tally_ingest(payload: dict, x_tally_key: str = Header(default="")):
         raise HTTPException(status_code=400, detail=str(e))
     handler = {"stock_items": _ingest_stock_items, "ledgers": _ingest_ledgers,
                "sales_vouchers": _ingest_sales_vouchers, "receipts": _ingest_receipts,
-               "vendor_ledgers": _ingest_vendor_ledgers, "purchase_vouchers": _ingest_purchase_vouchers}[kind]
+               "vendor_ledgers": _ingest_vendor_ledgers, "purchase_vouchers": _ingest_purchase_vouchers,
+               "cash_bank_ledgers": _ingest_cash_bank_ledgers, "money_vouchers": _ingest_money_vouchers}[kind]
     counts = {"created": 0, "updated": 0, "skipped": 0}
     await handler(records, user, counts, errors)
     at = now_iso()
@@ -9759,6 +9771,155 @@ class TallyHeartbeat(BaseModel):
     interval_s: int = Field(default=60, ge=15, le=3600)
     tally: dict = Field(default_factory=dict)
     last_sync: dict = Field(default_factory=dict)
+
+
+# ── Wallets follow Tally (docs/TALLY_CONNECTOR.md "Wallets") ─────────────────────────────────────────────────────────
+# A Cashbook wallet linked to a Tally Cash / Bank ledger (cashbooks.tally_ledger) takes its balance from Tally and its
+# entries from Tally's Payment / Receipt / Contra vouchers; it can't be written in the CRM any more.
+async def _tally_linked_books(user: dict) -> dict:
+    """{Tally ledger name: cashbook} for this company's linked wallets."""
+    books = await db.cashbooks.find(tenancy.scope({"tally_ledger": {"$nin": ["", None]}}, "cashbooks", user),
+                                    {"_id": 0}).to_list(500)
+    return {b["tally_ledger"]: b for b in books}
+
+
+async def _ingest_cash_bank_ledgers(records: list, user: dict, counts: dict, errors: list) -> None:
+    linked = await _tally_linked_books(user)
+    now = now_iso()
+    for rec in records:
+        try:
+            await db.tally_cash_ledgers.update_one(
+                tenancy.scope({"name": rec["name"]}, "tally_cash_ledgers", user),
+                {"$set": tenancy.stamp({"name": rec["name"], "group": rec["group"], "balance": rec["balance"],
+                                        "synced_at": now}, "tally_cash_ledgers", user),
+                 "$setOnInsert": {"id": new_id()}}, upsert=True)
+            book = linked.get(rec["name"])
+            if book:
+                await db.cashbooks.update_one(tenancy.scope({"id": book["id"]}, "cashbooks", user), {"$set": {
+                    "current_balance": rec["balance"], "tally_balance": rec["balance"], "tally_synced_at": now}})
+                counts["updated"] += 1
+            else:
+                counts["skipped"] += 1               # listed on Finance → Tally to be linked to a wallet
+        except Exception as e:
+            errors.append(str(e)[:200])
+
+
+async def _po_for_bills(refs: list, user: dict) -> dict | None:
+    """The one purchase order a supplier payment's bill names point at: its PO number or a vendor invoice attached
+    to it. None when nothing, or more than one PO, matches."""
+    names = [r for r in (refs or []) if r]
+    if not names:
+        return None
+    rx = [{"$regex": f"^{re.escape(n)}$", "$options": "i"} for n in names]
+    found = await db.purchase_orders.find(tenancy.scope(
+        {"$or": [{"po_no": {"$in": names}}, *[{"vendor_invoices.invoice_no": r} for r in rx]]}, "purchase_orders", user),
+        {"_id": 0, "id": 1, "po_no": 1, "vendor_id": 1}).to_list(3)
+    return found[0] if len(found) == 1 else None
+
+
+async def _ingest_money_vouchers(records: list, user: dict, counts: dict, errors: list) -> None:
+    linked_books = await _tally_linked_books(user)
+    linked = {name: b["id"] for name, b in linked_books.items()}
+    unlinked = 0
+    for rec in records:
+        try:
+            if rec["cancelled"]:
+                gone = await db.cashbook_entries.delete_many(tenancy.scope(
+                    {"tally_key": {"$regex": f"^{re.escape(rec['guid'])}#"}}, "cashbook_entries", user))
+                counts["updated" if gone.deleted_count else "skipped"] += 1
+                continue
+            moves = ti.cash_moves(rec, linked)
+            if not moves:
+                unlinked += 1
+                counts["skipped"] += 1
+                continue
+            for mv in moves:
+                po = await _po_for_bills(mv["bill_refs"], user) if mv["type"] == "CASH_OUT" and mv["kind"] == "payment" else None
+                transfer = mv["kind"] == "contra" or mv["party_is_wallet"]
+                label = {"payment": "Payment", "receipt": "Receipt", "contra": "Transfer"}.get(mv["kind"], "Tally")
+                fields = {
+                    "cashbook_id": mv["cashbook_id"], "type": mv["type"], "amount": mv["amount"],
+                    "category": "Transfer" if transfer else ("Vendor payment" if po else
+                                                            "Customer receipt" if mv["type"] == "CASH_IN" else label),
+                    "payment_mode": "ONLINE" if "bank" in (linked_books[mv["ledger"]].get("tally_group") or "").lower()
+                    else "OTHER",
+                    "remark": " · ".join(x for x in (f"Tally {rec['voucher_type']} {rec['voucher_no']}".strip(), mv["party"],
+                                                     f"bill {', '.join(mv['bill_refs'][:3])}" if mv["bill_refs"] else "",
+                                                     rec["narration"]) if x)[:500],
+                    "entry_person": "Tally", "status": "Approved", "approved_by": "Tally",
+                    "approved_at": f"{rec['date']}T10:00:00+05:30" if rec["date"] else "", "date": rec["date"],
+                    # Transfers aren't spending; a payment against a PO is costed by the PO.
+                    "pnl_exclude": transfer, "purchase_order_id": (po or {}).get("id", ""),
+                    "vendor_id": (po or {}).get("vendor_id", ""), "source": "tally", "tally_key": mv["key"],
+                    "tally_party": mv["party"], "tally_voucher_no": rec["voucher_no"]}
+                owned = tenancy.scope({"tally_key": mv["key"]}, "cashbook_entries", user)
+                if await db.cashbook_entries.find_one(owned, {"_id": 1}):
+                    await db.cashbook_entries.update_one(owned, {"$set": fields})
+                    counts["updated"] += 1
+                else:
+                    doc = tenancy.stamp({"id": new_id(), "created_at": now_iso(), **fields}, "cashbook_entries", user)
+                    await db.cashbook_entries.insert_one(doc)
+                    counts["created"] += 1
+        except Exception as e:
+            errors.append(f"Voucher {rec.get('voucher_no') or rec.get('guid')}: {str(e)[:160]}")
+    if unlinked:
+        errors.append(f"{unlinked} voucher(s) touch only cash / bank ledgers not linked to a wallet yet: "
+                      "link them on Finance → Tally and they come in on the next refresh")
+
+
+@api.get("/finance/tally/cash-ledgers")
+async def tally_cash_ledgers(user: dict = Depends(get_current_user)):
+    """Tally's cash and bank ledgers with their balance, and the wallet each is linked to."""
+    await _require_permission("cashbook", "view", user)
+    rows = await db.tally_cash_ledgers.find(tenancy.scope({}, "tally_cash_ledgers", user), {"_id": 0}).sort("name", 1).to_list(500)
+    books = await db.cashbooks.find(tenancy.scope({}, "cashbooks", user),
+                                    {"_id": 0, "id": 1, "book_name": 1, "tally_ledger": 1, "current_balance": 1,
+                                     "status": 1}).to_list(500)
+    by_ledger = {b.get("tally_ledger"): b for b in books if b.get("tally_ledger")}
+    return {"ledgers": [{**r, "wallet": by_ledger.get(r["name"])} for r in rows],
+            "wallets": [{k: b.get(k) for k in ("id", "book_name", "tally_ledger", "status")} for b in books]}
+
+
+class TallyLedgerLink(BaseModel):
+    ledger: str = Field(min_length=1, max_length=200)
+    cashbook_id: str = ""            # "" with create=False: unlink
+    create: bool = False
+
+
+@api.post("/finance/tally/cash-ledgers/link")
+async def tally_cash_ledger_link(payload: TallyLedgerLink, user: dict = Depends(require_admin)):
+    """Link a Tally cash / bank ledger to a wallet (an existing one, or a new one named after it): from then on the
+    wallet's balance and entries come from Tally. Unlinking hands the wallet back to the CRM, entries kept."""
+    led = await db.tally_cash_ledgers.find_one(tenancy.scope({"name": payload.ledger}, "tally_cash_ledgers", user),
+                                               {"_id": 0})
+    if not led:
+        raise HTTPException(status_code=404, detail="Tally hasn't sent that ledger: refresh from Tally first")
+    await db.cashbooks.update_many(tenancy.scope({"tally_ledger": payload.ledger}, "cashbooks", user),
+                                   {"$set": {"tally_ledger": "", "tally_group": ""}})
+    if not payload.create and not payload.cashbook_id:
+        return {"unlinked": payload.ledger}
+    link = {"tally_ledger": led["name"], "tally_group": led.get("group", ""), "current_balance": led["balance"],
+            "tally_balance": led["balance"], "tally_synced_at": led.get("synced_at", "")}
+    if payload.create:
+        book = tenancy.stamp({"id": new_id(), "created_at": now_iso(), "book_name": led["name"][:80],
+                              "description": f"Tally {led.get('group') or 'ledger'}", "assigned_users": [],
+                              "initial_balance": led["balance"], "status": "ACTIVE", "project_id": "",
+                              "imprest_limit": 0, "strict_overdraft": False, **link}, "cashbooks", user)
+        await db.cashbooks.insert_one(dict(book))
+        book.pop("_id", None)
+        return book
+    owned = tenancy.scope({"id": payload.cashbook_id}, "cashbooks", user)
+    if not (await db.cashbooks.update_one(owned, {"$set": link})).matched_count:
+        raise HTTPException(status_code=404, detail="Wallet not found")
+    return await db.cashbooks.find_one(owned, {"_id": 0})
+
+
+async def _refuse_tally_wallet(book: dict) -> None:
+    """A wallet that follows Tally is written only by Tally: an entry typed here would be counted twice."""
+    if book and book.get("tally_ledger"):
+        raise HTTPException(status_code=409, detail=(
+            f"“{book.get('book_name', 'This wallet')}” follows Tally ledger “{book['tally_ledger']}”: record the "
+            "payment in Tally and it comes in on the next refresh"))
 
 
 @api.post("/tally/heartbeat")
@@ -16125,8 +16286,9 @@ async def _wallet_for_receipt(doc: dict, user: dict) -> dict | None:
 
 async def _bank_receipt(doc: dict, book: dict | None, user: dict) -> None:
     """Bank a saved receipt in its wallet: one Cashbook entry, linked both ways
-    (payments.cashbook_entry_id ↔ cashbook_entries.customer_payment_id)."""
-    if not book:
+    (payments.cashbook_entry_id ↔ cashbook_entries.customer_payment_id). A wallet that follows Tally gets the money
+    from Tally's own receipt instead."""
+    if not book or book.get("tally_ledger"):
         return
     out = doc.get("direction") in ("Out", "Refund")
     amount = lc.money(doc.get("amount"))
@@ -16284,7 +16446,7 @@ async def create_split_payment(payload: SplitPaymentCreate, user: dict = Depends
     if other_amount > 0 and wallet_id:
         owned = tenancy.scope({"id": wallet_id}, "cashbooks", user)
         book = await db.cashbooks.find_one(owned, {"_id": 0})
-        if book and book.get("status") == "ACTIVE":
+        if book and book.get("status") == "ACTIVE" and not book.get("tally_ledger"):    # a Tally wallet: Tally records it
             entry = {
                 "id": new_id(), "cashbook_id": wallet_id, "type": "CASH_IN",
                 "status": "Approved", "amount": other_amount,
