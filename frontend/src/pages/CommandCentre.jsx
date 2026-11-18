@@ -141,10 +141,16 @@ export default function CommandCentre() {
           title={`${greeting(now.getHours())}, ${user?.name || "there"}`}
           subtitle={`${tenant?.name || "Your business"} at a glance: pipeline, projects and what needs you today.`}
           actions={
-            <SecondaryButton onClick={load} disabled={loading} aria-label="Refresh">
-              <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
-              {updatedAt ? `Updated ${updatedAt.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}` : "Refresh"}
-            </SecondaryButton>
+            <div className="flex items-center gap-2">
+              {canAccess(["leads", "quotes", "visitors"]) && (
+                <Link to="/sales-dashboard" className="text-sm text-[var(--color-primary)] hover:underline" data-testid="home-sales-dashboard">
+                  Sales dashboard →</Link>
+              )}
+              <SecondaryButton onClick={load} disabled={loading} aria-label="Refresh">
+                <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
+                {updatedAt ? `Updated ${updatedAt.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}` : "Refresh"}
+              </SecondaryButton>
+            </div>
           }
         />
         <DivisionStrip />

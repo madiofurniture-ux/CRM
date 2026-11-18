@@ -22,6 +22,7 @@ import { UI_THEME, UI_SHELL } from "@/lib/featureFlags";
 // on, which is most of what made the very first load feel slow.
 import Login from "@/pages/Login";
 const CommandCentre = lazy(() => import("@/pages/CommandCentre"));
+const SalesDashboard = lazy(() => import("@/pages/SalesDashboard"));
 const AccountsHome = lazy(() => import("@/pages/AccountsHome"));
 const Pipeline = lazy(() => import("@/pages/Pipeline"));
 const Quotes = lazy(() => import("@/pages/Quotes"));
@@ -157,7 +158,9 @@ function Home() {
   }
   const money = canAccess(["invoice-gen", "cashbook"]);
   const accountsDesk = money && (!canAccess("dashboard") || (!canAccess("leads") && !canAccess("quotes")));
-  return accountsDesk ? <AccountsHome /> : <CommandCentre />;
+  if (accountsDesk) return <AccountsHome />;
+  // Sales staff land on their own sales figures (docs/SALES_DASHBOARD.md); the company view stays at /overview.
+  return isSalesPerson(user, canAccess) ? <SalesDashboard /> : <CommandCentre />;
 }
 
 function App() {
@@ -200,6 +203,7 @@ function App() {
               </ProtectedRoute>
             }
           />
+          <Route path="/sales-dashboard" element={<ProtectedRoute page={["leads", "quotes", "visitors"]}><Layout><SalesDashboard /></Layout></ProtectedRoute>} />
           <Route path="/accounts" element={<ProtectedRoute page={["invoice-gen", "cashbook"]}><Layout><AccountsHome /></Layout></ProtectedRoute>} />
           <Route
             path="/overview"

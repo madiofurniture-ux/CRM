@@ -35,7 +35,7 @@ afterEach(() => {
 test("a landing route sends a Dashboard-less person to the first page they can open", async () => {
   mockAccess = (p) => (Array.isArray(p) ? p : [p]).includes("quotes"); // no dashboard, no leads, but quotes yes
   await mount({ page: "dashboard", landing: true });
-  expect(navigateTo).toBe("/quotes");
+  expect(navigateTo).toBe("/sales-dashboard");   // their own sales figures come first (docs/SALES_DASHBOARD.md)
 });
 
 test("a non-landing route still shows No access, never a redirect", async () => {
@@ -78,5 +78,5 @@ test("an explicit launch page no longer open to them is dropped, not a dead end"
   mockUser = { role: "user", role_id: "r1", landing_page: "payroll" }; // their Role lost Payroll
   mockAccess = (p) => (Array.isArray(p) ? p : [p]).includes("quotes"); // dashboard still blocked too
   await mount({ page: "dashboard", landing: true });
-  expect(navigateTo).toBe("/quotes"); // falls back to firstAccessiblePath, same as having no launch page set
+  expect(navigateTo).toBe("/sales-dashboard"); // falls back to firstAccessiblePath, same as having no launch page set
 });
