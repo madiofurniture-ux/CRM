@@ -12,6 +12,11 @@ import ErrorState from "@/components/ErrorState";
 import EmptyState from "@/components/EmptyState";
 import { Skeleton } from "@/components/ui/skeleton";
 
+// The day types payroll reads from attendance (docs/ATTENDANCE.md "Attendance and salary").
+const DAY_LABEL = { Present: "Present", Late: "Late", HalfDay: "Half day", MissedCheckout: "Missed check-out (½)",
+  Overtime: "Overtime", Leave: "Paid leave", LOP: "Loss of pay", Holiday: "Holiday", WeeklyOff: "Weekly off",
+  "Before start": "Before joining", "Not yet": "Still to come" };
+
 // PAYROLL_STATUSES in backend/models_hr.py — this IS the full enum, no
 // backend-supported status beyond these three.
 const STATUS_TONE = { Draft: "warning", Approved: "primary", Paid: "success" };
@@ -490,6 +495,13 @@ function Payslip({ r, name, onClose }) {
           <div><div className="text-[10px] uppercase text-[var(--color-text-muted)]">LOP days</div><div className="font-mono">{r.lop_days ?? "—"}</div></div>
           <div><div className="text-[10px] uppercase text-[var(--color-text-muted)]">Status</div><div>{r.status}</div></div>
         </div>
+        {r.attendance_breakdown && Object.keys(r.attendance_breakdown).length > 0 && (
+          <div className="flex flex-wrap gap-1.5 text-xs mb-6" data-testid="payslip-days">
+            {Object.entries(r.attendance_breakdown).map(([k, n]) => (
+              <span key={k} className="px-2 py-0.5 rounded bg-[var(--color-surface-muted)]">{DAY_LABEL[k] || k}: <b>{n}</b></span>
+            ))}
+          </div>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 text-sm mb-6">
           <div>
             <div className="font-semibold mb-1">Earnings</div>
