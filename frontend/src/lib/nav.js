@@ -24,6 +24,7 @@ export const NAV = [
     to: "/start", label: "Start here", icon: Compass, pinned: true },
   { app: "overview", id: "dashboard", to: "/", label: "Dashboard", icon: LayoutDashboard, pinned: true },
   { app: "overview", id: "analytics", to: "/analytics", label: "Analytics", icon: BarChart3, pinned: true },
+  { app: "overview", id: "sales-dashboard", perm: ["leads", "quotes", "visitors"], to: "/sales-dashboard", label: "Sales Dashboard", icon: TrendingUp },
   { app: "overview", id: "sales-tracker", perm: "analytics", to: "/sales-tracker", label: "Sales Tracker", icon: TrendingUp, pinned: true },
   { app: "overview", id: "alerts", to: "/alerts", label: "Follow-Up Alerts", icon: Bell, pinned: true },
   { app: "overview", id: "approvals", to: "/items-to-approve", label: "Items to Approve", icon: CheckCircle2, pinned: true },
