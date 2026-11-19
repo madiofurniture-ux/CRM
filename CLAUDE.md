@@ -221,8 +221,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
     builder (quotes go through the normal quote APIs), and `shortlist` on
     leads / visitors (server-owned, `/shortlist/{lead|visitor}/{id}`).
   See `docs/VENDOR_CATALOGUES.md`.
-- "Save view" presets are off Leads and Customers (column filters cover
-  them); `/saved-views` stays in the API, unused by the UI.
+- List views (`docs/LIST_VIEWS.md`): Leads and Customers have a Lightning-style view switcher
+  (`components/ListViewPicker.jsx`, `hooks/useListViews.js`): built-ins Recently viewed (`/recent-views`,
+  `recent_views`), My open leads / Open customers / Balance due, All; saved views (`/saved-views`: filters +
+  `layout` table|board; only an admin shares) and a table / Kanban toggle (Customers' board by workflow stage).
 - Reminders: tasks carry `due_time` + `remind_minutes`, meetings
   `remind_minutes` (default 15); `GET /reminders` lists the signed-in
   person's timed tasks/meetings (yesterday–tomorrow) and `ReminderCenter`

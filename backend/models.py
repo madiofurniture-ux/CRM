@@ -2350,7 +2350,13 @@ class SavedViewBase(BaseModel):
     entity: str                    # "leads" / "customers" / ... — matches the frontend page's own key
     name: str
     filters: dict = Field(default_factory=dict)   # opaque — replayed as-is into the page's filter state
-    shared: bool = False           # visible to the whole tenant, not just the creator
+    shared: bool = False           # visible to the whole tenant, not just the creator (only an admin may share)
+    layout: str = "table"          # "table" / "board" — how the list view opens (docs/LIST_VIEWS.md)
+
+    @field_validator("layout", mode="before")
+    @classmethod
+    def _known_layout(cls, v):
+        return v if v in ("table", "board") else "table"
 
 
 class SavedViewCreate(SavedViewBase):
@@ -2360,6 +2366,35 @@ class SavedViewCreate(SavedViewBase):
         if not str(v or "").strip():
             raise ValueError("Name is required")
         return v
+
+
+class SavedViewUpdate(BaseModel):
+    """Rename, re-share, change the layout or overwrite the filters of a saved list view; unset fields stay."""
+    model_config = ConfigDict(extra="ignore")
+    name: Optional[str] = None
+    filters: Optional[dict] = None
+    shared: Optional[bool] = None
+    layout: Optional[str] = None
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, v):
+        if v is not None and not str(v).strip():
+            raise ValueError("Name is required")
+        return v
+
+    @field_validator("layout")
+    @classmethod
+    def _known_layout(cls, v):
+        if v is not None and v not in ("table", "board"):
+            raise ValueError("Layout is table or board")
+        return v
+
+
+class RecentViewCreate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    entity: str
+    record_id: str
 
 
 class SavedView(SavedViewBase):

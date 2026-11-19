@@ -130,7 +130,7 @@ from models import (
     CashbookTxnCreate, CashbookTxn,
     ProjectCreate, ProjectUpdate, ProjectStageUpdate, Project,
     TeamCreate, Team, RoleCreate, Role,
-    SavedViewCreate, CustomFieldDefCreate, CustomFieldDefUpdate,
+    SavedViewCreate, SavedViewUpdate, RecentViewCreate, CustomFieldDefCreate, CustomFieldDefUpdate,
     SplitPaymentCreate, PrivacyPinSet, PrivacyPinVerify, normalize_settlement, mask_settlement,
     normalize_remarks_history,
     ProjectDailyLogCreate,
@@ -17001,21 +17001,47 @@ async def delete_record_contact(item_id: str, user: dict = Depends(get_current_u
     return {"ok": True}
 
 
-# ------- Saved views: per-user or shared filter presets on a list page.
-# Personal convenience, not a governed business entity — no Role-matrix
-# permission check, any authenticated user can save/read their own +
-# shared views for their tenant. -------
+# ------- List views (docs/LIST_VIEWS.md): saved views are per-user or shared filter presets on a list page
+# (Leads, Customers), replayed by the screen; "Recently viewed" is the records a person opened lately.
+# Personal convenience, not a governed business entity — no Role-matrix permission check: a saved view holds
+# only filter settings, and a recent view only record ids the screen matches against the rows that person's own
+# list already returned, so neither shows anyone a record they could not read. Sharing a view with the whole
+# company is for an administrator, so the picker doesn't fill up with everyone's stray presets. -------
+RECENT_VIEW_ENTITIES = {"leads", "customers"}
+RECENT_VIEWS_KEPT = 50          # per person per list; Lightning's "Recently viewed" is a short list too
+
+
+def _may_share_views(user: dict) -> bool:
+    return user.get("role") == "admin"
+
+
+def _own_view(item_id: str, user: dict) -> dict:
+    """The saved view this person may change: their own, or (an admin) any in the company. Scoped by the caller."""
+    q = {"id": item_id}
+    if user.get("role") != "admin":
+        q["created_by_id"] = user.get("id")
+    return q
+
+
 @api.get("/saved-views")
 async def list_saved_views(entity: str, user: dict = Depends(get_current_user)):
     q = tenancy.scope({"entity": entity, "$or": [
         {"created_by_id": user.get("id")}, {"shared": True},
     ]}, "saved_views", user)
-    return await db.saved_views.find(q, {"_id": 0}).sort("created_at", -1).to_list(200)
+    rows = await db.saved_views.find(q, {"_id": 0}).sort("created_at", -1).to_list(200)
+    for r in rows:
+        r.setdefault("layout", "table")
+        r["mine"] = r.get("created_by_id") == user.get("id")
+        r["can_edit"] = r["mine"] or user.get("role") == "admin"
+    return rows
 
 
 @api.post("/saved-views")
 async def create_saved_view(payload: SavedViewCreate, user: dict = Depends(get_current_user)):
     doc = payload.model_dump()
+    if doc.get("shared") and not _may_share_views(user):
+        raise HTTPException(status_code=403, detail="Only an administrator can share a list view with everyone")
+    doc["name"] = doc["name"].strip()[:80]
     doc["id"] = new_id()
     doc["created_by"] = user.get("name") or user.get("username") or ""
     doc["created_by_id"] = user.get("id")
@@ -17023,18 +17049,73 @@ async def create_saved_view(payload: SavedViewCreate, user: dict = Depends(get_c
     tenancy.stamp(doc, "saved_views", user)
     await db.saved_views.insert_one(dict(doc))
     doc.pop("_id", None)
+    doc.update(mine=True, can_edit=True)
+    return doc
+
+
+@api.put("/saved-views/{item_id}")
+async def update_saved_view(item_id: str, payload: SavedViewUpdate, user: dict = Depends(get_current_user)):
+    changes = {k: v for k, v in payload.model_dump().items() if v is not None}
+    if "shared" in changes and not _may_share_views(user):
+        raise HTTPException(status_code=403, detail="Only an administrator can share a list view with everyone")
+    if "name" in changes:
+        changes["name"] = changes["name"].strip()[:80]
+    owned = tenancy.scope(_own_view(item_id, user), "saved_views", user)
+    if not await db.saved_views.find_one(owned, {"_id": 0, "id": 1}):
+        raise HTTPException(status_code=404, detail="Not found")
+    if changes:
+        changes["updated_at"] = now_iso()
+        await db.saved_views.update_one(owned, {"$set": changes})
+    doc = await db.saved_views.find_one(owned, {"_id": 0})
+    doc.setdefault("layout", "table")
+    doc["mine"] = doc.get("created_by_id") == user.get("id")
+    doc["can_edit"] = True
     return doc
 
 
 @api.delete("/saved-views/{item_id}")
 async def delete_saved_view(item_id: str, user: dict = Depends(get_current_user)):
-    owned = tenancy.scope({"id": item_id}, "saved_views", user)
-    if user.get("role") != "admin":
-        owned["created_by_id"] = user.get("id")
+    owned = tenancy.scope(_own_view(item_id, user), "saved_views", user)
     res = await db.saved_views.delete_one(owned)
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Not found")
     return {"ok": True}
+
+
+@api.get("/recent-views")
+async def list_recent_views(entity: str, user: dict = Depends(get_current_user)):
+    """The records of one list this person opened lately, newest first: [{record_id, viewed_at}]."""
+    if entity not in RECENT_VIEW_ENTITIES:
+        return []
+    q = tenancy.scope({"entity": entity, "user_id": user.get("id")}, "recent_views", user)
+    return await db.recent_views.find(q, {"_id": 0, "record_id": 1, "viewed_at": 1}) \
+        .sort("viewed_at", -1).to_list(RECENT_VIEWS_KEPT)
+
+
+@api.post("/recent-views")
+async def record_recent_view(payload: RecentViewCreate, user: dict = Depends(get_current_user)):
+    """Note that this person opened a record. Opening it again moves it to the top; the oldest beyond
+    RECENT_VIEWS_KEPT are dropped."""
+    if payload.entity not in RECENT_VIEW_ENTITIES:
+        raise HTTPException(status_code=400, detail="Unknown list")
+    record_id = str(payload.record_id or "").strip()[:80]
+    if not record_id:
+        raise HTTPException(status_code=400, detail="record_id is required")
+    key = tenancy.scope({"entity": payload.entity, "user_id": user.get("id"), "record_id": record_id},
+                        "recent_views", user)
+    if not tenancy.tenant_of(user):            # fail closed: never write a view for no company
+        raise HTTPException(status_code=403, detail="No company")
+    viewed_at = now_iso()
+    await db.recent_views.update_one(key, {"$set": {"viewed_at": viewed_at},
+                                           "$setOnInsert": {"id": new_id()}}, upsert=True)
+    mine = tenancy.scope({"entity": payload.entity, "user_id": user.get("id")}, "recent_views", user)
+    stale = await db.recent_views.find(mine, {"_id": 0, "id": 1}).sort("viewed_at", -1) \
+        .skip(RECENT_VIEWS_KEPT).to_list(500)
+    if stale:
+        drop = tenancy.scope({"entity": payload.entity, "user_id": user.get("id"),
+                              "id": {"$in": [s["id"] for s in stale]}}, "recent_views", user)
+        await db.recent_views.delete_many(drop)
+    return {"ok": True, "record_id": record_id, "viewed_at": viewed_at}
 
 
 # ------- Custom field definitions: admin-configurable extra fields per

@@ -42,6 +42,11 @@ export default function CustomerPage() {
       .catch((e) => setError(e?.response?.status === 404 ? "missing" : e?.response?.status === 403 ? "unauthorized" : "error"));
   }, [id]);
   useEffect(() => { setData(null); load(); }, [load]);
+  // Opening the customer page puts the customer at the top of Customers → "Recently viewed" (docs/LIST_VIEWS.md).
+  const viewedId = data?.customer?.id;
+  useEffect(() => {
+    if (viewedId) api.post("/recent-views", { entity: "customers", record_id: viewedId }).catch(() => {});
+  }, [viewedId]);
 
   const tabs = useMemo(() => TABS.filter((t) => ALWAYS.has(t) || (data?.records?.[t] || []).length), [data]);
 

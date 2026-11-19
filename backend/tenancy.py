@@ -115,7 +115,7 @@ TENANT_COLLECTIONS = {
     # Money requests (expenses.py / server.py "MONEY REQUESTS").
     "money_requests",
     "cashbooks", "cashbook_entries", "agent_tasks", "agent_conversations",
-    "record_contacts", "saved_views", "custom_field_defs", "finance_payments",
+    "record_contacts", "saved_views", "recent_views", "custom_field_defs", "finance_payments",
     "project_daily_logs", "business_profiles", "purchase_orders",
     "sites", "cashbook_transactions", "manufacturer_orders", "documents",
     "discussions", "whatsapp_messages", "whatsapp_numbers", "whatsapp_conversations", "form_configs",
