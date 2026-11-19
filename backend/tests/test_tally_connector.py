@@ -129,3 +129,36 @@ def test_settings_validation(tmp_path):
     p.write_text("[connector]\ncrm_url = https://madio-crm-api.onrender.com\nconnector_key = \n")
     with pytest.raises(SystemExit, match="connector_key"):
         tc.load_settings(p)
+
+
+def test_tally_answers_with_odd_text_are_still_read():
+    raw = '﻿<ENVELOPE><LEDGER NAME="ZZ M&M Traders"><NAME>ZZ M&M Traders</NAME><PARENT>Sundry Debtors</PARENT>' \
+          '<CLOSINGBALANCE>-100.00</CLOSINGBALANCE><ADDRESS>Plot 4\x04 &#4; Kondapur￾</ADDRESS></LEDGER></ENVELOPE>'
+    led = tc.parse_ledgers(ET.fromstring(tc.clean_xml(raw)))[0]
+    assert led["name"] == "ZZ M&M Traders" and led["closing_balance"] == 100.0 and "Kondapur" in led["address"]
+    assert tc.clean_xml("&amp; &lt; &#8377; &#x20B9;") == "&amp; &lt; &#8377; &#x20B9;"         # real entities kept
+
+
+def test_an_unreadable_answer_names_the_request_and_the_spot(monkeypatch):
+    class Resp:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return b"<ENVELOPE><VOUCHER><NARRATION>ok</NARRATION><BAD <<</VOUCHER></ENVELOPE>"
+    monkeypatch.setattr(tc.urllib.request, "urlopen", lambda req, timeout=120: Resp())
+    with pytest.raises(RuntimeError, match=r"MadioCrmVouchers: Tally's answer isn't readable at line 1, column \d+"):
+        tc.ask_tally("http://localhost:9000", "<ENVELOPE><HEADER><ID>MadioCrmVouchers</ID></HEADER></ENVELOPE>")
+
+
+def test_one_kind_failing_does_not_stop_the_others(monkeypatch):
+    def ask(url, body, timeout=120):
+        if "<ID>MadioCrmVouchers</ID>" in body:
+            raise RuntimeError("MadioCrmVouchers: Tally's answer isn't readable at line 1, column 9")
+        return _root(LEDGER_XML if "MadioCrmDebtors" in body else STOCK_XML)
+    sent = []
+    monkeypatch.setattr(tc, "ask_tally", ask)
+    monkeypatch.setattr(tc, "send", lambda settings, kind, items: sent.append(kind) or [{"created": len(items)}])
+    settings = {"crm_url": "https://x", "connector_key": "mtc_x", "tally_url": "http://localhost:9000", "company": "",
+                "days_back": 45, "kinds": ["stock_items", "sales_vouchers", "receipts", "ledgers"],
+                "debtor_group": "Sundry Debtors"}
+    out = tc.refresh(settings)
+    assert sent == ["stock_items", "ledgers"] and "line 1, column 9" in out["failed"]["sales_vouchers"]

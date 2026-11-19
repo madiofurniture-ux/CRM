@@ -50,7 +50,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "2.0"
+VERSION = "2.1"
 HERE = Path(__file__).resolve().parent
 BATCH = 500
 ALL_KINDS = "stock_items,ledgers,sales_vouchers,receipts,vendor_ledgers,purchase_vouchers,cash_bank_ledgers,money_vouchers"
@@ -199,9 +199,17 @@ _BAD_REFS = re.compile(r"&#(?:x0*[0-8bcef]|x0*1[0-9a-f]|0*[0-8]|0*1[1-2]|0*1[4-9
 _BAD_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
+_NON_XML = re.compile("[\ufffe\uffff\ud800-\udfff]")
+# An "&" that doesn't start an entity (a company called "M&M" in a narration, typed straight into Tally).
+_BARE_AMP = re.compile(r"&(?!(?:#\d+|#x[0-9a-fA-F]+|[A-Za-z][\w.-]*);)")
+
+
 def clean_xml(text: str) -> str:
-    """Tally sometimes emits control characters XML parsers reject."""
-    return _BAD_CHARS.sub("", _BAD_REFS.sub("", text))
+    """Make Tally's answer readable XML: drop anything before the first tag (a byte-order mark, stray bytes), control
+    characters and their numeric references, characters XML doesn't allow, and escape a bare "&"."""
+    start = text.find("<")
+    text = text[start:] if start > 0 else text
+    return _BARE_AMP.sub("&amp;", _NON_XML.sub("", _BAD_CHARS.sub("", _BAD_REFS.sub("", text))))
 
 
 def ask_tally(tally_url: str, body: str, timeout: int = 120) -> ET.Element:
@@ -215,7 +223,16 @@ def ask_tally(tally_url: str, body: str, timeout: int = 120) -> ET.Element:
             break
         except UnicodeDecodeError:
             continue
-    root = ET.fromstring(clean_xml(text))
+    cleaned = clean_xml(text)
+    try:
+        root = ET.fromstring(cleaned)
+    except ET.ParseError as e:
+        # Say which request and show the bad spot, so it can be found in Tally (a ledger or voucher with odd text).
+        line, col = getattr(e, "position", (1, 0))
+        row = cleaned.splitlines()[line - 1] if cleaned.splitlines() else ""
+        what = (re.search(r"<ID>([^<]+)</ID>", body) or [None, "Tally"])[1]
+        raise RuntimeError(f"{what}: Tally's answer isn't readable at line {line}, column {col}: "
+                           f"{row[max(0, col - 40):col + 40]!r}") from None
     err = root.find(".//LINEERROR")
     if err is not None and (err.text or "").strip():
         raise RuntimeError(f"Tally said: {err.text.strip()}")
@@ -487,32 +504,48 @@ def refresh(settings: dict, days: int | None = None, push: bool = True) -> dict:
     kinds = settings["kinds"]
     today = date.today()
     since = today - timedelta(days=days or settings["days_back"])
+    failed: dict = {}
+
+    def step(name: str, fn) -> None:
+        """One kind at a time: a kind Tally can't answer is reported, and the others still come across."""
+        try:
+            fn()
+        except Exception as e:
+            log.error("%s failed: %s", name, e)
+            failed[name] = str(e)[:200]
+
     if "stock_items" in kinds:
-        items = parse_stock_items(ask_tally(url, stock_items_request(company)))
-        summary["stock_items"] = send(settings, "stock_items", items)
+        step("stock_items", lambda: summary.__setitem__(
+            "stock_items", send(settings, "stock_items", parse_stock_items(ask_tally(url, stock_items_request(company))))))
     if "ledgers" in kinds:
-        ledgers = parse_ledgers(ask_tally(url, ledgers_request(company, settings["debtor_group"])))
-        summary["ledgers"] = send(settings, "ledgers", ledgers)
+        step("ledgers", lambda: summary.__setitem__("ledgers", send(settings, "ledgers", parse_ledgers(
+            ask_tally(url, ledgers_request(company, settings["debtor_group"]))))))
     if "vendor_ledgers" in kinds:
-        creditors = parse_ledgers(ask_tally(url, ledgers_request(company, settings["creditor_group"])))
-        summary["vendor_ledgers"] = send(settings, "vendor_ledgers", creditors)
+        step("vendor_ledgers", lambda: summary.__setitem__("vendor_ledgers", send(settings, "vendor_ledgers", parse_ledgers(
+            ask_tally(url, ledgers_request(company, settings["creditor_group"]))))))
     if "sales_vouchers" in kinds or "receipts" in kinds:
-        sales, receipts = parse_vouchers(ask_tally(url, vouchers_request(company, since, today)))
-        if "sales_vouchers" in kinds:
-            summary["sales_vouchers"] = send(settings, "sales_vouchers", sales)
-        if "receipts" in kinds:
-            summary["receipts"] = send(settings, "receipts", receipts)
+        def vouchers():
+            sales, receipts = parse_vouchers(ask_tally(url, vouchers_request(company, since, today)))
+            if "sales_vouchers" in kinds:
+                summary["sales_vouchers"] = send(settings, "sales_vouchers", sales)
+            if "receipts" in kinds:
+                summary["receipts"] = send(settings, "receipts", receipts)
+        step("sales_vouchers", vouchers)
     if "purchase_vouchers" in kinds:
-        purchases = parse_purchases(ask_tally(url, purchases_request(company, since, today)))
-        summary["purchase_vouchers"] = send(settings, "purchase_vouchers", purchases)
+        step("purchase_vouchers", lambda: summary.__setitem__("purchase_vouchers", send(
+            settings, "purchase_vouchers", parse_purchases(ask_tally(url, purchases_request(company, since, today))))))
     if "cash_bank_ledgers" in kinds:
-        books = []
-        for group in settings.get("cash_groups") or []:
-            books += parse_ledgers(ask_tally(url, ledgers_request(company, group)))
-        summary["cash_bank_ledgers"] = send(settings, "cash_bank_ledgers", books)
+        def books():
+            rows = []
+            for group in settings.get("cash_groups") or []:
+                rows += parse_ledgers(ask_tally(url, ledgers_request(company, group)))
+            summary["cash_bank_ledgers"] = send(settings, "cash_bank_ledgers", rows)
+        step("cash_bank_ledgers", books)
     if "money_vouchers" in kinds:
-        money = parse_money(ask_tally(url, money_request(company, since, today)))
-        summary["money_vouchers"] = send(settings, "money_vouchers", money)
+        step("money_vouchers", lambda: summary.__setitem__("money_vouchers", send(
+            settings, "money_vouchers", parse_money(ask_tally(url, money_request(company, since, today))))))
+    if failed:
+        summary["failed"] = failed
     return summary
 
 
@@ -520,6 +553,10 @@ def log_summary(summary: dict) -> None:
     for kind, results in summary.items():
         if kind == "pushed":
             log.info("To Tally: %s sent, %s failed", results.get("sent"), results.get("failed"))
+            continue
+        if kind == "failed":
+            for name, err in results.items():
+                log.warning("%s not read from Tally: %s", name, err)
             continue
         for r in results:
             log.info("%s: %s new, %s updated, %s skipped, %s errors", kind, r.get("created"),
@@ -581,8 +618,12 @@ def live(settings: dict, max_cycles: int | None = None, sleep=time.sleep) -> int
                     what = "full" if full_due else "changes"
                     last_try = started
                     try:
-                        log_summary(refresh(settings, days=None if full_due else settings["live_days"], push=False))
-                        last_sync = {"at": _now_iso(), "ok": True, "what": what}
+                        summary = refresh(settings, days=None if full_due else settings["live_days"], push=False)
+                        log_summary(summary)
+                        failed = summary.get("failed") or {}
+                        last_sync = {"at": _now_iso(), "ok": not failed, "what": what}
+                        if failed:                       # the rest came across; say which kind didn't, and why
+                            last_sync["error"] = "; ".join(f"{k}: {v}" for k, v in failed.items())[:300]
                         last_ids = ids
                         if full_due:
                             last_full = started
