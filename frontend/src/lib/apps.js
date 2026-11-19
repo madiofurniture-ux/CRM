@@ -12,7 +12,7 @@ export const APPS = [
     tabs: ["dashboard", "visitors", "leads", "store-walk", "quotes", "sales", "contacts", "catalogues", "daily-planner",
            "start-here"] },
   { id: "finance", label: "Finance", blurb: "Money, invoices and P&L", color: "#2E6E73",
-    tabs: ["outstanding", "invoice-gen", "finance-payments", "expenses", "cashbook", "pnl", "project-pnl", "incentives", "petty"] },
+    tabs: ["outstanding", "invoice-gen", "finance-payments", "expenses", "cashbook", "tally", "pnl", "project-pnl", "incentives", "petty"] },
   { id: "service", label: "Delivery", blurb: "Projects, surveys and service", color: "#3BA755",
     tabs: ["sales", "delivery-challans", "projects", "dwsurvey", "service", "feedback", "outstanding", "daily-planner", "contacts"] },
   { id: "stock", label: "Stock", blurb: "Inventory and purchasing", color: "#8A5A3B",
@@ -36,7 +36,7 @@ export const OBJECT_COLOR = {
   inventory: "#8A5A3B", "stock-ledger": "#8A5A3B", "purchase-orders": "#A86B32", "goods-receipts": "#A86B32", "stock-counts": "#8A5A3B", "manufacturer-orders": "#A86B32",
   "inv-analytics": "#8A5A3B",
   "invoice-gen": "#2E6E73", "finance-payments": "#2E6E73", expenses: "#2E6E73", cashbook: "#2E6E73",
-  pnl: "#2E6E73", "project-pnl": "#2E6E73", incentives: "#2E6E73", petty: "#2E6E73",
+  tally: "#2E6E73", pnl: "#2E6E73", "project-pnl": "#2E6E73", incentives: "#2E6E73", petty: "#2E6E73",
   attendance: "#C98A1B", payroll: "#C98A1B", discussions: "#C98A1B",
   roles: "#706E6B", workflows: "#706E6B", flows: "#706E6B", forms: "#706E6B", "data-centre": "#706E6B", "audit-trail": "#706E6B",
   "go-live": "#706E6B",
@@ -83,7 +83,7 @@ const EXTRA_ROUTES = [
   ["/customers/", "customers"], ["/contacts/", "contacts"], ["/architect-studio/", "architect-studio"], ["/projects/", "projects"], ["/quotes/ws/", "quotes"],
   ["/quotes/builder", "quote-builder"], ["/admin/master-data", "data-centre"], ["/admin/business", "data-centre"],
   ["/admin/custom-fields", "data-centre"], ["/admin/teams", "roles"], ["/admin/roles-permissions", "roles"],
-  ["/admin/data-health", "data-centre"], ["/admin/financial-year", "data-centre"], ["/finance/tally", "cashbook"],
+  ["/admin/data-health", "data-centre"], ["/admin/financial-year", "data-centre"],
   ["/approvals", "expenses"], ["/scan/", "store-walk"],
 ];
 
