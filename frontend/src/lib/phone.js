@@ -33,19 +33,40 @@ export function formatIndianPhone(digits) {
   return VALID_10.test(s) ? `+91 ${s.slice(0, 5)} ${s.slice(5)}` : s;
 }
 
-// Common country codes for the Leads phone field. "+91" (India) is the
-// default everywhere this list is offered. An "Other" option lets a rep
-// type a code this list doesn't carry.
+// Country codes offered beside every phone number (components/PhoneField.jsx). "+91" (India) is the default; a
+// stored code that isn't listed is still shown. Gulf and neighbouring countries first: where MADIO's NRI customers are.
 export const COUNTRY_CODES = [
   { code: "+91", label: "+91 India" },
-  { code: "+1", label: "+1 US/Canada" },
-  { code: "+44", label: "+44 UK" },
   { code: "+971", label: "+971 UAE" },
   { code: "+966", label: "+966 Saudi Arabia" },
-  { code: "+65", label: "+65 Singapore" },
+  { code: "+974", label: "+974 Qatar" },
+  { code: "+968", label: "+968 Oman" },
+  { code: "+965", label: "+965 Kuwait" },
+  { code: "+973", label: "+973 Bahrain" },
+  { code: "+1", label: "+1 US/Canada" },
+  { code: "+44", label: "+44 UK" },
   { code: "+61", label: "+61 Australia" },
+  { code: "+64", label: "+64 New Zealand" },
+  { code: "+65", label: "+65 Singapore" },
+  { code: "+60", label: "+60 Malaysia" },
   { code: "+49", label: "+49 Germany" },
+  { code: "+33", label: "+33 France" },
+  { code: "+31", label: "+31 Netherlands" },
+  { code: "+353", label: "+353 Ireland" },
+  { code: "+977", label: "+977 Nepal" },
+  { code: "+94", label: "+94 Sri Lanka" },
+  { code: "+880", label: "+880 Bangladesh" },
 ];
+
+/** The field a phone field's country code is kept in: `phone` -> `phone_country_code`. */
+export const countryCodeKey = (key) => `${key}_country_code`;
+
+/** A number as people read it: "+91 98765 43210", or "+971 501234567" for another country. */
+export function displayPhone(digits, code = "+91") {
+  const c = String(code || "+91").trim() || "+91";
+  if (c === "+91") return formatIndianPhone(digits);
+  return digits ? `${c} ${digits}` : "";
+}
 
 const LOOSE_DIGITS = /^\d{6,14}$/;
 

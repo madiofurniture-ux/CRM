@@ -30,6 +30,7 @@ import StaffPicker from "@/components/StaffPicker";
 import PartnerPicker, { partnerRole } from "@/components/PartnerPicker";
 import PicklistSelect from "@/components/PicklistSelect";
 import ArchitectPicker from "@/components/ArchitectPicker";
+import { waNumber } from "@/components/products/productText";
 import CurrencyInput from "@/components/CurrencyInput";
 
 const COLUMNS = [
@@ -470,7 +471,7 @@ export default function Projects() {
                       <a href={`tel:${p.phone}`} className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-[var(--border)] text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-2)]">
                         <Phone size={13} /> Call
                       </a>
-                      <a href={`https://wa.me/91${String(p.phone).replace(/\D/g, "").slice(-10)}`} target="_blank" rel="noreferrer"
+                      <a href={`https://wa.me/${waNumber(p.phone, p.phone_country_code)}`} target="_blank" rel="noreferrer"
                         className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-emerald-200 text-xs font-semibold text-emerald-700 hover:bg-emerald-50">
                         <MessageCircle size={13} /> WhatsApp
                       </a>

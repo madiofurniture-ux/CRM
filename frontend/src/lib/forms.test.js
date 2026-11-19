@@ -76,3 +76,36 @@ test("an older lead with only a name opens split, and saving it never asks for f
   expect(problems(fields, { name: "", first_name: "", location: "" })).toMatchObject({ first_name: "First name is required.", location: "Location is required." });
   expect(buildPayload(fields, { ...v, phone: "7093900629" }, record)).toMatchObject({ first_name: "Kiran", surname: "Kumar Rao", phone: "7093900629" });
 });
+
+describe("the phone's country code", () => {
+  const { initialValues, buildPayload, problems } = require("./forms");
+  const fields = [{ key: "name", type: "text", editable: true }, { key: "phone", type: "phone", label: "Phone", editable: true }];
+  test("starts at +91, travels with a new number, and a foreign number is checked against its code", () => {
+    const v = initialValues(fields);
+    expect(v.phone_country_code).toBe("+91");
+    expect(buildPayload(fields, { ...v, name: "ZZ", phone: "501234567", phone_country_code: "+971" }))
+      .toEqual({ name: "ZZ", phone: "501234567", phone_country_code: "+971" });
+    expect(problems(fields, { ...v, phone: "501234567" }).phone).toMatch(/Indian mobile/);
+    expect(problems(fields, { ...v, phone: "501234567", phone_country_code: "+971" }).phone).toBeUndefined();
+  });
+  test("editing: changing only the code sends the number with it; an untouched record sends neither", () => {
+    const rec = { id: "c1", name: "ZZ", phone: "501234567", phone_country_code: "+971" };
+    const v = initialValues(fields, rec);
+    expect(v.phone_country_code).toBe("+971");
+    expect(buildPayload(fields, v, rec)).toEqual({});
+    expect(buildPayload(fields, { ...v, phone_country_code: "+974" }, rec)).toEqual({ phone: "501234567", phone_country_code: "+974" });
+    const old = { id: "c2", name: "ZZ", phone: "9876543210" };           // saved before codes existed
+    expect(initialValues(fields, old).phone_country_code).toBe("+91");
+    expect(buildPayload(fields, initialValues(fields, old), old)).toEqual({});
+  });
+});
+
+describe("WhatsApp numbers", () => {
+  const { waNumber } = require("@/components/products/productText");
+  test("an Indian number gets 91; another country's gets its own code once", () => {
+    expect(waNumber("9876543210")).toBe("919876543210");
+    expect(waNumber("501234567", "+971")).toBe("971501234567");
+    expect(waNumber("971501234567", "+971")).toBe("971501234567");
+    expect(waNumber("")).toBe("");
+  });
+});

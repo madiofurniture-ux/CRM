@@ -3,7 +3,8 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import Topbar from "@/components/Topbar";
 import SectionTabs from "@/components/SectionTabs";
 import api, { formatApiError } from "@/lib/api";
-import { validateIndianPhone } from "@/lib/phone";
+import { validatePhoneForCountry } from "@/lib/phone";
+import PhoneField from "@/components/PhoneField";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
 import { Phone, Mail, Building, X, Search, UserPlus, Link2 } from "lucide-react";
@@ -22,7 +23,7 @@ const ROLE_STYLE = {
   customer: "bg-indigo-50 text-indigo-700", architect: "bg-amber-50 text-amber-800",
   vendor: "bg-slate-100 text-slate-700", referrer: "bg-emerald-50 text-emerald-700",
 };
-const EMPTY = { name: "", phone: "", email: "", company: "", address: "", location: "", notes: "" };
+const EMPTY = { name: "", phone: "", phone_country_code: "+91", email: "", company: "", address: "", location: "", notes: "" };
 
 export function RoleChips({ roles }) {
   if (!roles?.length) return <span className="text-[11px] text-[var(--ink-3)]">No role yet</span>;
@@ -48,7 +49,7 @@ function ContactForm({ initial, onSaved, onClose }) {
   const [asArchitect, setAsArchitect] = useState(false);
   const [division, setDivision] = useState("Furniture");
   const [archType, setArchType] = useState("Architect");
-  const phoneCheck = useMemo(() => (form.phone ? validateIndianPhone(form.phone) : { valid: true }), [form.phone]);
+  const phoneCheck = useMemo(() => validatePhoneForCountry(form.phone, form.phone_country_code), [form.phone, form.phone_country_code]);
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const save = async () => {
     if (!form.name.trim()) { toast.error("A contact needs a name"); return; }
@@ -86,7 +87,10 @@ function ContactForm({ initial, onSaved, onClose }) {
         ) : null}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {field("name", "Name *")}
-          {field("phone", "Mobile", { inputMode: "tel" })}
+          <div className="block text-xs text-[var(--ink-2)]">Mobile
+            <div className="mt-1"><PhoneField value={form.phone} code={form.phone_country_code} invalid={!phoneCheck.valid} testId="contact-phone"
+              onChange={(phone) => setForm((f) => ({ ...f, phone }))} onCodeChange={(c) => setForm((f) => ({ ...f, phone_country_code: c || "+91" }))} /></div>
+          </div>
           {field("email", "Email", { type: "email" })}
           {field("company", "Company / firm")}
           {field("location", "Area / city")}

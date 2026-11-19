@@ -5,7 +5,8 @@ import SectionTabs from "@/components/SectionTabs";
 import SearchSelect from "@/components/SearchSelect";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
-import { validateIndianPhone } from "@/lib/phone";
+import { validateIndianPhone, validatePhoneForCountry } from "@/lib/phone";
+import PhoneField from "@/components/PhoneField";
 import { Phone, MapPin, Building, X, Pencil, Trash2, Plus, CalendarPlus } from "lucide-react";
 import { toast } from "sonner";
 import AttachmentPanel from "@/components/AttachmentPanel";
@@ -25,7 +26,7 @@ export default function Architects() {
   const [show, setShow] = useState(false);
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
-  const empty = { name: "", firm: "", type: "Architect", location: "", phone: "", alternate_contacts: [], last_contact: todayIST(), visited: false, assigned_to: "", assigned_to_id: "", remarks: "" };
+  const empty = { name: "", firm: "", type: "Architect", location: "", phone: "", phone_country_code: "+91", alternate_contacts: [], last_contact: todayIST(), visited: false, assigned_to: "", assigned_to_id: "", remarks: "" };
   const [form, setForm] = useState(empty);
 
   const load = async () => { const { data } = await api.get("/architects"); setRows(data); };
@@ -49,7 +50,7 @@ export default function Architects() {
     );
   }, [rows, search, fType]);
 
-  const phoneCheck = useMemo(() => validateIndianPhone(form.phone), [form.phone]);
+  const phoneCheck = useMemo(() => validatePhoneForCountry(form.phone, form.phone_country_code), [form.phone, form.phone_country_code]);
   const altContacts = useMemo(() => form.alternate_contacts || [], [form.alternate_contacts]);
   const altChecks = useMemo(() => altContacts.map((c) => validateIndianPhone(c.phone)), [altContacts]);
   const altAllValid = altChecks.every((c) => c.valid);
@@ -187,13 +188,9 @@ export default function Architects() {
               <F l="Location" v={form.location} oc={(v) => setForm({ ...form, location: v })} />
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Phone</label>
-                <input
-                  value={form.phone}
-                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                  placeholder="9876543210 or +919876543210"
-                  className={`w-full px-3 py-2 rounded-lg border bg-white text-sm outline-none ${phoneCheck.valid ? "border-[var(--border)] focus:border-[var(--brand)]" : "border-[var(--danger)] focus:border-[var(--danger)]"}`}
-                  data-testid="af-phone"
-                />
+                <PhoneField value={form.phone} code={form.phone_country_code} invalid={!phoneCheck.valid} testId="af-phone"
+                            onChange={(phone) => setForm((f) => ({ ...f, phone }))}
+                            onCodeChange={(c) => setForm((f) => ({ ...f, phone_country_code: c }))} />
                 {!phoneCheck.valid && <div className="text-[11px] text-[var(--danger)] mt-1" data-testid="af-phone-error">{phoneCheck.message}</div>}
               </div>
               <div>
