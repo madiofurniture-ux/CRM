@@ -254,7 +254,7 @@ export default function DailyPlanner() {
                   <ul className="divide-y divide-[var(--border)]">
                     {data.going_cold.rows.map((r) => (
                       <li key={`${r.kind}-${r.id}`} className="px-4 py-2.5 flex flex-wrap items-center gap-2 text-sm">
-                        <Link to={r.kind === "lead" ? `/leads?open=${r.id}` : `/quotes/ws/${r.id}`} className="font-medium hover:underline">
+                        <Link to={r.kind === "lead" ? `/leads/${r.id}` : `/quotes/ws/${r.id}`} className="font-medium hover:underline">
                           {r.name}
                         </Link>
                         <span className="text-xs text-[var(--ink-3)]">

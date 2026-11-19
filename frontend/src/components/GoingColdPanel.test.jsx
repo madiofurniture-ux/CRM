@@ -61,7 +61,7 @@ test("shows each deal with what to do next, the steps, filters and search", asyn
   expect(api.get.mock.calls.filter(([u]) => u.startsWith("/workflows/")).length).toBe(2);   // once per workflow, not per card
   expect($("[data-testid=cold-step-at_risk]").textContent).toContain("At risk · 14+ days");
   const lead = $("[data-testid=cold-L1]");
-  expect(lead.querySelector("a").getAttribute("href")).toBe("/leads?open=L1");
+  expect(lead.querySelector("a").getAttribute("href")).toBe("/leads/L1");
   expect([...lead.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toContain("/customers/C-L1");
   expect($("[data-testid=cold-next-L1]").textContent).toBe("Next: Do something about L1");
   expect($("[data-testid=cold-Q1] a").getAttribute("href")).toBe("/quotes/ws/Q1");

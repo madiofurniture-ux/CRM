@@ -61,6 +61,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `docs/WHATSAPP.md` for exactly what's built vs. planned before assuming
   more exists (template messages, historical import and AI fields are still
   unbuilt).
+- Record pages (`docs/RECORD_PAGES.md`): shared Lightning layout `components/record/RecordPage.jsx` (highlights, Path, tabs in `?tab=`, side related lists);
+  Leads first: `/leads/:id` (`pages/LeadPage.jsx`, `GET /leads/{id}/context`, list scope / divisions apply); `/leads?open=` redirects there.
 - Lead assistant (`docs/LEAD_ASSISTANT.md`, Leads → Lead assistant, `/leads/assistant`, `pages/LeadAssistant.jsx`): a chat (typed or spoken; browser speech-to-text en / hi / te)
   that gathers a lead by asking for what is missing, confirms, and also does "find a lead" and "my follow-ups". Each turn is `POST /assistant/chat` (`backend/lead_chat.py`;
   stateless, draft re-checked; reading text via `backend/voice_lead.py`: rules always, Claude too when `ANTHROPIC_API_KEY` is set). It never saves: on yes the screen

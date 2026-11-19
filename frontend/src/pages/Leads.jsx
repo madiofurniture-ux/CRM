@@ -7,19 +7,11 @@ import Topbar from "@/components/Topbar";
 import SectionTabs from "@/components/SectionTabs";
 import StageBadge from "@/components/StageBadge";
 import SearchSelect from "@/components/SearchSelect";
-import LogTimeline from "@/components/LogTimeline";
-import AttachmentPanel from "@/components/AttachmentPanel";
-import LinkedTasksPanel from "@/components/LinkedTasksPanel";
-import StageProgressBar from "@/components/StageProgressBar";
-import StagePath from "@/components/StagePath";
-import ApprovalBar from "@/components/ApprovalBar";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
-import { leadLifecycleStages } from "@/lib/lifecycle";
 import CustomerResolver from "@/components/CustomerResolver";
 import CustomFieldInput from "@/components/CustomFieldInput";
 import CsvImportModal from "@/components/CsvImportModal";
 import RemarksTimeline from "@/components/RemarksTimeline";
-import ShortlistPanel from "@/components/products/ShortlistPanel";
 import StarRating from "@/components/StarRating";
 import EmptyState from "@/components/EmptyState";
 import ErrorState from "@/components/ErrorState";
@@ -109,7 +101,6 @@ export default function Leads() {
   const [abandonPrompt, setAbandonPrompt] = useState(false);   // "Save as draft or discard?" on closing a half-filled New Lead
   const [draftSaving, setDraftSaving] = useState(false);
   const [users, setUsers] = useState([]);
-  const [logLead, setLogLead] = useState(null);
   const { defs: customFieldDefs } = useCustomFields("lead");
   const [customFilters, setCustomFilters] = useState({});
   const { divisions, divisionLabel } = useTenantConfig();
@@ -120,7 +111,6 @@ export default function Leads() {
   const [fDivision, setFDivision] = usePersistedState("leads.division", "All");
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const [converting, setConverting] = useState("");
   const [showImport, setShowImport] = useState(false);
   const { user, canDo } = useAuth();
   const canCreate = canDo("leads", "create");
@@ -248,13 +238,27 @@ export default function Leads() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form.phone, form.phone_country_code, phoneCheck.valid, show, editing]);
 
-  // /leads?open=<id> (global search, follow-ups) opens that lead's timeline.
+  // Old links (/leads?open=<id>) open the lead's own page.
   useEffect(() => {
     const id = searchParams.get("open");
+    if (id) navigate(`/leads/${id}`, { replace: true });
+  }, [searchParams]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const openLead = (l) => navigate(`/leads/${l.id}`);
+  // /leads?edit=<id>&back=1 (Edit on the lead's page) opens the edit form, and saving or closing it goes back there.
+  const backTo = useRef("");
+  useEffect(() => {
+    const id = searchParams.get("edit");
     if (!id || !rows.length) return;
     const l = rows.find((r) => r.id === id);
-    if (l) setLogLead(l);
-  }, [searchParams, rows]);
+    if (l) { backTo.current = searchParams.get("back") ? `/leads/${l.id}` : ""; openEdit(l); }
+    searchParams.delete("edit"); searchParams.delete("back");
+    setSearchParams(searchParams, { replace: true });
+  }, [searchParams, rows]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const leaveEdit = () => {
+    const to = backTo.current;
+    backTo.current = "";
+    if (to) navigate(to);
+  };
   // /leads?quick=1 (the sidebar's "Quick add lead") opens the Quick Add form once and tidies the address.
   useEffect(() => {
     if (searchParams.get("quick") !== "1") return;
@@ -262,31 +266,6 @@ export default function Leads() {
     searchParams.delete("quick");
     setSearchParams(searchParams, { replace: true });
   }, [searchParams]);   // eslint-disable-line react-hooks/exhaustive-deps
-  const closeLog = () => {
-    setLogLead(null);
-    if (searchParams.get("open")) { searchParams.delete("open"); setSearchParams(searchParams, { replace: true }); }
-  };
-
-  const convert = async (lead, kind) => {
-    if (converting) return;
-    setConverting(kind);
-    try {
-      if (kind === "quote") {
-        const { data } = await api.post(`/convert/lead-to-quote/${lead.id}`);
-        toast.success(`Quotation ${data.quote_no || ""} created`);
-        navigate(data.id ? `/quotes/ws/${data.id}` : "/quotes");
-      } else {
-        const { data } = await api.post(`/leads/${lead.id}/start-project`);
-        toast.success(`Project ${data.project_no} ready`);
-        navigate(`/projects?open=${data.id}`);
-      }
-    } catch (e) {
-      toast.error(formatApiError(e.response?.data?.detail) || "Conversion failed");
-    } finally {
-      setConverting("");
-    }
-  };
-
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
     return applyColumns(rows.filter((r) => {
@@ -416,6 +395,7 @@ export default function Leads() {
         toast.success("Lead added");
       }
       setShow(false); setEditing(null); setForm(empty); load();
+      if (editing) leaveEdit();
     } catch (e) {
       toast.error(formatApiError(e.response?.data?.detail) || "Save failed");
     } finally {
@@ -429,6 +409,7 @@ export default function Leads() {
   const attemptClose = () => {
     if (!editing && isLeadFormDirty(form)) { setAbandonPrompt(true); return; }
     setShow(false);
+    if (editing) leaveEdit();
   };
   const discardDraft = () => {
     setAbandonPrompt(false); setShow(false); setEditing(null); setForm(empty); setArchDraft(null);
@@ -487,7 +468,6 @@ export default function Leads() {
     const patch = { stage: data.stage, stage_history: data.stage_history, stage_entered_at: data.stage_entered_at,
                     lost_reason: data.lost_reason, lost_note: data.lost_note };
     setRows((p) => p.map((x) => x.id === l.id ? { ...x, ...patch } : x));
-    setLogLead((p) => (p && p.id === l.id ? { ...p, ...patch } : p));
   };
   const remove = async (id) => { if (!window.confirm("Delete?")) return; await api.delete(`/leads/${id}`); load(); };
 
@@ -621,7 +601,7 @@ export default function Leads() {
                               <button onClick={() => remove(l.id)} className="p-1 rounded hover:bg-red-50 text-red-600" title="Delete lead" data-testid={`lead-kanban-delete-${l.id}`}><Trash2 size={13} /></button>
                             )}
                           </div>
-                          <button type="button" onClick={() => setLogLead(l)} className="flex items-start justify-between gap-2 mb-1.5 pr-12 w-full text-left">
+                          <button type="button" onClick={() => openLead(l)} className="flex items-start justify-between gap-2 mb-1.5 pr-12 w-full text-left">
                             <div className="font-semibold text-sm text-[var(--color-text)] leading-tight">{leadDisplayName(l)}</div>
                             <GripVertical size={14} className="text-[var(--color-text-muted)] shrink-0 group-hover:opacity-0" />
                           </button>
@@ -672,7 +652,7 @@ export default function Leads() {
                       <button
                         key={l.id}
                         type="button"
-                        onClick={() => setLogLead(l)}
+                        onClick={() => openLead(l)}
                         className="w-full text-left bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-lg)] p-3"
                         data-testid={`lead-board-list-${l.id}`}
                       >
@@ -737,13 +717,13 @@ export default function Leads() {
                     <tr key={l.id} className="border-t border-[var(--color-border)] hover:bg-[var(--color-surface-muted)]/50">
                       <td className="hidden lg:table-cell px-4 py-3 text-[var(--color-text-muted)] whitespace-nowrap">{fmtDate(l.date)}</td>
                       <td className="px-4 py-3">
-                        <button type="button" onClick={() => setLogLead(l)} className="font-medium text-left hover:underline">{leadDisplayName(l)}</button>
+                        <Link to={`/leads/${l.id}`} className="font-medium text-left hover:underline" data-testid={`lead-open-${l.id}`}>{leadDisplayName(l)}</Link>
                         <div className="flex flex-wrap items-center gap-1 mt-0.5">
                           {divisionsOf(l).map((d, i) => <span key={d} className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${i === 0 ? "bg-[var(--color-primary-soft)] text-[var(--color-primary)]" : "bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"}`}>{d}</span>)}
                           {l.priority && PRIORITY_TONE[l.priority] && <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${PRIORITY_TONE[l.priority]}`}>{l.priority}</span>}
                           {l.customer_id && <Link to={`/customers/${l.customer_id}`} className="text-[10px] text-[var(--color-primary)] hover:underline" title="Open the customer">Customer →</Link>}
                           {(l.shortlist || []).length > 0 && (
-                            <button type="button" onClick={() => setLogLead(l)} className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"
+                            <button type="button" onClick={() => openLead(l)} className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"
                                     title="Products shortlisted from the Virtual Catalogue" data-testid={`lead-shortlist-${l.id}`}>{l.shortlist.length} shortlisted</button>
                           )}
                           <span className={`md:hidden text-[10px] ${overdue ? "text-[var(--color-danger)] font-semibold" : "text-[var(--color-text-muted)]"}`}>{l.follow_up_date ? `FU ${fmtDate(l.follow_up_date)}` : ""}</span>
@@ -789,7 +769,7 @@ export default function Leads() {
                         {canEdit && (
                           <button onClick={() => setDetailLead(l)} className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" title="Detailed edit (configurable form)" aria-label={`Detailed edit for ${l.name || "lead"}`} data-testid={`lead-detail-${l.id}`}><ListChecks size={13} /></button>
                         )}
-                        <button onClick={() => setLogLead(l)} title="Follow-up timeline" className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`lead-log-${l.id}`}><MessageSquare size={13} /></button>
+                        <button onClick={() => openLead(l)} title="Open the lead" className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`lead-log-${l.id}`}><MessageSquare size={13} /></button>
                         {canDelete && (
                           <button onClick={() => remove(l.id)} title="Delete" className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--color-danger)]"><Trash2 size={13} /></button>
                         )}
@@ -1055,57 +1035,6 @@ export default function Leads() {
               </button>
               <button className="btn-ghost text-[var(--color-danger)]" onClick={discardDraft} data-testid="lead-abandon-discard">Discard</button>
               <button className="btn-ghost" onClick={() => setAbandonPrompt(false)} data-testid="lead-abandon-keep-editing">Keep editing</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {logLead && (
-        <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center sm:p-4" onClick={closeLog}>
-          <div className="bg-[var(--color-surface)] rounded-t-2xl sm:rounded-xl border border-[var(--color-border)] w-full max-w-xl shadow-2xl max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between px-5 py-4 border-b">
-              <h3 className="font-heading font-semibold text-lg">{leadDisplayName(logLead)}</h3>
-              <button onClick={closeLog} className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)]" aria-label="Close"><X size={16} /></button>
-            </div>
-            <div className="p-4 sm:p-5 space-y-4">
-              <div className="text-xs text-[var(--color-text-muted)] space-y-0.5">
-                <div>{[logLead.phone, logLead.email, logLead.location].filter(Boolean).join(" · ") || "No contact details"}</div>
-                <div>{[logLead.division, logLead.source, logLead.assigned_to && `Owner: ${logLead.assigned_to}`, logLead.value ? inrFull(logLead.value) : ""].filter(Boolean).join(" · ")}</div>
-                {logLead.requirement && <div>Requirement: {logLead.requirement}</div>}
-                <div>Next: <b className="text-[var(--color-text)]">{logLead.next_action || "—"}</b>{logLead.follow_up_date ? ` on ${fmtDate(logLead.follow_up_date)}` : ""}</div>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {logLead.phone && <a href={`tel:${logLead.phone}`} className="btn-ghost justify-center"><Phone size={14} /> Call</a>}
-                {(logLead.whatsapp || logLead.phone) && (
-                  <a href={`https://wa.me/91${String(logLead.whatsapp || logLead.phone).replace(/\D/g, "").slice(-10)}`} target="_blank" rel="noreferrer" className="btn-ghost justify-center">WhatsApp</a>
-                )}
-                {canCreate && <button className="btn-ghost justify-center" disabled={!!converting} onClick={() => convert(logLead, "quote")} data-testid="lead-to-quote">{converting === "quote" ? "Creating…" : "Create quotation"}</button>}
-                {canCreate && <button className="btn-primary justify-center" disabled={!!converting} onClick={() => convert(logLead, "project")} data-testid="lead-to-project">{converting === "project" ? "Starting…" : "Start project"}</button>}
-              </div>
-              <ShortlistPanel kind="lead" record={logLead} onChange={(shortlist) => {
-                setLogLead((p) => ({ ...p, shortlist }));
-                setRows((p) => p.map((x) => x.id === logLead.id ? { ...x, shortlist } : x));
-              }} />
-              <StagePath wf={lw} value={logLead.stage} record={logLead} canEdit={canEdit}
-                         onChange={(stage) => updateStage(logLead, stage)} />
-              <ApprovalBar entity="lead" recordId={logLead.id} />
-              {logLead.lost_reason && (
-                <p className="text-sm rounded border border-[var(--color-border)] px-3 py-2" data-testid="lead-lost-reason">
-                  <span className="font-medium">Lost: {logLead.lost_reason}</span>
-                  {logLead.lost_note && <span className="text-[var(--color-text-muted)]"> — {logLead.lost_note}</span>}
-                </p>
-              )}
-              <StageProgressBar stages={leadLifecycleStages(logLead)} />
-              <LogTimeline
-                entity="lead" itemId={logLead.id} entries={logLead.log || []}
-                onAppended={(log, rec) => {
-                  const fu = rec?.follow_up_date !== undefined ? { follow_up_date: rec.follow_up_date } : {};   // a follow-up scheduled here sets the lead's date
-                  setLogLead((p) => ({ ...p, log, ...fu }));
-                  setRows((p) => p.map((x) => x.id === logLead.id ? { ...x, log, ...fu } : x));
-                }}
-              />
-              <LinkedTasksPanel refId={logLead.id} refType="lead" entityName={logLead.name} />
-              <AttachmentPanel entity="lead" itemId={logLead.id} />
             </div>
           </div>
         </div>
