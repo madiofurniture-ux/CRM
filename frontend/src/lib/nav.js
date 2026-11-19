@@ -8,7 +8,7 @@ import {
   Layers, Database, Contact, PhoneCall, TrendingUp, Wallet, LineChart, CalendarCheck2, HandCoins,
   LayoutTemplate, CalendarClock, PackageCheck, Footprints, Landmark, ShoppingCart, Factory, MessageSquare, PhoneOutgoing,
   AlarmClock, ClipboardList, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette, Truck, Link2, Compass,
-  PartyPopper, MessageCircle, CheckCircle2, Star,
+  PartyPopper, MessageCircle, CheckCircle2, Star, RefreshCw,
 } from "lucide-react";
 
 // app: the switcher group · id: unique key · to: route · label/icon: display
@@ -72,6 +72,8 @@ export const NAV = [
   { app: "money", id: "accounts-home", perm: ["invoice-gen", "cashbook"], to: "/accounts", label: "Accounts Desk", icon: Landmark },
   { app: "money", id: "expenses", to: "/money-requests", label: "Money Requests", icon: HandCoins },
   { app: "money", id: "cashbook", to: "/cashbook", label: "Wallets & Cashbooks", icon: Wallet },
+  // Tally link: connector status and setup, bank & cash ledgers -> wallets, CRM -> Tally queue (docs/TALLY_CONNECTOR.md).
+  { app: "money", id: "tally", perm: "cashbook", to: "/finance/tally", label: "Tally Sync", icon: RefreshCw },
   { app: "money", id: "pnl", to: "/finance/pnl", label: "Profit & Loss", icon: TrendingUp },
   { app: "money", id: "project-pnl", to: "/reports/project-pnl", label: "Project P&L", icon: LineChart },
   { app: "money", id: "invoice-gen", to: "/invoices", label: "Tax Invoices", icon: FileSpreadsheet },

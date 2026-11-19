@@ -57,7 +57,7 @@ hours.
 1. **Enable Tally's XML server.** TallyPrime: Help (F1) → Settings →
    Connectivity → *Client/Server configuration* → TallyPrime acts as **Both**
    (or Server), Port **9000**. Keep the company open.
-2. In the CRM: Finance → Tally → **Set up on the Tally computer**. Type the
+2. In the CRM: Finance → **Tally Sync** (`/finance/tally`) → **Set up on the Tally computer**. Type the
    company name as Tally shows it (or leave it blank for the company that is
    open) and press **Download setup**. That makes a new connector key (the old
    one stops working) and downloads `MADIO-Tally-Setup.bat`, with the CRM
