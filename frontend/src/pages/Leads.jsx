@@ -249,8 +249,16 @@ export default function Leads() {
   useEffect(() => {
     const id = searchParams.get("edit");
     if (!id || !rows.length) return;
+    const back = searchParams.get("back") ? `/leads/${id}` : "";
+    const edit = (l) => { backTo.current = back; openEdit(l); };
     const l = rows.find((r) => r.id === id);
-    if (l) { backTo.current = searchParams.get("back") ? `/leads/${l.id}` : ""; openEdit(l); }
+    if (l) edit(l);
+    else {
+      // Not in the list's rows (an older lead past the list's limit): read that one lead and edit it.
+      api.get(`/leads/${id}/context`, { skipCache: true })
+        .then(({ data }) => edit(data.lead))
+        .catch(() => { toast.error("Couldn't open this lead to edit"); if (back) navigate(back); });
+    }
     searchParams.delete("edit"); searchParams.delete("back");
     setSearchParams(searchParams, { replace: true });
   }, [searchParams, rows]);   // eslint-disable-line react-hooks/exhaustive-deps

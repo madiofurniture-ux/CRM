@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   Phone, MessageCircle, Pencil, FilePlus2, FolderPlus, FileText, FolderKanban, ListTodo, Paperclip, UserRound, Footprints,
@@ -98,15 +98,24 @@ export default function LeadPage() {
     }
   };
 
-  // A remark is appended to the lead's history; the server stamps who wrote it and when.
-  const addRemark = async (entry) => {
-    const history = [...(lead.remarks_history || []), { id: entry.id, text: entry.text }];
-    try {
-      const { data: saved } = await api.put(`/leads/${lead.id}`, { remarks_history: history });
-      patchLead({ remarks_history: saved.remarks_history || history });
-    } catch (e) {
-      toast.error(formatApiError(e.response?.data?.detail) || "Couldn't add the remark");
-    }
+  // A remark is appended to the lead's history; the server stamps who wrote it and when. Remarks save one after
+  // another, each on top of the history the last save returned, so a second remark typed quickly never drops the first.
+  const remarkChain = useRef(Promise.resolve());
+  const remarkHistory = useRef(null);
+  useEffect(() => { remarkHistory.current = null; }, [id]);
+  const addRemark = (entry) => {
+    remarkChain.current = remarkChain.current.then(async () => {
+      const base = remarkHistory.current || lead.remarks_history || [];
+      const history = [...base, { id: entry.id, text: entry.text }];
+      try {
+        const { data: saved } = await api.put(`/leads/${lead.id}`, { remarks_history: history });
+        remarkHistory.current = saved.remarks_history || history;
+        patchLead({ remarks_history: remarkHistory.current });
+      } catch (e) {
+        toast.error(formatApiError(e.response?.data?.detail) || "Couldn't add the remark");
+      }
+    });
+    return remarkChain.current;
   };
 
   const showTab = (tab) => nav({ search: `?tab=${tab}` }, { replace: true });

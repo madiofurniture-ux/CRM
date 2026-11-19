@@ -112,3 +112,24 @@ test("moving the stage on the Path saves it and a missing lead shows a way back"
   expect($("[data-testid=err]").textContent).toContain("doesn't exist");
   expect($("[data-testid=lead-page-error] a").getAttribute("href")).toBe("/leads");
 });
+
+test("two remarks added quickly both reach the server, the second on top of the first", async () => {
+  mockSearch = new URLSearchParams("tab=details");
+  api.get.mockResolvedValue({ data: CONTEXT });
+  let release;
+  api.put.mockImplementation((url, body) => new Promise((ok) => { release = () => ok({ data: { remarks_history: body.remarks_history } }); }));
+  await mount();
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+  const type = async (text) => {
+    const draft = $("[data-testid=lead-remark-draft]");
+    await act(async () => { setter.call(draft, text); draft.dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => { $("[data-testid=lead-remark-add]").click(); });
+  };
+  await type("First");
+  await type("Second");                                   // typed while the first is still saving
+  expect(api.put).toHaveBeenCalledTimes(1);
+  await act(async () => { release(); });
+  expect(api.put).toHaveBeenCalledTimes(2);
+  await act(async () => { release(); });
+  expect(api.put.mock.calls[1][1].remarks_history.map((r) => r.text)).toEqual(["Wants a sofa", "First", "Second"]);
+});
