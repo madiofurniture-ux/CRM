@@ -7,9 +7,8 @@ import Topbar from "@/components/Topbar";
 import SectionTabs from "@/components/SectionTabs";
 import StageBadge from "@/components/StageBadge";
 import SearchSelect from "@/components/SearchSelect";
-import LogTimeline from "@/components/LogTimeline";
+import ActivityTimeline from "@/components/ActivityTimeline";
 import AttachmentPanel from "@/components/AttachmentPanel";
-import LinkedTasksPanel from "@/components/LinkedTasksPanel";
 import StageProgressBar from "@/components/StageProgressBar";
 import StagePath from "@/components/StagePath";
 import ApprovalBar from "@/components/ApprovalBar";
@@ -1096,15 +1095,14 @@ export default function Leads() {
                 </p>
               )}
               <StageProgressBar stages={leadLifecycleStages(logLead)} />
-              <LogTimeline
-                entity="lead" itemId={logLead.id} entries={logLead.log || []}
-                onAppended={(log, rec) => {
+              <ActivityTimeline
+                entity="lead" record={logLead}
+                onLogAppended={(log, rec) => {
                   const fu = rec?.follow_up_date !== undefined ? { follow_up_date: rec.follow_up_date } : {};   // a follow-up scheduled here sets the lead's date
                   setLogLead((p) => ({ ...p, log, ...fu }));
                   setRows((p) => p.map((x) => x.id === logLead.id ? { ...x, log, ...fu } : x));
                 }}
               />
-              <LinkedTasksPanel refId={logLead.id} refType="lead" entityName={logLead.name} />
               <AttachmentPanel entity="lead" itemId={logLead.id} />
             </div>
           </div>

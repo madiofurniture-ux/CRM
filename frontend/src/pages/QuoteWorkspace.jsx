@@ -5,7 +5,7 @@ import Topbar from "@/components/Topbar";
 import GstRateInput from "@/components/GstRateInput";
 import StageBadge from "@/components/StageBadge";
 import StageProgressBar from "@/components/StageProgressBar";
-import LogTimeline from "@/components/LogTimeline";
+import ActivityTimeline from "@/components/ActivityTimeline";
 import AttachmentPanel from "@/components/AttachmentPanel";
 import ProductPicker, { StockSplit, rateFromMrp } from "@/components/ProductPicker";
 import useStockCheck from "@/lib/useStockCheck";
@@ -353,7 +353,7 @@ export default function QuoteWorkspace() {
         <div className="flex gap-1 border-b border-[var(--border)] overflow-x-auto">
           {["lines", "versions", "followups", "attachments"].map((t) => (
             <button key={t} onClick={() => setTab(t)} className={`px-3 sm:px-4 py-2 text-sm font-medium border-b-2 -mb-px whitespace-nowrap ${tab === t ? "border-[var(--brand)] text-[var(--brand)]" : "border-transparent text-[var(--ink-3)]"}`}>
-              {t === "lines" ? "Line Items" : t === "versions" ? "Versions" : t === "followups" ? "Follow-ups" : "Attachments"}
+              {t === "lines" ? "Line Items" : t === "versions" ? "Versions" : t === "followups" ? "Activity" : "Attachments"}
             </button>
           ))}
         </div>
@@ -599,9 +599,9 @@ export default function QuoteWorkspace() {
         )}
 
         {tab === "followups" && (
-          <LogTimeline
-            entity="quote" itemId={q.id} entries={q.log || []}
-            onAppended={(log, record) => setWs((p) => ({ ...p, quote: { ...p.quote, ...record, log } }))}
+          <ActivityTimeline
+            entity="quote" record={q}
+            onLogAppended={(log, record) => setWs((p) => ({ ...p, quote: { ...p.quote, ...record, log } }))}
           />
         )}
 

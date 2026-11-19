@@ -61,6 +61,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `docs/WHATSAPP.md` for exactly what's built vs. planned before assuming
   more exists (template messages, historical import and AI fields are still
   unbuilt).
+- Activity timeline (`docs/ACTIVITY_TIMELINE.md`): one `ActivityTimeline` on leads, quotations (Activity tab) and projects:
+  notes (`log`), remarks, stage changes, calls, tasks (open ones under "Upcoming & overdue") and WhatsApp, from
+  `GET /activity/{entity}/{id}` (`backend/activity.py`; record opened by `_timeline_record`, calls / tasks via
+  `_context_records`, WhatsApp with the Inbox grant). Log a call → `POST /calls`, New task → `POST /tasks` (`ref`/`ref_type`).
 - Lead assistant (`docs/LEAD_ASSISTANT.md`, Leads → Lead assistant, `/leads/assistant`, `pages/LeadAssistant.jsx`): a chat (typed or spoken; browser speech-to-text en / hi / te)
   that gathers a lead by asking for what is missing, confirms, and also does "find a lead" and "my follow-ups". Each turn is `POST /assistant/chat` (`backend/lead_chat.py`;
   stateless, draft re-checked; reading text via `backend/voice_lead.py`: rules always, Claude too when `ANTHROPIC_API_KEY` is set). It never saves: on yes the screen

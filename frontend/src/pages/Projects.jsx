@@ -3,10 +3,9 @@ import { Link, useSearchParams } from "react-router-dom";
 import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
-import LogTimeline from "@/components/LogTimeline";
+import ActivityTimeline from "@/components/ActivityTimeline";
 import AttachmentPanel from "@/components/AttachmentPanel";
 import PettyCashBurnWidget from "@/components/PettyCashBurnWidget";
-import LinkedTasksPanel from "@/components/LinkedTasksPanel";
 import StageProgressBar from "@/components/StageProgressBar";
 import StagePath from "@/components/StagePath";
 import ApprovalBar from "@/components/ApprovalBar";
@@ -751,14 +750,13 @@ export default function Projects() {
                 }}
               />
               <PettyCashBurnWidget projectId={logProject.id} />
-              <LogTimeline
-                entity="project" itemId={logProject.id} entries={logProject.log || []}
-                onAppended={(log) => {
+              <ActivityTimeline
+                entity="project" record={logProject}
+                onLogAppended={(log) => {
                   setLogProject((p) => ({ ...p, log }));
                   setRows((p) => p.map((x) => x.id === logProject.id ? { ...x, log } : x));
                 }}
               />
-              <LinkedTasksPanel refId={logProject.id} refType="project" entityName={logProject.customer} />
               <AttachmentPanel entity="project" itemId={logProject.id} />
             </div>
           </div>
