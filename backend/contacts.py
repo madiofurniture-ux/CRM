@@ -25,9 +25,11 @@ ROLE_LABELS = {"customer": "Customer", "architect": "Architect / Interior design
                "referrer": "Referrer"}
 ROLE_LINK = {"customer": "customer_id", "architect": "architect_id", "vendor": "vendor_id"}
 # What a contact copies from (and to) each record it is linked with: contact field -> record field.
-SHARED = {"customers": {"name": "name", "phone": "phone", "email": "email", "company": "company", "address": "address"},
-          "architects": {"name": "name", "phone": "phone", "email": "email", "company": "firm", "location": "location"}}
-FIELDS = ("name", "phone", "email", "company", "address", "location", "gstin", "notes", "referrer_note",
+SHARED = {"customers": {"name": "name", "phone": "phone", "phone_country_code": "phone_country_code", "email": "email",
+                        "company": "company", "address": "address"},
+          "architects": {"name": "name", "phone": "phone", "phone_country_code": "phone_country_code", "email": "email",
+                         "company": "firm", "location": "location"}}
+FIELDS = ("name", "phone", "phone_country_code", "email", "company", "address", "location", "gstin", "notes", "referrer_note",
           "vendor_title")
 MAX_NOTE = 2000
 

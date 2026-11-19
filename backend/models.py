@@ -175,6 +175,7 @@ class VisitorBase(BaseModel):
     reference_id: Optional[str] = ""    # Architect.id when linked via the picker
     referred_by: Optional[str] = ""     # a referral partner (e.g. "Navaki"), for walk-ins counted by referrer
     phone: Optional[str] = ""
+    phone_country_code: Optional[str] = "+91"   # beside `phone` (lifecycle.normalize_phone_for_country)
     requirement: Optional[str] = ""
     attend_person: Optional[str] = ""     # display name, kept for legacy rows / CSV export
     attend_person_id: Optional[str] = ""  # Staff (users) id when linked via the picker
@@ -405,6 +406,7 @@ class ArchitectBase(BaseModel):
     type: Optional[str] = "Architect"  # Architect / Builder / Designer / Vendor
     location: Optional[str] = ""
     phone: Optional[str] = ""
+    phone_country_code: Optional[str] = "+91"   # beside `phone` (lifecycle.normalize_phone_for_country)
     email: Optional[str] = ""   # optional; captured by the Lead modal's inline create sub-form
     # Optional extra contacts, e.g. a site PM or second number — [{name, phone}].
     alternate_contacts: Optional[Any] = Field(default_factory=list)
@@ -2234,6 +2236,7 @@ class CustomerBase(BaseModel):
     source: Optional[str] = ""
     name: str
     phone: str
+    phone_country_code: Optional[str] = "+91"   # beside `phone` (lifecycle.normalize_phone_for_country)
     email: Optional[str] = ""
     address: Optional[str] = ""
     gstin: Optional[str] = ""

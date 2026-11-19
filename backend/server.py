@@ -3183,6 +3183,24 @@ def _phone_or_400(raw: str) -> str:
         raise HTTPException(status_code=400, detail=str(e))
 
 
+def _country_code(doc: dict, existing: dict | None) -> str:
+    """The phone's country code from this write, else the record's own, else +91; a malformed one is refused."""
+    code = str(doc.get("phone_country_code") or (existing or {}).get("phone_country_code") or "+91").strip() or "+91"
+    if not re.fullmatch(r"\+\d{1,4}", code):
+        raise HTTPException(status_code=400, detail="The country code must look like +91")
+    if "phone_country_code" in doc:
+        doc["phone_country_code"] = code
+    return code
+
+
+def _phone_for_country_or_400(raw, doc: dict, existing: dict | None) -> str:
+    """A phone number checked against the record's country code (+91: an Indian mobile; else 6-14 digits)."""
+    try:
+        return lc.normalize_phone_for_country(raw, _country_code(doc, existing))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 async def _reject_duplicate_phone(collection: str, phone: str, existing: dict | None, user: dict) -> None:
     """A phone left unchanged is never re-checked (see the callers), so this only
     runs on a genuinely new/changed number — no retroactive rejection of legacy
@@ -3317,7 +3335,7 @@ async def normalize_visitor(doc: dict, existing: dict | None, user: dict) -> Non
         if existing is not None and raw == existing.get("phone"):
             pass
         else:
-            doc["phone"] = _phone_or_400(raw)
+            doc["phone"] = _phone_for_country_or_400(raw, doc, existing)
     if "customer_type" in doc and doc["customer_type"] not in _CUSTOMER_TYPES:
         raise HTTPException(status_code=400, detail="customer_type must be Male, Female or Company")
     if "remarks" in doc:
@@ -3403,7 +3421,7 @@ async def normalize_architect(doc: dict, existing: dict | None, user: dict) -> N
         if existing is not None and raw == existing.get("phone"):
             pass
         else:
-            doc["phone"] = _phone_or_400(raw)
+            doc["phone"] = _phone_for_country_or_400(raw, doc, existing)
     if "alternate_contacts" in doc:
         contacts = doc["alternate_contacts"]
         if isinstance(contacts, list):
@@ -14249,7 +14267,7 @@ async def normalize_customer(doc: dict, existing: dict | None, user: dict) -> No
         doc.pop("code", None)                 # a customer number never changes
         doc.pop("public_id", None)             # ...and neither does its public id
     if "phone" in doc and (existing is None or rel.norm_phone(doc.get("phone")) != rel.norm_phone(existing.get("phone"))):
-        doc["phone"] = _phone_or_400(doc.get("phone"))
+        doc["phone"] = _phone_for_country_or_400(doc.get("phone"), doc, existing)
         same = await rel.customer_by_phone(db, doc["phone"], user)
         if same and same["id"] != (existing or {}).get("id"):
             raise HTTPException(status_code=409, detail={
@@ -14573,7 +14591,7 @@ async def create_contact(payload: dict, user: dict = Depends(get_current_user)):
     if not fields.get("name"):
         raise HTTPException(status_code=400, detail="A contact needs a name")
     if fields.get("phone"):
-        fields["phone"] = _phone_or_400(fields["phone"])
+        fields["phone"] = _phone_for_country_or_400(fields["phone"], fields, None)
         same = await _contact_by_phone(fields["phone"], user)
         if same:
             raise HTTPException(status_code=409, detail={"message": "A contact with this phone number already exists.",
@@ -14613,7 +14631,7 @@ async def update_contact(contact_id: str, payload: dict, user: dict = Depends(ge
         raise HTTPException(status_code=400, detail=str(e))
     if "phone" in fields and contacts_mod.norm_phone(fields["phone"]) != c.get("phone_key"):
         if fields["phone"]:
-            fields["phone"] = _phone_or_400(fields["phone"])
+            fields["phone"] = _phone_for_country_or_400(fields["phone"], fields, c)
             same = await _contact_by_phone(fields["phone"], user, not_id=contact_id)
             if same:
                 raise HTTPException(status_code=409, detail={"message": "Another contact has this phone number.",

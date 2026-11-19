@@ -7,6 +7,7 @@ import api from "@/lib/api";
 import { fmtDate, inrFull, isoDateIST } from "@/lib/format";
 import { toast } from "sonner";
 import { AlarmClock, Phone, MessageCircle, CheckCircle2 } from "lucide-react";
+import { waNumber } from "@/components/products/productText";
 import GoingColdPanel from "@/components/GoingColdPanel";
 
 const BUCKETS = [
@@ -26,7 +27,7 @@ const addDays = (n) => {
   d.setDate(d.getDate() + n);
   return isoDateIST(d);
 };
-const wa = (lead) => `https://wa.me/91${String(lead.whatsapp || lead.phone || "").replace(/\D/g, "").slice(-10)}`;
+const wa = (lead) => `https://wa.me/${lead.whatsapp ? waNumber(lead.whatsapp) : waNumber(lead.phone, lead.phone_country_code)}`;
 
 export default function FollowUps() {
   const [data, setData] = useState(null);

@@ -7,7 +7,8 @@ import RemarksEditor, { toRemarksArray } from "@/components/RemarksEditor";
 import api, { formatApiError } from "@/lib/api";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import { fmtDate, inrFull, todayIST } from "@/lib/format";
-import { validateIndianPhone } from "@/lib/phone";
+import { validatePhoneForCountry } from "@/lib/phone";
+import PhoneField from "@/components/PhoneField";
 import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
 import SortTh from "@/components/SortTh";
@@ -67,7 +68,7 @@ export default function Visitors() {
   const { values: pick } = usePicklists();
   const empty = {
     date: todayIST(), name: "", first_name: "", surname: "", customer_type: "Male", location: "",
-    source: "Walk-in", reference: "", reference_id: "", phone: "", requirement: "",
+    source: "Walk-in", reference: "", reference_id: "", phone: "", phone_country_code: "+91", requirement: "",
     attend_person: "", attend_person_id: "", remarks: [], status: "New", stage: "New", ticket_value: 0,
     customer_id: "", divisions: [],
   };
@@ -157,7 +158,7 @@ export default function Visitors() {
   const sorter = useTableSort("visitors", VISITORS_SORT);
   const sorted = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
 
-  const phoneCheck = useMemo(() => validateIndianPhone(form.phone), [form.phone]);
+  const phoneCheck = useMemo(() => validatePhoneForCountry(form.phone, form.phone_country_code), [form.phone, form.phone_country_code]);
 
   const openNew = () => { setEditing(null); setForm(empty); setCreateNewCustomer(false); setShow(true); };
   const openEdit = (v) => {
@@ -188,7 +189,7 @@ export default function Visitors() {
       // first so the visitor can link to a real customer_id.
       if (createNewCustomer && !customer_id) {
         const { data: customer } = await api.post("/customers", {
-          name, phone: phoneCheck.normalized,
+          name, phone: phoneCheck.normalized, phone_country_code: form.phone_country_code || "+91",
         });
         customer_id = customer.id;
       }
@@ -390,13 +391,9 @@ export default function Visitors() {
 
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Phone</label>
-                <input
-                  value={form.phone}
-                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                  placeholder="9876543210 or +919876543210"
-                  className={`w-full px-3 py-2 rounded-lg border bg-white text-sm outline-none ${phoneCheck.valid ? "border-[var(--border)] focus:border-[var(--brand)]" : "border-[var(--danger)] focus:border-[var(--danger)]"}`}
-                  data-testid="vf-phone"
-                />
+                <PhoneField value={form.phone} code={form.phone_country_code} invalid={!phoneCheck.valid} testId="vf-phone"
+                            onChange={(phone) => setForm((f) => ({ ...f, phone }))}
+                            onCodeChange={(c) => setForm((f) => ({ ...f, phone_country_code: c }))} />
                 {!phoneCheck.valid && <div className="text-[11px] text-[var(--danger)] mt-1" data-testid="vf-phone-error">{phoneCheck.message}</div>}
               </div>
 

@@ -1,6 +1,10 @@
 import { splitLegacyName } from "@/lib/personName";
 // Pure helpers for the configurable forms (backend/forms.py is the authority; these mirror its rules so the screen can guide).
 import { todayIST } from "@/lib/format";
+import { countryCodeKey, validatePhoneForCountry } from "@/lib/phone";
+
+/** The phone fields that carry a country code beside them: the record's main `phone`. */
+export const hasCountryCode = (f) => f.type === "phone" && f.key === "phone";
 
 const NOT_TODAY = new Set(["completion_date"]);
 export const isCustom = (key) => String(key).startsWith("custom:");
@@ -48,6 +52,7 @@ export function initialValues(fields, record = null) {
     out.first_name = split.first_name;
     if (fields.some((f) => f.key === "surname") && blank(out.surname)) out.surname = split.surname;
   }
+  fields.filter(hasCountryCode).forEach((f) => { out[countryCodeKey(f.key)] = record?.[countryCodeKey(f.key)] || "+91"; });
   if (!record) {
     fields.filter((f) => f.auto).forEach((f) => { out[f.key] = resolveDefault(f, out); });
     // A new record starts with today in every empty date field. (Not a completion date: that would mark new work as finished.)
@@ -76,6 +81,10 @@ export function problems(fields, values, record = null) {
     else if (!blank(v) && f.type === "number" && f.min != null && Number(v) < f.min) out[f.key] = `${f.label} must be at least ${f.min}.`;
     else if (!blank(v) && f.type === "number" && f.max != null && Number(v) > f.max) out[f.key] = `${f.label} must be at most ${f.max}.`;
     else if (!blank(v) && f.max_length && String(v).length > f.max_length) out[f.key] = `${f.label} is longer than ${f.max_length} characters.`;
+    else if (!blank(v) && hasCountryCode(f) && (!before || !untouched || values[countryCodeKey(f.key)] !== before[countryCodeKey(f.key)])) {
+      const check = validatePhoneForCountry(v, values[countryCodeKey(f.key)]);
+      if (!check.valid) out[f.key] = check.message;
+    }
   });
   return out;
 }
@@ -94,6 +103,19 @@ export function buildPayload(fields, values, record = null) {
     } else if (blank(v) && f.type !== "boolean") return;
     if (isCustom(f.key)) custom[customKey(f.key)] = blank(v) && f.type !== "boolean" ? null : v;
     else body[f.key] = v;
+  });
+  // A phone's country code goes with it: when either changed (or on a new record with a number), both are sent, so the
+  // server checks the number against its code.
+  fields.filter(hasCountryCode).forEach((f) => {
+    if (!f.editable && record) return;
+    const ck = countryCodeKey(f.key);
+    const c = values[ck] || "+91";
+    const phone = cast(f, values[f.key]);
+    if (record) {
+      if (c === (record[ck] || "+91") && !(f.key in body)) return;
+      body[f.key] = phone;
+    } else if (blank(phone)) return;
+    body[ck] = c;
   });
   if (Object.keys(custom).length) body.custom_fields = custom;
   return body;

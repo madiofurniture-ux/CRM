@@ -22,10 +22,11 @@ import { inrFull, fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import { Compass, X, Pencil, Phone, MessageCircle, Contact, Download, Upload, FolderOpen, ListChecks } from "lucide-react";
 import FormDialog from "@/components/forms/FormDialog";
+import { waNumber } from "@/components/products/productText";
 
-const waLink = (phone, text = "") => {
-  const ph = String(phone || "").replace(/\D/g, "").slice(-10);
-  return ph ? `https://wa.me/91${ph}?text=${encodeURIComponent(text)}` : null;
+const waLink = (phone, text = "", code = "+91") => {
+  const ph = waNumber(phone, code);
+  return ph ? `https://wa.me/${ph}?text=${encodeURIComponent(text)}` : null;
 };
 
 const emptyForm = {
@@ -278,8 +279,8 @@ export default function Customers() {
                       {c.phone && (
                         <a href={`tel:${c.phone}`} title="Call" className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`customer-call-${c.id}`}><Phone size={14} /></a>
                       )}
-                      {waLink(c.phone) && (
-                        <a href={waLink(c.phone)} target="_blank" rel="noreferrer" title="WhatsApp" className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`customer-wa-${c.id}`}><MessageCircle size={14} /></a>
+                      {waLink(c.phone, "", c.phone_country_code) && (
+                        <a href={waLink(c.phone, "", c.phone_country_code)} target="_blank" rel="noreferrer" title="WhatsApp" className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`customer-wa-${c.id}`}><MessageCircle size={14} /></a>
                       )}
                       {canEdit && (
                         <button

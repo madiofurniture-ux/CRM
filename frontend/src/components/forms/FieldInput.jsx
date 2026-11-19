@@ -1,10 +1,11 @@
 import { useId } from "react";
 import SearchSelect from "@/components/SearchSelect";
+import PhoneField from "@/components/PhoneField";
 
 const base = "w-full px-3 py-2 rounded-lg border bg-[var(--color-surface)] text-sm disabled:opacity-60 disabled:cursor-not-allowed";
 
 /** One configured field. Labelled, with help and error wired to the control; read-only fields are shown disabled with a reason. */
-export default function FieldInput({ field, value, onChange, error }) {
+export default function FieldInput({ field, value, onChange, error, code, onCodeChange }) {
   const id = useId();
   const disabled = !field.editable;
   const border = error ? "border-[var(--color-danger)]" : "border-[var(--color-border)]";
@@ -33,6 +34,10 @@ export default function FieldInput({ field, value, onChange, error }) {
         {choices.map((o) => <option key={o} value={o}>{o}</option>)}
       </select>
     );
+  } else if (field.type === "phone" && onCodeChange) {
+    // The main phone number carries its country code (lib/forms.js keeps `phone_country_code` beside it).
+    control = <PhoneField id={id} value={value} code={code} onChange={onChange} onCodeChange={onCodeChange} disabled={disabled}
+                          invalid={!!error} describedBy={describedBy} testId={common["data-testid"]} />;
   } else if (field.type === "textarea") {
     control = <textarea {...common} rows={3} value={value ?? ""} maxLength={field.max_length || undefined} onChange={(e) => onChange(e.target.value)} className={`${base} ${border}`} />;
   } else {

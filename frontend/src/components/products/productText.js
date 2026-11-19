@@ -22,14 +22,19 @@ export function dimsOf(item) {
 export const withoutSizeLines = (features) => (features || []).filter((f) => !SIZE_LINE.test(f));
 
 /** wa.me number: Indian 10-digit numbers get the 91 country code. */
-export function waNumber(phone) {
+/** The number WhatsApp wants: digits with the country code. `code` is the record's phone_country_code (default +91
+ * India: a bare 10-digit number, or one with a leading 0, gets 91); a number already carrying its code passes through. */
+export function waNumber(phone, code = "+91") {
   const d = String(phone || "").replace(/\D/g, "");
+  const cc = String(code || "+91").replace(/\D/g, "") || "91";
+  if (!d) return "";
+  if (cc !== "91") return d.startsWith(cc) && d.length > 10 ? d : `${cc}${d.replace(/^0+/, "")}`;
   if (d.length === 10) return `91${d}`;
   if (d.length === 11 && d.startsWith("0")) return `91${d.slice(1)}`;
   return d;
 }
 
-export const waHref = (phone, text) => `https://wa.me/${waNumber(phone)}?text=${encodeURIComponent(text)}`;
+export const waHref = (phone, text, code) => `https://wa.me/${waNumber(phone, code)}?text=${encodeURIComponent(text)}`;
 
 const madeToOrder = (item) => `Made to order${item?.lead_time ? `, ${item.lead_time.replace(/^made[\s-]*to[\s-]*order[,;\s-]*/i, "")}` : ""}`
   .replace(/,\s*$/, "");
