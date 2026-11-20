@@ -69,6 +69,7 @@ const Discussions = lazy(() => import("@/pages/Discussions"));
 const DWSurvey = lazy(() => import("@/pages/DWSurvey"));
 const QuoteWorkspace = lazy(() => import("@/pages/QuoteWorkspace"));
 const QuoteBuilder = lazy(() => import("@/pages/QuoteBuilder"));
+const QuotePage = lazy(() => import("@/pages/QuotePage"));
 const StoreWalk = lazy(() => import("@/pages/StoreWalk"));
 // A price tag's QR code (…/scan/<code>), opened with the phone's own camera: Store Walk with that product added.
 function ScanTag() {
@@ -269,6 +270,7 @@ function App() {
           <Route path="/discussions" element={<ProtectedRoute page="discussions"><Layout><Discussions /></Layout></ProtectedRoute>} />
           <Route path="/dw-survey" element={<ProtectedRoute page="dwsurvey"><Layout><DWSurvey /></Layout></ProtectedRoute>} />
           <Route path="/quotes/ws/:id" element={<ProtectedRoute page="quotes"><Layout><QuoteWorkspace /></Layout></ProtectedRoute>} />
+          <Route path="/quotes/:id" element={<ProtectedRoute page="quotes"><Layout><QuotePage /></Layout></ProtectedRoute>} />
           <Route path="/feedback" element={<ProtectedRoute page="projects"><Layout><Feedback /></Layout></ProtectedRoute>} />
           <Route path="/scan/:code" element={<ProtectedRoute page="quotes"><ScanTag /></ProtectedRoute>} />
           <Route path="/quotes/walk" element={<ProtectedRoute page="quotes"><Layout><StoreWalk /></Layout></ProtectedRoute>} />

@@ -415,3 +415,41 @@ storage) never stops the revision or the order (`server._keep_quote_pdf`).
 
 The Excel workbook's logo and product pictures use a two-cell anchor (the way Excel itself saves pictures):
 openpyxl's default one-cell anchor is skipped by some spreadsheet apps, which is why the MAP logo could be missing.
+
+## Record page (2026-11-20)
+
+A quotation opens on its own Lightning record page, `/quotes/:id` (`pages/QuotePage.jsx`, built from the shared
+`RecordPage`; see `docs/RECORD_PAGES.md`). The list's quote number, global search, and the Quotations related list
+on lead, customer and project pages open it; **Edit lines** opens the workspace (`/quotes/ws/:id`, or the Quote
+Builder for a builder quotation), whose back link returns here.
+
+`GET /quotes/{id}/context` reads the quote exactly as the workspace does (`_quote_or_404`: own / team scope, Role
+divisions, company; the same `_quote_view`, so lines carry no landing price for staff who may not see one) and adds:
+
+- `records`: the lead it came from (`lead_id`), the order(s) made from it (`sales.quote_id`), the project (the
+  quote's `project_id`, a project with `quote_id`, or one on its order), and the invoices and vendor POs on its
+  order. Each only when the Role opens that module (`_context_records`), and only the fields a row shows
+  (`_QUOTE_CONTEXT_FIELDS`: never a cost, landing total or cash part);
+- `customer` (with the customers grant), `sale` (the order, so the page offers it instead of converting again);
+- `deal`: quoted, and with the sales grant ordered / received / balance from the live orders' `value` and `paid`;
+- `version_list` (`quote_versions.summaries`) and the activity trail.
+
+Tabs: **Line items** (the current version, read-only, grouped by room with subtotals and the totals), **Activity**
+(`ActivityTimeline` + history), **Versions**, **Details** (pricing, approval, margin for landing-price holders,
+payment plan), **Related**. Actions: WhatsApp, Preview / Export, Edit lines, Revise, Convert to sale (admin, not
+while a discount is pending or rejected) or the order once converted. The stage Path saves through `PUT /quotes/{id}`
+(lost stages ask why).
+
+## Comparing versions (2026-11-20)
+
+`GET /quotes/{id}/versions/compare?older=&newer=` (defaults: the version before the current one, and the current
+one; either order; 404 for a version the quote doesn't have, 400 for the same one twice) returns lines `added`,
+`removed`, `changed` (each change with before and after: description, room, qty, rate, discount %, W, H, amount),
+`unchanged`, and the lines' totals with the difference. `backend/quote_versions.py` is pure and sends only selling
+figures.
+
+A revision now stamps each copied line with `origin_line_id` (the id it was first made as), so a line is followed
+through every version even when it is renamed. Lines copied before this have none and are paired by product code
+(else description) and room, in order. An earlier version's header discount, transport and GST were overwritten by
+later saves, so versions are compared on their lines' total. Tests: `backend/tests/test_quote_page.py`,
+`frontend/src/pages/QuotePage.test.jsx`.

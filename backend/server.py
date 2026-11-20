@@ -79,6 +79,7 @@ import csv_engine
 import people
 import presence
 import quotation_templates
+import quote_versions
 import storage
 import tally
 import workflow_rules as wf
@@ -15676,20 +15677,124 @@ async def _refresh_quote_totals(quote_id: str, user: dict) -> dict | None:
     return q
 
 
+async def _quote_workspace_view(q: dict, lines: list, user: dict) -> dict:
+    can_cost = _can_see_cost_prices(user)
+    settings = await _quote_settings(user)
+    return _quote_view(q, lines, await _quote_preset_for(q, user, settings), can_cost=can_cost,
+                       stock_costs=await _stock_costs(lines, user) if can_cost else None,
+                       quote_stages=(await workflow_for("quote", user))[0],
+                       line_discount_limit=settings["line_discount_limit"])
+
+
 @api.get("/quotes/{quote_id}/workspace")
 async def quote_workspace(quote_id: str, user: dict = Depends(get_current_user)):
     q = await _quote_or_404(quote_id, user)
     lines = await _quote_lines(quote_id, user)
-    can_cost = _can_see_cost_prices(user)
-    settings = await _quote_settings(user)
-    view = _quote_view(q, lines, await _quote_preset_for(q, user, settings), can_cost=can_cost,
-                       stock_costs=await _stock_costs(lines, user) if can_cost else None,
-                       quote_stages=(await workflow_for("quote", user))[0],
-                       line_discount_limit=settings["line_discount_limit"])
+    view = await _quote_workspace_view(q, lines, user)
     # Already converted: the screen offers the sale instead of converting again.
     view["sale"] = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user),
                                            {"_id": 0, "id": 1, "sale_no": 1}) or None
     return view
+
+
+# The quotation record page's side lists: just what a row shows (ContextRecords GROUPS), never a cost.
+_QUOTE_CONTEXT_FIELDS = {
+    "leads": {"_id": 0, "id": 1, "lead_id": 1, "name": 1, "phone": 1, "stage": 1, "assigned_to": 1, "division": 1,
+              "divisions": 1, "source": 1, "date": 1, "value": 1, "location": 1},
+    "sales": {"_id": 0, "id": 1, "sale_no": 1, "date": 1, "stage": 1, "status": 1, "division": 1, "value": 1,
+              "paid": 1, "balance": 1, "quote_id": 1, "quote_ref": 1, "delivery_status": 1, "by_user": 1},
+    "projects": {"_id": 0, "id": 1, "project_no": 1, "project_name": 1, "stage": 1, "division": 1, "created_at": 1,
+                 "target_date": 1, "site_address": 1},
+    "invoices": {"_id": 0, "id": 1, "invoice_no": 1, "date": 1, "status": 1, "grand_total": 1, "total": 1,
+                 "balance": 1, "sale_id": 1, "source": 1},
+    "purchase_orders": {"_id": 0, "id": 1, "po_no": 1, "date": 1, "status": 1, "vendor_name": 1, "vendor_code": 1,
+                        "sale_id": 1, "promised_date": 1, "delivered_date": 1},
+}
+
+
+@api.get("/quotes/{quote_id}/context")
+async def quote_context(quote_id: str, user: dict = Depends(get_current_user)):
+    """The quotation record page (docs/QUOTATIONS.md "Record page"): the quote as the workspace reads it (same
+    scope, same cost redaction), the lead it came from, its customer, the order made from it and what followed
+    the order (project, invoices, vendor POs), each only when the person's Role opens that module, plus its
+    versions and the activity trail."""
+    q = await _quote_or_404(quote_id, user)
+    lines = await _quote_lines(quote_id, user)
+    view = await _quote_workspace_view(q, lines, user)
+    roles = await _roles_for(user)
+
+    # The orders made from this quote, read without the sales grant only to find what hangs off them.
+    sale_ids = [s["id"] async for s in db.sales.find(tenancy.scope({"quote_id": quote_id}, "sales", user),
+                                                    {"_id": 0, "id": 1})]
+    project_or = [{"quote_id": quote_id}]
+    if q.get("project_id"):
+        project_or.append({"id": q["project_id"]})
+    if sale_ids:
+        project_or.append({"sale_id": {"$in": sale_ids}})
+
+    def match(key):
+        if key == "leads":
+            return {"id": q["lead_id"]} if q.get("lead_id") else None
+        if key == "sales":
+            return {"quote_id": quote_id}
+        if key == "projects":
+            return {"$or": project_or}
+        if key in ("invoices", "purchase_orders"):
+            return {"$or": [{"quote_id": quote_id}, {"sale_id": {"$in": sale_ids}}]} if sale_ids else {"quote_id": quote_id}
+        return None                     # calls and tasks are on the Activity tab (GET /activity/quote/{id})
+
+    records = await _context_records(match, user, skip=("quotes",))
+    for key, fields in _QUOTE_CONTEXT_FIELDS.items():
+        if key in records:
+            records[key] = [{k: r[k] for k in fields if k != "_id" and k in r} for r in records[key]]
+
+    customer = None
+    if q.get("customer_id") and perm.can(user, roles, "customers", "view"):
+        customer = await db.customers.find_one(
+            tenancy.scope({"id": q["customer_id"]}, "customers", user),
+            {"_id": 0, "id": 1, "code": 1, "public_id": 1, "name": 1, "phone": 1, "email": 1, "address": 1,
+             "company": 1, "stage": 1})
+
+    # Deal money from the order(s), only for people who may see orders: an order's `paid` is kept in step by every
+    # payment against it (_money_totals reads it the same way for the customer page).
+    deal = {"quoted": lc.money(view["totals"].get("grand_total"))}
+    if "sales" in records:
+        live = [s for s in records["sales"] if str(s.get("stage") or "").lower() != "cancelled"
+                and str(s.get("status") or "").upper() != "CANCELLED"]
+        ordered = round(sum(lc.money(s.get("value")) for s in live), 2)
+        received = round(sum(lc.money(s.get("paid")) for s in live), 2)
+        deal.update({"ordered": ordered, "received": received, "balance": round(max(ordered - received, 0), 2)})
+
+    ids = [r["id"] for rows in records.values() for r in rows if r.get("id")]
+    timeline = await _timeline({"entity_id": {"$in": [quote_id] + ids[:2000]}}, user)
+    # Already converted: the page offers the order instead of converting again (as the workspace does).
+    sale = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user),
+                                   {"_id": 0, "id": 1, "sale_no": 1}) if sale_ids else None
+    return {**view, "sale": sale or None,
+            "customer": customer, "records": records, "deal": deal,
+            "totals_by_kind": {k: len(v) for k, v in records.items()},
+            "version_list": quote_versions.summaries(lines, int(q.get("version") or 1)),
+            "timeline": _with_record_events(timeline, {**records, "quotes": [q]})}
+
+
+@api.get("/quotes/{quote_id}/versions/compare")
+async def quote_versions_compare(quote_id: str, older: int = 0, newer: int = 0,
+                                 user: dict = Depends(get_current_user)):
+    """Two versions of a quotation side by side: lines added, removed and changed, and how the lines' total
+    moved. Defaults: the version before the current one against the current one."""
+    q = await _quote_or_404(quote_id, user)
+    lines = await _quote_lines(quote_id, user)
+    current = int(q.get("version") or 1)
+    have = {quote_versions.version_of(l) for l in lines} | {current}
+    newer = newer or current
+    older = older or max([v for v in have if v < newer], default=0)
+    if older not in have or newer not in have:
+        raise HTTPException(status_code=404, detail="That version doesn't exist on this quotation")
+    if older == newer:
+        raise HTTPException(status_code=400, detail="Pick two different versions to compare")
+    if older > newer:
+        older, newer = newer, older
+    return quote_versions.compare(lines, older, newer)
 
 
 def _quote_gst_rate(value) -> float:
@@ -16208,7 +16313,9 @@ async def quote_revise(quote_id: str, user: dict = Depends(get_current_user)):
             continue
         carried.append(lc.calc_line(dict(line)))
         copy = dict(line)
-        copy.update({"id": new_id(), "version": new_version, "created_at": now_iso()})
+        # origin_line_id follows the line through every version (quote_versions.compare).
+        copy.update({"id": new_id(), "version": new_version, "created_at": now_iso(),
+                     "origin_line_id": quote_versions.origin(line)})
         copy.pop("_id", None)
         tenancy.stamp(copy, "quote_lines", user)
         await db.quote_lines.insert_one(copy)

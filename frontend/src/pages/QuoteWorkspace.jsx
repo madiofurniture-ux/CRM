@@ -287,7 +287,7 @@ export default function QuoteWorkspace() {
       )}
       <div className="p-3 sm:p-6 space-y-4" data-testid="quote-workspace">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-          <button onClick={() => nav("/quotes")} className="text-[var(--ink-2)] inline-flex items-center gap-1"><ChevronLeft size={14} /> All deals</button>
+          <button onClick={() => nav(`/quotes/${id}`)} className="text-[var(--ink-2)] inline-flex items-center gap-1" data-testid="quote-ws-back"><ChevronLeft size={14} /> Quotation page</button>
           <span className="text-[var(--ink-3)]" data-testid="quote-context">
             For{" "}
             {q.customer_id
