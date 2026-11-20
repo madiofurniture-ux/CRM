@@ -18603,7 +18603,7 @@ DOCUMENT_ENTITY_COLLECTION = {
     "architect": "architects", "sale": "sales",
     "customer": "customers", "service_ticket": "service_tickets",
     "site_survey": "site_surveys", "dw_survey": "dw_surveys", "payment": "payments",
-    "purchase_order": "purchase_orders",
+    "purchase_order": "purchase_orders", "vendor_order": "manufacturer_orders",
 }
 DOCUMENT_CATEGORIES = ["Quotation", "Invoice", "Drawing", "Measurement", "Site Photo",
                        "Customer Reference", "PO", "Payment Proof", "Warranty",
@@ -18616,10 +18616,10 @@ DOCUMENT_ENTITY_MODULES = {
     "lead": ("leads",), "quote": ("quotes",), "project": ("projects",), "architect": ("architects",),
     "sale": ("sales",), "customer": ("customers",), "service_ticket": ("projects",),
     "site_survey": ("projects",), "dw_survey": ("quotes",), "payment": RECEIPT_MODULES,
-    "purchase_order": ("inventory",),
+    "purchase_order": ("inventory",), "vendor_order": ("vendor-orders",),
 }
 DOCUMENT_ENTITY_OWNER = {"lead": ("leads", "assigned_to"), "quote": ("quotes", "by_user"), "sale": ("sales", "by_user"),
-                         "purchase_order": ("inventory", "by_user")}
+                         "purchase_order": ("inventory", "by_user"), "vendor_order": ("vendor-orders", "by_user")}
 
 # Only these are shown in the browser; anything else is handed over as a download. The
 # type a file was uploaded with is the uploader's word, and a page the app opens on its

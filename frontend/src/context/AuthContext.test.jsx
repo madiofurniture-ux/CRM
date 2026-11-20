@@ -39,6 +39,7 @@ function Probe() {
     hrAttendanceCreate: canDo("hr-attendance", "create"),
     leaveView: canAccess("leave"),
     payrollView: canAccess("payroll"), // still toggle-gated: IS in ALL_MODULE_IDS
+    vendorOrdersEdit: canDo("vendor-orders", "edit"),
   };
   return null;
 }
@@ -122,4 +123,18 @@ test("an account still choosing its password loads nothing beyond its profile", 
   mockBootResponse = { user: { id: "u1", role: "user", must_set_password: true } };
   await mount();
   expect(mockCalls).toEqual(["/bootstrap"]);
+});
+
+test("Vendor Orders follows the company switch of its page, not a module id the list never holds", async () => {
+  mockMeResponse = { id: "u1", role: "admin", must_set_password: false };
+  mockTenantResponse = { enabled_modules: ["dashboard", "manufacturer-orders"] };
+  await mount();
+  expect(seen.vendorOrdersEdit).toBe(true);
+});
+
+test("Vendor Orders is off when the company switched its page off", async () => {
+  mockMeResponse = { id: "u1", role: "admin", must_set_password: false };
+  mockTenantResponse = { enabled_modules: ["dashboard"] };
+  await mount();
+  expect(seen.vendorOrdersEdit).toBe(false);
 });

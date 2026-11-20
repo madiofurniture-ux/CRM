@@ -62,7 +62,7 @@ export const ALL_BASEPLATE_SUBNAV = {
     { code: "SL", label: "Stock Ledger", to: "/stock-ledger", page: "stock-ledger" },
     { code: "IA", label: "Inv. Analytics", to: "/inventory/analytics", page: "inv-analytics" },
     { code: "PO", label: "Purchase Orders", to: "/purchase-orders", page: "purchase-orders" },
-    { code: "MO", label: "Manufacturer Orders", to: "/manufacturer-orders", page: "manufacturer-orders" },
+    { code: "VO", label: "Vendor Orders", to: "/manufacturer-orders", page: "manufacturer-orders" },
   ],
   finance: [
     { code: "MR", label: "Money Requests", to: "/money-requests", page: "expenses" },

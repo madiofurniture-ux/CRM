@@ -64,7 +64,7 @@ export const NAV = [
   { app: "stock", id: "goods-receipts", perm: "inventory", to: "/goods-receipts", label: "Goods Receipts", icon: PackageCheck },
   // Stock Counts (docs/STOCK_FLOW.md): count the shelves; stock is corrected once someone else approves.
   { app: "stock", id: "stock-counts", perm: "inventory", to: "/stock-counts", label: "Stock Counts", icon: ClipboardList },
-  { app: "stock", id: "manufacturer-orders", to: "/manufacturer-orders", label: "Manufacturer Orders", icon: Factory },
+  { app: "stock", id: "manufacturer-orders", to: "/manufacturer-orders", label: "Vendor Orders", icon: Factory },
   { app: "stock", id: "inv-analytics", to: "/inventory/analytics", label: "Inv. Analytics", icon: BarChart3 },
 
   // Money

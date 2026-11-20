@@ -22,6 +22,9 @@ const HR_ROLE_BYPASS_MODULES = ["payroll", "leave"];
 // account before the Role grant is even looked at. "payroll" IS in ALL_MODULE_IDS (a company can
 // toggle it off) so it keeps going through that check as before.
 const TENANT_TOGGLE_EXEMPT_MODULES = ["leave", "hr-attendance"];
+// Role modules that are not page ids follow the company switch of the page that shows them: Vendor Orders
+// is switched on or off with the "manufacturer-orders" page (server.ALL_MODULE_IDS never lists "vendor-orders").
+const TENANT_TOGGLE_OF = { "vendor-orders": "manufacturer-orders" };
 
 // Pages whose data comes from another module's routes (server.py checks that module): a Role must grant view on it
 // as well, or the menu would offer a page whose every request is refused (the accounts login opened Stock Ledger,
@@ -184,7 +187,7 @@ export function AuthProvider({ children }) {
     // every module, so the screens show none rather than pages that would answer 403.
     if (user.needs_role) return false;
     if (tenant && Array.isArray(tenant.enabled_modules) && !TENANT_TOGGLE_EXEMPT_MODULES.includes(pageId)
-      && !tenant.enabled_modules.includes(pageId)) return false;
+      && !tenant.enabled_modules.includes(TENANT_TOGGLE_OF[pageId] || pageId)) return false;
     if (user.role === "admin") return true;
     if (user.role === "accountant" && HR_ROLE_BYPASS_MODULES.includes(pageId)) return true;
     if (pageId === "payroll" && hasSpecial("run_payroll")) return true;
