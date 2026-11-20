@@ -5,6 +5,7 @@ import TallyConnectorPanel from "@/components/TallyConnectorPanel";
 import TallyWalletsPanel from "@/components/finance/TallyWalletsPanel";
 import CurrencyInput from "@/components/CurrencyInput";
 import TallyPushPanel from "@/components/finance/TallyPushPanel";
+import TallyPettyPanel from "@/components/finance/TallyPettyPanel";
 import TallyBalancesPanel from "@/components/finance/TallyBalancesPanel";
 import { useAuth } from "@/context/AuthContext";
 import api, { formatApiError } from "@/lib/api";
@@ -167,6 +168,7 @@ export default function TallyLedger() {
         <TallyWalletsPanel isAdmin={user?.role === "admin"} />
         <TallyBalancesPanel canSeeSuppliers={["admin", "accountant"].includes(user?.role)} />
         <TallyPushPanel />
+        <TallyPettyPanel />
         {/* Tabs + actions */}
         <div className="bg-white border border-[var(--border)] rounded-2xl p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-2">

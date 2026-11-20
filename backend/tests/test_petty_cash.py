@@ -19,6 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import server  # noqa: E402
 from models import CashbookTopUp, CashbookExpense, CashbookEntryApproval  # noqa: E402
 
+RECEIPT = "data:image/jpeg;base64,AA"   # spends at or above the receipt limit need a photo (docs/PETTY_CASH.md)
+
 ADMIN = {"id": "u1", "tenant_id": "acme", "name": "Admin", "role": "admin"}
 LEGACY_USER = {"id": "u2", "tenant_id": "acme", "name": "Field Staff", "role": "user", "role_id": ""}
 OTHER_TENANT_ADMIN = {"id": "u3", "tenant_id": "globex", "name": "Globex Admin", "role": "admin"}
@@ -111,7 +113,7 @@ def test_rejected_expense_leaves_balance_untouched():
 def test_strict_overdraft_blocks_approval_that_would_overdraw():
     async def run():
         await _make_book(current_balance=100, strict_overdraft=True)
-        entry = await server.cashbook_expense("b1", CashbookExpense(amount=500), user=ADMIN)
+        entry = await server.cashbook_expense("b1", CashbookExpense(receipt_url=RECEIPT, amount=500), user=ADMIN)
         with pytest.raises(HTTPException) as exc:
             await server.cashbook_entry_approve(entry["id"], CashbookEntryApproval(approved=True), user=ADMIN)
         assert exc.value.status_code == 400
@@ -123,7 +125,7 @@ def test_strict_overdraft_blocks_approval_that_would_overdraw():
 def test_overdraft_allowed_when_strict_overdraft_is_off():
     async def run():
         await _make_book(current_balance=100, strict_overdraft=False)
-        entry = await server.cashbook_expense("b1", CashbookExpense(amount=500), user=ADMIN)
+        entry = await server.cashbook_expense("b1", CashbookExpense(receipt_url=RECEIPT, amount=500), user=ADMIN)
         await server.cashbook_entry_approve(entry["id"], CashbookEntryApproval(approved=True), user=ADMIN)
         book = await server.db.cashbooks.find_one({"id": "b1"})
         assert book["current_balance"] == -400

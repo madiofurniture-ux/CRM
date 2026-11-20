@@ -431,3 +431,142 @@ def build_party_ledger_xml(name: str, details: dict, group: str, company: str = 
 def is_already_exists(message: str) -> bool:
     low = (message or "").lower()
     return "already exists" in low or "duplicate" in low
+
+
+# ── Petty cash → Tally ───────────────────────────────────────────────────────────────────────────────
+# A CRM-only wallet (a person's float, a site's cash box) is a Cash-in-Hand ledger in Tally. Its approved spends go as
+# Payment vouchers (expense ledger Dr, the wallet's ledger Cr) and its top-ups as Contra vouchers (the wallet's ledger
+# Dr, the bank / main cash ledger it was filled from Cr). The ledger names live in `petty_mapping` on the Tally
+# connection; the CRM cannot check them from the cloud, so a wrong name comes back as Tally's own error on the outbox.
+PETTY_EXPENSE, PETTY_TOPUP = "petty-expense", "petty-topup"
+PETTY_KINDS = (PETTY_EXPENSE, PETTY_TOPUP)
+
+
+def validate_petty_mapping(raw: dict, wallet_ids: set | None = None) -> dict:
+    """Ledger names for petty cash. `wallet_ledgers` {cashbook id: Tally ledger} says which wallets go to Tally and as
+    which ledger; `expense_ledgers` {category: ledger}, else `default_expense_ledger`. `wallet_ids`: the wallets that
+    may be mapped (this company's CRM-only wallets); anything else is refused."""
+    raw = raw if isinstance(raw, dict) else {}
+
+    def name(value, label, required=False):
+        v = str(value or "").strip()[:120]
+        if required and not v:
+            raise MappingError(f"Tally ledger for “{label}” is required.")
+        return v
+
+    wallets = {}
+    for wid, ledger in (raw.get("wallet_ledgers") or {}).items():
+        ledger = name(ledger, "wallet")
+        if not ledger:
+            continue
+        if wallet_ids is not None and str(wid) not in wallet_ids:
+            raise MappingError("A wallet in the mapping wasn't found, or it already follows a Tally ledger.")
+        wallets[str(wid)] = ledger
+    expenses = {}
+    for cat, ledger in (raw.get("expense_ledgers") or {}).items():
+        cat, ledger = str(cat or "").strip()[:60], name(ledger, "category")
+        if cat and ledger:
+            expenses[cat] = ledger
+    return {
+        "wallet_ledgers": wallets, "expense_ledgers": expenses,
+        "default_expense_ledger": name(raw.get("default_expense_ledger"), "expenses (default)", True),
+        "topup_source_ledger": name(raw.get("topup_source_ledger"), "top-ups come from"),
+        "payment_voucher_type": name(raw.get("payment_voucher_type"), "") or "Payment",
+        "contra_voucher_type": name(raw.get("contra_voucher_type"), "") or "Contra",
+        "cash_group": name(raw.get("cash_group"), "") or "Cash-in-Hand",
+    }
+
+
+def ist_day(value: str) -> str:
+    """The India date of a UTC timestamp ('2026-10-01T20:00:00+00:00' → '2026-10-02'); a plain date is kept."""
+    from datetime import datetime, timedelta, timezone
+    s = str(value or "").strip()
+    if len(s) <= 10:
+        return s[:10]
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return s[:10]
+    if dt.tzinfo is None:
+        return dt.date().isoformat()
+    return dt.astimezone(timezone(timedelta(hours=5, minutes=30))).date().isoformat()
+
+
+def petty_voucher_date(entry: dict) -> str:
+    """The day a wallet entry happened: its own spend date, else the day it was approved, else made (India time)."""
+    return str(entry.get("date") or "")[:10] or ist_day(entry.get("approved_at") or entry.get("created_at") or "")
+
+
+def petty_kind(entry: dict) -> tuple[str, str]:
+    """(kind, why not) for a wallet entry. kind is PETTY_EXPENSE / PETTY_TOPUP, or "" with the reason it isn't sent."""
+    if entry.get("source") == "tally":
+        return "", "came from Tally"
+    if entry.get("status") != "Approved":
+        return "", f"{(entry.get('status') or 'Pending').lower()}: only approved entries go to Tally"
+    if entry.get("type") == "CASH_IN":
+        if entry.get("customer_payment_id") or entry.get("finance_payment_id"):
+            return "", "a customer receipt: send it with the receipts"
+        return PETTY_TOPUP, ""
+    if entry.get("purchase_order_id") or entry.get("manufacturer_order_id") or entry.get("vendor_id") \
+            or entry.get("category") == "Vendor payment":
+        return "", "paid to a vendor: record it in Tally against the vendor's bill"
+    if entry.get("customer_payment_id"):
+        return "", "a customer refund: record it in Tally against the customer"
+    if entry.get("pnl_exclude"):
+        return "", "a transfer, not spending"
+    return PETTY_EXPENSE, ""
+
+
+def _petty_voucher(company: str, kind: str, entry: dict, vtype: str, narration: str, alter: bool):
+    envelope, message = _envelope(company)
+    v = ET.SubElement(message, "VOUCHER")
+    v.set("REMOTEID", remote_id(kind, str(entry.get("id") or "")))
+    v.set("VCHTYPE", vtype)
+    v.set("ACTION", "Alter" if alter else "Create")
+    v.set("OBJVIEW", "Accounting Voucher View")
+    day = _tally_date(petty_voucher_date(entry))
+    if not day:
+        raise ValueError("the entry has no date")
+    ET.SubElement(v, "DATE").text = day
+    ET.SubElement(v, "EFFECTIVEDATE").text = day
+    ET.SubElement(v, "VOUCHERTYPENAME").text = vtype
+    if entry.get("payout_utr"):
+        ET.SubElement(v, "REFERENCE").text = str(entry["payout_utr"])[:60]
+    ET.SubElement(v, "NARRATION").text = narration[:400]
+    ET.SubElement(v, "PERSISTEDVIEW").text = "Accounting Voucher View"
+    return envelope, v
+
+
+def build_petty_expense_xml(entry: dict, wallet_ledger: str, mapping: dict, company: str = "", narration: str = "",
+                            alter: bool = False) -> str:
+    """An approved wallet spend as a Tally Payment voucher: the category's expense ledger Dr, the wallet's ledger Cr."""
+    if not str(wallet_ledger or "").strip():
+        raise ValueError("the wallet has no Tally ledger")
+    amount = paise(entry.get("amount"))
+    if amount <= 0:
+        raise ValueError("nothing to post (amount is zero)")
+    expense = (mapping.get("expense_ledgers") or {}).get(entry.get("category") or "") or mapping["default_expense_ledger"]
+    envelope, v = _petty_voucher(company, PETTY_EXPENSE, entry, mapping["payment_voucher_type"], narration, alter)
+    _entry(v, expense, amount, debit=True)
+    _entry(v, wallet_ledger, amount, debit=False)
+    _check_balanced([(amount, True), (amount, False)], "Petty cash payment")
+    return ET.tostring(envelope, encoding="unicode")
+
+
+def build_petty_topup_xml(entry: dict, wallet_ledger: str, source_ledger: str, mapping: dict, company: str = "",
+                          narration: str = "", alter: bool = False) -> str:
+    """A wallet top-up as a Tally Contra voucher: the wallet's ledger Dr, the ledger the money came from Cr."""
+    if not str(wallet_ledger or "").strip():
+        raise ValueError("the wallet has no Tally ledger")
+    if not str(source_ledger or "").strip():
+        raise ValueError("set the ledger top-ups come from (Finance → Tally → Petty cash)")
+    if source_ledger == wallet_ledger:
+        raise ValueError("a top-up can't come from the wallet's own ledger")
+    amount = paise(entry.get("amount"))
+    if amount <= 0:
+        raise ValueError("nothing to post (amount is zero)")
+    envelope, v = _petty_voucher(company, PETTY_TOPUP, entry, mapping["contra_voucher_type"], narration, alter)
+    _entry(v, wallet_ledger, amount, debit=True)
+    _entry(v, source_ledger, amount, debit=False)
+    _check_balanced([(amount, True), (amount, False)], "Petty cash top-up")
+    return ET.tostring(envelope, encoding="unicode")

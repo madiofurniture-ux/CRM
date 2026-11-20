@@ -18,6 +18,8 @@ from leaks import shows_amount  # noqa: E402
 import csv_engine  # noqa: E402
 from models import CashbookExpense, CashbookEntryApproval, CashbookTopUp  # noqa: E402
 
+RECEIPT = "data:image/jpeg;base64,AA"   # spends at or above the receipt limit need a photo (docs/PETTY_CASH.md)
+
 ADMIN = {"id": "u1", "tenant_id": "acme", "name": "Admin", "role": "admin"}
 OTHER_TENANT_ADMIN = {"id": "u3", "tenant_id": "globex", "name": "Globex Admin", "role": "admin"}
 
@@ -53,9 +55,9 @@ def test_margin_uses_only_approved_spend():
     async def run():
         await _make_project(id="p1", value=100000)
         await _make_book(id="b1", project_id="p1", current_balance=20000)
-        e1 = await server.cashbook_expense("b1", CashbookExpense(amount=15000, category="Materials"), user=ADMIN)
+        e1 = await server.cashbook_expense("b1", CashbookExpense(receipt_url=RECEIPT, amount=15000, category="Materials"), user=ADMIN)
         await server.cashbook_entry_approve(e1["id"], CashbookEntryApproval(approved=True), user=ADMIN)
-        await server.cashbook_expense("b1", CashbookExpense(amount=9999, category="Labor"), user=ADMIN)  # left Pending
+        await server.cashbook_expense("b1", CashbookExpense(receipt_url=RECEIPT, amount=9999, category="Labor"), user=ADMIN)  # left Pending
 
         pnl = await csv_engine.compute_project_pnl(server.db, ADMIN)
         row = pnl["projects"][0]
@@ -70,7 +72,7 @@ def test_pending_excluded_from_margin_but_counted_in_exposure():
     async def run():
         await _make_project(id="p1", value=50000)
         await _make_book(id="b1", project_id="p1")
-        await server.cashbook_expense("b1", CashbookExpense(amount=8000, category="Tools"), user=ADMIN)  # Pending
+        await server.cashbook_expense("b1", CashbookExpense(receipt_url=RECEIPT, amount=8000, category="Tools"), user=ADMIN)  # Pending
 
         pnl = await csv_engine.compute_project_pnl(server.db, ADMIN)
         row = pnl["projects"][0]
@@ -88,7 +90,7 @@ def test_recent_entries_include_both_cash_in_and_cash_out():
         await _make_project(id="p1", value=100000)
         await _make_book(id="b1", project_id="p1", current_balance=10000)
         await server.cashbook_top_up("b1", CashbookTopUp(amount=2000), user=ADMIN)
-        await server.cashbook_expense("b1", CashbookExpense(amount=1500, category="Fuel", entry_person="Ravi"), user=ADMIN)
+        await server.cashbook_expense("b1", CashbookExpense(receipt_url=RECEIPT, amount=1500, category="Fuel", entry_person="Ravi"), user=ADMIN)
 
         pnl = await csv_engine.compute_project_pnl(server.db, ADMIN)
         recent = pnl["projects"][0]["recent_entries"]
@@ -118,9 +120,9 @@ def test_category_breakdown_only_includes_approved_entries():
     async def run():
         await _make_project(id="p1", value=100000)
         await _make_book(id="b1", project_id="p1")
-        e1 = await server.cashbook_expense("b1", CashbookExpense(amount=3000, category="Materials"), user=ADMIN)
+        e1 = await server.cashbook_expense("b1", CashbookExpense(receipt_url=RECEIPT, amount=3000, category="Materials"), user=ADMIN)
         await server.cashbook_entry_approve(e1["id"], CashbookEntryApproval(approved=True), user=ADMIN)
-        await server.cashbook_expense("b1", CashbookExpense(amount=4000, category="Logistics"), user=ADMIN)  # Pending
+        await server.cashbook_expense("b1", CashbookExpense(receipt_url=RECEIPT, amount=4000, category="Logistics"), user=ADMIN)  # Pending
 
         pnl = await csv_engine.compute_project_pnl(server.db, ADMIN)
         breakdown = pnl["projects"][0]["category_breakdown"]
@@ -134,9 +136,9 @@ def test_aggregate_summary_sums_across_projects():
         await _make_project(id="p2", value=50000, project_no="PRJ-2")
         await _make_book(id="b1", project_id="p1", current_balance=10000)
         await _make_book(id="b2", project_id="p2", current_balance=5000)
-        e1 = await server.cashbook_expense("b1", CashbookExpense(amount=10000), user=ADMIN)
+        e1 = await server.cashbook_expense("b1", CashbookExpense(receipt_url=RECEIPT, amount=10000), user=ADMIN)
         await server.cashbook_entry_approve(e1["id"], CashbookEntryApproval(approved=True), user=ADMIN)
-        e2 = await server.cashbook_expense("b2", CashbookExpense(amount=5000), user=ADMIN)
+        e2 = await server.cashbook_expense("b2", CashbookExpense(receipt_url=RECEIPT, amount=5000), user=ADMIN)
         await server.cashbook_entry_approve(e2["id"], CashbookEntryApproval(approved=True), user=ADMIN)
 
         pnl = await csv_engine.compute_project_pnl(server.db, ADMIN)
@@ -172,7 +174,7 @@ def test_tenant_isolation_cannot_see_another_tenants_projects_or_margins():
     async def run():
         await _make_project(user=ADMIN, id="p1", value=100000)  # tenant "acme"
         await _make_book(user=ADMIN, id="b1", project_id="p1")
-        e1 = await server.cashbook_expense("b1", CashbookExpense(amount=20000), user=ADMIN)
+        e1 = await server.cashbook_expense("b1", CashbookExpense(receipt_url=RECEIPT, amount=20000), user=ADMIN)
         await server.cashbook_entry_approve(e1["id"], CashbookEntryApproval(approved=True), user=ADMIN)
 
         await _make_project(user=OTHER_TENANT_ADMIN, id="p2", value=999999, project_no="PRJ-GLOBEX")
@@ -199,7 +201,7 @@ def test_route_returns_summary_and_projects():
 async def _project_with_approved_spend(amount=15000):
     await _make_project(id="p1", value=100000)
     await _make_book(id="b1", project_id="p1", current_balance=20000, imprest_limit=50000)
-    e1 = await server.cashbook_expense("b1", CashbookExpense(amount=amount, category="Materials"), user=ADMIN)
+    e1 = await server.cashbook_expense("b1", CashbookExpense(receipt_url=RECEIPT, amount=amount, category="Materials"), user=ADMIN)
     await server.cashbook_entry_approve(e1["id"], CashbookEntryApproval(approved=True), user=ADMIN)
 
 

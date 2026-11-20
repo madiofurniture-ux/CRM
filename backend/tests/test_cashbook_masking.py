@@ -30,6 +30,8 @@ import server  # noqa: E402
 import csv_engine  # noqa: E402
 from models import CashbookTopUp, CashbookExpense, CashbookEntryApproval  # noqa: E402
 
+RECEIPT = "data:image/jpeg;base64,AA"   # spends at or above the receipt limit need a photo (docs/PETTY_CASH.md)
+
 ADMIN = {"id": "u1", "tenant_id": "acme", "name": "Admin", "role": "admin"}
 
 # The wallet's arithmetic, chosen so no two of these numbers coincide and a
@@ -86,10 +88,10 @@ async def _wallet_with_spend():
 
     await server.cashbook_top_up("b1", CashbookTopUp(amount=TOP_UP), user=ADMIN)
     approved = await server.cashbook_expense(
-        "b1", CashbookExpense(amount=SECRET, category="Materials"), user=ADMIN)
+        "b1", CashbookExpense(receipt_url=RECEIPT, amount=SECRET, category="Materials"), user=ADMIN)
     await server.cashbook_entry_approve(
         approved["id"], CashbookEntryApproval(approved=True), user=ADMIN)
-    await server.cashbook_expense("b1", CashbookExpense(amount=PENDING), user=ADMIN)
+    await server.cashbook_expense("b1", CashbookExpense(receipt_url=RECEIPT, amount=PENDING), user=ADMIN)
 
     book = await server.db.cashbooks.find_one({"id": "b1"}, {"_id": 0})
     assert book["current_balance"] == BALANCE, "fixture arithmetic drifted"

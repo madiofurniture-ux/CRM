@@ -77,7 +77,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `frontend/src/pages/MoneyRequests.jsx`) paid out of Cashbook wallets;
   visitor-to-profit lineage, Deal P&L and Company P&L
   (`backend/finance_lineage.py`, `frontend/src/pages/ProfitLoss.jsx`). Petty
-  Cash is read-only history. See `docs/FINANCE.md`.
+  Cash is read-only history. See `docs/FINANCE.md`. Petty cash (`docs/PETTY_CASH.md`): wallet spends carry `date` +
+  project links, and need a receipt photo at the policy limit (refused without); approval is claimed in one write; statement `GET /cashbooks-statement`
+  (`backend/petty_cash.py`); CRM-only wallets go to Tally as Payment / Contra vouchers through the outbox
+  (`tally_connections.petty_mapping`, `POST /finance/tally/petty/queue`, REMOTEID `petty-expense|petty-topup`, not
+  re-imported by `_ingest_money_vouchers`).
 - Flows (tenant-built automations: triggers incl. scheduled, conditions,
   multi-step actions, waits, run log): `backend/flows.py`, "Flows" section of
   `server.py`, `frontend/src/pages/Flows.jsx`. See `docs/FLOWS.md`.
