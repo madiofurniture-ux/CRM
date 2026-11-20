@@ -9187,6 +9187,7 @@ async def transfer_money_request(request_id: str, payload: MoneyRequestTransfer,
     amount = lc.money(req.get("amount"))
     if book.get("strict_overdraft") and (book.get("current_balance") or 0) < amount:
         raise HTTPException(status_code=400, detail=f"{book.get('book_name')} doesn't have enough balance for this transfer.")
+    paid_on = _petty_day(payload.date)            # never a future day: it becomes the Tally voucher date
     at = now_iso()
     # Claim the request first so two clicks can't pay it twice.
     claim = await db.money_requests.update_one({**owned, "status": "Pending transfer"},
@@ -9200,7 +9201,7 @@ async def transfer_money_request(request_id: str, payload: MoneyRequestTransfer,
         "remark": f"{req.get('request_no', '')} · {req.get('title', '')}", "receipt_url": req.get("receipt_url", ""),
         "entry_person": req.get("raised_by", ""), "custodian_upi_id": req.get("payee_upi", ""),
         "payout_utr": utr, "status": "Approved", "approved_by": user.get("name", ""), "approved_at": at,
-        "money_request_id": req["id"], "project_id": req.get("project_id", ""), "date": payload.date or _today(),
+        "money_request_id": req["id"], "project_id": req.get("project_id", ""), "date": paid_on,
         "sale_id": req.get("sale_id", ""), "quote_id": req.get("quote_id", ""), "lead_id": req.get("lead_id", ""),
         "purchase_order_id": req.get("purchase_order_id", ""),
         "manufacturer_order_id": req.get("manufacturer_order_id", ""), "vendor_id": req.get("vendor_id", ""),
@@ -9216,7 +9217,7 @@ async def transfer_money_request(request_id: str, payload: MoneyRequestTransfer,
         await db.cashbooks.update_one(book_owned, {"$inc": {"current_balance": -amount}})
     transfer = {"cashbook_id": book["id"], "cashbook_name": book.get("book_name", ""), "via_tally": from_tally,
                 "payment_mode": payload.payment_mode, "utr": utr,
-                "date": payload.date or _today(), "by": user.get("name", ""), "at": at}
+                "date": paid_on, "by": user.get("name", ""), "at": at}
     await db.money_requests.update_one(owned, {"$set": {
         "transfer": transfer, "cashbook_entry_id": entry["id"],
         "log": list(req.get("log") or []) + [ex.log_entry(
@@ -9915,8 +9916,10 @@ async def _ingest_money_vouchers(records: list, user: dict, counts: dict, errors
             own_petty = own if own and own[0] in tally.PETTY_KINDS else None
             if own_petty:
                 src = await db.cashbook_entries.find_one(tenancy.scope({"id": own_petty[1]}, "cashbook_entries", user),
-                                                         {"_id": 0, "cashbook_id": 1})
-                moves = [mv for mv in moves if not src or mv["cashbook_id"] != src.get("cashbook_id")]
+                                                         {"_id": 0, "cashbook_id": 1, "tally_wallet_ledger": 1}) or {}
+                # The wallet's own leg: the ledger it was sent as, whichever wallet that ledger is linked to now.
+                moves = [mv for mv in moves if mv["cashbook_id"] != src.get("cashbook_id")
+                         and mv["ledger"] != src.get("tally_wallet_ledger")]
                 if not moves:
                     counts["skipped"] += 1
                     continue
@@ -9985,6 +9988,12 @@ async def tally_cash_ledger_link(payload: TallyLedgerLink, user: dict = Depends(
                                                {"_id": 0})
     if not led:
         raise HTTPException(status_code=404, detail="Tally hasn't sent that ledger: refresh from Tally first")
+    petty = (await _petty_mapping(user) or {}).get("wallet_ledgers") or {}
+    sent_as = [wid for wid, name in petty.items() if name == payload.ledger]
+    if sent_as and (payload.create or payload.cashbook_id not in sent_as):
+        raise HTTPException(status_code=409, detail=(
+            "That ledger is where a petty cash wallet is sent to Tally: link it to that wallet, or change the petty "
+            "cash mapping first"))
     await db.cashbooks.update_many(tenancy.scope({"tally_ledger": payload.ledger}, "cashbooks", user),
                                    {"$set": {"tally_ledger": "", "tally_group": ""}})
     if not payload.create and not payload.cashbook_id:
@@ -10854,6 +10863,8 @@ async def _queue_petty_entry(entry: dict, book: dict, wallet_ledger: str, mappin
     except ValueError as e:
         return {"ref": ref, "status": "error", "message": str(e)}
     payload = {k: entry.get(k) for k in ("amount", "type", "category", "remark", "date", "approved_at", "payout_utr")}
+    await db.cashbook_entries.update_one(tenancy.scope({"id": entry["id"]}, "cashbook_entries", user),
+                                         {"$set": {"tally_wallet_ledger": wallet_ledger}})
     status = await _outbox_put(user, kind=kind, source_id=entry["id"], ref=ref, xml=xml,
                                payload={**payload, "wallet": wallet_ledger, "narration": narration,
                                         "expense": (mapping.get("expense_ledgers") or {}).get(entry.get("category") or "")

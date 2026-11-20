@@ -296,3 +296,26 @@ def test_statement_pure_open_period_uses_initial_balance():
                                [{"cashbook_id": "b", "type": "CASH_IN", "amount": 30, "status": "Approved", "date": "2026-01-01"}],
                                "", "")
     assert rep["wallets"][0]["opening"] == 50 and rep["wallets"][0]["closing"] == 80
+
+
+def test_sent_ledger_stays_skipped_and_cannot_move_to_another_wallet():
+    async def go():
+        key = (await server.tally_connector_key_create(user=ADMIN))["key"]
+        await book("w1")
+        await book("w2", book_name="ZZ Other")
+        await map_wallets()
+        fuel = await spend(date="2026-11-02")
+        await server.tally_petty_queue({"from": "2026-11-01"}, user=ADMIN)
+        await server.tally_ingest({"kind": "cash_bank_ledgers", "company": "ZZ Co", "items": [
+            {"name": "ZZ Petty Cash Ravi", "group": "Cash-in-Hand", "closing_balance": 0}]}, x_tally_key=key)
+        with pytest.raises(HTTPException) as e:                               # mapped for w1: not to another wallet
+            await server.tally_cash_ledger_link(server.TallyLedgerLink(ledger="ZZ Petty Cash Ravi", cashbook_id="w2"), user=ADMIN)
+        assert e.value.status_code == 409
+        # even if that ledger ends up on another wallet, the CRM's own voucher leg is never imported again
+        await server.db.cashbooks.update_one({"id": "w2"}, {"$set": {"tally_ledger": "ZZ Petty Cash Ravi"}})
+        back = [{"guid": "g-exp", "voucher_no": "8", "voucher_type": "Payment", "date": "20261102",
+                 "remote_id": f"madio-crm:petty-expense:{fuel['id']}",
+                 "entries": [{"ledger": "ZZ Conveyance", "amount": 400}, {"ledger": "ZZ Petty Cash Ravi", "amount": -400}]}]
+        await server.tally_ingest({"kind": "money_vouchers", "items": back, "company": "ZZ Co"}, x_tally_key=key)
+        assert await server.db.cashbook_entries.count_documents({"cashbook_id": "w2"}) == 0
+    run(go())

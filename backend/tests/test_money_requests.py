@@ -160,6 +160,10 @@ def test_manager_then_finance_then_transfer_into_a_wallet(db):
         with pytest.raises(HTTPException) as e:
             await server.transfer_money_request(r["id"], MoneyRequestTransfer(cashbook_id="W1", utr="U1"), user=MGR)
         assert e.value.status_code == 403
+        with pytest.raises(HTTPException) as e:                             # a future "paid on" day is refused
+            await server.transfer_money_request(r["id"], MoneyRequestTransfer(cashbook_id="W1", utr="U1",
+                                                                              date="2999-01-01"), user=FIN)
+        assert e.value.status_code == 400 and (await db.money_requests.find_one({"id": r["id"]}))["status"] == "Pending transfer"
         r = await server.transfer_money_request(
             r["id"], MoneyRequestTransfer(cashbook_id="W1", utr="618348670368"), user=FIN)
         assert r["status"] == "Transferred" and r["transfer"]["utr"] == "618348670368"
