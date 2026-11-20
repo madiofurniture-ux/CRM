@@ -170,6 +170,9 @@ export default function Cashbook() {
   const saveEntry = async () => {
     const amount = parseFloat(entryForm.amount);
     if (!amount || amount <= 0) return toast.error("Enter an amount greater than zero");
+    if (drawer === "CASH_OUT" && !entryForm.receipt_url && amount >= receiptLimit) {
+      return toast.error(`Attach a receipt photo for spends of ${inrFull(receiptLimit)} or more`);
+    }
     if (saving) return;
     setSaving(true);
     try {
@@ -366,11 +369,6 @@ export default function Cashbook() {
                               Not in P&L
                             </span>
                           )}
-                          {e.receipt_missing && (
-                            <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded font-semibold uppercase bg-amber-100 text-amber-800" title="No receipt photo for an amount at or above the receipt limit">
-                              No receipt
-                            </span>
-                          )}
                           {e.tally_push?.status && (
                             <span className={`ml-1.5 text-[10px] px-1.5 py-0.5 rounded font-semibold uppercase ${e.tally_push.status === "sent" ? "bg-emerald-50 text-emerald-700" : e.tally_push.status === "failed" ? "bg-[var(--danger-soft)] text-[var(--danger)]" : "bg-blue-50 text-blue-700"}`}
                               title={e.tally_push.message || ""}>
@@ -500,13 +498,13 @@ export default function Cashbook() {
               {drawer === "CASH_OUT" && (
                 <div>
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">
-                    {Number(entryForm.amount || 0) >= receiptLimit ? `Receipt (expected from ${inrFull(receiptLimit)})` : "Receipt (optional)"}
+                    {Number(entryForm.amount || 0) >= receiptLimit ? `Receipt * (needed from ${inrFull(receiptLimit)})` : "Receipt (optional)"}
                   </label>
                   <input type="file" accept="image/*" capture="environment" onChange={(e) => uploadReceipt(e.target.files?.[0])} className="text-xs" />
                   {uploading && <div className="text-xs text-[var(--ink-3)] mt-1">Processing…</div>}
                   {entryForm.receipt_url && <img src={entryForm.receipt_url} alt="Receipt" className="mt-2 h-20 rounded-lg border border-[var(--border)]" />}
                   {!entryForm.receipt_url && Number(entryForm.amount || 0) >= receiptLimit && (
-                    <div className="text-xs text-amber-700 mt-1" role="note">No photo: the approver and the petty cash statement will see "No receipt".</div>
+                    <div className="text-xs text-amber-700 mt-1" role="note">Take a photo of the bill: spends of {inrFull(receiptLimit)} or more can't be logged without one.</div>
                   )}
                 </div>
               )}

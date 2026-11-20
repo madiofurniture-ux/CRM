@@ -35,7 +35,7 @@ def statement(books: list, entries: list, start: str, end: str, tally_wallets: s
         es = by_book.get(b["id"], [])
         after_start = after_end = 0.0
         money_in = money_out = pending = 0.0
-        pending_n = not_sent = no_receipt = 0
+        pending_n = not_sent = 0
         cats = defaultdict(float)
         for e in es:
             day = tally.petty_voucher_date(e)
@@ -50,8 +50,6 @@ def statement(books: list, entries: list, start: str, end: str, tally_wallets: s
             if e.get("status") == "Pending" and e.get("type") == "CASH_OUT":
                 pending += lc.money(e.get("amount"))
                 pending_n += 1
-            if e.get("type") == "CASH_OUT" and e.get("status") in ("Pending", "Approved") and e.get("receipt_missing"):
-                no_receipt += 1
             if not s:
                 continue
             if s > 0:
@@ -74,10 +72,9 @@ def statement(books: list, entries: list, start: str, end: str, tally_wallets: s
                "pending": round(pending, 2), "pending_count": pending_n, "imprest_limit": limit,
                "top_up_needed": round(max(0.0, limit - current), 2) if limit else 0.0,
                "by_category": [{"category": k, "amount": round(v, 2)} for k, v in sorted(cats.items(), key=lambda kv: -kv[1])],
-               "in_tally": b["id"] in tally_wallets and not b.get("tally_ledger"), "not_in_tally": not_sent,
-               "missing_receipts": no_receipt}
+               "in_tally": b["id"] in tally_wallets and not b.get("tally_ledger"), "not_in_tally": not_sent}
         rows.append(row)
-        for k in ("opening", "money_in", "money_out", "closing", "pending", "pending_count", "not_in_tally", "missing_receipts"):
+        for k in ("opening", "money_in", "money_out", "closing", "pending", "pending_count", "not_in_tally"):
             totals[k] += row[k]
     return {"from": start, "to": end, "wallets": rows,
             "totals": {k: round(v, 2) for k, v in totals.items()},

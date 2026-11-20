@@ -54,12 +54,11 @@ test("statement shows each wallet, its checks, and offers the top-up to the limi
   api.get.mockResolvedValue({ data: { receipt_required_above: 500, by_category: [{ category: "Fuel", amount: 400 }],
     totals: { opening: 5700, money_in: 0, money_out: 650, closing: 5050, pending: 700, pending_count: 1 },
     wallets: [{ id: "w1", book_name: "ZZ Ravi float", opening: 5700, money_in: 0, money_out: 650, closing: 5050, pending: 700, pending_count: 1,
-      by_category: [{ category: "Fuel", amount: 400 }], missing_receipts: 1, in_tally: true, not_in_tally: 2, top_up_needed: 4950, follows_tally: "" }] } });
+      by_category: [{ category: "Fuel", amount: 400 }], in_tally: true, not_in_tally: 2, top_up_needed: 4950, follows_tally: "" }] } });
   await mount(<PettyCashStatement maskOther={false} onTopUp={onTopUp} />);
   expect(api.get.mock.calls[0][0]).toMatch(/^\/cashbooks-statement\?start=\d{4}-\d{2}-01&end=.*&mask_other=false$/);
   const row = document.querySelector("[data-testid=statement-w1]").textContent;
   expect(row).toContain("₹5,050");
-  expect(row).toContain("1 without receipt");
   expect(row).toContain("2 not in Tally");
   await click(btn("Top up"));
   expect(onTopUp).toHaveBeenCalledWith("w1", 4950);
@@ -67,7 +66,7 @@ test("statement shows each wallet, its checks, and offers the top-up to the limi
 
 test("masked statement shows no figures", async () => {
   api.get.mockResolvedValue({ data: { by_category: [], totals: {}, wallets: [{ id: "w1", book_name: "ZZ", opening: null, money_in: null,
-    money_out: null, closing: null, pending: null, pending_count: 0, by_category: [], missing_receipts: 0, in_tally: false, not_in_tally: 0, top_up_needed: null }] } });
+    money_out: null, closing: null, pending: null, pending_count: 0, by_category: [], in_tally: false, not_in_tally: 0, top_up_needed: null }] } });
   await mount(<PettyCashStatement />);
   expect(document.querySelector("[data-testid=statement-w1]").textContent).toContain("••••••");
   expect(document.querySelector("[data-testid=statement-w1]").textContent).not.toContain("₹");

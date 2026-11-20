@@ -8667,7 +8667,6 @@ async def cashbook_statement(start: str = "", end: str = "", mask_other: bool = 
                                  {"_id": 0, "receipt_url": 0, "remark": 0}).to_list(100000),
         _petty_mapping(user))
     out = petty_cash.statement(books, entries, start, end, set((mapping or {}).get("wallet_ledgers") or {}))
-    out["receipt_required_above"] = (await _expense_policy(user)).get("receipt_required_above")
     return petty_cash.mask(out) if mask_other else out
 
 
@@ -8795,11 +8794,11 @@ async def cashbook_expense(cashbook_id: str, payload: CashbookExpense, user: dic
     doc["date"] = _petty_day(doc.get("date"))
     doc["entry_person"] = doc.get("entry_person") or user.get("name", "")
     doc["category"] = str(doc.get("category") or "").strip()[:60]
-    # No receipt at or above the money-request policy's limit is allowed here (wallet spends were never blocked for it),
-    # but it is marked, so the approver and the petty cash statement see it.
-    policy = await _expense_policy(user)
-    doc["receipt_missing"] = (not doc.get("receipt_url")
-                              and lc.money(doc["amount"]) >= float(policy.get("receipt_required_above") or 0))
+    # The money-request policy's receipt rule (Money Requests → Policy): at or above the limit a photo is required.
+    try:
+        ex.validate_receipt(doc.get("receipt_url", ""), lc.money(doc["amount"]), await _expense_policy(user))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e).replace("requests of", "spends of"))
     if any(doc.get(f) for f in ("project_id", "sale_id", "quote_id", "lead_id")):
         await resolve_money_links(doc, user)
         doc.pop("cost_type", None)

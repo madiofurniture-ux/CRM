@@ -9,7 +9,7 @@ const monthStart = () => `${todayIST().slice(0, 8)}01`;
 const field = "px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm";
 
 /** Petty cash statement for a period, every wallet: opening, money in, money out, closing, waiting for approval, spend
- * by category, top-up needed to the imprest limit, spends without a receipt and entries not yet in Tally
+ * by category, top-up needed to the imprest limit and entries not yet in Tally
  * (GET /cashbooks-statement). Amounts follow privacy mode like the rest of the wallet screen. */
 export default function PettyCashStatement({ maskOther = true, onTopUp }) {
   const [start, setStart] = useState(monthStart());
@@ -68,7 +68,6 @@ export default function PettyCashStatement({ maskOther = true, onTopUp }) {
                     {w.by_category.slice(0, 3).map((c) => `${c.category} ${money(c.amount)}`).join(" · ") || "—"}
                   </td>
                   <td className="px-3 py-2 text-xs space-x-1 whitespace-nowrap">
-                    {w.missing_receipts > 0 && <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800" title={`Spends of ₹${rep.receipt_required_above ?? 500} or more without a receipt photo`}>{w.missing_receipts} without receipt</span>}
                     {w.in_tally && (w.not_in_tally > 0
                       ? <Link to="/finance/tally" className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 underline">{w.not_in_tally} not in Tally</Link>
                       : <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700">In Tally</span>)}

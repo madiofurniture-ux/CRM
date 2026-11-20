@@ -11,9 +11,9 @@ wallet. Money requests (`docs/FINANCE.md`) are paid out of a wallet. The old fla
   - A spend with no project link in a project wallet counts against the wallet's project.
 - **Categories** are the company's own list (Money Requests → Policy). The older fixed list shows only when no policy is
   loaded. The Tally mapping uses the same list.
-- **Receipts.** At or above the policy's receipt limit (default ₹500), a spend without a photo is still accepted, so
-  nothing that worked before is refused. It is marked `receipt_missing`: a "No receipt" tag on the entry, and a count on
-  the statement.
+- **Receipts.** At or above the policy's receipt limit (default ₹500), a spend needs a receipt photo: without one it is
+  refused ("Attach a receipt photo for spends of ₹500 or more."), the same rule money requests already follow. The
+  screen checks it before sending and marks the receipt field as needed.
 - **Approval.** An expense starts Pending and debits the wallet only when approved
   (`POST /cashbook-entries/{id}/approve`).
   - The decision is claimed in one write (Pending → Approved / Rejected), so two people approving at once can't debit the
@@ -32,7 +32,6 @@ For the period, it shows one row per wallet:
 - opening, money in, money out and closing balance;
 - what is waiting for approval;
 - the top spend categories;
-- spends without a receipt;
 - entries not yet in Tally;
 - the top-up needed to the imprest limit.
 

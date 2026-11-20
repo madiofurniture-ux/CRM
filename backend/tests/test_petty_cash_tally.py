@@ -49,7 +49,12 @@ async def book(bid="w1", user=ADMIN, **k):
     return doc
 
 
+RECEIPT = "data:image/jpeg;base64,AA"
+
+
 async def spend(bid="w1", approve=True, **k):
+    if k.get("amount", 400) >= 500:
+        k.setdefault("receipt_url", RECEIPT)                                   # the policy needs a photo from ₹500
     e = await server.cashbook_expense(bid, CashbookExpense(**{"amount": 400, "category": "Fuel", **k}), user=ADMIN)
     if approve:
         e = await server.cashbook_entry_approve(e["id"], CashbookEntryApproval(approved=True), user=ADMIN)
@@ -232,7 +237,7 @@ def test_one_decision_per_expense_and_strict_overdraft_in_the_same_write():
     run(go())
 
 
-def test_spend_date_links_and_missing_receipt_flag():
+def test_spend_date_links_and_receipt_required():
     async def go():
         await book("w1")
         await book("w-site", project_id="P-site")
@@ -240,9 +245,11 @@ def test_spend_date_links_and_missing_receipt_flag():
                                              "customer": "ZZ Anita", "division": "Furniture"})
         e = await spend(approve=False, date="2026-11-02", project_id="p1", amount=900)
         assert e["date"] == "2026-11-02" and e["sale_id"] == "s1" and e["division"] == "Furniture"
-        assert e["receipt_missing"] is True                                    # ₹900 ≥ the ₹500 policy limit, no photo
+        with pytest.raises(HTTPException) as no_photo:                          # ₹900 ≥ the ₹500 policy limit, no photo
+            await spend(approve=False, amount=900, receipt_url="")
+        assert no_photo.value.status_code == 400 and "receipt" in no_photo.value.detail
         small = await spend(approve=False, amount=100)
-        assert small["receipt_missing"] is False and small["date"] == server._today()
+        assert small["date"] == server._today()
         site = await spend("w-site", approve=False, amount=100)
         assert site["project_id"] == "P-site"                                  # a project wallet's spend is that project's
         with pytest.raises(HTTPException):
@@ -278,7 +285,7 @@ def test_statement_works_back_from_the_wallet_balance():
         rep = await server.cashbook_statement(start="2026-11-01", end="2026-11-10", mask_other=False, user=ADMIN)
         w = rep["wallets"][0]
         assert (w["opening"], w["money_in"], w["money_out"], w["closing"]) == (5700, 0, 650, 5050)
-        assert w["pending"] == 700 and w["pending_count"] == 1 and w["missing_receipts"] == 1
+        assert w["pending"] == 700 and w["pending_count"] == 1
         assert w["by_category"] == [{"category": "Fuel", "amount": 400}, {"category": "Tea", "amount": 250}]
         assert w["not_in_tally"] == 2 and w["in_tally"] is True
         assert w["top_up_needed"] == 10000 - 4950 and w["closing"] == 5050                             # limit − today's balance
