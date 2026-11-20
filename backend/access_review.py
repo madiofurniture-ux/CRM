@@ -108,7 +108,8 @@ def review(users: list, roles: list, teams: list) -> list:
 
 def snapshot(users: list, roles: list, teams: list) -> dict:
     """The access set-up worth keeping: Roles, teams, and each person's Role / team / pages. No secrets."""
-    return {"roles": [{k: r.get(k) for k in ROLE_FIELDS if k in r} for r in roles],
+    return {"roles": [{**{k: r.get(k) for k in ROLE_FIELDS if k in r}, "kind": perm.kind_of(r),
+                       "description": r.get("description") or "", "special": list(r.get("special") or [])} for r in roles],
             "teams": [{k: t.get(k) for k in TEAM_FIELDS if k in t} for t in teams],
             "users": [{k: u.get(k) for k in USER_FIELDS if k in u} for u in users]}
 

@@ -15904,6 +15904,13 @@ async def access_backups_restore(backup_id: str, user: dict = Depends(require_ad
             if not r.get("id"):
                 continue
             fields = {k: r[k] for k in ("name", "permissions", "divisions", "active") if k in r}
+            if "kind" in r:
+                # Backups made since permission sets exist carry kind / description / special in full: put them back
+                # exactly, so a restored set is a set again and special access is what was saved. Older backups
+                # never had them, and leave those as they are now.
+                fields["kind"] = perm.SET_KIND if r.get("kind") == perm.SET_KIND else perm.ROLE_KIND
+                fields["description"] = str(r.get("description") or "")
+                fields["special"] = [k for k in perm.SPECIAL_ACCESS if k in (r.get("special") or [])]
             if await db.roles.find_one(tenancy.scope({"id": r["id"]}, "roles", user), {"_id": 0, "id": 1}):
                 await db.roles.update_one(tenancy.scope({"id": r["id"]}, "roles", user), {"$set": fields})
             else:
@@ -15917,6 +15924,8 @@ async def access_backups_restore(backup_id: str, user: dict = Depends(require_ad
             fields = {k: u[k] for k in access_review.RESTORE_USER_FIELDS if k in u}
             if fields.get("role_id") and fields["role_id"] not in role_ids:
                 fields.pop("role_id")
+            if "permission_set_ids" in fields:
+                fields["permission_set_ids"] = [i for i in (fields["permission_set_ids"] or []) if i in role_ids]
             if not u.get("id") or not fields:
                 continue
             res = await db.users.update_one({"tenant_id": tid, "id": u["id"]}, {"$set": fields})

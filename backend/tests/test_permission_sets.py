@@ -194,3 +194,19 @@ def test_the_catalogue_lists_modules_and_special_access(api):
     body = client.get("/api/access/catalog", headers=SALES).json()
     assert {m["id"] for m in body["modules"]} == set(server.ROLE_MODULES)
     assert [s["id"] for s in body["special"]] == list(perm.SPECIAL_ACCESS)
+
+
+def test_a_backup_puts_a_set_and_special_access_back_as_they_were(api):
+    client, db = api
+    client.put("/api/roles/r1", headers=ADMIN, json={"name": "ZZ Sales", "special": ["view_supplier_names"]})
+    client.put("/api/auth/users/s1", headers=ADMIN, json={"permission_set_ids": ["p1"]})
+    backup = client.post("/api/admin/access/backups", headers=ADMIN, json={"reason": "zz"}).json()
+    client.put("/api/roles/r1", headers=ADMIN, json={"name": "ZZ Sales", "special": []})
+    assert client.delete("/api/roles/p1", headers=ADMIN).status_code == 200
+    r = client.post(f"/api/admin/access/backups/{backup['id']}/restore", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    roles = {x["id"]: x for x in asyncio.run(db.roles.find({"tenant_id": T}, {"_id": 0}).to_list(50))}
+    assert roles["p1"]["kind"] == "permission_set" and roles["p1"]["special"] == ["view_cost"]
+    assert roles["r1"]["special"] == ["view_supplier_names"]
+    assert asyncio.run(db.users.find_one({"id": "s1"}))["permission_set_ids"] == ["p1"]
+    assert "view_cost" in client.get("/api/auth/me", headers=SALES).json()["special_access"]
