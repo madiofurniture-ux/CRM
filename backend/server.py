@@ -53,6 +53,7 @@ import pictures as picmod
 import po_import
 import role_access
 import contacts as contacts_mod
+import contact_dedupe as dedupe
 import access_review
 import stock_categories
 import price_tags
@@ -9543,6 +9544,20 @@ async def _customer_index(user: dict) -> tuple[dict, dict]:
     return by_name, by_gstin
 
 
+async def _tally_customer_by_phone(rec: dict, user: dict) -> Optional[dict]:
+    """A debtor whose name and GSTIN match nobody may still be a CRM customer under another name: the one customer
+    with its phone number, unless that customer is already tied to a different Tally ledger (docs/CONTACTS.md
+    "Duplicates")."""
+    same = await rel.customer_by_phone(db, rec.get("phone"), user)
+    if not same:
+        return None
+    full = await db.customers.find_one(tenancy.scope({"id": same["id"]}, "customers", user), {"_id": 0})
+    if not full:
+        return None
+    tied = full.get("tally_ledger_name")
+    return full if not tied or ti.name_key(tied) == ti.name_key(rec["name"]) else None
+
+
 async def _ingest_ledgers(records: list, user: dict, counts: dict, errors: list) -> None:
     by_name, by_gstin = await _customer_index(user)
     now = now_iso()
@@ -9551,6 +9566,8 @@ async def _ingest_ledgers(records: list, user: dict, counts: dict, errors: list)
             tally_set = {"tally_ledger_name": rec["name"], "tally_outstanding": rec["outstanding"],
                          "tally_synced_at": now}
             match = ti.match_customer(rec["name"], rec["gstin"], by_name, by_gstin)
+            if not match:
+                match = await _tally_customer_by_phone(rec, user)
             if match:
                 # Tally fills gaps; it never overwrites details the team keeps in the CRM.
                 fill = {k: rec[k] for k in ("gstin", "address", "email", "phone") if rec.get(k) and not match.get(k)}
@@ -14471,7 +14488,16 @@ async def _contact_by_phone(phone, user: dict, not_id: str = "") -> Optional[dic
     return await db.contacts.find_one(tenancy.scope(q, "contacts", user), {"_id": 0})
 
 
+_CONTACT_LOCKS: dict = {}
+
+
 async def _contact_sync(collection: str, rec: dict, user: dict) -> None:
+    """Takes the company's contacts turn (as the link-up does), so two saves never both make a card for one person."""
+    async with _tenant_turn(_CONTACT_LOCKS, user):
+        await _contact_sync_now(collection, rec, user)
+
+
+async def _contact_sync_now(collection: str, rec: dict, user: dict) -> None:
     """After a customer / architect is saved: make sure it has a contact card and the card shows what it says. The card
     is found by the record's `contact_id`, else a card with the record's own id, else one with the same phone number;
     failing all three a new card takes the record's id. A record never takes over a card that is already some other
@@ -14552,6 +14578,8 @@ async def list_contacts(q: str = "", role: str = "", user: dict = Depends(get_cu
         query["$or"] = ors
     rows = await db.contacts.find(tenancy.scope(query, "contacts", user), {"_id": 0}).sort(
         lc.list_order("contacts")).to_list(5000)
+    seen: set = set()
+    rows = [r for r in rows if not (r.get("id") in seen or seen.add(r.get("id")))]   # a stored copy shows once
     return await _with_role_details([_contact_out(r, grants, user) for r in rows], grants, user)
 
 
@@ -14743,13 +14771,25 @@ async def contacts_backfill_preview(user: dict = Depends(require_admin)):
             "check": plan["check"][:200]}
 
 
-async def _contacts_link_existing(user: dict, plan: Optional[dict] = None) -> dict:
+async def _contacts_link_existing(user: dict) -> dict:
     """Give every customer and architect without one a contact card (exact phone matches only; see contacts.py).
-    Only empty links are filled, so running it again changes nothing."""
-    plan = plan or await _contacts_plan(user)
+    Only empty links are filled, so running it again changes nothing. One run at a time per company, planned inside
+    its turn: the Contacts page asks for the count and the list together, and two runs side by side made every new
+    card twice (docs/CONTACTS.md "Duplicates")."""
+    async with _tenant_turn(_CONTACT_LOCKS, user):
+        return await _contacts_link_existing_now(user)
+
+
+async def _contacts_link_existing_now(user: dict) -> dict:
+    plan = await _contacts_plan(user)
     now = now_iso()
     made = []
+    have = {c["id"] for c in await db.contacts.find(
+        tenancy.scope({"id": {"$in": [d["id"] for d in plan["create"]]}}, "contacts", user),
+        {"_id": 0, "id": 1}).to_list(len(plan["create"]) or 1)}
     for d in plan["create"]:
+        if d["id"] in have:
+            continue                                  # already there (never a second card with the same id)
         made.append(tenancy.stamp({**d, "division": "", "phone_key": contacts_mod.norm_phone(d.get("phone")),
                                    "created_at": now, "updated_at": now, "created_by": user.get("name", "")},
                                   "contacts", user))
@@ -14894,6 +14934,204 @@ async def contacts_align_undo(user: dict = Depends(require_admin)):
                                        {"$set": {"undone": True, "undone_at": now_iso()}})
     await _audit("contacts.align_undo", user, f"{run.get('count', 0)} people put back")
     return {"restored": run.get("count", 0)}
+
+
+# ── Duplicates (docs/CONTACTS.md "Duplicates"): the same card twice, two cards for one person, two customers for one
+# number. Admin, preview first; every change kept in `dedupe_runs` so the last run can be undone exactly. ──
+_DEDUPE_CUSTOMER_REFS = (("documents", "entity_type", "entity_id"), ("people_links", "a_kind", "a_id"),
+                         ("people_links", "b_kind", "b_id"), ("profile_photos", "owner_kind", "owner_id"))
+
+
+async def _records_per_customer(user: dict) -> dict:
+    counts: dict = {}
+    for coll in ("leads", "quotes", "sales", "invoices", "projects", "payments"):
+        rows = await db[coll].aggregate([{"$match": tenancy.scope({"customer_id": {"$nin": [None, ""]}}, coll, user)},
+                                         {"$group": {"_id": "$customer_id", "n": {"$sum": 1}}}]).to_list(100000)
+        for r in rows:
+            counts[r["_id"]] = counts.get(r["_id"], 0) + r["n"]
+    return counts
+
+
+async def _dedupe_plan(user: dict) -> dict:
+    customers, cards, linked = await asyncio.gather(
+        db.customers.find(tenancy.scope({}, "customers", user),
+                          {"_id": 0, "id": 1, "name": 1, "phone": 1, "code": 1, "source": 1, "created_at": 1,
+                           "tally_ledger_name": 1}).to_list(50000),
+        db.contacts.find(tenancy.scope({}, "contacts", user)).to_list(50000),
+        _records_per_customer(user))
+    groups = dedupe.plan_customers(customers, linked)
+    cmap = {d["id"]: g["keep"]["id"] for g in groups if g["suggest"] for d in g["drop"]}
+    return {"customers": groups, "cards": dedupe.plan_cards(cards, cmap)}
+
+
+@api.get("/contacts-dedupe")
+async def contacts_dedupe_preview(user: dict = Depends(require_admin)):
+    """What cleaning up duplicates would do (nothing is written). Card counts assume the suggested customer merges."""
+    plan = await _dedupe_plan(user)
+    cards = plan["cards"]
+    last = await db.dedupe_runs.find_one(tenancy.scope({"undone": {"$ne": True}}, "dedupe_runs", user),
+                                         {"_id": 0, "id": 1, "created_at": 1, "summary": 1}, sort=[("created_at", -1)])
+    return {"customers": plan["customers"][:500], "customer_groups": len(plan["customers"]),
+            "copies": sum(len(c["drop"]) for c in cards["copies"]),
+            "card_merges": len(cards["merge"]), "cards_removed": sum(len(m["drop"]) for m in cards["merge"]),
+            "card_people": [{"name": m["name"], "cards": 1 + len(m["drop"])} for m in cards["merge"][:200]],
+            "check": cards["check"][:200], "last_run": last}
+
+
+class DedupeApply(BaseModel):
+    customer_keys: List[str] = []          # phone numbers of the customer groups to merge (the ticked ones)
+
+
+async def _merge_customers(cmap: dict, user: dict, run: dict) -> None:
+    """`cmap` {removed customer id: kept customer id}. Point everything at the kept customers (one pass per collection
+    for all of them), fill their gaps from the others, remove the others (kept for undo)."""
+    if not cmap:
+        return
+    drop_ids = list(cmap)
+    keeps = {c["id"]: c for c in await db.customers.find(
+        tenancy.scope({"id": {"$in": sorted(set(cmap.values()))}}, "customers", user)).to_list(len(cmap) + 1)}
+    drops = await db.customers.find(tenancy.scope({"id": {"$in": drop_ids}}, "customers", user)).to_list(len(cmap) + 1)
+    drops = [d for d in drops if cmap.get(d["id"]) in keeps]
+    drop_ids = [d["id"] for d in drops]
+    if not drops:
+        return
+
+    async def repoint(coll: str, field: str, rows: list, extra=None):
+        for old in {r[field] for r in rows}:
+            oids = [r["_id"] for r in rows if r[field] == old]
+            await db[coll].update_many(tenancy.scope({"_id": {"$in": oids}}, coll, user), {"$set": {field: cmap[old], **(extra(old) if extra else {})}})
+            run["repoints"].append({"coll": coll, "field": field, "old": old, "_ids": oids})
+
+    skip = {"customers", "dedupe_runs", "contact_merges", "data_reset_archive"}
+    for coll in sorted(tenancy.TENANT_COLLECTIONS - skip):
+        rows = await db[coll].find(tenancy.scope({"customer_id": {"$in": drop_ids}}, coll, user),
+                                   {"_id": 1, "customer_id": 1}).to_list(500000)
+        await repoint(coll, "customer_id", rows)
+    for coll, kind_f, id_f in _DEDUPE_CUSTOMER_REFS:
+        rows = await db[coll].find(tenancy.scope({kind_f: "customer", id_f: {"$in": drop_ids}}, coll, user),
+                                   {"_id": 1, id_f: 1}).to_list(100000)
+        if coll == "profile_photos":                   # one photo per customer: the kept customer's own stays
+            have = {r[id_f] for r in await db[coll].find(tenancy.scope(
+                {kind_f: "customer", id_f: {"$in": list(keeps)}}, coll, user), {"_id": 0, id_f: 1}).to_list(100000)}
+            taken, keep_rows = set(have), []
+            for r in rows:
+                if cmap[r[id_f]] not in taken:
+                    taken.add(cmap[r[id_f]])
+                    keep_rows.append(r)
+            rows = keep_rows
+        await repoint(coll, id_f, rows)
+    tl = await db.tally_ledgers.find(tenancy.scope({"side": "debtor", "linked_id": {"$in": drop_ids}}, "tally_ledgers",
+                                                   user), {"_id": 1, "linked_id": 1}).to_list(100000)
+    await repoint("tally_ledgers", "linked_id", tl, lambda old: {"linked_code": keeps[cmap[old]].get("code", "")})
+    fills: dict = {}
+    for d in drops:
+        k = cmap[d["id"]]
+        fills[k] = {**fills.get(k, {}), **dedupe.fill_from({**keeps[k], **fills.get(k, {})}, d, dedupe.KEEP_OWN)}
+    for k, upd in fills.items():
+        if upd:
+            run["before"].append({"coll": "customers", "doc": keeps[k]})
+            await db.customers.update_one(tenancy.scope({"_id": keeps[k]["_id"]}, "customers", user), {"$set": {**upd, "updated_at": now_iso()}})
+    for d in drops:
+        run["removed"].append({"coll": "customers", "doc": d})
+    await db.customers.delete_many(tenancy.scope({"_id": {"$in": [d["_id"] for d in drops]}}, "customers", user))
+    run["summary"]["customers"] += len(drops)
+
+
+async def _fold_cards(user: dict, run: dict) -> None:
+    cards = await db.contacts.find(tenancy.scope({}, "contacts", user)).to_list(50000)
+    plan = dedupe.plan_cards(cards)
+    by_oid = {c["_id"]: c for c in cards}
+    for cp in plan["copies"]:
+        keep = by_oid[cp["keep"]]
+        others = [by_oid[o] for o in cp["drop"]]
+        upd = dedupe.merged_card(keep, others, keep.get("customer_id") or next(
+            (o["customer_id"] for o in others if o.get("customer_id")), ""), keep.get("architect_id") or next(
+            (o["architect_id"] for o in others if o.get("architect_id")), ""), keep.get("vendor_id") or "")
+        run["before"].append({"coll": "contacts", "doc": keep})
+        await db.contacts.update_one(tenancy.scope({"_id": keep["_id"]}, "contacts", user), {"$set": upd})
+        for o in others:
+            run["removed"].append({"coll": "contacts", "doc": o})
+            await db.contacts.delete_one(tenancy.scope({"_id": o["_id"]}, "contacts", user))
+        run["summary"]["copies"] += len(others)
+    if plan["copies"]:                                 # re-read: merges below work on single cards
+        cards = await db.contacts.find(tenancy.scope({}, "contacts", user)).to_list(50000)
+        plan = dedupe.plan_cards(cards)
+    by_id = {c["id"]: c for c in cards}
+    for m in plan["merge"]:
+        keep = by_id[m["keep"]]
+        others = [by_id[i] for i in m["drop"]]
+        run["before"].append({"coll": "contacts", "doc": keep})
+        await db.contacts.update_one(tenancy.scope({"_id": keep["_id"]}, "contacts", user), {"$set": {
+            **dedupe.merged_card(keep, others, m["customer_id"], m["architect_id"], m["vendor_id"]),
+            "updated_at": now_iso()}})
+        for coll in ("customers", "architects"):
+            rows = await db[coll].find(tenancy.scope({"contact_id": {"$in": m["drop"]}}, coll, user),
+                                       {"_id": 1, "contact_id": 1}).to_list(10000)
+            for old in {r["contact_id"] for r in rows}:
+                oids = [r["_id"] for r in rows if r["contact_id"] == old]
+                await db[coll].update_many(tenancy.scope({"_id": {"$in": oids}}, coll, user), {"$set": {"contact_id": keep["id"]}})
+                run["repoints"].append({"coll": coll, "field": "contact_id", "old": old, "_ids": oids})
+        for o in others:
+            run["removed"].append({"coll": "contacts", "doc": o})
+            await db.contacts.delete_one(tenancy.scope({"_id": o["_id"]}, "contacts", user))
+        run["summary"]["cards"] += len(others)
+    run["check"] = plan["check"][:200]
+
+
+@api.post("/contacts-dedupe")
+async def contacts_dedupe_apply(payload: DedupeApply, user: dict = Depends(require_admin)):
+    """Merge the ticked customer groups, then fold duplicate contact cards. Recorded for undo."""
+    async with _tenant_turn(_CONTACT_LOCKS, user):
+        plan = await _dedupe_plan(user)
+        wanted = set(payload.customer_keys or [])
+        run = {"id": new_id(), "created_at": now_iso(), "created_by": user.get("name", ""), "undone": False,
+               "repoints": [], "before": [], "removed": [], "summary": {"customers": 0, "copies": 0, "cards": 0}}
+        await _merge_customers({d["id"]: g["keep"]["id"] for g in plan["customers"] if g["key"] in wanted
+                                for d in g["drop"]}, user, run)
+        await _fold_cards(user, run)
+        if run["repoints"] or run["removed"] or run["before"]:
+            await db.dedupe_runs.insert_one(tenancy.stamp(dict(run), "dedupe_runs", user))
+        await _ensure_contact_id_index()
+    s = run["summary"]
+    await _audit("contacts.dedupe", user, f"{s['customers']} customers merged, {s['copies'] + s['cards']} cards folded")
+    return {**s, "run_id": run["id"] if (run["repoints"] or run["removed"]) else "", "check": run.get("check", [])}
+
+
+@api.post("/contacts-dedupe/undo")
+async def contacts_dedupe_undo(user: dict = Depends(require_admin)):
+    """Put the last clean-up back exactly: removed records return, kept ones get their old details, links go back."""
+    async with _tenant_turn(_CONTACT_LOCKS, user):
+        run = await db.dedupe_runs.find_one(tenancy.scope({"undone": {"$ne": True}}, "dedupe_runs", user),
+                                            sort=[("created_at", -1)])
+        if not run:
+            raise HTTPException(status_code=400, detail="Nothing to undo")
+        tenant = tenancy.tenant_of(user)
+        if (run.get("summary") or {}).get("copies"):
+            try:                                     # the copies come back too: the one-card-per-id rule must go
+                await db.contacts.drop_index("tenant_id_1_id_1")
+            except Exception:
+                pass
+        # Removed records first (as they were when removed), then kept ones' old details, then every link.
+        for r in run.get("removed") or []:
+            if r["doc"].get("tenant_id") == tenant and not await db[r["coll"]].find_one(tenancy.scope({"_id": r["doc"]["_id"]}, r["coll"], user), {"_id": 1}):
+                await db[r["coll"]].insert_one(r["doc"])
+        for b in reversed(run.get("before") or []):
+            if b["doc"].get("tenant_id") == tenant:
+                await db[b["coll"]].replace_one(tenancy.scope({"_id": b["doc"]["_id"]}, b["coll"], user), b["doc"])
+        for r in reversed(run.get("repoints") or []):
+            await db[r["coll"]].update_many(tenancy.scope({"_id": {"$in": r["_ids"]}}, r["coll"], user),
+                                            {"$set": {r["field"]: r["old"]}})
+        await db.dedupe_runs.update_one(tenancy.scope({"_id": run["_id"]}, "dedupe_runs", user), {"$set": {"undone": True, "undone_at": now_iso()}})
+    await _audit("contacts.dedupe_undo", user, run.get("id", ""))
+    return {"restored": run.get("summary", {})}
+
+
+async def _ensure_contact_id_index() -> None:
+    """One card per id in a company. Fails (and is tried again at the next start or clean-up) while copies remain."""
+    try:
+        await db.contacts.create_index([("tenant_id", 1), ("id", 1)], unique=True)
+    except Exception as e:
+        logger.warning(f"Contact id-uniqueness index not created yet: {e}")
 
 
 async def _contacts_plan(user: dict) -> dict:
@@ -22859,6 +23097,8 @@ async def startup():
             partialFilterExpression={"phone": {"$type": "string", "$gt": ""}})
     except Exception as e:
         logger.warning(f"Customer phone-uniqueness index not created: {e}")
+
+    await _ensure_contact_id_index()
 
     # public_id is checked for uniqueness across all tenants (relations._unique_public_id),
     # so this index is global too, not per-tenant like the one above.

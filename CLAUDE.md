@@ -249,6 +249,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`contacts.ARCHITECT_REFS` + documents / people tables); owner runs it after a backup. Step 2b: Contacts is the tab (Customers and
   Architects on its strip, `TAB_GROUPS.contacts`), counts `GET /contacts-summary`, role details on rows (`_with_role_details`), create
   with `roles`, architect fields edited on the card, unlinked customers / architects linked on open (`_contacts_autolink`).
+  Duplicates (`docs/CONTACTS.md` "Duplicates"): link-ups and card saves take turns (`_CONTACT_LOCKS`); Tally debtors also match
+  by phone (`_tally_customer_by_phone`); admin clean-up `GET|POST /contacts-dedupe` (+ `/undo`, `contact_dedupe.py`,
+  `dedupe_runs`) merges customers sharing a number (records follow) and folds repeated / duplicate cards.
 - People extras (`docs/PEOPLE_DATES.md`): birthday / anniversary / special dates on customers and architects
   (`birth_date`, `anniversary`, `special_dates`, deliberately outside the models so form saves never touch them),
   photos (`profile_photos`), links between people (`people_links`), dashboard calendar
