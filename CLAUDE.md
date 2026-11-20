@@ -67,6 +67,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `_context_records`, WhatsApp with the Inbox grant). Log a call → `POST /calls`, New task → `POST /tasks` (`ref`/`ref_type`).
 - Record pages (`docs/RECORD_PAGES.md`): shared Lightning layout `components/record/RecordPage.jsx` (highlights, Path, tabs in `?tab=`, side related lists);
   Leads first: `/leads/:id` (`pages/LeadPage.jsx`, `GET /leads/{id}/context`, list scope / divisions apply); `/leads?open=` redirects there.
+  Quotations: `/quotes/:id` (`pages/QuotePage.jsx`, `GET /quotes/{id}/context`: lead, customer, order, project, invoices, POs, deal money; Edit lines → `/quotes/ws/:id`);
+  version compare `GET /quotes/{id}/versions/compare` (`backend/quote_versions.py`; revise stamps `origin_line_id`).
 - Lead assistant (`docs/LEAD_ASSISTANT.md`, Leads → Lead assistant, `/leads/assistant`, `pages/LeadAssistant.jsx`): a chat (typed or spoken; browser speech-to-text en / hi / te)
   that gathers a lead by asking for what is missing, confirms, and also does "find a lead" and "my follow-ups". Each turn is `POST /assistant/chat` (`backend/lead_chat.py`;
   stateless, draft re-checked; reading text via `backend/voice_lead.py`: rules always, Claude too when `ANTHROPIC_API_KEY` is set). It never saves: on yes the screen
@@ -261,6 +263,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`contacts.ARCHITECT_REFS` + documents / people tables); owner runs it after a backup. Step 2b: Contacts is the tab (Customers and
   Architects on its strip, `TAB_GROUPS.contacts`), counts `GET /contacts-summary`, role details on rows (`_with_role_details`), create
   with `roles`, architect fields edited on the card, unlinked customers / architects linked on open (`_contacts_autolink`).
+  Duplicates (`docs/CONTACTS.md` "Duplicates"): link-ups and card saves take turns (`_CONTACT_LOCKS`); Tally debtors also match
+  by phone (`_tally_customer_by_phone`); admin clean-up `GET|POST /contacts-dedupe` (+ `/undo`, `contact_dedupe.py`,
+  `dedupe_runs`) merges customers sharing a number (records follow) and folds repeated / duplicate cards.
 - People extras (`docs/PEOPLE_DATES.md`): birthday / anniversary / special dates on customers and architects
   (`birth_date`, `anniversary`, `special_dates`, deliberately outside the models so form saves never touch them),
   photos (`profile_photos`), links between people (`people_links`), dashboard calendar

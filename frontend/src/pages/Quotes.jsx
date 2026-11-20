@@ -420,7 +420,7 @@ export default function Quotes() {
                 ))}
                 {!loading && sorted.map((r) => (
                   <tr key={r.id} className="hover:bg-[var(--color-surface-muted)]/50 transition">
-                    <td className="px-4 py-3 font-mono text-xs font-semibold"><Link to={`/quotes/ws/${r.id}`} className="text-[var(--color-text)] hover:text-[var(--color-primary)] hover:underline">{r.quote_no}</Link></td>
+                    <td className="px-4 py-3 font-mono text-xs font-semibold"><Link to={`/quotes/${r.id}`} className="text-[var(--color-text)] hover:text-[var(--color-primary)] hover:underline" data-testid={`quote-open-${r.id}`}>{r.quote_no}</Link></td>
                     <td className="px-4 py-3 font-mono text-xs text-[var(--color-text-muted)]">{r.date}</td>
                     <td className="px-4 py-3">
                       {r.customer_id
