@@ -27,7 +27,7 @@ const TENANT_TOGGLE_EXEMPT_MODULES = ["leave", "hr-attendance"];
 // as well, or the menu would offer a page whose every request is refused (the accounts login opened Stock Ledger,
 // Purchase Orders and Site Survey this way). A list means any one of them.
 export const PAGE_MODULES = {
-  "stock-ledger": "inventory", "purchase-orders": "inventory", "manufacturer-orders": "inventory",
+  "stock-ledger": "inventory", "purchase-orders": "inventory", "manufacturer-orders": "vendor-orders",
   "inv-analytics": "inventory", dwsurvey: "quotes", "quote-followups": "quotes", "quote-builder": "quotes",
   pipeline: "quotes", outstanding: ["sales", "invoice-gen", "cashbook"],
 };

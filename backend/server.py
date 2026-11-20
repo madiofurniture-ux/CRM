@@ -51,6 +51,7 @@ import mockups
 import vendor_catalogue as vcat
 import pictures as picmod
 import po_import
+import vendor_order_import as vo_import
 import role_access
 import contacts as contacts_mod
 import contact_dedupe as dedupe
@@ -121,8 +122,8 @@ from models import (
     TaskCreate, Task,
     InvoiceCreate, Invoice,
     PurchaseOrderCreate, PurchaseOrder, PO_COMMITTED_STATUSES,
-    ManufacturerOrderCreate, ManufacturerOrder, ManufacturerPayment,
-    manufacturer_order_totals, mask_manufacturer_order,
+    ManufacturerOrderCreate, ManufacturerOrder, ManufacturerPayment, VendorPaymentIn,
+    manufacturer_order_totals, mask_manufacturer_order, billing_share, manufacturer_paid, manufacturer_settlement,
     MeetCreate, Meet,
     PettyCashCreate, PettyCash,
     CashbookCreate, Cashbook, CashbookEntryCreate, CashbookEntry,
@@ -1183,13 +1184,14 @@ ACCESS_MODULE_LABELS = {
     "commissions": "Incentives", "cashbook": "Wallets & Cashbooks", "record-contacts": "Contacts on records",
     "documents": "Documents & Catalogues", "discussions": "Discussion Board", "projects": "Projects",
     "payroll": "Payroll", "leave": "Leave", "hr-attendance": "Attendance (others)", "whatsapp": "WhatsApp Inbox",
+    "vendor-orders": "Vendor Orders",
 }
 
 ROLE_MODULES = [
     "leads", "customers", "quotes", "sales", "inventory",
     "visitors", "architects", "tasks", "invoice-gen", "meetplan", "petty", "calls", "analytics",
     "commissions", "cashbook", "record-contacts", "documents", "discussions", "projects",
-    "payroll", "leave", "hr-attendance", "whatsapp",
+    "payroll", "leave", "hr-attendance", "whatsapp", "vendor-orders",
 ]
 
 
@@ -6979,7 +6981,13 @@ async def purchase_order_pdf(po_id: str, user: dict = Depends(get_current_user))
     )
 
 
-# ---------- Manufacturer Orders ----------
+# ---------- Manufacturer Orders (Vendor Orders on screen; docs/VENDOR_ORDERS.md) ----------
+# Its own Role module since the Doors & Windows tracking rebuild, so Accounts can follow vendor dues without Stock.
+# A Role with no "vendor-orders" row keeps reading its Stock ("inventory") row (permissions.MODULE_FALLBACK), so no
+# one lost or gained access the day it split off.
+VENDOR_ORDERS_MODULE = "vendor-orders"
+
+
 async def normalize_manufacturer_order(doc: dict, existing: dict | None, user: dict) -> None:
     """Manufacturer identity, the order code, every tax figure and the whole
     settlement ledger are derived or defended server-side.
@@ -7046,6 +7054,17 @@ async def normalize_manufacturer_order(doc: dict, existing: dict | None, user: d
 
     merged = {**(existing or {}), **doc}
     doc.update(manufacturer_order_totals(merged))
+    merged.update(doc)
+    if billing_share(merged.get("billing_pct")) is not None:
+        # Half billing: each leg is its share less what has been paid on it (docs/VENDOR_ORDERS.md).
+        paid_by = manufacturer_paid(existing or {})
+        doc["bank_due"] = max(0.0, round(doc["bank_part"] - paid_by["BANK_TRANSFER"], 2))
+        doc["other_due"] = max(0.0, round(doc["other_part"] - paid_by["OTHER"], 2))
+        doc["total_paid"] = round(paid_by["BANK_TRANSFER"] + paid_by["OTHER"], 2)
+        doc["total_balance_due"] = round(doc["bank_due"] + doc["other_due"], 2)
+        doc.update(manufacturer_settlement({**merged, **doc}))
+        return
+    doc["bank_part"] = doc["other_part"] = 0.0
 
     # The split is the caller's call (how much of this order is settled by
     # bank transfer vs directly), but the arithmetic over it is not. An
@@ -7060,6 +7079,7 @@ async def normalize_manufacturer_order(doc: dict, existing: dict | None, user: d
     doc["other_due"] = other_due
     doc["total_paid"] = round(paid, 2)
     doc["total_balance_due"] = round(bank_due + other_due, 2)
+    doc.update(manufacturer_settlement({**merged, **doc}))
 
 
 # Gated on the existing "inventory" role module rather than a new one, for
@@ -7087,7 +7107,7 @@ async def _mo_after_delete(order: dict, user: dict) -> None:
 
 make_crud(api, "manufacturer-orders", "manufacturer_orders",
           ManufacturerOrderCreate, ManufacturerOrder,
-          module="inventory", owner_field="by_user",
+          module="vendor-orders", owner_field="by_user", entity="vendor_order",
           normalize=normalize_manufacturer_order,
           after_write=_mo_after_write, after_delete=_mo_after_delete,
           redact=redact_manufacturer_name,
@@ -7108,10 +7128,14 @@ async def record_manufacturer_payment(order_id: str, payload: ManufacturerPaymen
     choose, and the same "never trust a posted total" rule that governs
     po_totals and invoice_totals governs it.
     """
-    await _require_permission("inventory", "edit", user)
+    await _require_permission("vendor-orders", "edit", user)
     owned = tenancy.scope({"id": order_id}, "manufacturer_orders", user)
     order = await db.manufacturer_orders.find_one(owned, {"_id": 0})
     if not order:
+        raise HTTPException(status_code=404, detail="Manufacturer order not found")
+    roles = await _roles_for(user)
+    owners = await _scope_owners(user, roles, VENDOR_ORDERS_MODULE)
+    if (owners is not None and order.get("by_user") not in owners) or not _division_ok(order, user, roles, VENDOR_ORDERS_MODULE):
         raise HTTPException(status_code=404, detail="Manufacturer order not found")
 
     amount = round(lc.money(payload.amount), 2)
@@ -7132,35 +7156,51 @@ async def record_manufacturer_payment(order_id: str, payload: ManufacturerPaymen
     entry.update(id=new_id(), amount=amount, created_at=now_iso(),
                  date=entry.get("date") or lc.today_iso(),
                  by_user=entry.get("by_user") or user.get("name", ""))
+    await _apply_mo_payment(order, entry, payload.wallet_id, user)
 
-    remaining = round(due - amount, 2)
+    out = await db.manufacturer_orders.find_one(owned, {"_id": 0})
+    if mask_other:
+        out = mask_manufacturer_order(out)
+    return redact_manufacturer_name(out, user)
+
+
+async def _apply_mo_payment(order: dict, entry: dict, wallet_id: str, user: dict) -> None:
+    """Book one already-checked payment on an order: the leg's due goes down, the payment is kept on the order, and a
+    wallet named for it is debited. Shared by a single payment and a vendor payment spread over orders."""
+    bucket = "bank_due" if entry.get("mode") == "BANK_TRANSFER" else "other_due"
+    amount = entry["amount"]
+    remaining = round(lc.money(order.get(bucket)) - amount, 2)
     other_bucket = "other_due" if bucket == "bank_due" else "bank_due"
     updates = {
         bucket: remaining,
         "total_paid": round(lc.money(order.get("total_paid")) + amount, 2),
         "total_balance_due": round(remaining + lc.money(order.get(other_bucket)), 2),
+        "updated_at": now_iso(),
     }
+    updates.update(manufacturer_settlement({**order, **updates}))
     await db.manufacturer_orders.update_one(
-        owned, {"$set": updates, "$push": {"payments": entry}})
+        tenancy.scope({"id": order["id"]}, "manufacturer_orders", user), {"$set": updates, "$push": {"payments": entry}})
+    order.update(updates)
+    order["payments"] = (order.get("payments") or []) + [entry]
 
     # Paying a manufacturer out of a site wallet really does take the money
     # out of that wallet, so the ledger has to move with it. Mirrors the
     # CASH_IN credit create_split_payment writes, in the other direction,
     # and reuses cashbook_entry_approve's already-approved shape because the
     # disbursement has already happened by the time it is being recorded.
-    if payload.wallet_id:
-        book_owned = tenancy.scope({"id": payload.wallet_id}, "cashbooks", user)
+    if wallet_id:
+        book_owned = tenancy.scope({"id": wallet_id}, "cashbooks", user)
         book = await db.cashbooks.find_one(book_owned, {"_id": 0})
         if book and book.get("status") == "ACTIVE" and not book.get("tally_ledger"):    # a Tally wallet: Tally records it
             ledger = {
-                "id": new_id(), "cashbook_id": payload.wallet_id, "type": "CASH_OUT",
+                "id": new_id(), "cashbook_id": wallet_id, "type": "CASH_OUT",
                 "status": "Approved", "amount": amount, "category": "Manufacturing",
                 "created_at": now_iso(), "entry_person": user.get("name", ""),
                 "remark": f"Manufacturer order {order.get('order_code', '')}",
                 # Tags this debit as already counted as manufacturing cost, so
                 # project P&L does not charge the same rupee twice — see
                 # compute_project_pnl.
-                "manufacturer_order_id": order_id, "purchase_order_id": order.get("po_id", ""),
+                "manufacturer_order_id": order["id"], "purchase_order_id": order.get("po_id", ""),
                 "vendor_id": order.get("vendor_id", ""), "project_id": order.get("project_id", ""),
                 "sale_id": order.get("sale_id", ""), "quote_id": order.get("quote_id", ""),
             }
@@ -7168,10 +7208,196 @@ async def record_manufacturer_payment(order_id: str, payload: ManufacturerPaymen
             await db.cashbook_entries.insert_one(dict(ledger))
             await db.cashbooks.update_one(book_owned, {"$inc": {"current_balance": -amount}})
 
-    out = await db.manufacturer_orders.find_one(owned, {"_id": 0})
-    if mask_other:
-        out = mask_manufacturer_order(out)
-    return redact_manufacturer_name(out, user)
+
+_MO_PAY_LOCKS: dict = {}
+MO_CLOSED_FOR_PAYMENT = ("Quoted", "Cancelled")
+
+
+def _mo_fifo_key(o: dict) -> tuple:
+    """Oldest first: the order date (an order without one goes by when it was entered), then its number."""
+    return (str(o.get("date") or "")[:10] or str(o.get("created_at") or "")[:10] or "9999", str(o.get("order_code") or ""))
+
+
+def plan_vendor_payment(orders: list, mode: str, amount: float) -> list:
+    """Spread `amount` over `orders` oldest first, each taking up to what is still due on that leg (the sheet's FIFO
+    rule). Returns [{order, amount}] for the orders that take something; whatever is left over is not placed."""
+    bucket = "bank_due" if mode == "BANK_TRANSFER" else "other_due"
+    left = round(lc.money(amount), 2)
+    out = []
+    for o in sorted(orders, key=_mo_fifo_key):
+        if left <= 0:
+            break
+        if o.get("status") in MO_CLOSED_FOR_PAYMENT:
+            continue
+        take = round(min(left, lc.money(o.get(bucket))), 2)
+        if take > 0:
+            out.append({"order": o, "amount": take})
+            left = round(left - take, 2)
+    return out
+
+
+@api.post("/manufacturer-orders/vendor-payment")
+async def record_vendor_payment(payload: VendorPaymentIn, mask_other: bool = True,
+                                user: dict = Depends(get_current_user)):
+    """One payment to a vendor spread over their open orders, oldest first (docs/VENDOR_ORDERS.md "Pay vendor"). The
+    whole amount must fit what is due on that leg; nothing is saved when it does not, or with `preview`."""
+    roles = await _require_permission("vendor-orders", "edit", user)
+    amount = round(lc.money(payload.amount), 2)
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Payment amount must be greater than zero")
+    q = {"vendor_id": payload.vendor_id, "status": {"$nin": list(MO_CLOSED_FOR_PAYMENT)}}
+    if payload.division:
+        q["division"] = payload.division
+    owners = await _scope_owners(user, roles, "vendor-orders")
+    if owners is not None:
+        q["by_user"] = {"$in": owners}
+    q = _merge_visibility(q, _division_clause(user, roles, "vendor-orders"))
+    async with _tenant_turn(_MO_PAY_LOCKS, user):
+        orders = await db.manufacturer_orders.find(tenancy.scope(q, "manufacturer_orders", user), {"_id": 0}).to_list(2000)
+        if not orders:
+            raise HTTPException(status_code=404, detail="This vendor has no open orders to pay against")
+        plan = plan_vendor_payment(orders, payload.mode, amount)
+        placed = round(sum(p["amount"] for p in plan), 2)
+        leg = "bank transfer" if payload.mode == "BANK_TRANSFER" else "cash"
+        if placed < amount:
+            raise HTTPException(status_code=400, detail=(
+                f"Only ₹{placed:,.2f} is due by {leg} on this vendor's open orders; the payment is ₹{amount:,.2f}."))
+        rows = [{"order_id": p["order"]["id"], "order_code": p["order"].get("order_code", ""),
+                 "site": p["order"].get("site_location", ""), "amount": p["amount"]} for p in plan]
+        if payload.preview:
+            out = {"preview": True, "allocations": rows, "amount": amount}
+            return out if not mask_other or payload.mode == "BANK_TRANSFER" else {**out, "allocations": [
+                {**r, "amount": None} for r in rows]}
+        batch = new_id()
+        for p in plan:
+            o = p["order"]
+            entry = {"id": new_id(), "date": payload.date or lc.today_iso(), "mode": payload.mode, "amount": p["amount"],
+                     "reference_no": payload.reference_no or "", "wallet_id": payload.wallet_id or "",
+                     "by_user": user.get("name", ""), "created_at": now_iso(), "batch_id": batch}
+            await _apply_mo_payment(o, entry, payload.wallet_id or "", user)
+            await record_activity("vendor_order", o["id"], "payment", user,
+                                  note=f"Paid ₹{p['amount']:,.2f} by {leg} (vendor payment over {len(plan)} order(s))")
+    return {"batch_id": batch, "allocations": rows if not mask_other or payload.mode == "BANK_TRANSFER"
+            else [{**r, "amount": None} for r in rows], "amount": amount}
+
+
+# ── Loading the tracking sheet (vendor_order_import.py, docs/VENDOR_ORDERS.md) ──
+_MO_IMPORT_LOCKS: dict = {}
+
+
+async def _mo_import_plan(raw: bytes, user: dict) -> dict:
+    try:
+        book = await asyncio.to_thread(vo_import.read_book, raw)
+    except vo_import.BookError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    existing, vendors, quotes, pos = await asyncio.gather(
+        db.manufacturer_orders.find(tenancy.scope({}, "manufacturer_orders", user), {"_id": 0, "import_ref": 1}).to_list(20000),
+        db.vendors.find(tenancy.scope({}, "vendors", user), {"_id": 0, "id": 1, "name": 1, "code": 1}).to_list(5000),
+        db.quotes.find(tenancy.scope({}, "quotes", user), {"_id": 0, "id": 1, "quote_no": 1, "display_no": 1,
+                                                           "customer_id": 1, "project_id": 1}).to_list(20000),
+        db.purchase_orders.find(tenancy.scope({}, "purchase_orders", user),
+                                {"_id": 0, "id": 1, "po_no": 1, "manufacturer_order_id": 1}).to_list(20000))
+    return {**vo_import.plan(book, existing, vendors, quotes=quotes, purchase_orders=pos), "notes": book["notes"],
+            "vendors": vendors}
+
+
+@api.post("/manufacturer-orders/import/preview")
+async def mo_import_preview(file: UploadFile = File(...), user: dict = Depends(require_admin)):
+    """What loading the tracking sheet would add. Writes nothing."""
+    plan = await _mo_import_plan(await _read_capped(file, 15 * 1024 * 1024), user)
+    return {"summary": plan["summary"], "rows": plan["rows"], "notes": plan["notes"]}
+
+
+@api.post("/manufacturer-orders/import/apply")
+async def mo_import_apply(file: UploadFile = File(...), user: dict = Depends(require_admin)):
+    """Add the sheet's orders the company doesn't have yet (and the vendors they need), each through the normal create
+    route. Running it again with the same sheet adds nothing."""
+    raw = await _read_capped(file, 15 * 1024 * 1024)
+    create = next(r.endpoint for r in api.routes
+                  if getattr(r, "path", "") == "/api/manufacturer-orders" and "POST" in getattr(r, "methods", ()))
+    added, vendors_added, skipped_pictures = [], [], 0
+    async with _tenant_turn(_MO_IMPORT_LOCKS, user):
+        plan = await _mo_import_plan(raw, user)          # read inside the turn: two loads never double-add
+        taken = list(plan["vendors"])
+        ids = {}
+        for v in plan["new_vendors"]:
+            doc = {"id": new_id(), "name": v["name"], "code": lc.next_vendor_code(taken), "vendor_type": "Manufacturer",
+                   "division": vo_import.DIVISION, "phone": "", "contact_person": "", "active": True,
+                   "created_at": now_iso(), "source": vo_import.SOURCE}
+            taken.append(doc)
+            tenancy.stamp(doc, "vendors", user)
+            await db.vendors.insert_one(dict(doc))
+            ids[v["id"]] = doc["id"]
+            vendors_added.append(v["name"])
+        for item in plan["new_orders"]:
+            payload = dict(item["payload"])
+            payload["vendor_id"] = ids.get(payload["vendor_id"], payload["vendor_id"])
+            if item.get("picture"):
+                try:
+                    payload["image_url"] = (await _prepare_picture(item["picture"], clean=False, max_px=600))["url"]
+                except Exception:
+                    skipped_pictures += 1
+            saved = await create(ManufacturerOrderCreate(**payload), user=user)
+            added.append({"ref": payload["import_ref"], "order_code": saved.get("order_code", ""), "id": saved["id"]})
+    s = plan["summary"]
+    await _audit("vendor_order_import", user, f"{len(added)} vendor orders loaded from the tracking sheet, "
+                                              f"{s['already_there']} already there, {len(vendors_added)} vendors added")
+    return {"added": added, "already_there": s["already_there"], "vendors_added": vendors_added,
+            "pictures_skipped": skipped_pictures}
+
+
+@api.get("/manufacturer-orders/{order_id}/context")
+async def manufacturer_order_context(order_id: str, mask_other: bool = True,
+                                     user: dict = Depends(get_current_user)):
+    """The vendor order record page (docs/VENDOR_ORDERS.md): the order as the list reads it (same scope, mask and
+    supplier-name rule), its vendor, the project / customer / quotation / sales order / PO it is linked to (each only
+    when the person's Role opens that module), the vendor's other open orders and the change history."""
+    roles = await _require_permission("vendor-orders", "view", user)
+    owned = tenancy.scope({"id": order_id}, "manufacturer_orders", user)
+    order = await db.manufacturer_orders.find_one(owned, {"_id": 0})
+    owners = await _scope_owners(user, roles, "vendor-orders")
+    if not order or (owners is not None and order.get("by_user") not in owners) \
+            or not _division_ok(order, user, roles, "vendor-orders"):
+        raise HTTPException(status_code=404, detail="Vendor order not found")
+
+    def can(module):
+        return perm.can(user, roles, module, "view")
+
+    async def one(coll, rid, fields, module):
+        if not rid or not can(module):
+            return None
+        return await db[coll].find_one(tenancy.scope({"id": rid}, coll, user), {"_id": 0, **{f: 1 for f in fields}})
+
+    vendor, project, customer, quote, sale, po = await asyncio.gather(
+        db.vendors.find_one(tenancy.scope({"id": order.get("vendor_id") or "__none__"}, "vendors", user),
+                            {"_id": 0, "id": 1, "code": 1, "name": 1, "phone": 1, "vendor_type": 1, "division": 1}),
+        one("projects", order.get("project_id"), ("id", "project_no", "customer", "stage", "division", "site_address"),
+            "projects"),
+        one("customers", order.get("customer_id"), ("id", "public_id", "code", "name", "phone", "stage"), "customers"),
+        one("quotes", order.get("quote_id"), ("id", "quote_no", "display_no", "stage", "grand_total", "customer",
+                                               "division", "date"), "quotes"),
+        one("sales", order.get("sale_id"), ("id", "sale_no", "value", "stage", "status", "customer", "date"), "sales"),
+        one("purchase_orders", order.get("po_id"), ("id", "po_no", "status", "grand_total", "vendor_code", "date"),
+            "inventory"),
+    )
+    if vendor and not _can_see_vendor_names(user):
+        vendor.pop("name", None)
+    others_q = {"vendor_id": order.get("vendor_id") or "__none__", "id": {"$ne": order_id},
+                "status": {"$nin": ["Installed", "Cancelled"]}}
+    if owners is not None:
+        others_q["by_user"] = {"$in": owners}
+    others_q = _merge_visibility(others_q, _division_clause(user, roles, "vendor-orders"))
+    others = await db.manufacturer_orders.find(tenancy.scope(others_q, "manufacturer_orders", user),
+                                               {"_id": 0, "image_url": 0, "log": 0}).sort(
+        lc.list_order("manufacturer_orders")).to_list(50)
+
+    def shape(o):
+        o = mask_manufacturer_order(o) if mask_other else o
+        return redact_manufacturer_name(o, user)
+
+    timeline = await _timeline({"entity_id": order_id}, user)
+    return {"order": shape(order), "vendor": vendor, "project": project, "customer": customer, "quote": quote,
+            "sale": sale, "purchase_order": po, "other_orders": [shape(o) for o in others], "timeline": timeline}
 
 
 # ── Stock: one place that books a movement and keeps the item's qty in step ──
@@ -10469,7 +10695,7 @@ async def project_pnl_export(mask_other: bool = True, user: dict = Depends(get_c
 # Only these three entities carry a `log` field on their model (Lead/Quote/
 # Project) — the plain `remarks` string on each stays untouched so existing
 # screens keep rendering it unchanged.
-LOG_ENTITIES = {"lead", "quote", "project"}
+LOG_ENTITIES = {"lead", "quote", "project", "vendor_order"}
 
 
 async def _timeline_record(entity: str, item_id: str, user: dict) -> tuple:
@@ -10492,6 +10718,11 @@ async def _timeline_record(entity: str, item_id: str, user: dict) -> tuple:
         roles = await _require_permission("quotes", "view", user)
         owners = await _scope_owners(user, roles, "quotes")
         if (owners is not None and record.get("by_user") not in owners) or not _division_ok(record, user, roles, "quotes"):
+            raise HTTPException(status_code=404, detail="Not found")
+    elif entity == "vendor_order":
+        roles = await _require_permission("vendor-orders", "view", user)
+        owners = await _scope_owners(user, roles, "vendor-orders")
+        if (owners is not None and record.get("by_user") not in owners) or not _division_ok(record, user, roles, "vendor-orders"):
             raise HTTPException(status_code=404, detail="Not found")
     elif entity == "project":
         # Only someone who may open this project (F22 participant scope).
@@ -10557,6 +10788,8 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
         await _sync_lead_followup_task(record, user)
     if entity == "project":
         return _shape_project(record, user, await _may_see_project_financials(user))
+    if entity == "vendor_order":
+        return redact_manufacturer_name(mask_manufacturer_order(record), user)
     return record
 
 
@@ -10575,7 +10808,11 @@ async def record_activity_timeline(entity: str, item_id: str, user: dict = Depen
     who = [{"customer_id": cid}] if cid else []
     if phone:
         who.append({"phone": {"$regex": re.escape(phone) + "$"}})
-    if entity == "lead":
+    if entity == "vendor_order":
+        # A vendor order's own notes, stage moves and tasks; calls about it are filed against its project.
+        call_match = {"project_id": record["project_id"]} if record.get("project_id") else None
+        who = []
+    elif entity == "lead":
         call_match = {"$or": [{"lead_id": rid}, *who]}
     elif entity == "quote":
         clauses = ([{"lead_id": record["lead_id"]}] if record.get("lead_id") else []) + who
@@ -13889,7 +14126,7 @@ _CONTEXT_SOURCES = (
     ("calls", "calls", "calls", "by_user", False, "date"),
     ("service_tickets", "service_tickets", "projects", "", False, "created_at"),
     ("purchase_orders", "purchase_orders", "inventory", "by_user", False, "date"),
-    ("manufacturer_orders", "manufacturer_orders", "inventory", "by_user", False, "created_at"),
+    ("manufacturer_orders", "manufacturer_orders", "vendor-orders", "by_user", False, "created_at"),
 )
 _CONTEXT_FIELDS = {
     "quotes": {"_id": 0, "id": 1, "quote_no": 1, "version": 1, "stage": 1, "status": 1, "division": 1,
@@ -15971,6 +16208,46 @@ async def role_access_sales_apply(user: dict = Depends(require_admin)):
     return {"changed": changed, "unchanged": unchanged}
 
 
+# ---------- Vendor Orders for accounts, managers and the D&W team (role_access.py, docs/VENDOR_ORDERS.md) ----------
+async def _role_people_counts(user: dict) -> dict:
+    counts: dict = {}
+    async for u in db.users.find({"tenant_id": tenancy.tenant_of(user) or "__no_tenant__", "active": {"$ne": False}},
+                                 {"_id": 0, "role_id": 1}):
+        if u.get("role_id"):
+            counts[u["role_id"]] = counts.get(u["role_id"], 0) + 1
+    return counts
+
+
+@api.get("/admin/role-access/vendor-orders")
+async def role_access_vendor_orders_preview(user: dict = Depends(require_admin)):
+    """The Roles that should see Vendor Orders and what turning it on would change. Writes nothing."""
+    roles = await db.roles.find(tenancy.scope({}, "roles", user), {"_id": 0}).to_list(200)
+    return {"roles": role_access.plan_vendor_orders(roles, await _role_people_counts(user)),
+            "keepers": list(role_access.VENDOR_ORDER_KEEPERS), "readers": list(role_access.VENDOR_ORDER_READERS),
+            "division": role_access.VENDOR_ORDERS_DIVISION}
+
+
+@api.post("/admin/role-access/vendor-orders/apply")
+async def role_access_vendor_orders_apply(user: dict = Depends(require_admin)):
+    """Give those Roles Vendor Orders (only widens). Running it again changes nothing."""
+    roles = await db.roles.find(tenancy.scope({}, "roles", user), {"_id": 0}).to_list(200)
+    changed, unchanged = [], []
+    for r in roles:
+        if perm.kind_of(r) == perm.SET_KIND or not role_access.vendor_order_actions(r):
+            continue
+        perms, changes = role_access.open_vendor_orders(r)
+        if not changes:
+            unchanged.append(r.get("name", ""))
+            continue
+        await db.roles.update_one(tenancy.scope({"id": r["id"]}, "roles", user),
+                                  {"$set": {"permissions": perms, "updated_at": now_iso()}})
+        changed.append({"name": r.get("name", ""), "changes": changes})
+    _roles_changed(user)
+    if changed:
+        await _audit("role_changed", user, "Vendor Orders turned on for: " + ", ".join(c["name"] for c in changed))
+    return {"changed": changed, "unchanged": unchanged}
+
+
 @api.get("/customers/search")
 async def customer_resolver(q: str = "", user: dict = Depends(get_current_user)):
     """
@@ -17759,7 +18036,7 @@ async def delete_record_contact(item_id: str, user: dict = Depends(get_current_u
 # only filter settings, and a recent view only record ids the screen matches against the rows that person's own
 # list already returned, so neither shows anyone a record they could not read. Sharing a view with the whole
 # company is for an administrator, so the picker doesn't fill up with everyone's stray presets. -------
-RECENT_VIEW_ENTITIES = {"leads", "customers"}
+RECENT_VIEW_ENTITIES = {"leads", "customers", "manufacturer_orders"}
 RECENT_VIEWS_KEPT = 50          # per person per list; Lightning's "Recently viewed" is a short list too
 
 

@@ -89,3 +89,62 @@ def plan(roles: list, user_counts: dict) -> list:
         out.append({"id": r["id"], "name": r.get("name", ""), "people": int(user_counts.get(r["id"], 0)),
                     "active": r.get("active") is not False, "changes": changes})
     return sorted(out, key=lambda x: x["name"].lower())
+
+
+# ── Vendor Orders (docs/VENDOR_ORDERS.md "Who sees it") ──────────────────────────────────────────────────────────────
+# The tracking sheet is kept by accounts and the Doors & Windows team, and read by the managers. Before it had its own
+# module a Role saw vendor orders only through Stock, which Accounts and the D&W sales Roles don't have. Only widens.
+VENDOR_ORDER_KEEPERS = ("Accounts", "Accountant", "Finance Executive")      # record orders and payments
+VENDOR_ORDER_READERS = ("Manager", "Sales Manager", "Management")           # follow them
+VENDOR_ORDERS_DIVISION = "D&W"                                               # a Role limited to D&W keeps them too
+KEEP = ("view", "create", "edit")
+READ = ("view",)
+
+
+def vendor_order_actions(role: dict) -> tuple:
+    """The vendor-order actions this Role should have, or () when it isn't one of them."""
+    name = _plain(role.get("name"))
+    divisions = [str(d).strip() for d in role.get("divisions") or [] if str(d or "").strip()]
+    if name in {_plain(n) for n in VENDOR_ORDER_KEEPERS} or (divisions and set(divisions) <= {VENDOR_ORDERS_DIVISION}):
+        return KEEP
+    if name in {_plain(n) for n in VENDOR_ORDER_READERS}:
+        return READ
+    return ()
+
+
+def open_vendor_orders(role: dict) -> tuple:
+    """(new permissions, changes) giving this Role its vendor-order actions over everyone's orders. A Role that
+    already has a "vendor-orders" row only gains what is missing; one without starts from its Stock row (what it saw
+    until now) plus the listed actions. Never mutates `role`."""
+    want = vendor_order_actions(role)
+    perms = copy.deepcopy(role.get("permissions") or [])
+    if not want:
+        return perms, []
+    row = next((p for p in perms if p.get("module") == "vendor-orders"), None)
+    changes = []
+    if row is None:
+        stock = next((p for p in perms if p.get("module") == "inventory"), None) or {}
+        row = {"module": "vendor-orders", **{a: bool(stock.get(a)) for a in ACTIONS},
+               "scope": stock.get("scope") or "all"}
+        perms.append(row)
+    added = [a for a in want if not row.get(a)]
+    for a in added:
+        row[a] = True
+    if (row.get("scope") or "own") != "all":
+        row["scope"] = "all"
+        added.append("everyone's orders")
+    if added:
+        changes.append(f"Vendor Orders: {', '.join(added)}")
+    return perms, changes
+
+
+def plan_vendor_orders(roles: list, counts: dict) -> list:
+    """Each Role this applies to, with how many people hold it and what would change."""
+    out = []
+    for r in roles:
+        if r.get("kind") == "permission_set" or not vendor_order_actions(r):
+            continue
+        _, changes = open_vendor_orders(r)
+        out.append({"id": r.get("id"), "name": r.get("name", ""), "people": counts.get(r.get("id"), 0),
+                    "changes": changes, "done": not changes})
+    return out
