@@ -24,7 +24,7 @@ import { toast } from "sonner";
 const DEFAULT_STAGES = ["New", "Qualified", "Quoted", "Negotiation", "Won", "Lost"];
 // Linked records the Related tab lists, in this order (each only when there are some).
 const RELATED = ["leads", "sales", "projects", "invoices", "purchase_orders"];
-const FIELD_LABEL = { description: "Description", group: "Room", qty: "Qty", rate: "Rate", discount_pct: "Discount %",
+const FIELD_LABEL = { description: "Description", sku: "Product code", group: "Room", qty: "Qty", rate: "Rate", discount_pct: "Discount %",
                       w: "Width", h: "Height", amount: "Amount" };
 const MONEY = new Set(["rate", "amount"]);
 

@@ -192,3 +192,13 @@ def test_old_copies_without_an_origin_pair_by_product_code_or_description():
     assert out["added"] == [] and out["removed"] == []
     assert len(out["unchanged"]) == 1 and len(out["changed"]) == 1
     assert {c["field"] for c in out["changed"][0]["changes"]} == {"qty", "amount"}
+
+
+def test_a_product_swapped_on_a_followed_line_reads_as_changed():
+    lines = [
+        {"id": "p1", "version": 1, "description": "Chair", "sku": "CH-1", "qty": 1, "rate": 3000},
+        {"id": "p2", "version": 2, "origin_line_id": "p1", "description": "Chair", "sku": "CH-2", "qty": 1, "rate": 3000},
+    ]
+    out = quote_versions.compare(lines, 1, 2)
+    assert out["unchanged"] == []
+    assert [c["field"] for c in out["changed"][0]["changes"]] == ["sku"]

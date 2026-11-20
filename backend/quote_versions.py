@@ -19,7 +19,7 @@ import lifecycle as lc
 
 # What a version's line shows on the compare screen, and which of those count as a change.
 SHOWN = ("description", "sku", "group", "qty", "rate", "amount", "discount_pct", "w", "h", "sft")
-COMPARED = ("description", "group", "qty", "rate", "discount_pct", "w", "h", "amount")
+COMPARED = ("description", "sku", "group", "qty", "rate", "discount_pct", "w", "h", "amount")
 NUMERIC = {"qty", "rate", "amount", "discount_pct", "w", "h", "sft"}
 
 
