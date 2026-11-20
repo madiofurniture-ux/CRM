@@ -40,7 +40,7 @@ const plusDays = (n) => {
   return isoDateIST(d);
 };
 const waLink = (phone) => `https://wa.me/91${String(phone || "").replace(/\D/g, "").slice(-10)}`;
-const recordLink = (r) => (r.kind === "lead" ? `/leads?open=${r.id}` : `/quotes/ws/${r.id}`);
+const recordLink = (r) => (r.kind === "lead" ? `/leads/${r.id}` : `/quotes/ws/${r.id}`);
 const entityOf = (r) => (r.kind === "lead" ? "leads" : "quotes");
 
 export default function GoingColdPanel({ onCount }) {

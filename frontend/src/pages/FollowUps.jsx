@@ -131,7 +131,7 @@ export default function FollowUps() {
                   <div key={l.id} className="bg-white border border-[var(--border)] rounded-2xl p-3" data-testid={`fu-${l.id}`}>
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <Link to={`/leads?open=${l.id}`} className="font-semibold text-[var(--ink)] hover:underline">{l.name}</Link>
+                        <Link to={`/leads/${l.id}`} className="font-semibold text-[var(--ink)] hover:underline">{l.name}</Link>
                         <div className="text-xs text-[var(--ink-3)]">
                           {[l.stage, l.division, l.source, l.assigned_to || "Unassigned", l.value ? inrFull(l.value) : ""].filter(Boolean).join(" · ")}
                         </div>

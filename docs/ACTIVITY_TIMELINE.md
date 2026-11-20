@@ -40,8 +40,8 @@ next to `POST /log` in `server.py`):
   division limits, and tasks keep personal visibility;
 - WhatsApp needs the Inbox grant (`whatsapp` view). A message's stored file address is never sent.
 
-Screens: `components/ActivityTimeline.jsx` on the lead detail panel (`pages/Leads.jsx`), the project panel
-(`pages/Projects.jsx`) and the quotation workspace's **Activity** tab (`pages/QuoteWorkspace.jsx`). The lead edit
-form still has its Remarks box (`RemarksTimeline`): remarks are saved with the form.
+Screens: `components/ActivityTimeline.jsx` on the lead record page's Activity tab (`pages/LeadPage.jsx`), the project panel
+(`pages/Projects.jsx`) and the quotation workspace's **Activity** tab (`pages/QuoteWorkspace.jsx`). The lead's Details tab and edit
+form keep their Remarks box (`RemarksTimeline`): remarks are saved with the lead.
 
 Tests: `backend/tests/test_activity_timeline.py`, `frontend/src/components/ActivityTimeline.test.jsx`.

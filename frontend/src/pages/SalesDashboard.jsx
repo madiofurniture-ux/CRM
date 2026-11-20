@@ -109,7 +109,7 @@ export default function SalesDashboard() {
                       <ul className="divide-y divide-[var(--color-border)]" data-testid="sdash-followups">
                         {d.followups.items.map((f) => (
                           <li key={`${f.kind}-${f.id}`} className="py-2.5 flex items-center gap-3">
-                            <Link to={f.kind === "quote" ? `/quotes/ws/${f.id}` : `/leads?open=${f.id}`} className="min-w-0 flex-1 group">
+                            <Link to={f.kind === "quote" ? `/quotes/ws/${f.id}` : `/leads/${f.id}`} className="min-w-0 flex-1 group">
                               <div className="text-sm font-medium truncate group-hover:underline">{f.name || "—"}</div>
                               <div className="text-xs text-[var(--color-text-muted)] truncate">
                                 {f.kind === "quote" ? "Quotation" : "Lead"}{f.what ? ` · ${f.what}` : ""}{f.division ? ` · ${f.division}` : ""}</div>

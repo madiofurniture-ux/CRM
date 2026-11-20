@@ -10,7 +10,7 @@ export const GROUPS = {
     stage: (r) => r.stage, amount: (r) => r.value,
   },
   leads: {
-    label: "Enquiries", to: (r) => `/leads?open=${r.id}`,
+    label: "Enquiries", to: (r) => `/leads/${r.id}`,
     title: (r) => r.name, sub: (r) => [fmtDate(r.date), r.source, r.division].filter(Boolean).join(" · "),
     stage: (r) => r.stage, amount: (r) => r.value,
   },
