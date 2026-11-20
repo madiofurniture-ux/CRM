@@ -12,7 +12,7 @@ Salesforce-style list views on the Leads and Customers lists: a switcher above t
 | Customers | Recently viewed, Open customers, Balance due, All customers | the customer workflow's stages (Prospect / Active / Dormant by default), plus any older stage still on a record |
 
 - **Recently viewed**: the records this person opened lately, newest first (up to 50 per list). A lead counts
-  as opened from its timeline panel, its edit form or its detailed form; a customer from the customer page,
+  as opened from its record page (`/leads/:id`), its edit form or its detailed form; a customer from the customer page,
   its edit forms or its projects drawer.
 - **My open leads**: assigned to me (`assigned_to_id`, else the name in `assigned_to` on older rows) and not
   in a closed stage (won or lost, from the workflow's `terminal` flag).

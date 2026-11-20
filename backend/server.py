@@ -13721,6 +13721,44 @@ async def project_context(project_id: str, user: dict = Depends(get_current_user
             "timeline": _with_record_events(timeline, {**records, "projects": [project]})}
 
 
+@api.get("/leads/{lead_id}/context")
+async def lead_context(lead_id: str, user: dict = Depends(get_current_user)):
+    """The lead record page: the lead (read exactly as the Leads list may read
+    it: hide rules, own/team scope, divisions), its customer, and the
+    quotations, orders, projects, tasks, calls and walk-ins that came from it."""
+    q, roles = await asyncio.gather(fy_query("leads", {"id": lead_id}, user=user),
+                                    _require_permission("leads", "view", user))
+    owners = await _scope_owners(user, roles, "leads")
+    if owners is not None:
+        q = {"$and": [q, {"assigned_to": {"$in": owners}}]}
+    q = _merge_visibility(q, _division_clause(user, roles, "leads"))
+    lead = await db.leads.find_one(tenancy.scope(q, "leads", user), {"_id": 0})
+    if not lead:
+        raise HTTPException(status_code=404, detail="Not found")
+    customer = None
+    if lead.get("customer_id"):
+        customer = await db.customers.find_one(
+            tenancy.scope({"id": lead["customer_id"]}, "customers", user),
+            {"_id": 0, "id": 1, "code": 1, "public_id": 1, "name": 1, "phone": 1, "email": 1, "address": 1,
+             "company": 1, "stage": 1})
+
+    def match(key):
+        if key in ("quotes", "sales", "projects", "calls", "invoices", "purchase_orders"):
+            return {"lead_id": lead_id}
+        if key == "tasks":
+            return {"ref": lead_id}
+        if key == "visitors":
+            return {"converted_lead_id": lead_id}
+        return None                     # payments, meetings, service … belong to the customer / project pages
+
+    records = await _context_records(match, user, skip=("leads",))
+    ids = [r["id"] for rows in records.values() for r in rows if r.get("id")]
+    timeline = await _timeline({"entity_id": {"$in": [lead_id] + ids[:2000]}}, user)
+    return {"lead": _lead_out(lead, user), "customer": customer, "records": records,
+            "totals": {k: len(v) for k, v in records.items()},
+            "timeline": _with_record_events(timeline, {**records, "leads": [lead]})}
+
+
 @api.get("/projects/search")
 async def project_search(q: str = "", customer_id: str = "", user: dict = Depends(get_current_user)):
     """Project picker: by name, number, customer, phone or site; or every
