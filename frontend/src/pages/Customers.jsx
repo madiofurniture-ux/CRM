@@ -20,7 +20,10 @@ import useCustomFields from "@/hooks/useCustomFields";
 import api from "@/lib/api";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
-import { Compass, X, Pencil, Phone, MessageCircle, Contact, Download, Upload, FolderOpen, ListChecks } from "lucide-react";
+import { Compass, X, Pencil, Phone, MessageCircle, Contact, Download, Upload, FolderOpen, ListChecks, List, LayoutGrid } from "lucide-react";
+import ListViewPicker from "@/components/ListViewPicker";
+import useListViews, { viewIsDirty, recentRows } from "@/hooks/useListViews";
+import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import FormDialog from "@/components/forms/FormDialog";
 import { waNumber } from "@/components/products/productText";
 
@@ -50,6 +53,20 @@ const COLUMNS = [
   { key: "balance", label: "Balance", type: "number" },
 ];
 
+// Lightning's standard list views (docs/LIST_VIEWS.md). Customers have no owner, so there is no "My customers":
+// "Open" leaves out the closed (terminal, not won) stages — Dormant by default. The last one is the fallback.
+const CUSTOMER_VIEWS = [
+  { id: "recent", scope: "recent", label: "Recently viewed" },
+  { id: "open", scope: "open", label: "Open customers" },
+  { id: "balance_due", scope: "balance_due", label: "Balance due" },
+  { id: "all", scope: "all", label: "All customers" },
+];
+const VIEW_EMPTY_HINT = {
+  recent: "Customers you open show up here, the latest first.",
+  balance_due: "No customer owes a balance right now.",
+};
+const CUSTOMER_STAGES = ["Prospect", "Active", "Dormant"];
+
 // Heading clicks (useTableSort): dates, numbers and amounts start newest / biggest first.
 const CUSTOMERS_SORT = { code: { first: "desc" }, customer_since: { first: "desc" }, lifetime_value: { first: "desc" }, balance: { first: "desc" } };
 
@@ -73,7 +90,12 @@ export default function Customers() {
   const { defs: customFieldDefs } = useCustomFields("customer");
   const [customFilters, setCustomFilters] = useState({});
   const [showImport, setShowImport] = useState(false);
-  const { canDo } = useAuth();
+  const { canDo, user } = useAuth();
+  const lv = useListViews("customers", CUSTOMER_VIEWS);
+  const scope = lv.current.scope || "all";
+  const cw = useWorkflow("customer", CUSTOMER_STAGES);
+  const [boardView, setBoardView] = usePersistedState("customers.boardView", false);
+  const [dragId, setDragId] = useState(null);
   const canCreate = canDo("customers", "create");
   const canEdit = canDo("customers", "edit");
   const [loadError, setLoadError] = useState(null);
@@ -91,8 +113,13 @@ export default function Customers() {
     } finally { setLoading(false); }
   };
   const updateStage = async (c, stage) => {
-    await api.put(`/customers/${c.id}`, { ...c, stage });
-    setRows((p) => p.map((x) => x.id === c.id ? { ...x, stage } : x));
+    try {
+      // Only the stage: the row on screen may be older than the record, and a full PUT would write its old fields back.
+      await api.put(`/customers/${c.id}`, { stage });
+      setRows((p) => p.map((x) => x.id === c.id ? { ...x, stage } : x));
+    } catch (e) {
+      toast.error(stageErrorMessage(e));
+    }
   };
 
   const exportCsv = async () => {
@@ -144,10 +171,19 @@ export default function Customers() {
   };
 
   const stages = useMemo(() => ["All", ...new Set(rows.map((r) => r.stage).filter(Boolean))], [rows]);
+  // The chosen list view's own rows, before the filters.
+  const recentIds = lv.recentIds;
+  const stageOf = cw.stageOf;
+  const scoped = useMemo(() => {
+    if (scope === "recent") return recentRows(rows, recentIds);
+    if (scope === "balance_due") return rows.filter((r) => (Number(r.balance) || 0) > 0);
+    if (scope === "open") return rows.filter((r) => { const st = stageOf(r.stage); return !(st?.terminal && !st?.won); });
+    return rows;
+  }, [rows, scope, recentIds, stageOf]);
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
-    return applyColumns(rows.filter((r) => {
-      if (fStage !== "All" && r.stage !== fStage) return false;
+    return applyColumns(scoped.filter((r) => {
+      if (!boardView && fStage !== "All" && r.stage !== fStage) return false;
       if (q && ![r.name, r.phone, r.code, r.email, r.company].some((v) => String(v || "").toLowerCase().includes(q))) return false;
       for (const [key, val] of Object.entries(customFilters)) {
         if (!val) continue;
@@ -155,9 +191,52 @@ export default function Customers() {
       }
       return true;
     }));
-  }, [rows, search, fStage, customFilters, applyColumns]);
+  }, [scoped, search, fStage, boardView, customFilters, applyColumns]);
   const sorter = useTableSort("customers", CUSTOMERS_SORT);
   const sorted = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
+
+  // Board columns: the customer workflow's stages, plus any stage an older record still carries.
+  const boardStages = useMemo(() => {
+    const labels = cw.labels;
+    const extra = [...new Set(rows.map((r) => r.stage).filter((x) => x && !cw.isKnownStage(x)))];
+    return [...labels, ...extra];
+  }, [cw, rows]);
+  const boardStageOf = (c) => stageOf(c.stage)?.label || c.stage || boardStages[0];
+  const onBoardDrop = async (stage) => {
+    const c = rows.find((x) => x.id === dragId);
+    setDragId(null);
+    if (!c || !canEdit || boardStageOf(c) === stage) return;
+    await updateStage(c, stage);
+  };
+
+  // What a saved view keeps: the filters and the layout (not the search box).
+  const viewFilters = { scope, stage: fStage, custom: customFilters, columns: cf.values };
+  const layout = boardView ? "board" : "table";
+  const viewDirty = viewIsDirty(lv.current, viewFilters, layout);
+  const applyView = (v) => {
+    const builtin = CUSTOMER_VIEWS.some((b) => b.id === v.id);    // a built-in clears the filters, keeps the layout
+    const f = builtin ? {} : (v.filters || {});
+    setFStage(f.stage || "All");
+    setCustomFilters(f.custom || {});
+    cf.setValues(f.columns || {});
+    if (!builtin) setBoardView((v.layout || "table") === "board");
+  };
+  // The remembered saved view once loaded, or "All …" after the chosen view was deleted.
+  const { toApply, applied } = lv;
+  useEffect(() => {
+    if (!toApply) return;
+    applyView(toApply);
+    applied();
+  }, [toApply]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Opening a customer (edit, detailed edit, projects drawer; the customer page does its own) puts it at the top of
+  // "Recently viewed".
+  const markViewed = lv.markViewed;
+  useEffect(() => { if (editing?.id) markViewed(editing.id); }, [editing?.id, markViewed]);
+  useEffect(() => { if (detailCustomer?.id) markViewed(detailCustomer.id); }, [detailCustomer?.id, markViewed]);
+  useEffect(() => {
+    const c = overviewId && rows.find((x) => x.id === overviewId || x.public_id === overviewId);
+    if (c) markViewed(c.id);
+  }, [overviewId, rows, markViewed]);
 
   // /customers?edit=<id> (from the customer page) opens the edit form.
   useEffect(() => {
@@ -185,17 +264,29 @@ export default function Customers() {
         }
       />
       <SectionTabs group="contacts" />
-      <div className="p-6" data-testid="customers-page">
+      <div className="p-3 sm:p-6" data-testid="customers-page">
+        <div className="flex items-end justify-between gap-3 mb-3">
+          <ListViewPicker objectLabel="Customers" lv={lv} builtins={CUSTOMER_VIEWS} filters={viewFilters} layout={layout}
+                          dirty={viewDirty} onApply={applyView} canShare={user?.role === "admin"} testid="customers-list-view" />
+          <div className="flex items-center gap-1 shrink-0 bg-[var(--color-surface-muted)] rounded-lg p-1">
+            <button type="button" onClick={() => setBoardView(false)} title="Table view" aria-pressed={!boardView}
+                    className={`p-1.5 rounded-md ${!boardView ? "bg-[var(--color-surface)] shadow-sm text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}
+                    data-testid="customers-view-table"><List size={15} /></button>
+            <button type="button" onClick={() => setBoardView(true)} title="Board view" aria-pressed={boardView}
+                    className={`p-1.5 rounded-md ${boardView ? "bg-[var(--color-surface)] shadow-sm text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}
+                    data-testid="customers-view-board"><LayoutGrid size={15} /></button>
+          </div>
+        </div>
         <div className="flex flex-wrap gap-2 mb-4">
           <input
             placeholder="Search name, phone, code, email, company…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm outline-none focus:border-[var(--color-primary)] w-72"
+            className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm outline-none focus:border-[var(--color-primary)] w-full sm:w-72"
           />
-          <select aria-label="Filter by stage" value={fStage} onChange={(e) => setFStage(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm">
+          {!boardView && <select aria-label="Filter by stage" value={fStage} onChange={(e) => setFStage(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm">
             {stages.map((s) => <option key={s}>{s}</option>)}
-          </select>
+          </select>}
           {customFieldDefs.filter((d) => d.show_filter).map((d) => (
             <select key={d.key} aria-label={d.label} value={customFilters[d.key] || ""} title={d.label}
                     onChange={(e) => setCustomFilters((p) => ({ ...p, [d.key]: e.target.value }))}
@@ -219,6 +310,47 @@ export default function Customers() {
             hint={loadError === "unauthorized" ? undefined : "The customer list didn't load — check your connection and try again."}
             onRetry={loadError === "unauthorized" ? undefined : load}
           />
+        ) : boardView ? (
+          <div className="flex gap-3 overflow-x-auto pb-4" data-testid="customers-board">
+            {boardStages.map((st) => {
+              const items = loading ? [] : filtered.filter((c) => boardStageOf(c) === st);
+              return (
+                <div key={st} onDragOver={(e) => e.preventDefault()} onDrop={() => onBoardDrop(st)}
+                     className="w-[260px] shrink-0 bg-[var(--color-surface-muted)] rounded-[var(--radius-lg)] p-3 min-h-[300px]"
+                     data-testid={`customer-board-col-${st}`}>
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">{st}</div>
+                    <div className="text-[11px] text-[var(--color-text-muted)]">{items.length}</div>
+                  </div>
+                  {loading && <><Skeleton className="h-16 w-full mb-2" /><Skeleton className="h-16 w-full" /></>}
+                  <div className="space-y-2">
+                    {items.map((c) => (
+                      <div key={c.id} draggable={canEdit} onDragStart={() => setDragId(c.id)} onDragEnd={() => setDragId(null)}
+                           className={`bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-lg)] p-3 ${canEdit ? "cursor-grab active:cursor-grabbing" : ""} hover:shadow-md transition-shadow ${dragId === c.id ? "opacity-50" : ""}`}
+                           data-testid={`customer-board-card-${c.id}`}>
+                        <Link to={`/customers/${c.public_id || c.id}`} className="font-medium text-sm hover:text-[var(--color-primary)] hover:underline">{c.name}</Link>
+                        {(c.code || c.company) && <div className="text-[11px] text-[var(--color-text-muted)]">{[c.code, c.company].filter(Boolean).join(" · ")}</div>}
+                        <div className="text-xs font-mono text-[var(--color-text-muted)] mt-1">{c.phone}</div>
+                        <div className="flex justify-between text-xs mt-2">
+                          <span title="Lifetime value" className="font-mono">{inrFull(c.lifetime_value)}</span>
+                          {(Number(c.balance) || 0) > 0 && <span title="Balance" className="font-mono text-amber-700">Due {inrFull(c.balance)}</span>}
+                        </div>
+                        {canEdit && (
+                          <select aria-label={`Stage of ${c.name || "customer"}`} value={boardStageOf(c)} onChange={(e) => updateStage(c, e.target.value)}
+                                  className="md:hidden mt-2 w-full px-2 py-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-xs">
+                            {boardStages.map((x) => <option key={x}>{x}</option>)}
+                          </select>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+            {!loading && filtered.length === 0 && rows.length > 0 && (
+              <div className="self-center text-sm text-[var(--color-text-muted)] px-4">{VIEW_EMPTY_HINT[scope] || "No customers in this view."}</div>
+            )}
+          </div>
         ) : (
         <div className="bg-[var(--color-surface)] border border-[var(--color-primary-soft)] rounded-[var(--radius-lg)] overflow-hidden">
           <div className="overflow-x-auto">
@@ -318,8 +450,12 @@ export default function Customers() {
                 ))}
                 {!loading && filtered.length === 0 && (
                   <tr><td colSpan={7 + customFieldDefs.filter((d) => d.show_table).length}>
-                    <EmptyState icon={Contact} title="No customers yet" hint="Customers created from a won lead or added manually will show up here."
-                      tip="A customer card is made when you log a walk-in. Type the phone number first, so nobody gets two cards." tour="walkin" />
+                    {rows.length > 0 ? (
+                      <EmptyState icon={Contact} title="No customers in this view" hint={VIEW_EMPTY_HINT[scope] || "Nothing matches these filters. Clear them, or pick another list view."} />
+                    ) : (
+                      <EmptyState icon={Contact} title="No customers yet" hint="Customers created from a won lead or added manually will show up here."
+                        tip="A customer card is made when you log a walk-in. Type the phone number first, so nobody gets two cards." tour="walkin" />
+                    )}
                   </td></tr>
                 )}
               </tbody>

@@ -27,6 +27,8 @@ import { Phone, Calendar, X, Trash2, Pencil, MessageSquare, Sparkles, Download, 
 import SortTh from "@/components/SortTh";
 import useTableSort from "@/hooks/useTableSort";
 import WhatsAppButton from "@/components/WhatsAppButton";
+import ListViewPicker from "@/components/ListViewPicker";
+import useListViews, { viewIsDirty, recentRows } from "@/hooks/useListViews";
 import FormDialog from "@/components/forms/FormDialog";
 import usePicklists from "@/hooks/usePicklists";
 import { useTenantConfig } from "@/context/TenantConfigContext";
@@ -83,6 +85,18 @@ const baseColumns = (divisionLabel) => [
 ];
 
 // Heading clicks (useTableSort): dates, numbers and amounts start newest / biggest first.
+// Lightning's standard list views (docs/LIST_VIEWS.md). The last one is the fallback.
+const LEAD_VIEWS = [
+  { id: "recent", scope: "recent", label: "Recently viewed" },
+  { id: "mine_open", scope: "mine_open", label: "My open leads" },
+  { id: "all", scope: "all", label: "All leads" },
+];
+
+const VIEW_EMPTY_HINT = {
+  recent: "Leads you open (timeline, edit) show up here, the latest first.",
+  mine_open: "No open leads are assigned to you. Leads that are won or lost leave this view.",
+};
+
 const LEADS_SORT = { date: { first: "desc" }, follow_up_date: { first: "desc" }, value: { first: "desc" } };
 
 export default function Leads() {
@@ -116,6 +130,8 @@ export default function Leads() {
   const canCreate = canDo("leads", "create");
   const canEdit = canDo("leads", "edit");
   const withWhyLost = useWhyLost();
+  const lv = useListViews("leads", LEAD_VIEWS);
+  const scope = lv.current.scope || "all";
   const lw = useWorkflow("lead", DEFAULT_STAGES);
   const STAGES = lw.labels;
   const isKnownStage = lw.isKnownStage;
@@ -274,9 +290,24 @@ export default function Leads() {
     searchParams.delete("quick");
     setSearchParams(searchParams, { replace: true });
   }, [searchParams]);   // eslint-disable-line react-hooks/exhaustive-deps
+  // The chosen list view's own rows, before the filters: "Recently viewed" in the order opened, "My open" = assigned
+  // to me (by staff id, else by the name on older rows) and not in a closed stage (won or lost).
+  const recentIds = lv.recentIds;
+  const stageOf = lw.stageOf;
+  const scoped = useMemo(() => {
+    if (scope === "recent") return recentRows(rows, recentIds);
+    if (scope !== "mine_open") return rows;
+    const me = String(user?.name || "").trim().toLowerCase();
+    return rows.filter((r) => {
+      const mine = r.assigned_to_id ? r.assigned_to_id === user?.id
+        : !!me && String(r.assigned_to || "").trim().toLowerCase() === me;
+      return mine && !stageOf(r.stage || "New")?.terminal;
+    });
+  }, [rows, scope, recentIds, user, stageOf]);
+
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
-    return applyColumns(rows.filter((r) => {
+    return applyColumns(scoped.filter((r) => {
       const stage = String(r.stage || "New").trim().toLowerCase();
       if (fStage !== "All" && stage !== fStage.toLowerCase()) return false;
       if (fDivision !== "All" && !divisionsOf(r).includes(fDivision)) return false;
@@ -292,7 +323,7 @@ export default function Leads() {
       }
       return true;
     }));
-  }, [rows, search, fStage, fDivision, customFilters, applyColumns]);
+  }, [scoped, search, fStage, fDivision, customFilters, applyColumns]);
   const sorter = useTableSort("leads", LEADS_SORT);
   const sortedLeads = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
 
@@ -300,7 +331,7 @@ export default function Leads() {
   // so narrowing to one stage first would leave every other column empty for no reason.
   const boardRows = useMemo(() => {
     const q = search.toLowerCase();
-    return applyColumns(rows.filter((r) => {
+    return applyColumns(scoped.filter((r) => {
       if (fDivision !== "All" && !divisionsOf(r).includes(fDivision)) return false;
       const remarkText = [r.remarks || "", ...(r.remarks_history || []).map((e) => e.text || "")].join(" ").toLowerCase();
       if (q && !(r.name || "").toLowerCase().includes(q) && !remarkText.includes(q)
@@ -312,7 +343,33 @@ export default function Leads() {
       }
       return true;
     }));
-  }, [rows, search, fDivision, customFilters, applyColumns]);
+  }, [scoped, search, fDivision, customFilters, applyColumns]);
+
+  // What a saved view keeps: the filters and the layout (not the search box, which isn't kept between visits).
+  const viewFilters = { scope, division: fDivision, stage: fStage, custom: customFilters, columns: cf.values };
+  const layout = boardView ? "board" : "table";
+  const viewDirty = viewIsDirty(lv.current, viewFilters, layout);
+  const applyView = (v) => {
+    const builtin = LEAD_VIEWS.some((b) => b.id === v.id);    // a built-in clears the filters, keeps the layout
+    const f = builtin ? {} : (v.filters || {});
+    setFDivision(f.division || "All");
+    setFStage(f.stage || "All");
+    setCustomFilters(f.custom || {});
+    cf.setValues(f.columns || {});
+    if (!builtin) setBoardView((v.layout || "table") === "board");
+  };
+  // The remembered saved view once loaded, or "All …" after the chosen view was deleted.
+  const { toApply, applied } = lv;
+  useEffect(() => {
+    if (!toApply) return;
+    applyView(toApply);
+    applied();
+  }, [toApply]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Opening a lead (its record page records that itself; here the edit and detailed forms) puts it at the top of
+  // "Recently viewed".
+  const markViewed = lv.markViewed;
+  useEffect(() => { if (detailLead?.id) markViewed(detailLead.id); }, [detailLead?.id, markViewed]);
+  useEffect(() => { if (editing?.id) markViewed(editing.id); }, [editing?.id, markViewed]);
 
   const [dragId, setDragId] = useState(null);
   const onBoardDrop = async (stage) => {
@@ -507,6 +564,18 @@ export default function Leads() {
       />
       <SectionTabs group="leads" />
       <div className="p-3 sm:p-6" data-testid="leads-page">
+        <div className="flex items-end justify-between gap-3 mb-3">
+          <ListViewPicker objectLabel="Leads" lv={lv} builtins={LEAD_VIEWS} filters={viewFilters} layout={layout}
+                          dirty={viewDirty} onApply={applyView} canShare={user?.role === "admin"} testid="leads-list-view" />
+          <div className="flex items-center gap-1 shrink-0 bg-[var(--color-surface-muted)] rounded-lg p-1">
+            <button type="button" onClick={() => setBoardView(false)} title="Table view"
+                    className={`p-1.5 rounded-md ${!boardView ? "bg-[var(--color-surface)] shadow-sm text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}
+                    data-testid="leads-view-table"><List size={15} /></button>
+            <button type="button" onClick={() => setBoardView(true)} title="Board view"
+                    className={`p-1.5 rounded-md ${boardView ? "bg-[var(--color-surface)] shadow-sm text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}
+                    data-testid="leads-view-board"><LayoutGrid size={15} /></button>
+          </div>
+        </div>
         <div className="flex flex-wrap gap-2 mb-3">
           <input placeholder="Search name, phone, email, remarks…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm outline-none focus:border-[var(--color-primary)] w-full sm:w-72" data-testid="leads-search" />
           <select aria-label={`Filter by ${divisionLabel.toLowerCase()}`} value={fDivision} onChange={(e) => setFDivision(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm" data-testid="leads-division-filter">
@@ -531,14 +600,6 @@ export default function Leads() {
                   : null}
             </select>
           ))}
-          <div className="flex items-center gap-1 ml-auto bg-[var(--color-surface-muted)] rounded-lg p-1">
-            <button type="button" onClick={() => setBoardView(false)} title="Table view"
-                    className={`p-1.5 rounded-md ${!boardView ? "bg-[var(--color-surface)] shadow-sm text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}
-                    data-testid="leads-view-table"><List size={15} /></button>
-            <button type="button" onClick={() => setBoardView(true)} title="Board view"
-                    className={`p-1.5 rounded-md ${boardView ? "bg-[var(--color-surface)] shadow-sm text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}
-                    data-testid="leads-view-board"><LayoutGrid size={15} /></button>
-          </div>
         </div>
         <div className="mb-4">
           <ColumnFilters filters={cf} rows={rows} shown={filtered.length} testid="leads-filters" />
@@ -562,8 +623,12 @@ export default function Leads() {
               ))}
             </div>
           ) : boardRows.length === 0 ? (
-            <EmptyState icon={Sparkles} title="No leads yet" hint="New leads you add or capture will show up here."
-              tip="Got a call, a message or a referral? Tap “Quick add” and type the name and phone number." tour="lead" />
+            rows.length > 0 ? (
+              <EmptyState icon={Sparkles} title="No leads in this view" hint={VIEW_EMPTY_HINT[scope] || "Nothing matches these filters. Clear them, or pick another list view."} />
+            ) : (
+              <EmptyState icon={Sparkles} title="No leads yet" hint="New leads you add or capture will show up here."
+                tip="Got a call, a message or a referral? Tap “Quick add” and type the name and phone number." tour="lead" />
+            )
           ) : (
           <>
           {/* Kanban board — desktop/tablet. Below md, a stacked list (below)
@@ -788,8 +853,12 @@ export default function Leads() {
                 })}
                 {!loading && filtered.length === 0 && (
                   <tr><td colSpan={9 + customFieldDefs.filter((d) => d.show_table).length}>
+                    {rows.length > 0 ? (
+                      <EmptyState icon={Sparkles} title="No leads in this view" hint={VIEW_EMPTY_HINT[scope] || "Nothing matches these filters. Clear them, or pick another list view."} />
+                    ) : (
                     <EmptyState icon={Sparkles} title="No leads yet" hint="New leads you add or capture will show up here."
                       tip="Got a call, a message or a referral? Tap “Quick add” and type the name and phone number." tour="lead" />
+                    )}
                   </td></tr>
                 )}
               </tbody>

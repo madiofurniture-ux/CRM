@@ -59,6 +59,12 @@ export default function LeadPage() {
   useEffect(() => { setData(null); load(); }, [load]);
 
   const lead = data?.lead;
+  // Opening the lead page puts the lead at the top of Leads → "Recently viewed" (docs/LIST_VIEWS.md).
+  const viewedId = lead?.id;
+  useEffect(() => {
+    if (!viewedId) return;
+    try { Promise.resolve(api.post("/recent-views", { entity: "leads", record_id: viewedId })).catch(() => {}); } catch { /* a convenience only */ }
+  }, [viewedId]);
   const records = data?.records || {};
   const patchLead = (patch) => setData((d) => (d ? { ...d, lead: { ...d.lead, ...patch } } : d));
 
