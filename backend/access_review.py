@@ -13,18 +13,21 @@ OWNED = {"leads": "leads", "quotes": "quotations", "sales": "sales orders", "tas
          "projects": "projects"}
 
 # What a snapshot keeps of a Role and of a person: access only, never a password, PIN or token.
-ROLE_FIELDS = ("id", "name", "permissions", "divisions", "active")
+ROLE_FIELDS = ("id", "name", "permissions", "divisions", "active", "kind", "description", "special")
 USER_FIELDS = ("id", "username", "name", "email", "role", "role_id", "team_id", "pages", "active", "shared_login",
-               "can_view_cost", "reports_to", "landing_page")
+               "can_view_cost", "reports_to", "landing_page", "permission_set_ids")
 TEAM_FIELDS = ("id", "name", "manager_id", "division")
 
 
 def person(user: dict, roles: list, teams: dict, same_name: int = 1) -> dict:
-    """One account: its Role, what the Role opens, and what stands in the way."""
+    """One account: its Role and permission sets, what together they open, its special access, and what stands in
+    the way."""
     role = perm.find_role(roles, user.get("role_id") or "") if user.get("role_id") else None
     stored = next((r for r in roles if r.get("id") == user.get("role_id")), None)
     is_admin = user.get("role") == "admin"
     problems, notes, opens = [], [], []
+    sets = perm.permission_sets_for(user, roles)
+    held = [r for r in roles if r.get("id") in (user.get("permission_set_ids") or []) and perm.kind_of(r) == perm.SET_KIND]
     if user.get("active") is False:
         problems.append("This account is switched off: it cannot sign in.")
     if is_admin:
@@ -34,20 +37,29 @@ def person(user: dict, roles: list, teams: dict, same_name: int = 1) -> dict:
                                             if perm.ROLELESS_ACCESS else " This person can sign in but open nothing."))
     elif stored is None:
         problems.append("Their Role was deleted: it grants nothing. Give them a Role again.")
+    elif perm.kind_of(stored) == perm.SET_KIND:
+        problems.append(f"\"{stored.get('name', '')}\" is a permission set, not a Role: it grants nothing as a Role. Give them a Role.")
     elif role is None:
         problems.append(f"Their Role ({stored.get('name', '')}) is switched off: it grants nothing.")
     else:
         own, team = [], []
-        for p in role.get("permissions") or []:
+        modules = []
+        for g in [role, *sets]:
+            for p in g.get("permissions") or []:
+                if p.get("module") not in modules:
+                    modules.append(p.get("module"))
+        for module in modules:
+            p = perm.effective_permission(user, roles, module)
             actions = [a for a in perm.ACTIONS if p.get(a)]
             if not actions:
                 continue
             scope = p.get("scope") or "own"
-            opens.append({"module": p.get("module"), "actions": actions, "scope": scope})
-            if p.get("module") in OWNED and p.get("view"):
-                (own if scope == "own" else team if scope == "team" else []).append(OWNED[p["module"]])
+            from_sets = [g.get("name", "") for g in sets if any(perm.permission_for(g, module).get(a) for a in perm.ACTIONS)]
+            opens.append({"module": module, "actions": actions, "scope": scope, "from_sets": from_sets})
+            if module in OWNED and p.get("view"):
+                (own if scope == "own" else team if scope == "team" else []).append(OWNED[module])
             if not p.get("view"):
-                problems.append(f"{p.get('module')}: other boxes are ticked but View is not, so the page stays shut.")
+                problems.append(f"{module}: other boxes are ticked but View is not, so the page stays shut.")
         if not opens:
             problems.append(f"Their Role ({role.get('name', '')}) has no boxes ticked: it opens nothing.")
         if own:
@@ -64,11 +76,23 @@ def person(user: dict, roles: list, teams: dict, same_name: int = 1) -> dict:
             problems.append("Another account has the same name: \"own\" records are matched by name, so the two see each other's.")
         if role.get("divisions"):
             notes.append("Limited to the divisions: " + ", ".join(role["divisions"]) + " (visitors, leads, quotations, sales orders).")
+    off = [g.get("name", "") for g in held if g.get("active") is False]
+    if off:
+        problems.append("Permission set switched off, so it adds nothing: " + ", ".join(off) + ".")
+    if held and not is_admin and not sets and not off and (role is None):
+        problems.append("Permission sets only add to a Role: without a working Role they add nothing.")
+    special = sorted(perm.special_access(user, roles))
+    if user.get("role") in perm.ACCOUNT_TYPE_SPECIAL and not is_admin:
+        notes.append(f"Account type \"{user['role']}\": carries special access of its own ("
+                     + ", ".join(perm.SPECIAL_ACCESS[k].split(" (")[0] for k in sorted(perm.ACCOUNT_TYPE_SPECIAL[user['role']])) + ").")
     if user.get("shared_login"):
         notes.append("Shared login: left out of the staff pickers, and never the owner of a record.")
     return {"id": user.get("id"), "name": user.get("name", ""), "username": user.get("username", ""),
             "admin": is_admin, "active": user.get("active") is not False, "shared_login": bool(user.get("shared_login")),
+            "account_type": user.get("role") or "user",
             "role_id": user.get("role_id") or "", "role_name": (stored or {}).get("name", ""),
+            "permission_sets": [{"id": g.get("id"), "name": g.get("name", ""), "active": g.get("active") is not False} for g in held],
+            "special": special,
             "team": teams.get(user.get("team_id") or "", ""), "opens": opens, "problems": problems, "notes": notes}
 
 
@@ -84,10 +108,11 @@ def review(users: list, roles: list, teams: list) -> list:
 
 def snapshot(users: list, roles: list, teams: list) -> dict:
     """The access set-up worth keeping: Roles, teams, and each person's Role / team / pages. No secrets."""
-    return {"roles": [{k: r.get(k) for k in ROLE_FIELDS if k in r} for r in roles],
+    return {"roles": [{**{k: r.get(k) for k in ROLE_FIELDS if k in r}, "kind": perm.kind_of(r),
+                       "description": r.get("description") or "", "special": list(r.get("special") or [])} for r in roles],
             "teams": [{k: t.get(k) for k in TEAM_FIELDS if k in t} for t in teams],
             "users": [{k: u.get(k) for k in USER_FIELDS if k in u} for u in users]}
 
 
 # What putting a snapshot back may set on a person. Never the account type (admin / user), a name or a sign-in.
-RESTORE_USER_FIELDS = ("role_id", "team_id", "pages", "can_view_cost")
+RESTORE_USER_FIELDS = ("role_id", "team_id", "pages", "can_view_cost", "permission_set_ids")

@@ -3,15 +3,20 @@ import Topbar from "@/components/Topbar";
 import api, { formatApiError } from "@/lib/api";
 import CurrencyInput from "@/components/CurrencyInput";
 import { passwordProblem } from "@/lib/password";
-import { useAuth } from "@/context/AuthContext";
+import { useAuth, PAGE_MODULES } from "@/context/AuthContext";
 import { ALL_PAGES } from "@/lib/nav";
+import { GATED_MODULES, SPECIAL_LABELS, rolesOnly, permissionSetsOnly, specialAccess } from "@/lib/access";
+import AccessTabs from "@/components/AccessTabs";
 import { toast } from "sonner";
 import { Shield, Trash2, X, Plus } from "lucide-react";
 
 const COLORS = ["#C85A32", "#4A5D4E", "#D48B30", "#B24040", "#1A1D1A", "#5C7AA1"];
 
 export default function RoleManager() {
-  const { user: me, tenant, roles } = useAuth();
+  const { user: me, tenant, roles: allRoles } = useAuth();
+  // Roles are each person's base access (one each); permission sets add to it (lib/access.js).
+  const roles = rolesOnly(allRoles);
+  const sets = permissionSetsOnly(allRoles);
   const [users, setUsers] = useState([]);
   const [teams, setTeams] = useState([]);
   const [show, setShow] = useState(false);
@@ -19,7 +24,9 @@ export default function RoleManager() {
   const pages = tenant?.enabled_modules
     ? ALL_PAGES.filter((p) => tenant.enabled_modules.includes(p.id))
     : ALL_PAGES;
-  const empty = { username: "", name: "", email: "", password: "", role: "user", icon: "U", color: "#C85A32", pages: pages.map((p) => p.id), team_id: "", role_id: "", reports_to: "", active: true, shared_login: false, can_view_cost: false, landing_page: "",
+  // With a Role, the Role decides every page it has a module for; the page ticks only matter for the rest.
+  const otherPages = pages.filter((p) => !GATED_MODULES.includes(p.id) && !PAGE_MODULES[p.id]);
+  const empty = { username: "", name: "", email: "", password: "", role: "user", icon: "U", color: "#C85A32", pages: pages.map((p) => p.id), team_id: "", role_id: "", reports_to: "", active: true, shared_login: false, can_view_cost: false, landing_page: "", permission_set_ids: [],
                   pay_model: "monthly", base_pay_rate: 0, overtime_eligible: false, overtime_rate_multiplier: 1 };
   const [form, setForm] = useState(empty);
   const [editing, setEditing] = useState(null);
@@ -34,7 +41,9 @@ export default function RoleManager() {
   useEffect(() => { load(); }, []);
 
   const teamName = (id) => teams.find((t) => t.id === id)?.name || "";
-  const roleName = (id) => roles.find((r) => r.id === id)?.name || "";
+  const roleName = (id) => allRoles.find((r) => r.id === id)?.name || "";
+  const toggleSet = (id) => setForm((f) => ({ ...f, permission_set_ids: f.permission_set_ids.includes(id)
+    ? f.permission_set_ids.filter((x) => x !== id) : [...f.permission_set_ids, id] }));
 
   const openNew = () => { setEditing(null); setForm(empty); setShow(true); };
   const openEdit = (u) => {
@@ -43,7 +52,7 @@ export default function RoleManager() {
       username: u.username, name: u.name, email: u.email || "", password: "", role: u.role, icon: u.icon, color: u.color,
       pages: u.pages ?? pages.map((p) => p.id), team_id: u.team_id || "", role_id: u.role_id || "",
       reports_to: u.reports_to || "", active: u.active !== false, shared_login: !!u.shared_login, can_view_cost: !!u.can_view_cost,
-      landing_page: u.landing_page || "",
+      landing_page: u.landing_page || "", permission_set_ids: u.permission_set_ids || [],
       pay_model: u.pay_model || "monthly", base_pay_rate: u.base_pay_rate || 0,
       overtime_eligible: !!u.overtime_eligible, overtime_rate_multiplier: u.overtime_rate_multiplier || 1,
     });
@@ -64,6 +73,7 @@ export default function RoleManager() {
           pages: form.role === "admin" ? null : form.pages,
           team_id: form.team_id, role_id: form.role_id, reports_to: form.reports_to, active: form.active,
           shared_login: form.shared_login, can_view_cost: form.can_view_cost, landing_page: form.landing_page,
+          permission_set_ids: form.role === "admin" ? [] : form.permission_set_ids,
           email: form.email.trim(),
           pay_model: form.pay_model, base_pay_rate: form.base_pay_rate,
           overtime_eligible: form.overtime_eligible, overtime_rate_multiplier: form.overtime_rate_multiplier,
@@ -110,8 +120,9 @@ export default function RoleManager() {
 
   return (
     <>
-      <Topbar title="Role Manager" subtitle="Manage who can access what" onAdd={openNew} addLabel="Add User" />
+      <Topbar title="Users" subtitle="Each person: account type, Role, permission sets" onAdd={openNew} addLabel="Add User" />
       <div className="p-6" data-testid="roles-page">
+        <AccessTabs active="users" />
         <SignInSecurity />
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {users.map((u) => (
@@ -157,18 +168,28 @@ export default function RoleManager() {
                   )}
                 </div>
               </div>
-              {(u.team_id || u.role_id) && (
+              {(u.team_id || u.role_id || (u.permission_set_ids || []).length > 0) && (
                 <div className="flex flex-wrap gap-1 mb-2">
                   {u.team_id && <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--ink-2)]">Team: {teamName(u.team_id)}</span>}
-                  {u.role_id && <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--brand-soft)] text-[var(--brand)]">{roleName(u.role_id)}</span>}
+                  {u.role_id && <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--brand-soft)] text-[var(--brand)]" title="Role (base access)">{roleName(u.role_id) || "Role deleted"}</span>}
+                  {(u.permission_set_ids || []).map((id) => (
+                    <span key={id} className="text-[10px] px-1.5 py-0.5 rounded border border-[var(--brand)]/40 text-[var(--brand)]" title="Permission set (adds access)"
+                          data-testid={`user-set-${u.id}-${id}`}>+ {roleName(id) || "Set deleted"}</span>
+                  ))}
                 </div>
               )}
-              <div className="text-[11px] uppercase tracking-wider text-[var(--ink-3)] font-semibold mb-2">Pages</div>
+              {u.role !== "admin" && specialAccess(u, allRoles).length > 0 && (
+                <div className="text-[11px] text-[var(--ink-2)] mb-2" data-testid={`user-special-${u.id}`}>
+                  <span className="uppercase tracking-wider text-[var(--ink-3)] font-semibold">Special access: </span>
+                  {specialAccess(u, allRoles).map((k) => SPECIAL_LABELS[k] || k).join(" · ")}
+                </div>
+              )}
+              <div className="text-[11px] uppercase tracking-wider text-[var(--ink-3)] font-semibold mb-2">{u.role_id ? "Other pages" : "Pages"}</div>
               <div className="flex flex-wrap gap-1">
-                {u.pages == null ? (
+                {u.role === "admin" || u.pages == null ? (
                   <span className="text-xs px-2 py-1 rounded bg-[var(--brand-soft)] text-[var(--brand)] font-medium">All pages</span>
                 ) : (
-                  u.pages.map((p) => (
+                  u.pages.filter((p) => !u.role_id || otherPages.some((o) => o.id === p)).map((p) => (
                     <span key={p} className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--ink-2)] font-medium">{p}</span>
                   ))
                 )}
@@ -203,12 +224,17 @@ export default function RoleManager() {
               </div>
               <F l="Avatar label (2 chars)" v={form.icon} oc={(v) => setForm({ ...form, icon: v.slice(0, 2).toUpperCase() })} />
               <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Role</label>
-                <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm">
-                  <option value="user">User</option>
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1" htmlFor="rm-account-type">Account type</label>
+                <select id="rm-account-type" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="ru-account-type">
+                  <option value="user">Standard user</option>
                   <option value="accountant">Accountant</option>
-                  <option value="admin">Admin</option>
+                  <option value="admin">Administrator</option>
                 </select>
+                <p className="text-[11px] text-[var(--ink-3)] mt-1">
+                  {form.role === "admin" ? "Full access to everything, and runs this setup."
+                    : form.role === "accountant" ? "Their Role decides the pages; Accountant also brings all special access (landing price, supplier names, project money, payroll, attendance)."
+                      : "Their Role and permission sets decide everything."}
+                </p>
               </div>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Color</label>
@@ -244,11 +270,35 @@ export default function RoleManager() {
               </div>
               {form.role !== "admin" && (
                 <div>
-                  <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Permission Role</label>
-                  <select value={form.role_id} onChange={(e) => setForm({ ...form, role_id: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm">
-                    <option value="">— Legacy page access (below) —</option>
-                    {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                  <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1" htmlFor="rm-role">Role (base access)</label>
+                  <select id="rm-role" value={form.role_id} onChange={(e) => setForm({ ...form, role_id: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="ru-role">
+                    <option value="">— No Role (opens nothing) —</option>
+                    {roles.map((r) => <option key={r.id} value={r.id} disabled={r.active === false}>{r.name}{r.active === false ? " (switched off)" : ""}</option>)}
                   </select>
+                </div>
+              )}
+              {form.role !== "admin" && (
+                <div className="col-span-2" data-testid="ru-permission-sets">
+                  <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Permission sets (add to the Role)</label>
+                  {sets.length === 0 ? (
+                    <p className="text-xs text-[var(--ink-3)]">None yet. Make one under Roles &amp; permission sets to give one person more than their Role without changing it for everyone.</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {sets.map((ps) => {
+                        const on = form.permission_set_ids.includes(ps.id);
+                        return (
+                          <label key={ps.id} className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-sm cursor-pointer ${on
+                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand)]" : "border-[var(--border)] bg-white"}`} title={ps.description || ""}>
+                            <input type="checkbox" checked={on} onChange={() => toggleSet(ps.id)} className="accent-[var(--brand)]" data-testid={`ru-set-${ps.id}`} />
+                            {ps.name}{ps.active === false ? " (off)" : ""}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {!form.role_id && form.permission_set_ids.length > 0 && (
+                    <p className="text-xs text-[var(--warn)] mt-1">Permission sets only add to a Role: pick a Role too.</p>
+                  )}
                 </div>
               )}
               <div>
@@ -268,8 +318,8 @@ export default function RoleManager() {
               {form.role !== "admin" && form.role !== "accountant" && (
                 <label className="flex items-start gap-2 text-sm col-span-2">
                   <input type="checkbox" checked={!!form.can_view_cost} onChange={(e) => setForm({ ...form, can_view_cost: e.target.checked })} className="accent-[var(--brand)] mt-0.5" data-testid="user-can-view-cost" />
-                  <span>Can see landing price
-                    <span className="block text-xs text-[var(--ink-3)]">Landing (cost) price and margin on stock and quotations — e.g. the Furniture Manager. Admins and Accountants always see it.</span>
+                  <span>Can see landing price (this person only)
+                    <span className="block text-xs text-[var(--ink-3)]">Landing (cost) price and margin on stock and quotations. Admins and Accountants always see it. For several people, tick "See landing prices" on their Role or a permission set instead.</span>
                   </span>
                 </label>
               )}
@@ -308,9 +358,14 @@ export default function RoleManager() {
               </label>
               {form.role !== "admin" && (
                 <div className="col-span-2">
-                  <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-2">Page access</label>
+                  <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">{form.role_id ? "Other pages" : "Page access"}</label>
+                  {form.role_id && (
+                    <p className="text-xs text-[var(--ink-3)] mb-2" data-testid="ru-other-pages-help">
+                      Leads, quotations, stock, finance and the other modules follow the Role and permission sets. These ticks only open the pages no Role covers.
+                    </p>
+                  )}
                   <div className="grid grid-cols-2 gap-2">
-                    {pages.map((p) => (
+                    {(form.role_id ? otherPages : pages).map((p) => (
                       <label key={p.id} className="flex items-center gap-2 px-3 py-2 rounded-lg border border-[var(--border)] cursor-pointer hover:bg-[var(--surface-2)] text-sm">
                         <input type="checkbox" checked={form.pages.includes(p.id)} onChange={() => togglePage(p.id)} className="accent-[var(--brand)]" />
                         {p.label}

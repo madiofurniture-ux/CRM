@@ -365,7 +365,7 @@ export const SCREENS = [
     steps: ["Flows tab: tap “New flow”, or start from an example.", "Approval processes tab: build a sign-off chain for quotations, orders, leads…",
             "Run log tab: what each flow did, step by step."],
     tips: ["Use “Test on a record” before you switch a flow on.", "A flow that messages customers asks you to confirm before it goes live."] },
-  { match: "/admin/roles", title: "Role Manager", task: "roles" },
+  { match: "/admin/roles", title: "Users & access", task: "roles" },
   { match: "/admin/staff-import", title: "Staff import", task: "staff-import" },
   { match: "/admin/data-check", title: "Data check", task: "data-check" },
   { match: "/sales-tracker", title: "Sales Tracker", task: "sales-tracker" },

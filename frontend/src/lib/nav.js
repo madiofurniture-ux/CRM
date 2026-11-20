@@ -101,7 +101,7 @@ export const NAV = [
   { app: "command", id: "discussions", to: "/discussions", label: "Discussion Board", icon: MessageSquare },
   { app: "command", id: "record-chain", to: "/record-chain", label: "Record Chain", icon: TrendingUp },
   { app: "command", id: "audit-trail", to: "/audit", label: "Audit Trail", icon: AlertTriangle, adminOnly: true },
-  { app: "command", id: "roles", to: "/admin/roles", label: "Role Manager", icon: Users, adminOnly: true },
+  { app: "command", id: "roles", to: "/admin/roles", label: "Users & access", icon: Users, adminOnly: true },
   { app: "command", id: "workflows", to: "/admin/workflows", label: "Workflows", icon: Workflow, adminOnly: true },
   { app: "command", id: "flows", to: "/admin/flows", label: "Flows", icon: Zap, adminOnly: true },
   { app: "command", id: "forms", to: "/admin/forms", label: "Form Builder", icon: LayoutList, adminOnly: true },

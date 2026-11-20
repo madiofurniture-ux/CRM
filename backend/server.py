@@ -766,6 +766,8 @@ async def create_user(payload: UserCreate, user: dict = Depends(require_admin)):
         "phone": payload.phone or "", "email": payload.email or "",
         "active": payload.active, "shared_login": payload.shared_login,
         "can_view_cost": payload.can_view_cost,
+        "permission_set_ids": await _clean_permission_set_ids(payload.permission_set_ids,
+                                                              tenancy.tenant_of(user) or "__no_tenant__"),
         "landing_page": payload.landing_page or "",
         # Payroll: UserCreate/UserBase already carries these, but a brand-new person was silently
         # created at the zero-rate default forever — the Add User form had nowhere to set them, and
@@ -829,6 +831,8 @@ async def update_user(user_id: str, payload: UserUpdate, user: dict = Depends(re
     will_have_role = update["role_id"] if "role_id" in update else existing.get("role_id")
     if update.get("role_id"):
         await _check_role_assignment(update["role_id"], tid)
+    if "permission_set_ids" in update:
+        update["permission_set_ids"] = await _clean_permission_set_ids(update["permission_set_ids"], tid)
     elif not will_be_admin and not will_have_role and not perm.ROLELESS_ACCESS and (
             "role_id" in update or "role" in update):
         raise HTTPException(status_code=400, detail="Choose a Role for this person: without one they can sign in but open nothing.")
@@ -850,6 +854,9 @@ async def update_user(user_id: str, payload: UserUpdate, user: dict = Depends(re
             await _audit("user_role_assigned", user, f"{existing.get('name')} -> role {update['role_id'] or '(none)'}")
         if "team_id" in update:
             await _audit("user_team_assigned", user, f"{existing.get('name')} -> team {update['team_id'] or '(none)'}")
+        if "permission_set_ids" in update and update["permission_set_ids"] != (existing.get("permission_set_ids") or []):
+            await _audit("user_permission_sets", user,
+                         f"{existing.get('name')} -> {len(update['permission_set_ids'])} permission set(s)")
         if update.get("active") is False:
             await _audit("user_deactivated", user, existing.get("name", ""))
         elif update.get("active") is True:
@@ -865,7 +872,7 @@ async def role_migration_preview(without_delete: bool = False, user: dict = Depe
     import role_migration as rm
     tid = tenancy.tenant_of(user) or "__no_tenant__"
     users = await db.users.find({"tenant_id": tid}, auth_mod.NO_SECRETS).to_list(500)
-    roles = await db.roles.find({"tenant_id": tid}, {"_id": 0}).to_list(500)
+    roles = await db.roles.find({"tenant_id": tid, "kind": {"$ne": perm.SET_KIND}}, {"_id": 0}).to_list(500)
     return {"roleless_access": perm.ROLELESS_ACCESS, **rm.propose(users, roles, ROLE_MODULES, without_delete)}
 
 
@@ -1168,6 +1175,16 @@ async def _scope_owners(user: dict, roles: list, module: str) -> Optional[list]:
 perm.ROLELESS_ACCESS = os.environ.get("ALLOW_ROLELESS_ACCOUNTS", "").strip().lower() in ("1", "true", "yes", "on")
 
 # The modules the Role Manager can grant (frontend RolesPermissions.jsx MODULES; a test keeps them equal).
+# What each module is called on the Users & access screen (GET /access/catalog).
+ACCESS_MODULE_LABELS = {
+    "leads": "Leads", "customers": "Customers", "quotes": "Quotations", "sales": "Sales Orders", "inventory": "Stock & Purchasing",
+    "visitors": "Visitors", "architects": "Architects", "tasks": "Tasks", "invoice-gen": "Tax Invoices",
+    "meetplan": "Meet Planner", "petty": "Petty Cash", "calls": "Call Log", "analytics": "Analytics",
+    "commissions": "Incentives", "cashbook": "Wallets & Cashbooks", "record-contacts": "Contacts on records",
+    "documents": "Documents & Catalogues", "discussions": "Discussion Board", "projects": "Projects",
+    "payroll": "Payroll", "leave": "Leave", "hr-attendance": "Attendance (others)", "whatsapp": "WhatsApp Inbox",
+}
+
 ROLE_MODULES = [
     "leads", "customers", "quotes", "sales", "inventory",
     "visitors", "architects", "tasks", "invoice-gen", "meetplan", "petty", "calls", "analytics",
@@ -1185,10 +1202,39 @@ async def _needs_role(user: dict) -> bool:
 
 
 async def _check_role_assignment(role_id: str, tid: str) -> None:
-    """A Role assigned to someone must be one of the company's own, and switched on."""
-    role = await db.roles.find_one({"id": role_id, "tenant_id": tid}, {"_id": 0, "id": 1, "active": 1})
+    """A Role assigned to someone must be one of the company's own, switched on, and a Role (not a permission set)."""
+    role = await db.roles.find_one({"id": role_id, "tenant_id": tid}, {"_id": 0, "id": 1, "active": 1, "kind": 1})
     if not role or role.get("active") is False:
         raise HTTPException(status_code=400, detail="That Role doesn't exist in your company or is switched off.")
+    if perm.kind_of(role) == perm.SET_KIND:
+        raise HTTPException(status_code=400, detail="That is a permission set: give it under Permission sets, and pick a Role as the base.")
+
+
+async def _clean_permission_set_ids(ids: list, tid: str) -> list:
+    """The permission sets given to someone: each once, and each one of the company's own permission sets."""
+    out = []
+    for i in ids or []:
+        i = str(i or "").strip()
+        if i and i not in out:
+            out.append(i)
+    if not out:
+        return []
+    found = {r["id"] async for r in db.roles.find({"id": {"$in": out}, "tenant_id": tid, "kind": perm.SET_KIND},
+                                                  {"_id": 0, "id": 1})}
+    unknown = [i for i in out if i not in found]
+    if unknown:
+        raise HTTPException(status_code=400, detail="One of those permission sets isn't in your company.")
+    return out
+
+
+async def _attach_special_access(user: dict) -> None:
+    """Every signed-in request: the person's special access from their account type, Role and permission sets,
+    so the field rules (landing price, supplier names, project money, payroll, attendance) can read it."""
+    roles = await _roles_if_needed(user)
+    user["special_access"] = sorted(perm.special_access(user, roles))
+
+
+auth_mod.USER_ENRICHERS.append(_attach_special_access)
 
 
 # Which Role Manager modules a family of routes belongs to. A route that lists
@@ -2712,7 +2758,7 @@ def _process_view(doc: dict) -> dict:
 
 @api.get("/approval-processes/meta")
 async def approval_processes_meta(user: dict = Depends(require_admin)):
-    roles = [{"id": r["id"], "name": r.get("name", "")} for r in await _roles_for(user)]
+    roles = [{"id": r["id"], "name": r.get("name", "")} for r in await _roles_for(user) if perm.kind_of(r) != perm.SET_KIND]
     return {**approvalslib.builder_meta(), "roles": roles}
 
 
@@ -3489,7 +3535,8 @@ async def normalize_task(doc: dict, existing: dict | None, user: dict) -> None:
 
 # ---------- Vendors: serial codes + name visible to admin/accountant only ----------
 def _can_see_vendor_names(user: dict) -> bool:
-    return (user or {}).get("role") in ("admin", "accountant")
+    """Admin, accountant, or special access "See supplier names" on their Role / a permission set."""
+    return perm.has_special(user, "view_supplier_names")
 
 
 def redact_vendor(item: dict, user: dict) -> dict:
@@ -3533,7 +3580,7 @@ def redact_manufacturer_name(item: dict, user: dict) -> dict:
 def _can_see_cost_prices(user: dict) -> bool:
     """Landing price: admin, accountant, or someone granted it in Role
     Manager ("Can see landing price" — e.g. the Furniture Manager)."""
-    return (user or {}).get("role") in ("admin", "accountant") or bool((user or {}).get("can_view_cost"))
+    return perm.has_special(user, "view_cost")
 
 
 # `cost` is not the only field that carries it. `margin` is stored as
@@ -11647,7 +11694,8 @@ def _aggregate_effective_days(rows: list[dict]) -> list[dict]:
 # DEFAULT_ROLES' "Accounts" and _can_see_cost_prices), so that is what gates it
 # rather than inventing a role that doesn't exist here.
 def _can_run_payroll(user: dict) -> bool:
-    return (user or {}).get("role") in ("admin", "accountant")
+    """Admin, accountant, or special access "Run payroll" on their Role / a permission set."""
+    return perm.has_special(user, "run_payroll")
 
 
 def compute_gross_pay(*, pay_model: str, base_pay_rate: float, effective_days: float,
@@ -12006,7 +12054,7 @@ async def _attendance_settings(user: dict) -> dict:
 
 async def _attendance_manager(user: dict) -> bool:
     """Sees everyone's attendance (board, muster, routes): admin, accountant, or a Role with attendance approve."""
-    if (user or {}).get("role") in ("admin", "accountant"):
+    if perm.has_special(user, "manage_attendance"):
         return True
     return perm.can(user, await _roles_for(user), "attendance", "approve")
 
@@ -13118,7 +13166,7 @@ PROJECT_PARTICIPANT_FIELDS = PROJECT_ASSIGNMENT_FIELDS + ("created_by",)        
 
 
 async def _may_see_project_financials(user: dict, roles: Optional[list] = None) -> bool:
-    if _can_see_cost_prices(user):
+    if _can_see_cost_prices(user) or perm.has_special(user, "view_project_money"):
         return True
     roles = roles if roles is not None else await _roles_if_needed(user)
     return perm.can(user, roles, "cashbook", "view")
@@ -15581,7 +15629,16 @@ async def list_roles(user: dict = Depends(get_current_user)):
 
 
 async def normalize_role(doc: dict, existing: dict | None, user: dict) -> None:
-    """A Role's divisions are ones the company has, spelt as it spells them, each once."""
+    """A Role's divisions are ones the company has, spelt as it spells them, each once. Whether it is a Role or a
+    permission set is fixed when it is made; special access is from the known list, each once."""
+    if existing is not None:
+        doc["kind"] = perm.kind_of(existing)
+    elif "kind" in doc:
+        doc["kind"] = perm.SET_KIND if doc.get("kind") == perm.SET_KIND else perm.ROLE_KIND
+    if "special" in doc:
+        doc["special"] = [k for k in perm.SPECIAL_ACCESS if k in (doc.get("special") or [])]
+    if perm.kind_of(doc if "kind" in doc else existing) == perm.SET_KIND and doc.get("divisions"):
+        raise HTTPException(status_code=400, detail="Divisions belong on the Role: a permission set only adds access.")
     if "divisions" in doc:
         raw = doc.get("divisions") or []
         raw = [raw] if isinstance(raw, str) else list(raw)
@@ -15602,6 +15659,11 @@ async def _role_after_write(doc: dict, user: dict) -> None:
 
 async def _role_after_delete(existing: dict, user: dict) -> None:
     _roles_changed(user)
+    if perm.kind_of(existing) == perm.SET_KIND:
+        # Nobody keeps holding a permission set that is gone.
+        await db.users.update_many({"tenant_id": tenancy.tenant_of(user) or "__no_tenant__",
+                                    "permission_set_ids": existing.get("id")},
+                                   {"$pull": {"permission_set_ids": existing.get("id")}})
 
 
 make_crud(api, "roles", "roles", RoleCreate, Role, admin_writes=True, normalize=normalize_role,
@@ -15722,7 +15784,38 @@ async def access_review_people(user: dict = Depends(require_admin)):
     users, roles, teams = await _access_parts(user)
     people = access_review.review(users, roles, teams)
     return {"people": people, "with_problems": sum(1 for p in people if p["problems"]),
-            "roles": [{"id": r["id"], "name": r.get("name", ""), "active": r.get("active") is not False} for r in roles]}
+            "roles": [{"id": r["id"], "name": r.get("name", ""), "active": r.get("active") is not False,
+                       "kind": perm.kind_of(r)} for r in roles]}
+
+
+@api.get("/access/catalog")
+async def access_catalog(user: dict = Depends(get_current_user)):
+    """What a Role or permission set can grant, in one place for the screens: the modules (with their names and the
+    pages each one opens), the actions, the record scopes and the special access."""
+    return {"modules": [{"id": m, "label": ACCESS_MODULE_LABELS.get(m, m)} for m in ROLE_MODULES],
+            "actions": list(perm.ACTIONS), "scopes": list(perm.SCOPES),
+            "special": [{"id": k, "label": v} for k, v in perm.SPECIAL_ACCESS.items()],
+            "account_type_special": {k: sorted(v) for k, v in perm.ACCOUNT_TYPE_SPECIAL.items()}}
+
+
+class PermissionSetAssign(BaseModel):
+    user_ids: List[str] = Field(min_length=1, max_length=200)
+    set_id: str = Field(min_length=1, max_length=80)
+    remove: bool = False
+
+
+@api.post("/admin/access/permission-sets/assign")
+async def access_assign_permission_set(payload: PermissionSetAssign, user: dict = Depends(require_admin)):
+    """Give a permission set to several people at once, or take it away (remove: true)."""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    ps = await db.roles.find_one({"id": payload.set_id, "tenant_id": tid, "kind": perm.SET_KIND}, {"_id": 0, "id": 1, "name": 1})
+    if not ps:
+        raise HTTPException(status_code=404, detail="Permission set not found")
+    op = {"$pull": {"permission_set_ids": ps["id"]}} if payload.remove else {"$addToSet": {"permission_set_ids": ps["id"]}}
+    res = await db.users.update_many({"tenant_id": tid, "id": {"$in": payload.user_ids}}, op)
+    await _audit("user_permission_sets", user,
+                 f"{ps.get('name', '')} {'taken from' if payload.remove else 'given to'} {res.matched_count} people")
+    return {"people": res.matched_count, "changed": res.modified_count}
 
 
 class AccessAssign(BaseModel):
@@ -15811,6 +15904,13 @@ async def access_backups_restore(backup_id: str, user: dict = Depends(require_ad
             if not r.get("id"):
                 continue
             fields = {k: r[k] for k in ("name", "permissions", "divisions", "active") if k in r}
+            if "kind" in r:
+                # Backups made since permission sets exist carry kind / description / special in full: put them back
+                # exactly, so a restored set is a set again and special access is what was saved. Older backups
+                # never had them, and leave those as they are now.
+                fields["kind"] = perm.SET_KIND if r.get("kind") == perm.SET_KIND else perm.ROLE_KIND
+                fields["description"] = str(r.get("description") or "")
+                fields["special"] = [k for k in perm.SPECIAL_ACCESS if k in (r.get("special") or [])]
             if await db.roles.find_one(tenancy.scope({"id": r["id"]}, "roles", user), {"_id": 0, "id": 1}):
                 await db.roles.update_one(tenancy.scope({"id": r["id"]}, "roles", user), {"$set": fields})
             else:
@@ -15824,6 +15924,8 @@ async def access_backups_restore(backup_id: str, user: dict = Depends(require_ad
             fields = {k: u[k] for k in access_review.RESTORE_USER_FIELDS if k in u}
             if fields.get("role_id") and fields["role_id"] not in role_ids:
                 fields.pop("role_id")
+            if "permission_set_ids" in fields:
+                fields["permission_set_ids"] = [i for i in (fields["permission_set_ids"] or []) if i in role_ids]
             if not u.get("id") or not fields:
                 continue
             res = await db.users.update_one({"tenant_id": tid, "id": u["id"]}, {"$set": fields})
@@ -15854,7 +15956,7 @@ async def role_access_sales_apply(user: dict = Depends(require_admin)):
     roles = await db.roles.find(tenancy.scope({}, "roles", user), {"_id": 0}).to_list(200)
     changed, unchanged = [], []
     for r in roles:
-        if not role_access.is_sales_role(r.get("name")):
+        if not role_access.is_sales_role(r.get("name")) or perm.kind_of(r) == perm.SET_KIND:
             continue
         perms, changes = role_access.open_up(r)
         if not changes:
@@ -20978,7 +21080,8 @@ async def _staff_people_and_roles(user: dict) -> tuple:
     users = await db.users.find(
         {"tenant_id": tid, "active": {"$ne": False}, "shared_login": {"$ne": True}},
         {"_id": 0, "id": 1, "name": 1, "username": 1, "role": 1, "role_id": 1, "employee": 1}).to_list(500)
-    roles = await db.roles.find({"tenant_id": tid, "active": {"$ne": False}}, {"_id": 0, "id": 1, "name": 1}).to_list(200)
+    roles = await db.roles.find({"tenant_id": tid, "active": {"$ne": False}, "kind": {"$ne": perm.SET_KIND}},
+                                {"_id": 0, "id": 1, "name": 1}).to_list(200)
     return users, roles
 
 
@@ -21050,7 +21153,7 @@ async def staff_import_apply(payload: StaffImportApply, user: dict = Depends(req
             raise HTTPException(status_code=400, detail=str(e))
     out: dict = {"updated": [], "created": [], "roles_created": [], "skipped": []}
     async with _tenant_turn(_STAFF_IMPORT_LOCKS, user):
-        roles = await db.roles.find({"tenant_id": tid}, {"_id": 0}).to_list(500)
+        roles = await db.roles.find({"tenant_id": tid, "kind": {"$ne": perm.SET_KIND}}, {"_id": 0}).to_list(500)
         reserved_usernames: set = set()
 
         async def free_username(name: str) -> str:

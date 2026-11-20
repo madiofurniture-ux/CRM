@@ -40,7 +40,7 @@ const emptyForm = {
 };
 
 export default function TallyLedger() {
-  const { user } = useAuth();
+  const { user, hasSpecial } = useAuth();
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState("review");
@@ -166,7 +166,7 @@ export default function TallyLedger() {
       <div className="p-6 space-y-6" data-testid="tally-ledger-page">
         <TallyConnectorPanel />
         <TallyWalletsPanel isAdmin={user?.role === "admin"} />
-        <TallyBalancesPanel canSeeSuppliers={["admin", "accountant"].includes(user?.role)} />
+        <TallyBalancesPanel canSeeSuppliers={hasSpecial ? hasSpecial("view_supplier_names") : ["admin", "accountant"].includes(user?.role)} />
         <TallyPushPanel />
         <TallyPettyPanel />
         {/* Tabs + actions */}

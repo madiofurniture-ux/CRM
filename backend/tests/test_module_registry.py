@@ -66,8 +66,11 @@ def _server_enforced_modules() -> set:
     return found
 
 
-ROLE_MANAGER = set(_js_array(_read(FRONTEND / "pages" / "RolesPermissions.jsx"), "MODULES"))
-GATED = set(_js_array(_read(FRONTEND / "context" / "AuthContext.jsx"), "GATED_MODULES"))
+# One list for the Role Manager and the screens since the access clean-up (lib/access.js: GATED_MODULES = MODULES).
+ACCESS_JS = _read(FRONTEND / "lib" / "access.js")
+ROLE_MANAGER = set(_js_array(ACCESS_JS, "MODULES"))
+assert re.search(r"export const GATED_MODULES = MODULES;", ACCESS_JS), "GATED_MODULES must be the Role Manager's MODULES"
+GATED = ROLE_MANAGER
 # Modules the server guards by other means or that no screen reads through the Role Manager:
 HR_MODULES = {"payroll", "leave", "hr-attendance"}  # api_hr.py: admin / accountant / a Role that grants them
 UNUSED_ENFORCED = {"attendance"}             # make_crud(sites), an API no screen calls
@@ -92,7 +95,7 @@ def test_a_screen_that_rides_another_grant_rides_a_real_one():
 def test_the_role_manager_offers_every_module_the_server_checks():
     ungrantable = _server_enforced_modules() - ROLE_MANAGER - UNUSED_ENFORCED
     assert not ungrantable, (f"the server checks a Role against {sorted(ungrantable)} but the Role Manager cannot grant "
-                             "it, so no Role could ever use those routes. Add it to MODULES in RolesPermissions.jsx.")
+                             "it, so no Role could ever use those routes. Add it to MODULES in lib/access.js.")
 
 
 def test_the_role_manager_offers_nothing_the_server_ignores():
@@ -104,7 +107,7 @@ def test_the_screens_follow_the_matrix_for_every_page_the_server_guards_by_role(
     pages_the_server_guards = (ROLE_MANAGER & ALL_MODULES) - NOT_A_PAGE
     not_followed = pages_the_server_guards - GATED
     assert not not_followed, (f"the server answers 403 on {sorted(not_followed)} for a Role without a grant, but the "
-                              "screens still show it from the page list. Add it to GATED_MODULES in AuthContext.jsx.")
+                              "screens still show it from the page list. Add it to MODULES in lib/access.js.")
     stray = GATED - ROLE_MANAGER - HR_MODULES
     assert not stray, f"GATED_MODULES lists {sorted(stray)}, which the server does not guard by Role"
 
@@ -118,3 +121,8 @@ def test_default_roles_only_grant_modules_a_company_can_switch_on():
 def test_the_server_and_the_role_manager_list_the_same_grantable_modules():
     # server.ROLE_MODULES is what the Role migration may grant; the Role Manager is what a person may tick.
     assert set(server.ROLE_MODULES) == ROLE_MANAGER, sorted(set(server.ROLE_MODULES) ^ ROLE_MANAGER)
+
+
+def test_the_server_and_the_screens_grant_the_same_modules():
+    assert set(server.ROLE_MODULES) == ROLE_MANAGER
+    assert set(server.ACCESS_MODULE_LABELS) == set(server.ROLE_MODULES)

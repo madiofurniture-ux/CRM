@@ -2,26 +2,12 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import api from "@/lib/api";
 import { bootstrap, resetBootstrap } from "@/lib/bootstrap";
 import { applyTenantTheme } from "@/lib/theme";
+import { GATED_MODULES, effectiveGrant, specialAccess } from "@/lib/access";
 
 const AuthContext = createContext(null);
 
-// Modules the backend actually gates through the Role permission matrix
-// (server.py's make_crud(..., module=...) calls) — mirrors that set exactly.
+// Modules the backend gates through the Role permission matrix: one list for every screen (lib/access.js).
 // Every other page id keeps using the legacy `pages` grant, role_id or not.
-const GATED_MODULES = [
-  "leads", "customers", "quotes", "sales", "inventory",
-  "visitors", "architects", "tasks", "invoice-gen", "meetplan", "petty", "calls", "analytics",
-  "commissions", "cashbook", "record-contacts", "projects", "discussions", "documents",
-  // api_hr.py's own permissions.py-backed modules (_can_hr/_require_hr) —
-  // added so a role_id account's Payroll/Leave route+action access mirrors
-  // its actual configured grant instead of falling through to the legacy
-  // `pages` array, same as every module above. "hr-attendance" (deliberately
-  // not server.py's own "attendance" module — Sites CRUD, GPS regularize/
-  // mark-absent approval) is the narrow grant for logging someone else's
-  // attendance (a kiosk) without the rest of payroll.
-  "payroll", "leave", "hr-attendance", "whatsapp",
-];
-
 // api_hr.py's _can_hr() bypasses the role-permission check entirely for
 // role === "admin" OR "accountant" on these two modules specifically — the
 // literal-role floor this codebase's HR API has always had, never narrowed
@@ -167,12 +153,16 @@ export function AuthProvider({ children }) {
     window.location.href = "/login";
   };
 
+  // Special access (landing price, supplier names, project money, payroll, attendance): the server's own answer
+  // (`special_access` on the signed-in user, from account type, Role and permission sets); lib/access.js otherwise.
+  const special = specialAccess(user, roles);
+  const hasSpecial = (key) => special.includes(key);
+
   // A Role's own grant for a module (no page fallback): admins always; legacy (no role_id) accounts as before.
   const roleGrants = (moduleId, action = "view") => {
     if (!user || user.role === "admin") return Boolean(user);
     if (!user.role_id) return true;
-    const role = roles.find((r) => r.id === user.role_id);
-    return !!role?.permissions?.find((p) => p.module === moduleId)?.[action];
+    return !!effectiveGrant(user, roles, moduleId)[action];
   };
 
   /** True when the Role covers ALL records of one of `modules` (the server's company_wide reports). */
@@ -180,10 +170,9 @@ export function AuthProvider({ children }) {
     if (!user || user.needs_role) return false;
     if (user.role === "admin") return true;
     if (!user.role_id) return true;
-    const role = roles.find((r) => r.id === user.role_id);
     return [].concat(modules).some((m) => {
-      const p = role?.permissions?.find((x) => x.module === m);
-      return !!p?.view && (p.scope || "own") === "all";
+      const p = effectiveGrant(user, roles, m);
+      return p.view && p.scope === "all";
     });
   };
 
@@ -198,11 +187,8 @@ export function AuthProvider({ children }) {
       && !tenant.enabled_modules.includes(pageId)) return false;
     if (user.role === "admin") return true;
     if (user.role === "accountant" && HR_ROLE_BYPASS_MODULES.includes(pageId)) return true;
-    if (user.role_id && GATED_MODULES.includes(pageId)) {
-      const role = roles.find((r) => r.id === user.role_id);
-      const modPerm = role?.permissions?.find((p) => p.module === pageId);
-      return !!modPerm?.view;
-    }
+    if (pageId === "payroll" && hasSpecial("run_payroll")) return true;
+    if (user.role_id && GATED_MODULES.includes(pageId)) return effectiveGrant(user, roles, pageId).view;
     if (user.role_id && PAGE_MODULES[pageId] && ![].concat(PAGE_MODULES[pageId]).some((m) => roleGrants(m))) return false;
     if (user.pages == null) return true;
     return Array.isArray(user.pages) && user.pages.includes(pageId);
@@ -219,17 +205,12 @@ export function AuthProvider({ children }) {
     if (!canAccess(moduleId)) return false;
     if (user.role === "admin") return true;
     if (user.role === "accountant" && HR_ROLE_BYPASS_MODULES.includes(moduleId)) return true;
-    if (user.role_id && GATED_MODULES.includes(moduleId)) {
-      const role = roles.find((r) => r.id === user.role_id);
-      const modPerm = role?.permissions?.find((p) => p.module === moduleId);
-      return !!modPerm?.[action];
-    }
+    if (moduleId === "payroll" && hasSpecial("run_payroll")) return true;
+    if (user.role_id && GATED_MODULES.includes(moduleId)) return effectiveGrant(user, roles, moduleId)[action];
     return action !== "approve" && action !== "export";
   };
 
-  // Landing (cost) prices: admin, accounts, or "Can see landing price" in
-  // Role Manager — the same rule as the server's _can_see_cost_prices.
-  const canSeeCost = !!user && (user.role === "admin" || user.role === "accountant" || !!user.can_view_cost);
+  const canSeeCost = !!user && hasSpecial("view_cost");
 
   // The divisions this person's Role works in, or null for every division: the same rule as the server's
   // permissions.divisions_for (it limits visitors, leads, quotations and sales orders). The screens use it to
@@ -242,7 +223,7 @@ export function AuthProvider({ children }) {
 
   return (
     <AuthContext.Provider value={{ user, loading, tenant, roles, refreshTenant: loadTenant, refreshRoles: loadRoles, login, loginWithGoogle, setPassword, hasPendingSecret, signOutOtherDevices, session, logout, canAccess, canDo,
-      canCompanyWide, canSeeCost, rolesReady, allowedDivisions }}>
+      canCompanyWide, canSeeCost, hasSpecial, rolesReady, allowedDivisions }}>
       {children}
     </AuthContext.Provider>
   );

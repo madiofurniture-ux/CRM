@@ -82,7 +82,7 @@ export default function FormBuilder() {
     } catch (e) { setError(formatApiError(e.response?.data?.detail) || "Could not load"); }
   }, [module, division]);
 
-  useEffect(() => { api.get("/forms/modules").then(({ data }) => setModules(data)).catch(() => {}); api.get("/roles").then(({ data }) => setRoles(data)).catch(() => {}); }, []);
+  useEffect(() => { api.get("/forms/modules").then(({ data }) => setModules(data)).catch(() => {}); api.get("/roles").then(({ data }) => setRoles(data.filter((r) => r.kind !== "permission_set"))).catch(() => {}); }, []);
   useEffect(() => { load(); }, [load]);
 
   const edit = (fn) => { setCfg((c) => { const n = JSON.parse(JSON.stringify(c)); fn(n); return n; }); setDirty(true); };

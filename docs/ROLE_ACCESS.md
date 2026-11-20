@@ -1,6 +1,37 @@
-# Opening up the sales team's Roles (2026-11-12)
+# Roles, permission sets and special access
 
-## What was wrong
+## How access is decided (2026-11-20)
+Access used to be decided in four places that did not know about each other: the account type ("accountant" quietly
+carried landing prices, supplier names, payroll and attendance), the old page ticks on each person, the Role matrix, and
+ticks on the person ("Can see landing price"). It now reads like Salesforce, in this order:
+
+| Layer | Salesforce name | Where | What it decides |
+|---|---|---|---|
+| Account type | System Administrator | Users → Account type | `admin` = everything, and the only one that runs Setup. `accountant` = its Role **plus** all special access (unchanged from before). `user` = only its Role and sets. |
+| Role | Profile | Roles & permission sets | One per person. Modules (view / create / edit / delete / approve / export), record scope per module (own / team / all), the divisions it works in, special access. |
+| Permission sets | Permission sets | Roles & permission sets | Given to individual people on top of their Role. Only add: an action any of them ticks is granted, the widest scope wins. Never carry divisions. Count only on top of a working Role. |
+| Special access | System / field permissions | On a Role or a permission set | `view_cost` (landing price, margin), `view_supplier_names`, `view_project_money` (project cost, margin, incentive, petty-cash budget), `run_payroll`, `manage_attendance`. |
+| Other pages | Tab settings | Users → Other pages | Only the pages no Role module covers (Dashboard, Reports, Daily Planner, …). With a Role, the module pages follow the Role and these ticks are hidden. |
+| Record visibility | Sharing | Role scope + Teams + divisions | Unchanged: own = owner name is theirs, team = their team's names, all = everyone's; leads also show unassigned ones; divisions limit visitors, leads, quotations, sales orders. |
+
+Code: `permissions.py` (`effective_permission`, `grants_for`, `permission_sets_for`, `special_access`, `has_special`,
+`SPECIAL_ACCESS`, `ACCOUNT_TYPE_SPECIAL`); permission sets are `roles` rows with `kind: "permission_set"` (one cached read
+serves both), given through `users.permission_set_ids`. Every signed-in request carries the person's `special_access`
+(worked out on the server from account type, Role and sets by `auth.USER_ENRICHERS`; a value stored on the account is
+ignored), which `_can_see_cost_prices`, `_can_see_vendor_names`, `_can_run_payroll`, `_attendance_manager`,
+`_may_see_project_financials` and `api_hr._can_hr` read. Screens: `lib/access.js` (the one module list,
+`effectiveGrant`, `specialAccess`; `AuthContext` uses it, and `hasSpecial` / `canSeeCost` come from it),
+`components/AccessTabs.jsx` (Users · Roles & permission sets · Teams), `pages/RoleManager.jsx` (Users),
+`pages/RolesPermissions.jsx`, `components/AccessPanel.jsx`. Routes: `GET /access/catalog`,
+`POST /admin/access/permission-sets/assign` (`{user_ids, set_id, remove}`); Roles CRUD takes `kind`, `description`,
+`special` (kind is fixed once made). Tests: `tests/test_permission_sets.py`, `src/lib/access.test.js`.
+
+**Nobody's access narrows.** Every existing person keeps their Role, account type, page ticks and "Can see landing
+price"; the accountant keeps all five special accesses; sets and special access can only add. No data migration runs.
+
+## Opening up the sales team's Roles (2026-11-12)
+
+### What was wrong
 The Roles the staff import made (Sales Executive, Associate, Manager) are copies of the stock Salesperson / Sales Manager
 grants. Three things hid work from the sales team:
 
@@ -12,7 +43,7 @@ grants. Three things hid work from the sales team:
 3. **Screens never granted.** Stock, Catalogues and the WhatsApp Inbox are Role modules the sales Roles didn't include, so
    the screens (and picking products from Stock when quoting) were closed.
 
-## What it does now
+### What it does now
 **Roles & Permissions → Open up sales access** (administrators) shows each sales Role, how many people are in it and exactly
 what would change, then applies it:
 
@@ -33,7 +64,7 @@ what would change, then applies it:
 That is the same as the shared MF / MAP logins always worked. A narrower choice (see everyone's, edit only your own) needs a
 second scope in the permission model and isn't built.
 
-## Where
+### Where
 `backend/role_access.py` (pure), the "Open up the sales Roles" routes in `server.py`
 (`GET /api/admin/role-access/sales`, `POST /api/admin/role-access/sales/apply`, admin only),
 `frontend/src/components/SalesAccessDialog.jsx`, the button on `pages/RolesPermissions.jsx`.

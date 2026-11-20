@@ -40,10 +40,56 @@ LEGACY_IMPLICIT_ACTIONS = {"view", "create", "edit", "delete"}
 ROLELESS_ACCESS = False
 
 
+# ---- Roles and permission sets (docs/ROLE_ACCESS.md "How access is decided") ----
+# A Role is a person's base access (Salesforce's profile): exactly one each. A permission set is an extra bundle of
+# grants given to individual people on top of their Role; it can only ever add. Both live in the `roles` collection
+# (so one cached read serves both), told apart by `kind`.
+ROLE_KIND = "role"
+SET_KIND = "permission_set"
+KINDS = (ROLE_KIND, SET_KIND)
+
+# Special access: what a module grant cannot say, because it is about a field or a sensitive job rather than a
+# list of records. Before this, each was a hard-coded account type ("accountant") or a tick on the person.
+SPECIAL_ACCESS = {
+    "view_cost": "See landing prices and margins on stock, quotations and purchase orders",
+    "view_supplier_names": "See supplier names (vendors, stock, manufacturer orders, project partners)",
+    "view_project_money": "See project cost, margin, incentive and petty-cash budget",
+    "run_payroll": "Run payroll and see everyone's salary",
+    "manage_attendance": "See and correct everyone's attendance (board, muster, routes)",
+}
+# The account types that carry special access of their own, unchanged from before (never configurable away, so the
+# accounts login keeps exactly what it had). Everything else comes from a Role or a permission set.
+ACCOUNT_TYPE_SPECIAL = {
+    "accountant": frozenset(SPECIAL_ACCESS),
+}
+
+
+def kind_of(role: Optional[dict]) -> str:
+    return SET_KIND if (role or {}).get("kind") == SET_KIND else ROLE_KIND
+
+
 def find_role(roles: list[dict], role_id: str) -> Optional[dict]:
-    """The Role with this id, unless it has been switched off (a switched-off Role grants nothing)."""
+    """The Role with this id, unless it has been switched off (a switched-off Role grants nothing). A permission
+    set is never anyone's Role."""
     role = next((r for r in roles if r.get("id") == role_id), None)
-    return None if role is not None and role.get("active") is False else role
+    if role is not None and (role.get("active") is False or kind_of(role) == SET_KIND):
+        return None
+    return role
+
+
+def permission_sets_for(user: dict, roles: list[dict]) -> list[dict]:
+    """The switched-on permission sets given to this person. They add to a Role, so without a valid Role they
+    count for nothing (a person with no Role opens nothing, whatever sets they hold)."""
+    ids = [i for i in (user.get("permission_set_ids") or []) if i]
+    if not ids or not user.get("role_id") or find_role(roles, user["role_id"]) is None:
+        return []
+    return [r for r in roles if r.get("id") in ids and kind_of(r) == SET_KIND and r.get("active") is not False]
+
+
+def grants_for(user: dict, roles: list[dict]) -> list[dict]:
+    """Every Role / permission set that applies to this person: their Role first, then their sets."""
+    role = find_role(roles, user.get("role_id") or "") if user.get("role_id") else None
+    return ([role] if role else []) + permission_sets_for(user, roles)
 
 
 def has_valid_role(user: dict, roles: list[dict]) -> bool:
@@ -69,6 +115,24 @@ def permission_for(role: Optional[dict], module: str) -> dict:
     return out
 
 
+_SCOPE_RANK = {s: i for i, s in enumerate(SCOPES)}
+
+
+def effective_permission(user: dict, roles: list[dict], module: str) -> dict:
+    """The person's Role and permission sets for one module, added together: an action any of them grants is
+    granted, and the scope is the widest among the grants that open the module."""
+    out = permission_for(None, module)
+    widest = None
+    for grant in grants_for(user, roles):
+        p = permission_for(grant, module)
+        for a in ACTIONS:
+            out[a] = out[a] or p[a]
+        if any(p[a] for a in ACTIONS) and (widest is None or _SCOPE_RANK.get(p["scope"], 0) > _SCOPE_RANK.get(widest, 0)):
+            widest = p["scope"]
+    out["scope"] = widest or "own"
+    return out
+
+
 def can(user: dict, roles: list[dict], module: str, action: str) -> bool:
     """Would `user` be allowed `action` on `module`?"""
     # A deactivated account can do nothing, an admin's included: this used to come
@@ -80,8 +144,7 @@ def can(user: dict, roles: list[dict], module: str, action: str) -> bool:
     role_id = user.get("role_id")
     if not role_id:
         return ROLELESS_ACCESS and action in LEGACY_IMPLICIT_ACTIONS
-    role = find_role(roles, role_id)
-    return bool(permission_for(role, module).get(action))
+    return bool(effective_permission(user, roles, module).get(action))
 
 
 def scope_for(user: dict, roles: list[dict], module: str) -> str:
@@ -91,8 +154,35 @@ def scope_for(user: dict, roles: list[dict], module: str) -> str:
     role_id = user.get("role_id")
     if not role_id:
         return "all" if ROLELESS_ACCESS else "own"   # only reachable with the transitional switch; "own" otherwise
-    role = find_role(roles, role_id)
-    return permission_for(role, module).get("scope", "own")
+    return effective_permission(user, roles, module).get("scope", "own")
+
+
+def special_access(user: dict, roles: Optional[list[dict]] = None) -> frozenset:
+    """The special access this person holds: everything for an administrator; what their account type carries
+    ("accountant"); "Can see landing price" ticked on the person; and what their Role and permission sets tick.
+    `roles` None = only what the account itself says (no Role lookup)."""
+    if user.get("active") is False:
+        return frozenset()
+    if user.get("role") == "admin":
+        return frozenset(SPECIAL_ACCESS)
+    out = set(ACCOUNT_TYPE_SPECIAL.get(user.get("role") or "", ()))
+    if user.get("can_view_cost"):
+        out.add("view_cost")
+    for grant in grants_for(user, roles or []):
+        out.update(k for k in (grant.get("special") or []) if k in SPECIAL_ACCESS)
+    return frozenset(out)
+
+
+def has_special(user: dict, key: str) -> bool:
+    """For the redaction helpers that hold only the user: the server puts the person's full special access on the
+    signed-in user (`special_access`, worked out from their Role and sets on every request); anything else (a user
+    built by a job or a test) falls back to what the account itself says. It only ever adds to the account's own."""
+    user = user or {}
+    if user.get("active") is False:
+        return False
+    if key in special_access(user):
+        return True
+    return key in (user.get("special_access") or ())
 
 
 def scope_query(scope: str, owner_field: Optional[str], user: dict, team_member_names: list[str]) -> dict:

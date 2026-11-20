@@ -135,6 +135,8 @@ async def _can_hr(db, user: dict, module: str, action: str) -> bool:
     literal role."""
     if (user or {}).get("role") in ("admin", "accountant"):
         return True
+    if module == "payroll" and perm.has_special(user, "run_payroll"):     # special access on a Role / permission set
+        return True
     if not (user or {}).get("role_id"):
         # No Role = the pages era. perm.can() answers yes to view/create/edit/delete for every
         # such account, which put salaries, everyone's leave and attendance, and "run payroll

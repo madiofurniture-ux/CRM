@@ -400,6 +400,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   never `updated_at`) for 3 / 7 / 14 days (needs attention / going cold / at risk, `settings` key `going_cold`); a
   lead and its open quotes are one deal; booked or lapsed ones only on request; suggested next step; totals by step,
   owner, division (money once); 90-day lost reasons apart. Follow-ups tab `GoingColdPanel`, Daily Planner `going_cold`.
+- Access model (`docs/ROLE_ACCESS.md` "How access is decided"): account type (admin / accountant / user) → Role (one each,
+  Salesforce profile) → permission sets (`roles.kind = "permission_set"`, `users.permission_set_ids`, only add) → special access
+  (`permissions.SPECIAL_ACCESS` on Roles / sets: view_cost, view_supplier_names, view_project_money, run_payroll, manage_attendance;
+  read via `perm.has_special(user, key)`, the signed-in user carries `special_access`). One module list: `frontend/src/lib/access.js`
+  = `server.ROLE_MODULES`. Setup strip `AccessTabs` (Users · Roles & permission sets · Teams). A permission set is never anyone's Role.
 - Sales access (`docs/ROLE_ACCESS.md`): the sales Roles (Sales Executive / Associate / Manager / Salesperson / Sales Manager) can be opened so the
   sales team sees everyone's sales records plus Stock (view), Catalogues and the WhatsApp Inbox: Roles & Permissions → Open up sales access
   (`backend/role_access.py`, admin routes `/admin/role-access/sales[/apply]`); only widens, never delete/approve/export, tasks stay personal. New
