@@ -97,6 +97,7 @@ import analytics_plus as ap
 import voice_lead
 import lead_chat
 import expenses as ex
+import petty_cash
 import finance_lineage as fl
 from models import TallyConnectionUpdate
 import forms
@@ -8651,6 +8652,25 @@ async def _claim_receipt_for_entry(entry: dict, user: dict) -> str:
     return pay["id"]
 
 
+@api.get("/cashbooks-statement")
+async def cashbook_statement(start: str = "", end: str = "", mask_other: bool = True,
+                             user: dict = Depends(get_current_user)):
+    """Petty cash statement for a period, every wallet: opening, in, out, closing, pending approval, spend by category,
+    top-up needed to the imprest limit and entries not yet in Tally (petty_cash.statement)."""
+    await _require_permission("cashbook", "view", user)
+    start, end = _canon_date(start, "start"), _canon_date(end, "end")
+    if start and end and start > end:
+        raise HTTPException(status_code=400, detail="The start date is after the end date")
+    books, entries, mapping = await asyncio.gather(
+        db.cashbooks.find(tenancy.scope({}, "cashbooks", user), {"_id": 0}).to_list(500),
+        db.cashbook_entries.find(tenancy.scope({}, "cashbook_entries", user),
+                                 {"_id": 0, "receipt_url": 0, "remark": 0}).to_list(100000),
+        _petty_mapping(user))
+    out = petty_cash.statement(books, entries, start, end, set((mapping or {}).get("wallet_ledgers") or {}))
+    out["receipt_required_above"] = (await _expense_policy(user)).get("receipt_required_above")
+    return petty_cash.mask(out) if mask_other else out
+
+
 @api.post("/cashbooks/{cashbook_id}/entries")
 async def create_cashbook_entry(cashbook_id: str, payload: CashbookEntryCreate, user: dict = Depends(get_current_user)):
     """Atomic: the entry write and the book's running-balance update must
@@ -8704,7 +8724,11 @@ async def delete_cashbook_entry(entry_id: str, user: dict = Depends(get_current_
         raise HTTPException(status_code=404, detail="Entry not found")
     if entry.get("source") == "tally":
         raise HTTPException(status_code=409, detail="This entry comes from Tally: cancel the voucher in Tally instead")
+    in_tally = (entry.get("tally_push") or {}).get("status") == "sent"
     await db.cashbook_entries.delete_one(owned)
+    if in_tally:
+        await _audit("tally.petty_deleted_after_send", user,
+                     f"wallet entry {entry_id} (₹{lc.money(entry.get('amount')):,.0f}) deleted after it reached Tally")
     if entry.get("customer_payment_id"):
         await db.payments.update_one(
             tenancy.scope({"id": entry["customer_payment_id"], "cashbook_entry_id": entry_id}, "payments", user),
@@ -8712,6 +8736,8 @@ async def delete_cashbook_entry(entry_id: str, user: dict = Depends(get_current_
     delta = -entry["amount"] if entry["type"] == "CASH_IN" else entry["amount"]
     book_owned = tenancy.scope({"id": entry["cashbook_id"]}, "cashbooks", user)
     await db.cashbooks.update_one(book_owned, {"$inc": {"current_balance": delta}})
+    if in_tally:
+        return {"ok": True, "tally_warning": "This entry is already in Tally: delete its voucher in Tally too."}
     return {"ok": True}
 
 
@@ -8720,6 +8746,14 @@ async def delete_cashbook_entry(entry_id: str, user: dict = Depends(get_current_
 # backward compatibility), an expense here is created Pending and only
 # debits the book's balance once approved; a top-up is pre-trusted credit
 # and lands immediately, same as before. -------
+def _petty_day(value) -> str:
+    """A wallet entry's own date: blank = today (India time); a date ahead of today is refused."""
+    day = _canon_date(value or "", "date") or _today()
+    if day > _today():
+        raise HTTPException(status_code=400, detail="The date can't be in the future")
+    return day
+
+
 @api.post("/cashbooks/{cashbook_id}/top-up")
 async def cashbook_top_up(cashbook_id: str, payload: CashbookTopUp, user: dict = Depends(get_current_user)):
     await _require_permission("cashbook", "create", user)
@@ -8734,6 +8768,8 @@ async def cashbook_top_up(cashbook_id: str, payload: CashbookTopUp, user: dict =
     doc = payload.model_dump()
     doc.update(cashbook_id=cashbook_id, type="CASH_IN", status="Approved",
                 id=new_id(), created_at=now_iso())
+    doc["date"] = _petty_day(doc.get("date"))
+    doc["approved_by"], doc["approved_at"] = user.get("name", ""), doc["created_at"]
     doc["entry_person"] = doc.get("entry_person") or user.get("name", "")
     tenancy.stamp(doc, "cashbook_entries", user)
     await db.cashbook_entries.insert_one(dict(doc))
@@ -8756,7 +8792,19 @@ async def cashbook_expense(cashbook_id: str, payload: CashbookExpense, user: dic
     doc = payload.model_dump()
     doc.update(cashbook_id=cashbook_id, type="CASH_OUT", status="Pending",
                 id=new_id(), created_at=now_iso())
+    doc["date"] = _petty_day(doc.get("date"))
     doc["entry_person"] = doc.get("entry_person") or user.get("name", "")
+    doc["category"] = str(doc.get("category") or "").strip()[:60]
+    # No receipt at or above the money-request policy's limit is allowed here (wallet spends were never blocked for it),
+    # but it is marked, so the approver and the petty cash statement see it.
+    policy = await _expense_policy(user)
+    doc["receipt_missing"] = (not doc.get("receipt_url")
+                              and lc.money(doc["amount"]) >= float(policy.get("receipt_required_above") or 0))
+    if any(doc.get(f) for f in ("project_id", "sale_id", "quote_id", "lead_id")):
+        await resolve_money_links(doc, user)
+        doc.pop("cost_type", None)
+    else:
+        doc["project_id"] = book.get("project_id") or ""    # a project wallet's spend is that project's
     tenancy.stamp(doc, "cashbook_entries", user)
     await db.cashbook_entries.insert_one(dict(doc))
     doc.pop("_id", None)
@@ -8785,13 +8833,26 @@ async def cashbook_entry_approve(entry_id: str, payload: CashbookEntryApproval, 
     }
     if payload.approved and payload.utr_number:
         updates["payout_utr"] = payload.utr_number
+    if payload.approved and book.get("strict_overdraft") and book["current_balance"] < entry["amount"]:
+        raise HTTPException(status_code=400, detail="Approving this would overdraw the cashbook")
+    # Claim the decision first (Pending → decided in one write), so two people pressing Approve at once can't take
+    # the money out of the wallet twice.
+    claim = await db.cashbook_entries.update_one(
+        tenancy.scope({"id": entry_id, "status": "Pending"}, "cashbook_entries", user), {"$set": updates})
+    if claim.modified_count == 0:
+        raise HTTPException(status_code=409, detail="Someone else has just decided this entry")
     if payload.approved:
-        # The debit lands only now — check strict_overdraft against the
-        # balance as it stands at approval time, not at creation time.
-        if book.get("strict_overdraft") and book["current_balance"] < entry["amount"]:
+        # The debit lands only now. With strict overdraft, only while the balance still covers it (checked in the
+        # same write); otherwise the claim is handed back.
+        cond = {"id": entry["cashbook_id"]}
+        if book.get("strict_overdraft"):
+            cond["current_balance"] = {"$gte": entry["amount"]}
+        debit = await db.cashbooks.update_one(tenancy.scope(cond, "cashbooks", user),
+                                              {"$inc": {"current_balance": -entry["amount"]}})
+        if debit.modified_count == 0:
+            await db.cashbook_entries.update_one(owned, {"$set": {"status": "Pending", "approved_by": "",
+                                                                   "approved_at": "", "payout_utr": entry.get("payout_utr", "")}})
             raise HTTPException(status_code=400, detail="Approving this would overdraw the cashbook")
-        await db.cashbooks.update_one(book_owned, {"$inc": {"current_balance": -entry["amount"]}})
-    await db.cashbook_entries.update_one(owned, {"$set": updates})
     return await db.cashbook_entries.find_one(owned, {"_id": 0})
 
 
@@ -9139,7 +9200,7 @@ async def transfer_money_request(request_id: str, payload: MoneyRequestTransfer,
         "remark": f"{req.get('request_no', '')} · {req.get('title', '')}", "receipt_url": req.get("receipt_url", ""),
         "entry_person": req.get("raised_by", ""), "custodian_upi_id": req.get("payee_upi", ""),
         "payout_utr": utr, "status": "Approved", "approved_by": user.get("name", ""), "approved_at": at,
-        "money_request_id": req["id"], "project_id": req.get("project_id", ""),
+        "money_request_id": req["id"], "project_id": req.get("project_id", ""), "date": payload.date or _today(),
         "sale_id": req.get("sale_id", ""), "quote_id": req.get("quote_id", ""), "lead_id": req.get("lead_id", ""),
         "purchase_order_id": req.get("purchase_order_id", ""),
         "manufacturer_order_id": req.get("manufacturer_order_id", ""), "vendor_id": req.get("vendor_id", ""),
@@ -9848,13 +9909,24 @@ async def _ingest_money_vouchers(records: list, user: dict, counts: dict, errors
                 counts["updated" if gone.deleted_count else "skipped"] += 1
                 continue
             moves = ti.cash_moves(rec, linked)
+            # A petty cash voucher the CRM itself sent (outbox): its wallet leg is already in the CRM, and the other
+            # leg of a top-up (the bank it came from) is a transfer, never spending.
+            own = tally.parse_remote_id(rec.get("remote_id", ""))
+            own_petty = own if own and own[0] in tally.PETTY_KINDS else None
+            if own_petty:
+                src = await db.cashbook_entries.find_one(tenancy.scope({"id": own_petty[1]}, "cashbook_entries", user),
+                                                         {"_id": 0, "cashbook_id": 1})
+                moves = [mv for mv in moves if not src or mv["cashbook_id"] != src.get("cashbook_id")]
+                if not moves:
+                    counts["skipped"] += 1
+                    continue
             if not moves:
                 unlinked += 1
                 counts["skipped"] += 1
                 continue
             for mv in moves:
                 po = await _po_for_bills(mv["bill_refs"], user) if mv["type"] == "CASH_OUT" and mv["kind"] == "payment" else None
-                transfer = mv["kind"] == "contra" or mv["party_is_wallet"]
+                transfer = mv["kind"] == "contra" or mv["party_is_wallet"] or bool(own_petty and own_petty[0] == tally.PETTY_TOPUP)
                 label = {"payment": "Payment", "receipt": "Receipt", "contra": "Transfer"}.get(mv["kind"], "Tally")
                 fields = {
                     "cashbook_id": mv["cashbook_id"], "type": mv["type"], "amount": mv["amount"],
@@ -10461,7 +10533,7 @@ async def record_activity_timeline(entity: str, item_id: str, user: dict = Depen
 # local Tally and reports back (POST /tally/outbox/{id}/result). Nothing is sent until a finance user queues it, and
 # nothing is marked "in Tally" until Tally itself has answered. Livekeeping reads Tally, so whatever reaches Tally this
 # way also shows in Livekeeping; there is no separate Livekeeping link (it publishes no API to post to).
-TALLY_OUTBOX_ORDER = {"ledger": 0, "invoice": 1, "receipt": 2}
+TALLY_OUTBOX_ORDER = {"ledger": 0, "invoice": 1, "receipt": 2, "petty-topup": 3, "petty-expense": 3}
 TALLY_OUTBOX_LEASE_SECONDS = 600
 
 
@@ -10516,7 +10588,8 @@ async def _outbox_last(user: dict, kind: str, source_id: str, status) -> dict | 
     return await db.tally_outbox.find_one(tenancy.scope(q, "tally_outbox", user), {"_id": 0}, sort=[("queued_at", -1)])
 
 
-async def _outbox_put(user: dict, *, kind: str, source_id: str, ref: str, xml: str, payload: dict) -> str:
+async def _outbox_put(user: dict, *, kind: str, source_id: str, ref: str, xml: str, payload: dict,
+                      voucher_date: str = "") -> str:
     """Queue one voucher/master unless the same content already reached Tally. A still-pending item for the same record
     is replaced (only the latest version is ever sent). Returns queued / unchanged / replaced."""
     chash = tally.content_hash(payload)
@@ -10526,7 +10599,7 @@ async def _outbox_put(user: dict, *, kind: str, source_id: str, ref: str, xml: s
     pending = await _outbox_last(user, kind, source_id, {"$in": ["pending", "failed"]})
     now = now_iso()
     fields = {"xml": xml, "content_hash": chash, "ref": ref, "status": "pending", "queued_at": now,
-              "queued_by": user.get("name", ""), "message": "", "leased_until": ""}
+              "queued_by": user.get("name", ""), "message": "", "leased_until": "", "voucher_date": voucher_date}
     if pending:
         await db.tally_outbox.update_one(tenancy.scope({"id": pending["id"]}, "tally_outbox", user), {"$set": fields})
         return "replaced"
@@ -10665,7 +10738,8 @@ async def tally_outbox_collect(limit: int = 50, x_tally_key: str = Header(defaul
     lease = (now + timedelta(seconds=TALLY_OUTBOX_LEASE_SECONDS)).isoformat()
     q = {"status": "pending", "$or": [{"leased_until": ""}, {"leased_until": {"$lt": now.isoformat()}}]}
     rows = await db.tally_outbox.find(tenancy.scope(q, "tally_outbox", user), {"_id": 0}).to_list(2000)
-    rows.sort(key=lambda r: (TALLY_OUTBOX_ORDER.get(r["kind"], 9), r.get("queued_at", "")))
+    # Petty cash goes in date order (top-ups and spends together) so the wallet ledger never dips below zero in Tally.
+    rows.sort(key=lambda r: (TALLY_OUTBOX_ORDER.get(r["kind"], 9), r.get("voucher_date", ""), r.get("queued_at", "")))
     out = []
     for r in rows[:max(1, min(limit, 200))]:
         await db.tally_outbox.update_one(tenancy.scope({"id": r["id"]}, "tally_outbox", user), {"$set": {"leased_until": lease}})
@@ -10691,11 +10765,158 @@ async def tally_outbox_result(item_id: str, payload: dict, x_tally_key: str = He
     status = "sent" if accepted else "failed"
     await db.tally_outbox.update_one(owned, {"$set": {"status": status, "message": message, "leased_until": "",
                                                        "sent_at": now if accepted else ""}, "$inc": {"attempts": 1}})
-    coll = {"invoice": "invoices", "receipt": "payments"}.get(item["kind"])
+    coll = {"invoice": "invoices", "receipt": "payments", "petty-expense": "cashbook_entries",
+            "petty-topup": "cashbook_entries"}.get(item["kind"])
     if coll:
         await db[coll].update_one(tenancy.scope({"id": item["source_id"]}, coll, user), {"$set": {"tally_push": {
             "status": status, "at": now, "message": message, "outbox_id": item_id}}})
     return {"status": status}
+
+
+# ---------- Petty cash → Tally (wallet spends as Payment vouchers, top-ups as Contra) ----------
+# A CRM-only wallet is mapped to a Cash-in-Hand ledger in Tally (`petty_mapping.wallet_ledgers`). Approved spends and
+# top-ups are queued into the same outbox the office connector already collects. A wallet that follows Tally
+# (`cashbooks.tally_ledger`) is written by Tally itself and is never sent back. See docs/PETTY_CASH.md.
+async def _petty_mapping(user: dict) -> dict | None:
+    conn = await db.tally_connections.find_one(tenancy.scope({}, "tally_connections", user),
+                                               {"_id": 0, "petty_mapping": 1})
+    return (conn or {}).get("petty_mapping") or None
+
+
+async def _petty_wallets(user: dict) -> list:
+    return await db.cashbooks.find(tenancy.scope({}, "cashbooks", user),
+                                   {"_id": 0, "id": 1, "book_name": 1, "tally_ledger": 1, "status": 1,
+                                    "project_id": 1, "current_balance": 1, "imprest_limit": 1}).to_list(500)
+
+
+@api.get("/finance/tally/petty-mapping")
+async def get_petty_mapping(user: dict = Depends(get_current_user)):
+    """The petty cash ledger mapping, the wallets that can go to Tally, the expense categories in use and Tally's own
+    cash / bank ledger names (from the last refresh) to pick from."""
+    await _require_permission("cashbook", "view", user)
+    mapping, wallets, policy = await asyncio.gather(_petty_mapping(user), _petty_wallets(user), _expense_policy(user))
+    used = await db.cashbook_entries.distinct("category", tenancy.scope({"type": "CASH_OUT"}, "cashbook_entries", user))
+    cats = list(dict.fromkeys([*policy["categories"], *[c for c in used if c and c not in ("Transfer",)]]))
+    ledgers = await db.tally_cash_ledgers.find(tenancy.scope({}, "tally_cash_ledgers", user),
+                                               {"_id": 0, "name": 1, "group": 1}).sort("name", 1).to_list(500)
+    return {"mapping": mapping, "categories": cats, "tally_cash_ledgers": ledgers,
+            "wallets": [{"id": w["id"], "book_name": w.get("book_name", ""), "status": w.get("status", ""),
+                         "follows_tally": w.get("tally_ledger", "")} for w in wallets]}
+
+
+@api.put("/finance/tally/petty-mapping")
+async def set_petty_mapping(payload: dict, user: dict = Depends(get_current_user)):
+    await _require_permission("cashbook", "approve", user)
+    wallets = await _petty_wallets(user)
+    crm_only = {w["id"] for w in wallets if not w.get("tally_ledger")}
+    try:
+        mapping = tally.validate_petty_mapping((payload or {}).get("mapping"), crm_only)
+    except tally.MappingError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    # A wallet ledger that is also linked to a Tally-driven wallet would come back from Tally into that other wallet.
+    linked = {w["tally_ledger"]: w.get("book_name", "") for w in wallets if w.get("tally_ledger")}
+    for ledger in mapping["wallet_ledgers"].values():
+        if ledger in linked:
+            raise HTTPException(status_code=422, detail=(
+                f"“{ledger}” is already linked to the wallet “{linked[ledger]}”, which follows Tally: pick another ledger"))
+    owned = tenancy.scope({}, "tally_connections", user)
+    if await db.tally_connections.find_one(owned, {"_id": 1}):
+        await db.tally_connections.update_one(owned, {"$set": {"petty_mapping": mapping, "updated_at": now_iso()}})
+    else:
+        doc = {"id": new_id(), "created_at": now_iso(), "updated_at": now_iso(), "company": TALLY_COMPANY,
+               "endpoint_url": TALLY_URL, "petty_mapping": mapping}
+        tenancy.stamp(doc, "tally_connections", user)
+        await db.tally_connections.insert_one(dict(doc))
+    await _audit("tally.petty_mapping_saved", user, f"{len(mapping['wallet_ledgers'])} wallet(s) mapped")
+    return {"mapping": mapping}
+
+
+def _petty_narration(entry: dict, book: dict, label: str) -> str:
+    bits = ["CRM petty cash", book.get("book_name", ""), entry.get("category") or ("Top-up" if entry.get("type") == "CASH_IN" else ""),
+            entry.get("remark", ""), (f"by {entry['entry_person']}" if entry.get("entry_person") else ""), label]
+    return " · ".join(str(b).strip() for b in bits if str(b or "").strip())
+
+
+async def _queue_petty_entry(entry: dict, book: dict, wallet_ledger: str, mapping: dict, company: str,
+                             label: str, user: dict) -> dict:
+    ref = f"{book.get('book_name', '')} · {tally.petty_voucher_date(entry)} · ₹{lc.money(entry.get('amount')):,.0f}"
+    kind, why = tally.petty_kind(entry)
+    if not kind:
+        return {"ref": ref, "status": "skipped", "message": why}
+    narration = _petty_narration(entry, book, label)
+    try:
+        alter = bool(await _outbox_last(user, kind, entry["id"], "sent"))
+        if kind == tally.PETTY_TOPUP:
+            xml = tally.build_petty_topup_xml(entry, wallet_ledger, mapping.get("topup_source_ledger", ""), mapping,
+                                              company, narration, alter=alter)
+        else:
+            xml = tally.build_petty_expense_xml(entry, wallet_ledger, mapping, company, narration, alter=alter)
+    except ValueError as e:
+        return {"ref": ref, "status": "error", "message": str(e)}
+    payload = {k: entry.get(k) for k in ("amount", "type", "category", "remark", "date", "approved_at", "payout_utr")}
+    status = await _outbox_put(user, kind=kind, source_id=entry["id"], ref=ref, xml=xml,
+                               payload={**payload, "wallet": wallet_ledger, "narration": narration,
+                                        "expense": (mapping.get("expense_ledgers") or {}).get(entry.get("category") or "")
+                                        or mapping["default_expense_ledger"],
+                                        "source": mapping.get("topup_source_ledger", "")},
+                               voucher_date=tally.petty_voucher_date(entry))
+    return {"ref": ref, "status": status, "message": ""}
+
+
+@api.post("/finance/tally/petty/queue")
+async def tally_petty_queue(payload: dict, user: dict = Depends(get_current_user)):
+    """Queue petty cash for the connector: {from: YYYY-MM-DD, to?, cashbook_ids?} or {ids: [entry ids]}. Only wallets
+    mapped to a Tally ledger; each entry is reported queued / replaced / unchanged / skipped (why) / error (why)."""
+    await _require_permission("cashbook", "approve", user)
+    mapping = await _petty_mapping(user)
+    if not mapping or not mapping.get("wallet_ledgers"):
+        raise HTTPException(status_code=409, detail="Map at least one wallet to a Tally ledger first (Finance → Tally → Petty cash).")
+    company = (await _tally_connection(user))["company"]
+    payload = payload or {}
+    ids = [str(i) for i in (payload.get("ids") or [])][:1000]
+    since, until = _canon_date(payload.get("from") or "", "from"), _canon_date(payload.get("to") or "", "to")
+    if not ids and not since:
+        raise HTTPException(status_code=400, detail="Give ids or a from date")
+    wanted = [str(i) for i in (payload.get("cashbook_ids") or [])] or list(mapping["wallet_ledgers"])
+    books = {b["id"]: b for b in await db.cashbooks.find(
+        tenancy.scope({"id": {"$in": wanted}}, "cashbooks", user), {"_id": 0}).to_list(500)}
+    q = {"cashbook_id": {"$in": list(books)}}
+    if ids:
+        q["id"] = {"$in": ids}
+    rows = await db.cashbook_entries.find(tenancy.scope(q, "cashbook_entries", user), {"_id": 0}).to_list(20000)
+    rows = [r for r in rows if (not since or tally.petty_voucher_date(r) >= since)
+            and (not until or tally.petty_voucher_date(r) <= until)]
+    rows.sort(key=lambda r: (tally.petty_voucher_date(r), r.get("created_at", "")))
+    pids = list({r["project_id"] for r in rows if r.get("project_id")})
+    projects = {p["id"]: p for p in await db.projects.find(tenancy.scope({"id": {"$in": pids}}, "projects", user),
+                                                           {"_id": 0, "id": 1, "project_no": 1, "customer": 1}).to_list(len(pids) or 1)}
+    # The wallet ledgers themselves, the first time (not when Tally already sent us that ledger).
+    known = {r["name"] for r in await db.tally_cash_ledgers.find(tenancy.scope({}, "tally_cash_ledgers", user),
+                                                                   {"_id": 0, "name": 1}).to_list(1000)}
+    for ledger in {mapping["wallet_ledgers"][b] for b in books if b in mapping["wallet_ledgers"]} - known:
+        xml = tally.build_ledger_xml({"name": ledger}, company, mapping.get("cash_group") or "Cash-in-Hand")
+        await _outbox_put(user, kind="ledger", source_id=ti.name_key(ledger), ref=ledger, xml=xml,
+                          payload={"name": ledger, "group": mapping.get("cash_group")})
+    results = []
+    for r in rows:
+        book = books[r["cashbook_id"]]
+        if book.get("tally_ledger"):
+            results.append({"id": r["id"], "ref": book.get("book_name", ""), "status": "skipped",
+                            "message": "this wallet follows Tally"})
+            continue
+        ledger = mapping["wallet_ledgers"].get(r["cashbook_id"], "")
+        if not ledger:
+            results.append({"id": r["id"], "ref": book.get("book_name", ""), "status": "skipped",
+                            "message": "wallet not mapped to a Tally ledger"})
+            continue
+        p = projects.get(r.get("project_id") or "")
+        label = " ".join(x for x in ((p or {}).get("project_no", ""), (p or {}).get("customer", "")) if x)
+        results.append({"id": r["id"], **(await _queue_petty_entry(r, book, ledger, mapping, company, label, user))})
+    counts = {}
+    for r in results:
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+    await _audit("tally.outbox_queued", user, "petty cash: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+    return {"results": results, "counts": counts}
 
 
 # ---------- Receivables ageing ----------

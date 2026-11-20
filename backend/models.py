@@ -1329,6 +1329,7 @@ class CashbookTopUp(BaseModel):
     payment_mode: str = "OTHER"
     remark: Optional[str] = ""
     entry_person: Optional[str] = ""
+    date: Optional[str] = ""              # the day the money went in (YYYY-MM-DD); blank = today
 
     @field_validator("amount")
     @classmethod
@@ -1347,6 +1348,13 @@ class CashbookExpense(BaseModel):
     receipt_url: Optional[str] = ""
     entry_person: Optional[str] = ""
     custodian_upi_id: Optional[str] = ""  # payee VPA, captured at expense-logging time if known
+    date: Optional[str] = ""              # the day it was spent (YYYY-MM-DD); blank = today; never in the future
+    # What it was spent for (checked in this company and filled along the chain, like a money request); blank =
+    # the wallet's own project, else overhead.
+    project_id: Optional[str] = ""
+    sale_id: Optional[str] = ""
+    quote_id: Optional[str] = ""
+    lead_id: Optional[str] = ""
 
 
 # Attachments/photos on a lead/quote/project/architect/sale. Created via a

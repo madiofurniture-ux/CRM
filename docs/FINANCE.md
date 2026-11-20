@@ -52,7 +52,8 @@ Logic: `backend/expenses.py`. Tests: `backend/tests/test_money_requests.py`.
 ## Wallets and older ledgers
 
 - **Wallets & Cashbooks** (`/cashbook`) are the wallets: bank accounts, site
-  cash and people's floats. Top-ups and direct expenses work as before.
+  cash and people's floats. Spend dates, project links, the receipt flag, the
+  petty cash statement and sending petty cash to Tally: `docs/PETTY_CASH.md`.
 - **Petty Cash** is now **read-only history**. Its vouchers still count in
   P&L. New spending goes through money requests.
 - The hidden `wallets` mirror (`api_wallets.py`) is still written by Petty

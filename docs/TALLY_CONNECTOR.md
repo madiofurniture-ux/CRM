@@ -174,6 +174,12 @@ record, so Tally's stock does not move from CRM invoices); credit notes and canc
 e-way bills are not generated. The XML follows Tally's documented import format but has **not yet been run against your
 live Tally**: queue one invoice first and check it in Tally before queueing a month.
 
+## CRM → Tally: petty cash
+
+Approved spends and top-ups from CRM-only wallets go to Tally as Payment and Contra vouchers through the same outbox
+(Finance → Tally Sync → **Send petty cash to Tally**). Wallets that follow a Tally ledger are never sent back. Setup,
+what goes across and the safety rules: `docs/PETTY_CASH.md`.
+
 ## Livekeeping
 
 Livekeeping is a mobile view of Tally: its own connector on the Tally computer syncs the company to its cloud. No public
