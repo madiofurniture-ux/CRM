@@ -10422,6 +10422,8 @@ async def record_activity_timeline(entity: str, item_id: str, user: dict = Depen
     its own rights and scope; each other source is included only as far as the caller's Role opens it (calls: calls
     grant and own/team scope; tasks: tasks grant and personal visibility; WhatsApp: the Inbox grant)."""
     _, _, record = await _timeline_record(entity, item_id, user)
+    if entity == "lead":
+        record = _lead_out(record, user)        # an older lead's flat `remarks` shows as its first remark
     rid = record["id"]
     cid = str(record.get("customer_id") or "")
     phone = activity.phone_suffix(record.get("phone"))

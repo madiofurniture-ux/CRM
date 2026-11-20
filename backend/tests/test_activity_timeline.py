@@ -146,3 +146,11 @@ def test_quote_timeline_finds_calls_through_its_lead_and_number(client):
     ids = [i["id"] for i in get(c, "boss", "/api/activity/quote/Q1").json()["items"]]
     assert "call-c1" in ids and "call-c2" not in ids
     assert get(c, "boss", "/api/activity/quote/Q2").json()["items"] == []     # no number, no lead: only its own history
+
+
+def test_older_lead_with_only_a_flat_remark_still_shows_it(client):
+    c, db = client
+    asyncio.run(db.leads.insert_one({"id": "L2", "tenant_id": T, "name": "ZZ Old", "assigned_to": "Rep",
+                                     "remarks": "Liked the recliner", "created_at": "2026-10-01T09:00:00"}))
+    items = get(c, "boss", "/api/activity/lead/L2").json()["items"]
+    assert [(i["type"], i["text"]) for i in items] == [("remark", "Liked the recliner")]
