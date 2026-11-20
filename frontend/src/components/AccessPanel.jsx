@@ -2,13 +2,14 @@ import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, Download, History, Loader2, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import api, { formatApiError } from "@/lib/api";
+import { MODULE_LABELS, SPECIAL_LABELS, SCOPE_LABELS } from "@/lib/access";
 
 /**
  * Roles & Permissions → People and access (administrators). Who holds the selected Role, give it to more people,
  * what each person can actually do and why not (GET /admin/access/review), and the backup / restore of Roles and
  * each person's Role, team and pages (no passwords). docs/ROLE_ACCESS.md "People and access"
  */
-export default function AccessPanel({ roleId, roleName, version = 0, onChanged }) {
+export default function AccessPanel({ roleId, roleName, isSet = false, version = 0, onChanged }) {
   const [data, setData] = useState(null);
   const [backups, setBackups] = useState([]);
   const [adding, setAdding] = useState([]);
@@ -25,9 +26,11 @@ export default function AccessPanel({ roleId, roleName, version = 0, onChanged }
   };
   useEffect(() => { load(); }, [version]); // eslint-disable-line react-hooks/exhaustive-deps -- on open and after a Role is saved
 
-  const holders = useMemo(() => (data ? data.people.filter((p) => p.role_id === roleId) : []), [data, roleId]);
-  const others = useMemo(() => (data ? data.people.filter((p) => p.role_id !== roleId && !p.admin && p.active)
-    .sort((a, b) => a.name.localeCompare(b.name)) : []), [data, roleId]);
+  // A Role: one per person. A permission set: added to people on top of their Role, several each.
+  const holds = (p) => (isSet ? (p.permission_sets || []).some((x) => x.id === roleId) : p.role_id === roleId);
+  const holders = useMemo(() => (data ? data.people.filter(holds) : []), [data, roleId, isSet]); // eslint-disable-line react-hooks/exhaustive-deps
+  const others = useMemo(() => (data ? data.people.filter((p) => !holds(p) && !p.admin && p.active)
+    .sort((a, b) => a.name.localeCompare(b.name)) : []), [data, roleId, isSet]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = useMemo(() => (data ? data.people.filter((p) => !onlyProblems || p.problems.length) : []), [data, onlyProblems]);
 
   const run = async (fn, okText) => {
@@ -37,10 +40,14 @@ export default function AccessPanel({ roleId, roleName, version = 0, onChanged }
     catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "That didn't save"); }
     finally { setBusy(false); }
   };
+  const what = isSet ? "permission set" : "Role";
   const give = () => adding.length && run(async () => {
-    await api.post("/admin/access/assign", { user_ids: adding, role_id: roleId });
+    if (isSet) await api.post("/admin/access/permission-sets/assign", { user_ids: adding, set_id: roleId });
+    else await api.post("/admin/access/assign", { user_ids: adding, role_id: roleId });
     setAdding([]);
-  }, `${adding.length} ${adding.length === 1 ? "person now has" : "people now have"} the Role ${roleName}`);
+  }, `${adding.length} ${adding.length === 1 ? "person now has" : "people now have"} the ${what} ${roleName}`);
+  const takeAway = (p) => run(() => api.post("/admin/access/permission-sets/assign", { user_ids: [p.id], set_id: roleId, remove: true }),
+    `${roleName} taken from ${p.name}`);
   const backup = () => run(() => api.post("/admin/access/backups", { reason: "Made by hand" }), "Backup kept");
   const restore = (b) => {
     if (!window.confirm(`Put the Roles and everyone's Role, team and pages back as they were on ${fmt(b.created_at)}?\n\nToday's set-up is kept as a backup first, so you can come back to it. No account is added or removed and no password changes.`)) return;
@@ -63,25 +70,32 @@ export default function AccessPanel({ roleId, roleName, version = 0, onChanged }
     <div className="space-y-6" data-testid="access-panel">
       {roleId && (
         <section className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-5" data-testid="role-people">
-          <h3 className="font-heading font-semibold">People with the Role {roleName}</h3>
-          <p className="text-xs text-[var(--ink-3)] mt-0.5">A person has one Role. Giving this one replaces the Role they have now.</p>
+          <h3 className="font-heading font-semibold">People with the {what} {roleName}</h3>
+          <p className="text-xs text-[var(--ink-3)] mt-0.5">
+            {isSet ? "A permission set adds to each person's Role and never takes anything away. A person can hold several."
+              : "A person has one Role. Giving this one replaces the Role they have now."}
+          </p>
           <div className="flex flex-wrap gap-2 mt-3">
             {holders.map((p) => (
               <span key={p.id} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--brand-soft)] text-[var(--brand)] text-sm" data-testid={`role-holder-${p.username}`}>
                 {p.name}{!p.active && " (off)"}
+                {isSet && (
+                  <button type="button" className="ml-1 text-xs opacity-70 hover:opacity-100" disabled={busy} onClick={() => takeAway(p)}
+                          title={`Take ${roleName} from ${p.name}`} data-testid={`set-remove-${p.username}`}>×</button>
+                )}
               </span>
             ))}
-            {holders.length === 0 && <span className="text-sm text-[var(--ink-3)]">Nobody has this Role yet.</span>}
+            {holders.length === 0 && <span className="text-sm text-[var(--ink-3)]">Nobody has this {what} yet.</span>}
           </div>
           <div className="mt-4">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] mb-1">Give this Role to</div>
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] mb-1">Give this {what} to</div>
             <div className="max-h-44 overflow-auto border border-[var(--border)] rounded-lg divide-y divide-[var(--border-light)]">
               {others.map((p) => (
                 <label key={p.id} className="flex items-center gap-2 px-3 py-1.5 text-sm cursor-pointer hover:bg-[var(--surface-hover)]">
                   <input type="checkbox" className="accent-[var(--brand)]" checked={adding.includes(p.id)} data-testid={`role-give-${p.username}`}
                     onChange={(e) => setAdding((a) => (e.target.checked ? [...a, p.id] : a.filter((x) => x !== p.id)))} />
                   <span className="flex-1">{p.name} <span className="text-xs text-[var(--ink-3)]">@{p.username}</span></span>
-                  <span className="text-xs text-[var(--ink-3)]">{p.role_name ? `now: ${p.role_name}` : "no Role"}</span>
+                  <span className="text-xs text-[var(--ink-3)]">{p.role_name ? `Role: ${p.role_name}` : "no Role"}</span>
                 </label>
               ))}
               {others.length === 0 && <div className="px-3 py-3 text-sm text-[var(--ink-3)]">Everyone else is an administrator or already has it.</div>}
@@ -99,7 +113,7 @@ export default function AccessPanel({ roleId, roleName, version = 0, onChanged }
             <h3 className="font-heading font-semibold flex items-center gap-2"><ShieldCheck size={16} /> Check people's access</h3>
             <p className="text-xs text-[var(--ink-3)] mt-0.5">
               {data.with_problems ? `${data.with_problems} ${data.with_problems === 1 ? "person has" : "people have"} something in the way.` : "Nothing is in anyone's way."}
-              {" "}Settings, Roles, imports and other Admin screens need the Administrator account type (People → Role Manager); a Role cannot open them.
+              {" "}Settings, Roles, imports and other Admin screens need the Administrator account type (Users tab); a Role cannot open them.
             </p>
           </div>
           <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-3)]">
@@ -115,13 +129,21 @@ export default function AccessPanel({ roleId, roleName, version = 0, onChanged }
                 <span className="font-medium">{p.name}</span>
                 <span className="text-xs text-[var(--ink-3)]">@{p.username}</span>
                 <span className="text-xs px-1.5 py-0.5 rounded bg-[var(--surface-2)]">{p.admin ? "Administrator" : p.role_name || "No Role"}</span>
+                {(p.permission_sets || []).map((x) => (
+                  <span key={x.id} className="text-xs px-1.5 py-0.5 rounded border border-[var(--brand)]/40 text-[var(--brand)]">+ {x.name}{x.active ? "" : " (off)"}</span>
+                ))}
                 {p.team && <span className="text-xs text-[var(--ink-3)]">Team {p.team}</span>}
               </div>
               {p.problems.map((x) => <div key={x} className="text-xs text-amber-700 mt-1 pl-6">{x}</div>)}
               {p.notes.map((x) => <div key={x} className="text-xs text-[var(--ink-3)] mt-1 pl-6">{x}</div>)}
               {p.opens.length > 0 && (
                 <div className="text-xs text-[var(--ink-3)] mt-1 pl-6">
-                  Opens: {p.opens.map((o) => `${o.module} (${o.actions.join(", ")}; ${o.scope})`).join(" · ")}
+                  Opens: {p.opens.map((o) => `${MODULE_LABELS[o.module] || o.module} (${o.actions.join(", ")}; ${(SCOPE_LABELS[o.scope] || o.scope).toLowerCase()}${(o.from_sets || []).length ? `; via ${o.from_sets.join(", ")}` : ""})`).join(" · ")}
+                </div>
+              )}
+              {!p.admin && (p.special || []).length > 0 && (
+                <div className="text-xs text-[var(--ink-3)] mt-1 pl-6" data-testid={`access-special-${p.username}`}>
+                  Special access: {p.special.map((k) => SPECIAL_LABELS[k] || k).join(" · ")}
                 </div>
               )}
             </div>

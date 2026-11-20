@@ -58,6 +58,8 @@ class UserBase(BaseModel):
     active: bool = True
     shared_login: bool = False   # a role login shared by several people, not a person (left out of staff pickers)
     can_view_cost: bool = False  # may see landing price / margin (admin and accountant always can)
+    # Permission sets (roles with kind "permission_set") given to this person on top of their Role: they only add.
+    permission_set_ids: List[str] = Field(default_factory=list)
     # --- Payroll (all optional with defaults: every account that existed
     # before this feature reads back as an unpaid 'monthly' record with a zero
     # rate, which produces a zero payout rather than a crash or a guess.) ---
@@ -104,6 +106,7 @@ class UserUpdate(BaseModel):
     active: Optional[bool] = None
     shared_login: Optional[bool] = None
     can_view_cost: Optional[bool] = None
+    permission_set_ids: Optional[List[str]] = None
     division: Optional[str] = None
     pay_model: Optional[str] = None
     base_pay_rate: Optional[float] = None
@@ -2341,6 +2344,17 @@ class RoleBase(BaseModel):
     # The divisions this Role works in (one or several). Empty = every division. Limits the sales records
     # (visitors, leads, quotations, sales orders) its people see, make and change: permissions.divisions_for.
     divisions: List[str] = Field(default_factory=list)
+    # "role" = a person's base access (one each); "permission_set" = extra grants given to people on top of their
+    # Role (docs/ROLE_ACCESS.md). Fixed once made.
+    kind: str = "role"
+    description: str = ""
+    # Special access (permissions.SPECIAL_ACCESS): landing price, supplier names, project money, payroll, attendance.
+    special: List[str] = Field(default_factory=list)
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _known_kind(cls, v):
+        return v if v in ("role", "permission_set") else "role"
 
 
 class RoleCreate(RoleBase):

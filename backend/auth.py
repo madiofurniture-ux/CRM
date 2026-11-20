@@ -188,6 +188,11 @@ def decode_token(token: str) -> dict:
         raise HTTPException(status_code=401, detail="Invalid token")
 
 
+# Filled in by server.py: each one adds what the app works out about the signed-in person on every request
+# (their special access from Roles and permission sets). Nothing stored on the account can stand in for it.
+USER_ENRICHERS: list = []
+
+
 async def get_current_user(request: Request) -> dict:
     auth_header = request.headers.get("Authorization", "")
     if not auth_header.startswith("Bearer "):
@@ -228,6 +233,9 @@ async def get_current_user(request: Request) -> dict:
     user.pop("has_password", None)
     user.pop("google_linked", None)
     user["must_set_password"] = setup
+    user.pop("special_access", None)
+    for enrich in USER_ENRICHERS:
+        await enrich(user)
     return user
 
 

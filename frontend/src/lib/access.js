@@ -1,0 +1,87 @@
+// How access is decided, in one place for every screen (docs/ROLE_ACCESS.md "How access is decided").
+// Mirrors backend/permissions.py: a Role is a person's base access; permission sets (kind "permission_set") add to it
+// and never take away; special access is a short list of field / job rights a module tick can't express.
+
+// The modules a Role or permission set grants (server.py ROLE_MODULES; a test keeps them equal). Every one of them
+// is also a screen the app follows the matrix for, instead of the person's old page ticks.
+export const MODULES = [
+  "leads", "customers", "quotes", "sales", "inventory",
+  "visitors", "architects", "tasks", "invoice-gen", "meetplan", "petty", "calls", "analytics",
+  "commissions", "cashbook", "record-contacts", "documents", "discussions", "projects",
+  "payroll", "leave", "hr-attendance", "whatsapp",
+];
+export const GATED_MODULES = MODULES;
+
+export const MODULE_LABELS = {
+  leads: "Leads", customers: "Customers", quotes: "Quotations", sales: "Sales Orders", inventory: "Stock & Purchasing",
+  visitors: "Visitors", architects: "Architects", tasks: "Tasks", "invoice-gen": "Tax Invoices", meetplan: "Meet Planner",
+  petty: "Petty Cash", calls: "Call Log", analytics: "Analytics", commissions: "Incentives", cashbook: "Wallets & Cashbooks",
+  "record-contacts": "Contacts on records", documents: "Documents & Catalogues", discussions: "Discussion Board",
+  projects: "Projects", payroll: "Payroll", leave: "Leave", "hr-attendance": "Attendance (others)", whatsapp: "WhatsApp Inbox",
+};
+
+// Groups for the matrix, so it reads like Salesforce's object settings rather than one long list.
+export const MODULE_GROUPS = [
+  { label: "Sales", modules: ["visitors", "leads", "calls", "quotes", "sales", "customers", "architects", "record-contacts", "whatsapp"] },
+  { label: "Delivery & stock", modules: ["projects", "inventory", "documents"] },
+  { label: "Finance", modules: ["invoice-gen", "cashbook", "petty", "commissions", "analytics"] },
+  { label: "Work & people", modules: ["tasks", "meetplan", "discussions", "payroll", "leave", "hr-attendance"] },
+];
+
+export const ACTIONS = ["view", "create", "edit", "delete", "approve", "export"];
+export const SCOPES = ["own", "team", "all"];
+export const SCOPE_LABELS = { own: "Own records only", team: "Their team's", all: "Everyone's" };
+
+// permissions.py SPECIAL_ACCESS (GET /access/catalog gives the same list).
+export const SPECIAL_ACCESS = [
+  { id: "view_cost", label: "See landing prices and margins", hint: "Stock, quotations and purchase orders" },
+  { id: "view_supplier_names", label: "See supplier names", hint: "Vendors, stock, manufacturer orders, project partners" },
+  { id: "view_project_money", label: "See project money", hint: "Cost, margin, incentive and petty-cash budget" },
+  { id: "run_payroll", label: "Run payroll", hint: "Everyone's salary" },
+  { id: "manage_attendance", label: "Manage attendance", hint: "Everyone's board, muster and routes" },
+];
+export const SPECIAL_LABELS = Object.fromEntries(SPECIAL_ACCESS.map((s) => [s.id, s.label]));
+// Account types that carry special access of their own (permissions.py ACCOUNT_TYPE_SPECIAL).
+export const ACCOUNT_TYPE_SPECIAL = { accountant: SPECIAL_ACCESS.map((s) => s.id) };
+
+export const isPermissionSet = (r) => r?.kind === "permission_set";
+export const rolesOnly = (roles) => (roles || []).filter((r) => !isPermissionSet(r));
+export const permissionSetsOnly = (roles) => (roles || []).filter(isPermissionSet);
+
+const RANK = { own: 0, team: 1, all: 2 };
+
+/** The person's Role plus their switched-on permission sets (sets count only on top of a working Role). */
+export function grantsFor(user, roles) {
+  if (!user?.role_id) return [];
+  const role = (roles || []).find((r) => r.id === user.role_id && !isPermissionSet(r) && r.active !== false);
+  if (!role) return [];
+  const ids = user.permission_set_ids || [];
+  return [role, ...(roles || []).filter((r) => ids.includes(r.id) && isPermissionSet(r) && r.active !== false)];
+}
+
+/** permissions.effective_permission: every action any grant ticks, and the widest scope among those that open it. */
+export function effectiveGrant(user, roles, module) {
+  const out = { view: false, create: false, edit: false, delete: false, approve: false, export: false, scope: "own" };
+  let widest = null;
+  for (const g of grantsFor(user, roles)) {
+    const p = (g.permissions || []).find((x) => x.module === module);
+    if (!p) continue;
+    let any = false;
+    for (const a of ACTIONS) { if (p[a]) { out[a] = true; any = true; } }
+    const s = p.scope || "own";
+    if (any && (widest == null || RANK[s] > RANK[widest])) widest = s;
+  }
+  out.scope = widest || "own";
+  return out;
+}
+
+/** permissions.special_access, for a screen that has no answer from the server yet. */
+export function specialAccess(user, roles) {
+  if (!user || user.active === false) return [];
+  if (Array.isArray(user.special_access)) return user.special_access;
+  if (user.role === "admin") return SPECIAL_ACCESS.map((s) => s.id);
+  const out = new Set(ACCOUNT_TYPE_SPECIAL[user.role] || []);
+  if (user.can_view_cost) out.add("view_cost");
+  for (const g of grantsFor(user, roles)) (g.special || []).forEach((k) => out.add(k));
+  return [...out];
+}

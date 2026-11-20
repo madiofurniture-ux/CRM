@@ -39,7 +39,7 @@ test("a Role is given to the people ticked, and administrators are not offered",
 test("each person's access is spelt out, with what stands in the way", async () => {
   await mount();
   expect($("[data-testid=access-person-tech]").textContent).toContain("open nothing");
-  expect($("[data-testid=access-person-sales]").textContent).toContain("leads (view; own)");
+  expect($("[data-testid=access-person-sales]").textContent).toContain("Leads (view; own records only)");
   await act(async () => { $("[data-testid=access-only-problems]").click(); });
   expect($("[data-testid=access-person-sales]")).toBeNull();
 });
@@ -49,4 +49,24 @@ test("a backup is made on request", async () => {
   api.post.mockResolvedValueOnce({ data: {} });
   await act(async () => { $("[data-testid=access-backup-make]").click(); });
   expect(api.post).toHaveBeenCalledWith("/admin/access/backups", { reason: "Made by hand" });
+});
+
+test("a permission set is given on top of the Role, and can be taken away", async () => {
+  const review = { ...REVIEW, people: [
+    person("u1", "tech", { role_id: "r2", role_name: "ZZ Tech team" }),
+    person("u2", "sales", { role_id: "r1", role_name: "ZZ Sales", permission_sets: [{ id: "p1", name: "ZZ Stock", active: true }], special: ["view_cost"] }),
+  ] };
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.includes("backups") ? [] : review }));
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<AccessPanel roleId="p1" roleName="ZZ Stock" isSet />); });
+  expect($("[data-testid=role-people]").textContent).toContain("permission set ZZ Stock");
+  expect($("[data-testid=access-special-sales]").textContent).toContain("See landing prices");
+  api.post.mockResolvedValue({ data: { changed: 1 } });
+  await act(async () => { $("[data-testid=role-give-tech]").click(); });
+  await act(async () => { $("[data-testid=role-give-apply]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/admin/access/permission-sets/assign", { user_ids: ["u1"], set_id: "p1" });
+  await act(async () => { $("[data-testid=set-remove-sales]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/admin/access/permission-sets/assign", { user_ids: ["u2"], set_id: "p1", remove: true });
 });

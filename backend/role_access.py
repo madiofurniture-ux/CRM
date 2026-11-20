@@ -83,7 +83,7 @@ def plan(roles: list, user_counts: dict) -> list:
     """One entry per sales Role in the company: {id, name, people, changes}. `changes` empty = already open."""
     out = []
     for r in roles:
-        if not is_sales_role(r.get("name")):
+        if not is_sales_role(r.get("name")) or r.get("kind") == "permission_set":
             continue
         _, changes = open_up(r)
         out.append({"id": r["id"], "name": r.get("name", ""), "people": int(user_counts.get(r["id"], 0)),

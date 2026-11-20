@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import Topbar from "@/components/Topbar";
+import AccessTabs from "@/components/AccessTabs";
 import api, { formatApiError } from "@/lib/api";
 import { toast } from "sonner";
 import { X, Pencil, Trash2, Search, Users as UsersIcon } from "lucide-react";
@@ -59,6 +60,7 @@ export default function Teams() {
     <>
       <Topbar title="Teams" subtitle={`${rows.length} teams`} onAdd={openNew} addLabel="Invite Teammate" />
       <div className="p-6 space-y-6" data-testid="teams-page">
+        <AccessTabs active="teams" />
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-4">
             <div className="text-[10px] uppercase tracking-widest font-semibold text-[var(--ink-3)]">Active Teams</div>
