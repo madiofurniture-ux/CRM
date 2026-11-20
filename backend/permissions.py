@@ -64,6 +64,11 @@ ACCOUNT_TYPE_SPECIAL = {
 }
 
 
+# A module split off another one: a Role / permission set with no row of its own for it reads the older module's row,
+# so splitting changes nobody's access until an administrator sets the new row (docs/VENDOR_ORDERS.md).
+MODULE_FALLBACK = {"vendor-orders": "inventory"}
+
+
 def kind_of(role: Optional[dict]) -> str:
     return SET_KIND if (role or {}).get("kind") == SET_KIND else ROLE_KIND
 
@@ -108,6 +113,8 @@ def permission_for(role: Optional[dict], module: str) -> dict:
     if not role:
         return empty
     perm = next((p for p in role.get("permissions", []) if p.get("module") == module), None)
+    if not perm and module in MODULE_FALLBACK:
+        return permission_for(role, MODULE_FALLBACK[module])
     if not perm:
         return empty
     out = {a: bool(perm.get(a, False)) for a in ACTIONS}

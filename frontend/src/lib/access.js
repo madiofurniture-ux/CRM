@@ -8,7 +8,7 @@ export const MODULES = [
   "leads", "customers", "quotes", "sales", "inventory",
   "visitors", "architects", "tasks", "invoice-gen", "meetplan", "petty", "calls", "analytics",
   "commissions", "cashbook", "record-contacts", "documents", "discussions", "projects",
-  "payroll", "leave", "hr-attendance", "whatsapp",
+  "payroll", "leave", "hr-attendance", "whatsapp", "vendor-orders",
 ];
 export const GATED_MODULES = MODULES;
 
@@ -18,12 +18,13 @@ export const MODULE_LABELS = {
   petty: "Petty Cash", calls: "Call Log", analytics: "Analytics", commissions: "Incentives", cashbook: "Wallets & Cashbooks",
   "record-contacts": "Contacts on records", documents: "Documents & Catalogues", discussions: "Discussion Board",
   projects: "Projects", payroll: "Payroll", leave: "Leave", "hr-attendance": "Attendance (others)", whatsapp: "WhatsApp Inbox",
+  "vendor-orders": "Vendor Orders",
 };
 
 // Groups for the matrix, so it reads like Salesforce's object settings rather than one long list.
 export const MODULE_GROUPS = [
   { label: "Sales", modules: ["visitors", "leads", "calls", "quotes", "sales", "customers", "architects", "record-contacts", "whatsapp"] },
-  { label: "Delivery & stock", modules: ["projects", "inventory", "documents"] },
+  { label: "Delivery & stock", modules: ["projects", "inventory", "vendor-orders", "documents"] },
   { label: "Finance", modules: ["invoice-gen", "cashbook", "petty", "commissions", "analytics"] },
   { label: "Work & people", modules: ["tasks", "meetplan", "discussions", "payroll", "leave", "hr-attendance"] },
 ];
@@ -60,11 +61,16 @@ export function grantsFor(user, roles) {
 }
 
 /** permissions.effective_permission: every action any grant ticks, and the widest scope among those that open it. */
+// A module split off another one: a Role with no row of its own reads the older module's row (permissions.py
+// MODULE_FALLBACK), so the split changed nobody's access.
+export const MODULE_FALLBACK = { "vendor-orders": "inventory" };
+
 export function effectiveGrant(user, roles, module) {
   const out = { view: false, create: false, edit: false, delete: false, approve: false, export: false, scope: "own" };
   let widest = null;
   for (const g of grantsFor(user, roles)) {
-    const p = (g.permissions || []).find((x) => x.module === module);
+    const own = (g.permissions || []).find((x) => x.module === module);
+    const p = own || (MODULE_FALLBACK[module] && (g.permissions || []).find((x) => x.module === MODULE_FALLBACK[module]));
     if (!p) continue;
     let any = false;
     for (const a of ACTIONS) { if (p[a]) { out[a] = true; any = true; } }

@@ -64,7 +64,7 @@ export const GROUPS = {
     stage: (r) => r.status, amount: (r) => r.grand_total,
   },
   manufacturer_orders: {
-    label: "Vendor orders", to: () => "/manufacturer-orders",
+    label: "Vendor orders", to: (r) => (r.id ? `/manufacturer-orders/${r.id}` : "/manufacturer-orders"),
     title: (r) => r.order_code || r.description || "Vendor order", sub: (r) => [r.vendor_code, r.description, r.promised_date && `promised ${fmtDate(r.promised_date)}`].filter(Boolean).join(" · "),
     stage: (r) => r.status,
   },

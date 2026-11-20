@@ -502,8 +502,8 @@ def attendance_summary(records: list[dict], start: date, end: date, *,
 
 
 # ── vendors & projects ─────────────────────────────────────────────────────
-MO_STATUSES = ["Quoted", "Confirmed", "In Production", "Dispatched", "Delivered", "Installed"]
-MO_OPEN = {"Confirmed", "In Production", "Dispatched"}
+MO_STATUSES = ["Quoted", "Confirmed", "In Production", "Ready", "Dispatched", "Delivered", "Installed", "Cancelled"]
+MO_OPEN = {"Confirmed", "In Production", "Ready", "Dispatched"}
 PROJECT_STAGES = ["Survey", "Quoted", "Execution", "Review", "Closure", "Completed"]
 PROJECT_DONE = {"Closure", "Completed"}
 
@@ -518,7 +518,7 @@ def vendors_summary(orders: list[dict], projects: list[dict], start: date, end: 
     in_range = [o for _, o in within(orders, "date", start, end)]
 
     open_orders = [o for o in orders if o.get("status") in MO_OPEN]
-    balance = sum(lc.money(o.get("total_balance_due")) for o in orders if o.get("status") != "Quoted")
+    balance = sum(lc.money(o.get("total_balance_due")) for o in orders if o.get("status") not in ("Quoted", "Cancelled"))
     overdue = [p for p in projects
                if p.get("stage") not in PROJECT_DONE
                and (lc.parse_date(p.get("target_date")) or date.max) < today]

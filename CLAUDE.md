@@ -336,6 +336,12 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`mrp_auto` + `markup`, `_mrp_from_landing`; a typed MRP is kept).
   Each tag carries a QR code (`price_tags.qr_text`: `<app>/scan/<sku>`, `link_base` from the browser, checked): any phone
   camera opens `/scan/:code` → Store Walk `?add=<code>`; Store Walk's scanner reads it too (`codeFromScan`).
+- Vendor Orders (`docs/VENDOR_ORDERS.md`, Stock → Vendor Orders, `manufacturer_orders`): D&W tracking-sheet columns, half billing
+  (`billing_pct`, GST on the billed share; BT part / cash part), settlement (Unbilled / Unpaid / Partially / Fully Settled), Pay vendor
+  oldest first (`POST /manufacturer-orders/vendor-payment`, preview first), sheet import (`vendor_order_import.py`,
+  `/manufacturer-orders/import/preview|apply`, admin), record page `/manufacturer-orders/:id` (`…/{id}/context`). Role module
+  `vendor-orders` (falls back to the Role's `inventory` row, `permissions.MODULE_FALLBACK`); Access button opens it for Accounts / D&W /
+  managers (`/admin/role-access/vendor-orders`).
 - Reorder levels (`docs/STOCK_REORDER.md`): items carry `reorder_level` / `reorder_qty` (None = not watched); low = on hand −
   order reservations ≤ level (`lc.low_stock`, `GET /inventory/low-stock`); Inventory "Low stock" filter + "Reorder N".
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a

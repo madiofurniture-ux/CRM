@@ -75,7 +75,8 @@ def stage_field(entity: str) -> str:
 # one. Kept in sync with models.py by tests/test_workflow_engine.py.
 LOCKED_STAGES: dict[str, list] = {
     "project": ["Survey", "Quoted", "Execution", "Review", "Closure", "Completed"],
-    "vendor_order": ["Quoted", "Confirmed", "In Production", "Dispatched", "Delivered", "Installed"],
+    "vendor_order": ["Quoted", "Confirmed", "In Production", "Ready", "Dispatched", "Delivered", "Installed",
+                     "Cancelled"],
     "purchase_order": ["Draft", "Issued", "Received", "Cancelled"],
     "invoice": ["Draft", "Sent", "Paid", "Cancelled"],
     "task": ["Pending", "In Progress", "Completed", "Rolled Over"],
@@ -222,8 +223,8 @@ DEFAULT_WORKFLOWS: dict[str, list] = {
                         ("Completed", True, True), ("Cancelled", True, False)),
     "project":  _stages("Survey", "Quoted", "Execution", "Review", "Closure",
                         ("Completed", True, True)),
-    "vendor_order": _stages("Quoted", "Confirmed", "In Production", "Dispatched",
-                            "Delivered", ("Installed", True, True)),
+    "vendor_order": _stages("Quoted", "Confirmed", "In Production", "Ready", "Dispatched",
+                            "Delivered", ("Installed", True, True), ("Cancelled", True, False)),
     "purchase_order": _stages("Draft", "Issued", ("Received", True, True),
                               ("Cancelled", True, False)),
     "invoice":  _stages("Draft", "Sent", ("Paid", True, True), ("Cancelled", True, False)),

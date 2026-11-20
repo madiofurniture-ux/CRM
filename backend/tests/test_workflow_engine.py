@@ -351,6 +351,17 @@ def test_saved_vendor_order_workflow_gains_installed():
     old = [s for s in tenancy.default_workflow("vendor_order") if s["key"] != "installed"]
     old[1]["guidance"] = "kept"
     up = tenancy.with_locked_stages("vendor_order", old)
-    assert [s["key"] for s in up][-2:] == ["delivered", "installed"]
+    assert [s["key"] for s in up][-3:] == ["delivered", "installed", "cancelled"]
     assert up[1]["guidance"] == "kept"
     assert tenancy.with_locked_stages("lead", old) is old
+
+
+def test_a_saved_vendor_order_workflow_gains_the_tracking_sheet_stages_in_place():
+    """Ready and Cancelled (the D&W tracking sheet, docs/VENDOR_ORDERS.md) reach a company that saved its vendor-order
+    workflow before they existed, each in its place."""
+    old = [s for s in tenancy.default_workflow("vendor_order") if s["key"] not in ("ready", "cancelled")]
+    up = tenancy.with_locked_stages("vendor_order", old)
+    assert [s["key"] for s in up] == ["quoted", "confirmed", "in_production", "ready", "dispatched", "delivered",
+                                      "installed", "cancelled"]
+    cancelled = up[-1]
+    assert cancelled["terminal"] and not cancelled["won"]

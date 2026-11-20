@@ -893,12 +893,14 @@ class PurchaseOrder(PurchaseOrderBase):
 # tax, and lc.next_manufacturer_order_no is the same dated sequence as PO
 # numbering. An optional po_id links the job back to the internal PO raised
 # for the same work.
-MO_STATUSES = ["Quoted", "Confirmed", "In Production", "Dispatched", "Delivered", "Installed"]
+# "Ready" (made, waiting to be sent) and "Cancelled" come from the Doors & Windows tracking sheet
+# (docs/VENDOR_ORDERS.md); Cancelled is closed and never money owed.
+MO_STATUSES = ["Quoted", "Confirmed", "In Production", "Ready", "Dispatched", "Delivered", "Installed", "Cancelled"]
 # "Quoted" is this document's "Draft": an unaccepted quotation from a
 # manufacturer is not money the business owes anyone, so it does not reach
 # project P&L. Everything past it does. Same rule, same reasons, as
 # PO_COMMITTED_STATUSES above.
-MO_COMMITTED_STATUSES = {"Confirmed", "In Production", "Dispatched", "Delivered"}
+MO_COMMITTED_STATUSES = {"Confirmed", "In Production", "Ready", "Dispatched", "Delivered", "Installed"}
 
 # The two settlement legs, named for this codebase's real terminology:
 # BANK_TRANSFER is the official/invoiceable leg, OTHER is the direct
@@ -927,6 +929,20 @@ class ManufacturerPayment(BaseModel):
     created_at: str = ""
 
 
+class VendorPaymentIn(BaseModel):
+    """One payment to a vendor, spread over that vendor's open orders oldest first (the tracking sheet's FIFO rule,
+    docs/VENDOR_ORDERS.md). `preview` shows the split without saving anything."""
+    model_config = ConfigDict(extra="ignore")
+    vendor_id: str
+    mode: Literal["BANK_TRANSFER", "OTHER"] = "BANK_TRANSFER"
+    amount: float = 0
+    date: Optional[str] = ""
+    reference_no: Optional[str] = ""
+    wallet_id: Optional[str] = ""
+    division: Optional[str] = ""
+    preview: bool = False
+
+
 class ManufacturerOrderBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
     customer_id: Optional[str] = ""   # from its project (relations.py)
@@ -937,7 +953,9 @@ class ManufacturerOrderBase(BaseModel):
     sale_id: Optional[str] = ""       # the sales order this work fulfils (relations.py fills it)
     quote_id: Optional[str] = ""
     site_location: Optional[str] = ""
+    client_name: Optional[str] = ""   # "Client / Party" on the tracking sheet, when no customer is linked
     description: Optional[str] = ""
+    import_ref: Optional[str] = ""    # the sheet's own Order ID (ORD-009) when loaded from it; re-imports skip it
     vendor_id: str = ""               # the manufacturer, a vendors row
     vendor_name: Optional[str] = ""   # derived server-side, admin/accountant only on read
     vendor_code: Optional[str] = ""   # derived server-side, visible to everyone
@@ -954,8 +972,13 @@ class ManufacturerOrderBase(BaseModel):
     # server.normalize_manufacturer_order and record_manufacturer_payment.
     actual_amount: float = 0          # agreed manufacturing cost, pre-tax
     tax_rate: float = GST_DOC_DEFAULT
+    # Half billing (the D&W sheet: "Add 9%"): the share of the amount the vendor bills with GST. The rest is paid
+    # direct (cash). None = an older order whose bank / direct split was typed by hand.
+    billing_pct: Optional[float] = None
     tax_amount: float = 0
     final_total: float = 0
+    bank_part: float = 0              # server: billed share + GST (paid by bank transfer)
+    other_part: float = 0             # server: the unbilled share (paid direct)
 
     # Split settlement: what is still owed on each leg, what has been paid.
     bank_due: float = 0
@@ -963,6 +986,9 @@ class ManufacturerOrderBase(BaseModel):
     total_paid: float = 0
     total_balance_due: float = 0
     payments: List[ManufacturerPayment] = Field(default_factory=list)
+    # Server: Unbilled / Unpaid / Partially Settled / Fully Settled (or Quoted / Cancelled), and the share paid.
+    settlement_status: Optional[str] = ""
+    pct_settled: float = 0
 
     status: str = "Quoted"
     by_user: Optional[str] = ""
@@ -974,6 +1000,11 @@ class ManufacturerOrderBase(BaseModel):
         if v not in MO_STATUSES:
             raise ValueError(f"status must be one of {MO_STATUSES}")
         return v
+
+    @field_validator("billing_pct", mode="before")
+    @classmethod
+    def _share(cls, v):
+        return billing_share(v)
 
 
 class ManufacturerOrderCreate(ManufacturerOrderBase):
@@ -1000,9 +1031,57 @@ def manufacturer_order_totals(doc: dict) -> dict:
     here to roll. The zero discount is passed explicitly — a manufacturer
     order has no discount concept of its own.
     """
-    t = lc.quote_total(lc.money(doc.get("actual_amount")), 0, lc.money(doc.get("tax_rate")))
-    return {"actual_amount": t["subtotal"], "tax_amount": t["tax_total"],
-            "final_total": t["grand_total"]}
+    pct = billing_share(doc.get("billing_pct"))
+    if pct is None:
+        t = lc.quote_total(lc.money(doc.get("actual_amount")), 0, lc.money(doc.get("tax_rate")))
+        return {"actual_amount": t["subtotal"], "tax_amount": t["tax_total"],
+                "final_total": t["grand_total"]}
+    # Half billing: GST only on the billed share (the sheet's "Add 9%" on an 18% rate at 50%).
+    actual = round(lc.money(doc.get("actual_amount")), 2)
+    billed = round(actual * pct / 100, 2)
+    tax = round(billed * lc.money(doc.get("tax_rate")) / 100, 2)
+    return {"actual_amount": actual, "billing_pct": pct, "tax_amount": tax, "final_total": round(actual + tax, 2),
+            "bank_part": round(billed + tax, 2), "other_part": round(actual - billed, 2)}
+
+
+def billing_share(value) -> Optional[float]:
+    """The billed share as a percentage 0–100, or None when not stated."""
+    if value is None or value == "":
+        return None
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return max(0.0, min(100.0, round(v, 2)))
+
+
+def manufacturer_paid(doc: dict) -> dict:
+    """What has been paid on each leg, from the order's own payments."""
+    out = {"BANK_TRANSFER": 0.0, "OTHER": 0.0}
+    for p in doc.get("payments") or []:
+        mode = p.get("mode") if p.get("mode") in out else "BANK_TRANSFER"
+        out[mode] = round(out[mode] + lc.money(p.get("amount")), 2)
+    return out
+
+
+def manufacturer_settlement(doc: dict) -> dict:
+    """The tracking sheet's "FIFO Status" for one order: Quoted / Cancelled, Unbilled (no amount yet), Unpaid,
+    Partially Settled or Fully Settled, and the share of the final total paid."""
+    status = doc.get("status") or "Quoted"
+    final = lc.money(doc.get("final_total"))
+    paid = lc.money(doc.get("total_paid"))
+    pct = round(min(1.0, paid / final), 4) if final > 0 else 0.0
+    if status in ("Quoted", "Cancelled"):
+        label = status
+    elif final <= 0:
+        label = "Unbilled"
+    elif round(lc.money(doc.get("total_balance_due")), 2) <= 0:
+        label = "Fully Settled"
+    elif paid > 0:
+        label = "Partially Settled"
+    else:
+        label = "Unpaid"
+    return {"settlement_status": label, "pct_settled": pct}
 
 
 # The Other / Direct Settlement leg of a manufacturer order, and everything
@@ -1042,14 +1121,22 @@ def manufacturer_order_totals(doc: dict) -> dict:
 #
 # Masked fields are None, not 0 — a zero renders as a real figure and reads
 # as "nothing outstanding", which is worse than an obvious redaction.
-MANUFACTURER_ORDER_MASKED_FIELDS = ("bank_due", "other_due", "total_paid", "total_balance_due")
+MANUFACTURER_ORDER_MASKED_FIELDS = ("bank_due", "other_due", "total_paid", "total_balance_due",
+                                    "bank_part", "other_part", "settlement_status", "pct_settled")
+# On a half-billed order the GST covers only the billed share, so tax, final total and the share itself would give
+# the direct part back (actual − tax ÷ rate): they go too.
+MANUFACTURER_ORDER_HALF_BILLED_MASKED = ("billing_pct", "tax_amount", "final_total")
 
 
 def mask_manufacturer_order(doc: dict) -> dict:
     """Redact the direct-settlement leg of one order. Returns a new dict —
     make_crud's list hands out shared references, so this must never mutate
     in place."""
-    return {**doc, **{f: None for f in MANUFACTURER_ORDER_MASKED_FIELDS}, "payments": []}
+    out = {**doc, **{f: None for f in MANUFACTURER_ORDER_MASKED_FIELDS}, "payments": []}
+    pct = billing_share(doc.get("billing_pct"))
+    if pct is not None and pct < 100:
+        out.update({f: None for f in MANUFACTURER_ORDER_HALF_BILLED_MASKED})
+    return out
 
 
 # ------- Invoice -------
