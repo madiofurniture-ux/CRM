@@ -524,6 +524,55 @@ body {
   border: 1px solid var(--color-border); border-radius: 8px; box-shadow: 0 2px 2px rgba(24, 24, 24, 0.04);
 }
 @media (min-width: 640px) { .lx-page-header { margin: 16px 24px 0; } }
+/* ── Record page (components/record/RecordPage.jsx) ───────────────────────
+   Lightning's record layout: highlights panel, path, tabs beside related lists.
+   Built only from the shared tokens, so it reads right under every shell. */
+.rec-highlights, .rec-section, .rec-card {
+  background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 8px;
+  box-shadow: 0 2px 2px rgba(24, 24, 24, 0.04);
+}
+.rec-highlights { margin: 8px 12px 0; padding: 12px 16px; }
+.rec-section { margin: 12px 12px 0; padding: 12px 16px; }
+.rec-highlight-fields {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 20px;
+  margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--color-border);
+}
+@media (min-width: 768px) { .rec-highlight-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (min-width: 1280px) { .rec-highlight-fields { display: flex; flex-wrap: wrap; gap: 10px 36px; } }
+.rec-highlight-fields dt, .rec-field dt { font-size: 12px; color: var(--color-text-muted); line-height: 1.3; }
+.rec-highlight-fields dd { font-size: 14px; color: var(--color-text); margin-top: 2px; overflow-wrap: anywhere; }
+.rec-columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin: 12px 12px 0; }
+@media (min-width: 1024px) { .rec-columns { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: start; } }
+@media (min-width: 640px) {
+  .rec-highlights { margin: 8px 24px 0; }
+  .rec-section { margin: 12px 24px 0; }
+  .rec-columns { margin: 12px 24px 0; }
+}
+.rec-tabs { display: flex; gap: 4px; overflow-x: auto; padding: 0 12px; border-bottom: 1px solid var(--color-border); }
+.rec-tab {
+  padding: 10px 12px; font-size: 14px; white-space: nowrap; color: var(--color-text-muted);
+  border-bottom: 3px solid transparent; margin-bottom: -1px;
+}
+.rec-tab:hover { color: var(--color-text); }
+.rec-tab.is-active { color: var(--color-text); font-weight: 600; border-bottom-color: var(--color-primary); }
+.rec-tab:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }
+.rec-count {
+  display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; margin-left: 6px;
+  border-radius: 9px; font-size: 11px; font-weight: 600; background: var(--color-surface-muted); color: var(--color-text-muted);
+}
+.rec-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; }
+.rec-card-icon {
+  display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 4px;
+  background: var(--color-primary-soft); color: var(--color-primary); flex-shrink: 0;
+}
+.rec-card-foot { border-top: 1px solid var(--color-border); padding: 8px 12px; text-align: center; }
+.rec-section-title {
+  font-size: 13px; font-weight: 600; padding: 6px 8px; margin-bottom: 8px; border-radius: 4px;
+  background: var(--color-surface-muted); color: var(--color-text);
+}
+.rec-field { padding: 6px 8px; border-bottom: 1px solid var(--color-border); }
+.rec-field dd { font-size: 14px; color: var(--color-text); margin-top: 2px; min-height: 20px; }
+
 /* On a phone, one reminder at a time; the next shows when it's dealt with. */
 @media (max-width: 639px) { .lx-reminder:nth-child(n + 2) { display: none; } }
 

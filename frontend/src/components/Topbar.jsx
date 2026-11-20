@@ -11,7 +11,7 @@ import { HelpButton } from "@/components/guide/GuideProvider";
 
 // Where a search hit opens. Functions deep-link to the record itself.
 const RESULT_ROUTE = {
-  customer: (r) => `/customers/${r.public_id || r.id}`, lead: (r) => `/leads?open=${r.id}`,
+  customer: (r) => `/customers/${r.public_id || r.id}`, lead: (r) => `/leads/${r.id}`,
   quotation: (r) => `/quotes/ws/${r.id}`, project: (r) => `/projects/${r.id}`,
   service_ticket: (r) => `/service?ticket=${r.id}`, architect: () => "/architects",
   virtual_item: (r) => `/virtual-catalogue?q=${encodeURIComponent((r.subtitle || "").split(" ")[0] || r.title)}`,
