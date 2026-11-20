@@ -15091,7 +15091,6 @@ async def contacts_dedupe_apply(payload: DedupeApply, user: dict = Depends(requi
         await _fold_cards(user, run)
         if run["repoints"] or run["removed"] or run["before"]:
             await db.dedupe_runs.insert_one(tenancy.stamp(dict(run), "dedupe_runs", user))
-        await _ensure_contact_id_index()
     s = run["summary"]
     await _audit("contacts.dedupe", user, f"{s['customers']} customers merged, {s['copies'] + s['cards']} cards folded")
     return {**s, "run_id": run["id"] if (run["repoints"] or run["removed"]) else "", "check": run.get("check", [])}
@@ -15106,11 +15105,6 @@ async def contacts_dedupe_undo(user: dict = Depends(require_admin)):
         if not run:
             raise HTTPException(status_code=400, detail="Nothing to undo")
         tenant = tenancy.tenant_of(user)
-        if (run.get("summary") or {}).get("copies"):
-            try:                                     # the copies come back too: the one-card-per-id rule must go
-                await db.contacts.drop_index("tenant_id_1_id_1")
-            except Exception:
-                pass
         # Removed records first (as they were when removed), then kept ones' old details, then every link.
         for r in run.get("removed") or []:
             if r["doc"].get("tenant_id") == tenant and not await db[r["coll"]].find_one(tenancy.scope({"_id": r["doc"]["_id"]}, r["coll"], user), {"_id": 1}):
@@ -15124,14 +15118,6 @@ async def contacts_dedupe_undo(user: dict = Depends(require_admin)):
         await db.dedupe_runs.update_one(tenancy.scope({"_id": run["_id"]}, "dedupe_runs", user), {"$set": {"undone": True, "undone_at": now_iso()}})
     await _audit("contacts.dedupe_undo", user, run.get("id", ""))
     return {"restored": run.get("summary", {})}
-
-
-async def _ensure_contact_id_index() -> None:
-    """One card per id in a company. Fails (and is tried again at the next start or clean-up) while copies remain."""
-    try:
-        await db.contacts.create_index([("tenant_id", 1), ("id", 1)], unique=True)
-    except Exception as e:
-        logger.warning(f"Contact id-uniqueness index not created yet: {e}")
 
 
 async def _contacts_plan(user: dict) -> dict:
@@ -23097,8 +23083,6 @@ async def startup():
             partialFilterExpression={"phone": {"$type": "string", "$gt": ""}})
     except Exception as e:
         logger.warning(f"Customer phone-uniqueness index not created: {e}")
-
-    await _ensure_contact_id_index()
 
     # public_id is checked for uniqueness across all tenants (relations._unique_public_id),
     # so this index is global too, not per-tenant like the one above.

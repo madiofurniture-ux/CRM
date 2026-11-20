@@ -96,8 +96,6 @@ What stops them now:
   turn and never inserts an id that is already there.
 - The Tally refresh also matches a debtor by phone (`_tally_customer_by_phone`: the one customer with that number,
   unless that customer is already tied to a different Tally ledger).
-- `contacts` gets a unique index on (`tenant_id`, `id`) once no copies remain (`_ensure_contact_id_index`, at start-up
-  and after a clean-up).
 - The list shows a stored copy once, even before the clean-up runs.
 
 Cleaning up what is there (admin, Contacts → Set-up and clean-up tools → Find duplicates;
