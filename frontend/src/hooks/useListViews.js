@@ -10,6 +10,9 @@ import usePersistedState from "@/hooks/usePersistedState";
  *   lv.views            // saved views this person can pick: their own + the ones an admin shared
  *   lv.recentIds        // record ids this person opened lately, newest first ("Recently viewed")
  *   lv.markViewed(id)   // call when a record is opened
+ *   lv.toApply          // a view the page must replay into its filters, then call lv.applied(): the remembered saved
+ *                       // view once it has loaded (its custom-field filters aren't kept per browser), or "All …" after
+ *                       // the chosen view was deleted
  *
  * A saved view's `filters` is the page's own snapshot (see `snapshotKey`), replayed as-is; `scope` inside it says
  * which built-in it started from (recent / mine_open / all …). The chosen view is remembered per browser.
@@ -17,16 +20,31 @@ import usePersistedState from "@/hooks/usePersistedState";
 export default function useListViews(entity, builtins) {
   const [views, setViews] = useState([]);
   const [recentIds, setRecentIds] = useState([]);
+  const [toApply, setToApply] = useState(null);
+  const [restored, setRestored] = useState(false);
   const [currentId, setCurrentId] = usePersistedState(`${entity}.listView`, builtins[builtins.length - 1]?.id || "all");   // first visit: "All …", as before
 
   const load = useCallback(() => {
     api.get(`/saved-views?entity=${encodeURIComponent(entity)}`, { skipCache: true })
-      .then(({ data }) => setViews(Array.isArray(data) ? data : [])).catch(() => setViews([]));
+      .then(({ data }) => { setViews(Array.isArray(data) ? data : []); setViewsLoaded(true); })   // a failed load restores nothing
+      .catch(() => setViews([]));
     api.get(`/recent-views?entity=${encodeURIComponent(entity)}`, { skipCache: true })
       .then(({ data }) => setRecentIds(Array.isArray(data) ? data.map((r) => r.record_id) : []))
       .catch(() => setRecentIds([]));
   }, [entity]);
   useEffect(() => { load(); }, [load]);
+
+  const fallback = builtins[builtins.length - 1];
+  // Once the saved views arrive, replay the remembered one (or fall back to "All …" if it's gone).
+  const [viewsLoaded, setViewsLoaded] = useState(false);
+  useEffect(() => {
+    if (!viewsLoaded || restored) return;
+    setRestored(true);
+    if (builtins.some((x) => x.id === currentId)) return;
+    const v = views.find((x) => x.id === currentId);
+    if (v) setToApply(v);
+    else { setCurrentId(fallback.id); setToApply(fallback); }
+  }, [viewsLoaded, restored, views, currentId, builtins, fallback, setCurrentId]);
 
   const current = useMemo(() => {
     const b = builtins.find((x) => x.id === currentId);
@@ -34,9 +52,8 @@ export default function useListViews(entity, builtins) {
     const v = views.find((x) => x.id === currentId);
     if (v) return { ...v, builtin: false, scope: v.filters?.scope || "all" };
     // A saved view that was deleted (or not loaded yet): fall back to the last built-in, "All …".
-    const fallback = builtins[builtins.length - 1];
     return { ...fallback, builtin: true, pending: !!currentId && !builtins.some((x) => x.id === currentId) };
-  }, [builtins, views, currentId]);
+  }, [builtins, views, currentId, fallback]);
 
   const save = async ({ name, filters, layout, shared = false }) => {
     const { data } = await api.post("/saved-views", { entity, name, filters, layout, shared });
@@ -54,7 +71,7 @@ export default function useListViews(entity, builtins) {
   const remove = async (id) => {
     await api.delete(`/saved-views/${id}`);
     setViews((p) => p.filter((v) => v.id !== id));
-    if (currentId === id) setCurrentId(builtins[builtins.length - 1]?.id || "all");
+    if (currentId === id) { setCurrentId(fallback.id); setToApply(fallback); }   // and clear its filters
   };
 
   const markViewed = useCallback((recordId) => {
@@ -63,7 +80,9 @@ export default function useListViews(entity, builtins) {
     api.post("/recent-views", { entity, record_id: recordId }).catch(() => {});
   }, [entity]);
 
-  return { views, recentIds, current, currentId, setCurrentId, save, update, remove, markViewed, reload: load };
+  const applied = useCallback(() => setToApply(null), []);
+
+  return { views, recentIds, current, currentId, setCurrentId, save, update, remove, markViewed, reload: load, toApply, applied };
 }
 
 /** Drop empty values so "nothing typed" and "a cleared box" compare equal. */

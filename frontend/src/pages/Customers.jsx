@@ -114,7 +114,8 @@ export default function Customers() {
   };
   const updateStage = async (c, stage) => {
     try {
-      await api.put(`/customers/${c.id}`, { ...c, stage });
+      // Only the stage: the row on screen may be older than the record, and a full PUT would write its old fields back.
+      await api.put(`/customers/${c.id}`, { stage });
       setRows((p) => p.map((x) => x.id === c.id ? { ...x, stage } : x));
     } catch (e) {
       toast.error(stageErrorMessage(e));
@@ -220,6 +221,13 @@ export default function Customers() {
     cf.setValues(f.columns || {});
     if (!builtin) setBoardView((v.layout || "table") === "board");
   };
+  // The remembered saved view once loaded, or "All …" after the chosen view was deleted.
+  const { toApply, applied } = lv;
+  useEffect(() => {
+    if (!toApply) return;
+    applyView(toApply);
+    applied();
+  }, [toApply]); // eslint-disable-line react-hooks/exhaustive-deps
   // Opening a customer (edit, detailed edit, projects drawer; the customer page does its own) puts it at the top of
   // "Recently viewed".
   const markViewed = lv.markViewed;

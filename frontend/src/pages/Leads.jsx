@@ -371,6 +371,13 @@ export default function Leads() {
     cf.setValues(f.columns || {});
     if (!builtin) setBoardView((v.layout || "table") === "board");
   };
+  // The remembered saved view once loaded, or "All …" after the chosen view was deleted.
+  const { toApply, applied } = lv;
+  useEffect(() => {
+    if (!toApply) return;
+    applyView(toApply);
+    applied();
+  }, [toApply]); // eslint-disable-line react-hooks/exhaustive-deps
   // Opening a lead (timeline panel, edit form, detailed form) puts it at the top of "Recently viewed".
   const markViewed = lv.markViewed;
   useEffect(() => { if (logLead?.id) markViewed(logLead.id); }, [logLead?.id, markViewed]);

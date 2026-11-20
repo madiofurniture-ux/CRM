@@ -90,3 +90,49 @@ test("saves the current filters as a new private view", async () => {
   expect(api.post).toHaveBeenCalledWith("/saved-views", { entity: "leads", name: "Mine", filters: { scope: "all", stage: "New" }, layout: "table", shared: false });
   expect(q(host, "lv-button").textContent).toContain("Mine");
 });
+
+function RestoreHarness({ onApply }) {
+  const lv = useListViews("leads", VIEWS);
+  React.useEffect(() => { if (lv.toApply) { onApply(lv.toApply); lv.applied(); } }, [lv.toApply]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <ListViewPicker objectLabel="Leads" lv={lv} builtins={VIEWS} filters={{ scope: "all" }} layout="table"
+                         dirty={false} onApply={onApply} canShare={false} testid="lv" />;
+}
+
+const mountRestore = async (onApply) => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.startsWith("/saved-views") ? SAVED : [] }));
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<RestoreHarness onApply={onApply} />); });
+  return host;
+};
+
+test("a remembered saved view is replayed once its filters have loaded", async () => {
+  window.localStorage.setItem("madio.filter.leads.listView", '"v1"');
+  const onApply = jest.fn();
+  await mountRestore(onApply);
+  expect(onApply).toHaveBeenCalledTimes(1);
+  expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ id: "v1", filters: { scope: "mine_open", division: "MAP" } }));
+});
+
+test("a remembered view that no longer exists falls back to All and clears the filters", async () => {
+  window.localStorage.setItem("madio.filter.leads.listView", '"gone"');
+  const onApply = jest.fn();
+  const host = await mountRestore(onApply);
+  expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ id: "all" }));
+  expect(q(host, "lv-button").textContent).toContain("All leads");
+});
+
+test("deleting the chosen view goes back to All and clears its filters", async () => {
+  window.localStorage.setItem("madio.filter.leads.listView", '"v1"');
+  api.delete.mockResolvedValue({ data: { ok: true } });
+  const confirm = jest.spyOn(window, "confirm").mockReturnValue(true);
+  const onApply = jest.fn();
+  const host = await mountRestore(onApply);
+  await click(q(host, "lv-controls"));
+  await click(q(host, "lv-delete"));
+  expect(api.delete).toHaveBeenCalledWith("/saved-views/v1");
+  expect(onApply).toHaveBeenLastCalledWith(expect.objectContaining({ id: "all" }));
+  expect(q(host, "lv-button").textContent).toContain("All leads");
+  confirm.mockRestore();
+});

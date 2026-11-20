@@ -118,3 +118,16 @@ def test_recently_viewed_refuses_unknown_lists_and_blank_ids(api):
     assert api.post("/api/recent-views", headers=REP, json={"entity": "leads", "record_id": " "}).status_code == 400
     assert api.get("/api/recent-views?entity=payroll", headers=REP).json() == []
     assert api.post("/api/recent-views", json={"entity": "leads", "record_id": "L1"}).status_code in (401, 403)
+
+
+def test_board_stage_move_sends_only_the_stage_and_keeps_newer_fields(api):
+    # The board (and the table's stage select) PUT {stage} alone, so a row loaded before someone else's edit can't
+    # write its old phone / custom fields back.
+    c = api.post("/api/customers", headers=BOSS, json={"name": "ZZ Board", "phone": "9000000021"})
+    assert c.status_code == 200, c.text
+    cid = c.json()["id"]
+    assert api.put(f"/api/customers/{cid}", headers=BOSS, json={"email": "zz@example.com"}).status_code == 200
+    r = api.put(f"/api/customers/{cid}", headers=BOSS, json={"stage": "Active"})
+    assert r.status_code == 200, r.text
+    got = asyncio.run(api.db.customers.find_one({"id": cid}, {"_id": 0}))
+    assert got["stage"] == "Active" and got["email"] == "zz@example.com" and got["name"] == "ZZ Board"
