@@ -44,7 +44,7 @@ async function openDoc(doc) {
 
 /**
  * Drag-drop attachments/photos for a lead/quote/project/architect/sale record.
- * Mirrors LogTimeline's props: <AttachmentPanel entity="quote" itemId={q.id}/>.
+ * Mirrors the timeline's props: <AttachmentPanel entity="quote" itemId={q.id}/>.
  */
 export default function AttachmentPanel(props) {
   // Files ride the Role's `documents` grant (server.py): without it there is nothing to list or add.

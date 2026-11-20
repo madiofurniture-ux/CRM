@@ -26,8 +26,7 @@ jest.mock("@/components/lightning/LightningShell", () => ({ ObjectTile: () => <s
 jest.mock("@/components/guide/GuideProvider", () => ({ HelpButton: () => null }));
 jest.mock("@/components/StagePath", () => ({ __esModule: true, default: ({ value, onChange }) => <button data-testid="path" onClick={() => onChange("Qualified")}>{value}</button> }));
 jest.mock("@/components/ApprovalBar", () => ({ __esModule: true, default: () => null }));
-jest.mock("@/components/LogTimeline", () => ({ __esModule: true, default: () => <div data-testid="log" /> }));
-jest.mock("@/components/LinkedTasksPanel", () => ({ __esModule: true, default: ({ refId }) => <div data-testid="tasks">{refId}</div> }));
+jest.mock("@/components/ActivityTimeline", () => ({ __esModule: true, default: ({ record }) => <div data-testid="log">{record.id}</div> }));
 jest.mock("@/components/AttachmentPanel", () => ({ __esModule: true, default: () => <div data-testid="files" /> }));
 jest.mock("@/components/products/ShortlistPanel", () => ({ __esModule: true, default: () => <div data-testid="shortlist" /> }));
 jest.mock("@/components/ErrorState", () => ({ __esModule: true, default: ({ title }) => <div data-testid="err">{title}</div> }));
@@ -69,12 +68,11 @@ test("shows the lead's highlights, path, tabs and related lists", async () => {
   expect(hl).toContain("ZZ Rep");
   expect($("[data-testid=lead-hl-followup]").textContent).toContain("overdue");
   expect($("[data-testid=lead-edit]").getAttribute("href")).toBe("/leads?edit=L1&back=1");
-  // Activity is the first tab; the side column has the customer, quotations, tasks and files.
+  // Activity is the first tab (one timeline, tasks included); the side column has the customer, quotations and files.
   expect($("[data-testid=lead-page-tab-activity]").getAttribute("aria-selected")).toBe("true");
-  expect($("[data-testid=log]")).not.toBeNull();
+  expect($("[data-testid=log]").textContent).toBe("L1");
   expect($("[data-testid=lead-side-customer] a").getAttribute("href")).toBe("/customers/pub1");
   expect($("[data-testid=lead-side-quotes]").textContent).toContain("Q-1");
-  expect($("[data-testid=tasks]").textContent).toBe("L1");
   expect($("[data-testid=lead-page-tab-related]").textContent).toContain("2");     // quotes + tasks
 });
 

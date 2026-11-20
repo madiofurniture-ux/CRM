@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
-  Phone, MessageCircle, Pencil, FilePlus2, FolderPlus, FileText, FolderKanban, ListTodo, Paperclip, UserRound, Footprints,
+  Phone, MessageCircle, Pencil, FilePlus2, FolderPlus, FileText, FolderKanban, Paperclip, UserRound, Footprints,
   ShoppingBag, PhoneCall,
 } from "lucide-react";
 import RecordPage, { RelatedCard, RelatedRecords, DetailSection } from "@/components/record/RecordPage";
 import StagePath from "@/components/StagePath";
 import ApprovalBar from "@/components/ApprovalBar";
-import LogTimeline from "@/components/LogTimeline";
+import ActivityTimeline from "@/components/ActivityTimeline";
 import RemarksTimeline from "@/components/RemarksTimeline";
-import LinkedTasksPanel from "@/components/LinkedTasksPanel";
 import AttachmentPanel from "@/components/AttachmentPanel";
 import ShortlistPanel from "@/components/products/ShortlistPanel";
 import { RecordList, Timeline, GROUPS } from "@/components/ContextRecords";
@@ -185,9 +184,9 @@ export default function LeadPage() {
       id: "activity", label: "Activity",
       content: (
         <div className="space-y-5">
-          <LogTimeline
-            entity="lead" itemId={lead.id} entries={lead.log || []}
-            onAppended={(log, rec) => patchLead({ log, ...(rec?.follow_up_date !== undefined ? { follow_up_date: rec.follow_up_date } : {}) })}
+          <ActivityTimeline
+            entity="lead" record={lead}
+            onLogAppended={(log, rec) => patchLead({ log, ...(rec?.follow_up_date !== undefined ? { follow_up_date: rec.follow_up_date } : {}) })}
           />
           <div>
             <h3 className="rec-section-title">History</h3>
@@ -283,9 +282,6 @@ export default function LeadPage() {
         action={canCreate ? <button type="button" className="lx-btn" disabled={!!converting} onClick={() => convert("quote")}>New</button> : null} />}
       {(records.projects || []).length > 0 && <RelatedRecords kind="projects" rows={records.projects} icon={FolderKanban} onViewAll={() => showTab("related")} testid="lead-side-projects" />}
       {(records.sales || []).length > 0 && <RelatedRecords kind="sales" rows={records.sales} icon={ShoppingBag} onViewAll={() => showTab("related")} testid="lead-side-sales" />}
-      <RelatedCard title="Tasks" icon={ListTodo} testid="lead-side-tasks">
-        <LinkedTasksPanel refId={lead.id} refType="lead" entityName={lead.name} />
-      </RelatedCard>
       {(records.calls || []).length > 0 && <RelatedRecords kind="calls" rows={records.calls} icon={PhoneCall} onViewAll={() => showTab("related")} testid="lead-side-calls" />}
       {(records.visitors || []).length > 0 && <RelatedRecords kind="visitors" rows={records.visitors} icon={Footprints} onViewAll={() => showTab("related")} testid="lead-side-visitors" />}
       <RelatedCard title="Files" icon={Paperclip} testid="lead-side-files">

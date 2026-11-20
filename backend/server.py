@@ -69,6 +69,7 @@ import stock_flow as stockflow
 import stock_counts as scx
 import safe_fetch
 import relations as rel
+import activity
 import lifecycle as lc
 import permissions as perm
 import feature_flags as ff
@@ -10326,13 +10327,11 @@ async def project_pnl_export(mask_other: bool = True, user: dict = Depends(get_c
 LOG_ENTITIES = {"lead", "quote", "project"}
 
 
-@api.post("/log/{entity}/{item_id}")
-async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depends(get_current_user)):
+async def _timeline_record(entity: str, item_id: str, user: dict) -> tuple:
+    """The lead / quote / project behind a timeline, opened with the same rights and own/team/participant scope as
+    the record itself (404 outside them, 403 with no right at all). Returns (collection, owned query, record)."""
     if entity not in LOG_ENTITIES:
         raise HTTPException(status_code=404, detail="Unknown log entity")
-    text = str(payload.get("text") or "").strip()
-    if not text:
-        raise HTTPException(status_code=400, detail="text is required")
     collection = tenancy.ENTITY_COLLECTION[entity]
     coll = db[collection]
     owned = tenancy.scope({"id": item_id}, collection, user)
@@ -10340,26 +10339,37 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
     if not record:
         raise HTTPException(status_code=404, detail="Not found")
     if entity == "lead":
-        # The lead timeline writes to the lead: the same view / edit rights and own-or-team scope as the lead itself.
         roles = await _require_permission("leads", "view", user)
         owners = await _scope_owners(user, roles, "leads")
         if (owners is not None and record.get("assigned_to") not in owners) or not _division_ok(record, user, roles, "leads"):
             raise HTTPException(status_code=404, detail="Not found")
-        if payload.get("next_follow_up"):
-            await _require_permission("leads", "edit", user)
     elif entity == "quote":
-        # Same rights and own/team scope as the quote itself; changing its follow-up date or confidence is an edit.
         roles = await _require_permission("quotes", "view", user)
         owners = await _scope_owners(user, roles, "quotes")
         if (owners is not None and record.get("by_user") not in owners) or not _division_ok(record, user, roles, "quotes"):
             raise HTTPException(status_code=404, detail="Not found")
-        if "next_follow_up" in payload or payload.get("confidence_level") not in (None, ""):
-            await _require_permission("quotes", "edit", user)
     elif entity == "project":
-        # Only someone who may open this project (F22 participant scope) writes to its timeline.
+        # Only someone who may open this project (F22 participant scope).
         roles = await _require_permission("projects", "view", user)
         if not await coll.find_one(await _projects_scoped(owned, user, roles), {"_id": 1}):
             raise HTTPException(status_code=404, detail="Not found")
+    return collection, owned, record
+
+
+@api.post("/log/{entity}/{item_id}")
+async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    if entity not in LOG_ENTITIES:
+        raise HTTPException(status_code=404, detail="Unknown log entity")
+    text = str(payload.get("text") or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="text is required")
+    collection, owned, record = await _timeline_record(entity, item_id, user)
+    coll = db[collection]
+    # Writing a follow-up date (and, on a quote, a confidence) changes the record itself: that is an edit.
+    if entity == "lead" and payload.get("next_follow_up"):
+        await _require_permission("leads", "edit", user)
+    if entity == "quote" and ("next_follow_up" in payload or payload.get("confidence_level") not in (None, "")):
+        await _require_permission("quotes", "edit", user)
     rid = str(payload.get("request_id") or "").strip()[:64]
     if rid and any(e.get("rid") == rid for e in record.get("log") or []):
         # the same submission arriving again (a retry): already saved, nothing more to do
@@ -10403,6 +10413,46 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
     if entity == "project":
         return _shape_project(record, user, await _may_see_project_financials(user))
     return record
+
+
+@api.get("/activity/{entity}/{item_id}")
+async def record_activity_timeline(entity: str, item_id: str, user: dict = Depends(get_current_user)):
+    """One activity timeline for a lead / quotation / project (docs/ACTIVITY_TIMELINE.md): its follow-up log,
+    remarks and stage changes, plus the calls, tasks and WhatsApp messages that belong to it. The record opens with
+    its own rights and scope; each other source is included only as far as the caller's Role opens it (calls: calls
+    grant and own/team scope; tasks: tasks grant and personal visibility; WhatsApp: the Inbox grant)."""
+    _, _, record = await _timeline_record(entity, item_id, user)
+    if entity == "lead":
+        record = _lead_out(record, user)        # an older lead's flat `remarks` shows as its first remark
+    rid = record["id"]
+    cid = str(record.get("customer_id") or "")
+    phone = activity.phone_suffix(record.get("phone"))
+    who = [{"customer_id": cid}] if cid else []
+    if phone:
+        who.append({"phone": {"$regex": re.escape(phone) + "$"}})
+    if entity == "lead":
+        call_match = {"$or": [{"lead_id": rid}, *who]}
+    elif entity == "quote":
+        clauses = ([{"lead_id": record["lead_id"]}] if record.get("lead_id") else []) + who
+        call_match = {"$or": clauses} if clauses else None
+    else:   # a project: its own calls, and the customer's calls not filed against another project
+        call_match = {"$or": [{"project_id": rid}] + ([{"project_id": {"$in": [None, ""]}, "$or": who}] if who else [])}
+    task_match = {"$or": [{"ref": rid}, {"project_id": rid}]} if entity == "project" else {"ref": rid}
+    records = await _context_records(lambda key: call_match if key == "calls" else task_match if key == "tasks" else None,
+                                     user)
+    messages: list = []
+    if perm.can(user, await _roles_for(user), "whatsapp", "view"):
+        conv_match = [{f"{entity}_id": rid}] if entity in ("lead", "project") else []
+        conv_match += who
+        if conv_match:
+            convs = await db.whatsapp_conversations.find(
+                tenancy.scope({"$or": conv_match}, "whatsapp_conversations", user), {"_id": 0, "id": 1}).to_list(50)
+            if convs:
+                rows = await db.whatsapp_messages.find(
+                    tenancy.scope({"conversation_id": {"$in": [c["id"] for c in convs]}}, "whatsapp_messages", user),
+                    {"_id": 0, "media_file_url": 0}).sort("created_at", -1).to_list(200)
+                messages = [_whatsapp_message_view(m) for m in rows]
+    return activity.build(record, calls=records.get("calls", []), tasks=records.get("tasks", []), whatsapp=messages)
 
 
 # ---------- CRM → Tally outbox (sales invoices, customer receipts) ----------

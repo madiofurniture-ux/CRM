@@ -19,10 +19,10 @@ hide rules, own / team scope, Role divisions; anything else is 404), its custome
 projects, invoices, vendor POs, tasks (`ref`), calls and walk-ins (`converted_lead_id`) that came from it, each
 only when the person's Role opens that module, plus the activity timeline.
 
-- Tabs: **Activity** (log a follow-up with `LogTimeline`, then the history), **Details** (every field, custom
+- Tabs: **Activity** (the activity timeline, `ActivityTimeline`: notes, calls, tasks, WhatsApp, stage changes; see `docs/ACTIVITY_TIMELINE.md`; then the history), **Details** (every field, custom
   fields, remarks added through the lead's own `PUT`, system dates), **Related** (all linked records and the
   shortlist).
-- Side: Customer, Quotations (with New), Projects, Orders, Tasks (`LinkedTasksPanel`), Calls, Showroom visits, Files.
+- Side: Customer, Quotations (with New), Projects, Orders, Calls, Showroom visits, Files.
 - Actions: Call, WhatsApp, Edit (opens the Leads form via `/leads?edit=<id>&back=1`, which returns here),
   Create quotation, Start project.
 - Old links `/leads?open=<id>` go to the page. The list's name and board cards open it too; the old
