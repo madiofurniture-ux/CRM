@@ -436,6 +436,87 @@ function OneIdPerPerson({ onDone }) {
   );
 }
 
+/** Admin: find and merge duplicates (the same card twice, two cards for one person, two customers for one number:
+ * mostly Tally debtors under another name). Preview with a tick per customer pair, run, undo. docs/CONTACTS.md. */
+function CleanUpDuplicates({ onDone }) {
+  const [preview, setPreview] = useState(null);
+  const [picked, setPicked] = useState({});
+  const [busy, setBusy] = useState(false);
+  const call = async (fn) => {
+    setBusy(true);
+    try { await fn(); }
+    catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't do that"); }
+    finally { setBusy(false); }
+  };
+  const look = () => call(async () => {
+    const { data } = await api.get("/contacts-dedupe", { skipCache: true });
+    setPreview(data);
+    setPicked(Object.fromEntries((data.customers || []).map((g) => [g.key, !!g.suggest])));
+  });
+  const ticked = Object.keys(picked).filter((k) => picked[k]);
+  const apply = () => call(async () => {
+    const { data } = await api.post("/contacts-dedupe", { customer_keys: ticked });
+    toast.success(`${data.customers} customer${data.customers === 1 ? "" : "s"} merged, ${data.copies + data.cards} card${data.copies + data.cards === 1 ? "" : "s"} folded`);
+    setPreview(null); onDone();
+  });
+  const undo = () => call(async () => {
+    await api.post("/contacts-dedupe/undo");
+    toast.success("Last clean-up put back");
+    setPreview(null); onDone();
+  });
+  const cardsTodo = preview ? preview.copies + preview.cards_removed : 0;
+  return (
+    <div className="card p-3 text-sm space-y-2" data-testid="contacts-dedupe">
+      {!preview ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[var(--ink-2)]">Duplicates: the same person on two cards, or one customer twice (often from Tally).</span>
+          <button className="btn-ghost text-sm" onClick={look} disabled={busy} data-testid="contacts-dedupe-preview">{busy ? "Checking…" : "Find duplicates"}</button>
+        </div>
+      ) : (
+        <>
+          <p>
+            <b>{preview.copies}</b> repeated card{preview.copies === 1 ? "" : "s"} and <b>{preview.cards_removed}</b> extra
+            card{preview.cards_removed === 1 ? "" : "s"} for {preview.card_merges} {preview.card_merges === 1 ? "person" : "people"} will be folded into one card each.
+          </p>
+          {preview.customers?.length > 0 && (
+            <div className="space-y-1">
+              <p><b>{preview.customer_groups}</b> phone number{preview.customer_groups === 1 ? " has" : "s have"} more than one customer. Ticked ones are merged into the first:
+                every quotation, order, invoice, payment, project and lead follows, and it takes over the Tally ledger.</p>
+              <ul className="max-h-72 overflow-auto divide-y divide-[var(--line)] border border-[var(--line)] rounded" data-testid="dedupe-groups">
+                {preview.customers.map((g) => (
+                  <li key={g.key} className="p-2 flex items-start gap-2">
+                    <input type="checkbox" className="mt-1" checked={!!picked[g.key]} aria-label={`Merge ${g.keep.name}`}
+                           onChange={(e) => setPicked((p) => ({ ...p, [g.key]: e.target.checked }))} />
+                    <div className="min-w-0">
+                      <div><b>{g.keep.name}</b>{g.keep.code ? ` (${g.keep.code})` : ""} · {g.keep.records} record{g.keep.records === 1 ? "" : "s"} <span className="text-[var(--ink-3)]">kept</span></div>
+                      {g.drop.map((d) => (
+                        <div key={d.id} className="text-[var(--ink-2)]">← {d.name}{d.source === "tally" ? " (Tally)" : ""} · {d.records} record{d.records === 1 ? "" : "s"}</div>
+                      ))}
+                      <div className={`text-xs ${g.suggest ? "text-[var(--ink-3)]" : "text-amber-700"}`}>{g.key} · {g.why}</div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {preview.check?.length > 0 && (
+            <div className="text-xs text-amber-800 bg-amber-50 rounded p-2">
+              Left for you to look at ({preview.check.length}): {preview.check.slice(0, 8).map((x) => `${x.name} (${x.why})`).join("; ")}
+            </div>
+          )}
+          <p className="text-xs text-[var(--ink-3)]">Take a backup first. The last clean-up can be undone exactly.</p>
+          <div className="flex flex-wrap gap-2">
+            <button className="btn-primary text-sm disabled:opacity-50" onClick={apply} disabled={busy || (!cardsTodo && !ticked.length)} data-testid="contacts-dedupe-apply">
+              {busy ? "Working…" : `Clean up${ticked.length ? ` (${ticked.length} customer${ticked.length === 1 ? "" : "s"})` : ""}`}</button>
+            {preview.last_run && <button className="btn-ghost text-sm" onClick={undo} disabled={busy} data-testid="contacts-dedupe-undo">Undo last clean-up</button>}
+            <button className="btn-ghost text-sm" onClick={() => setPreview(null)}>Close</button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export default function Contacts() {
   const { canDo, user } = useAuth();
   const { id } = useParams();
@@ -478,8 +559,9 @@ export default function Contacts() {
           {user?.role === "admin" && (
             // One-off set-up (new people are linked by themselves), so folded away from the everyday list.
             <details className="text-sm" data-testid="contacts-setup-tools">
-              <summary className="cursor-pointer text-xs text-[var(--ink-3)] select-none">Set-up tools (administrator)</summary>
+              <summary className="cursor-pointer text-xs text-[var(--ink-3)] select-none">Set-up and clean-up tools (administrator)</summary>
               <div className="space-y-2 mt-2">
+                <CleanUpDuplicates onDone={load} />
                 <LinkExisting onDone={load} />
                 <OneIdPerPerson onDone={load} />
               </div>

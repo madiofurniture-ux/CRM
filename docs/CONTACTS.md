@@ -79,6 +79,50 @@ Tests: `tests/test_contacts.py` (re-key, links, another company untouched, undo,
 
 Not changed: pickers, quotations, orders, permissions (Contacts still rides the Customers / Architects grants).
 
+## Duplicates
+
+Where they came from:
+
+- **The same card twice.** The Contacts page asks for the counts (`GET /contacts-summary`) and the list
+  (`GET /contacts`) together, and both linked up new customers at once (`_contacts_autolink`), so every customer
+  made outside the Customers screen (the Tally refresh above all) got two cards with the same id.
+- **One customer twice.** The Tally refresh matched a debtor ledger to a customer by GSTIN, then by name. A ledger
+  named differently from the CRM customer ("R K Enterprises" for "Ravi Kumar") with no GSTIN came in as a new
+  customer with the same phone number, and then got its own card.
+
+What stops them now:
+
+- Link-ups and card saves take turns per company (`_CONTACT_LOCKS`, `_tenant_turn`). The link-up plans inside its
+  turn and never inserts an id that is already there.
+- The Tally refresh also matches a debtor by phone (`_tally_customer_by_phone`: the one customer with that number,
+  unless that customer is already tied to a different Tally ledger).
+- `contacts` gets a unique index on (`tenant_id`, `id`) once no copies remain (`_ensure_contact_id_index`, at start-up
+  and after a clean-up).
+- The list shows a stored copy once, even before the clean-up runs.
+
+Cleaning up what is there (admin, Contacts → Set-up and clean-up tools → Find duplicates;
+`GET|POST /contacts-dedupe`, `POST /contacts-dedupe/undo`, `backend/contact_dedupe.py`):
+
+1. **Customers sharing a phone number** are listed with the one to keep first. The kept customer is the CRM one
+   before a Tally one, then the one with more records, then the oldest.
+   - A pair is ticked when one came from Tally or the names agree.
+   - A pair is left unticked when the names differ, or when each customer has its own Tally ledger (a refresh would
+     keep both).
+   - Merging a ticked pair points every record's `customer_id` at the kept customer: quotations, orders, invoices,
+     payments, projects, leads, tasks and the rest.
+   - Attachments, people links, the photo and the Tally ledger row follow too.
+   - The kept customer fills only its empty details from the other, taking over the Tally ledger name, so the next
+     refresh matches it. The other customer is removed.
+2. **Repeated cards** (same id) fold into one.
+3. **Cards for one person** fold into one, carrying every role: cards with the same phone number, or for the same
+   customer after step 1.
+   - The card kept is the one with the customer's id.
+   - Customers and architects pointing at a removed card are moved to the kept one.
+   - Two different customers, architects or vendor contacts on one number are listed for a person to check.
+
+Every change is recorded in `dedupe_runs`: removed records, kept records as they were, and each moved link. **Undo
+last clean-up** puts all of it back exactly, apart from anything saved since. Take a backup first.
+
 ## Later
 
 
