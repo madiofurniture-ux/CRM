@@ -28,6 +28,8 @@ export function codeFromScan(raw) {
 }
 
 /** MRP-basis price for a quantity: the best price break the quantity reaches, else the MRP (GST included). */
+const QUOTE_GST_PCT = 18;     // a new quotation's GST rate (division preset `tax_pct`)
+
 function unitMrp(item, qty) {
   const tiers = (item.price_tiers || []).filter((t) => qty >= Number(t.min_qty || 0)).sort((a, b) => b.min_qty - a.min_qty);
   return Number(tiers[0]?.price ?? item.mrp) || 0;
@@ -137,10 +139,11 @@ export default function StoreWalk() {
   const addManual = ({ item, qty, room: r }) => { setLines((ls) => [...ls, { item, qty, room: r }]); toast.success(`Added ${item.name}`); };
   const setQty = (idx, qty) => setLines((ls) => (qty <= 0 ? ls.filter((_, j) => j !== idx) : ls.map((l, j) => (j === idx ? { ...l, qty } : l))));
   const patch = (idx, p) => setLines((ls) => ls.map((l, j) => (j === idx ? { ...l, ...p } : l)));
-  // Line amounts are before GST, like stock prices; the approximate total adds each line's GST, as the quotation will.
+  // Line amounts are before GST, like stock prices; the approximate total adds GST once on the whole, at the
+  // quotation's own rate (the division's standard 18%), as the quotation will, not at each item's rate.
   const lineMrp = (l) => (l.rate != null && l.rate !== "" ? Number(l.rate) : unitMrp(l.item, l.qty)) * l.qty;
   const pcs = lines.reduce((a, l) => a + l.qty, 0);
-  const approx = lines.reduce((a, l) => a + lineMrp(l) * (1 + (Number(l.item.gst_pct ?? 18) || 0) / 100), 0);
+  const approx = lines.reduce((a, l) => a + lineMrp(l), 0) * (1 + QUOTE_GST_PCT / 100);
 
   const addRoom = () => {
     const name = (window.prompt("Room or area name") || "").trim().slice(0, 40);

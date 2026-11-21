@@ -66,7 +66,10 @@ export function estimateMessage({ client, lines, brand, terms }) {
     return `${i + 1}. ${l.item.name} (${l.item.sku})${dims && !sizeIn(l.item.name, dims) ? `, ${dims}` : ""}: ` +
       `${l.qty} × ${each ? inrFull(each) : "price on request"}` + (each && l.qty > 1 ? ` = ${inrFull(each * l.qty)}` : "");
   });
-  const said = /\bgst\b/i.test(terms || "") ? terms : `prices include GST${terms ? `; ${terms}` : ""}`;
+  // Stock and catalogue prices are before GST; the quotation adds it. A vendor's "GST included" terms text is
+  // never repeated to the customer.
+  const own = /\bgst\b/i.test(terms || "") ? "" : terms;
+  const said = `prices before GST, GST extra${own ? `; ${own}` : ""}`;
   return [
     `Hello${client ? ` ${client}` : ""}, here is your estimate${brand ? ` from ${brand}` : ""}:`,
     ...rows,
