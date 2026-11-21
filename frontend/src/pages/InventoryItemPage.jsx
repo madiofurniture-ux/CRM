@@ -177,9 +177,9 @@ export default function InventoryItemPage() {
             <RelatedCard title="Held by orders" count={orders.length} icon={ShoppingBag} testid="item-orders">
               {orders.length ? (
                 <ul className="divide-y text-sm">
-                  {orders.map((o) => (
-                    <li key={o.sale_id || "none"} className="py-1.5 flex justify-between gap-2">
-                      <span className="truncate">{o.so_no || "Order"}{o.customer_name ? ` · ${o.customer_name}` : ""}</span>
+                  {orders.map((o, i) => (
+                    <li key={o.sale_id || `held-${i}`} className="py-1.5 flex justify-between gap-2">
+                      <span className="truncate">{o.so_no || "A sales order"}{o.customer_name ? ` · ${o.customer_name}` : ""}</span>
                       <span className="font-mono shrink-0">{num(o.qty)}</span>
                     </li>
                   ))}

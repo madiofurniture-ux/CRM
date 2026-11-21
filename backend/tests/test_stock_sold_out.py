@@ -18,6 +18,8 @@ import stock_sold_out as sso  # noqa: E402
 T = server.DEFAULT_TENANT
 ADMIN = {"Authorization": "Bearer " + auth.create_token("a1", "boss", "admin")}
 OTHER = {"Authorization": "Bearer " + auth.create_token("o1", "oc", "admin")}
+STORE = {"Authorization": "Bearer " + auth.create_token("s1", "store", "user")}
+ACTIONS = ("view", "create", "edit", "delete", "approve", "export")
 
 
 def test_not_updated_rule():
@@ -54,7 +56,10 @@ def api(monkeypatch):
     async def seed():
         await db.users.insert_many([
             {"id": "a1", "tenant_id": T, "username": "boss", "name": "Boss", "role": "admin"},
-            {"id": "o1", "tenant_id": "othercorp", "username": "oc", "name": "OC", "role": "admin"}])
+            {"id": "o1", "tenant_id": "othercorp", "username": "oc", "name": "OC", "role": "admin"},
+            {"id": "s1", "tenant_id": T, "username": "store", "name": "Store", "role": "user", "role_id": "r-store"}])
+        await db.roles.insert_one({"id": "r-store", "tenant_id": T, "name": "Store", "permissions": [
+            {"module": "inventory", **{a: a == "view" for a in ACTIONS}, "scope": "all"}]})
         await db.inventory.insert_many([
             {"id": "i1", "tenant_id": T, "sku": "ZZ-1", "name": "ZZ Chair", "qty": 3, "status": "Display",
              "places": [{"location": "Ground Floor", "qty": 1}], "created_at": "2025-01-01T00:00:00Z"},
@@ -143,3 +148,14 @@ def test_item_context(api):
     assert d["orders"][0]["so_no"] == "SO-1" and d["orders"][0]["customer_name"] == "Ravi"
     assert d["last_touched"] == "2025-01-02"
     assert client.get("/api/inventory/i2/context", headers=OTHER).status_code == 404
+
+
+def test_item_context_hides_the_customer_from_stock_only_roles(api):
+    client, db = api
+    # An older hold beyond the page of history shown still counts.
+    asyncio.run(db.stock_movements.insert_many([{"id": f"n{k}", "tenant_id": T, "type": "Adjustment", "product_id": "ZZ-2",
+                                                 "qty": 0, "date": "2025-06-01"} for k in range(250)]))
+    d = client.get("/api/inventory/i2/context", headers=STORE).json()
+    assert d["position"]["reserved"] == 1.0 and d["movement_count"] == 251 and len(d["movements"]) == 200
+    assert d["orders"] == [{"qty": 1.0, "so_no": "", "customer_name": ""}]
+    assert "Ravi" not in str(d)

@@ -8018,21 +8018,41 @@ async def inventory_item_context(item_id: str, user: dict = Depends(get_current_
     if not item:
         raise HTTPException(status_code=404, detail="Not found")
     sku = item.get("sku") or "__none__"
-    moves = await db.stock_movements.find(tenancy.scope({"product_id": sku}, "stock_movements", user), {"_id": 0}) \
-        .sort([("date", -1), ("created_at", -1)]).to_list(500)
+    in_sku = tenancy.scope({"product_id": sku}, "stock_movements", user)
+    moves, total, holds, last = await asyncio.gather(
+        db.stock_movements.find(in_sku, {"_id": 0}).sort([("date", -1), ("created_at", -1)]).limit(200).to_list(200),
+        db.stock_movements.count_documents(in_sku),
+        # Every reservation, not just the latest page of history: an old hold for an open order still counts.
+        db.stock_movements.find({**in_sku, "type": "Reservation"},
+                                {"_id": 0, "qty": 1, "sale_id": 1, "ref_sale_id": 1}).to_list(50000),
+        db.stock_movements.find(in_sku, {"_id": 0, "date": 1}).sort("date", -1).limit(1).to_list(1))
     held: dict = {}
-    for m in moves:
-        if m.get("type") == "Reservation":
-            k = m.get("sale_id") or m.get("ref_sale_id") or ""
-            held[k] = round(held.get(k, 0) + lc.money(m.get("qty")), 3)
-    sales = {s["id"]: s for s in await db.sales.find(tenancy.scope(
-        {"id": {"$in": [k for k in held if k]}}, "sales", user),
-        {"_id": 0, "id": 1, "so_no": 1, "order_no": 1, "customer_name": 1, "status": 1, "date": 1}).to_list(200)}
-    orders = [{"sale_id": k, "qty": q, "so_no": (sales.get(k) or {}).get("so_no") or (sales.get(k) or {}).get("order_no", ""),
-               "customer_name": (sales.get(k) or {}).get("customer_name", ""), "status": (sales.get(k) or {}).get("status", "")}
-              for k, q in held.items() if q > 0]
-    reserved = round(sum(o["qty"] for o in orders), 3)
-    last_move = max((str(m.get("date") or "") for m in moves), default="")
+    for m in holds:
+        k = m.get("sale_id") or m.get("ref_sale_id") or ""
+        held[k] = round(held.get(k, 0) + lc.money(m.get("qty")), 3)
+    held = {k: q for k, q in held.items() if q > 0}
+    reserved = round(sum(held.values()), 3)
+    # Which orders hold it: order number and customer only for those who may open that order (sales grant, own /
+    # team scope, division); everyone else sees the quantity held and nothing that names a customer.
+    sales: dict = {}
+    try:
+        sroles = await _require_permission("sales", "view", user)
+    except HTTPException:
+        sroles = None
+    if sroles is not None and any(held):
+        sq = _merge_visibility({"id": {"$in": [k for k in held if k]}}, _division_clause(user, sroles, "sales"))
+        owners = await _scope_owners(user, sroles, "sales")
+        if owners is not None:
+            sq["by_user"] = {"$in": owners}
+        sales = {s["id"]: s for s in await db.sales.find(tenancy.scope(sq, "sales", user), {
+            "_id": 0, "id": 1, "so_no": 1, "order_no": 1, "customer_name": 1, "status": 1}).to_list(200)}
+    orders = []
+    for k, q in held.items():
+        s = sales.get(k)
+        orders.append({"qty": q, **({"sale_id": k, "so_no": s.get("so_no") or s.get("order_no", ""),
+                                     "customer_name": s.get("customer_name", ""), "status": s.get("status", "")}
+                                    if s else {"so_no": "", "customer_name": ""})})
+    last_move = str((last[0] if last else {}).get("date") or "")
     touched = sso.last_touched(item, last_move)
     see_cost = _can_see_cost_prices(user)
     if not see_cost:
@@ -8042,7 +8062,7 @@ async def inventory_item_context(item_id: str, user: dict = Depends(get_current_
     shaped = redact_inventory(item, user)
     shaped.pop("image_url", None) if str(shaped.get("image_url") or "").startswith("data:") else None
     return {"item": shaped, "position": lc.stock_position(item.get("qty"), reserved), "orders": orders,
-            "movements": moves[:200], "movement_count": len(moves), "last_touched": touched,
+            "movements": moves, "movement_count": total, "last_touched": touched,
             "days_untouched": sso.days_since(touched, sso.today()), "reasons": list(sso.REASONS)}
 
 
