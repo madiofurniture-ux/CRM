@@ -334,6 +334,23 @@ def _age_seconds(at: Optional[str], now: datetime) -> Optional[float]:
     return (now - then).total_seconds()
 
 
+# The connector the website hands out (tools/tally_connector, VERSION there). A heartbeat from an older one shows
+# "update the connector" on Finance → Tally: older ones can't read some of Tally's answers.
+CONNECTOR_VERSION = "2.2"
+
+
+def _version_tuple(text: str) -> tuple:
+    try:
+        return tuple(int(p) for p in str(text).strip().split("."))
+    except ValueError:
+        return ()
+
+
+def connector_outdated(version: str) -> bool:
+    have = _version_tuple(version)
+    return bool(have) and have < _version_tuple(CONNECTOR_VERSION)
+
+
 def live_status(heartbeat: Optional[dict], now: datetime) -> dict:
     """Online / offline from the connector's last heartbeat. The connector counts as online while its heartbeat is
     younger than three of its own intervals (at least three minutes); Tally counts as open when the connector is online
@@ -351,8 +368,9 @@ def live_status(heartbeat: Optional[dict], now: datetime) -> dict:
         "company": _s(tally.get("company"), 120), "companies": [_s(c, 120) for c in (tally.get("companies") or [])][:10],
         "last_heartbeat_at": hb.get("at") or "", "interval_s": interval, "host": _s(hb.get("host"), 60),
         "version": _s(hb.get("version"), 20), "last_sync": hb.get("last_sync") or {},
+        "latest_version": CONNECTOR_VERSION, "outdated": connector_outdated(hb.get("version") or ""),
     }
 
 
 __all__ = ["KINDS", "validate_batch", "tally_date", "name_key", "sku_for", "match_item",
-           "match_customer", "stale", "live_status"]
+           "match_customer", "stale", "live_status", "CONNECTOR_VERSION", "connector_outdated"]

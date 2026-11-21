@@ -162,3 +162,45 @@ def test_one_kind_failing_does_not_stop_the_others(monkeypatch):
                 "debtor_group": "Sundry Debtors"}
     out = tc.refresh(settings)
     assert sent == ["stock_items", "ledgers"] and "line 1, column 9" in out["failed"]["sales_vouchers"]
+
+
+def _answer(monkeypatch, raw: bytes):
+    class Resp:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return raw
+    monkeypatch.setattr(tc.urllib.request, "urlopen", lambda req, timeout=120: Resp())
+    return tc.ask_tally("http://localhost:9000", "<ENVELOPE><HEADER><ID>MadioCrmStock</ID></HEADER></ENVELOPE>")
+
+
+@pytest.mark.parametrize("encode", [
+    lambda t: t.encode("utf-8"),
+    lambda t: b"\xef\xbb\xbf" + t.encode("utf-8"),            # UTF-8 with a byte-order mark
+    lambda t: t.encode("utf-16"),                              # UTF-16 with a byte-order mark
+    lambda t: t.encode("utf-16-le"),                           # UTF-16 without one (TallyPrime's default)
+    lambda t: t.encode("utf-16-be"),
+    lambda t: ("\r\n  " + t + "\r\n\x00").encode("utf-8"),     # blank lines before, junk after
+])
+def test_every_way_tally_encodes_its_answer_is_read(monkeypatch, encode):
+    text = LEDGER_XML.replace("Anita Rao", "Anita Rao ₹ Interiors")
+    led = tc.parse_ledgers(_answer(monkeypatch, encode(text)))[0]
+    assert led["name"] == "Anita Rao ₹ Interiors" and led["closing_balance"] == 18000.0
+
+
+def test_references_to_characters_xml_forbids_are_dropped():
+    raw = "<A><N>Hi &#55357;&#56842; &#x1F; &#4; &#65535; &#8377; &#128512; &#10;</N></A>"
+    assert ET.fromstring(tc.clean_xml(raw)).find("N").text.split(" ") == ["Hi", "", "", "", "", "₹", "😀", "\n"]
+
+
+@pytest.mark.parametrize("raw, said", [(b"", "nothing"), (b"   \r\n", "nothing"),
+                                       (b"Unknown Request, cannot be processed", "Unknown Request")])
+def test_an_answer_that_is_not_xml_says_so(monkeypatch, raw, said):
+    with pytest.raises(RuntimeError, match=rf"MadioCrmStock: Tally sent back .*{said}"):
+        _answer(monkeypatch, raw)
+
+
+def test_the_crm_knows_the_connector_version_it_hands_out():
+    from tally_import import CONNECTOR_VERSION, connector_outdated
+    assert CONNECTOR_VERSION == tc.VERSION
+    assert connector_outdated("2.0") and connector_outdated("2.1")
+    assert not connector_outdated(tc.VERSION) and not connector_outdated("") and not connector_outdated("9.0")

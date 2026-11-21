@@ -165,6 +165,12 @@ export default function TallyConnectorPanel() {
               </span>
             )}
             {status.sync_requested && <span className="text-xs text-[var(--ink-3)]">Refresh asked for…</span>}
+            {live.outdated && (
+              <span className="inline-flex items-center gap-1 text-xs text-[var(--danger)]" data-testid="tally-connector-outdated">
+                <AlertTriangle size={13} /> Connector {live.version} on the Tally computer is out of date (latest {live.latest_version}):
+                press “Set up again” and run the setup on that computer.
+              </span>
+            )}
           </>
         ) : status.stale ? (
           <span className="inline-flex items-center gap-1 text-[var(--danger)]"><AlertTriangle size={14} />
