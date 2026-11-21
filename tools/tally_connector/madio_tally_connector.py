@@ -36,6 +36,7 @@ Settings come from tally_connector.ini next to this file (see the example).
 from __future__ import annotations
 
 import argparse
+import codecs
 import configparser
 import json
 import logging
@@ -50,7 +51,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "2.1"
+VERSION = "2.2"
 HERE = Path(__file__).resolve().parent
 BATCH = 500
 ALL_KINDS = "stock_items,ledgers,sales_vouchers,receipts,vendor_ledgers,purchase_vouchers,cash_bank_ledgers,money_vouchers"
@@ -195,21 +196,52 @@ def purchases_request(company: str, from_date: date, to_date: date) -> str:
         from_date=from_date.strftime("%Y%m%d"), to_date=to_date.strftime("%Y%m%d"))
 
 
-_BAD_REFS = re.compile(r"&#(?:x0*[0-8bcef]|x0*1[0-9a-f]|0*[0-8]|0*1[1-2]|0*1[4-9]|0*2[0-9]|0*3[01]);", re.I)
 _BAD_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-
-
 _NON_XML = re.compile("[\ufffe\uffff\ud800-\udfff]")
+# A numeric character reference (&#4; &#x1F; &#55357;): kept only when it names a character XML allows.
+_NUM_REF = re.compile(r"&#(x[0-9a-fA-F]+|\d+);")
 # An "&" that doesn't start an entity (a company called "M&M" in a narration, typed straight into Tally).
 _BARE_AMP = re.compile(r"&(?!(?:#\d+|#x[0-9a-fA-F]+|[A-Za-z][\w.-]*);)")
 
 
+def _xml_char_ok(code: int) -> bool:
+    return code in (0x9, 0xA, 0xD) or 0x20 <= code <= 0xD7FF or 0xE000 <= code <= 0xFFFD or 0x10000 <= code <= 0x10FFFF
+
+
+def _keep_ref(m: re.Match) -> str:
+    ref = m.group(1)
+    try:
+        code = int(ref[1:], 16) if ref[0] in "xX" else int(ref)
+    except ValueError:
+        return ""
+    return m.group(0) if _xml_char_ok(code) else ""
+
+
+def decode_tally(raw: bytes) -> str:
+    """Tally answers in UTF-8, or UTF-16 (with or without a byte-order mark), depending on its version and settings.
+    Read UTF-16 as UTF-16: taken as UTF-8 it reads as text with a nothing between every letter."""
+    if raw.startswith(codecs.BOM_UTF8):
+        return raw[len(codecs.BOM_UTF8):].decode("utf-8", "replace")
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return raw.decode("utf-16", "replace")
+    head = raw[:200]
+    if len(head) >= 4 and head.count(b"\x00") >= len(head) // 3:     # UTF-16 without a byte-order mark
+        odd_nuls = head[1::2].count(b"\x00")
+        return raw.decode("utf-16-le" if odd_nuls >= head[0::2].count(b"\x00") else "utf-16-be", "replace")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", "replace")                         # Windows text from an older Tally
+
+
 def clean_xml(text: str) -> str:
-    """Make Tally's answer readable XML: drop anything before the first tag (a byte-order mark, stray bytes), control
-    characters and their numeric references, characters XML doesn't allow, and escape a bare "&"."""
-    start = text.find("<")
-    text = text[start:] if start > 0 else text
-    return _BARE_AMP.sub("&amp;", _NON_XML.sub("", _BAD_CHARS.sub("", _BAD_REFS.sub("", text))))
+    """Make Tally's answer readable XML: drop anything before the first tag and after the last one (a byte-order mark,
+    stray bytes), control characters, references to characters XML doesn't allow (&#4;, half an emoji), characters
+    XML doesn't allow, and escape a bare "&"."""
+    start, end = text.find("<"), text.rfind(">")
+    if start >= 0 and end > start:
+        text = text[start:end + 1]
+    return _BARE_AMP.sub("&amp;", _NON_XML.sub("", _BAD_CHARS.sub("", _NUM_REF.sub(_keep_ref, text))))
 
 
 def ask_tally(tally_url: str, body: str, timeout: int = 120) -> ET.Element:
@@ -217,25 +249,24 @@ def ask_tally(tally_url: str, body: str, timeout: int = 120) -> ET.Element:
                                  headers={"Content-Type": "text/xml; charset=utf-8"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read()
-    for enc in ("utf-8", "utf-16", "latin-1"):
-        try:
-            text = raw.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    cleaned = clean_xml(text)
+    what = (re.search(r"<ID>([^<]+)</ID>", body) or [None, "Tally"])[1]
+    cleaned = clean_xml(decode_tally(raw))
+    if "<" not in cleaned:
+        # Not XML at all: an empty answer, or a message such as "Unknown Request" (company closed, Tally busy).
+        said = " ".join(cleaned.split())[:120]
+        raise RuntimeError(f"{what}: Tally sent back " + (f"text instead of XML: {said!r}" if said else "nothing")
+                           + " (is the company open, and nothing else running in Tally?)")
     try:
         root = ET.fromstring(cleaned)
     except ET.ParseError as e:
         # Say which request and show the bad spot, so it can be found in Tally (a ledger or voucher with odd text).
         line, col = getattr(e, "position", (1, 0))
         row = cleaned.splitlines()[line - 1] if cleaned.splitlines() else ""
-        what = (re.search(r"<ID>([^<]+)</ID>", body) or [None, "Tally"])[1]
         raise RuntimeError(f"{what}: Tally's answer isn't readable at line {line}, column {col}: "
                            f"{row[max(0, col - 40):col + 40]!r}") from None
     err = root.find(".//LINEERROR")
     if err is not None and (err.text or "").strip():
-        raise RuntimeError(f"Tally said: {err.text.strip()}")
+        raise RuntimeError(f"{what}: Tally said: {err.text.strip()}")
     return root
 
 

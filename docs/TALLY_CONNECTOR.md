@@ -78,6 +78,18 @@ same folder on the website and in `tools/tally_connector`) stops it and takes
 it out of Startup. If the older *Task Scheduler `--once`* job from the manual
 setup exists, delete it: the live connector replaces it.
 
+The heartbeat carries the connector's version; when it is older than the one the
+website hands out (`tally_import.CONNECTOR_VERSION`, kept equal to `VERSION` in
+`madio_tally_connector.py` by a test) Finance → Tally says so in red. Raise both
+together when the connector changes.
+
+Connector 2.2 reads Tally's answer whatever its encoding (UTF-8, UTF-16 with or
+without a byte-order mark, older Windows text), drops references to characters
+XML forbids (`&#4;`, half an emoji) and text after the last tag, and an empty or
+non-XML answer is reported as such, with the request's name. 2.0 stopped the
+whole refresh with "not well-formed (invalid token): line 1, column 0" on such
+an answer.
+
 The website copy comes from `tools/tally_connector` at every frontend build
 (`frontend/scripts/copy-tally-connector.js`, run by `npm run build`). It is not
 committed twice.
