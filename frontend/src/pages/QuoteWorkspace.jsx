@@ -103,10 +103,11 @@ export default function QuoteWorkspace() {
   // The server sends cost figures only to people allowed to see landing prices.
   const canCost = !!ws.cost_summary;
   const markup = Number(preset.markup) || 0;
-  const showMfg = canCost && markup > 0;
   // The markup a line's MFG rate is multiplied by: its own, else the quotation's (Vendor pricing bar), else the
   // division's (docs/DW_VENDOR_ESTIMATES.md). The server prices it the same way.
   const quoteMarkup = Number(ws.costing?.markup) || markup;
+  // MFG column: whenever a markup applies or a line already carries an MFG rate (a company with no division default).
+  const showMfg = canCost && (quoteMarkup > 0 || (ws.lines || []).some((l) => Number(l.cost_rate) > 0));
   const mk = (l) => Number(l.markup) || quoteMarkup;
   const markupRange = preset.markup_range || [];
   const setLineMarkup = (l, v) => {
