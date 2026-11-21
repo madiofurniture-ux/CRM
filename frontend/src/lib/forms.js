@@ -5,6 +5,9 @@ import { countryCodeKey, validatePhoneForCountry } from "@/lib/phone";
 
 /** The phone fields that carry a country code beside them: the record's main `phone`. */
 export const hasCountryCode = (f) => f.type === "phone" && f.key === "phone";
+/** A lead's Reference is picked from the company's records: it carries `reference_type` / `reference_id` beside it. */
+export const hasReferenceLink = (f) => f.picker === "reference";
+export const REFERENCE_LINK = ["reference_type", "reference_id"];
 
 const NOT_TODAY = new Set(["completion_date"]);
 export const isCustom = (key) => String(key).startsWith("custom:");
@@ -53,6 +56,7 @@ export function initialValues(fields, record = null) {
     if (fields.some((f) => f.key === "surname") && blank(out.surname)) out.surname = split.surname;
   }
   fields.filter(hasCountryCode).forEach((f) => { out[countryCodeKey(f.key)] = record?.[countryCodeKey(f.key)] || "+91"; });
+  if (fields.some(hasReferenceLink)) REFERENCE_LINK.forEach((k) => { out[k] = record?.[k] || ""; });
   if (!record) {
     fields.filter((f) => f.auto).forEach((f) => { out[f.key] = resolveDefault(f, out); });
     // A new record starts with today in every empty date field. (Not a completion date: that would mark new work as finished.)
@@ -116,6 +120,14 @@ export function buildPayload(fields, values, record = null) {
       body[f.key] = phone;
     } else if (blank(phone)) return;
     body[ck] = c;
+  });
+  // The Reference link goes with its text: when either changed (or a new record has a link), all three are sent.
+  fields.filter(hasReferenceLink).forEach((f) => {
+    if (!f.editable && record) return;
+    const linkChanged = REFERENCE_LINK.some((k) => norm(values[k]) !== norm(record?.[k]));
+    if (!linkChanged && !(f.key in body)) return;
+    if (!(f.key in body)) body[f.key] = cast(f, values[f.key]);
+    REFERENCE_LINK.forEach((k) => { body[k] = values[k] || ""; });
   });
   if (Object.keys(custom).length) body.custom_fields = custom;
   return body;

@@ -12,7 +12,7 @@ import {
 export const ITEM_FLAG = {
   projects: SHOW_DELIVERY, dwsurvey: SHOW_DELIVERY, outstanding: SHOW_DELIVERY, service: SHOW_DELIVERY,
   inventory: SHOW_INVENTORY, "stock-ledger": SHOW_INVENTORY, "purchase-orders": SHOW_INVENTORY, "goods-receipts": SHOW_INVENTORY, "stock-counts": SHOW_INVENTORY,
-  "manufacturer-orders": SHOW_INVENTORY, "inv-analytics": SHOW_INVENTORY,
+  "manufacturer-orders": SHOW_INVENTORY, procurement: SHOW_INVENTORY, "inv-analytics": SHOW_INVENTORY,
   "invoice-gen": SHOW_FINANCE, "accounts-home": SHOW_FINANCE, petty: SHOW_FINANCE, cashbook: SHOW_FINANCE, "project-pnl": SHOW_FINANCE,
   "finance-payments": SHOW_FINANCE, expenses: SHOW_FINANCE, pnl: SHOW_FINANCE,
   incentives: SHOW_INCENTIVES, reports: SHOW_REPORTS, executive: SHOW_REPORTS, "record-chain": SHOW_RECORD_CHAIN,
@@ -29,7 +29,7 @@ export const SECTIONS = [
   { id: "sell", label: "Sales", ids: ["leads", "store-walk", "quotes", "quote-followups", "visitors", "calls", "whatsapp",
     "contacts", "customers", "architects", "pipeline", "quote-builder"] },
   { id: "orders", label: "Orders & Delivery", ids: ["sales", "delivery-challans", "projects", "dwsurvey", "service",
-    "manufacturer-orders"] },
+    "procurement", "manufacturer-orders"] },
   { id: "accounts", label: "Accounts", ids: ["accounts-home", "outstanding", "invoice-gen", "finance-payments", "expenses", "cashbook", "pnl",
     "project-pnl", "incentives", "payroll", "petty"] },
   { id: "catalogue", label: "Catalogues & Studio", ids: ["catalogues", "virtual-catalogue", "architect-studio", "vendor-brochures"] },

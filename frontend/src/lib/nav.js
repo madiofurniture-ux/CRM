@@ -6,7 +6,7 @@ import {
   Building2, CalendarDays, Hammer, DoorOpen, Package, BarChart3, ListTodo,
   Users, IndianRupee, AlertTriangle, FileSpreadsheet, PieChart, Fingerprint,
   Layers, Database, Contact, PhoneCall, TrendingUp, Wallet, LineChart, CalendarCheck2, HandCoins,
-  LayoutTemplate, CalendarClock, PackageCheck, Footprints, Landmark, ShoppingCart, Factory, MessageSquare, PhoneOutgoing,
+  LayoutTemplate, CalendarClock, PackageCheck, Footprints, Landmark, ShoppingCart, Factory, ClipboardSignature, MessageSquare, PhoneOutgoing,
   AlarmClock, ClipboardList, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette, Truck, Link2, Compass,
   PartyPopper, MessageCircle, CheckCircle2, Star, RefreshCw,
 } from "lucide-react";
@@ -64,6 +64,8 @@ export const NAV = [
   { app: "stock", id: "goods-receipts", perm: "inventory", to: "/goods-receipts", label: "Goods Receipts", icon: PackageCheck },
   // Stock Counts (docs/STOCK_FLOW.md): count the shelves; stock is corrected once someone else approves.
   { app: "stock", id: "stock-counts", perm: "inventory", to: "/stock-counts", label: "Stock Counts", icon: ClipboardList },
+  // Procurement (docs/VENDOR_RFQ.md): ask vendors to quote, compare, choose one; rides the Vendor Orders grant.
+  { app: "stock", id: "procurement", perm: "manufacturer-orders", to: "/procurement", label: "Procurement", icon: ClipboardSignature },
   { app: "stock", id: "manufacturer-orders", to: "/manufacturer-orders", label: "Vendor Orders", icon: Factory },
   { app: "stock", id: "inv-analytics", to: "/inventory/analytics", label: "Inv. Analytics", icon: BarChart3 },
 

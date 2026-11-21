@@ -6,7 +6,7 @@ import Alert from "@/components/ui/Alert";
 import DynamicForm from "@/components/forms/DynamicForm";
 import useFormConfig from "@/hooks/useFormConfig";
 import api, { formatApiError } from "@/lib/api";
-import { blank, buildPayload, norm, initialValues, problems, resolveDefault } from "@/lib/forms";
+import { blank, buildPayload, norm, initialValues, problems, resolveDefault, REFERENCE_LINK } from "@/lib/forms";
 
 /** Quick Add (no `record`) or Detailed Edit (with `record`) for one module, drawn from the published form. Both save to the module's
  * own API: Quick Add POSTs a new record; Detailed Edit PUTs only the fields that changed, so everything else keeps its stored value. */
@@ -30,7 +30,7 @@ export default function FormDialog({ module, endpoint, record = null, division =
     shownFor.current = record?.id ?? null;
     if (!sameRecord) { setErrors({}); setFailure(""); }
     setValues((prev) => ({ ...initialValues(fields, record),
-      ...(sameRecord ? Object.fromEntries(Object.entries(prev).filter(([k]) => fields.some((f) => f.key === k))) : {}) }));
+      ...(sameRecord ? Object.fromEntries(Object.entries(prev).filter(([k]) => fields.some((f) => f.key === k) || REFERENCE_LINK.includes(k))) : {}) }));
   }, [config, fields, record]);
 
   // Closing with typed-in changes asks first, so a stray Escape or backdrop click cannot throw them away.

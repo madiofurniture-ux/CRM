@@ -19,6 +19,9 @@ workflow entity `vendor_order`.
 | Quote no | `quote_id` (linked when the quote is found) |
 | Cash due / BT due / Paid / % settled / Settlement | worked out on the server |
 
+Several vendors asked to quote first? Use **Procurement** ([VENDOR_RFQ.md](VENDOR_RFQ.md)): only the chosen quote
+becomes a vendor order here, carrying `rfq_id`.
+
 Stages: Quoted → Confirmed → In Production → Ready → Dispatched → Delivered → Installed, and Cancelled (closed,
 lost). Saved workflows gain Ready and Cancelled on read (`tenancy.with_locked_stages`).
 

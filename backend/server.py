@@ -52,6 +52,7 @@ import vendor_catalogue as vcat
 import pictures as picmod
 import po_import
 import vendor_order_import as vo_import
+import vendor_rfq as rfq_mod
 import role_access
 import contacts as contacts_mod
 import contact_dedupe as dedupe
@@ -64,6 +65,7 @@ import sales_dashboard as sdash
 import tenant_cache
 import po_reader
 import data_check
+import visitor_lead
 import staff_import as si
 import attendance_rules as ar
 import work_schedule as ws
@@ -122,7 +124,7 @@ from models import (
     TaskCreate, Task,
     InvoiceCreate, Invoice,
     PurchaseOrderCreate, PurchaseOrder, PO_COMMITTED_STATUSES,
-    ManufacturerOrderCreate, ManufacturerOrder, ManufacturerPayment, VendorPaymentIn,
+    ManufacturerOrderCreate, ManufacturerOrder, ManufacturerPayment, VendorPaymentIn, VendorRfqCreate, VendorRfq,
     manufacturer_order_totals, mask_manufacturer_order, billing_share, manufacturer_paid, manufacturer_settlement,
     MeetCreate, Meet,
     PettyCashCreate, PettyCash,
@@ -3408,6 +3410,44 @@ def _canon_date(value, label: str) -> str:
     return parsed.isoformat()
 
 
+_REFERENCE_COLLECTIONS = {"architect": "architects", "customer": "customers", "contact": "contacts"}
+
+
+async def _shape_lead_reference(doc: dict, existing: dict | None, user: dict) -> None:
+    """Reference = text (`reference`, always kept) + an optional link (`reference_type`, `reference_id`) from the Reference
+    picker. A link must be one of this company's records (else it is dropped and the text stays); a partner is a name
+    only. Typing new text without a link clears the old link. An architect picked while Source is Architect is also the
+    lead's architect (`architect_id`), so architect referrals count as before."""
+    if "reference_type" in doc or "reference_id" in doc:
+        kind = visitor_lead.clean_reference_type(doc.get("reference_type"))
+        rid = str(doc.get("reference_id") or "").strip()[:64]
+        if kind == "partner" or not rid:
+            rid = ""
+        if rid and kind in ("architect", "customer") and not await _may_view_module(f"{kind}s", user):
+            rid = ""                    # a record the person may not open is not looked up (the picker never offers it)
+        if rid and kind == "contact" and not (await _may_view_module("customers", user)
+                                              or await _may_view_module("architects", user)):
+            rid = ""
+        if rid:
+            if kind == "staff":
+                found = await db.users.find_one({"id": rid, "tenant_id": tenancy.tenant_of(user) or "__no_tenant__"},
+                                                {"_id": 0, "name": 1})
+            else:
+                coll = _REFERENCE_COLLECTIONS.get(kind)
+                found = coll and await db[coll].find_one(tenancy.scope({"id": rid}, coll, user), {"_id": 0, "name": 1})
+            if not found:
+                kind, rid = "", ""
+            elif not str(doc.get("reference") or "").strip():
+                doc["reference"] = found.get("name", "")
+        doc["reference_type"], doc["reference_id"] = (kind if (rid or kind == "partner") else ""), rid
+    elif "reference" in doc and existing is not None and existing.get("reference_id") \
+            and str(doc.get("reference") or "").strip() != str(existing.get("reference") or "").strip():
+        doc["reference_type"], doc["reference_id"] = "", ""
+    src = doc.get("source") if "source" in doc else (existing or {}).get("source")
+    if doc.get("reference_type") == "architect" and doc.get("reference_id") and src == "Architect":
+        doc["architect_id"], doc["architect_name"] = doc["reference_id"], str(doc.get("reference") or "").strip()
+
+
 async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
     """Leads are this app's customer-intake record, so this is where phone
     uniqueness is enforced (see _reject_duplicate_phone)."""
@@ -3439,6 +3479,7 @@ async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
     if "source" in doc and doc.get("source") != "Architect":
         doc["architect_id"] = ""
         doc["architect_name"] = ""
+    await _shape_lead_reference(doc, existing, user)
     # Lead.remarks stays a plain string (see LeadBase) — CSV export and the
     # list filter read it. New notes append to remarks_history instead, which
     # is stamped here so a client can't forge an author or a timestamp.
@@ -4019,6 +4060,9 @@ async def _form_master_data(module: str, spec: dict, fields: list, user: dict) -
             values, origin = FORM_FIXED_CHOICES[module][f["key"]](), "fixed"
         if values:
             f.update({"options": values, "type": "select", "options_source": origin})
+        elif module == "lead" and f["key"] == "reference":
+            # A lead's Reference is picked from the company's records (or typed): GET /leads/reference-options.
+            f["picker"] = "reference"
 
 
 @api.get("/forms/{module}/admin")
@@ -6986,6 +7030,8 @@ async def purchase_order_pdf(po_id: str, user: dict = Depends(get_current_user))
 # A Role with no "vendor-orders" row keeps reading its Stock ("inventory") row (permissions.MODULE_FALLBACK), so no
 # one lost or gained access the day it split off.
 VENDOR_ORDERS_MODULE = "vendor-orders"
+# The request whose chosen quote is being turned into a vendor order right now (rfq_award); empty otherwise.
+_AWARDING_RFQ: contextvars.ContextVar = contextvars.ContextVar("awarding_rfq", default="")
 
 
 async def normalize_manufacturer_order(doc: dict, existing: dict | None, user: dict) -> None:
@@ -7042,6 +7088,10 @@ async def normalize_manufacturer_order(doc: dict, existing: dict | None, user: d
         doc["order_code"] = lc.next_manufacturer_order_no(current)
     else:
         doc.pop("order_code", None)  # immutable once raised
+        doc.pop("rfq_id", None)      # set once, by the award that made it
+    if existing is None:
+        # Only the award of that request (rfq_award) links an order to it; a plain create can't claim one.
+        doc["rfq_id"] = _AWARDING_RFQ.get() or ""
 
     # The payment ledger is server-owned on every path through here: seeded
     # empty on create, and left strictly alone on update so an edit can never
@@ -7398,6 +7448,346 @@ async def manufacturer_order_context(order_id: str, mask_other: bool = True,
     timeline = await _timeline({"entity_id": order_id}, user)
     return {"order": shape(order), "vendor": vendor, "project": project, "customer": customer, "quote": quote,
             "sale": sale, "purchase_order": po, "other_orders": [shape(o) for o in others], "timeline": timeline}
+
+
+# ── Vendor quotation requests (RFQ, vendor_rfq.py, docs/VENDOR_RFQ.md) ──
+# Ask several vendors to quote, record each quote, compare, and turn only the chosen one into a vendor order; the
+# others end Lost, Expired, Declined or No response. Rides the Vendor Orders grant (module "vendor-orders"): a quote
+# from a vendor is the same landing price a vendor order carries, and the supplier-name rule applies to it.
+_RFQ_LOCKS: dict = {}
+_RFQ_SERVER_OWNED = ("responses", "status", "awarded_response_id", "manufacturer_order_id", "closed_reason",
+                     "rfq_no", "awarded_at", "awarded_by", "closed_at", "closed_by")
+
+
+def _shape_rfq(item: dict, user: dict) -> dict:
+    out = rfq_mod.shape(item)
+    out.pop("vendor_ids", None)
+    out.pop("copy_quote_lines", None)
+    if not _can_see_vendor_names(user):
+        out["responses"] = [{k: v for k, v in r.items() if k != "vendor_name"} for r in out["responses"]]
+    return out
+
+
+async def _rfq_vendors(ids: list, user: dict) -> list:
+    ids = [str(i) for i in dict.fromkeys(ids or []) if i]
+    if not ids:
+        return []
+    found = await db.vendors.find(tenancy.scope({"id": {"$in": ids}}, "vendors", user),
+                                  {"_id": 0, "id": 1, "name": 1, "code": 1}).to_list(len(ids))
+    if len(found) != len(ids):
+        raise HTTPException(status_code=400, detail="A selected vendor was not found")
+    by_id = {v["id"]: v for v in found}
+    return [by_id[i] for i in ids]
+
+
+async def normalize_vendor_rfq(doc: dict, existing: dict | None, user: dict) -> None:
+    """The request's number, links and lines are checked here; the vendors asked, their quotes, the status and the
+    award are only ever written by the actions below, so a save can never mark a quote accepted or invent one."""
+    vendor_ids = doc.pop("vendor_ids", None) or []
+    copy_lines = bool(doc.pop("copy_quote_lines", False))
+    for k in _RFQ_SERVER_OWNED:
+        doc.pop(k, None)
+    merged = {**(existing or {}), **doc}
+
+    # What it is for: the quotation gives the lead, customer, project and division; a lead its customer and division.
+    if doc.get("quote_id"):
+        quote = await _find_scoped("quotes", {"id": doc["quote_id"]}, user)
+        if not quote:
+            raise HTTPException(status_code=400, detail="Linked quotation not found")
+        for key in ("lead_id", "customer_id", "project_id", "division"):
+            if quote.get(key) and not merged.get(key):
+                doc[key] = merged[key] = quote[key]
+        if not merged.get("client_name") and quote.get("customer"):
+            doc["client_name"] = quote["customer"]
+        if existing is None and copy_lines and not doc.get("lines"):
+            version = int(quote.get("version") or 1)
+            qlines = [ln for ln in await _quote_lines(quote["id"], user) if int(ln.get("version") or 1) == version]
+            doc["lines"] = rfq_mod.lines_from_quote(qlines)
+    if doc.get("lead_id"):
+        lead = await _find_scoped("leads", {"id": doc["lead_id"]}, user)
+        if not lead:
+            raise HTTPException(status_code=400, detail="Linked lead not found")
+        for key in ("customer_id", "division"):
+            if lead.get(key) and not merged.get(key):
+                doc[key] = merged[key] = lead[key]
+        if not merged.get("client_name") and lead.get("name"):
+            doc["client_name"] = lead["name"]
+    for key, coll, label in (("project_id", "projects", "project"), ("sale_id", "sales", "sales order"),
+                             ("customer_id", "customers", "customer")):
+        if doc.get(key) and not await _find_scoped(coll, {"id": doc[key]}, user):
+            raise HTTPException(status_code=400, detail=f"Linked {label} not found")
+
+    for key in ("date", "respond_by", "required_by"):
+        if key in doc:
+            doc[key] = _canon_date(str(doc[key] or "").strip(), key)
+    if "lines" in doc:
+        doc["lines"] = rfq_mod.clean_lines(doc["lines"])
+    for key in ("title", "site_location", "client_name"):
+        if key in doc:
+            doc[key] = str(doc[key] or "").strip()[:300]
+    for key in ("description", "notes"):
+        if key in doc:
+            doc[key] = str(doc[key] or "").strip()[:4000]
+
+    if existing is None:
+        if not doc.get("title"):
+            raise HTTPException(status_code=400, detail="Give the request a title")
+        doc["date"] = doc.get("date") or lc.today_iso()
+        doc["by_user"] = doc.get("by_user") or user.get("name", "")
+        current = await db.vendor_rfqs.find(tenancy.scope({}, "vendor_rfqs", user),
+                                            {"rfq_no": 1, "_id": 0}).to_list(20000)
+        doc["rfq_no"] = rfq_mod.next_rfq_no(current)
+        vendors = await _rfq_vendors(vendor_ids, user)
+        if len(vendors) > rfq_mod.MAX_VENDORS:
+            raise HTTPException(status_code=400, detail=f"Ask at most {rfq_mod.MAX_VENDORS} vendors on one request")
+        doc["responses"] = [rfq_mod.new_response(v) for v in vendors]
+        doc["status"] = rfq_mod.request_status(doc)
+        doc["awarded_response_id"] = doc["manufacturer_order_id"] = doc["closed_reason"] = ""
+    else:
+        if existing.get("status") in rfq_mod.FINAL and set(doc) - {"notes"}:
+            raise HTTPException(status_code=409, detail=f"This request is {existing['status'].lower()}: only its "
+                                                        f"notes can still change")
+        if "title" in doc and not doc["title"]:
+            raise HTTPException(status_code=400, detail="Give the request a title")
+        if "lines" in doc and any(r.get("rates") for r in existing.get("responses") or []):
+            # A vendor quoted against these lines: dropping one would orphan their rate for it.
+            kept = {ln["id"] for ln in doc["lines"]}
+            gone = [ln for ln in existing.get("lines") or [] if ln["id"] not in kept
+                    and any(ln["id"] in (r.get("rates") or {}) for r in existing.get("responses") or [])]
+            if gone:
+                raise HTTPException(status_code=409, detail="A vendor has quoted a rate for a line you removed. "
+                                                            "Clear that rate first, or keep the line.")
+            # A changed quantity changes what each per-line quote comes to: work their totals out again.
+            doc["responses"] = [{**r, **rfq_mod.response_money(doc["lines"], r)} if r.get("rates") else r
+                                for r in existing.get("responses") or []]
+
+
+async def _rfq_delete_guard(existing: dict, user: dict) -> None:
+    """An awarded request is the record of why its vendor order went to that vendor: it stays."""
+    if existing.get("status") == rfq_mod.AWARDED:
+        raise HTTPException(status_code=409, detail="This request made a vendor order, so it can't be deleted")
+
+
+_rfq_crud = make_crud(api, "vendor-rfqs", "vendor_rfqs", VendorRfqCreate, VendorRfq,
+                      module=VENDOR_ORDERS_MODULE, owner_field="by_user", entity="vendor_rfq",
+                      normalize=normalize_vendor_rfq, redact=_shape_rfq, delete_guard=_rfq_delete_guard,
+                      list_filters=("division", "status", "quote_id", "lead_id", "project_id", "customer_id"))
+
+
+async def _rfq_or_404(rfq_id: str, user: dict, action: str = "view") -> tuple:
+    """The request with the same rights and scope as the list (404 outside them)."""
+    roles = await _require_permission(VENDOR_ORDERS_MODULE, action, user)
+    owned = tenancy.scope({"id": rfq_id}, "vendor_rfqs", user)
+    rfq = await db.vendor_rfqs.find_one(owned, {"_id": 0})
+    owners = await _scope_owners(user, roles, VENDOR_ORDERS_MODULE)
+    if not rfq or (owners is not None and rfq.get("by_user") not in owners) \
+            or not _division_ok(rfq, user, roles, VENDOR_ORDERS_MODULE):
+        raise HTTPException(status_code=404, detail="Quotation request not found")
+    return rfq, owned, roles
+
+
+def _rfq_response(rfq: dict, response_id: str) -> dict:
+    r = next((r for r in rfq.get("responses") or [] if r.get("id") == response_id), None)
+    if not r:
+        raise HTTPException(status_code=404, detail="That vendor isn't on this request")
+    return r
+
+
+def _rfq_open(rfq: dict) -> None:
+    if rfq.get("status") in rfq_mod.FINAL:
+        raise HTTPException(status_code=409, detail=f"This request is already {rfq['status'].lower()}")
+
+
+async def _rfq_save(rfq: dict, owned: dict, responses: list, user: dict, action: str, note: str = "",
+                    extra: dict | None = None) -> dict:
+    updates = {"responses": responses, "updated_at": now_iso(), **(extra or {})}
+    updates["status"] = rfq_mod.request_status({**rfq, **updates})
+    await db.vendor_rfqs.update_one(tenancy.scope({"id": rfq["id"]}, "vendor_rfqs", user), {"$set": updates})
+    await record_activity("vendor_rfq", rfq["id"], action, user, note=note)
+    return _shape_rfq({**rfq, **updates}, user)
+
+
+@api.post("/vendor-rfqs/{rfq_id}/vendors")
+async def rfq_add_vendors(rfq_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Ask more vendors on an open request. A vendor already on it is not added twice."""
+    async with _tenant_turn(_RFQ_LOCKS, user):
+        rfq, owned, _ = await _rfq_or_404(rfq_id, user, "edit")
+        _rfq_open(rfq)
+        have = {r["vendor_id"] for r in rfq.get("responses") or []}
+        vendors = [v for v in await _rfq_vendors(payload.get("vendor_ids") or [], user) if v["id"] not in have]
+        responses = list(rfq.get("responses") or []) + [rfq_mod.new_response(v) for v in vendors]
+        if len(responses) > rfq_mod.MAX_VENDORS:
+            raise HTTPException(status_code=400, detail=f"Ask at most {rfq_mod.MAX_VENDORS} vendors on one request")
+        return await _rfq_save(rfq, owned, responses, user, "add_vendors",
+                               ", ".join(v.get("code", "") for v in vendors))
+
+
+@api.delete("/vendor-rfqs/{rfq_id}/vendors/{response_id}")
+async def rfq_remove_vendor(rfq_id: str, response_id: str, user: dict = Depends(get_current_user)):
+    """Take a vendor off before they have quoted. Once a quote is in it stays, to be won, lost or declined."""
+    async with _tenant_turn(_RFQ_LOCKS, user):
+        rfq, owned, _ = await _rfq_or_404(rfq_id, user, "edit")
+        _rfq_open(rfq)
+        r = _rfq_response(rfq, response_id)
+        if r.get("status") not in (rfq_mod.NOT_SENT, rfq_mod.REQUESTED):
+            raise HTTPException(status_code=409, detail="This vendor has answered: mark their quote declined or "
+                                                        "lost instead of removing it")
+        responses = [x for x in rfq["responses"] if x["id"] != response_id]
+        return await _rfq_save(rfq, owned, responses, user, "remove_vendor", r.get("vendor_code", ""))
+
+
+@api.post("/vendor-rfqs/{rfq_id}/vendors/{response_id}/sent")
+async def rfq_mark_sent(rfq_id: str, response_id: str, payload: dict | None = None,
+                        user: dict = Depends(get_current_user)):
+    """The request went to this vendor (WhatsApp, a call, by hand): their quote is now awaited."""
+    async with _tenant_turn(_RFQ_LOCKS, user):
+        rfq, owned, _ = await _rfq_or_404(rfq_id, user, "edit")
+        _rfq_open(rfq)
+        _rfq_response(rfq, response_id)
+        via = str((payload or {}).get("via") or "WhatsApp")[:30]
+        responses = []
+        for r in rfq["responses"]:
+            if r["id"] == response_id:
+                r = {**r, "sent_at": now_iso(), "sent_by": user.get("name", ""), "sent_via": via}
+                if r.get("status") == rfq_mod.NOT_SENT:
+                    r["status"] = rfq_mod.REQUESTED
+            responses.append(r)
+        return await _rfq_save(rfq, owned, responses, user, "sent", f"{via}")
+
+
+@api.put("/vendor-rfqs/{rfq_id}/vendors/{response_id}/quote")
+async def rfq_record_quote(rfq_id: str, response_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Record (or correct) what a vendor quoted: a rate per line or one amount, GST and billing, their quote number,
+    validity, lead time and terms. The totals are worked out here."""
+    async with _tenant_turn(_RFQ_LOCKS, user):
+        rfq, owned, _ = await _rfq_or_404(rfq_id, user, "edit")
+        _rfq_open(rfq)
+        _rfq_response(rfq, response_id)
+        figures = rfq_mod.response_money(rfq.get("lines") or [], payload)
+        if figures["actual_amount"] <= 0:
+            raise HTTPException(status_code=400, detail="Enter the vendor's rates or their total before GST")
+        try:
+            lead_days = int(payload.get("lead_time_days") or 0)
+        except (TypeError, ValueError):
+            lead_days = 0
+        details = {
+            **figures, "status": rfq_mod.RECEIVED, "received_at": now_iso(), "recorded_by": user.get("name", ""),
+            "vendor_ref": str(payload.get("vendor_ref") or "").strip()[:80],
+            "quote_date": _canon_date(str(payload["quote_date"]).strip(), "quote_date")
+            if payload.get("quote_date") else lc.today_iso(),
+            "valid_until": _canon_date(str(payload["valid_until"]).strip(), "valid_until")
+            if payload.get("valid_until") else "",
+            "lead_time_days": max(0, min(lead_days, 730)),
+            "terms": str(payload.get("terms") or "").strip()[:2000],
+            "notes": str(payload.get("notes") or "").strip()[:2000],
+            "decline_reason": "",
+        }
+        responses = [{**r, **details} if r["id"] == response_id else r for r in rfq["responses"]]
+        return await _rfq_save(rfq, owned, responses, user, "quote_received",
+                               f"{_rfq_response(rfq, response_id).get('vendor_code', '')}: {figures['final_total']}")
+
+
+@api.post("/vendor-rfqs/{rfq_id}/vendors/{response_id}/decline")
+async def rfq_decline(rfq_id: str, response_id: str, payload: dict | None = None,
+                      user: dict = Depends(get_current_user)):
+    """The vendor won't quote (or their quote is ruled out before the decision)."""
+    async with _tenant_turn(_RFQ_LOCKS, user):
+        rfq, owned, _ = await _rfq_or_404(rfq_id, user, "edit")
+        _rfq_open(rfq)
+        r = _rfq_response(rfq, response_id)
+        reason = str((payload or {}).get("reason") or "").strip()[:300]
+        responses = [{**x, "status": rfq_mod.DECLINED, "decline_reason": reason, "decided_at": lc.today_iso()}
+                     if x["id"] == response_id else x for x in rfq["responses"]]
+        return await _rfq_save(rfq, owned, responses, user, "declined", f"{r.get('vendor_code', '')} {reason}".strip())
+
+
+@api.post("/vendor-rfqs/{rfq_id}/award")
+async def rfq_award(rfq_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Choose one vendor's quote: it becomes a vendor order (through the normal create, so numbering, money and links
+    follow the same rules), it reads Accepted, and every other response is closed (Lost / Expired / No response;
+    Declined stays). Once only: a second award, or one racing it, is refused."""
+    await _require_permission(VENDOR_ORDERS_MODULE, "create", user)
+    create = next(rt.endpoint for rt in api.routes
+                  if getattr(rt, "path", "") == "/api/manufacturer-orders" and "POST" in getattr(rt, "methods", ()))
+    async with _tenant_turn(_RFQ_LOCKS, user):
+        rfq, owned, _ = await _rfq_or_404(rfq_id, user, "edit")
+        _rfq_open(rfq)
+        r = _rfq_response(rfq, str(payload.get("response_id") or ""))
+        if r.get("status") != rfq_mod.RECEIVED:
+            raise HTTPException(status_code=409, detail="Only a quote that has come in can be chosen")
+        if rfq_mod.is_expired(r) and not payload.get("accept_expired"):
+            raise HTTPException(status_code=409, detail="This quote's validity has run out. Confirm the vendor "
+                                                        "still holds it, then choose it again.")
+        token = _AWARDING_RFQ.set(rfq["id"])
+        try:
+            order = await create(ManufacturerOrderCreate(**rfq_mod.order_payload(rfq, r, extra=payload)), user=user)
+        finally:
+            _AWARDING_RFQ.reset(token)
+        responses = [{**x, "manufacturer_order_id": order["id"]} if x["id"] == r["id"] else x
+                     for x in rfq_mod.close_responses(rfq["responses"], r["id"])]
+        out = await _rfq_save(rfq, owned, responses, user, "award", f"{r.get('vendor_code', '')} → "
+                              f"{order.get('order_code', '')}", extra={
+                                  "status": rfq_mod.AWARDED, "awarded_response_id": r["id"],
+                                  "manufacturer_order_id": order["id"], "awarded_at": now_iso(),
+                                  "awarded_by": user.get("name", "")})
+    return {"rfq": out, "order": {"id": order["id"], "order_code": order.get("order_code", "")}}
+
+
+@api.post("/vendor-rfqs/{rfq_id}/close")
+async def rfq_close(rfq_id: str, payload: dict | None = None, user: dict = Depends(get_current_user)):
+    """Close without an order (the customer went elsewhere, the job was dropped): every quote is Lost or Expired and
+    vendors who never answered No response."""
+    async with _tenant_turn(_RFQ_LOCKS, user):
+        rfq, owned, _ = await _rfq_or_404(rfq_id, user, "edit")
+        _rfq_open(rfq)
+        reason = str((payload or {}).get("reason") or "").strip()[:300]
+        return await _rfq_save(rfq, owned, rfq_mod.close_responses(rfq.get("responses") or [], None), user,
+                               "close", reason, extra={"status": rfq_mod.CLOSED, "closed_reason": reason,
+                                                       "closed_at": now_iso(), "closed_by": user.get("name", "")})
+
+
+@api.get("/vendor-rfqs/{rfq_id}/context")
+async def vendor_rfq_context(rfq_id: str, user: dict = Depends(get_current_user)):
+    """The request's record page: the request, the comparison, each vendor's phone (to send it on WhatsApp) and the
+    message to send, the lead / quotation / project / customer / vendor order it is tied to (each only with that
+    module's view grant), and its history."""
+    rfq, _, roles = await _rfq_or_404(rfq_id, user)
+
+    def can(module):
+        return perm.can(user, roles, module, "view")
+
+    async def one(coll, rid, fields, module):
+        if not rid or not can(module):
+            return None
+        return await db[coll].find_one(tenancy.scope({"id": rid}, coll, user), {"_id": 0, **{f: 1 for f in fields}})
+
+    vendor_ids = [r["vendor_id"] for r in rfq.get("responses") or []]
+    lead, quote, project, customer, order, vendors, company = await asyncio.gather(
+        one("leads", rfq.get("lead_id"), ("id", "lead_id", "name", "stage", "division"), "leads"),
+        one("quotes", rfq.get("quote_id"), ("id", "quote_no", "display_no", "stage", "grand_total", "customer",
+                                             "division", "date"), "quotes"),
+        one("projects", rfq.get("project_id"), ("id", "project_no", "customer", "stage"), "projects"),
+        one("customers", rfq.get("customer_id"), ("id", "public_id", "code", "name", "phone"), "customers"),
+        db.manufacturer_orders.find_one(tenancy.scope({"id": rfq.get("manufacturer_order_id") or "__none__"},
+                                                      "manufacturer_orders", user),
+                                        {"_id": 0, "id": 1, "order_code": 1, "status": 1, "final_total": 1}),
+        db.vendors.find(tenancy.scope({"id": {"$in": vendor_ids}}, "vendors", user),
+                        {"_id": 0, "id": 1, "code": 1, "name": 1, "phone": 1, "contact_person": 1,
+                         "vendor_type": 1}).to_list(len(vendor_ids) or 1),
+        db.tenants.find_one({"id": tenancy.tenant_of(user)}, {"_id": 0, "name": 1}),
+    )
+    names = _can_see_vendor_names(user)
+    contacts = {v["id"]: {k: v.get(k) for k in ("code", "phone", "contact_person", "vendor_type")}
+                | ({"name": v.get("name")} if names or v.get("vendor_type") == "Applicator" else {})
+                for v in vendors}
+    shaped = _shape_rfq(rfq, user)
+    comparison = rfq_mod.compare(rfq)
+    if not names:
+        comparison["vendors"] = [{k: v for k, v in x.items() if k != "vendor_name"} for x in comparison["vendors"]]
+    return {"rfq": shaped, "comparison": comparison, "vendors": contacts,
+            "message": rfq_mod.message_text(rfq, (company or {}).get("name", "")),
+            "lead": lead, "quote": quote, "project": project, "customer": customer, "order": order,
+            "timeline": await _timeline({"entity_id": rfq_id}, user)}
 
 
 # ── Stock: one place that books a movement and keeps the item's qty in step ──
@@ -16289,6 +16679,68 @@ async def customer_resolver(q: str = "", user: dict = Depends(get_current_user))
     return out
 
 
+@api.get("/leads/reference-options")
+async def lead_reference_options(q: str = "", user: dict = Depends(get_current_user)):
+    """The Reference picker on the lead forms: who referred them, from the company's own records: referral partners
+    (the walk-in book's "Referred by", e.g. Navaki), architects, customers, staff and contacts marked as referrers.
+    Architects / customers / contacts only for a Role that may view them. Up to 8 of each, matching `q` by name."""
+    await _require_permission("leads", "view", user)
+    text = str(q or "").strip()[:60]
+    rx = {"$regex": re.escape(text), "$options": "i"} if text else None
+    n = 8
+
+    def named(extra: Optional[dict] = None) -> dict:
+        out = dict(extra or {})
+        if rx:
+            out["name"] = rx
+        return out
+
+    async def partners() -> list:
+        names: dict = {}
+        for coll, field, query in (("visitors", "referred_by", {}), ("leads", "reference", {"reference_type": "partner"})):
+            for v in await db[coll].distinct(field, tenancy.scope(query, coll, user)):
+                v = str(v or "").strip()
+                if v and (not text or text.lower() in v.lower()):
+                    names.setdefault(v.lower(), v)
+        return [{"type": "partner", "id": "", "name": v, "detail": "Referral partner"}
+                for v in sorted(names.values(), key=str.lower)[:n]]
+
+    async def architects() -> list:
+        if not await _may_view_module("architects", user):
+            return []
+        query = {"$or": [{"name": rx}, {"firm": rx}]} if rx else {}
+        rows = await db.architects.find(tenancy.scope(query, "architects", user),
+                                        {"_id": 0, "id": 1, "name": 1, "firm": 1}).sort("name", 1).to_list(n)
+        return [{"type": "architect", "id": r["id"], "name": r.get("name", ""), "detail": r.get("firm") or "Architect"}
+                for r in rows if r.get("name")]
+
+    async def customers() -> list:
+        if not text or not await _may_view_module("customers", user):
+            return []                       # customers only when searched: a long list is no help
+        rows = await db.customers.find(tenancy.scope(named(), "customers", user),
+                                       {"_id": 0, "id": 1, "name": 1, "code": 1}).sort("name", 1).to_list(n)
+        return [{"type": "customer", "id": r["id"], "name": r.get("name", ""), "detail": r.get("code") or "Customer"}
+                for r in rows if r.get("name")]
+
+    async def staff() -> list:
+        query = named({"tenant_id": tenancy.tenant_of(user) or "__no_tenant__", "active": {"$ne": False},
+                       "shared_login": {"$ne": True}})
+        rows = await db.users.find(query, {"_id": 0, "id": 1, "name": 1}).sort("name", 1).to_list(n)
+        return [{"type": "staff", "id": r["id"], "name": r.get("name", ""), "detail": "Staff"}
+                for r in rows if r.get("name")]
+
+    async def referrers() -> list:
+        if not (await _may_view_module("customers", user) or await _may_view_module("architects", user)):
+            return []
+        rows = await db.contacts.find(tenancy.scope(named({"roles": "referrer"}), "contacts", user),
+                                      {"_id": 0, "id": 1, "name": 1, "referrer_note": 1}).sort("name", 1).to_list(n)
+        return [{"type": "contact", "id": r["id"], "name": r.get("name", ""), "detail": r.get("referrer_note") or "Referrer"}
+                for r in rows if r.get("name")]
+
+    groups = await asyncio.gather(partners(), architects(), customers(), staff(), referrers())
+    return [row for g in groups for row in g]
+
+
 @api.get("/leads/phone-lookup")
 async def lead_phone_lookup(phone: str = "", country_code: str = "+91", exclude_id: str = "",
                             user: dict = Depends(get_current_user)):
@@ -18336,10 +18788,14 @@ async def journey(phone: str, user: dict = Depends(get_current_user)):
 
 
 def _visitor_divisions(visitor: dict) -> list:
-    out = [d for d in visitor.get("divisions") or [] if d]
-    if not out and visitor.get("division"):
-        out = [visitor["division"]]
-    return out
+    return visitor_lead.divisions(visitor)
+
+
+def _safe_date(value) -> str:
+    try:
+        return _canon_date(value, "date")
+    except HTTPException:
+        return ""
 
 
 @api.post("/convert/visitor-to-lead/{visitor_id}")
@@ -18375,28 +18831,27 @@ async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user
             existing["shortlist"] = (existing.get("shortlist") or []) + more
             await db.leads.update_one(tenancy.scope({"id": existing["id"]}, "leads", user),
                                       {"$set": {"shortlist": existing["shortlist"]}})
+        # The walk-in's details fill what the existing lead is missing (location, requirement, reference …); a value the
+        # lead already has is never changed.
+        fills = visitor_lead.blank_fills(existing, visitor, lc.today_iso())
+        if "remarks_history" in fills:
+            fills["remarks_history"] = _shape_remark_history(fills["remarks_history"], user)
+        if not existing.get("visitor_id"):
+            fills["visitor_id"] = visitor_id
+        if fills:
+            existing.update(fills)
+            await db.leads.update_one(tenancy.scope({"id": existing["id"]}, "leads", user), {"$set": fills})
         return existing
-    has_architect = bool(visitor.get("reference_id"))
+    # Everything the walk-in told us comes along (visitor_lead.lead_fields): name split, phone and its country code, the
+    # walk-in date as the enquiry date, location, source, who referred them (architect / partner link), requirement,
+    # who attended them, budget, notes, shortlist and every division wanted.
     lead = {
         "id": new_id(), "created_at": now_iso(),
-        "date": lc.today_iso(), "name": visitor.get("name", ""), "phone": phone,
-        # A visitor logged with a real Source carries it straight through; "Architect" still wins when
-        # one is linked (the Lead screen's own Architect-source flow expects it). Older visitors (logged
-        # before Source existed) fall back to the prior heuristic: reference text, else "Walk-in".
-        "source": "Architect" if has_architect else (visitor.get("source", "") or visitor.get("reference", "") or "Walk-in"),
-        "architect_id": visitor.get("reference_id", "") if has_architect else "",
-        "architect_name": visitor.get("reference", "") if has_architect else "",
-        "stage": "New", "follow_up_date": "",
-        "remarks": visitor.get("requirement", ""),
-        "assigned_to": visitor.get("attend_person", ""),
-        "assigned_to_id": visitor.get("attend_person_id", ""),
-        "value": visitor.get("ticket_value", 0),
-        "visitor_id": visitor_id, "customer_id": visitor.get("customer_id", ""),
-        "shortlist": list(visitor.get("shortlist") or []),
-        # Every division the walk-in wants comes along; the first is the lead's main division.
-        "divisions": _visitor_divisions(visitor),
-        "division": (_visitor_divisions(visitor) or [""])[0],
+        **visitor_lead.lead_fields(visitor, lc.today_iso()),
+        "stage": "New", "follow_up_date": "", "visitor_id": visitor_id,
     }
+    lead["date"] = _safe_date(lead["date"]) or lc.today_iso()
+    lead["remarks_history"] = _shape_remark_history(lead["remarks_history"], user)
     await _link("leads", lead, user)
     stamp_fy(lead, "leads")
     tenancy.stamp(lead, "leads", user)
@@ -18603,7 +19058,7 @@ DOCUMENT_ENTITY_COLLECTION = {
     "architect": "architects", "sale": "sales",
     "customer": "customers", "service_ticket": "service_tickets",
     "site_survey": "site_surveys", "dw_survey": "dw_surveys", "payment": "payments",
-    "purchase_order": "purchase_orders", "vendor_order": "manufacturer_orders",
+    "purchase_order": "purchase_orders", "vendor_order": "manufacturer_orders", "vendor_rfq": "vendor_rfqs",
 }
 DOCUMENT_CATEGORIES = ["Quotation", "Invoice", "Drawing", "Measurement", "Site Photo",
                        "Customer Reference", "PO", "Payment Proof", "Warranty",
@@ -18616,10 +19071,11 @@ DOCUMENT_ENTITY_MODULES = {
     "lead": ("leads",), "quote": ("quotes",), "project": ("projects",), "architect": ("architects",),
     "sale": ("sales",), "customer": ("customers",), "service_ticket": ("projects",),
     "site_survey": ("projects",), "dw_survey": ("quotes",), "payment": RECEIPT_MODULES,
-    "purchase_order": ("inventory",), "vendor_order": ("vendor-orders",),
+    "purchase_order": ("inventory",), "vendor_order": ("vendor-orders",), "vendor_rfq": ("vendor-orders",),
 }
 DOCUMENT_ENTITY_OWNER = {"lead": ("leads", "assigned_to"), "quote": ("quotes", "by_user"), "sale": ("sales", "by_user"),
-                         "purchase_order": ("inventory", "by_user"), "vendor_order": ("vendor-orders", "by_user")}
+                         "purchase_order": ("inventory", "by_user"), "vendor_order": ("vendor-orders", "by_user"),
+                         "vendor_rfq": ("vendor-orders", "by_user")}
 
 # Only these are shown in the browser; anything else is handed over as a download. The
 # type a file was uploaded with is the uploader's word, and a page the app opens on its
@@ -21339,7 +21795,7 @@ class DataCheckFix(BaseModel):
 async def admin_data_check_fix(payload: DataCheckFix, user: dict = Depends(require_admin)):
     """Fill the empty links (never overwrites one); returns what was done and the report afterwards."""
     done = await data_check.fix(db, user, payload.create_architects)
-    n = done["architects_created"] + sum(done["customer_links"].values()) + sum(done["architect_links"].values())
+    n = done["architects_created"] + sum(done["customer_links"].values()) + sum(done["architect_links"].values()) + done["leads_filled_from_walk_ins"]
     await _audit("data_check_fix", user, f"Data check: {n} change(s) — {done}")
     return {"done": done, "report": await data_check.report(db, user)}
 

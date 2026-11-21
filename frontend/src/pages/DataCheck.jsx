@@ -56,6 +56,7 @@ export default function DataCheck() {
                 {[...Object.entries(done.customer_links || {}), ...Object.entries(done.architect_links || {}).map(([k, v]) => [`${k} linked to an architect`, v])]
                   .map(([k, v]) => `${v} ${k}`).join(" · ") || "Nothing needed linking."}
                 {done.architects_created ? ` · ${done.architects_created} architect card(s) added` : ""}
+                {done.leads_filled_from_walk_ins ? ` · ${done.leads_filled_from_walk_ins} lead(s) filled from their walk-in` : ""}
                 {done.architects_skipped?.length ? (
                   <div className="mt-1 text-amber-900" data-testid="data-check-skipped">
                     Not added (would be a duplicate): {done.architects_skipped.map((x) => `${x.name} (${x.why})`).join(" · ")}
@@ -75,6 +76,16 @@ export default function DataCheck() {
               <Stat label="Projects with their architect" value={`${s.projects.with_architect} / ${s.projects.total}`}
                 sub={s.projects.architect_linkable ? `${s.projects.architect_linkable} more can be linked` : "nothing more to link"} />
             </div>
+
+            <Section title={`Leads missing what their walk-in told us (${data.visitor_fills_count || 0})`}
+              empty="Every lead made from a walk-in has the walk-in's details."
+              note="Location, reference, requirement, who attended them, notes … copied from the walk-in into the fields the lead has empty. Nothing already on a lead is changed.">
+              {(data.visitor_fills || []).map((x) => (
+                <Row key={x.lead_id} left={x.name}
+                  right={<span data-testid={`visitor-fill-${x.lead_id}`}>{Object.keys(x.fields).filter((k) => !["reference_type", "reference_id", "assigned_to_id", "remarks"].includes(k))
+                    .map((k) => k.replace(/_/g, " ").replace("remarks history", "notes")).join(", ")}</span>} />
+              ))}
+            </Section>
 
             <Section title={`Architect links to make (${data.architect_links.length}${data.architect_links.length === 50 ? "+" : ""})`}
               empty="Every reference that names an architect is linked.">
