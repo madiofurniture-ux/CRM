@@ -17,6 +17,7 @@ import ColumnFilters from "@/components/ColumnFilters";
 import DivisionPicker, { divisionsOf } from "@/components/DivisionPicker";
 import useColumnFilters from "@/hooks/useColumnFilters";
 import usePicklists from "@/hooks/usePicklists";
+import { useAuth } from "@/context/AuthContext";
 
 const COLUMNS = [
   { key: "date", label: "Date", type: "date" },
@@ -66,6 +67,7 @@ export default function Visitors() {
   const [archDraft, setArchDraft] = useState(null);
   const [savingArch, setSavingArch] = useState(false);
   const { values: pick } = usePicklists();
+  const { user } = useAuth();
   const empty = {
     date: todayIST(), name: "", first_name: "", surname: "", customer_type: "Male", location: "",
     source: "Walk-in", reference: "", reference_id: "", phone: "", phone_country_code: "+91", requirement: "",
@@ -160,7 +162,15 @@ export default function Visitors() {
 
   const phoneCheck = useMemo(() => validatePhoneForCountry(form.phone, form.phone_country_code), [form.phone, form.phone_country_code]);
 
-  const openNew = () => { setEditing(null); setForm(empty); setCreateNewCustomer(false); setShow(true); };
+  // A new walk-in starts as attended by whoever is logging it, when that login is a person on the staff list
+  // (a promoter or partner with their own login included); a shared role login leaves it for them to pick.
+  const openNew = () => {
+    const me = user && staff.find((s) => s.id === user.id);
+    setEditing(null);
+    setForm(me ? { ...empty, attend_person_id: me.id, attend_person: me.name || me.username } : empty);
+    setCreateNewCustomer(false);
+    setShow(true);
+  };
   const openEdit = (v) => {
     setEditing(v);
     const legacy = splitLegacyName(v.name);
@@ -453,7 +463,7 @@ export default function Visitors() {
                   value={form.attend_person_id}
                   onChange={(id, opt) => setForm({ ...form, attend_person_id: id, attend_person: opt ? opt.name : "" })}
                   placeholder="Search staff by name…"
-                  emptyLabel="No staff found"
+                  emptyLabel="Not on the list: give them their own login in Setup → Users"
                   testId="vf-by"
                 />
                 {!form.attend_person_id && form.attend_person && (

@@ -1037,7 +1037,10 @@ export default function Leads() {
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Attended by</label>
                 <select aria-label="Attended by" value={form.attended_by} onChange={(e) => setForm({ ...form, attended_by: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
                   <option value="">— Select —</option>
-                  {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                  {/* People only, as on Visitors: a shared role login or a switched-off account attended no one. The saved
+                      choice always stays listed so an older lead keeps it. */}
+                  {users.filter((u) => u.id === form.attended_by || (u.name && !u.shared_login && u.active !== false))
+                    .map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
                 </select>
               </div>
               <div>

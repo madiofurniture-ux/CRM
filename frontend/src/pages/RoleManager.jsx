@@ -353,7 +353,7 @@ export default function RoleManager() {
               <label className="flex items-start gap-2 text-sm col-span-2">
                 <input type="checkbox" checked={!!form.shared_login} onChange={(e) => setForm({ ...form, shared_login: e.target.checked })} className="accent-[var(--brand)] mt-0.5" data-testid="user-shared-login" />
                 <span>Shared login (not a person)
-                  <span className="block text-xs text-[var(--ink-3)]">Shared role logins are left out of "Handled by" / "Assigned to" lists. Give each staff member their own login.</span>
+                  <span className="block text-xs text-[var(--ink-3)]">Shared role logins are left out of "Attended by" / "Handled by" / "Assigned to" lists. Give each person their own login, promoters and partners included, so they can be picked.</span>
                 </span>
               </label>
               {form.role !== "admin" && (
