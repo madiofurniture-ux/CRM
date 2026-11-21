@@ -11,7 +11,8 @@ export const GROUPS = {
   },
   leads: {
     label: "Enquiries", to: (r) => `/leads/${r.id}`,
-    title: (r) => r.name, sub: (r) => [fmtDate(r.date), r.source, r.division].filter(Boolean).join(" · "),
+    title: (r) => r.name,
+    sub: (r) => [fmtDate(r.date), r.source, (r.divisions || []).join(", ") || r.division, String(r.requirement || "").slice(0, 60)].filter(Boolean).join(" · "),
     stage: (r) => r.stage, amount: (r) => r.value,
   },
   quotes: {

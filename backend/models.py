@@ -333,6 +333,9 @@ class LeadCreate(LeadBase):
     # the only place that needs to insist on them, so it does.
     source: str
     reference: str
+    # "Yes, this is a new enquiry": saves a lead even though the customer already has an open lead on this number in
+    # the same division (server._alert_open_lead). Never stored.
+    confirm_new_lead: Optional[bool] = None
 
     @field_validator("source")
     @classmethod

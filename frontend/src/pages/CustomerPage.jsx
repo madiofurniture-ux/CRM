@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { BookOpen, ChevronRight, FilePlus2, FolderPlus, CalendarPlus, ListPlus, Pencil, Phone, MessageCircle, Mail } from "lucide-react";
+import { BookOpen, ChevronRight, FilePlus2, Sparkles, FolderPlus, CalendarPlus, ListPlus, Pencil, Phone, MessageCircle, Mail } from "lucide-react";
 import Topbar from "@/components/Topbar";
 import ErrorState from "@/components/ErrorState";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -14,7 +14,7 @@ import { inrFull } from "@/lib/format";
 
 const TABS = ["timeline", "projects", "quotes", "sales", "payments", "invoices", "meets", "tasks", "leads", "calls",
               "visitors", "service_tickets", "purchase_orders", "manufacturer_orders"];
-const ALWAYS = new Set(["timeline", "projects", "quotes"]);
+const ALWAYS = new Set(["timeline", "leads", "projects", "quotes"]);
 
 /** One customer and everything linked to them (GET /customers/{id}/context). */
 export default function CustomerPage() {
@@ -104,6 +104,7 @@ export default function CustomerPage() {
                   </div>
                 )}
                 <div className="flex flex-wrap gap-2 pt-1">
+                  {canDo("leads", "create") && <button className={btn} onClick={() => nav(`/leads?new=1&customer_id=${c.id}`)} data-testid="customer-new-lead"><Sparkles size={14} /> New lead</button>}
                   {canDo("quotes", "create") && <button className={btn} onClick={() => nav(`/quotes?new=1&customer_id=${c.id}`)} data-testid="customer-new-quote"><FilePlus2 size={14} /> New quotation</button>}
                   {canDo("projects", "create") && <button className={btn} onClick={() => setAddingProject((v) => !v)} data-testid="customer-new-project"><FolderPlus size={14} /> New project</button>}
                   {canDo("meetplan", "create") && <button className={btn} onClick={() => nav(`/meets?new=1&customer_id=${c.id}`)} data-testid="customer-new-meet"><CalendarPlus size={14} /> New meeting</button>}
@@ -118,7 +119,7 @@ export default function CustomerPage() {
               </div>
               <div className="grid grid-cols-2 gap-3 content-start">
                 {[["Order value", inrFull(t.order_value)], ["Received", inrFull(t.received)], ["Pending", inrFull(t.pending)],
-                  ["Projects", t.projects || 0], ["Quotations", t.quotes || 0], ["Open service", t.open_service_tickets || 0]].map(([k, v]) => (
+                  ["Leads", t.leads || 0], ["Projects", t.projects || 0], ["Quotations", t.quotes || 0], ["Open service", t.open_service_tickets || 0]].map(([k, v]) => (
                   <div key={k} className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
                     <div className="text-[11px] uppercase tracking-wide text-[var(--color-text-muted)]">{k}</div>
                     <div className="text-base font-semibold font-mono">{v}</div>

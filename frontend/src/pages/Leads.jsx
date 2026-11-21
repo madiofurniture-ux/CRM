@@ -36,6 +36,7 @@ import { useTenantConfig } from "@/context/TenantConfigContext";
 import DivisionPicker, { divisionsOf } from "@/components/DivisionPicker";
 import CurrencyInput from "@/components/CurrencyInput";
 import { useWhyLost } from "@/components/LostReasonDialog";
+import { useOpenLeadCheck } from "@/components/OpenLeadDialog";
 
 // Fallback only: the live stage list is the tenant's lead workflow
 // (Admin → Workflows), loaded by useWorkflow below.
@@ -131,6 +132,8 @@ export default function Leads() {
   const canCreate = canDo("leads", "create");
   const canEdit = canDo("leads", "edit");
   const withWhyLost = useWhyLost();
+  // One customer, many leads: a number with an open lead in the same division asks "new enquiry?" first.
+  const [withOpenLeadCheck, openLeadDialog] = useOpenLeadCheck(navigate);
   const lv = useListViews("leads", LEAD_VIEWS);
   const scope = lv.current.scope || "all";
   const lw = useWorkflow("lead", DEFAULT_STAGES);
@@ -300,6 +303,25 @@ export default function Leads() {
     backTo.current = "";
     if (to) navigate(to);
   };
+  // /leads?new=1&customer_id=<id> ("New lead" on a customer's page): the full form, filled with that customer. Another
+  // enquiry from the same customer is its own lead (docs/MULTIPLE_LEADS.md).
+  useEffect(() => {
+    if (searchParams.get("new") !== "1") return;
+    const cid = searchParams.get("customer_id");
+    searchParams.delete("new"); searchParams.delete("customer_id");
+    setSearchParams(searchParams, { replace: true });
+    if (!canCreate) return;
+    if (!cid) { openNew(); return; }
+    api.get(`/customers/${cid}/context`, { skipCache: true })
+      .then(({ data }) => {
+        const c = data?.customer || {};
+        setEditing(null); setArchDraft(null); setAbandonPrompt(false);
+        setForm({ ...empty, ...splitLegacyName(c.name || ""), name: c.name || "", phone: c.phone || "",
+                  email: c.email || "", address: c.address || "", customer_id: c.id || cid });
+        setShow(true);
+      })
+      .catch(() => { toast.error("Couldn't read that customer"); openNew(); });
+  }, [searchParams]);   // eslint-disable-line react-hooks/exhaustive-deps
   // /leads?quick=1 (the sidebar's "Quick add lead") opens the Quick Add form once and tidies the address.
   useEffect(() => {
     if (searchParams.get("quick") !== "1") return;
@@ -470,10 +492,10 @@ export default function Leads() {
     try {
       if (editing) {
         // Marked Lost here? The server asks why; the question pops up and the save goes again with the reason.
-        if (!await withWhyLost((extra) => api.put(`/leads/${editing.id}`, { ...payload, ...extra }))) return;
+        if (!await withOpenLeadCheck((dup) => withWhyLost((extra) => api.put(`/leads/${editing.id}`, { ...payload, ...dup, ...extra })))) return;
         toast.success("Lead updated");
       } else {
-        await api.post("/leads", payload);
+        if (!await withOpenLeadCheck((dup) => api.post("/leads", { ...payload, ...dup }))) return;
         toast.success("Lead added");
       }
       setShow(false); setEditing(null); setForm(empty); load();
@@ -505,7 +527,8 @@ export default function Leads() {
     setDraftSaving(true);
     const phone = phoneCheck.valid ? phoneCheck.normalized : "";
     try {
-      await api.post("/leads", {
+      const saved = await withOpenLeadCheck((dup) => api.post("/leads", {
+        ...dup,
         ...form,
         first_name: form.first_name.trim() || "Draft",
         surname: form.surname.trim() || "Lead",
@@ -515,7 +538,8 @@ export default function Leads() {
         check_with_manager: form.check_with_manager || !phone,
         whatsapp: waCheck.valid ? waCheck.normalized : "",
         email: (form.email || "").trim(),
-      });
+      }));
+      if (!saved) return;
       toast.success("Saved as a draft — come back and finish it later");
       setAbandonPrompt(false); setShow(false); setEditing(null); setForm(empty); setArchDraft(null);
       load();
@@ -1162,6 +1186,7 @@ export default function Leads() {
                       setShow(true);
                     }} />
       )}
+      {openLeadDialog}
       {detailLead && (
         <FormDialog module="lead" endpoint="leads" record={detailLead} title={`Details — ${detailLead.name || "lead"}`} onClose={() => setDetailLead(null)} onSaved={() => load()} />
       )}

@@ -56,6 +56,7 @@ export default function LeadAssistant() {
         division: d.division || "", divisions: d.division ? [d.division] : [], requirement: d.requirement || "",
         value: Number(d.value) || 0, follow_up_date: d.follow_up_date || "", stage: "New",
         remarks: "Added through the lead assistant.", assigned_to: user?.name || "", assigned_to_id: user?.id || "",
+        confirm_new_lead: true,     // the assistant already said when the number has an open lead: this is a new enquiry
       });
       state.current = { ...FRESH };
       push({ from: "bot", done: data, text: `Done: ${data.name} is now a lead${data.follow_up_date ? `, with a follow-up on ${data.follow_up_date}` : ""}.`, quick: ["New lead", "My follow-ups today"] });

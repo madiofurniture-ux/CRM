@@ -105,14 +105,14 @@ def test_a_bad_number_a_missing_number_and_a_number_already_in_the_crm(api):
     chat.say("new lead"); chat.say("Meena Rao")
     r = chat.say("12345678")
     assert "doesn't look like a 10-digit" in r["reply"] and "phone" not in chat.state["draft"] and r["asking"] == "phone"
-    r = chat.say("9848012345")                                                                     # Ramesh Kumar's number
-    assert "already exists" in r["reply"] and "Ramesh" not in r["reply"]                           # never says whose
-    assert r["asking"] == "phone" and "phone" not in chat.state["draft"]
+    r = chat.say("9848012345")                                                                     # Ramesh Kumar's number (open lead)
+    assert "already has an open lead" in r["reply"] and "Ramesh" not in r["reply"]                 # never says whose
+    assert chat.state["draft"]["phone"] == "9848012345" and r["asking"] == "source"               # a new enquiry: carries on
     r = chat.say("no number yet")
-    assert chat.state["draft"]["check_with_manager"] is True and r["asking"] == "source"
+    assert chat.state["draft"]["check_with_manager"] is True and "phone" not in chat.state["draft"]
     other = Chat(client, OTHER)
     other.say("new lead"); other.say("Pia"); r = other.say("9848012345")                         # another company's own number is free
-    assert "already exists" not in r["reply"] and other.state["draft"]["phone"] == "9848012345"
+    assert "open lead" not in r["reply"] and other.state["draft"]["phone"] == "9848012345"
 
 
 def test_corrections_cancel_and_a_tampered_draft(api):
@@ -124,8 +124,8 @@ def test_corrections_cancel_and_a_tampered_draft(api):
     assert chat.state["stage"] == "confirming"
     r = chat.say("change something")
     assert r["intent"] == "change" and "What should I change" in r["reply"]
-    r = chat.say("phone is 98480 12345")                                                           # that number is already a lead
-    assert "already exists" in r["reply"] and chat.state["asking"] == "phone" and "phone" not in chat.state["draft"]
+    r = chat.say("phone is 98480 12345")                                                           # that number already has an open lead
+    assert "already has an open lead" in r["reply"] and chat.state["draft"]["phone"] == "9848012345"
     r = chat.say("phone is 98765 00001")
     assert chat.state["draft"]["phone"] == "9876500001" and r["stage"] == "confirming"
     r = chat.say("budget 6 lakh")
