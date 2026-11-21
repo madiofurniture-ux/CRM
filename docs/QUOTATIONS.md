@@ -60,6 +60,23 @@ A quotation starts at its division's rate (18% at MADIO) and the rate can be cha
   that one term in place (also the wording used before this change, `gst_term_legacy`). A term someone worded
   themselves is never touched. The PDF's GST row already printed the quotation's rate.
 
+## Compact line editor (2026-11-21)
+
+The workspace's lines work like Salesforce's quote line editor (`pages/QuoteWorkspace.jsx`):
+
+- **Phone:** each line is one compact row (picture, name, code + stock, "qty × unit price · −disc%", amount).
+  Tapping a row opens it for editing (description, prices, the "Under the line" details below, Remove / Done);
+  only one line is open at a time, and a new blank line opens by itself.
+- **Tablet / desktop:** the table rows stay; the "Under the line" details sit behind each row's details button
+  (sliders icon) or its picture, instead of an always-open row under every line.
+- **Quick add:** product search is the first, full-width control; Pictures and Add line beside it; the group new
+  lines go into ("Add to") on the row below.
+- **Totals pinned:** a bar at the bottom of the screen shows items, subtotal, GST and the payable total while the
+  lines are scrolled; it steps aside when the full totals panel is in view, and its Totals button jumps there.
+- **Cost & margin:** stock lines' landing price / margin and the Margin card show only after the "Cost & margin"
+  button is pressed (remembered per browser, `localStorage` `quote.showCost`), so they aren't on screen in front
+  of a customer. The server still sends cost only to cost viewers; the D&W MFG column is an input and stays.
+
 ## Each division's own line table (2026-11-10)
 
 The Quote Workspace shows the columns a division's quotation prints, not one table for all
