@@ -6987,6 +6987,8 @@ async def purchase_order_pdf(po_id: str, user: dict = Depends(get_current_user))
 # A Role with no "vendor-orders" row keeps reading its Stock ("inventory") row (permissions.MODULE_FALLBACK), so no
 # one lost or gained access the day it split off.
 VENDOR_ORDERS_MODULE = "vendor-orders"
+# The request whose chosen quote is being turned into a vendor order right now (rfq_award); empty otherwise.
+_AWARDING_RFQ: contextvars.ContextVar = contextvars.ContextVar("awarding_rfq", default="")
 
 
 async def normalize_manufacturer_order(doc: dict, existing: dict | None, user: dict) -> None:
@@ -7044,9 +7046,9 @@ async def normalize_manufacturer_order(doc: dict, existing: dict | None, user: d
     else:
         doc.pop("order_code", None)  # immutable once raised
         doc.pop("rfq_id", None)      # set once, by the award that made it
-    if existing is None and doc.get("rfq_id"):
-        if not await db.vendor_rfqs.find_one(tenancy.scope({"id": doc["rfq_id"]}, "vendor_rfqs", user), {"_id": 1}):
-            doc["rfq_id"] = ""
+    if existing is None:
+        # Only the award of that request (rfq_award) links an order to it; a plain create can't claim one.
+        doc["rfq_id"] = _AWARDING_RFQ.get() or ""
 
     # The payment ledger is server-owned on every path through here: seeded
     # empty on create, and left strictly alone on update so an edit can never
@@ -7512,11 +7514,20 @@ async def normalize_vendor_rfq(doc: dict, existing: dict | None, user: dict) -> 
             if gone:
                 raise HTTPException(status_code=409, detail="A vendor has quoted a rate for a line you removed. "
                                                             "Clear that rate first, or keep the line.")
+            # A changed quantity changes what each per-line quote comes to: work their totals out again.
+            doc["responses"] = [{**r, **rfq_mod.response_money(doc["lines"], r)} if r.get("rates") else r
+                                for r in existing.get("responses") or []]
+
+
+async def _rfq_delete_guard(existing: dict, user: dict) -> None:
+    """An awarded request is the record of why its vendor order went to that vendor: it stays."""
+    if existing.get("status") == rfq_mod.AWARDED:
+        raise HTTPException(status_code=409, detail="This request made a vendor order, so it can't be deleted")
 
 
 _rfq_crud = make_crud(api, "vendor-rfqs", "vendor_rfqs", VendorRfqCreate, VendorRfq,
                       module=VENDOR_ORDERS_MODULE, owner_field="by_user", entity="vendor_rfq",
-                      normalize=normalize_vendor_rfq, redact=_shape_rfq,
+                      normalize=normalize_vendor_rfq, redact=_shape_rfq, delete_guard=_rfq_delete_guard,
                       list_filters=("division", "status", "quote_id", "lead_id", "project_id", "customer_id"))
 
 
@@ -7664,7 +7675,11 @@ async def rfq_award(rfq_id: str, payload: dict, user: dict = Depends(get_current
         if rfq_mod.is_expired(r) and not payload.get("accept_expired"):
             raise HTTPException(status_code=409, detail="This quote's validity has run out. Confirm the vendor "
                                                         "still holds it, then choose it again.")
-        order = await create(ManufacturerOrderCreate(**rfq_mod.order_payload(rfq, r, extra=payload)), user=user)
+        token = _AWARDING_RFQ.set(rfq["id"])
+        try:
+            order = await create(ManufacturerOrderCreate(**rfq_mod.order_payload(rfq, r, extra=payload)), user=user)
+        finally:
+            _AWARDING_RFQ.reset(token)
         responses = [{**x, "manufacturer_order_id": order["id"]} if x["id"] == r["id"] else x
                      for x in rfq_mod.close_responses(rfq["responses"], r["id"])]
         out = await _rfq_save(rfq, owned, responses, user, "award", f"{r.get('vendor_code', '')} → "

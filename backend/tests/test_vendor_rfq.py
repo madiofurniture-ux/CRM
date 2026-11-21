@@ -252,3 +252,37 @@ def test_close_responses_and_order_payload_pure():
     assert p["promised_date"] == "2027-01-05" and p["status"] == "Confirmed"
     p = rfq.order_payload({"id": "r", "lines": []}, {"vendor_id": "v", "lead_time_days": 10}, today="2026-11-21")
     assert p["promised_date"] == "2026-12-01"
+
+
+def test_a_changed_quantity_reprices_the_vendors_quotes(world):
+    client, db = world
+    out = _new(client, vendor_ids=["v1"])
+    l1, l2 = out["lines"]
+    a = out["responses"][0]["id"]
+    _quote(client, out["id"], a, rates={l1["id"]: 100, l2["id"]: 50}, tax_rate=0)       # 4×100 + 1×50
+    r = _do(client, "buyer", "PUT", f"/vendor-rfqs/{out['id']}", {"lines": [l1, {**l2, "qty": 10}]})
+    assert r.status_code == 200, r.text
+    assert r.json()["responses"][0]["actual_amount"] == 900
+    award = _do(client, "buyer", "POST", f"/vendor-rfqs/{out['id']}/award", {"response_id": a}).json()
+    order = asyncio.run(db.manufacturer_orders.find_one({"id": award["order"]["id"]}))
+    assert order["actual_amount"] == 900
+
+
+def test_only_the_award_links_an_order_to_a_request(world):
+    client, db = world
+    out = _new(client, vendor_ids=["v1"])
+    r = _do(client, "buyer", "POST", "/manufacturer-orders",
+            {"vendor_id": "v2", "actual_amount": 10, "site_location": "ZZ", "rfq_id": out["id"]})
+    assert r.status_code == 200, r.text
+    assert asyncio.run(db.manufacturer_orders.find_one({"id": r.json()["id"]}))["rfq_id"] == ""
+
+
+def test_an_awarded_request_cannot_be_deleted(world):
+    client, db = world
+    draft = _new(client, vendor_ids=["v2"])
+    assert _do(client, "boss", "DELETE", f"/vendor-rfqs/{draft['id']}").status_code == 200       # an open one can go
+    out = _new(client, vendor_ids=["v1"])
+    _quote(client, out["id"], out["responses"][0]["id"], actual_amount=10)
+    _do(client, "buyer", "POST", f"/vendor-rfqs/{out['id']}/award", {"response_id": out["responses"][0]["id"]})
+    assert _do(client, "boss", "DELETE", f"/vendor-rfqs/{out['id']}").status_code == 409
+    assert asyncio.run(db.vendor_rfqs.count_documents({"id": out["id"]})) == 1
