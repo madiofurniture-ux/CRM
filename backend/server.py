@@ -3257,19 +3257,81 @@ def _phone_for_country_or_400(raw, doc: dict, existing: dict | None) -> str:
         raise HTTPException(status_code=400, detail=str(e))
 
 
-async def _reject_duplicate_phone(collection: str, phone: str, existing: dict | None, user: dict) -> None:
-    """A phone left unchanged is never re-checked (see the callers), so this only
-    runs on a genuinely new/changed number — no retroactive rejection of legacy
-    duplicate data already in the DB."""
-    if not phone:
+# ── One customer, many leads (docs/MULTIPLE_LEADS.md) ──
+# A customer (the account) can come back for a second room, another division or a new home: each enquiry is its own
+# lead with its own quotation → order → project → payments → incentives → P&L chain (all keyed by lead_id), and every
+# lead links to the same customer (relations.link, by phone). The only check left is the Salesforce-style duplicate
+# alert: an OPEN lead on the same number in the same division is probably the same enquiry, so saving another one
+# asks first (409 `open_lead_exists`) and goes through when the person says it is a new enquiry (`confirm_new_lead`).
+_LEAD_CLOSED_NAMES = {"won", "lost", "converted", "closed", "cancelled", "dropped", "junk"}
+
+
+def _lead_stage_open(stage, stages: list) -> bool:
+    raw = str(stage or "").strip()
+    match = tenancy.resolve_stage(stages, raw) if raw else None
+    if match:
+        return not match.get("terminal")
+    return raw.lower() not in _LEAD_CLOSED_NAMES
+
+
+def _lead_divisions(lead: dict) -> list:
+    return [d for d in (lead.get("divisions") or ([lead["division"]] if lead.get("division") else [])) if d]
+
+
+async def _open_leads_by_phone(phone: str, user: dict, exclude_id: str = "", divisions: list | None = None) -> list:
+    """The open leads (not at a won / lost / closing stage) on this number, newest first. With `divisions`, only those
+    sharing one of them (a lead with no division shares every division)."""
+    p = rel.single_phone(phone)
+    if not p:
+        return []
+    q = tenancy.scope({"phone": {"$regex": re.escape(p) + "$"}}, "leads", user)
+    if exclude_id:
+        q["id"] = {"$ne": exclude_id}
+    rows = await db.leads.find(q, {"_id": 0, "id": 1, "name": 1, "stage": 1, "division": 1, "divisions": 1,
+                                   "assigned_to": 1, "date": 1, "created_at": 1, "customer_id": 1}
+                               ).sort("created_at", -1).to_list(50)
+    if not rows:
+        return []
+    stages, _enforced = await workflow_for("lead", user)
+    rows = [r for r in rows if _lead_stage_open(r.get("stage") or "New", stages)]
+    if divisions:
+        want = set(divisions)
+        rows = [r for r in rows if not _lead_divisions(r) or want & set(_lead_divisions(r))]
+    return rows
+
+
+async def _alert_open_lead(doc: dict, existing: dict | None, user: dict, confirmed: bool) -> None:
+    """The duplicate alert for a lead being saved with a new / changed number (see the block comment above)."""
+    phone = doc.get("phone") or ""
+    if confirmed or not phone:
         return
-    q = tenancy.scope({"phone": phone}, collection, user)
-    if existing:
-        q["id"] = {"$ne": existing["id"]}
-    dup = await db[collection].find_one(q, {"_id": 0, "id": 1, "name": 1})
-    if dup:
-        raise HTTPException(status_code=400, detail=(
-            f"A {collection[:-1]} with this phone number already exists ({dup.get('name') or 'unnamed'})."))
+    stages, _enforced = await workflow_for("lead", user)
+    stage = doc.get("stage") if "stage" in doc else (existing or {}).get("stage")
+    if not _lead_stage_open(stage or "New", stages):
+        return                          # a closed lead (history, imports) never collides with an open one
+    divisions = _lead_divisions(doc) if ("divisions" in doc or "division" in doc) else _lead_divisions(existing or {})
+    found = await _open_leads_by_phone(phone, user, exclude_id=(existing or {}).get("id", ""), divisions=divisions)
+    if not found:
+        return
+    # Only leads the person may see on the Leads screen are described (own / team scope, divisions); others are counted.
+    roles = await _roles_for(user)
+    owners = await _scope_owners(user, roles, "leads") if perm.can(user, roles, "leads", "view") else []
+    visible = [r for r in found if perm.can(user, roles, "leads", "view")
+               and (owners is None or (r.get("assigned_to") or "") in owners)
+               and _division_ok(r, user, roles, "leads")]
+    if visible:
+        first = visible[0]
+        where = ", ".join(_lead_divisions(first)) or "no division"
+        message = (f"{first.get('name') or 'This customer'} already has an open lead on this number "
+                   f"({first.get('stage') or 'New'}, {where}). Open it, or save this as a new enquiry.")
+    else:
+        message = ("This number already has an open lead handled by someone else. Check with your manager, or save "
+                   "this as a new enquiry.")
+    raise HTTPException(status_code=409, detail={
+        "code": "open_lead_exists", "message": message, "hidden": len(found) - len(visible),
+        "leads": [{k: r.get(k, "") for k in ("id", "name", "stage", "division", "divisions", "assigned_to", "date")}
+                  for r in visible[:5]],
+    })
 
 
 _CUSTOMER_TYPES = {"Male", "Female", "Company", ""}
@@ -3451,9 +3513,11 @@ async def _shape_lead_reference(doc: dict, existing: dict | None, user: dict) ->
 
 
 async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
-    """Leads are this app's customer-intake record, so this is where phone
-    uniqueness is enforced (see _reject_duplicate_phone)."""
+    """Leads are this app's customer-intake record. A customer may have many leads (one per enquiry); a new or changed
+    number only raises the open-lead duplicate alert (_alert_open_lead), answered with `confirm_new_lead`."""
     doc.pop("shortlist", None)          # server-owned: /shortlist routes only
+    confirmed = bool(doc.pop("confirm_new_lead", None))
+    phone_changed = False
     # First/Surname are the structured input; `name` (search, CSV, relations,
     # invoices…) stays composed from them whenever either changes on an edit.
     # Creation already goes through LeadCreate's own _compose_name — this
@@ -3474,7 +3538,7 @@ async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
                 doc["phone"] = lc.normalize_phone_for_country(raw, country_code)
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
-            await _reject_duplicate_phone("leads", doc["phone"], existing, user)
+            phone_changed = True
     # Source moved from free text to a fixed dropdown on the frontend. Only act
     # when source is actually part of this write (PUT payloads are partial) —
     # if it's present and not Architect, the picker fields clear too.
@@ -3496,6 +3560,8 @@ async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     await _shape_divisions(doc, existing, user)
+    if phone_changed:
+        await _alert_open_lead(doc, existing, user, confirmed)
     if doc.get("whatsapp") and not (existing is not None and doc["whatsapp"] == existing.get("whatsapp")):
         doc["whatsapp"] = _phone_or_400(doc["whatsapp"])
     if "follow_up_date" in doc:
@@ -4197,8 +4263,8 @@ make_crud(api, "calls", "calls", CallCreate, Call, module="calls", owner_field="
 
 @api.post("/calls/{call_id}/convert")
 async def convert_call_to_lead(call_id: str, user: dict = Depends(get_current_user)):
-    """Turn a call into a lead (idempotent). If a lead with this phone already
-    exists, the call is linked to it instead of creating a duplicate."""
+    """Turn a call into a lead (idempotent). If this number already has an open lead (the newest one), the call is
+    linked to it instead; a customer whose leads are all closed gets a new one."""
     await _require_permission("calls", "edit", user)
     await _require_permission("leads", "create", user)
     owned = tenancy.scope({"id": call_id}, "calls", user)
@@ -4209,7 +4275,8 @@ async def convert_call_to_lead(call_id: str, user: dict = Depends(get_current_us
         lead = await db.leads.find_one(tenancy.scope({"id": call["lead_id"]}, "leads", user), {"_id": 0})
         if lead:
             return {"lead_id": lead["id"], "created": False, "lead": _lead_out(lead, user)}
-    existing = await db.leads.find_one(tenancy.scope({"phone": call.get("phone")}, "leads", user), {"_id": 0})
+    same = await _open_leads_by_phone(call.get("phone") or "", user)
+    existing = same and await db.leads.find_one(tenancy.scope({"id": same[0]["id"]}, "leads", user), {"_id": 0})
     if existing:
         await db.calls.update_one(owned, {"$set": {"lead_id": existing["id"]}})
         return {"lead_id": existing["id"], "created": False, "lead": _lead_out(existing, user)}
@@ -14922,7 +14989,18 @@ async def lead_context(lead_id: str, user: dict = Depends(get_current_user)):
     records = await _context_records(match, user, skip=("leads",))
     ids = [r["id"] for rows in records.values() for r in rows if r.get("id")]
     timeline = await _timeline({"entity_id": {"$in": [lead_id] + ids[:2000]}}, user)
-    return {"lead": _lead_out(lead, user), "customer": customer, "records": records,
+    # The customer's other enquiries (one customer, many leads), read with the same scope as this lead.
+    other_leads = []
+    if lead.get("customer_id"):
+        oq = await fy_query("leads", {"customer_id": lead["customer_id"], "id": {"$ne": lead_id}}, user=user)
+        if owners is not None:
+            oq = {"$and": [oq, {"assigned_to": {"$in": owners}}]}
+        oq = _merge_visibility(oq, _division_clause(user, roles, "leads"))
+        other_leads = await db.leads.find(
+            tenancy.scope(oq, "leads", user),
+            {"_id": 0, "id": 1, "name": 1, "stage": 1, "division": 1, "divisions": 1, "date": 1, "value": 1,
+             "assigned_to": 1, "requirement": 1}).sort("date", -1).to_list(50)
+    return {"lead": _lead_out(lead, user), "customer": customer, "records": records, "other_leads": other_leads,
             "totals": {k: len(v) for k, v in records.items()},
             "timeline": _with_record_events(timeline, {**records, "leads": [lead]})}
 
@@ -16582,7 +16660,7 @@ async def assistant_chat(payload: AssistantTurn, user: dict = Depends(get_curren
         return (await voice_lead.draft(text, today, sources, payload.language.strip()))["draft"]
 
     async def phone_exists(phone: str) -> bool:
-        return await db.leads.find_one(tenancy.scope({"phone": phone}, "leads", user), {"_id": 1}) is not None
+        return bool(await _open_leads_by_phone(phone, user))
 
     result = await lead_chat.turn(message, draft, asking, stage, payload.extra_done, sources, today, language=payload.language,
                                   phone_exists=phone_exists, extract=extract, intent=intent)
@@ -16954,8 +17032,8 @@ async def lead_phone_lookup(phone: str = "", country_code: str = "+91", exclude_
     "does this number already belong to someone under a different name
     spelling?" Checked against both Leads and Customers — a repeat walk-in
     is often still just a Lead, not yet converted to a Customer. This is the
-    same number that would otherwise only surface as a hard duplicate-phone
-    error at Save time (_reject_duplicate_phone); here it only ever
+    same number that may raise the open-lead alert at Save time
+    (_alert_open_lead); here it only ever
     *suggests* — the frontend prompts the rep to pick, it never
     auto-overwrites a name the rep already typed.
     """
@@ -19231,10 +19309,9 @@ def _safe_date(value) -> str:
 
 @api.post("/convert/visitor-to-lead/{visitor_id}")
 async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user)):
-    """Idempotent on visitor_id (a retry adopts the same Lead) and on phone
-    (a lead with this phone can already exist independently of this visitor —
-    walked in AND enquired some other way, or messy pre-existing data;
-    converting should link to it rather than duplicate it)."""
+    """Idempotent on visitor_id (a retry adopts the same Lead). A walk-in whose number already has an OPEN lead joins
+    it (the same deal, reached another way; new divisions are added to it); a returning customer whose leads are all
+    closed gets a new lead for the same customer (docs/MULTIPLE_LEADS.md)."""
     roles = await _require_permission("visitors", "edit", user)  # the visitor is marked Qualified
     await _require_permission("leads", "create", user)
     visitor = await db.visitors.find_one(tenancy.scope({"id": visitor_id}, "visitors", user), {"_id": 0})
@@ -19243,7 +19320,11 @@ async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user
     phone = visitor.get("phone", "")
     existing = await db.leads.find_one(tenancy.scope({"visitor_id": visitor_id}, "leads", user), {"_id": 0})
     if not existing and phone:
-        existing = await db.leads.find_one(tenancy.scope({"phone": phone}, "leads", user), {"_id": 0})
+        # A returning customer whose earlier leads are all closed (won or lost) is a new enquiry: a new lead, linked to
+        # the same customer. An OPEN lead on the number (the newest) is the same deal and is joined (docs/VISITOR_DIVISIONS.md).
+        same = await _open_leads_by_phone(phone, user)
+        if same:
+            existing = await db.leads.find_one(tenancy.scope({"id": same[0]["id"]}, "leads", user), {"_id": 0})
     if existing:
         await db.visitors.update_one(
             tenancy.scope({"id": visitor_id}, "visitors", user),
@@ -21313,14 +21394,16 @@ def _whatsapp_system_user(tenant_id: str) -> dict:
 
 
 async def _lead_by_phone(phone: str, user: dict) -> Optional[dict]:
-    """The one lead with this number, or None — same discipline as relations.customer_by_phone
-    (no match, or more than one, is not a match: a person decides)."""
+    """The one lead with this number (or, when the customer has several, the one still open), or None — same
+    discipline as relations.customer_by_phone (no match, or more than one, is not a match: a person decides)."""
     p = rel.single_phone(phone)
     if not p:
         return None
     rows = await db.leads.find(tenancy.scope({"phone": {"$regex": re.escape(p) + "$"}}, "leads", user),
                                {"_id": 0, "id": 1, "name": 1}).to_list(3)
-    return rows[0] if len(rows) == 1 else None
+    if len(rows) > 1:                   # one customer, several leads: the one still open is the match
+        rows = await _open_leads_by_phone(p, user)
+    return {"id": rows[0]["id"], "name": rows[0].get("name", "")} if len(rows) == 1 else None
 
 
 async def _create_whatsapp_visitor(phone: str, user: dict) -> dict:
@@ -21835,11 +21918,12 @@ async def send_whatsapp_quotation(conv_id: str, payload: WhatsAppQuotationSend,
 
 async def _lead_from_whatsapp(conv: dict, name: str, user: dict) -> dict:
     """A lead for a conversation with no walk-in record behind it (a known customer
-    asking about something new, or an unlinked thread): the one lead already on this
+    asking about something new, or an unlinked thread): the newest OPEN lead on this
     number if there is one, else a new one — the same record visitor_to_lead makes."""
-    found = await _lead_by_phone(conv["phone"], user)
+    found = await _open_leads_by_phone(conv["phone"], user,
+                                       divisions=[conv["division"]] if conv.get("division") else None)
     if found:
-        return await db.leads.find_one(tenancy.scope({"id": found["id"]}, "leads", user), {"_id": 0})
+        return await db.leads.find_one(tenancy.scope({"id": found[0]["id"]}, "leads", user), {"_id": 0})
     lead = {
         "id": new_id(), "created_at": now_iso(), "date": lc.today_iso(),
         "name": name or conv.get("contact_name") or conv["phone"], "phone": conv["phone"],

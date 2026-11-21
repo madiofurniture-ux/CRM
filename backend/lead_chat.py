@@ -225,9 +225,9 @@ async def turn(message: str, draft: dict, asking: str, stage: str, extra_done: b
         return {**base, "draft": draft, "reply": "That doesn't look like a 10-digit mobile number (it should start with 6, 7, 8 or 9). Could you say it again?",
                 "quick": ["No number yet"]}
     if "phone" in changed and phone_exists is not None and await phone_exists(draft["phone"]):
-        gone = draft.pop("phone")
-        return {**base, "draft": draft, "asking": "phone", "stage": "collecting", "quick": ["No number yet"],
-                "reply": f"A lead with {gone} already exists in the CRM, so I can't create it again. Is the number right? Give me a different one, or say \"no number\"."}
+        # One customer can have many leads (a new room, another division): say so, and carry on. Never says whose.
+        notes.append(f"{draft['phone']} already has an open lead in the CRM. I'll save this as a new enquiry for the "
+                     "same customer; say \"cancel\" if it's the same one.")
     if asking == "extra" and not changed and not notes:
         extra_done = True                                        # they answered the extra question with nothing useful
     if asking == "change":

@@ -1,6 +1,6 @@
 """GET /leads/phone-lookup: the Leads form's live "this phone is already
 saved under a different name" prompt — checked as the rep types, before
-Save turns a genuine duplicate into a hard _reject_duplicate_phone error.
+Save raises the open-lead alert (_alert_open_lead; one customer may have many leads).
 
 It only ever reports a match; the frontend decides whether to apply it, and
 nothing here writes anything.

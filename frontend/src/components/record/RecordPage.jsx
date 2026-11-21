@@ -160,11 +160,11 @@ export function RelatedCard({ title, count, icon: Icon, action, viewAll, childre
 /** A related list of linked records (quotations, projects, tasks …) drawn the way the
  * customer and project pages draw them (ContextRecords GROUPS); the first `limit`
  * rows, then "View all" opens the Related tab. */
-export function RelatedRecords({ kind, rows = [], icon, action, limit = 4, onViewAll, testid }) {
+export function RelatedRecords({ kind, rows = [], icon, action, limit = 4, onViewAll, testid, title }) {
   const g = GROUPS[kind];
   const more = rows.length > limit;
   return (
-    <RelatedCard title={g.label} count={rows.length} icon={icon} action={action} testid={testid}
+    <RelatedCard title={title || g.label} count={rows.length} icon={icon} action={action} testid={testid}
                  viewAll={more && onViewAll ? <button type="button" className="text-xs text-[var(--color-primary)] hover:underline" onClick={onViewAll}>View all</button> : null}>
       <RecordList kind={kind} rows={rows.slice(0, limit)} testid={`${testid}-list`} />
     </RelatedCard>

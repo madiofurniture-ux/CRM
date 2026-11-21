@@ -4,6 +4,7 @@ import Dialog from "@/components/ui/Dialog";
 import Button from "@/components/ui/Button";
 import Alert from "@/components/ui/Alert";
 import DynamicForm from "@/components/forms/DynamicForm";
+import { useOpenLeadCheck } from "@/components/OpenLeadDialog";
 import useFormConfig from "@/hooks/useFormConfig";
 import api, { formatApiError } from "@/lib/api";
 import { blank, buildPayload, norm, initialValues, problems, resolveDefault, REFERENCE_LINK } from "@/lib/forms";
@@ -20,6 +21,7 @@ export default function FormDialog({ module, endpoint, record = null, division =
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState("");
+  const [withOpenLeadCheck, openLeadDialog] = useOpenLeadCheck();   // a lead on a number with an open lead asks first
 
   const shownFor = useRef(record?.id ?? null);
   useEffect(() => {
@@ -53,7 +55,10 @@ export default function FormDialog({ module, endpoint, record = null, division =
     if (editing && !Object.keys(payload).length) { onClose(); return; }
     setSaving(true); setFailure("");
     try {
-      const { data } = editing ? await api.put(`/${endpoint}/${record.id}`, payload) : await api.post(`/${endpoint}`, payload);
+      const res = await withOpenLeadCheck((extra) => (editing ? api.put(`/${endpoint}/${record.id}`, { ...payload, ...extra })
+                                                              : api.post(`/${endpoint}`, { ...payload, ...extra })));
+      if (!res) return;                 // kept the customer's existing lead: nothing saved, the form stays open
+      const { data } = res;
       toast.success(editing ? "Saved" : "Added");
       onSaved?.(data);
       onClose();
@@ -78,6 +83,7 @@ export default function FormDialog({ module, endpoint, record = null, division =
       {error && <Alert tone="danger">Could not load this form. {formatApiError(error.response?.data?.detail)}</Alert>}
       {failure && <div className="mb-3"><Alert tone="danger">{failure}</Alert></div>}
       {config && <DynamicForm fields={fields} sections={config.sections} values={values} onChange={set} errors={errors} />}
+      {openLeadDialog}
     </Dialog>
   );
 }

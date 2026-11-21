@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   Phone, MessageCircle, Pencil, FilePlus2, FolderPlus, FileText, FolderKanban, Paperclip, UserRound, Footprints,
-  ShoppingBag, PhoneCall,
+  ShoppingBag, PhoneCall, Sparkles,
 } from "lucide-react";
 import RecordPage, { RelatedCard, RelatedRecords, DetailSection } from "@/components/record/RecordPage";
 import StagePath from "@/components/StagePath";
@@ -280,6 +280,13 @@ export default function LeadPage() {
             <div className="text-xs text-[var(--color-text-muted)]">{[customer.phone, customer.stage].filter(Boolean).join(" · ")}</div>
           </Link>
         </RelatedCard>
+      )}
+      {customer && (
+        <RelatedRecords kind="leads" rows={data?.other_leads || []} icon={Sparkles} title="Customer's other leads"
+          testid="lead-side-other-leads"
+          action={canDo("leads", "create")
+            ? <button type="button" className="lx-btn" onClick={() => nav(`/leads?new=1&customer_id=${customer.id}`)}
+                      data-testid="lead-new-for-customer">New</button> : null} />
       )}
       {records.quotes && <RelatedRecords kind="quotes" rows={records.quotes} icon={FileText} onViewAll={() => showTab("related")} testid="lead-side-quotes"
         action={canQuote ? <button type="button" className="lx-btn" disabled={!!converting} onClick={() => convert("quote")}>New</button> : null} />}

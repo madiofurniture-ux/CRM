@@ -412,6 +412,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   joining an existing lead fills only its blanks, `blank_fills`); lead Reference = text + optional link `reference_type` /
   `reference_id` (architect / customer / staff / contact / partner) from `ReferencePicker` (`GET /leads/reference-options`,
   checked by `_shape_lead_reference`); Data check fills older leads from their walk-in (`data_check.visitor_fills`).
+- One customer, many leads (`docs/MULTIPLE_LEADS.md`): a lead is one enquiry; the chain below it is by `lead_id`. No phone
+  block on leads: an OPEN lead on the same number sharing a division answers 409 `open_lead_exists` until sent with
+  `confirm_new_lead` (`_alert_open_lead`, `_open_leads_by_phone`; screens `OpenLeadDialog`). Walk-in / call / WhatsApp
+  conversions join only an open lead. Customer page "New lead" (`/leads?new=1&customer_id=`), lead page "Customer's other leads".
 - Walk-ins wanting several divisions (`docs/VISITOR_DIVISIONS.md`): visitors and leads carry `divisions` (all wanted,
   in order) + `division` (= the first, main), kept together by `_shape_divisions`; `DivisionPicker` on both forms;
   conversion makes one lead with all of them (an existing lead gains new ones); filters/analytics match any of them.
