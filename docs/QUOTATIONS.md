@@ -177,6 +177,7 @@ A percentage discount is set only through `POST /quotes/{id}/save-total` (`disco
   - It is never copied to the sales order, and never printed.
 - **Markup:** the markup (Master Data → Quotations) is shown only to the same people, since rate ÷ markup would give the cost away.
 - **Auto rate:** with `rate_auto`, the rate is `cost_rate × markup` (server-side, `normalize_quote_line`). Typing a rate turns it off; "use × 1.6" turns it back on.
+- **Vendor estimates and the markup per quotation / line (D&W, 1.4 – 1.8):** see [DW_VENDOR_ESTIMATES.md](DW_VENDOR_ESTIMATES.md). The markup used is the line's own, else the quotation's, else the division's.
 - **Margin panel:** the workspace shows these people a margin panel. Cost (MFG rates, and stock lines' landing price) is set against the value after discount.
 
 ## Doors & Windows specification and typologies

@@ -1992,6 +1992,11 @@ class QuoteLineBase(BaseModel):
     # (1.6 at MADIO) until someone types a rate.
     cost_rate: Optional[float] = 0
     rate_auto: Optional[bool] = False
+    # This line's own markup over its MFG rate (D&W: 1.4 – 1.8); None = the quotation's, else the division's.
+    # Cost-derived (rate ÷ markup = cost), so redacted with cost_rate. docs/DW_VENDOR_ESTIMATES.md
+    markup: Optional[float] = None
+    # The vendor estimate the line was made from (quote_costings.estimates[].id); never leaves cost viewers.
+    estimate_id: Optional[str] = ""
     # Doors & Windows typology (code in Master Data → Quotations): its
     # pattern fills the specification and its diagram prints on the quotation.
     typology: Optional[str] = ""

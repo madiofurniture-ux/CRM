@@ -88,7 +88,7 @@ LOCKED_STAGES: dict[str, list] = {
 # Collections that hold per-tenant business data and must always be scoped.
 TENANT_COLLECTIONS = {
     "visitors", "leads", "architects", "quotes", "sales", "inventory", "tasks",
-    "invoices", "meets", "meets_merge_archive", "contacts", "contact_merges", "dedupe_runs", "payment_reminder_log", "feedback_requests", "tally_cash_ledgers", "petty_cash", "quote_lines", "dw_openings", "dw_surveys",
+    "invoices", "meets", "meets_merge_archive", "contacts", "contact_merges", "dedupe_runs", "payment_reminder_log", "feedback_requests", "tally_cash_ledgers", "petty_cash", "quote_lines", "quote_costings", "dw_openings", "dw_surveys",
     "projects", "payments", "stock_movements", "customers", "activities",
     "settings", "workflows", "attendance", "vendors", "floors",
     # Flows (flows.py): definitions and their run log.
@@ -118,7 +118,7 @@ TENANT_COLLECTIONS = {
     "cashbooks", "cashbook_entries", "agent_tasks", "agent_conversations",
     "record_contacts", "saved_views", "recent_views", "custom_field_defs", "finance_payments",
     "project_daily_logs", "business_profiles", "purchase_orders",
-    "sites", "cashbook_transactions", "manufacturer_orders", "documents",
+    "sites", "cashbook_transactions", "manufacturer_orders", "vendor_rfqs", "documents",
     "discussions", "whatsapp_messages", "whatsapp_numbers", "whatsapp_conversations", "form_configs",
     # Canonical CRM v1 (models_canonical.py / api_canonical.py) — same
     # tenant_id chokepoint as everything else, just new collections.

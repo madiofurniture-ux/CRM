@@ -63,6 +63,7 @@ import feedback as fbk
 import sales_dashboard as sdash
 import tenant_cache
 import po_reader
+import dw_vendor_estimate as dwest
 import data_check
 import staff_import as si
 import attendance_rules as ar
@@ -14726,14 +14727,17 @@ async def _quote_preset_for(q: dict, user: dict, settings: dict | None = None) -
     return quotation_templates.division_preset(tenancy.tenant_of(user), q.get("division") or "Furniture", settings)
 
 
+# A quotation line's cost-side fields: the manufacturer's rate, the markup over it (rate ÷ markup = the cost) and the
+# vendor estimate it came from. Only admin, accounts and "Can see landing price" staff get them.
+QUOTE_LINE_COST_FIELDS = ("cost_rate", "markup", "estimate_id")
+
+
 def _redact_quote_line(item: dict, user: dict) -> dict:
     """The manufacturer's rate is a landing price: only admin, accounts and
-    "Can see landing price" staff get it."""
-    if _can_see_cost_prices(user) or "cost_rate" not in item:
+    "Can see landing price" staff get it (and the markup and vendor estimate with it)."""
+    if _can_see_cost_prices(user) or not any(k in item for k in QUOTE_LINE_COST_FIELDS):
         return item
-    out = dict(item)
-    out.pop("cost_rate", None)
-    return out
+    return {k: v for k, v in item.items() if k not in QUOTE_LINE_COST_FIELDS}
 
 
 async def _check_spec_lists(specs: dict, before: dict, preset: dict, user: dict) -> dict:
@@ -14803,7 +14807,8 @@ async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> 
     division's markup. A typology fills the line's pattern; strict
     specification lists are checked."""
     if not _can_see_cost_prices(user):
-        doc.pop("cost_rate", None)          # can't set what you can't see
+        for k in QUOTE_LINE_COST_FIELDS:
+            doc.pop(k, None)                # can't set what you can't see
     merged = {**(existing or {}), **doc}
     quote = await db.quotes.find_one(tenancy.scope({"id": merged.get("quote_id")}, "quotes", user),
                                      {"_id": 0, "tax_pct": 1, "division": 1, "by_user": 1}) or {}
@@ -14816,6 +14821,11 @@ async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> 
             raise HTTPException(status_code=404, detail="Quote not found")
     settings = await _quote_settings(user)
     preset = await _quote_preset_for(quote, user, settings)
+    if "markup" in doc:
+        try:
+            doc["markup"] = merged["markup"] = dwest.check_markup(doc.get("markup"), preset, what="A line's markup")
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
     if existing is None or "discount_pct" in doc:
         pct = lc.money(merged.get("discount_pct"))
         if not 0 <= pct <= 100:
@@ -14836,7 +14846,9 @@ async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> 
         await _auto_price(merged, quote.get("tax_pct") if quote.get("tax_pct") is not None else 18, user)
         doc["rate"] = merged["rate"]
     elif merged.get("rate_auto") and lc.money(merged.get("cost_rate")) > 0:
-        rate = lc.markup_rate(merged["cost_rate"], preset.get("markup"))
+        # Its own markup, else the quotation's (Markup over vendor rate), else the division's.
+        costing = await _quote_costing(merged.get("quote_id"), user)
+        rate = lc.markup_rate(merged["cost_rate"], dwest.effective_markup(merged, costing.get("markup"), preset))
         if rate:
             doc["rate"] = rate
     if "typology" in doc and doc.get("typology") != (existing or {}).get("typology"):
@@ -16382,7 +16394,7 @@ def _quote_display_no(q: dict) -> str:
 
 def _quote_view(q: dict, all_lines: list, preset: dict | None = None, *, can_cost: bool = False,
                 stock_costs: dict | None = None, quote_stages: list | None = None,
-                line_discount_limit: float | None = None) -> dict:
+                line_discount_limit: float | None = None, costing: dict | None = None) -> dict:
     """
     Assemble what the workspace screen renders.
 
@@ -16440,6 +16452,14 @@ def _quote_view(q: dict, all_lines: list, preset: dict | None = None, *, can_cos
                         "by_total": lc.needs_approval(totals["subtotal"], totals["discount"])}
     if can_cost:
         view_preset["markup"] = preset.get("markup") or 0
+        view_preset["markup_range"] = preset.get("markup_range") or []
+        # The quotation's own markup over the vendor's rates and the vendor estimates it was made from
+        # (docs/DW_VENDOR_ESTIMATES.md): cost-side, so only here.
+        costing = costing or {}
+        out["costing"] = {"markup": costing.get("markup"),
+                          "estimates": [{k: e.get(k) for k in ("id", "vendor_name", "file_name", "read_at", "by",
+                                                               "gst_pct", "notes", "rows", "alternatives")}
+                                        for e in costing.get("estimates") or []]}
         costs = [lc.line_cost(l, (stock_costs or {}).get(l.get("sku"))) for l in lines]
         cost = round(sum(costs), 2)
         known = sum(1 for c in costs if c > 0)
@@ -16517,7 +16537,8 @@ async def _quote_workspace_view(q: dict, lines: list, user: dict) -> dict:
     return _quote_view(q, lines, await _quote_preset_for(q, user, settings), can_cost=can_cost,
                        stock_costs=await _stock_costs(lines, user) if can_cost else None,
                        quote_stages=(await workflow_for("quote", user))[0],
-                       line_discount_limit=settings["line_discount_limit"])
+                       line_discount_limit=settings["line_discount_limit"],
+                       costing=await _quote_costing(q.get("id"), user) if can_cost else None)
 
 
 @api.get("/quotes/{quote_id}/workspace")
@@ -16529,6 +16550,222 @@ async def quote_workspace(quote_id: str, user: dict = Depends(get_current_user))
     view["sale"] = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user),
                                            {"_id": 0, "id": 1, "sale_no": 1}) or None
     return view
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# Doors & Windows: quoting from a vendor's estimate (docs/DW_VENDOR_ESTIMATES.md, dw_vendor_estimate.py).
+# The vendor's rates become each line's MFG ₹/sft; the customer rate is MFG × a markup the person picks (1.4 – 1.8
+# at MADIO), for the whole quotation or per line. Everything here is landing-price data: only people who can see
+# landing prices (_can_see_cost_prices) use these routes, and none of it is printed.
+# ─────────────────────────────────────────────────────────────────────────
+async def _quote_costing(quote_id: str | None, user: dict) -> dict:
+    """The quotation's cost side (`quote_costings`, one per quotation): its markup and the vendor estimates read
+    into it."""
+    if not quote_id:
+        return {}
+    return await db.quote_costings.find_one(tenancy.scope({"quote_id": quote_id}, "quote_costings", user),
+                                            {"_id": 0}) or {}
+
+
+async def _save_costing(quote_id: str, user: dict, set_: dict, push: dict | None = None) -> None:
+    query = tenancy.scope({"quote_id": quote_id}, "quote_costings", user)
+    update = {"$set": {**set_, "updated_at": now_iso()},
+              "$setOnInsert": {"id": new_id(), "created_at": now_iso()}}       # quote_id + tenant_id come from the query
+    if push:
+        update["$push"] = push
+    await db.quote_costings.update_one(query, update, upsert=True)
+
+
+async def _costing_quote(quote_id: str, user: dict) -> tuple[dict, dict]:
+    """The quotation, for someone who may edit it and see landing prices, with its division preset."""
+    if not _can_see_cost_prices(user):
+        raise HTTPException(status_code=403, detail="Only people who can see landing prices can work with vendor rates")
+    q = await _quote_or_404(quote_id, user, "edit")
+    if q.get("sections"):
+        raise HTTPException(status_code=400, detail="Quote Builder quotations are priced by section, not by line")
+    preset = await _quote_preset_for(q, user)
+    return q, preset
+
+
+def _markup_or_400(value, preset: dict, what: str = "The markup"):
+    try:
+        return dwest.check_markup(value, preset, what=what)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+async def _reprice_mfg_lines(q: dict, preset: dict, user: dict, *, all_lines: bool) -> int:
+    """Re-price the current version's lines that carry an MFG rate at their markup. `all_lines` puts every one of
+    them on the quotation's markup (their own markups and typed rates go); otherwise only lines still priced from
+    their MFG rate (rate_auto) follow."""
+    costing = await _quote_costing(q["id"], user)
+    version = int(q.get("version") or 1)
+    changed = 0
+    for line in await _quote_lines(q["id"], user):
+        if int(line.get("version") or 1) != version or lc.money(line.get("cost_rate")) <= 0:
+            continue
+        if not all_lines and not line.get("rate_auto"):
+            continue
+        upd = {"rate_auto": True} if all_lines else {}
+        if all_lines:
+            upd["markup"] = None
+        merged = {**line, **upd}
+        rate = lc.markup_rate(line["cost_rate"], dwest.effective_markup(merged, costing.get("markup"), preset))
+        if not rate:
+            continue
+        upd["rate"] = rate
+        if any(line.get(k) != v for k, v in upd.items()):
+            await db.quote_lines.update_one(tenancy.scope({"id": line["id"]}, "quote_lines", user),
+                                            {"$set": {**upd, "updated_at": now_iso()}})
+            changed += 1
+    return changed
+
+
+@api.put("/quotes/{quote_id}/markup")
+async def quote_set_markup(quote_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """The quotation's markup over the vendor's rates (Doors & Windows: 1.4 – 1.8). Lines priced from their MFG rate
+    follow it; `apply_to: "all"` also puts lines with their own markup or a typed rate back on it."""
+    q, preset = await _costing_quote(quote_id, user)
+    factor = _markup_or_400(body.get("markup"), preset)
+    await _save_costing(quote_id, user, {"markup": factor})
+    changed = await _reprice_mfg_lines(q, preset, user, all_lines=body.get("apply_to") == "all")
+    await _refresh_quote_totals(quote_id, user)
+    # The history is read by everyone on the quotation: it says the markup changed, never to what.
+    await record_activity("quote", quote_id, "markup", user, note="Markup over vendor rates changed")
+    return {"markup": factor, "lines_repriced": changed}
+
+
+@api.post("/quotes/{quote_id}/vendor-estimate/read")
+async def quote_vendor_estimate_read(quote_id: str, file: UploadFile = File(...),
+                                     user: dict = Depends(get_current_user)):
+    """Read a vendor's estimate workbook (AlDoor's estimate .xlsx) into rows to pick from. Nothing is saved."""
+    await _costing_quote(quote_id, user)
+    data = await file.read(dwest.MAX_BYTES + 1)
+    try:
+        return await asyncio.to_thread(dwest.read_estimate, data, file.filename or "")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@api.post("/quotes/{quote_id}/vendor-estimate/apply")
+async def quote_vendor_estimate_apply(quote_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """Add the ticked rows of a vendor estimate (as /read returned it, rates as the person checked them) as
+    quotation lines: W × H in mm, the vendor's rate as the MFG ₹/sft, priced at MFG × markup. `markup` sets the
+    quotation's markup; a row's own `markup` overrides it for that line. The estimate is kept with the quotation's
+    cost side (vendor, file, rows, notes) so the lines can be traced back to it."""
+    q, preset = await _costing_quote(quote_id, user)
+    if preset.get("dims") != "mm":
+        raise HTTPException(status_code=400, detail="Vendor estimates are for Doors & Windows quotations (sizes in mm)")
+    est = body.get("estimate") or {}
+    picked = {str(x) for x in body.get("row_ids") or []}
+    rows = [dict(r) for r in (est.get("rows") or [])[:dwest.MAX_ROWS] if isinstance(r, dict)
+            and str(r.get("id")) in picked]
+    if not rows:
+        raise HTTPException(status_code=400, detail="Tick at least one row of the estimate")
+    costing = await _quote_costing(quote_id, user)
+    factor = _markup_or_400(body.get("markup"), preset) if "markup" in body else costing.get("markup")
+    for r in rows:
+        r["markup"] = _markup_or_400(r.get("markup"), preset, what=f"Option {r.get('option')}'s markup")
+        if lc.money(r.get("w")) <= 0 or lc.money(r.get("h")) <= 0 or lc.money(r.get("rate")) <= 0:
+            raise HTTPException(status_code=400, detail=f"Option {r.get('option')} needs a width, a height and a rate")
+    use = factor or lc.money(preset.get("markup"))
+    if use <= 0:
+        raise HTTPException(status_code=400, detail="Pick a markup")
+    vendor = str(est.get("vendor_name") or "")[:80]
+    estimate_id = new_id()
+    kept = {"id": estimate_id, "vendor_name": vendor, "file_name": str(est.get("file_name") or "")[:200],
+            "read_at": now_iso(), "by": user.get("name", ""), "gst_pct": lc.money(est.get("gst_pct")),
+            "alternatives": bool(est.get("alternatives")),
+            "notes": [str(n)[:400] for n in (est.get("notes") or [])[:30]],
+            "rows": [{k: r.get(k) for k in ("id", "option", "description", "w", "h", "qty", "rate", "vendor_sft",
+                                            "basic", "markup")} for r in rows]}
+    await _save_costing(quote_id, user, {"markup": factor} if "markup" in body else {},
+                        push={"estimates": kept})
+    alternatives = bool(est.get("alternatives")) and len(rows) > 1
+    lines = dwest.quote_lines(rows, quote_id=quote_id, version=int(q.get("version") or 1), markup=use,
+                              vendor_name=vendor, group=str(body.get("group") or "")[:80], estimate_id=estimate_id,
+                              groups_by_option=alternatives)
+    made = []
+    for raw in lines:
+        doc = QuoteLineCreate(**raw).model_dump()
+        doc.update({"id": new_id(), "created_at": now_iso()})
+        doc["updated_at"] = doc["created_at"]
+        await normalize_quote_line(doc, None, user)
+        lc.calc_line(doc)
+        tenancy.stamp(doc, "quote_lines", user)
+        await db.quote_lines.insert_one(doc)
+        doc.pop("_id", None)
+        made.append(doc)
+    await _refresh_quote_totals(quote_id, user)
+    await record_activity("quote", quote_id, "vendor_estimate", user, after={"lines_added": len(made)},
+                          note="Lines added from a vendor estimate")
+    return {"estimate_id": estimate_id, "lines": made, "markup": factor,
+            "warning": ("These options are alternatives: each is in its own group, and the total adds them all. "
+                        "Remove the ones the customer isn't choosing.") if alternatives else ""}
+
+
+def _rfq_vendor_label(response: dict, user: dict) -> str:
+    """Supplier names stay with people allowed to see them; others get the vendor code."""
+    if perm.has_special(user, "view_supplier_names"):
+        return response.get("vendor_name") or response.get("vendor_code") or "Vendor"
+    return response.get("vendor_code") or "Vendor"
+
+
+@api.get("/quotes/{quote_id}/vendor-quotes")
+async def quote_vendor_quotes(quote_id: str, user: dict = Depends(get_current_user)):
+    """The vendor quotes recorded on Procurement requests for this quotation (docs/VENDOR_RFQ.md) whose rates can
+    become its MFG rates: received or accepted, with how many of the quotation's lines each prices."""
+    await _costing_quote(quote_id, user)
+    roles = await _roles_for(user)
+    if not perm.can(user, roles, "vendor-orders", "view"):
+        return []
+    out = []
+    async for rfq in db.vendor_rfqs.find(tenancy.scope({"quote_id": quote_id}, "vendor_rfqs", user), {"_id": 0}):
+        linked = [l for l in rfq.get("lines") or [] if l.get("quote_line_id")]
+        for r in rfq.get("responses") or []:
+            if r.get("status") not in ("Received", "Accepted") or not r.get("rates"):
+                continue
+            out.append({"rfq_id": rfq.get("id"), "rfq_no": rfq.get("rfq_no", ""), "response_id": r.get("id"),
+                        "vendor": _rfq_vendor_label(r, user), "status": r.get("status"),
+                        "chosen": r.get("id") == rfq.get("awarded_response_id"),
+                        "amount": lc.money(r.get("actual_amount")), "quote_no": r.get("quote_no", ""),
+                        "lines_priced": sum(1 for l in linked if lc.money((r.get("rates") or {}).get(l.get("id"))) > 0)})
+    out.sort(key=lambda x: (not x["chosen"], x["amount"]))
+    return out
+
+
+@api.post("/quotes/{quote_id}/vendor-costs/from-rfq")
+async def quote_costs_from_rfq(quote_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """Use a vendor's quote from Procurement as this quotation's MFG rates: each line the vendor priced takes the
+    vendor's rate (per opening ÷ its sft on a mm line) and is priced at MFG × markup again."""
+    q, preset = await _costing_quote(quote_id, user)
+    roles = await _roles_for(user)
+    if not perm.can(user, roles, "vendor-orders", "view"):
+        raise HTTPException(status_code=403, detail="Not permitted: view vendor-orders")
+    rfq = await db.vendor_rfqs.find_one(
+        tenancy.scope({"id": str(body.get("rfq_id") or ""), "quote_id": quote_id}, "vendor_rfqs", user), {"_id": 0})
+    if not rfq:
+        raise HTTPException(status_code=404, detail="Vendor quotation request not found")
+    rid = str(body.get("response_id") or rfq.get("awarded_response_id") or "")
+    response = next((r for r in rfq.get("responses") or [] if r.get("id") == rid), None)
+    if not response or response.get("status") not in ("Received", "Accepted"):
+        raise HTTPException(status_code=400, detail="Pick a vendor quote that has been received")
+    version = int(q.get("version") or 1)
+    current = [l for l in await _quote_lines(quote_id, user) if int(l.get("version") or 1) == version]
+    costs = dwest.rfq_costs(rfq.get("lines") or [], response.get("rates") or {}, current)
+    if not costs:
+        raise HTTPException(status_code=400, detail="That quote prices none of this version's lines")
+    costing = await _quote_costing(quote_id, user)
+    by_id = {l["id"]: l for l in current}
+    for c in costs:
+        line = {**by_id[c["line_id"]], "cost_rate": c["cost_rate"], "rate_auto": True}
+        rate = lc.markup_rate(c["cost_rate"], dwest.effective_markup(line, costing.get("markup"), preset))
+        await db.quote_lines.update_one(tenancy.scope({"id": c["line_id"]}, "quote_lines", user), {"$set": {
+            "cost_rate": c["cost_rate"], "rate_auto": True, "rate": rate, "updated_at": now_iso()}})
+    await _refresh_quote_totals(quote_id, user)
+    await record_activity("quote", quote_id, "vendor_costs", user, after={"lines_costed": len(costs)},
+                          note=f"MFG rates taken from vendor quote {rfq.get('rfq_no') or ''}".strip())
+    return {"lines_costed": len(costs), "lines": len(current)}
 
 
 # The quotation record page's side lists: just what a row shows (ContextRecords GROUPS), never a cost.
@@ -16977,7 +17214,8 @@ async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict
         "tax_total": _gst_in(quote, value),
         "status": "PENDING", "stage": "Confirmed", "remarks": "",
         # Manufacturer's rates stay on the quotation: sales orders are seen widely.
-        "line_items": [{k: v for k, v in l.items() if k not in ("_id", "cost_rate", "rate_auto")} for l in lines],
+        "line_items": [{k: v for k, v in l.items() if k not in ("_id", "rate_auto", *QUOTE_LINE_COST_FIELDS)}
+                       for l in lines],
     }
     await _link("sales", sale, user)
     stamp_fy(sale, "sales")

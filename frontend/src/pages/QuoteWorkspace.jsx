@@ -12,6 +12,8 @@ import useStockCheck from "@/lib/useStockCheck";
 import ProductGallery from "@/components/ProductGallery";
 import PdfPreviewModal from "@/components/PdfPreviewModal";
 import ApprovalBar from "@/components/ApprovalBar";
+import VendorPricingBar from "@/components/quotes/VendorPricingBar";
+import { inRange } from "@/components/quotes/VendorEstimateDialog";
 import api, { formatApiError } from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import { shrinkImage } from "@/lib/image";
@@ -102,6 +104,16 @@ export default function QuoteWorkspace() {
   const canCost = !!ws.cost_summary;
   const markup = Number(preset.markup) || 0;
   const showMfg = canCost && markup > 0;
+  // The markup a line's MFG rate is multiplied by: its own, else the quotation's (Vendor pricing bar), else the
+  // division's (docs/DW_VENDOR_ESTIMATES.md). The server prices it the same way.
+  const quoteMarkup = Number(ws.costing?.markup) || markup;
+  const mk = (l) => Number(l.markup) || quoteMarkup;
+  const markupRange = preset.markup_range || [];
+  const setLineMarkup = (l, v) => {
+    const own = v === "" ? null : Number(v);
+    const factor = own || quoteMarkup;
+    patchLine(l, { markup: own, rate_auto: true, ...(l.cost_rate > 0 ? { rate: Math.round(l.cost_rate * factor * 100) / 100 } : {}) });
+  };
   const typologies = preset.typologies ? (qs.typologies || []) : [];
   const typologyOf = (code) => typologies.find((t) => t.code === code);
   // Each division's own line table: Furniture (catalogue) is unit price, discount and quantity with the model
@@ -360,6 +372,9 @@ export default function QuoteWorkspace() {
 
         {tab === "lines" && (
           <>
+            {canCost && mm && ws.costing && (
+              <VendorPricingBar quoteId={id} costing={ws.costing} preset={preset} onChanged={load} />
+            )}
             <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl overflow-hidden">
               <div className="p-3 border-b border-[var(--border-light)] flex justify-between items-center">
                 <div className="font-heading font-semibold text-sm">Line items</div>
@@ -389,7 +404,7 @@ export default function QuoteWorkspace() {
                   <div key={g || "_"}>
                     {grouped && <div className="px-3 py-1.5 text-xs font-semibold text-[var(--brand)] bg-[var(--brand-soft)]/60 border-t border-[var(--border)]">{g || "Other items"}</div>}
                     {ws.lines.filter((l) => (l.group || "").trim() === g).map((l) => (
-                      <LineCard key={l.id} line={l} mm={mm} showMfg={showMfg} markup={markup} patchLine={patchLine} removeLine={removeLine}
+                      <LineCard key={l.id} line={l} mm={mm} showMfg={showMfg} markup={mk(l)} range={markupRange} onMarkup={setLineMarkup} patchLine={patchLine} removeLine={removeLine}
                                 catalogue={catalogue} finish={finish} over={overLimit(l)}
                                 typology={l.typology ? typologyOf(l.typology) : null} stockItem={stock[l.sku]} split={splitById[l.id]} taxPct={q.tax_pct ?? 18}>
                         <LineDetails line={l} mm={mm} specFields={specFields} patchLine={patchLine} groups={groupNames} onPicture={pickPicture}
@@ -502,9 +517,10 @@ export default function QuoteWorkspace() {
                           <td className="px-3 py-2 w-24 bg-[var(--warn-soft)]/30">
                             <I t="currency" v={l.cost_rate || ""} oc={(v) => {
                               const cost = parseFloat(v) || 0;
-                              patchLine(l, { cost_rate: cost, rate_auto: cost > 0, ...(cost > 0 ? { rate: Math.round(cost * markup * 100) / 100 } : {}) });
+                              patchLine(l, { cost_rate: cost, rate_auto: cost > 0, ...(cost > 0 ? { rate: Math.round(cost * mk(l) * 100) / 100 } : {}) });
                             }} right testId={`quote-line-mfg-${l.id}`} />
-                            <MarginHint line={l} markup={markup} onAuto={() => patchLine(l, { rate_auto: true, rate: Math.round(l.cost_rate * markup * 100) / 100 })} />
+                            <MarginHint line={l} markup={mk(l)} range={markupRange} onMarkup={(v) => setLineMarkup(l, v)}
+                                        onAuto={() => patchLine(l, { rate_auto: true, rate: Math.round(l.cost_rate * mk(l) * 100) / 100 })} />
                           </td>
                         )}
                         <td className="px-3 py-2 w-24"><I t="currency" v={l.rate} oc={(v) => patchLine(l, { rate: parseFloat(v) || 0, price_auto: false, rate_auto: false })} right testId={`quote-line-rate-${l.id}`} />
@@ -628,7 +644,7 @@ function useIsPhone() {
 }
 
 /** One line on a phone: the same fields as a table row, stacked so nothing sits off-screen. */
-function LineCard({ line: l, mm, showMfg, markup, patchLine, removeLine, typology, stockItem, split, taxPct, catalogue, finish, over, children }) {
+function LineCard({ line: l, mm, showMfg, markup, range, onMarkup, patchLine, removeLine, typology, stockItem, split, taxPct, catalogue, finish, over, children }) {
   const num = (k, label, extra = {}) => (
     <label className="block text-[10px] uppercase tracking-wider text-[var(--ink-3)]">
       {label}
@@ -688,7 +704,8 @@ function LineCard({ line: l, mm, showMfg, markup, patchLine, removeLine, typolog
               const cost = parseFloat(v) || 0;
               patchLine(l, { cost_rate: cost, rate_auto: cost > 0, ...(cost > 0 ? { rate: Math.round(cost * markup * 100) / 100 } : {}) });
             }} />
-            <MarginHint line={l} markup={markup} onAuto={() => patchLine(l, { rate_auto: true, rate: Math.round(l.cost_rate * markup * 100) / 100 })} />
+            <MarginHint line={l} markup={markup} range={range} onMarkup={(v) => onMarkup(l, v)}
+                        onAuto={() => patchLine(l, { rate_auto: true, rate: Math.round(l.cost_rate * markup * 100) / 100 })} />
           </label>
         )}
         <label className="block text-[10px] uppercase tracking-wider text-[var(--ink-3)]">
@@ -939,15 +956,30 @@ function approvalNote({ rejected, discounts, discount }) {
 
 /** Under the MFG rate: the margin at this line's rate, and a way back to
  *  MFG × markup once someone has typed a rate. */
-function MarginHint({ line, markup, onAuto }) {
+function MarginHint({ line, markup, range, onAuto, onMarkup }) {
   const cost = Number(line.cost_rate) || 0;
   if (!cost) return null;
   const rate = Number(line.rate) || 0;
   const margin = rate > 0 ? Math.round(((rate - cost) / rate) * 100) : null;
+  const commit = (raw) => {
+    const v = String(raw).trim();
+    if (v === String(line.markup ?? "")) return;
+    if (v !== "" && !inRange(v, range)) { toast.error(`The markup must be between ${range?.length === 2 ? `${range[0]} and ${range[1]}` : "0 and 20"}`); return; }
+    onMarkup?.(v);
+  };
   return (
     <div className="text-[10px] text-right mt-0.5 space-x-1" data-testid={`quote-line-margin-${line.id}`}>
-      {line.rate_auto ? <span className="text-[var(--moss)]">× {markup}</span>
-        : <button type="button" className="text-[var(--brand)]" onClick={onAuto} title={`Rate = MFG × ${markup}`}>use × {markup}</button>}
+      {line.rate_auto ? (
+        <span className="text-[var(--moss)] inline-flex items-center gap-0.5" title="This line's own markup; blank = the quotation's">
+          ×
+          {onMarkup ? (
+            <input type="number" step="0.05" defaultValue={line.markup ?? ""} key={`${line.id}-${line.markup ?? ""}`} placeholder={String(markup)}
+                   onBlur={(e) => commit(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+                   className="w-12 px-1 py-0 rounded border border-[var(--border)] bg-white text-[10px] text-right font-mono"
+                   data-testid={`quote-line-markup-${line.id}`} aria-label="This line's markup" />
+          ) : markup}
+        </span>
+      ) : <button type="button" className="text-[var(--brand)]" onClick={onAuto} title={`Rate = MFG × ${markup}`}>use × {markup}</button>}
       {margin != null && <span className={margin < 0 ? "text-[var(--danger)]" : "text-[var(--ink-3)]"}>{margin}%</span>}
     </div>
   );
