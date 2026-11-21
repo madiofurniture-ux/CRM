@@ -302,7 +302,7 @@ def test_virtual_items_are_quoted_but_never_reserved_or_issued():
         from models import QuoteLineCreate
         line = await create_line(QuoteLineCreate(quote_id="Q1", version=1, description="Aria Lounge Chair",
                                                  qty=2, rate=1, sku="MV-0001", price_auto=True), user=ADMIN)
-        assert line["rate"] == round(45500 / 1.18, 2)                        # priced from MADIO's price
+        assert line["rate"] == 45500                                         # MADIO's price, before GST
         sale = (await server.quote_approve("Q1", {"approved": True}, user=ADMIN))["sales_order"]
         assert await server.db.stock_movements.count_documents({}) == 0      # nothing held
         inv = await server.invoice_from_sale(sale["id"], user=ADMIN)

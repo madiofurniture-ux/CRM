@@ -62,8 +62,7 @@ def test_a_furniture_board_becomes_a_priced_draft_with_its_links(world):
     [line] = _lines(db, q["id"])
     assert line["sku"] == "MV-0001" and line["price_auto"] is True and line["qty"] == 1
     assert "Oak Dining Table" in line["description"] and "1800 × 900 mm" in line["description"] and "Finish: Matt" in line["description"]
-    gst = row["tax_pct"] if row.get("tax_pct") is not None else 18
-    assert line["rate"] == server.lc.pre_gst(31200.0, gst) > 0                       # priced by the engine, not by the Studio
+    assert line["rate"] == 31200.0                       # priced by the engine (stock price, before GST), not by the Studio
     assert row["subtotal"] > 0 and row["priced_by_lines"] is True
     # The board knows its quote and the quote knows its board; the board's own contents are untouched.
     view = _do(client, "rep1", "GET", f"/api/moodboards/{b['id']}").json()

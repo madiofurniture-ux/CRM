@@ -177,17 +177,16 @@ export default function QuoteWorkspace() {
     try { patchLine(line, { image_url: await shrinkImage(file, 800) }); }
     catch (e) { toast.error(e.message || "Could not use that picture"); }
   };
-  // A product from inventory becomes a priced line; MRP includes GST, so the
-  // pre-GST rate is used because the quote adds GST on its total.
+  // A product from inventory becomes a priced line at its MRP: stock prices are
+  // before GST, and the quote adds GST on its total.
   const postProduct = (item, qty = 1) => {
-    const taxPct = q.tax_pct ?? 18;
     return api.post("/quote-lines", {
         quote_id: id, version: q.version || 1, w: 0, h: 0, qty, group: curGroup, model_no: item.model_no || "",
         description: [item.name, item.model_no, item.material_finish].filter(Boolean).join(" · "),
-        rate: rateFromMrp(item.mrp, item.gst_pct ?? taxPct), sku: item.sku, unit: item.unit, hsn: item.hsn,
+        rate: rateFromMrp(item.mrp), sku: item.sku, unit: item.unit, hsn: item.hsn,
         price_auto: true,           // the server prices it from the item's quantity breaks
         // Same basis as the rate (before GST): the price-list quotation prints both.
-        mrp: rateFromMrp(item.mrp, item.gst_pct ?? taxPct),
+        mrp: rateFromMrp(item.mrp),
       });
   };
   const addProduct = async (item) => {
@@ -476,7 +475,7 @@ export default function QuoteWorkspace() {
                             <div className="mt-1 flex items-center gap-1.5 text-[10px] text-[var(--ink-3)]" data-testid={`quote-line-sku-${l.id}`}>
                               <span className="font-mono">{l.sku}</span>
                               <StockSplit option={finish} split={splitById[l.id]} testId={`quote-line-stock-${l.id}`} />
-                              <PriceHints line={l} item={stock[l.sku]} taxPct={q.tax_pct ?? 18} />
+                              <PriceHints line={l} item={stock[l.sku]} />
                             </div>
                           )}
                         </td>
@@ -670,7 +669,7 @@ function LineCard({ line: l, mm, showMfg, markup, range, onMarkup, patchLine, re
         <div className="flex flex-wrap items-center gap-x-1.5 text-[10px] text-[var(--ink-3)]" data-testid={`quote-line-sku-${l.id}`}>
           <span className="font-mono">{l.sku}</span>
           <StockSplit option={finish} split={split} testId={`quote-line-stock-${l.id}`} />
-          <PriceHints line={l} item={stockItem} taxPct={taxPct} />
+          <PriceHints line={l} item={stockItem} />
         </div>
       )}
       {catalogue ? (
@@ -1068,13 +1067,12 @@ function I({ v, oc, t = "text", right, testId }) {
 
 // Under a stock line: which quantity price applies (and the next break), and
 // for people allowed to see it, the landing price and margin at this rate.
-function PriceHints({ line, item, taxPct }) {
+function PriceHints({ line, item }) {
   if (!item) return null;
   const tiers = item.price_tiers || [];
   const qty = Number(line.qty) || 0;
   const next = tiers.find((t) => qty < t.min_qty);
   const active = [...tiers].reverse().find((t) => qty >= t.min_qty);
-  const gst = item.gst_pct ?? taxPct ?? 18;
   const landing = "cost" in item ? Number(item.cost) || 0 : null;      // landing price, before GST like the rate
   const margin = landing > 0 && line.rate > 0 ? Math.round(((line.rate - landing) / line.rate) * 100) : null;
   return (
@@ -1082,7 +1080,7 @@ function PriceHints({ line, item, taxPct }) {
       {line.price_auto && tiers.length > 0 && (
         <span className="text-[var(--moss)]" data-testid={`qty-price-${line.id}`}
               title={tiers.map((t) => `${t.min_qty}+ : ₹${t.price}`).join(" · ")}>
-          {active ? `qty price ${active.min_qty}+` : "MRP"}{next ? ` · ${next.min_qty}+ ₹${Math.round(rateFromMrp(next.price, gst))}` : ""}
+          {active ? `qty price ${active.min_qty}+` : "MRP"}{next ? ` · ${next.min_qty}+ ₹${Math.round(rateFromMrp(next.price))}` : ""}
         </span>
       )}
       {landing != null && (

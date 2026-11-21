@@ -198,9 +198,8 @@ export function StockSplit({ split, testId, option = false }) {
   );
 }
 
-/** Pre-GST rate from an MRP (Indian MRP includes GST). */
-export function rateFromMrp(mrp, gstPct) {
-  const m = Number(mrp) || 0;
-  const g = Number(gstPct) || 0;
-  return g > 0 ? Math.round((m / (1 + g / 100)) * 100) / 100 : m;
+/** A line's rate from a stock or catalogue price. Those prices are before GST, like the rates on a quotation
+ * (GST is added on the quotation's total), so the rate is the price as it stands. */
+export function rateFromMrp(mrp) {
+  return Math.round((Number(mrp) || 0) * 100) / 100;
 }

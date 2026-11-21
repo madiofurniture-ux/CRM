@@ -169,7 +169,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   names stay admin/accounting-only; applicator names are shown.
 - Pricing: landing price (`cost`) is visible to admin, accountant and users
   with `can_view_cost` (Role Manager — e.g. the Furniture Manager), gated in
-  `_can_see_cost_prices`. Stock items carry quantity price breaks
+  `_can_see_cost_prices`. Every stock / catalogue price (`mrp`, `price_tiers`, `cost`) is before GST; GST is
+  added only on the quotation / invoice (a stock line's rate = the MRP or break as it stands; never ÷ 1.18;
+  `docs/QUOTATIONS.md` "Stock prices are before GST"). Stock items carry quantity price breaks
   (`price_tiers` [{min_qty, price}], MRP basis); quotation/invoice lines
   picked from stock (`price_auto`) take the break for their qty
   (`lc.tier_price`, server-side); a typed rate turns it off.
@@ -354,7 +356,7 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Sold out (`docs/STOCK_SOLD_OUT.md`, `backend/stock_sold_out.py`): Inventory list rows / cards can be ticked (bulk bar: Mark sold out,
   price tags); "Not updated in N+ days" (`GET /inventory/not-updated`, last touched = created / updated / latest stock move). Mark sold out
   (`POST /inventory/sold-out[/preview]`, edit grant) posts an Adjustment −qty per item, sets qty 0 / status Sold, skips items held by an
-  open order; batch kept in `stock_sold_out_runs`, `POST /inventory/sold-out/{run}/undo`. Stock coming back flips Sold → In Stock
+  open order; `quantities` {id: pieces} marks only some pieces sold (the rest stay on sale; a held item's free pieces can go); batch kept in `stock_sold_out_runs`, `POST /inventory/sold-out/{run}/undo`. Stock coming back flips Sold → In Stock
   (`_bump_item_qty`). Item record page `/inventory/:id` (`pages/InventoryItemPage.jsx`, `GET /inventory/{id}/context`).
 - Reorder levels (`docs/STOCK_REORDER.md`): items carry `reorder_level` / `reorder_qty` (None = not watched); low = on hand −
   order reservations ≤ level (`lc.low_stock`, `GET /inventory/low-stock`); Inventory "Low stock" filter + "Reorder N".

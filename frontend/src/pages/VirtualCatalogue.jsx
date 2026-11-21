@@ -388,7 +388,7 @@ function ProductCard({ r, brand, picked, onToggle, canSeeCost, isAdmin, client, 
           <div>
             <div className="text-lg font-semibold" data-testid={`vc-price-${r.sku}`}>{r.mrp ? inrFull(r.mrp) : <span className="text-sm text-[var(--color-text-muted)]">Price on request</span>}</div>
             <div className="text-[11px] text-[var(--color-text-muted)] truncate" title={r.sale_terms || undefined}>
-              {r.sale_terms || (r.mrp ? "incl. GST · per piece" : "")}</div>
+              {r.sale_terms || (r.mrp ? "+ GST · per piece" : "")}</div>
           </div>
           {canSeeCost && r.cost != null && (
             <div className="text-[11px] text-[var(--color-text-muted)] truncate" data-testid={`vc-cost-${r.sku}`}
@@ -844,12 +844,12 @@ function ReviewRow({ r, typed, known, onChange, onSplit, markup }) {
         <label className="text-xs space-y-0.5"><span>MOQ</span>
           <input className={field} value={r.moq} onChange={(e) => onChange({ moq: e.target.value })} placeholder="1 piece" /></label>
         <label className="text-xs space-y-0.5 sm:col-span-2"><span>Terms</span>
-          <input className={field} value={r.sale_terms} onChange={(e) => onChange({ sale_terms: e.target.value })} placeholder="GST included, transport & installation extra" /></label>
+          <input className={field} value={r.sale_terms} onChange={(e) => onChange({ sale_terms: e.target.value })} placeholder="GST, transport & installation extra" /></label>
         <label className="text-xs space-y-0.5"><span>Vendor's code</span>
           <input className={field} value={r.vendor_item_code} onChange={(e) => onChange({ vendor_item_code: e.target.value })} /></label>
         <label className="text-xs space-y-0.5"><span>Vendor's price (landing)</span>
           <CurrencyInput className={field} value={r.vendor_price} onChange={(n) => onChange({ vendor_price: n })} /></label>
-        <label className="text-xs space-y-0.5"><span>MADIO price (incl. GST)</span>
+        <label className="text-xs space-y-0.5"><span>MADIO price (before GST)</span>
           <CurrencyInput className={field} value={r.mrp} onChange={(n) => onChange({ mrp: n })}
                  placeholder={suggested ? String(suggested) : "Price on request"} testId={`vc-mrp-${r.rid}`} /></label>
         <div className="text-[11px] text-[var(--color-text-muted)] self-end pb-2">
@@ -960,8 +960,8 @@ function EditDialog({ item, onClose, onSaved }) {
           <label className="block text-sm space-y-1"><span className="font-medium">MOQ</span>
             <input className={field} value={form.moq} onChange={(e) => set({ moq: e.target.value })} placeholder="1 piece" /></label>
           <label className="block text-sm space-y-1"><span className="font-medium">Terms</span>
-            <input className={field} value={form.sale_terms} onChange={(e) => set({ sale_terms: e.target.value })} placeholder="GST included, transport extra" /></label>
-          <label className="block text-sm space-y-1"><span className="font-medium">MADIO price (incl. GST)</span>
+            <input className={field} value={form.sale_terms} onChange={(e) => set({ sale_terms: e.target.value })} placeholder="GST and transport extra" /></label>
+          <label className="block text-sm space-y-1"><span className="font-medium">MADIO price (before GST)</span>
             <CurrencyInput className={field} value={form.mrp} onChange={(n) => set({ mrp: n })} testId="vc-edit-mrp" /></label>
           <label className="block text-sm space-y-1"><span className="font-medium">Landing price (vendor's)</span>
             <CurrencyInput className={field} value={form.cost} onChange={(n) => set({ cost: n })} /></label>

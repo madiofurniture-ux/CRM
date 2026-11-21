@@ -137,10 +137,10 @@ export default function StoreWalk() {
   const addManual = ({ item, qty, room: r }) => { setLines((ls) => [...ls, { item, qty, room: r }]); toast.success(`Added ${item.name}`); };
   const setQty = (idx, qty) => setLines((ls) => (qty <= 0 ? ls.filter((_, j) => j !== idx) : ls.map((l, j) => (j === idx ? { ...l, qty } : l))));
   const patch = (idx, p) => setLines((ls) => ls.map((l, j) => (j === idx ? { ...l, ...p } : l)));
-  const lineMrp = (l) => (l.rate != null && l.rate !== "" ? Number(l.rate) * (1 + (Number(l.item.gst_pct ?? 18) || 0) / 100)
-    : unitMrp(l.item, l.qty)) * l.qty;
+  // Line amounts are before GST, like stock prices; the approximate total adds each line's GST, as the quotation will.
+  const lineMrp = (l) => (l.rate != null && l.rate !== "" ? Number(l.rate) : unitMrp(l.item, l.qty)) * l.qty;
   const pcs = lines.reduce((a, l) => a + l.qty, 0);
-  const approx = lines.reduce((a, l) => a + lineMrp(l), 0);
+  const approx = lines.reduce((a, l) => a + lineMrp(l) * (1 + (Number(l.item.gst_pct ?? 18) || 0) / 100), 0);
 
   const addRoom = () => {
     const name = (window.prompt("Room or area name") || "").trim().slice(0, 40);
@@ -183,7 +183,7 @@ export default function StoreWalk() {
         line_items: lines.map((l) => {
           const typed = l.rate != null && l.rate !== "";
           return { sku: l.item.sku || "", name: l.item.name, qty: l.qty, group: l.room || "", price_auto: !typed && !l.item.manual,
-                   unit_price: typed ? Number(l.rate) : rateFromMrp(l.item.mrp || 0, l.item.gst_pct ?? 18),
+                   unit_price: typed ? Number(l.rate) : rateFromMrp(l.item.mrp || 0),
                    // Added by hand: its size / finish print under the name, and its photo beside it.
                    ...(l.item.manual ? { specs: l.item.specs || {}, image_url: l.item.thumb || "" } : {}) };
         }),
@@ -499,7 +499,7 @@ function CustomerSheet({ cust, division, onSave, onClose }) {
 }
 
 /** A product that isn't in the store or the CRM's catalogues, e.g. from a vendor's book: typed in with its
- * selling price (incl. GST, like the MRP on a tag), size, finish and a photo; it prints on the quotation like any line. */
+ * selling price (before GST, like the MRP on a tag), size, finish and a photo; it prints on the quotation like any line. */
 function ManualSheet({ rooms, room, onAdd, onClose }) {
   const [f, setF] = useState({ name: "", size: "", colour: "", price: "", qty: 1, room, photo: "" });
   const [shrinking, setShrinking] = useState(false);
@@ -538,7 +538,7 @@ function ManualSheet({ rooms, room, onAdd, onClose }) {
           <input className={field} placeholder="Colour / finish" aria-label="Colour or finish" value={f.colour} onChange={(e) => setF({ ...f, colour: e.target.value })} data-testid="walk-manual-colour" />
         </div>
         <div className="grid grid-cols-2 gap-2">
-          <label className="text-xs text-[var(--color-text-muted,#6b7280)]">Price per piece, incl. GST *
+          <label className="text-xs text-[var(--color-text-muted,#6b7280)]">Price per piece, before GST *
             <input className={`${field} mt-1`} type="number" inputMode="decimal" min="0" value={f.price} onChange={(e) => setF({ ...f, price: e.target.value })} data-testid="walk-manual-price" />
           </label>
           <label className="text-xs text-[var(--color-text-muted,#6b7280)]">Quantity

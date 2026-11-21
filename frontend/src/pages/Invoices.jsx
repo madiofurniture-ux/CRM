@@ -121,12 +121,12 @@ export default function Invoices() {
       .catch(() => setStock({}));
   }, [lineSkus]);
 
-  // MRP includes GST; the invoice adds GST per line, so use the pre-GST rate.
+  // Stock prices are before GST; the invoice adds GST per line at the item's rate.
   const addProduct = (item) => setForm((f) => {
     const gst = item.gst_pct ?? GST_DEFAULT;
     const line = { ...emptyItem(), sku: item.sku, hsn: item.hsn || emptyItem().hsn, unit: item.unit || "pcs",
       description: [item.name, item.model_no].filter(Boolean).join(" · "), qty: 1,
-      rate: rateFromMrp(item.mrp, gst), tax_pct: gst,
+      rate: rateFromMrp(item.mrp), tax_pct: gst,
       // Priced from the item's quantity breaks (the server re-checks on save).
       price_auto: true, _mrp: item.mrp, _tiers: item.price_tiers || [] };
     const blankOnly = f.line_items.length === 1 && !f.line_items[0].description && !f.line_items[0].rate;
@@ -158,7 +158,7 @@ export default function Invoices() {
     if (k === "rate") next.price_auto = false;                       // typed by hand
     if (k === "qty" && it.price_auto && it._mrp != null) {
       const tier = [...(it._tiers || [])].reverse().find((t) => (Number(v) || 0) >= t.min_qty);
-      next.rate = rateFromMrp(tier ? tier.price : it._mrp, it.tax_pct);
+      next.rate = rateFromMrp(tier ? tier.price : it._mrp);
     }
     return next;
   }) }));

@@ -414,9 +414,9 @@ def test_quantity_price_breaks_and_landing_price_permission():
                                           price_tiers=[{"min_qty": 10, "price": 10620}, {"min_qty": "x"}]), user=ADMIN)
         q = await _quote(customer="A", phone="9000000021", tax_pct=18)
         line = await create_line(QuoteLineCreate(quote_id=q["id"], sku="SOFA-1", qty=1, rate=1, price_auto=True), user=ADMIN)
-        assert line["rate"] == 10000                       # 11,800 incl. GST -> 10,000 before GST
+        assert line["rate"] == 11800                       # the MRP as it stands: stock prices are before GST
         line = await update_line(line["id"], {**line, "qty": 12}, user=ADMIN)
-        assert line["rate"] == 9000                        # the 10+ break: 10,620 incl. GST
+        assert line["rate"] == 10620                       # the 10+ break, before GST too
         line = await update_line(line["id"], {**line, "rate": 8500, "price_auto": False}, user=ADMIN)
         assert line["rate"] == 8500                        # typed by hand: stays
         rep = {"id": "u7", "tenant_id": "acme", "name": "Rep", "role": "admin", "username": "rep7"}

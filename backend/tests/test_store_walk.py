@@ -49,7 +49,7 @@ def db(monkeypatch):
     for sku, name, loc, user in [("SW-1", "Recliner Sofa", "2nd Floor", A), ("SW-2", "Dining Table", "GROUND FLOOR", A),
                                  ("SW-3", "Bed King", "4 th floor", A), ("SW-4", "Lamp", "Warehouse", A),
                                  ("SW-9", "Other company sofa", "2nd Floor", B)]:
-        run(add_item(InventoryCreate(sku=sku, name=name, vendor_code="V-01", mrp=11800, gst_pct=18, qty=2,
+        run(add_item(InventoryCreate(sku=sku, name=name, vendor_code="V-01", mrp=10000, gst_pct=18, qty=2,
                                      location=loc), user=user))
     return mock
 

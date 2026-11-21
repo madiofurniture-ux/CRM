@@ -3,7 +3,8 @@
 Showroom pieces are often sold without the CRM being told, so the Stock list keeps showing them. Staff pick those
 items (one, a few, or the ones nobody has touched for a while) and mark them sold out: the quantity goes to 0 through
 the stock ledger (one Adjustment each, so on-hand stays the sum of the ledger), the status becomes "Sold", and the
-whole batch can be undone while the items are still as it left them.
+whole batch can be undone while the items are still as it left them. When only some pieces of an item went ("2 of
+5 sold"), only those come off and the item stays on sale with the rest.
 
 Pure rules only; the routes are in server.py's "Stock: sold out" block.
 """
@@ -72,23 +73,41 @@ def not_updated(items: Iterable[dict], last_moves: dict, today: date, days: int)
     return out
 
 
-def plan(items: Iterable[dict], reserved: dict) -> dict:
-    """What marking these items sold out would do. Each item is either marked (qty → 0, status Sold) or skipped with
-    the reason: already sold out, or some of it is held by an open sales order (release or deliver that first, or
-    the order would be promised stock that is gone)."""
+def _units(value) -> float | None:
+    try:
+        n = round(float(value), 3)
+    except (TypeError, ValueError):
+        return None
+    return n if n == n else None
+
+
+def plan(items: Iterable[dict], reserved: dict, quantities: dict | None = None) -> dict:
+    """What marking these items sold would do. With no quantity for an item, all of it is sold (qty → 0, status
+    Sold). With a quantity below what is on hand (`quantities` {id: units}), only that many come off and the rest
+    stay on sale ("3 of 5 sold"). Skipped, with the reason: already sold out, a quantity of nothing, more than is
+    free to sell, or — selling all of it — some held by an open sales order (release or deliver that first, or the
+    order would be promised stock that is gone). Each row says what it sells (`sell`) and what is left (`left`)."""
+    quantities = quantities or {}
     mark, skip = [], []
     for it in items:
-        row = {"id": it.get("id"), "sku": it.get("sku", ""), "name": it.get("name", ""), "qty": qty_of(it),
-               "status": it.get("status", "")}
+        qty = qty_of(it)
         held = round(max(0.0, float(reserved.get(it.get("sku") or "", 0) or 0)), 3)
-        if row["status"] == SOLD and row["qty"] <= 0:
+        free = round(max(0.0, qty - held), 3)
+        row = {"id": it.get("id"), "sku": it.get("sku", ""), "name": it.get("name", ""), "qty": qty,
+               "status": it.get("status", ""), "reserved": held, "free": free}
+        asked = _units(quantities.get(it.get("id"))) if it.get("id") in quantities else None
+        sell = qty if asked is None or asked >= qty else asked
+        if row["status"] == SOLD and qty <= 0:
             skip.append({**row, "why": "Already sold out"})
-        elif held > 0:
-            skip.append({**row, "reserved": held,
-                         "why": f"{held:g} held by an open sales order — deliver or release it first"})
+        elif asked is not None and asked <= 0:
+            skip.append({**row, "why": "Nothing to take off"})
+        elif held > 0 and sell > free:
+            skip.append({**row, "why": (f"{held:g} held by an open sales order — deliver or release it first"
+                                        + (f", or mark up to {free:g} sold" if free > 0 else ""))})
         else:
-            mark.append(row)
-    return {"mark": mark, "skip": skip, "units": round(sum(r["qty"] for r in mark if r["qty"] > 0), 3)}
+            left = round(max(0.0, qty - sell), 3)
+            mark.append({**row, "sell": round(max(0.0, sell), 3), "left": left, "partial": left > 0})
+    return {"mark": mark, "skip": skip, "units": round(sum(r["sell"] for r in mark), 3)}
 
 
 def clean_reason(reason: str, note: str = "") -> str:
@@ -99,9 +118,15 @@ def clean_reason(reason: str, note: str = "") -> str:
 
 def can_undo(item: dict | None, entry: dict) -> str:
     """'' when this item can be put back as it was before the batch, else why not: it is gone, or someone has
-    changed it since (stock came in, the status was set by hand), and putting the old numbers back would undo that."""
+    changed it since (stock came in or went out, the status was set by hand), and putting the old numbers back would
+    undo that. A part sale (`left` > 0) left the status alone; a whole one left it Sold at 0."""
     if not item:
         return "Item no longer exists"
+    left = qty_of({"qty": entry.get("left") or 0})
+    if left > 0:
+        if qty_of(item) != left:
+            return "Changed since it was marked sold"
+        return ""
     if str(item.get("status") or "") != SOLD or qty_of(item) != 0:
         return "Changed since it was marked sold out"
     return ""
