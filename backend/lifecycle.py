@@ -773,6 +773,9 @@ def line_cost(line: dict, unit_cost: Any = None) -> float:
     """What a line costs MADIO: its MFG rate over the same base the rate bills
     (sft, else qty), or a stock item's landing price × qty."""
     base = money(line.get("sft")) or money(line.get("qty")) or 0
+    w, h = money(line.get("w")), money(line.get("h"))
+    if line.get("dim_unit") == "mm" and w > 0 and h > 0:
+        base = w * h / MM_PER_SFT * (money(line.get("qty")) or 1)     # the exact area the amount bills, not 2 decimals
     if money(line.get("cost_rate")) > 0:
         return round(money(line["cost_rate"]) * base, 2)
     if unit_cost is not None and money(unit_cost) > 0:

@@ -147,6 +147,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Stock on quotation lines: New Quotation, Store Walk and the workspace show "N in stock · M to order" per stock line
   (`POST /quotes/stock-check`, `lc.stock_split`: available = on hand − order reservations, same item shared across
   lines; never blocks, never on the PDF). `lib/useStockCheck.js`, `StockSplit`. See `docs/QUOTATIONS.md`.
+- D&W vendor estimates (`docs/DW_VENDOR_ESTIMATES.md`, `backend/dw_vendor_estimate.py`): the quote workspace's Vendor pricing bar
+  (cost viewers) reads AlDoor's estimate .xlsx into mm lines (vendor rate = `cost_rate`), markup 1.4 – 1.8 (`preset.markup_range`)
+  per quotation (`quote_costings`, `PUT /quotes/{id}/markup`) or per line (`quote_lines.markup`); line → quotation → division default;
+  a Procurement vendor quote can set the MFG rates (`/quotes/{id}/vendor-costs/from-rfq`). `QUOTE_LINE_COST_FIELDS` are redacted.
 - Furniture quotes can print as a picture price list (`quote.print_layout =
   "pricelist"`, line `mrp` before GST beside the offer rate).
 - Connected records: every record carries `customer_id` (and `project_id`

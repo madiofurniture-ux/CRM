@@ -217,6 +217,8 @@ _BLANK = {"tax_pct": None, "spec_fields": [], "spec_defaults": {}, "terms": [], 
           "note": "", "logo": "", "tagline": "", "invocation": "", "tax_transport": False, "gst_extra": False,
           "discount_style": "less", "total_label": "NET AMOUNT PAYABLE (₹)", "markup": 0, "validity_days": 0,
           "payment_plans": [], "quote_fields": [], "wastage": False, "typologies": False, "catalogue_markup": 0,
+          # [low, high]: the markups a quotation or a line may choose (D&W at MADIO: 1.4 – 1.8); [] = any.
+          "markup_range": [],
           # The standard term that states the GST rate ("{gst}" = the quotation's rate). It sits in `terms` too;
           # when a quotation's rate changes, retarget_gst_terms rewrites it. `gst_term_legacy`: earlier wordings.
           "gst_term": "", "gst_term_legacy": []}
@@ -271,6 +273,9 @@ COMPANY_PRESETS = {
             "name": "Madio Doors & Windows", "logo": "dw.png", "tagline": "Premium Aluminium Doors & Windows",
             "payable_to": "MADIO DOORS & WINDOWS",
             "markup": 1.6, "tax_transport": True, "validity_days": 3,
+            # The markup a D&W quotation (or one of its lines) may choose over the vendor's rate
+            # (docs/DW_VENDOR_ESTIMATES.md); the 1.6 above is the default until someone picks one.
+            "markup_range": [1.4, 1.8],
             "spec_defaults": {"series": "Madio Domal 27", "section": "CPHN REGULAR", "glass": "5 mm Clear Toughen",
                               "color_type": "Akzonobel Coating", "make": "Hivik", "brand": "MDW"},
             "payment_plans": [
