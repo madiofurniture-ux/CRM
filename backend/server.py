@@ -8023,7 +8023,7 @@ async def inventory_item_context(item_id: str, user: dict = Depends(get_current_
         db.stock_movements.find(in_sku, {"_id": 0}).sort([("date", -1), ("created_at", -1)]).limit(200).to_list(200),
         db.stock_movements.count_documents(in_sku),
         # Every reservation, not just the latest page of history: an old hold for an open order still counts.
-        db.stock_movements.find({**in_sku, "type": "Reservation"},
+        db.stock_movements.find(tenancy.scope({"product_id": sku, "type": "Reservation"}, "stock_movements", user),
                                 {"_id": 0, "qty": 1, "sale_id": 1, "ref_sale_id": 1}).to_list(50000),
         db.stock_movements.find(in_sku, {"_id": 0, "date": 1}).sort("date", -1).limit(1).to_list(1))
     held: dict = {}
