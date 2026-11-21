@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo, useRef } from "react";
+import ReferencePicker from "@/components/ReferencePicker";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import ColumnFilters from "@/components/ColumnFilters";
 import useColumnFilters from "@/hooks/useColumnFilters";
@@ -23,7 +24,7 @@ import { fmtDate, inr, inrFull, todayIST } from "@/lib/format";
 import { validateIndianPhone, validatePhoneForCountry, COUNTRY_CODES } from "@/lib/phone";
 import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
-import { Phone, Calendar, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks, LayoutGrid, List, GripVertical, Mic } from "lucide-react";
+import { Phone, Calendar, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks, LayoutGrid, List, GripVertical, Mic, FilePlus2 } from "lucide-react";
 import SortTh from "@/components/SortTh";
 import useTableSort from "@/hooks/useTableSort";
 import WhatsAppButton from "@/components/WhatsAppButton";
@@ -136,6 +137,22 @@ export default function Leads() {
   const STAGES = lw.labels;
   const isKnownStage = lw.isKnownStage;
   const canDelete = canDo("leads", "delete");
+  // Making a quotation moves the lead to Quoted: the server asks for Leads edit and Quotations create.
+  const canQuote = canEdit && canDo("quotes", "create");
+  const [quoting, setQuoting] = useState("");
+  const createQuote = async (l) => {
+    if (quoting) return;
+    setQuoting(l.id);
+    try {
+      const { data: q } = await api.post(`/convert/lead-to-quote/${l.id}`);
+      toast.success(`Quotation ${q.quote_no || ""} created`);
+      navigate(q.id ? `/quotes/ws/${q.id}` : "/quotes");
+    } catch (e) {
+      toast.error(formatApiError(e.response?.data?.detail) || "Couldn't create the quotation");
+    } finally {
+      setQuoting("");
+    }
+  };
   // Leads stages are tenant-configurable (Admin → Workflows), so unlike a
   // fixed enum there's no name to hardcode a color for — only terminal/won
   // (set by the workflow itself) says anything universal about a stage.
@@ -156,7 +173,7 @@ export default function Leads() {
     date: todayIST(), name: "", first_name: "", surname: "", phone: "", phone_country_code: "+91",
     check_with_manager: false, source: "Walk-in",
     architect_id: "", architect_name: "",
-    reference: "", attended_by: "", confidence_level: "",
+    reference: "", reference_type: "", reference_id: "", attended_by: "", confidence_level: "",
     stage: "New", follow_up_date: todayIST(), remarks_history: [], assigned_to: "", assigned_to_id: "", value: 0,
     custom_fields: {},
     division: "", email: "", whatsapp: "", location: "", address: "", map_link: "", requirement: "", priority: "Medium", next_action: "",
@@ -842,6 +859,10 @@ export default function Leads() {
                         {canEdit && (
                           <button onClick={() => setDetailLead(l)} className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" title="Detailed edit (configurable form)" aria-label={`Detailed edit for ${l.name || "lead"}`} data-testid={`lead-detail-${l.id}`}><ListChecks size={13} /></button>
                         )}
+                        {canQuote && (
+                          <button onClick={() => createQuote(l)} disabled={!!quoting} title={quoting === l.id ? "Creating…" : "Create quotation"} aria-label={`Create quotation for ${l.name || "lead"}`}
+                                  className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-primary)] disabled:opacity-60" data-testid={`lead-quote-${l.id}`}><FilePlus2 size={13} /></button>
+                        )}
                         <button onClick={() => openLead(l)} title="Open the lead" className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`lead-log-${l.id}`}><MessageSquare size={13} /></button>
                         {canDelete && (
                           <button onClick={() => remove(l.id)} title="Delete" className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--color-danger)]"><Trash2 size={13} /></button>
@@ -1010,7 +1031,12 @@ export default function Leads() {
                   )}
                 </div>
               )}
-              <Fld l="Reference *" v={form.reference} oc={(v) => setForm({ ...form, reference: v })} />
+              <div>
+                <label htmlFor="lf-reference" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Reference *</label>
+                <ReferencePicker id="lf-reference" testId="lf-reference"
+                  value={{ reference: form.reference, reference_type: form.reference_type, reference_id: form.reference_id }}
+                  onChange={(v) => setForm((f) => ({ ...f, ...v }))} />
+              </div>
               <div className="sm:col-span-2">
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">{divisionLabel}</label>
                 <DivisionPicker value={divisionsOf(form)} testId="lf-division"

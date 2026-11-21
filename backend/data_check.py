@@ -21,6 +21,7 @@ from typing import Optional
 
 import relations as rel
 import tenancy
+import visitor_lead
 from models import new_id, now_iso
 
 SAMPLE = 50
@@ -306,6 +307,50 @@ def _summary(data: dict, plan: dict) -> dict:
     }
 
 
+async def visitor_fills(db, user: dict) -> list:
+    """Leads made from a walk-in (the lead's `visitor_id`, or the walk-in's `converted_lead_id`) that are missing
+    details the walk-in has: [{lead_id, name, visitor_id, fields: {field: value}}]. Only empty fields, never a changed
+    value."""
+    leads = await db.leads.find(tenancy.scope({}, "leads", user), {"_id": 0, "log": 0, "shortlist": 0}).to_list(100000)
+    vids = [l["visitor_id"] for l in leads if l.get("visitor_id")]
+    visitors = await db.visitors.find(tenancy.scope({"$or": [{"id": {"$in": vids}},
+                                                            {"converted_lead_id": {"$nin": [None, ""]}}]},
+                                                    "visitors", user), {"_id": 0, "shortlist": 0}).to_list(100000)
+    by_id = {v["id"]: v for v in visitors if v.get("id")}
+    by_lead = {v["converted_lead_id"]: v for v in visitors if v.get("converted_lead_id")}
+    out = []
+    for lead in leads:
+        v = by_id.get(lead.get("visitor_id") or "") or by_lead.get(lead.get("id"))
+        if not v:
+            continue
+        fields = visitor_lead.blank_fills(lead, v)
+        if fields:
+            out.append({"lead_id": lead["id"], "name": lead.get("name", ""), "visitor_id": v["id"], "fields": fields})
+    return out
+
+
+async def fill_from_visitors(db, user: dict) -> int:
+    """Write `visitor_fills`: each lead gets only the fields it still has empty (checked again in the write, so a value
+    typed meanwhile is never overwritten). A lead found through the walk-in's `converted_lead_id` also gets its
+    `visitor_id` when it has none."""
+    done = 0
+    for x in await visitor_fills(db, user):
+        fields = dict(x["fields"])
+        q: dict = {"id": x["lead_id"]}
+        for k in fields:
+            if k == "remarks_history":
+                q["remarks_history.0"] = {"$exists": False}
+            else:
+                q[k] = {"$in": [None, ""]}
+        if "remarks_history" in fields:
+            fields["remarks_history"] = [{"id": new_id(), **e} for e in fields["remarks_history"]]
+        r = await db.leads.update_one(tenancy.scope(q, "leads", user), {"$set": {**fields, "updated_at": now_iso()}})
+        done += r.modified_count
+        await db.leads.update_one(tenancy.scope({"id": x["lead_id"], "visitor_id": {"$in": [None, ""]}}, "leads", user),
+                                  {"$set": {"visitor_id": x["visitor_id"]}})
+    return done
+
+
 async def report(db, user: dict) -> dict:
     data = await _load(db, user)
     plan = _plan(data)
@@ -319,7 +364,10 @@ async def report(db, user: dict) -> dict:
             # A walk-in with no phone (or none on file yet) can't be linked by phone: counted in the summary only.
             "visitor_gaps": [g for g in plan["customer_gaps"]["visitors"]
                              if g["why"] not in (NORMAL_WALK_IN, "no phone number")][:SAMPLE],
-            "duplicate_leads": plan["duplicate_leads"][:SAMPLE]}
+            "duplicate_leads": plan["duplicate_leads"][:SAMPLE],
+            # Leads missing what their walk-in told us (location, requirement, reference …): "Link everything" fills them.
+            "visitor_fills": (fills := await visitor_fills(db, user))[:SAMPLE],
+            "visitor_fills_count": len(fills)}
 
 
 async def link_architects(db, user: dict) -> dict:
@@ -370,8 +418,9 @@ async def fix(db, user: dict, create_architects: Optional[list] = None) -> dict:
     if prospects:
         customers = {"prospect customers created": prospects, **customers}
     architects = await link_architects(db, user)
+    filled = await fill_from_visitors(db, user)
     return {"architects_created": created, "architects_skipped": skipped, "customer_links": customers,
-            "architect_links": architects}
+            "architect_links": architects, "leads_filled_from_walk_ins": filled}
 
 
 async def _make_prospects(db, user: dict) -> int:
