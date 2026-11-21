@@ -3312,14 +3312,24 @@ async def _alert_open_lead(doc: dict, existing: dict | None, user: dict, confirm
     found = await _open_leads_by_phone(phone, user, exclude_id=(existing or {}).get("id", ""), divisions=divisions)
     if not found:
         return
-    first = found[0]
-    where = ", ".join(_lead_divisions(first)) or "no division"
+    # Only leads the person may see on the Leads screen are described (own / team scope, divisions); others are counted.
+    roles = await _roles_for(user)
+    owners = await _scope_owners(user, roles, "leads") if perm.can(user, roles, "leads", "view") else []
+    visible = [r for r in found if perm.can(user, roles, "leads", "view")
+               and (owners is None or (r.get("assigned_to") or "") in owners)
+               and _division_ok(r, user, roles, "leads")]
+    if visible:
+        first = visible[0]
+        where = ", ".join(_lead_divisions(first)) or "no division"
+        message = (f"{first.get('name') or 'This customer'} already has an open lead on this number "
+                   f"({first.get('stage') or 'New'}, {where}). Open it, or save this as a new enquiry.")
+    else:
+        message = ("This number already has an open lead handled by someone else. Check with your manager, or save "
+                   "this as a new enquiry.")
     raise HTTPException(status_code=409, detail={
-        "code": "open_lead_exists",
-        "message": (f"{first.get('name') or 'This customer'} already has an open lead on this number "
-                    f"({first.get('stage') or 'New'}, {where}). Open it, or save this as a new enquiry."),
+        "code": "open_lead_exists", "message": message, "hidden": len(found) - len(visible),
         "leads": [{k: r.get(k, "") for k in ("id", "name", "stage", "division", "divisions", "assigned_to", "date")}
-                  for r in found[:5]],
+                  for r in visible[:5]],
     })
 
 

@@ -49,7 +49,7 @@ export function useOpenLeadCheck(navigate) {
             </>}>
       <div className="space-y-3 text-sm" data-testid="open-lead-dialog">
         <p>{ask.message}</p>
-        <ul className="divide-y divide-[var(--color-border)] rounded border border-[var(--color-border)]">
+        {(ask.leads || []).length > 0 && <ul className="divide-y divide-[var(--color-border)] rounded border border-[var(--color-border)]">
           {(ask.leads || []).map((l) => (
             <li key={l.id} className="flex items-center justify-between gap-2 px-3 py-2">
               <div className="min-w-0">
@@ -63,7 +63,7 @@ export function useOpenLeadCheck(navigate) {
                  data-testid={`open-lead-${l.id}`}>Open lead →</a>
             </li>
           ))}
-        </ul>
+        </ul>}
         <p className="text-[var(--color-text-muted)]">
           Same enquiry? Open the lead above and add to it. A new requirement (another room, another site, a later
           purchase) is its own lead, with its own quotation, order and payments, under the same customer.

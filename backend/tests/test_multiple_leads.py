@@ -128,3 +128,17 @@ def test_a_call_joins_the_open_lead_or_starts_a_new_one(ctx):
                                                        "direction": "Incoming", "outcome": "Interested"}).json()
     r2 = c.post(f"/api/calls/{call2['id']}/convert", headers=ADMIN).json()
     assert r2["created"] is True and r2["lead_id"] != first["id"]
+
+
+def test_the_alert_only_describes_leads_the_person_may_see(ctx, monkeypatch):
+    c, _ = ctx
+    lead(c, assigned_to="Kiran")                                                # someone else's open lead
+
+    async def own_scope(user, roles, module):
+        return ["Priya", "", None]
+    monkeypatch.setattr(server, "_scope_owners", own_scope)
+    r = lead(c)
+    assert r.status_code == 409
+    d = r.json()["detail"]
+    assert d["leads"] == [] and d["hidden"] == 1 and "Kiran" not in d["message"] and "Ravi" not in d["message"]
+    assert lead(c, confirm_new_lead=True).status_code == 200
