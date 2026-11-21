@@ -83,6 +83,12 @@ website hands out (`tally_import.CONNECTOR_VERSION`, kept equal to `VERSION` in
 `madio_tally_connector.py` by a test) Finance → Tally says so in red. Raise both
 together when the connector changes.
 
+**Update connector** (Finance → Tally, once a key exists) downloads the same setup
+with no key in it: run on the Tally computer it installs the newest connector and
+keeps the key already in `tally_connector.ini`. It needs only the Cashbook view
+grant. **Set up again** makes a new key (Cashbook approve: admin / accountant), for
+a new computer or a key that may have leaked.
+
 Connector 2.2 reads Tally's answer whatever its encoding (UTF-8, UTF-16 with or
 without a byte-order mark, older Windows text), drops references to characters
 XML forbids (`&#4;`, half an emoji) and text after the last tag, and an empty or
