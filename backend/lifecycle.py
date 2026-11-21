@@ -813,6 +813,7 @@ LIST_ORDER = {
     "invoices": [("date", -1), ("invoice_no", -1)],
     "purchase_orders": [("date", -1), ("po_no", -1)],
     "manufacturer_orders": [("date", -1), ("order_code", -1)],
+    "vendor_rfqs": [("date", -1), ("rfq_no", -1)],
     "delivery_challans": [("date", -1), ("dc_no", -1)],
     "payments": [("date", -1), ("payment_id", -1)],
     "finance_payments": [("date", -1)],

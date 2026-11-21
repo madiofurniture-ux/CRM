@@ -118,7 +118,7 @@ TENANT_COLLECTIONS = {
     "cashbooks", "cashbook_entries", "agent_tasks", "agent_conversations",
     "record_contacts", "saved_views", "recent_views", "custom_field_defs", "finance_payments",
     "project_daily_logs", "business_profiles", "purchase_orders",
-    "sites", "cashbook_transactions", "manufacturer_orders", "documents",
+    "sites", "cashbook_transactions", "manufacturer_orders", "vendor_rfqs", "documents",
     "discussions", "whatsapp_messages", "whatsapp_numbers", "whatsapp_conversations", "form_configs",
     # Canonical CRM v1 (models_canonical.py / api_canonical.py) — same
     # tenant_id chokepoint as everything else, just new collections.
