@@ -65,6 +65,7 @@ import sales_dashboard as sdash
 import tenant_cache
 import po_reader
 import data_check
+import visitor_lead
 import staff_import as si
 import attendance_rules as ar
 import work_schedule as ws
@@ -3409,6 +3410,44 @@ def _canon_date(value, label: str) -> str:
     return parsed.isoformat()
 
 
+_REFERENCE_COLLECTIONS = {"architect": "architects", "customer": "customers", "contact": "contacts"}
+
+
+async def _shape_lead_reference(doc: dict, existing: dict | None, user: dict) -> None:
+    """Reference = text (`reference`, always kept) + an optional link (`reference_type`, `reference_id`) from the Reference
+    picker. A link must be one of this company's records (else it is dropped and the text stays); a partner is a name
+    only. Typing new text without a link clears the old link. An architect picked while Source is Architect is also the
+    lead's architect (`architect_id`), so architect referrals count as before."""
+    if "reference_type" in doc or "reference_id" in doc:
+        kind = visitor_lead.clean_reference_type(doc.get("reference_type"))
+        rid = str(doc.get("reference_id") or "").strip()[:64]
+        if kind == "partner" or not rid:
+            rid = ""
+        if rid and kind in ("architect", "customer") and not await _may_view_module(f"{kind}s", user):
+            rid = ""                    # a record the person may not open is not looked up (the picker never offers it)
+        if rid and kind == "contact" and not (await _may_view_module("customers", user)
+                                              or await _may_view_module("architects", user)):
+            rid = ""
+        if rid:
+            if kind == "staff":
+                found = await db.users.find_one({"id": rid, "tenant_id": tenancy.tenant_of(user) or "__no_tenant__"},
+                                                {"_id": 0, "name": 1})
+            else:
+                coll = _REFERENCE_COLLECTIONS.get(kind)
+                found = coll and await db[coll].find_one(tenancy.scope({"id": rid}, coll, user), {"_id": 0, "name": 1})
+            if not found:
+                kind, rid = "", ""
+            elif not str(doc.get("reference") or "").strip():
+                doc["reference"] = found.get("name", "")
+        doc["reference_type"], doc["reference_id"] = (kind if (rid or kind == "partner") else ""), rid
+    elif "reference" in doc and existing is not None and existing.get("reference_id") \
+            and str(doc.get("reference") or "").strip() != str(existing.get("reference") or "").strip():
+        doc["reference_type"], doc["reference_id"] = "", ""
+    src = doc.get("source") if "source" in doc else (existing or {}).get("source")
+    if doc.get("reference_type") == "architect" and doc.get("reference_id") and src == "Architect":
+        doc["architect_id"], doc["architect_name"] = doc["reference_id"], str(doc.get("reference") or "").strip()
+
+
 async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
     """Leads are this app's customer-intake record, so this is where phone
     uniqueness is enforced (see _reject_duplicate_phone)."""
@@ -3440,6 +3479,7 @@ async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
     if "source" in doc and doc.get("source") != "Architect":
         doc["architect_id"] = ""
         doc["architect_name"] = ""
+    await _shape_lead_reference(doc, existing, user)
     # Lead.remarks stays a plain string (see LeadBase) — CSV export and the
     # list filter read it. New notes append to remarks_history instead, which
     # is stamped here so a client can't forge an author or a timestamp.
@@ -4020,6 +4060,9 @@ async def _form_master_data(module: str, spec: dict, fields: list, user: dict) -
             values, origin = FORM_FIXED_CHOICES[module][f["key"]](), "fixed"
         if values:
             f.update({"options": values, "type": "select", "options_source": origin})
+        elif module == "lead" and f["key"] == "reference":
+            # A lead's Reference is picked from the company's records (or typed): GET /leads/reference-options.
+            f["picker"] = "reference"
 
 
 @api.get("/forms/{module}/admin")
@@ -16636,6 +16679,68 @@ async def customer_resolver(q: str = "", user: dict = Depends(get_current_user))
     return out
 
 
+@api.get("/leads/reference-options")
+async def lead_reference_options(q: str = "", user: dict = Depends(get_current_user)):
+    """The Reference picker on the lead forms: who referred them, from the company's own records: referral partners
+    (the walk-in book's "Referred by", e.g. Navaki), architects, customers, staff and contacts marked as referrers.
+    Architects / customers / contacts only for a Role that may view them. Up to 8 of each, matching `q` by name."""
+    await _require_permission("leads", "view", user)
+    text = str(q or "").strip()[:60]
+    rx = {"$regex": re.escape(text), "$options": "i"} if text else None
+    n = 8
+
+    def named(extra: Optional[dict] = None) -> dict:
+        out = dict(extra or {})
+        if rx:
+            out["name"] = rx
+        return out
+
+    async def partners() -> list:
+        names: dict = {}
+        for coll, field, query in (("visitors", "referred_by", {}), ("leads", "reference", {"reference_type": "partner"})):
+            for v in await db[coll].distinct(field, tenancy.scope(query, coll, user)):
+                v = str(v or "").strip()
+                if v and (not text or text.lower() in v.lower()):
+                    names.setdefault(v.lower(), v)
+        return [{"type": "partner", "id": "", "name": v, "detail": "Referral partner"}
+                for v in sorted(names.values(), key=str.lower)[:n]]
+
+    async def architects() -> list:
+        if not await _may_view_module("architects", user):
+            return []
+        query = {"$or": [{"name": rx}, {"firm": rx}]} if rx else {}
+        rows = await db.architects.find(tenancy.scope(query, "architects", user),
+                                        {"_id": 0, "id": 1, "name": 1, "firm": 1}).sort("name", 1).to_list(n)
+        return [{"type": "architect", "id": r["id"], "name": r.get("name", ""), "detail": r.get("firm") or "Architect"}
+                for r in rows if r.get("name")]
+
+    async def customers() -> list:
+        if not text or not await _may_view_module("customers", user):
+            return []                       # customers only when searched: a long list is no help
+        rows = await db.customers.find(tenancy.scope(named(), "customers", user),
+                                       {"_id": 0, "id": 1, "name": 1, "code": 1}).sort("name", 1).to_list(n)
+        return [{"type": "customer", "id": r["id"], "name": r.get("name", ""), "detail": r.get("code") or "Customer"}
+                for r in rows if r.get("name")]
+
+    async def staff() -> list:
+        query = named({"tenant_id": tenancy.tenant_of(user) or "__no_tenant__", "active": {"$ne": False},
+                       "shared_login": {"$ne": True}})
+        rows = await db.users.find(query, {"_id": 0, "id": 1, "name": 1}).sort("name", 1).to_list(n)
+        return [{"type": "staff", "id": r["id"], "name": r.get("name", ""), "detail": "Staff"}
+                for r in rows if r.get("name")]
+
+    async def referrers() -> list:
+        if not (await _may_view_module("customers", user) or await _may_view_module("architects", user)):
+            return []
+        rows = await db.contacts.find(tenancy.scope(named({"roles": "referrer"}), "contacts", user),
+                                      {"_id": 0, "id": 1, "name": 1, "referrer_note": 1}).sort("name", 1).to_list(n)
+        return [{"type": "contact", "id": r["id"], "name": r.get("name", ""), "detail": r.get("referrer_note") or "Referrer"}
+                for r in rows if r.get("name")]
+
+    groups = await asyncio.gather(partners(), architects(), customers(), staff(), referrers())
+    return [row for g in groups for row in g]
+
+
 @api.get("/leads/phone-lookup")
 async def lead_phone_lookup(phone: str = "", country_code: str = "+91", exclude_id: str = "",
                             user: dict = Depends(get_current_user)):
@@ -18683,10 +18788,14 @@ async def journey(phone: str, user: dict = Depends(get_current_user)):
 
 
 def _visitor_divisions(visitor: dict) -> list:
-    out = [d for d in visitor.get("divisions") or [] if d]
-    if not out and visitor.get("division"):
-        out = [visitor["division"]]
-    return out
+    return visitor_lead.divisions(visitor)
+
+
+def _safe_date(value) -> str:
+    try:
+        return _canon_date(value, "date")
+    except HTTPException:
+        return ""
 
 
 @api.post("/convert/visitor-to-lead/{visitor_id}")
@@ -18722,28 +18831,27 @@ async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user
             existing["shortlist"] = (existing.get("shortlist") or []) + more
             await db.leads.update_one(tenancy.scope({"id": existing["id"]}, "leads", user),
                                       {"$set": {"shortlist": existing["shortlist"]}})
+        # The walk-in's details fill what the existing lead is missing (location, requirement, reference …); a value the
+        # lead already has is never changed.
+        fills = visitor_lead.blank_fills(existing, visitor, lc.today_iso())
+        if "remarks_history" in fills:
+            fills["remarks_history"] = _shape_remark_history(fills["remarks_history"], user)
+        if not existing.get("visitor_id"):
+            fills["visitor_id"] = visitor_id
+        if fills:
+            existing.update(fills)
+            await db.leads.update_one(tenancy.scope({"id": existing["id"]}, "leads", user), {"$set": fills})
         return existing
-    has_architect = bool(visitor.get("reference_id"))
+    # Everything the walk-in told us comes along (visitor_lead.lead_fields): name split, phone and its country code, the
+    # walk-in date as the enquiry date, location, source, who referred them (architect / partner link), requirement,
+    # who attended them, budget, notes, shortlist and every division wanted.
     lead = {
         "id": new_id(), "created_at": now_iso(),
-        "date": lc.today_iso(), "name": visitor.get("name", ""), "phone": phone,
-        # A visitor logged with a real Source carries it straight through; "Architect" still wins when
-        # one is linked (the Lead screen's own Architect-source flow expects it). Older visitors (logged
-        # before Source existed) fall back to the prior heuristic: reference text, else "Walk-in".
-        "source": "Architect" if has_architect else (visitor.get("source", "") or visitor.get("reference", "") or "Walk-in"),
-        "architect_id": visitor.get("reference_id", "") if has_architect else "",
-        "architect_name": visitor.get("reference", "") if has_architect else "",
-        "stage": "New", "follow_up_date": "",
-        "remarks": visitor.get("requirement", ""),
-        "assigned_to": visitor.get("attend_person", ""),
-        "assigned_to_id": visitor.get("attend_person_id", ""),
-        "value": visitor.get("ticket_value", 0),
-        "visitor_id": visitor_id, "customer_id": visitor.get("customer_id", ""),
-        "shortlist": list(visitor.get("shortlist") or []),
-        # Every division the walk-in wants comes along; the first is the lead's main division.
-        "divisions": _visitor_divisions(visitor),
-        "division": (_visitor_divisions(visitor) or [""])[0],
+        **visitor_lead.lead_fields(visitor, lc.today_iso()),
+        "stage": "New", "follow_up_date": "", "visitor_id": visitor_id,
     }
+    lead["date"] = _safe_date(lead["date"]) or lc.today_iso()
+    lead["remarks_history"] = _shape_remark_history(lead["remarks_history"], user)
     await _link("leads", lead, user)
     stamp_fy(lead, "leads")
     tenancy.stamp(lead, "leads", user)
@@ -21687,7 +21795,7 @@ class DataCheckFix(BaseModel):
 async def admin_data_check_fix(payload: DataCheckFix, user: dict = Depends(require_admin)):
     """Fill the empty links (never overwrites one); returns what was done and the report afterwards."""
     done = await data_check.fix(db, user, payload.create_architects)
-    n = done["architects_created"] + sum(done["customer_links"].values()) + sum(done["architect_links"].values())
+    n = done["architects_created"] + sum(done["customer_links"].values()) + sum(done["architect_links"].values()) + done["leads_filled_from_walk_ins"]
     await _audit("data_check_fix", user, f"Data check: {n} change(s) — {done}")
     return {"done": done, "report": await data_check.report(db, user)}
 

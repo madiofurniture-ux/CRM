@@ -1,11 +1,12 @@
 import { useId } from "react";
 import SearchSelect from "@/components/SearchSelect";
 import PhoneField from "@/components/PhoneField";
+import ReferencePicker from "@/components/ReferencePicker";
 
 const base = "w-full px-3 py-2 rounded-lg border bg-[var(--color-surface)] text-sm disabled:opacity-60 disabled:cursor-not-allowed";
 
 /** One configured field. Labelled, with help and error wired to the control; read-only fields are shown disabled with a reason. */
-export default function FieldInput({ field, value, onChange, error, code, onCodeChange }) {
+export default function FieldInput({ field, value, onChange, error, code, onCodeChange, link, onLinkChange }) {
   const id = useId();
   const disabled = !field.editable;
   const border = error ? "border-[var(--color-danger)]" : "border-[var(--color-border)]";
@@ -14,6 +15,11 @@ export default function FieldInput({ field, value, onChange, error, code, onCode
   let control;
   if (field.type === "boolean") {
     control = <input type="checkbox" {...common} checked={!!value} onChange={(e) => onChange(e.target.checked)} className="h-4 w-4" />;
+  } else if (field.picker === "reference" && onLinkChange) {
+    // Who referred them: picked from the company's records (linked) or typed.
+    control = <ReferencePicker id={id} disabled={disabled} invalid={!!error} describedBy={describedBy} testId={common["data-testid"]}
+                               value={{ reference: value ?? "", ...(link || {}) }}
+                               onChange={(v) => { onChange(v.reference); onLinkChange(v); }} />;
   } else if (field.options_source && field.options?.length) {
     // A Master Data list (lead sources, divisions…): type to filter it, then pick. A value an older record holds that
     // is no longer on the list stays shown.

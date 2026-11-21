@@ -322,16 +322,14 @@ def main():
             s, lead = call("POST", f"/api/convert/visitor-to-lead/{visitor['id']}", token=admin_tok)
             check("conversion creates a lead with the visitor's phone",
                   s == 200 and lead and lead.get("phone") == "9876522001", f"got {s} {lead}")
-            # lead.remarks is a plain string (models.LeadBase): the converted lead keeps the
-            # visitor's requirement there, and normalize_remarks_history() serves it as the
-            # first entry of remarks_history. The visitor's own remark entries are not copied
-            # across; that gap is recorded in docs/GOLIVE_SPRINT_STATUS.md.
-            check("conversion keeps the visitor's requirement as the lead's remark",
-                  bool(lead) and lead.get("remarks") == "Sofa", f"got {lead and lead.get('remarks')}")
+            # Everything the walk-in told us comes across (docs/VISITOR_TO_LEAD.md): the requirement goes to the
+            # lead's own Requirement field, and the walk-in's dated remarks become the lead's notes.
+            check("conversion keeps the visitor's requirement as the lead's requirement",
+                  bool(lead) and lead.get("requirement") == "Sofa", f"got {lead and lead.get('requirement')}")
             s, leads_now = call("GET", "/api/leads", token=admin_tok)
             shown = next((x for x in (leads_now or []) if lead and x.get("id") == lead.get("id")), None)
-            check("the lead's remarks timeline shows that requirement as its first entry",
-                  bool(shown) and [e.get("text") for e in (shown.get("remarks_history") or [])][:1] == ["Sofa"],
+            check("the lead's remarks timeline carries the walk-in's remarks",
+                  bool(shown) and "Wants a quote" in [e.get("text") for e in (shown.get("remarks_history") or [])],
                   f"got {shown and shown.get('remarks_history')}")
             try:
                 s, v2 = call("GET", "/api/visitors", token=admin_tok)

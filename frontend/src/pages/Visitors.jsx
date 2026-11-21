@@ -135,7 +135,8 @@ export default function Visitors() {
     setConverting(v.id);
     try {
       const { data: lead } = await api.post(`/convert/visitor-to-lead/${v.id}`);
-      toast.success(`Linked to Lead — ${lead.name}`);
+      // Straight on to the lead (its page has Create quotation), or stay on the walk-ins list.
+      toast.success(`Linked to Lead — ${lead.name}`, lead.id ? { action: { label: "Open lead", onClick: () => navigate(`/leads/${lead.id}`) } } : undefined);
       await load();
     } catch { toast.error("Couldn't convert visitor to lead"); }
     finally { setConverting(null); }

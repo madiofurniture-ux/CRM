@@ -109,3 +109,24 @@ describe("WhatsApp numbers", () => {
     expect(waNumber("")).toBe("");
   });
 });
+
+describe("a lead's Reference link", () => {
+  const { initialValues, buildPayload } = require("./forms");
+  const fields = [{ key: "reference", type: "text", picker: "reference", editable: true }, { key: "location", type: "text", editable: true }];
+  it("starts from the record's link and sends nothing when unchanged", () => {
+    const rec = { reference: "Navaki", reference_type: "partner", reference_id: "", location: "Kondapur" };
+    const v = initialValues(fields, rec);
+    expect(v.reference_type).toBe("partner");
+    expect(buildPayload(fields, v, rec)).toEqual({});
+  });
+  it("sends text and link together when a record is picked", () => {
+    const rec = { reference: "", location: "" };
+    const v = { ...initialValues(fields, rec), reference: "Ar. Kiran", reference_type: "architect", reference_id: "ar1" };
+    expect(buildPayload(fields, v, rec)).toEqual({ reference: "Ar. Kiran", reference_type: "architect", reference_id: "ar1" });
+  });
+  it("typing over a linked reference clears the link", () => {
+    const rec = { reference: "Ar. Kiran", reference_type: "architect", reference_id: "ar1" };
+    const v = { ...initialValues(fields, rec), reference: "Instagram", reference_type: "", reference_id: "" };
+    expect(buildPayload(fields, v, rec)).toEqual({ reference: "Instagram", reference_type: "", reference_id: "" });
+  });
+});

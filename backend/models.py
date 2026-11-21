@@ -261,6 +261,11 @@ class LeadBase(BaseModel):
     architect_id: Optional[str] = ""    # Architect.id, set when source == "Architect"
     architect_name: Optional[str] = ""  # display name, prepopulated from the picker
     reference: Optional[str] = ""  # the specific person/campaign/handle, e.g. "Ramesh Kumar" / "@madiointeriors"
+    # The record `reference` names, when picked from the Reference picker (or carried from the walk-in):
+    # architect / customer / staff / contact = that record's id; partner = a referral partner by name only ("Navaki").
+    # Blank = typed text (a campaign, a handle). server.normalize_lead checks the id is this company's.
+    reference_type: Optional[str] = ""
+    reference_id: Optional[str] = ""
     stage: str = "New"  # New, Contacted, Qualified, Quoted, Won, Lost
     follow_up_date: Optional[str] = ""
     # Kept a plain string on purpose: CSV export and the leads list filter

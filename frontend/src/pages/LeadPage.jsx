@@ -49,7 +49,9 @@ export default function LeadPage() {
   const [error, setError] = useState(null);
   const [converting, setConverting] = useState("");
   const canEdit = canDo("leads", "edit");
-  const canCreate = canDo("leads", "create");
+  // As the server asks: a quotation needs Leads edit + Quotations create; a project Leads edit + Projects create.
+  const canQuote = canEdit && canDo("quotes", "create");
+  const canProject = canEdit && canDo("projects", "create");
 
   const load = useCallback(() => {
     setError(null);
@@ -156,9 +158,9 @@ export default function LeadPage() {
       {lead.phone && <a href={`tel:${lead.phone_country_code || ""}${lead.phone}`} className="lx-btn" data-testid="lead-call"><Phone size={14} /> Call</a>}
       {wa && <a href={`https://wa.me/${wa}`} target="_blank" rel="noreferrer" className="lx-btn" data-testid="lead-whatsapp"><MessageCircle size={14} /> WhatsApp</a>}
       {canEdit && <Link to={`/leads?edit=${lead.id}&back=1`} className="lx-btn" data-testid="lead-edit"><Pencil size={14} /> Edit</Link>}
-      {canCreate && <button type="button" className="lx-btn" disabled={!!converting} onClick={() => convert("quote")} data-testid="lead-to-quote">
+      {canQuote && <button type="button" className="lx-btn" disabled={!!converting} onClick={() => convert("quote")} data-testid="lead-to-quote">
         <FilePlus2 size={14} /> {converting === "quote" ? "Creating…" : "Create quotation"}</button>}
-      {canCreate && <button type="button" className="lx-btn lx-btn-brand" disabled={!!converting} onClick={() => convert("project")} data-testid="lead-to-project">
+      {canProject && <button type="button" className="lx-btn lx-btn-brand" disabled={!!converting} onClick={() => convert("project")} data-testid="lead-to-project">
         <FolderPlus size={14} /> {converting === "project" ? "Starting…" : "Start project"}</button>}
     </>
   );
@@ -280,7 +282,7 @@ export default function LeadPage() {
         </RelatedCard>
       )}
       {records.quotes && <RelatedRecords kind="quotes" rows={records.quotes} icon={FileText} onViewAll={() => showTab("related")} testid="lead-side-quotes"
-        action={canCreate ? <button type="button" className="lx-btn" disabled={!!converting} onClick={() => convert("quote")}>New</button> : null} />}
+        action={canQuote ? <button type="button" className="lx-btn" disabled={!!converting} onClick={() => convert("quote")}>New</button> : null} />}
       {(records.projects || []).length > 0 && <RelatedRecords kind="projects" rows={records.projects} icon={FolderKanban} onViewAll={() => showTab("related")} testid="lead-side-projects" />}
       {(records.sales || []).length > 0 && <RelatedRecords kind="sales" rows={records.sales} icon={ShoppingBag} onViewAll={() => showTab("related")} testid="lead-side-sales" />}
       {(records.calls || []).length > 0 && <RelatedRecords kind="calls" rows={records.calls} icon={PhoneCall} onViewAll={() => showTab("related")} testid="lead-side-calls" />}

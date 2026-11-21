@@ -31,7 +31,7 @@ STATUSES = ("draft", "published", "superseded")
 
 # Never configurable, for any module: bookkeeping, workflow, approvals, money, ownership, relations and server-owned history.
 PROTECTED = set(wf._HIDDEN_FIELDS) | set(wf._UNSETTABLE_FIELDS) | {
-    "customer_id", "project_id", "visitor_id", "architect_id", "architect_name", "team_id", "assigned_to_id", "attended_by",
+    "customer_id", "project_id", "visitor_id", "architect_id", "architect_name", "reference_id", "reference_type", "team_id", "assigned_to_id", "attended_by",
     "log", "remarks_history", "shortlist", "custom_fields", "stage_history", "stage_entered_at", "created_by_id", "closed_at",
     "discount", "discount_pct", "tax_pct", "transport", "round_off", "priced_by_lines", "financial_summary", "sections",
     "code", "public_id", "customer_since", "first_sale_id", "lifetime_value", "balance", "lead_id", "lat", "lng",
@@ -297,7 +297,7 @@ DEFAULTS = {
             ("division", "requirement", True),
             ("source", "contact", True), ("requirement", "requirement", True, {"help": "A line or two on what they want."}),
             ("reference", "contact", False, {"auto": True, "default": "@field:source",
-                                             "help": "Who or what referred them. Filled from the source until you complete it."}),
+                                             "help": "Who referred them: pick a partner, architect, customer or staff member, or type a campaign. Filled from the source until you complete it."}),
             ("date", "contact", False, {"auto": True, "default": "@today", "label": "Enquiry date"}),
             ("email", "contact", False), ("whatsapp", "contact", False),
             ("location", "contact", True, {"required": True}),
