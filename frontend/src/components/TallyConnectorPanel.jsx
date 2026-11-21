@@ -51,25 +51,26 @@ export default function TallyConnectorPanel() {
     finally { setBusy(false); }
   };
 
-  /** One file for the Tally computer: the setup script with this company's CRM address and a fresh key filled in. */
-  const downloadSetup = async () => {
-    if (status?.key && !window.confirm("This makes a new connector key: a connector already installed stops until this setup runs on it. Continue?")) return;
+  /** One file for the Tally computer: the setup script with this company's CRM address and a fresh key filled in.
+   * `update` leaves the key out: the setup then installs the newest connector and keeps the key already on that
+   * computer, so no new key is made (making one needs the Cashbook approve grant; updating only needs to see this page). */
+  const downloadSetup = async (update = false) => {
+    if (!update && status?.key && !window.confirm("This makes a new connector key: a connector already installed stops until this setup runs on it. Continue?")) return;
     setBusy(true);
     try {
       const res = await fetch(`${SETUP_FILES}/install_windows.bat`, { cache: "no-store" });
       const template = res.ok ? await res.text() : "";
       if (!template.includes("__CONNECTOR_KEY__")) throw new Error("The setup file isn't on this website yet");
-      const key = await issueKey();
-      const fill = { __CRM_URL__: crmUrl(), __CONNECTOR_KEY__: key, __COMPANY__: company.trim().replace(/'/g, "''"),
-        __DOWNLOAD_URL__: `${window.location.origin}${SETUP_FILES}/madio_tally_connector.py` };
+      const fill = { __CRM_URL__: crmUrl(), __DOWNLOAD_URL__: `${window.location.origin}${SETUP_FILES}/madio_tally_connector.py` };
+      if (!update) Object.assign(fill, { __CONNECTOR_KEY__: await issueKey(), __COMPANY__: company.trim().replace(/'/g, "''") });
       const text = Object.entries(fill).reduce((t, [k, v]) => t.split(`'${k}'`).join(`'${v}'`), template)
         .replace(/\r?\n/g, "\r\n");
       const url = URL.createObjectURL(new Blob([text], { type: "application/octet-stream" }));
-      const a = Object.assign(document.createElement("a"), { href: url, download: "MADIO-Tally-Setup.bat" });
+      const a = Object.assign(document.createElement("a"), { href: url, download: update ? "MADIO-Tally-Update.bat" : "MADIO-Tally-Setup.bat" });
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
       setSetup(false);
-      toast.success("Setup downloaded: run it on the Tally computer");
+      toast.success(update ? "Update downloaded: run it on the Tally computer" : "Setup downloaded: run it on the Tally computer");
       load();
     } catch (e) {
       toast.error(formatApiError(e.response?.data?.detail) || e.message || "Couldn't make the setup file");
@@ -107,7 +108,14 @@ export default function TallyConnectorPanel() {
               <Zap size={13} /> Refresh now
             </button>
           )}
-          <button type="button" className="btn-primary text-sm disabled:opacity-60" onClick={() => setSetup((v) => !v)} disabled={busy}
+          {status?.key && (
+            <button type="button" className={`${live?.outdated ? "btn-primary" : "btn-ghost"} text-sm disabled:opacity-60`}
+                    onClick={() => downloadSetup(true)} disabled={busy} data-testid="tally-update-download"
+                    title="Installs the newest connector on the Tally computer and keeps its key: no new key is made">
+              <Download size={13} /> Update connector
+            </button>
+          )}
+          <button type="button" className={`${status?.key ? "btn-ghost" : "btn-primary"} text-sm disabled:opacity-60`} onClick={() => setSetup((v) => !v)} disabled={busy}
                   data-testid="tally-setup-open">
             <MonitorDown size={13} /> {status?.key ? "Set up again" : "Set up on the Tally computer"}
           </button>
@@ -125,7 +133,7 @@ export default function TallyConnectorPanel() {
           <div className="flex flex-wrap items-center gap-2">
             <input className="px-2 py-1.5 text-sm rounded-lg border border-[var(--border)] bg-white flex-1 min-w-[220px]" value={company} onChange={(e) => setCompany(e.target.value)}
                    placeholder="Company name exactly as in Tally (blank = the one open)" aria-label="Tally company name" />
-            <button type="button" className="btn-primary text-sm disabled:opacity-60" onClick={downloadSetup} disabled={busy} data-testid="tally-setup-download">
+            <button type="button" className="btn-primary text-sm disabled:opacity-60" onClick={() => downloadSetup(false)} disabled={busy} data-testid="tally-setup-download">
               <Download size={13} /> Download setup
             </button>
           </div>
@@ -168,7 +176,7 @@ export default function TallyConnectorPanel() {
             {live.outdated && (
               <span className="inline-flex items-center gap-1 text-xs text-[var(--danger)]" data-testid="tally-connector-outdated">
                 <AlertTriangle size={13} /> Connector {live.version} on the Tally computer is out of date (latest {live.latest_version}):
-                press “Set up again” and run the setup on that computer.
+                press “Update connector” and run the downloaded file on that computer.
               </span>
             )}
           </>
