@@ -17,7 +17,7 @@ export default function VendorQuotesCard({ field, id, testid = "side-vendor-quot
   useEffect(() => {
     if (!canView || !id) return;
     api.get(`/vendor-rfqs?${field}=${encodeURIComponent(id)}`, { skipCache: true })
-      .then(({ data }) => setRows(data || [])).catch(() => setRows([]));
+      .then(({ data }) => setRows(Array.isArray(data) ? data : [])).catch(() => setRows([]));
   }, [canView, field, id]);
   if (!canView) return null;
   const list = rows || [];

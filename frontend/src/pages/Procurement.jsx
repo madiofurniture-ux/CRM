@@ -40,7 +40,7 @@ export default function Procurement() {
 
   const load = () => {
     setLoading(true);
-    return api.get("/vendor-rfqs", { skipCache: true }).then(({ data }) => setRows(data || []))
+    return api.get("/vendor-rfqs", { skipCache: true }).then(({ data }) => setRows(Array.isArray(data) ? data : []))
       .catch(() => setRows([])).finally(() => setLoading(false));
   };
   useEffect(() => { load(); }, []);
