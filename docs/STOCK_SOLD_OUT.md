@@ -21,6 +21,12 @@ The dialog first asks the server what will happen (`POST /inventory/sold-out/pre
 to 0 and which are left alone (already sold out, or **held by an open sales order** — deliver or release that first,
 or the order would be promised stock that is gone). Pick a reason (`stock_sold_out.REASONS`) and an optional note.
 
+**Only some pieces sold.** Each item in the dialog has a "Sold" number that starts at all of it. Lower it when only
+some went ("2 of 5"): the request carries `quantities` {id: pieces}, and that item loses just those pieces (one
+Adjustment for −pieces, `places` trimmed to what is left, `lc.trim_places`), keeps its status and stays on sale.
+An item held by an open sales order can have its free pieces (on hand − held) marked this way; asking for more
+than are free is refused for that item. More than is on hand counts as all of it; 0 skips it.
+
 `POST /inventory/sold-out` (inventory **edit** grant), taking turns with other stock saves in the company
 (`_STOCK_MOVE_LOCKS`):
 
@@ -30,8 +36,9 @@ or the order would be promised stock that is gone). Pick a reason (`stock_sold_o
 - an activity entry per item; the batch is kept in `stock_sold_out_runs` (tenant collection).
 
 **Undo** (the toast's button, `POST /inventory/sold-out/{run_id}/undo`, once — 409 after): each item still at 0 / Sold
-gets its quantity back through the ledger and its old status and places; an item changed since (stock came in, status
-set by hand) is left alone and listed.
+(or, for a part sale, still at the quantity it left, kept as `left` on the run) gets its pieces back through the
+ledger and its old status and places; an item changed since (stock came in or went out, status set by hand) is left
+alone and listed.
 
 When stock comes back to a Sold item (a receipt, a return), `_bump_item_qty` puts it back to **In Stock**.
 
@@ -47,4 +54,5 @@ When stock comes back to a Sold item (a receipt, a return), `_bump_item_qty` put
 
 Edit opens the Inventory form (`/inventory?edit=<id>`).
 
-Tests: `backend/tests/test_stock_sold_out.py`, `frontend/src/pages/Inventory.test.jsx`.
+Tests: `backend/tests/test_stock_sold_out.py`, `frontend/src/pages/Inventory.test.jsx`,
+`frontend/src/components/stock/SoldOutDialog.test.jsx`.

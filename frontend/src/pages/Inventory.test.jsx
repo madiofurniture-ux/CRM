@@ -92,9 +92,9 @@ test("tick items and mark them sold out; the not-updated view narrows the list",
   await act(async () => { $("[data-testid=inv-bulk-sold-out]").click(); });
   await act(async () => {});
   expect(api.post).toHaveBeenCalledWith("/inventory/sold-out/preview", { ids: ["i1"] });
-  expect($("[data-testid=sold-out-mark]").textContent).toContain("2 → 0");
+  expect($("[data-testid=sold-out-mark]").textContent).toContain("of 2 → 0, Sold");
   await act(async () => { $("[data-testid=sold-out-confirm]").click(); });
-  expect(api.post).toHaveBeenCalledWith("/inventory/sold-out", { ids: ["i1"], reason: "Sold earlier, not recorded", note: "" });
+  expect(api.post).toHaveBeenCalledWith("/inventory/sold-out", { ids: ["i1"], quantities: {}, reason: "Sold earlier, not recorded", note: "" });
 
   // Not updated in 90+ days: only the item nobody has touched.
   const sel = $("[data-testid=inv-stale-filter]");

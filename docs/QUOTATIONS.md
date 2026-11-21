@@ -257,7 +257,7 @@ such a quotation had a ₹0 grand total and a PDF without its products, and a pr
 top of an MRP that already includes it. Now (`_form_lines_to_quote_lines`, run after every quote save):
 
 * each form line becomes a `quote_lines` row tagged `from_form`, created through the normal quote-line path: a stock
-  item picked and not re-priced is `price_auto` (rate from MRP with GST taken out once, quantity price breaks); a typed
+  item picked and not re-priced is `price_auto` (rate = the MRP or its quantity price break as it stands: stock prices are before GST); a typed
   rate stays; a line discount comes off the rate; the division preset sets GST; `_refresh_quote_totals` fills the totals;
 * `quote.line_items` is then emptied and `priced_by_lines` set, so PDF, lists and conversion read the lines;
 * saving the form again replaces only `from_form` lines of the current version; lines added in the Quote Workspace are
@@ -309,7 +309,7 @@ order"), opened from **Pictures** in the Quote Workspace toolbar and **Choose by
 Search matches every word against name, SKU, model, category, colour / finish and vendor code; category chips, a vendor
 select (codes; names for admin/accountant), a colour / finish box and "Available only" narrow it; "Show more" pages
 through 40 at a time. Tap cards to choose several, set each quantity, then **Add to quotation**: each becomes a line
-priced like any stock line (MRP with GST taken out once, quantity price breaks, division GST). The Furniture formats
+priced like any stock line (MRP or quantity price break, before GST; the division's GST added on the total). The Furniture formats
 (catalogue: picture, model, colour, description; price list: picture, MRP vs offer) print the item's picture.
 
 Thumbnails: `inventory.thumb` (about 280 px JPEG), made once per picture after every inventory save
@@ -325,7 +325,7 @@ Sales → Store Walk Quote (`/quotes/walk`, also the card at the top of Quotatio
   store (stock items, with floor, stock badge and "Available now"), and made-to-order products from vendor catalogues
   (the Virtual Catalogue, at MADIO's price).
 - **Add a product by hand.** For something from a vendor's book that isn't in the CRM: name, size, colour / finish,
-  price per piece incl. GST, quantity, room and an optional photo (shrunk on the phone to a small JPEG). It becomes
+  price per piece before GST, quantity, room and an optional photo (shrunk on the phone to a small JPEG). It becomes
   a typed-rate line (`sku` empty, rate before GST) whose `specs` (size, colour) print under the name and whose photo
   prints beside it. The server keeps only short spec text and a JPEG / PNG / WebP data image up to 350,000
   characters (`_form_line_specs`, `_form_line_picture`). It is not added to the Virtual Catalogue; importing a
@@ -454,3 +454,15 @@ through every version even when it is renamed. Lines copied before this have non
 (else description) and room, in order. An earlier version's header discount, transport and GST were overwritten by
 later saves, so versions are compared on their lines' total. Tests: `backend/tests/test_quote_page.py`,
 `frontend/src/pages/QuotePage.test.jsx`.
+
+## Stock prices are before GST
+
+Every price kept on a stock item or a Virtual Catalogue item (`mrp`, `price_tiers`, landing `cost`) is **before
+GST**. GST is worked out only on the quotation (its `tax_pct`, on the total) or invoice (per line `tax_pct`):
+
+- a stock-picked line's rate is the MRP, or the quantity break it reaches, as it stands (`_auto_price`,
+  `lc.tier_price`; screens `rateFromMrp` in `components/ProductPicker.jsx`): nothing is divided by 1.18;
+- the price-list PDF prints the item's MRP beside the offer rate unchanged (`_branded_quote_pdf`);
+- Store Walk's "approx. total incl. GST" adds each line's GST to the before-GST amounts;
+- labels on stock / catalogue prices say "before GST" (Virtual Catalogue, Store Walk hand-added products, the
+  generated catalogue PDF note, the Studio's indicative price).

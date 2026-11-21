@@ -10,7 +10,7 @@ by being added to a board. Each item also keeps a small snapshot (name, division
 board still reads when a product is archived.
 
 Money rules, because boards and their PDFs go to architects and customers:
-* Only MADIO's own selling price (`mrp`, GST inclusive) can ever appear, and only when the company has
+* Only MADIO's own selling price (`mrp`, before GST) can ever appear, and only when the company has
   switched prices on for the Studio and the caller may see prices. Landing cost, vendor name and code,
   markup and margin are not fields of any function here.
 * A Doors & Windows selection is a design choice, not an engineering quotation: it is marked so on the
@@ -355,7 +355,7 @@ def render_pdf(*, board: dict, items: list, preset: dict, tenant_id: str, office
             if v.get("size") and v.get("size") != it.get("dimensions"):
                 lines.append(f"Size chosen: {e(v['size'])}")
             if include_prices and it.get("price"):
-                lines.append(f"Indicative price: ₹{it['price']:,.0f} incl. GST")
+                lines.append(f"Indicative price: ₹{it['price']:,.0f} + GST")
             if lines:
                 ty -= put(para("<br/>".join(lines), 8, 10.5), x + 4 * mm, ty - 0.5 * mm, inner, ty - y - 4 * mm) + 1 * mm
             if it.get("note"):

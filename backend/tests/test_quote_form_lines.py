@@ -78,15 +78,16 @@ def test_typed_items_are_priced_printed_and_carried_to_the_order(db):
     assert sale["value"] == pytest.approx(s["grand_total"])
 
 
-def test_a_picked_stock_item_is_not_charged_gst_twice(db):
-    run(_route("/api/inventory", "POST")(InventoryCreate(sku="MF-1", name="T-2090 Dining Table", vendor_code="V-07", mrp=11800, gst_pct=18,
+def test_a_picked_stock_item_gets_gst_once_on_the_quotation(db):
+    run(_route("/api/inventory", "POST")(InventoryCreate(sku="MF-1", name="T-2090 Dining Table", vendor_code="V-07", mrp=10000, gst_pct=18,
                                                          qty=3), user=A))
-    # The form sends the pre-GST rate it showed (MRP 11,800 incl. 18% GST -> 10,000) and leaves price_auto on.
-    q = run(create_quote(form(line_items=[{"sku": "MF-1", "name": "T-2090 Dining Table", "qty": 1, "unit_price": 10000,
+    # Stock prices are before GST: the line's rate is the MRP as it stands, whatever the form sent, and the
+    # quotation adds GST on its total, once.
+    q = run(create_quote(form(line_items=[{"sku": "MF-1", "name": "T-2090 Dining Table", "qty": 1, "unit_price": 8475,
                                            "price_auto": True}]), user=A))
     s = stored(db, q["id"])
     assert lines(db, q["id"])[0]["rate"] == 10000
-    assert s["grand_total"] == pytest.approx(11800)                               # the MRP, not 11,800 + 18%
+    assert s["subtotal"] == pytest.approx(10000) and s["grand_total"] == pytest.approx(11800)
 
 
 def test_saving_the_form_again_replaces_its_lines_and_keeps_workspace_lines(db):

@@ -216,12 +216,6 @@ def tier_price(mrp, tiers, qty) -> float:
     return round(price, 2)
 
 
-def pre_gst(price, gst_pct) -> float:
-    """MRP-basis prices include GST; documents add GST on their total."""
-    g = money(gst_pct)
-    return round(money(price) / (1 + g / 100), 2) if g > 0 else round(money(price), 2)
-
-
 def money(value: Any) -> float:
     """Coerce to a float, treating timestamp corruption as zero.
 

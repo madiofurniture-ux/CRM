@@ -23,7 +23,7 @@ from xml.sax.saxutils import escape
 import quote_pdf as qpdf
 
 MAX_ITEMS = 200
-DEFAULT_NOTE = ("Prices in ₹ include GST and are subject to change without notice. Transport and "
+DEFAULT_NOTE = ("Prices in ₹ are before GST (added at the applicable rate) and are subject to change without notice. Transport and "
                 "installation are extra unless stated. Pictures are indicative; finishes may vary slightly.")
 
 

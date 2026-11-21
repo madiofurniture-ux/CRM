@@ -4768,7 +4768,7 @@ async def _branded_quote_pdf(quote: dict, lines: list, user: dict, render=None) 
     if quote.get("print_layout") in quotation_templates.PRINT_LAYOUTS:
         preset = {**preset, "layout": quote["print_layout"]}
     # Picture, model number and MRP from the stock item a line was picked from.
-    items = await _products_by_sku([l.get("sku") for l in lines], user, ("model_no", "image_url", "mrp", "gst_pct"))
+    items = await _products_by_sku([l.get("sku") for l in lines], user, ("model_no", "image_url", "mrp"))
     typologies = {t.get("code"): t for t in settings["typologies"]}
     for l in lines:
         item = items.get(l.get("sku")) or {}
@@ -4780,10 +4780,8 @@ async def _branded_quote_pdf(quote: dict, lines: list, user: dict, render=None) 
         if not l.get("image_url"):
             l["image_url"] = item.get("image_url") or (typ or {}).get("image") or ""
         if not lc.money(l.get("mrp")) and lc.money(item.get("mrp")):
-            # Stock MRP includes GST; line rates are before GST (GST is added
-            # on the total), so the MRP printed beside them is too.
-            gst = lc.money(item.get("gst_pct")) if item.get("gst_pct") is not None else 18.0
-            l["mrp"] = round(lc.money(item["mrp"]) / (1 + gst / 100), 2)
+            # Stock prices are before GST, like the line rates beside them (GST is added on the quotation's total).
+            l["mrp"] = round(lc.money(item["mrp"]), 2)
     customer = await _quote_customer(quote, user)
     totals = _quote_totals(quote, lines, preset)
     view = _quote_view(quote, lines, preset)
@@ -4925,7 +4923,7 @@ def _form_line_picture(src) -> str:
 async def _form_lines_to_quote_lines(doc: dict, user: dict) -> None:
     """The Quotations form sends its products as `line_items` (name, unit_price, qty, discount_pct). They become
     real quotation lines here, priced by the same engine as the Quote Workspace: a product picked from stock and not
-    re-priced takes its rate from the MRP (GST taken out once) and the quantity price breaks; a typed rate stays; a
+    re-priced takes its rate from the MRP (before GST, as stock prices are) and the quantity price breaks; a typed rate stays; a
     line discount comes off the rate. The quotation's division sets GST, and its totals, PDF and order follow the
     lines. Saving the form again replaces only the lines that came from the form, never lines added in the workspace."""
     items = doc.get("line_items") or []
@@ -7952,6 +7950,8 @@ class SoldOutRequest(BaseModel):
     ids: List[str] = Field(default_factory=list, max_length=sso.MAX_ITEMS)
     reason: str = Field("", max_length=80)
     note: str = Field("", max_length=200)
+    # id -> pieces sold, when only some of an item went; an item not listed is sold out whole.
+    quantities: Dict[str, float] = Field(default_factory=dict, max_length=sso.MAX_ITEMS)
 
 
 async def _last_moves(user: dict) -> dict:
@@ -7995,7 +7995,7 @@ async def inventory_sold_out_preview(payload: SoldOutRequest, user: dict = Depen
     await _require_permission("inventory", "edit", user)
     items = await _sold_out_items(payload.ids, user)
     reserved = await _reserved_by_sku(user, [i["sku"] for i in items if i.get("sku")])
-    return {**sso.plan(items, reserved), "reasons": list(sso.REASONS)}
+    return {**sso.plan(items, reserved, payload.quantities), "reasons": list(sso.REASONS)}
 
 
 @api.post("/inventory/sold-out")
@@ -8008,30 +8008,38 @@ async def inventory_mark_sold_out(payload: SoldOutRequest, user: dict = Depends(
     async with _tenant_turn(_STOCK_MOVE_LOCKS, user):
         items = await _sold_out_items(payload.ids, user)
         reserved = await _reserved_by_sku(user, [i["sku"] for i in items if i.get("sku")])
-        result = sso.plan(items, reserved)
+        result = sso.plan(items, reserved, payload.quantities)
         by_id = {i["id"]: i for i in items}
         run = {"id": new_id(), "at": now_iso(), "by_user": user.get("name", ""), "reason": reason, "items": [],
                "undone_at": ""}
         for row in result["mark"]:
             it = by_id[row["id"]]
-            qty = sso.qty_of(it)
+            qty, sell, left = sso.qty_of(it), row["sell"], row["left"]
+            what = f"Marked {sell:g} of {qty:g} sold" if left > 0 else "Marked sold out"
             move_id = ""
-            if qty and it.get("sku"):
-                move = await _post_stock_move({"type": "Adjustment", "product_id": it["sku"], "qty": -qty,
+            if sell and it.get("sku"):
+                move = await _post_stock_move({"type": "Adjustment", "product_id": it["sku"], "qty": -sell,
                                                "warehouse": "Main", "inventory_id": it["id"],
-                                               "reason": f"Marked sold out: {reason}", "sold_out_run": run["id"]},
+                                               "reason": f"{what}: {reason}", "sold_out_run": run["id"]},
                                               user, apply_qty=False)
                 move_id = move["id"]
                 await record_activity("stock_movement", move_id, "create", user, after=move)
-            await db.inventory.update_one(tenancy.scope({"id": it["id"]}, "inventory", user), {"$set": {
-                "qty": 0, "status": sso.SOLD, "places": [], "updated_at": now_iso(),
-                "sold_out_at": now_iso(), "sold_out_by": user.get("name", ""), "sold_out_reason": reason}})
-            run["items"].append({"id": it["id"], "sku": it.get("sku", ""), "name": it.get("name", ""), "qty": qty,
-                                 "status": it.get("status") or "In Stock", "places": it.get("places") or [],
-                                 "move_id": move_id})
+            if left > 0:
+                # Some pieces went: the rest stay on sale where they are (pieces elsewhere trimmed to what is left).
+                change = {"qty": int(left) if left == int(left) else left,
+                          "places": lc.trim_places(it.get("places") or [], left), "updated_at": now_iso()}
+                after = {"qty": change["qty"], "status": it.get("status", "")}
+            else:
+                change = {"qty": 0, "status": sso.SOLD, "places": [], "updated_at": now_iso(),
+                          "sold_out_at": now_iso(), "sold_out_by": user.get("name", ""), "sold_out_reason": reason}
+                after = {"qty": 0, "status": sso.SOLD}
+            await db.inventory.update_one(tenancy.scope({"id": it["id"]}, "inventory", user), {"$set": change})
+            run["items"].append({"id": it["id"], "sku": it.get("sku", ""), "name": it.get("name", ""), "qty": sell,
+                                 "left": left, "status": it.get("status") or "In Stock",
+                                 "places": it.get("places") or [], "move_id": move_id})
             await record_activity("inventory", it["id"], "update", user,
-                                  before={"qty": qty, "status": it.get("status", "")},
-                                  after={"qty": 0, "status": sso.SOLD}, note=f"Marked sold out: {reason}")
+                                  before={"qty": qty, "status": it.get("status", "")}, after=after,
+                                  note=f"{what}: {reason}")
         if run["items"]:
             tenancy.stamp(run, "stock_sold_out_runs", user)
             await db.stock_sold_out_runs.insert_one(dict(run))
@@ -8058,18 +8066,25 @@ async def inventory_undo_sold_out(run_id: str, user: dict = Depends(get_current_
             if why:
                 kept.append({"id": e["id"], "sku": e.get("sku", ""), "name": e.get("name", ""), "why": why})
                 continue
+            left = sso.qty_of({"qty": e.get("left") or 0})
+            back = round(left + sso.qty_of(e), 3)
             if e.get("qty") and e.get("sku"):
                 move = await _post_stock_move({"type": "Adjustment", "product_id": e["sku"], "qty": e["qty"],
                                                "warehouse": "Main", "inventory_id": e["id"],
                                                "reason": "Sold out undone", "sold_out_run": run_id},
                                               user, apply_qty=False)
                 await record_activity("stock_movement", move["id"], "create", user, after=move)
-            await db.inventory.update_one(tenancy.scope({"id": e["id"]}, "inventory", user), {
-                "$set": {"qty": e.get("qty", 0), "status": e.get("status") or "In Stock", "places": e.get("places") or [],
-                         "updated_at": now_iso()},
-                "$unset": {"sold_out_at": "", "sold_out_by": "", "sold_out_reason": ""}})
-            await record_activity("inventory", e["id"], "update", user, before={"qty": 0, "status": sso.SOLD},
-                                  after={"qty": e.get("qty", 0), "status": e.get("status")}, note="Sold out undone")
+            back_qty = int(back) if back == int(back) else back
+            if left > 0:      # a part sale: the status was never changed
+                await db.inventory.update_one(tenancy.scope({"id": e["id"]}, "inventory", user), {
+                    "$set": {"qty": back_qty, "places": e.get("places") or [], "updated_at": now_iso()}})
+            else:
+                await db.inventory.update_one(tenancy.scope({"id": e["id"]}, "inventory", user), {
+                    "$set": {"qty": back_qty, "status": e.get("status") or "In Stock", "places": e.get("places") or [],
+                             "updated_at": now_iso()},
+                    "$unset": {"sold_out_at": "", "sold_out_by": "", "sold_out_reason": ""}})
+            await record_activity("inventory", e["id"], "update", user, before={"qty": left, "status": items[e["id"]].get("status", "")},
+                                  after={"qty": back_qty, "status": e.get("status")}, note="Sold out undone")
             restored.append({"id": e["id"], "sku": e.get("sku", ""), "name": e.get("name", "")})
         await db.stock_sold_out_runs.update_one(tenancy.scope({"id": run_id}, "stock_sold_out_runs", user),
                                                 {"$set": {"undone_at": now_iso(), "undone_by": user.get("name", "")}})
@@ -15237,14 +15252,14 @@ from models import (
 )
 
 async def _auto_price(line: dict, gst_default, user: dict) -> None:
-    """A stock-picked line priced from the item's quantity price breaks."""
+    """A stock-picked line priced from the item's quantity price breaks. Stock prices (MRP and breaks) are before
+    GST, so the rate is the price as it stands; the quotation or invoice adds GST on its total."""
     if not line.get("price_auto") or not line.get("sku"):
         return
-    item = (await _products_by_sku([line["sku"]], user, ("mrp", "price_tiers", "gst_pct"))).get(line["sku"])
+    item = (await _products_by_sku([line["sku"]], user, ("mrp", "price_tiers"))).get(line["sku"])
     if not item:
         return
-    gst = item.get("gst_pct") if item.get("gst_pct") not in (None, "") else gst_default
-    line["rate"] = lc.pre_gst(lc.tier_price(item.get("mrp"), item.get("price_tiers"), line.get("qty") or 1), gst)
+    line["rate"] = lc.tier_price(item.get("mrp"), item.get("price_tiers"), line.get("qty") or 1)
 
 
 # ── Quotation settings (Master Data → Quotations) ─────────────────────────

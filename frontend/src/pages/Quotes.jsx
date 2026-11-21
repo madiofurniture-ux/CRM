@@ -269,7 +269,7 @@ export default function Quotes() {
       // MRP includes GST: the line's rate is the MRP with GST taken out once; the server applies the
       // quantity price breaks and the division's GST on save.
       const item = { ...updated[index], sku: inv.sku, name: inv.name, price_auto: true, thumb: inv.thumb || "",
-                     unit_price: rateFromMrp(inv.mrp || 0, inv.gst_pct ?? 18) };
+                     unit_price: rateFromMrp(inv.mrp || 0) };
       item.total_amount = lineAmount(item);
       updated[index] = item;
       return { ...prev, line_items: updated, value: updated.reduce((a, b) => a + (b.total_amount || 0), 0) };
@@ -280,7 +280,7 @@ export default function Quotes() {
   const addFromGallery = (chosen) => setForm((prev) => {
     const added = chosen.map(({ item, qty }) => {
       const it = { ...emptyItem, division: prev.division, sku: item.sku, name: item.name, qty, price_auto: true,
-                   thumb: item.thumb || "", unit_price: rateFromMrp(item.mrp || 0, item.gst_pct ?? 18) };
+                   thumb: item.thumb || "", unit_price: rateFromMrp(item.mrp || 0) };
       return { ...it, total_amount: lineAmount(it) };
     });
     const keep = prev.line_items.filter((it) => it.sku || it.name || Number(it.unit_price));   // drop blank rows
@@ -794,7 +794,7 @@ function isExpired(q) {
 // Common points to add with one click; each stays editable once added.
 const COMMON_TERMS = [
   "50% advance with order, balance before delivery",
-  "Prices are inclusive of GST",
+  "Prices are before GST; GST extra at the applicable rate",
   "Delivery within 30–45 days of advance and drawing approval",
   "Installation included",
   "Transport and unloading extra at actuals",

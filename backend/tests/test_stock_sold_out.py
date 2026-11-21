@@ -159,3 +159,51 @@ def test_item_context_hides_the_customer_from_stock_only_roles(api):
     assert d["position"]["reserved"] == 1.0 and d["movement_count"] == 251 and len(d["movements"]) == 200
     assert d["orders"] == [{"qty": 1.0, "so_no": "", "customer_name": ""}]
     assert "Ravi" not in str(d)
+
+
+def test_plan_part_sale():
+    items = [{"id": "1", "sku": "A", "qty": 5}, {"id": "2", "sku": "B", "qty": 3}, {"id": "3", "sku": "C", "qty": 2}]
+    p = sso.plan(items, {"B": 1}, {"1": 2, "2": 2, "3": 0})
+    rows = {r["sku"]: r for r in p["mark"]}
+    assert (rows["A"]["sell"], rows["A"]["left"], rows["A"]["partial"]) == (2, 3, True)
+    assert (rows["B"]["sell"], rows["B"]["left"]) == (2, 1)              # held 1, 2 free: those can go
+    assert {r["sku"]: r["why"] for r in p["skip"]}["C"] == "Nothing to take off"
+    assert p["units"] == 4
+    over = sso.plan(items[1:2], {"B": 1}, {"2": 3})                         # more than is free
+    assert over["mark"] == [] and "mark up to 2 sold" in over["skip"][0]["why"]
+    whole = sso.plan(items[:1], {}, {"1": 9})                               # more than on hand = all of it
+    assert (whole["mark"][0]["sell"], whole["mark"][0]["left"]) == (5, 0)
+
+
+def test_part_sale_keeps_the_rest_on_sale_and_undoes(api):
+    client, db = api
+    asyncio.run(db.inventory.update_one({"id": "i1"}, {"$set": {"qty": 5, "places": [{"location": "Ground Floor", "qty": 4}]}}))
+    r = client.post("/api/inventory/sold-out", json={"ids": ["i1", "i2"], "quantities": {"i1": 2, "i2": 1}}, headers=ADMIN)
+    assert r.status_code == 200
+    body = r.json()
+    assert {x["sku"]: x["sell"] for x in body["marked"]} == {"ZZ-1": 2, "ZZ-2": 1}   # ZZ-2: 1 held, 1 free
+
+    async def state(i, sku):
+        item = await db.inventory.find_one({"id": i}, {"_id": 0})
+        moves = await db.stock_movements.find({"product_id": sku, "type": "Adjustment"}, {"_id": 0}).to_list(10)
+        return item, moves
+    item, moves = asyncio.run(state("i1", "ZZ-1"))
+    assert (item["qty"], item["status"], item["places"]) == (3, "Display", [{"location": "Ground Floor", "qty": 3}])
+    assert "sold_out_at" not in item and [m["qty"] for m in moves] == [-2]
+    assert "Marked 2 of 5 sold" in moves[0]["reason"]
+    held, _ = asyncio.run(state("i2", "ZZ-2"))
+    assert (held["qty"], held["status"]) == (1, "In Stock")
+
+    u = client.post(f"/api/inventory/sold-out/{body['run_id']}/undo", headers=ADMIN).json()
+    assert sorted(x["sku"] for x in u["restored"]) == ["ZZ-1", "ZZ-2"]
+    item, moves = asyncio.run(state("i1", "ZZ-1"))
+    assert (item["qty"], item["status"], item["places"]) == (5, "Display", [{"location": "Ground Floor", "qty": 4}])
+    assert sum(m["qty"] for m in moves) == 0
+
+
+def test_part_sale_undo_leaves_an_item_changed_since(api):
+    client, db = api
+    run = client.post("/api/inventory/sold-out", json={"ids": ["i1"], "quantities": {"i1": 1}}, headers=ADMIN).json()["run_id"]
+    asyncio.run(db.inventory.update_one({"id": "i1"}, {"$set": {"qty": 7}}))
+    u = client.post(f"/api/inventory/sold-out/{run}/undo", headers=ADMIN).json()
+    assert u["restored"] == [] and u["kept"][0]["why"].startswith("Changed")

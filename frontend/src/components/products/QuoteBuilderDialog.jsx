@@ -55,9 +55,8 @@ export default function QuoteBuilderDialog({ items, client: given, onClose, onCl
           value: 0, other: 0, bank: 0, mode: "Walk-in", remarks: "", line_items: [],
           lead_id: client.kind === "lead" ? client.id : "",
         });
-        const taxPct = q.tax_pct ?? 18;
         for (const l of live.filter((x) => (x.item.division || "Furniture") === division)) {
-          const pre = rateFromMrp(l.item.mrp, l.item.gst_pct ?? taxPct);
+          const pre = rateFromMrp(l.item.mrp);
           await api.post("/quote-lines", {
             quote_id: q.id, version: q.version || 1, w: 0, h: 0, qty: l.qty, group: "",
             description: [l.item.name, dimsOf(l.item)].filter(Boolean).join(" · "),
@@ -120,7 +119,7 @@ export default function QuoteBuilderDialog({ items, client: given, onClose, onCl
               </tbody>
               <tfoot>
                 <tr className="border-t border-[var(--color-border)] font-semibold">
-                  <td className="px-3 py-2" colSpan={3}>Total <span className="font-normal text-xs text-[var(--color-text-muted)]">(prices include GST)</span></td>
+                  <td className="px-3 py-2" colSpan={3}>Total <span className="font-normal text-xs text-[var(--color-text-muted)]">(before GST; the quotation adds it)</span></td>
                   <td className="px-3 py-2 text-right" data-testid="qb-total">{inrFull(total)}</td><td />
                 </tr>
               </tfoot>

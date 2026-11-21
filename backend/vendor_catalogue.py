@@ -1251,7 +1251,7 @@ def _money(value, label: str) -> float:
 def clean_item(raw: dict, *, partial: bool = False) -> dict:
     """The editable fields of a virtual item, trimmed and checked. With
     partial=True only the keys present are returned (an edit). Prices
-    (`mrp`, MADIO's, including GST; `cost`, the vendor's) are checked here;
+    (`mrp`, MADIO's, before GST; `cost`, the vendor's) are checked here;
     who may set `cost` is the server's call."""
     raw = raw or {}
     out: dict = {}
