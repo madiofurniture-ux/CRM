@@ -164,6 +164,13 @@ export default function Visitors() {
 
   // A new walk-in starts as attended by whoever is logging it, when that login is a person on the staff list
   // (a promoter or partner with their own login included); a shared role login leaves it for them to pick.
+  // Log Visitor opened before the staff list arrived: fill the default in once it does (an empty pick only).
+  useEffect(() => {
+    if (!show || editing || !user) return;
+    const me = staff.find((s) => s.id === user.id);
+    if (me) setForm((f) => (f.attend_person_id || f.attend_person ? f : { ...f, attend_person_id: me.id, attend_person: me.name || me.username }));
+  }, [staff]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const openNew = () => {
     const me = user && staff.find((s) => s.id === user.id);
     setEditing(null);
