@@ -285,7 +285,15 @@ def main():
                 s, dup = call("POST", "/api/leads",
                               {"date": "2026-08-26", "name": "ZZ Phone B", "phone": "+919876500011", "source": "Referral", "reference": "e2e"},
                               token=admin_tok)
-                check("+91-prefixed duplicate of an existing phone is rejected", s == 400, f"got {s} {dup}")
+                # One customer, many leads (docs/MULTIPLE_LEADS.md): an open lead on the number asks first (409).
+                check("+91-prefixed number of an open lead asks before a second lead", s == 409
+                      and (dup or {}).get("detail", {}).get("code") == "open_lead_exists", f"got {s} {dup}")
+                s, l1b = call("POST", "/api/leads",
+                              {"date": "2026-08-26", "name": "ZZ Phone B", "phone": "+919876500011", "source": "Referral",
+                               "reference": "e2e", "confirm_new_lead": True}, token=admin_tok)
+                check("a confirmed new enquiry saves as a second lead", s == 200 and l1b, f"got {s} {l1b}")
+                if l1b:
+                    call("DELETE", f"/api/leads/{l1b['id']}", token=admin_tok)
 
                 s, l2 = call("PUT", f"/api/leads/{l1['id']}", {"stage": "Contacted"}, token=admin_tok)
                 check("editing without touching phone doesn't re-reject it", s == 200, f"got {s} {l2}")
@@ -341,7 +349,8 @@ def main():
                 s, dup = call("POST", "/api/leads",
                               {"date": "2026-08-26", "name": "ZZ Dup", "phone": "9876522001", "source": "Walk-in", "reference": "e2e"},
                               token=admin_tok)
-                check("the converted phone still can't be duplicated as a second lead", s == 400, f"got {s} {dup}")
+                check("the converted phone's open lead is flagged before a second lead", s == 409
+                      and (dup or {}).get("detail", {}).get("code") == "open_lead_exists", f"got {s} {dup}")
             finally:
                 if lead:
                     call("DELETE", f"/api/leads/{lead['id']}", token=admin_tok)
