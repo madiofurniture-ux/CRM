@@ -99,6 +99,8 @@ TENANT_COLLECTIONS = {
     "goods_receipts",
     # Stock counts (stock_counts.py, docs/STOCK_FLOW.md): Draft -> Counted -> Approved, variances to the ledger.
     "stock_counts",
+    # Sold-out batches (stock_sold_out.py): what each "Mark sold out" changed, so it can be undone.
+    "stock_sold_out_runs",
     # Architect Studio moodboards (server.py "ARCHITECT STUDIO"); items refer to products by code.
     "moodboards",
     "commission_rules", "commission_payouts",

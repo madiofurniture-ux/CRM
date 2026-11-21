@@ -39,6 +39,7 @@ const LeadAssistant = lazy(() => import("@/pages/LeadAssistant"));
 const Architects = lazy(() => import("@/pages/Architects"));
 const Inventory = lazy(() => import("@/pages/Inventory"));
 const InventoryAnalytics = lazy(() => import("@/pages/InventoryAnalytics"));
+const InventoryItemPage = lazy(() => import("@/pages/InventoryItemPage"));
 const PurchaseOrders = lazy(() => import("@/pages/PurchaseOrders"));
 const ManufacturerOrders = lazy(() => import("@/pages/ManufacturerOrders"));
 const VendorOrderPage = lazy(() => import("@/pages/VendorOrderPage"));
@@ -233,6 +234,7 @@ function App() {
           <Route path="/architects" element={<ProtectedRoute page="architects"><Layout><Architects /></Layout></ProtectedRoute>} />
           <Route path="/inventory" element={<ProtectedRoute page="inventory"><Layout><Inventory /></Layout></ProtectedRoute>} />
           <Route path="/inventory/analytics" element={<ProtectedRoute page="inv-analytics"><Layout><InventoryAnalytics /></Layout></ProtectedRoute>} />
+          <Route path="/inventory/:id" element={<ProtectedRoute page="inventory"><Layout><InventoryItemPage /></Layout></ProtectedRoute>} />
           <Route path="/purchase-orders" element={<ProtectedRoute page="purchase-orders"><Layout><PurchaseOrders /></Layout></ProtectedRoute>} />
           <Route path="/manufacturer-orders" element={<ProtectedRoute page="manufacturer-orders"><Layout><ManufacturerOrders /></Layout></ProtectedRoute>} />
           <Route path="/manufacturer-orders/:id" element={<ProtectedRoute page="manufacturer-orders"><Layout><VendorOrderPage /></Layout></ProtectedRoute>} />
