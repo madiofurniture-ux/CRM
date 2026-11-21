@@ -342,6 +342,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `/manufacturer-orders/import/preview|apply`, admin), record page `/manufacturer-orders/:id` (`…/{id}/context`). Role module
   `vendor-orders` (falls back to the Role's `inventory` row, `permissions.MODULE_FALLBACK`); Access button opens it for Accounts / D&W /
   managers (`/admin/role-access/vendor-orders`).
+- Procurement (`docs/VENDOR_RFQ.md`, Stock → Procurement, `/procurement`): vendor quotation requests (`vendor_rfqs`, `backend/vendor_rfq.py`,
+  "Vendor quotation requests" block of server.py). Ask several vendors (responses server-owned), record each quote (rate per line or a total,
+  half billing), compare, and `POST /vendor-rfqs/{id}/award` turns only the chosen one into a vendor order (normal create, `rfq_id`); the
+  others end Lost / Expired / Declined / No response. Lines copied from a quotation never carry prices; the WhatsApp text never the customer.
+  Rides the `vendor-orders` grant; Vendor quotes card on the quotation and lead pages (`components/procurement/VendorQuotesCard.jsx`).
 - Reorder levels (`docs/STOCK_REORDER.md`): items carry `reorder_level` / `reorder_qty` (None = not watched); low = on hand −
   order reservations ≤ level (`lc.low_stock`, `GET /inventory/low-stock`); Inventory "Low stock" filter + "Reorder N".
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a

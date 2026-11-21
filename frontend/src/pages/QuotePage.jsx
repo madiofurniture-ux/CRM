@@ -12,6 +12,7 @@ import AttachmentPanel from "@/components/AttachmentPanel";
 import PdfPreviewModal from "@/components/PdfPreviewModal";
 import { RecordList, Timeline, GROUPS } from "@/components/ContextRecords";
 import StageBadge from "@/components/StageBadge";
+import VendorQuotesCard from "@/components/procurement/VendorQuotesCard";
 import { waNumber } from "@/components/products/productText";
 import { useWhyLost } from "@/components/LostReasonDialog";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
@@ -284,6 +285,7 @@ export default function QuotePage() {
       {(records.projects || []).length > 0 && <RelatedRecords kind="projects" rows={records.projects} icon={FolderKanban} onViewAll={() => showTab("related")} testid="quote-side-projects" />}
       {(records.invoices || []).length > 0 && <RelatedRecords kind="invoices" rows={records.invoices} icon={Receipt} onViewAll={() => showTab("related")} testid="quote-side-invoices" />}
       {(records.purchase_orders || []).length > 0 && <RelatedRecords kind="purchase_orders" rows={records.purchase_orders} icon={Truck} onViewAll={() => showTab("related")} testid="quote-side-pos" />}
+      <VendorQuotesCard field="quote_id" id={q.id} testid="quote-side-vendor-quotes" />
       <RelatedCard title="Files" icon={Paperclip} testid="quote-side-files">
         <AttachmentPanel key={filesKey} entity="quote" itemId={q.id} />
       </RelatedCard>

@@ -13,6 +13,7 @@ import AttachmentPanel from "@/components/AttachmentPanel";
 import ShortlistPanel from "@/components/products/ShortlistPanel";
 import { RecordList, Timeline, GROUPS } from "@/components/ContextRecords";
 import StageBadge from "@/components/StageBadge";
+import VendorQuotesCard from "@/components/procurement/VendorQuotesCard";
 import { waNumber } from "@/components/products/productText";
 import { divisionsOf } from "@/components/DivisionPicker";
 import { useWhyLost } from "@/components/LostReasonDialog";
@@ -284,6 +285,7 @@ export default function LeadPage() {
       {(records.sales || []).length > 0 && <RelatedRecords kind="sales" rows={records.sales} icon={ShoppingBag} onViewAll={() => showTab("related")} testid="lead-side-sales" />}
       {(records.calls || []).length > 0 && <RelatedRecords kind="calls" rows={records.calls} icon={PhoneCall} onViewAll={() => showTab("related")} testid="lead-side-calls" />}
       {(records.visitors || []).length > 0 && <RelatedRecords kind="visitors" rows={records.visitors} icon={Footprints} onViewAll={() => showTab("related")} testid="lead-side-visitors" />}
+      <VendorQuotesCard field="lead_id" id={lead.id} testid="lead-side-vendor-quotes" />
       <RelatedCard title="Files" icon={Paperclip} testid="lead-side-files">
         <AttachmentPanel entity="lead" itemId={lead.id} />
       </RelatedCard>

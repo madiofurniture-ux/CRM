@@ -961,6 +961,7 @@ class ManufacturerOrderBase(BaseModel):
     vendor_code: Optional[str] = ""   # derived server-side, visible to everyone
     image_url: Optional[str] = ""     # shrunk JPEG data URL — this app has no blob store
     quote_no: Optional[str] = ""      # the manufacturer's own quotation reference
+    rfq_id: Optional[str] = ""        # the vendor quotation request whose chosen quote made it (vendor_rfq.py)
     po_id: Optional[str] = ""         # optional link to the internal PurchaseOrder
     notes: Optional[str] = ""
     # Promised vs actual delivery. delivered_date is stamped server-side when
@@ -1017,6 +1018,46 @@ class ManufacturerOrderCreate(ManufacturerOrderBase):
 
 
 class ManufacturerOrder(ManufacturerOrderBase):
+    id: str
+    created_at: str
+
+
+# ------- Vendor quotation requests (RFQ, vendor_rfq.py, docs/VENDOR_RFQ.md) -------
+class VendorRfqBase(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    rfq_no: Optional[str] = ""        # RFQ-YYMM-NNN, assigned server-side
+    title: str = ""
+    date: str = ""
+    division: Optional[str] = ""
+    respond_by: Optional[str] = ""    # when the vendors' quotes are wanted
+    required_by: Optional[str] = ""   # when the goods are needed on site
+    site_location: Optional[str] = ""
+    client_name: Optional[str] = ""
+    description: Optional[str] = ""   # scope, sent to the vendors
+    notes: Optional[str] = ""         # internal, never sent
+    lines: List[dict] = Field(default_factory=list)
+    # What it is for: a lead, the customer quotation, its project / order (customer follows them).
+    lead_id: Optional[str] = ""
+    quote_id: Optional[str] = ""
+    project_id: Optional[str] = ""
+    sale_id: Optional[str] = ""
+    customer_id: Optional[str] = ""
+    copy_quote_lines: Optional[bool] = False   # on create: take the quotation's lines (never its prices)
+    vendor_ids: List[str] = Field(default_factory=list)   # on create: the vendors to ask
+    # Server-owned: the vendors asked and what each quoted, the status, the award.
+    responses: List[dict] = Field(default_factory=list)
+    status: Optional[str] = "Draft"
+    awarded_response_id: Optional[str] = ""
+    manufacturer_order_id: Optional[str] = ""
+    closed_reason: Optional[str] = ""
+    by_user: Optional[str] = ""
+
+
+class VendorRfqCreate(VendorRfqBase):
+    pass
+
+
+class VendorRfq(VendorRfqBase):
     id: str
     created_at: str
 
