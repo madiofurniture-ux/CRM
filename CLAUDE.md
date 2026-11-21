@@ -351,6 +351,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   half billing), compare, and `POST /vendor-rfqs/{id}/award` turns only the chosen one into a vendor order (normal create, `rfq_id`); the
   others end Lost / Expired / Declined / No response. Lines copied from a quotation never carry prices; the WhatsApp text never the customer.
   Rides the `vendor-orders` grant; Vendor quotes card on the quotation and lead pages (`components/procurement/VendorQuotesCard.jsx`).
+- Sold out (`docs/STOCK_SOLD_OUT.md`, `backend/stock_sold_out.py`): Inventory list rows / cards can be ticked (bulk bar: Mark sold out,
+  price tags); "Not updated in N+ days" (`GET /inventory/not-updated`, last touched = created / updated / latest stock move). Mark sold out
+  (`POST /inventory/sold-out[/preview]`, edit grant) posts an Adjustment −qty per item, sets qty 0 / status Sold, skips items held by an
+  open order; batch kept in `stock_sold_out_runs`, `POST /inventory/sold-out/{run}/undo`. Stock coming back flips Sold → In Stock
+  (`_bump_item_qty`). Item record page `/inventory/:id` (`pages/InventoryItemPage.jsx`, `GET /inventory/{id}/context`).
 - Reorder levels (`docs/STOCK_REORDER.md`): items carry `reorder_level` / `reorder_qty` (None = not watched); low = on hand −
   order reservations ≤ level (`lc.low_stock`, `GET /inventory/low-stock`); Inventory "Low stock" filter + "Reorder N".
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a

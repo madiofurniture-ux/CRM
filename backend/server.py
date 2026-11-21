@@ -72,6 +72,7 @@ import attendance_rules as ar
 import work_schedule as ws
 import stock_flow as stockflow
 import stock_counts as scx
+import stock_sold_out as sso
 import safe_fetch
 import relations as rel
 import activity
@@ -7799,7 +7800,11 @@ async def _bump_item_qty(sku: str, delta: float, user: dict) -> None:
     if sku and delta:
         item = await db.inventory.find_one_and_update(
             tenancy.scope({"sku": sku}, "inventory", user), {"$inc": {"qty": round(delta, 3)}},
-            projection={"_id": 0, "id": 1, "qty": 1, "places": 1}, return_document=True)
+            projection={"_id": 0, "id": 1, "qty": 1, "places": 1, "status": 1}, return_document=True)
+        # Stock came back to an item marked sold out (a receipt, a return, an undo): it is on sale again.
+        if item and lc.money(item.get("qty")) > 0 and item.get("status") == sso.SOLD:
+            await db.inventory.update_one(tenancy.scope({"id": item["id"], "status": sso.SOLD}, "inventory", user),
+                                          {"$set": {"status": "In Stock"}})
         # Stock fell below what the other places hold: take it off the main location's rest, then the pieces.
         if item and item.get("places") and sum(lc.money(p.get("qty")) for p in item["places"]) > lc.money(item.get("qty")):
             await db.inventory.update_one(tenancy.scope({"id": item["id"]}, "inventory", user),
@@ -7871,6 +7876,194 @@ async def inventory_low_stock(user: dict = Depends(get_current_user)):
         _stock_positions(user))
     rows = lc.low_stock(items, positions)
     return {"rows": rows, "count": len(rows), "out": sum(1 for r in rows if r["out"])}
+
+
+# ---------- Stock: sold out (stock_sold_out.py, docs/STOCK_SOLD_OUT.md) ----------
+# Pieces sold without the CRM being told: pick them (or the ones nobody has touched for a while) and mark them sold
+# out. Quantity → 0 through the ledger (one Adjustment each), status Sold; the batch is kept so it can be undone.
+class SoldOutRequest(BaseModel):
+    ids: List[str] = Field(default_factory=list, max_length=sso.MAX_ITEMS)
+    reason: str = Field("", max_length=80)
+    note: str = Field("", max_length=200)
+
+
+async def _last_moves(user: dict) -> dict:
+    """sku -> the date of its latest stock movement (reservations included: an order touched it)."""
+    rows = await db.stock_movements.aggregate([
+        {"$match": tenancy.scope({}, "stock_movements", user)},
+        {"$group": {"_id": "$product_id", "d": {"$max": "$date"}}}]).to_list(50000)
+    return {r["_id"]: str(r.get("d") or "") for r in rows if r.get("_id")}
+
+
+async def _reserved_by_sku(user: dict, skus: list | None = None) -> dict:
+    q = {"type": "Reservation", **({"product_id": {"$in": skus}} if skus is not None else {})}
+    return lc.stock_reserved(await db.stock_movements.find(
+        tenancy.scope(q, "stock_movements", user), {"_id": 0, "product_id": 1, "type": 1, "qty": 1}).to_list(50000))
+
+
+async def _sold_out_items(ids: list, user: dict) -> list:
+    ids = [str(i) for i in dict.fromkeys(ids or []) if str(i).strip()][:sso.MAX_ITEMS]
+    if not ids:
+        raise HTTPException(status_code=400, detail="Pick at least one item")
+    return await db.inventory.find(tenancy.scope({"id": {"$in": ids}}, "inventory", user), NO_PICTURES).to_list(len(ids))
+
+
+@api.get("/inventory/not-updated")
+async def inventory_not_updated(days: int = 90, user: dict = Depends(get_current_user)):
+    """Items still showing stock that nobody has edited, counted, sold or received for `days` or more."""
+    await _require_permission("inventory", "view", user)
+    days = max(1, min(int(days or 90), 3650))
+    items, last = await asyncio.gather(
+        db.inventory.find(tenancy.scope({"qty": {"$gt": 0}}, "inventory", user),
+                          {"_id": 0, "id": 1, "sku": 1, "name": 1, "category": 1, "division": 1, "location": 1,
+                           "status": 1, "qty": 1, "created_at": 1, "updated_at": 1}).to_list(20000),
+        _last_moves(user))
+    rows = sso.not_updated(items, last, sso.today(), days)
+    return {"days": days, "rows": rows, "count": len(rows), "choices": list(sso.STALE_CHOICES)}
+
+
+@api.post("/inventory/sold-out/preview")
+async def inventory_sold_out_preview(payload: SoldOutRequest, user: dict = Depends(get_current_user)):
+    """What marking these items sold out would do; nothing is saved."""
+    await _require_permission("inventory", "edit", user)
+    items = await _sold_out_items(payload.ids, user)
+    reserved = await _reserved_by_sku(user, [i["sku"] for i in items if i.get("sku")])
+    return {**sso.plan(items, reserved), "reasons": list(sso.REASONS)}
+
+
+@api.post("/inventory/sold-out")
+async def inventory_mark_sold_out(payload: SoldOutRequest, user: dict = Depends(get_current_user)):
+    """Mark the picked items sold out: each one's quantity goes to 0 through the stock ledger and its status to Sold.
+    Items held by an open sales order, and ones already sold out, are skipped and listed. Takes turns with other stock
+    saves in the company, so two people pressing it together can't post the same item twice."""
+    await _require_permission("inventory", "edit", user)
+    reason = sso.clean_reason(payload.reason, payload.note)
+    async with _tenant_turn(_STOCK_MOVE_LOCKS, user):
+        items = await _sold_out_items(payload.ids, user)
+        reserved = await _reserved_by_sku(user, [i["sku"] for i in items if i.get("sku")])
+        result = sso.plan(items, reserved)
+        by_id = {i["id"]: i for i in items}
+        run = {"id": new_id(), "at": now_iso(), "by_user": user.get("name", ""), "reason": reason, "items": [],
+               "undone_at": ""}
+        for row in result["mark"]:
+            it = by_id[row["id"]]
+            qty = sso.qty_of(it)
+            move_id = ""
+            if qty and it.get("sku"):
+                move = await _post_stock_move({"type": "Adjustment", "product_id": it["sku"], "qty": -qty,
+                                               "warehouse": "Main", "inventory_id": it["id"],
+                                               "reason": f"Marked sold out: {reason}", "sold_out_run": run["id"]},
+                                              user, apply_qty=False)
+                move_id = move["id"]
+                await record_activity("stock_movement", move_id, "create", user, after=move)
+            await db.inventory.update_one(tenancy.scope({"id": it["id"]}, "inventory", user), {"$set": {
+                "qty": 0, "status": sso.SOLD, "places": [], "updated_at": now_iso(),
+                "sold_out_at": now_iso(), "sold_out_by": user.get("name", ""), "sold_out_reason": reason}})
+            run["items"].append({"id": it["id"], "sku": it.get("sku", ""), "name": it.get("name", ""), "qty": qty,
+                                 "status": it.get("status") or "In Stock", "places": it.get("places") or [],
+                                 "move_id": move_id})
+            await record_activity("inventory", it["id"], "update", user,
+                                  before={"qty": qty, "status": it.get("status", "")},
+                                  after={"qty": 0, "status": sso.SOLD}, note=f"Marked sold out: {reason}")
+        if run["items"]:
+            tenancy.stamp(run, "stock_sold_out_runs", user)
+            await db.stock_sold_out_runs.insert_one(dict(run))
+    return {"run_id": run["id"] if run["items"] else "", "marked": result["mark"], "skipped": result["skip"],
+            "units": result["units"], "reason": reason}
+
+
+@api.post("/inventory/sold-out/{run_id}/undo")
+async def inventory_undo_sold_out(run_id: str, user: dict = Depends(get_current_user)):
+    """Put a sold-out batch back: each item still as the batch left it (0, Sold) gets its quantity back through the
+    ledger and its old status and places; one that has changed since is left alone and listed."""
+    await _require_permission("inventory", "edit", user)
+    async with _tenant_turn(_STOCK_MOVE_LOCKS, user):
+        run = await db.stock_sold_out_runs.find_one(tenancy.scope({"id": run_id}, "stock_sold_out_runs", user), {"_id": 0})
+        if not run:
+            raise HTTPException(status_code=404, detail="Not found")
+        if run.get("undone_at"):
+            raise HTTPException(status_code=409, detail="This batch has already been undone")
+        items = {i["id"]: i for i in await db.inventory.find(tenancy.scope(
+            {"id": {"$in": [e["id"] for e in run.get("items", [])]}}, "inventory", user), NO_PICTURES).to_list(sso.MAX_ITEMS)}
+        restored, kept = [], []
+        for e in run.get("items", []):
+            why = sso.can_undo(items.get(e["id"]), e)
+            if why:
+                kept.append({"id": e["id"], "sku": e.get("sku", ""), "name": e.get("name", ""), "why": why})
+                continue
+            if e.get("qty") and e.get("sku"):
+                move = await _post_stock_move({"type": "Adjustment", "product_id": e["sku"], "qty": e["qty"],
+                                               "warehouse": "Main", "inventory_id": e["id"],
+                                               "reason": "Sold out undone", "sold_out_run": run_id},
+                                              user, apply_qty=False)
+                await record_activity("stock_movement", move["id"], "create", user, after=move)
+            await db.inventory.update_one(tenancy.scope({"id": e["id"]}, "inventory", user), {
+                "$set": {"qty": e.get("qty", 0), "status": e.get("status") or "In Stock", "places": e.get("places") or [],
+                         "updated_at": now_iso()},
+                "$unset": {"sold_out_at": "", "sold_out_by": "", "sold_out_reason": ""}})
+            await record_activity("inventory", e["id"], "update", user, before={"qty": 0, "status": sso.SOLD},
+                                  after={"qty": e.get("qty", 0), "status": e.get("status")}, note="Sold out undone")
+            restored.append({"id": e["id"], "sku": e.get("sku", ""), "name": e.get("name", "")})
+        await db.stock_sold_out_runs.update_one(tenancy.scope({"id": run_id}, "stock_sold_out_runs", user),
+                                                {"$set": {"undone_at": now_iso(), "undone_by": user.get("name", "")}})
+    return {"restored": restored, "kept": kept}
+
+
+@api.get("/inventory/{item_id}/context")
+async def inventory_item_context(item_id: str, user: dict = Depends(get_current_user)):
+    """Everything the item's record page shows: the item, where its stock stands (on hand / held by orders / free),
+    its stock movements newest first, the orders holding it and when anyone last touched it."""
+    await _require_permission("inventory", "view", user)
+    item = await db.inventory.find_one(tenancy.scope({"id": item_id}, "inventory", user), {"_id": 0})
+    if not item:
+        raise HTTPException(status_code=404, detail="Not found")
+    sku = item.get("sku") or "__none__"
+    in_sku = tenancy.scope({"product_id": sku}, "stock_movements", user)
+    moves, total, holds, last = await asyncio.gather(
+        db.stock_movements.find(in_sku, {"_id": 0}).sort([("date", -1), ("created_at", -1)]).limit(200).to_list(200),
+        db.stock_movements.count_documents(in_sku),
+        # Every reservation, not just the latest page of history: an old hold for an open order still counts.
+        db.stock_movements.find(tenancy.scope({"product_id": sku, "type": "Reservation"}, "stock_movements", user),
+                                {"_id": 0, "qty": 1, "sale_id": 1, "ref_sale_id": 1}).to_list(50000),
+        db.stock_movements.find(in_sku, {"_id": 0, "date": 1}).sort("date", -1).limit(1).to_list(1))
+    held: dict = {}
+    for m in holds:
+        k = m.get("sale_id") or m.get("ref_sale_id") or ""
+        held[k] = round(held.get(k, 0) + lc.money(m.get("qty")), 3)
+    held = {k: q for k, q in held.items() if q > 0}
+    reserved = round(sum(held.values()), 3)
+    # Which orders hold it: order number and customer only for those who may open that order (sales grant, own /
+    # team scope, division); everyone else sees the quantity held and nothing that names a customer.
+    sales: dict = {}
+    try:
+        sroles = await _require_permission("sales", "view", user)
+    except HTTPException:
+        sroles = None
+    if sroles is not None and any(held):
+        sq = _merge_visibility({"id": {"$in": [k for k in held if k]}}, _division_clause(user, sroles, "sales"))
+        owners = await _scope_owners(user, sroles, "sales")
+        if owners is not None:
+            sq["by_user"] = {"$in": owners}
+        sales = {s["id"]: s for s in await db.sales.find(tenancy.scope(sq, "sales", user), {
+            "_id": 0, "id": 1, "so_no": 1, "order_no": 1, "customer_name": 1, "status": 1}).to_list(200)}
+    orders = []
+    for k, q in held.items():
+        s = sales.get(k)
+        orders.append({"qty": q, **({"sale_id": k, "so_no": s.get("so_no") or s.get("order_no", ""),
+                                     "customer_name": s.get("customer_name", ""), "status": s.get("status", "")}
+                                    if s else {"so_no": "", "customer_name": ""})})
+    last_move = str((last[0] if last else {}).get("date") or "")
+    touched = sso.last_touched(item, last_move)
+    see_cost = _can_see_cost_prices(user)
+    if not see_cost:
+        for m in moves:
+            for k in ("cost", "rate", "value", "unit_cost"):
+                m.pop(k, None)
+    shaped = redact_inventory(item, user)
+    shaped.pop("image_url", None) if str(shaped.get("image_url") or "").startswith("data:") else None
+    return {"item": shaped, "position": lc.stock_position(item.get("qty"), reserved), "orders": orders,
+            "movements": moves, "movement_count": total, "last_touched": touched,
+            "days_untouched": sso.days_since(touched, sso.today()), "reasons": list(sso.REASONS)}
 
 
 async def _require_product_lookup(user: dict) -> None:

@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
@@ -7,7 +8,7 @@ import { downloadPdf, downloadFile } from "@/lib/pdf";
 import api from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import { shrinkImage } from "@/lib/image";
-import { Package, Grid3x3, List, X, Tag, Camera, History, Images, FileUp, AlertTriangle } from "lucide-react";
+import { Package, Grid3x3, List, X, Tag, Camera, History, Images, FileUp, AlertTriangle, PackageX, Clock, ExternalLink } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import TallyStockCompare from "@/components/TallyStockCompare";
@@ -18,6 +19,7 @@ import StockCategoriesDialog from "@/components/stock/StockCategoriesDialog";
 import PlacesEditor, { placesTotal, stockPlaces } from "@/components/stock/PlacesEditor";
 import PicklistSelect from "@/components/PicklistSelect";
 import CurrencyInput from "@/components/CurrencyInput";
+import SoldOutDialog from "@/components/stock/SoldOutDialog";
 
 // Dimensions line for cards/list: always shown from the canonical mm values,
 // in the unit the item was entered in.
@@ -157,6 +159,13 @@ export default function Inventory() {
   const [fLoc, setFLoc] = usePersistedState("inventory.location", "All");
   const [fDiv, setFDiv] = usePersistedState("inventory.division", "All");
   const [fixCats, setFixCats] = useState(false);
+  // Row selection for the bulk actions (Mark sold out, price tags), as in a Salesforce list view.
+  const [selected, setSelected] = useState(() => new Set());
+  const [soldOut, setSoldOut] = useState(null);            // ids being marked sold out
+  // "Not updated in N days" (GET /inventory/not-updated): stock still showing that nobody has touched since.
+  const [staleDays, setStaleDays] = usePersistedState("inventory.staleDays", 0);
+  const [stale, setStale] = useState(null);
+  const [params, setParams] = useSearchParams();
   const [view, setView] = usePersistedState("inventory.view", "grid");
   const [show, setShow] = useState(false);
   const [editingId, setEditingId] = useState(null); // null = creating, else the item id being edited
@@ -243,7 +252,11 @@ export default function Inventory() {
   const lowById = useMemo(() => Object.fromEntries(low.rows.map((r) => [r.id, r])), [low]);
   const loadLow = () => api.get("/inventory/low-stock", { skipCache: true })
     .then(({ data }) => setLow(Array.isArray(data?.rows) ? data : { rows: [], count: 0, out: 0 })).catch(() => {});
-  const load = async () => { const { data } = await api.get("/inventory"); setRows(data); loadLow(); };
+  const loadStale = (days) => (days ? api.get(`/inventory/not-updated?days=${days}`, { skipCache: true })
+    .then(({ data }) => setStale(data)).catch(() => setStale(null)) : setStale(null));
+  const load = async () => { const { data } = await api.get("/inventory"); setRows(data); loadLow(); loadStale(staleDays); };
+  useEffect(() => { loadStale(staleDays); }, [staleDays]); // eslint-disable-line react-hooks/exhaustive-deps
+  const staleById = useMemo(() => Object.fromEntries((stale?.rows || []).map((r) => [r.id, r])), [stale]);
   const hasTally = rows.some((i) => i.tally_qty !== null && i.tally_qty !== undefined);
   useEffect(() => {
     load();
@@ -274,6 +287,7 @@ export default function Inventory() {
     const q = search.toLowerCase();
     return rows.filter((r) =>
       (!lowOnly || lowById[r.id]) &&
+      (!staleDays || !stale || staleById[r.id]) &&
       (fStatus === "All" || r.status === fStatus) &&
       (fDiv === "All" || (r.division || "") === fDiv) &&
       (fCat === "All" || (fCat === NO_CATEGORY ? !(r.category || "").trim() : (r.category || "").trim() === fCat)) &&
@@ -281,7 +295,30 @@ export default function Inventory() {
       (!q || (r.name || "").toLowerCase().includes(q) || (r.sku || "").toLowerCase().includes(q) ||
         (r.model_no || "").toLowerCase().includes(q) || vendorLabel(r).toLowerCase().includes(q))
     );
-  }, [rows, search, fStatus, fCat, fLoc, fDiv, lowOnly, lowById]);
+  }, [rows, search, fStatus, fCat, fLoc, fDiv, lowOnly, lowById, staleDays, stale, staleById]);
+
+  // Selection follows the list: an item filtered out of view is no longer selected.
+  useEffect(() => {
+    setSelected((cur) => {
+      if (!cur.size) return cur;
+      const shown = new Set(filtered.map((r) => r.id));
+      const next = new Set([...cur].filter((id) => shown.has(id)));
+      return next.size === cur.size ? cur : next;
+    });
+  }, [filtered]);
+  const toggle = (id) => setSelected((cur) => { const n = new Set(cur); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const allShown = filtered.length > 0 && filtered.every((r) => selected.has(r.id));
+  const toggleAll = () => setSelected(allShown ? new Set() : new Set(filtered.map((r) => r.id)));
+  const picked = filtered.filter((r) => selected.has(r.id));
+
+  // Opened from an item's record page: /inventory?edit=<id> opens its edit form.
+  useEffect(() => {
+    const id = params.get("edit");
+    if (!id || !rows.length) return;
+    const it = rows.find((r) => r.id === id);
+    if (it) openEdit(it);
+    const next = new URLSearchParams(params); next.delete("edit"); setParams(next, { replace: true });
+  }, [rows, params]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Filters are remembered between visits, so a stale pair (say In Stock +
   // a category whose items are all on Display) can hide every item. Say so.
@@ -294,19 +331,19 @@ export default function Inventory() {
 
   // Price tags for what is listed (use the filters or the search to choose): A4, six to a page, the showroom's layout.
   const [printing, setPrinting] = useState(false);
-  const printTags = async () => {
-    if (printing || !filtered.length) return;
-    if (filtered.length > MAX_TAGS) toast.message(`Printing the first ${MAX_TAGS} of ${filtered.length}. Narrow the list with the filters to choose others.`);
+  const printTags = async (list = filtered) => {
+    if (printing || !list.length) return;
+    if (list.length > MAX_TAGS) toast.message(`Printing the first ${MAX_TAGS} of ${list.length}. Narrow the list with the filters to choose others.`);
     setPrinting(true);
     try {
-      await downloadFile("/inventory/price-tags.pdf", "Price tags.pdf", { ids: filtered.slice(0, MAX_TAGS).map((r) => r.id), link_base: window.location.origin });
+      await downloadFile("/inventory/price-tags.pdf", "Price tags.pdf", { ids: list.slice(0, MAX_TAGS).map((r) => r.id), link_base: window.location.origin });
     } catch {
       toast.error("Couldn't make the price tags");
     } finally { setPrinting(false); }
   };
 
-  const filtersOn = lowOnly || !!search || fStatus !== "All" || fCat !== "All" || fLoc !== "All" || fDiv !== "All";
-  const clearFilters = () => { setLowOnly(false); setSearch(""); setFStatus("All"); setFCat("All"); setFLoc("All"); setFDiv("All"); };
+  const filtersOn = lowOnly || !!staleDays || !!search || fStatus !== "All" || fCat !== "All" || fLoc !== "All" || fDiv !== "All";
+  const clearFilters = () => { setLowOnly(false); setStaleDays(0); setSearch(""); setFStatus("All"); setFCat("All"); setFLoc("All"); setFDiv("All"); };
 
   // One signal for the whole page: whether the API is sending cost at all.
   // An empty inventory has nothing to reveal either way, so it falls through
@@ -398,6 +435,8 @@ export default function Inventory() {
       {bulkPics && <BulkPicturesDialog onClose={() => setBulkPics(false)} onDone={load} />}
       {stockDoc && <StockDocumentDialog onClose={() => setStockDoc(false)} onDone={load} />}
       {fixCats && <StockCategoriesDialog onClose={() => setFixCats(false)} onDone={load} />}
+      {soldOut && <SoldOutDialog ids={soldOut} onClose={() => setSoldOut(null)}
+                                 onDone={() => { setSelected(new Set()); setShow(false); setEditingId(null); load(); }} />}
       <div className="p-6" data-testid="inventory-page">
         <TallyStockCompare onChanged={load} />
         <div className="flex flex-wrap gap-2 mb-4">
@@ -430,12 +469,23 @@ export default function Inventory() {
               <AlertTriangle size={14} /> Low stock ({low.count}{low.out ? ` · ${low.out} out` : ""})
             </button>
           )}
+          <label className={`px-3 py-2 rounded-lg border text-sm flex items-center gap-1.5 ${staleDays
+            ? "border-[var(--warn,#b45309)] text-[var(--warn,#b45309)] bg-amber-50" : "bg-[var(--surface)] border-[var(--border)]"}`}
+            title="Items still showing stock that nobody has edited, counted, sold or received since">
+            <Clock size={14} aria-hidden="true" />
+            <select aria-label="Not updated for" value={staleDays} onChange={(e) => setStaleDays(Number(e.target.value) || 0)}
+              className="bg-transparent outline-none" data-testid="inv-stale-filter">
+              <option value={0}>Not updated: any time</option>
+              {[30, 60, 90, 180, 365].map((d) => <option key={d} value={d}>Not updated in {d}+ days</option>)}
+            </select>
+            {staleDays > 0 && stale && <b data-testid="inv-stale-count">({stale.count})</b>}
+          </label>
           {filtersOn && (
             <button type="button" onClick={clearFilters} className="btn-ghost text-sm" data-testid="inv-clear-filters">
               Clear filters
             </button>
           )}
-          <button type="button" onClick={printTags} disabled={printing || !filtered.length} className="btn-ghost text-sm ml-auto disabled:opacity-50"
+          <button type="button" onClick={() => printTags()} disabled={printing || !filtered.length} className="btn-ghost text-sm ml-auto disabled:opacity-50"
             title="A4 sheets, six tags to a page, for the items listed below" data-testid="inv-print-tags">
             <Tag size={15} /> {printing ? "Preparing…" : `Print price tags (${Math.min(filtered.length, MAX_TAGS)})`}
           </button>
@@ -446,6 +496,30 @@ export default function Inventory() {
           )}
         </div>
 
+        {picked.length > 0 && (
+          <div className="mb-3 px-3 py-2 rounded-lg border border-[var(--brand)] bg-[var(--brand-soft,#eef4ff)] flex flex-wrap items-center gap-2 text-sm"
+               role="region" aria-label="Selected items" data-testid="inv-bulk-bar">
+            <b>{picked.length} selected</b>
+            {!allShown && <button type="button" className="text-[var(--brand)] underline" onClick={toggleAll}>Select all {filtered.length}</button>}
+            <div className="flex-1" />
+            {canEditStock && (
+              <button type="button" className="btn-ghost text-sm text-[var(--danger)]" onClick={() => setSoldOut(picked.map((r) => r.id))}
+                      data-testid="inv-bulk-sold-out">
+                <PackageX size={15} /> Mark sold out
+              </button>
+            )}
+            <button type="button" className="btn-ghost text-sm" disabled={printing} onClick={() => printTags(picked)} data-testid="inv-bulk-tags">
+              <Tag size={15} /> Price tags
+            </button>
+            <button type="button" className="btn-ghost text-sm" onClick={() => setSelected(new Set())} data-testid="inv-bulk-clear">Clear</button>
+          </div>
+        )}
+        {staleDays > 0 && stale && stale.count > 0 && !picked.length && canEditStock && (
+          <div className="mb-3 px-3 py-2 rounded-lg border border-amber-300 bg-amber-50 text-sm flex flex-wrap items-center gap-2" data-testid="inv-stale-note">
+            <Clock size={14} /> {stale.count} item{stale.count === 1 ? " still shows" : "s still show"} stock but nobody has touched {stale.count === 1 ? "it" : "them"} in {staleDays}+ days.
+            Tick the ones that were sold and press <b>Mark sold out</b>.
+          </div>
+        )}
         {view === "grid" ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
             {filtered.map((i) => (
@@ -459,6 +533,10 @@ export default function Inventory() {
                     <Package size={40} className="text-[var(--ink-3)]" strokeWidth={1.2} />
                   )}
                   <span className="absolute top-2 right-2"><StageBadge stage={i.status} /></span>
+                  <label className="absolute top-2 left-2 bg-white/90 rounded p-1 leading-none" onClick={(e) => e.stopPropagation()}>
+                    <input type="checkbox" checked={selected.has(i.id)} onChange={() => toggle(i.id)}
+                           aria-label={`Select ${i.name || i.sku}`} data-testid={`select-${i.id}`} />
+                  </label>
                   {i.picture_count > 1 && (
                     <span className="absolute bottom-2 left-2 text-[10px] font-semibold bg-black/60 text-white px-1.5 py-0.5 rounded flex items-center gap-1">
                       <Images size={11} /> {i.picture_count}
@@ -467,7 +545,8 @@ export default function Inventory() {
                 </div>
                 <div className="p-4 flex flex-col flex-1">
                   <div className="font-mono text-[10px] text-[var(--ink-3)] mb-1">{i.sku}{i.model_no ? ` · ${i.model_no}` : ""}</div>
-                  <div className="font-semibold text-[var(--ink)] text-sm leading-tight mb-2 line-clamp-2 min-h-[2.5rem]">{i.name}</div>
+                  <Link to={`/inventory/${i.id}`} onClick={(e) => e.stopPropagation()} data-testid={`open-${i.id}`}
+                        className="font-semibold text-[var(--ink)] hover:text-[var(--brand)] hover:underline text-sm leading-tight mb-2 line-clamp-2 min-h-[2.5rem]">{i.name}</Link>
                   <div className="flex items-center justify-between text-xs">
                     <div>
                       <div className="text-[10px] uppercase tracking-wider text-[var(--ink-3)]">MRP</div>
@@ -481,6 +560,7 @@ export default function Inventory() {
                     </div>
                   </div>
                   {dimsLabel(i) && <div className="text-[11px] text-[var(--ink-3)] mt-2">{dimsLabel(i)}</div>}
+                  {staleById[i.id] && <div className="text-[11px] text-amber-700 mt-1">Not touched {staleById[i.id].days == null ? "since it was loaded" : `for ${staleById[i.id].days} days`}</div>}
                   <div className="mt-auto pt-2 border-t border-[var(--border-light)] flex items-center justify-between gap-2 text-[11px] text-[var(--ink-3)]">
                     <span className="truncate">{vendorLabel(i)}</span>
                     <span className="shrink-0">{placesBadges(i)}</span>
@@ -496,6 +576,9 @@ export default function Inventory() {
               <table className="w-full text-sm">
                 <thead className="bg-[var(--surface-2)]">
                   <tr className="text-[11px] uppercase tracking-wider text-[var(--ink-3)]">
+                    <th className="w-10 pl-4 py-2.5">
+                      <input type="checkbox" checked={allShown} onChange={toggleAll} aria-label="Select all listed items" data-testid="select-all" />
+                    </th>
                     <th className="text-left font-semibold px-4 py-2.5">SKU</th>
                     <th className="text-left font-semibold px-4 py-2.5">Name</th>
                     <th className="text-left font-semibold px-4 py-2.5">Model No</th>
@@ -516,8 +599,16 @@ export default function Inventory() {
                 <tbody>
                   {filtered.map((i) => (
                     <tr key={i.id} onClick={() => openEdit(i)} className="border-t border-[var(--border-light)] hover:bg-[var(--surface-2)]/50 cursor-pointer">
+                      <td className="pl-4 py-3" onClick={(e) => e.stopPropagation()}>
+                        <input type="checkbox" checked={selected.has(i.id)} onChange={() => toggle(i.id)}
+                               aria-label={`Select ${i.name || i.sku}`} data-testid={`select-${i.id}`} />
+                      </td>
                       <td className="px-4 py-3 font-mono text-xs">{i.sku}</td>
-                      <td className="px-4 py-3 font-medium">{i.name}</td>
+                      <td className="px-4 py-3 font-medium">
+                        <Link to={`/inventory/${i.id}`} onClick={(e) => e.stopPropagation()} className="text-[var(--brand)] hover:underline"
+                              data-testid={`open-${i.id}`}>{i.name}</Link>
+                        {staleById[i.id] && <div className="text-[10px] text-amber-700 font-normal">Not touched {staleById[i.id].days == null ? "since loaded" : `${staleById[i.id].days} days`}</div>}
+                      </td>
                       <td className="px-4 py-3 font-mono text-xs text-[var(--ink-2)]">{i.model_no || "—"}</td>
                       <td className="px-4 py-3 text-[var(--ink-2)]">{i.category}</td>
                       <td className="px-4 py-3 text-[var(--ink-2)]">{i.vendor}</td>
@@ -544,7 +635,7 @@ export default function Inventory() {
                     </tr>
                   ))}
                   {filtered.length === 0 && (
-                    <tr><td colSpan={(seesCost ? 14 : 12) + (hasTally ? 1 : 0)} className="text-center py-12 text-[var(--ink-3)]"><EmptyNote total={rows.length} filtersOn={filtersOn} onClear={clearFilters} /></td></tr>
+                    <tr><td colSpan={(seesCost ? 15 : 13) + (hasTally ? 1 : 0)} className="text-center py-12 text-[var(--ink-3)]"><EmptyNote total={rows.length} filtersOn={filtersOn} onClear={clearFilters} /></td></tr>
                   )}
                 </tbody>
               </table>
@@ -696,6 +787,14 @@ export default function Inventory() {
             <div className="px-5 py-4 border-t flex items-center gap-2">
               {editingId && (
                 <button className="btn-ghost text-red-600 hover:bg-red-50" onClick={remove} data-testid="item-delete">Delete</button>
+              )}
+              {editingId && canEditStock && !(form.status === "Sold" && !Number(form.qty)) && (
+                <button type="button" className="btn-ghost" onClick={() => { const id = editingId; setShow(false); setEditingId(null); setSoldOut([id]); }} data-testid="item-sold-out">
+                  <PackageX size={15} /> Mark sold out
+                </button>
+              )}
+              {editingId && (
+                <Link to={`/inventory/${editingId}`} className="btn-ghost" data-testid="item-open-record"><ExternalLink size={15} /> Open</Link>
               )}
               <div className="flex-1" />
               <button className="btn-ghost" onClick={() => { setShow(false); setEditingId(null); }}>Cancel</button>
