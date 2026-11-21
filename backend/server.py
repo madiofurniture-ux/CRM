@@ -3422,6 +3422,11 @@ async def _shape_lead_reference(doc: dict, existing: dict | None, user: dict) ->
         rid = str(doc.get("reference_id") or "").strip()[:64]
         if kind == "partner" or not rid:
             rid = ""
+        if rid and kind in ("architect", "customer") and not await _may_view_module(f"{kind}s", user):
+            rid = ""                    # a record the person may not open is not looked up (the picker never offers it)
+        if rid and kind == "contact" and not (await _may_view_module("customers", user)
+                                              or await _may_view_module("architects", user)):
+            rid = ""
         if rid:
             if kind == "staff":
                 found = await db.users.find_one({"id": rid, "tenant_id": tenancy.tenant_of(user) or "__no_tenant__"},

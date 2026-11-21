@@ -128,3 +128,10 @@ def test_blank_fills_never_overwrites():
     out = visitor_lead.blank_fills(lead, {"location": "Kondapur", "reference": "Other", "requirement": "Sofa",
                                           "first_name": "B", "name": "B C"})
     assert out == {"requirement": "Sofa"}
+
+
+def test_a_legacy_remark_is_kept_and_walk_in_notes_follow():
+    out = visitor_lead.blank_fills({"remarks": "Called once", "created_at": "2026-10-01T00:00:00+00:00"},
+                                   {"remarks": [{"text": "Liked walnut", "at": "2026-11-18T10:00:00+00:00"}]})
+    assert [e["text"] for e in out["remarks_history"]] == ["Called once", "Liked walnut"]
+    assert "remarks" not in out

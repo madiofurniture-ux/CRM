@@ -134,9 +134,14 @@ def blank_fills(lead: dict, visitor: dict, today: str = "") -> dict:
         out.update({"reference_type": want["reference_type"], "reference_id": want["reference_id"]})
     if _blank(lead.get("assigned_to")) and _blank(lead.get("assigned_to_id")) and want["assigned_to"]:
         out["assigned_to"], out["assigned_to_id"] = want["assigned_to"], want["assigned_to_id"]
-    if _blank(lead.get("remarks_history")) and _blank(lead.get("remarks")) and want["remarks_history"]:
-        out["remarks_history"] = want["remarks_history"]
-        out["remarks"] = want["remarks"]
+    if _blank(lead.get("remarks_history")) and want["remarks_history"]:
+        if _blank(lead.get("remarks")):
+            out["remarks_history"] = want["remarks_history"]
+            out["remarks"] = want["remarks"]
+        else:
+            # An older lead keeps its one plain remark (first, as the screens already show it); the walk-in's notes follow.
+            legacy = {"text": _s(lead["remarks"]), "created_at": lead.get("created_at") or "", "author_name": ""}
+            out["remarks_history"] = [legacy] + want["remarks_history"]
     return out
 
 
