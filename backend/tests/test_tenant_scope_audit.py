@@ -74,6 +74,7 @@ REVIEWED = {
     ("server.py", "mark_attendance_absent", "attendance", "find_one"): "_id of a scoped lookup",
     # The credential is the secret: the company comes from the row it names, and every read after is scoped to it.
     ("server.py", "_tally_connector_from_key", "tally_connector_keys", "find_one"): "connector key hash names its company (ingest and the Tally outbox both authenticate here)",
+    ("server.py", "_website_key_record", "website_lead_keys", "find_one"): "website key hash names its company (website lead intake)",
     ("server.py", "_shared_catalogue", "catalogue_shares", "find_one"): "unguessable share token names its company",
     ("server.py", "public_delivery_challan", "delivery_challans", "find_one"): "unguessable share token names its company",
     ("server.py", "_feedback_by_token", "feedback_requests", "find_one"): "unguessable feedback token names its company",

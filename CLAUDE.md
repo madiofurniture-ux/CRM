@@ -69,6 +69,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Leads first: `/leads/:id` (`pages/LeadPage.jsx`, `GET /leads/{id}/context`, list scope / divisions apply); `/leads?open=` redirects there.
   Quotations: `/quotes/:id` (`pages/QuotePage.jsx`, `GET /quotes/{id}/context`: lead, customer, order, project, invoices, POs, deal money; Edit lines → `/quotes/ws/:id`);
   version compare `GET /quotes/{id}/versions/compare` (`backend/quote_versions.py`; revise stamps `origin_line_id`).
+- Website leads (`docs/WEBSITE_LEADS.md`): the company website's server posts enquiries to `POST /api/public/website-leads`
+  (header `X-Website-Key`, per-company `mwl_` key issued in Business Settings → Website leads, `website_lead_keys`, hash only);
+  `backend/website_leads.py` cleans the payload; a new lead (source Website) or a note on the open lead on that number + division;
+  `submission_id` resends write nothing (`website_lead_log`); 60 per key per hour.
 - Lead assistant (`docs/LEAD_ASSISTANT.md`, Leads → Lead assistant, `/leads/assistant`, `pages/LeadAssistant.jsx`): a chat (typed or spoken; browser speech-to-text en / hi / te)
   that gathers a lead by asking for what is missing, confirms, and also does "find a lead" and "my follow-ups". Each turn is `POST /assistant/chat` (`backend/lead_chat.py`;
   stateless, draft re-checked; reading text via `backend/voice_lead.py`: rules always, Claude too when `ANTHROPIC_API_KEY` is set). It never saves: on yes the screen
