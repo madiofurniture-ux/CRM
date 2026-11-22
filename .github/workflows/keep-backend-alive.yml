@@ -3,9 +3,14 @@ name: keep backend alive
 # Render's free plan spins the API down after ~15 min with no traffic, so the
 # next real request pays a 30-60s cold start. Pinging the health endpoint
 # often enough that it's never idle that long keeps it warm.
+#
+# No longer on a schedule (Nov 2026): the repository is private, so every run is
+# billed as at least one Actions minute. Every 10 minutes came to about 4,300
+# minutes a month, more than the free 2,000, and once they ran out the nightly
+# database backup failed too. The ping now comes from an outside service, or
+# the API moves to a paid Render plan that never sleeps: docs/BACKUP_RESTORE.md
+# "Why the backups stopped". This file stays for a one-off manual ping.
 on:
-  schedule:
-    - cron: "*/10 * * * *"
   workflow_dispatch: {}
 
 jobs:
