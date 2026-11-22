@@ -77,6 +77,7 @@ import safe_fetch
 import relations as rel
 import activity
 import lifecycle as lc
+import credit_notes
 import permissions as perm
 import feature_flags as ff
 import notifications as notif
@@ -1707,13 +1708,12 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
         await _check_writer(user, "delete")
         # Scoped so one tenant can never delete another's record by id.
         owned = tenancy.scope({"id": item_id}, collection, user)
-        existing = None
-        if module or personal or entity or after_delete or delete_guard:
-            existing = await db[collection].find_one(owned, {"_id": 0})
-            if not existing:
-                raise HTTPException(status_code=404, detail="Not found")
-            if personal and not can_see_personal(existing, user, collection):
-                raise HTTPException(status_code=404, detail="Not found")
+        # Always read first: the record goes to the recycle bin before it is removed (docs/RECYCLE_BIN.md).
+        existing = await db[collection].find_one(owned, {"_id": 0})
+        if not existing:
+            raise HTTPException(status_code=404, detail="Not found")
+        if personal and not can_see_personal(existing, user, collection):
+            raise HTTPException(status_code=404, detail="Not found")
         if module:
             roles = await _require_permission(module, "delete", user)
             owners = await _scope_owners(user, roles, module)
@@ -1723,8 +1723,10 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
                 raise HTTPException(status_code=404, detail="Not found")
         if delete_guard:
             await delete_guard(existing, user)
+        await _to_recycle_bin(collection, existing, user)
         res = await db[collection].delete_one(owned)
         if res.deleted_count == 0:
+            await _drop_from_recycle_bin(collection, item_id, user)
             raise HTTPException(status_code=404, detail="Not found")
         if entity:
             await record_activity(entity, item_id, "delete", user, before=existing)
@@ -5021,9 +5023,161 @@ async def _quote_after_write(doc: dict, user: dict) -> None:
     await _refresh_quote_totals(doc.get("id", ""), user)
 
 
+# ══════════════════════════════════════════════════════════════════
+# RECYCLE BIN and what may be deleted (docs/RECYCLE_BIN.md)
+# Every record deleted through a list screen (make_crud) or a payment is kept in `recycle_bin` first, so an
+# administrator can put it back. Sales records that money or stock hangs off are not deleted at all: a quotation that
+# became an order, an order with payments / invoices / purchase or delivery paperwork, and any invoice that was issued.
+# They are cancelled instead, which keeps the paper trail and returns or releases the stock.
+# ══════════════════════════════════════════════════════════════════
+# Collections whose deletes are routine edits of a parent record, not records anyone would want back.
+_NO_RECYCLE = {"quote_lines", "dw_openings", "recent_views", "presence"}
+RECYCLE_LABEL_FIELDS = ("invoice_no", "sale_no", "quote_no", "credit_note_no", "payment_id", "po_number", "po_no",
+                        "lead_id", "name", "title", "customer", "description", "sku")
+
+
+def _recycle_label(record: dict) -> str:
+    bits = [str(record.get(f) or "").strip() for f in RECYCLE_LABEL_FIELDS]
+    bits = [b for b in bits if b]
+    return " · ".join(dict.fromkeys(bits[:2]))[:160] or str(record.get("id") or "")
+
+
+async def _to_recycle_bin(collection: str, record: dict, user: dict) -> None:
+    if collection in _NO_RECYCLE or not record:
+        return
+    doc = {"id": new_id(), "collection": collection, "record_id": record.get("id", ""),
+           "label": _recycle_label(record), "record": {k: v for k, v in record.items() if k != "_id"},
+           "deleted_at": now_iso(), "deleted_by": user.get("name", ""), "deleted_by_id": user.get("id", "")}
+    tenancy.stamp(doc, "recycle_bin", user)
+    await db.recycle_bin.insert_one(doc)
+
+
+async def _drop_from_recycle_bin(collection: str, record_id: str, user: dict) -> None:
+    """A delete that didn't happen after all (someone else removed it first): forget the copy just kept."""
+    rows = await db.recycle_bin.find(tenancy.scope({"collection": collection, "record_id": record_id}, "recycle_bin",
+                                                   user), {"_id": 0, "id": 1, "deleted_at": 1}).to_list(50)
+    if rows:
+        newest = max(rows, key=lambda r: r.get("deleted_at") or "")
+        await db.recycle_bin.delete_one(tenancy.scope({"id": newest["id"]}, "recycle_bin", user))
+
+
+async def _quote_delete_guard(existing: dict, user: dict) -> None:
+    sale = await db.sales.find_one(tenancy.scope({"quote_id": existing.get("id", "")}, "sales", user),
+                                   {"_id": 0, "sale_no": 1})
+    if sale:
+        raise HTTPException(status_code=409, detail=(
+            f"This quotation became order {sale.get('sale_no') or ''}, so it can't be deleted. Cancel the order if "
+            "the deal is off."))
+
+
+async def _sale_blockers(sale: dict, user: dict) -> list:
+    sid = sale.get("id", "")
+    checks = (("payments", {"against_sale_id": sid}, "payments"),
+              ("invoices", {"sale_id": sid}, "invoices"),
+              ("purchase_orders", {"sale_id": sid}, "purchase orders"),
+              ("manufacturer_orders", {"sale_id": sid}, "vendor orders"),
+              ("delivery_challans", {"sale_id": sid}, "delivery challans"),
+              ("projects", {"sale_id": sid}, "a project"))
+    counts = await asyncio.gather(*(db[c].count_documents(tenancy.scope(q, c, user)) for c, q, _ in checks))
+    found = [label for (_, _, label), n in zip(checks, counts) if n]
+    if lc.money(sale.get("paid")) > 0 and "payments" not in found:
+        found.insert(0, "money received")
+    return found
+
+
+async def _sale_delete_guard(existing: dict, user: dict) -> None:
+    found = await _sale_blockers(existing, user)
+    if found:
+        raise HTTPException(status_code=409, detail=(
+            f"Order {existing.get('sale_no') or ''} has {', '.join(found)}, so it can't be deleted. Move it to "
+            "Cancelled instead: the stock held for it is let go and its history stays."))
+
+
+async def _sale_after_delete(existing: dict, user: dict) -> None:
+    """A deleted order lets go of any stock still held for it (otherwise that stock looks taken for ever)."""
+    await _release_sale_reservation(existing.get("id", ""), user,
+                                    why=f"{existing.get('sale_no') or 'Order'} deleted")
+
+
+async def _invoice_delete_guard(existing: dict, user: dict) -> None:
+    """Only a draft that nothing hangs off can be deleted. An issued or cancelled invoice keeps its place in the
+    numbered series (a gap in tax invoice numbers has to be explained to the GST officer)."""
+    if existing.get("source") == "tally":
+        raise HTTPException(status_code=409, detail="This invoice comes from Tally; it can't be deleted here.")
+    if existing.get("status") != "Draft" or existing.get("stock_posted"):
+        raise HTTPException(status_code=409, detail=(
+            f"Invoice {existing.get('invoice_no') or ''} has been issued, so it can't be deleted. Cancel it instead "
+            "(its stock comes back), or raise a credit note for part of it."))
+    iid = existing.get("id", "")
+    if await db.payments.count_documents(tenancy.scope({"against_invoice_id": iid}, "payments", user)) \
+            or await db.credit_notes.count_documents(tenancy.scope({"invoice_id": iid}, "credit_notes", user)):
+        raise HTTPException(status_code=409, detail=(
+            "This invoice has payments or credit notes against it, so it can't be deleted. Cancel it instead."))
+
+
+@api.get("/recycle-bin")
+async def list_recycle_bin(collection: str = "", q: str = "", limit: int = 200, user: dict = Depends(require_admin)):
+    """What was deleted, newest first (administrators only)."""
+    query = {"collection": collection} if collection else {}
+    rows = await db.recycle_bin.find(tenancy.scope(query, "recycle_bin", user),
+                                     {"_id": 0, "record": 0}).sort("deleted_at", -1).to_list(max(1, min(limit, 1000)))
+    needle = q.strip().lower()
+    if needle:
+        rows = [r for r in rows if needle in f"{r.get('label', '')} {r.get('deleted_by', '')}".lower()]
+    for r in rows:
+        r["restorable"] = r.get("collection") in _RESTORABLE
+    return rows
+
+
+@api.get("/recycle-bin/{bin_id}")
+async def get_recycle_bin_item(bin_id: str, user: dict = Depends(require_admin)):
+    row = await db.recycle_bin.find_one(tenancy.scope({"id": bin_id}, "recycle_bin", user), {"_id": 0})
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    return row
+
+
+# What "Put back" may restore: records whose own collection is enough to make them whole again.
+_RESTORABLE = {"visitors", "leads", "calls", "architects", "customers", "quotes", "sales", "inventory", "tasks", "meets",
+               "invoices", "payments", "vendors", "floors", "purchase_orders", "manufacturer_orders", "vendor_rfqs",
+               "petty_cash", "cashbooks", "sites", "commission_rules", "teams", "credit_notes"}
+
+
+@api.post("/recycle-bin/{bin_id}/restore")
+async def restore_recycle_bin_item(bin_id: str, user: dict = Depends(require_admin)):
+    """Put a deleted record back exactly as it was. Refused when a record with the same id is there again (it was
+    restored already). A restored payment counts towards its order / invoice again. A restored order does not hold
+    its stock again — the response says so."""
+    owned = tenancy.scope({"id": bin_id}, "recycle_bin", user)
+    row = await db.recycle_bin.find_one(owned, {"_id": 0})
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    coll = row.get("collection", "")
+    if coll not in _RESTORABLE:
+        raise HTTPException(status_code=400, detail="This kind of record can't be put back from here.")
+    record = dict(row.get("record") or {})
+    rid = record.get("id", "")
+    if not rid or await db[coll].find_one(tenancy.scope({"id": rid}, coll, user), {"_id": 1}):
+        raise HTTPException(status_code=409, detail="This record is already back.")
+    tenancy.stamp(record, coll, user)
+    await db[coll].insert_one(record)
+    await db.recycle_bin.delete_one(owned)
+    notes = []
+    if coll == "payments":
+        if record.get("against_sale_id"):
+            await _sale_paid_adjust(record["against_sale_id"], _sale_paid_effect(record), user)
+            await _sync_invoices(user, sale_id=record["against_sale_id"])
+        if record.get("against_invoice_id"):
+            await _sync_invoices(user, invoice_id=record["against_invoice_id"])
+    if coll == "sales":
+        notes.append("The order is back. Stock it held before was let go when it was deleted.")
+    await _audit("recycle_restore", user, f"{coll} {rid} {row.get('label', '')}")
+    return {"ok": True, "collection": coll, "id": rid, "notes": notes}
+
+
 make_crud(api, "quotes", "quotes", QuoteCreate, Quote, module="quotes", owner_field="by_user",
           on_create=_notify_quote_created, normalize=normalize_quote_template, entity="quote",
-          after_write=_quote_after_write)
+          after_write=_quote_after_write, delete_guard=_quote_delete_guard)
 async def _sale_after_write(doc: dict, user: dict):
     """A cancelled sales order lets go of the stock held for it."""
     if str(doc.get("stage") or "").lower() == "cancelled" and doc.get("id"):
@@ -5067,7 +5221,8 @@ async def normalize_sale(doc: dict, existing: dict | None, user: dict) -> None:
 
 make_crud(api, "sales", "sales", SaleCreate, Sale, module="sales", owner_field="by_user",
           on_create=_notify_order_confirmed, entity="sale", after_write=_sale_after_write,
-          normalize=normalize_sale)
+          normalize=normalize_sale,
+          delete_guard=_sale_delete_guard, after_delete=_sale_after_delete)
 async def _fill_thumbs(items: list, user: dict) -> None:
     """Give these inventory rows (dicts with `id`) their thumbnail, in place and in the database."""
     pics = {d["id"]: str(d.get("image_url") or "") async for d in db.inventory.find(
@@ -8498,6 +8653,40 @@ async def _next_invoice_no(date_str: str, user: dict) -> str:
                               fy_of(date_str or lc.today_iso()))
 
 
+# What an issued tax invoice keeps (docs/CREDIT_NOTES.md "An issued invoice is locked"): its number, date, buyer, GST
+# details and lines. Notes, due date, phone, address and who handled it can still be corrected; anything else is
+# put right with a credit note, or by cancelling the invoice and raising a new one.
+_ISSUED_INVOICE_LOCKED = ("invoice_no", "date", "customer", "customer_id", "gstin", "place_of_supply", "sale_id")
+
+
+def _invoice_line_keys(lines) -> list:
+    return [(str(l.get("sku") or "").strip(), str(l.get("description") or "").strip(), str(l.get("hsn") or "").strip(),
+             lc.money(l.get("qty")), lc.money(l.get("rate")), lc.money(l.get("discount_pct")), lc.money(l.get("tax_pct")))
+            for l in (lines or []) if isinstance(l, dict)]
+
+
+async def _refuse_issued_invoice_change(doc: dict, prev: dict, user: dict) -> None:
+    """An invoice that is Sent or Paid has gone to the customer and taken its stock out: its money and lines stay as
+    issued. A form that resends unchanged values is fine."""
+    changed = [f for f in _ISSUED_INVOICE_LOCKED
+               if f in doc and str(doc.get(f) or "").strip() != str(prev.get(f) or "").strip()]
+    if "line_items" in doc and _invoice_line_keys(doc.get("line_items")) != _invoice_line_keys(prev.get("line_items")):
+        changed.append("line_items")
+    if changed:
+        raise HTTPException(status_code=409, detail=(
+            f"Invoice {prev.get('invoice_no', '')} has been issued, so its lines, amounts and buyer details can't be "
+            "changed. Raise a credit note for goods coming back or an amount taken off, or cancel the invoice and "
+            "raise a new one."))
+    status = doc.get("status", prev.get("status"))
+    if status == "Draft":
+        raise HTTPException(status_code=409, detail=(
+            "An issued invoice can't go back to Draft. Cancel it instead (its stock comes back)."))
+    if status == "Cancelled" and await db.credit_notes.count_documents(tenancy.scope(
+            {"invoice_id": prev.get("id", ""), "status": {"$ne": "Cancelled"}}, "credit_notes", user)):
+        raise HTTPException(status_code=409, detail=(
+            "This invoice has credit notes. Cancel them first, then the invoice."))
+
+
 async def normalize_invoice(doc: dict, existing: dict | None, user: dict) -> None:
     """
     An invoice is money handed to a customer, so nothing about its money is
@@ -8509,6 +8698,8 @@ async def normalize_invoice(doc: dict, existing: dict | None, user: dict) -> Non
     - the number is assigned server-side (PREFIX/FY/NNNN) and is unique.
     """
     prev = existing or {}
+    if existing is not None and prev.get("status") in credit_notes.ISSUED and prev.get("source") != "tally":
+        await _refuse_issued_invoice_change(doc, prev, user)
     no = str(doc.get("invoice_no") or "").strip()
     if existing is None and not no:
         doc["invoice_no"] = await _next_invoice_no(doc.get("date"), user)
@@ -8542,7 +8733,8 @@ async def normalize_invoice(doc: dict, existing: dict | None, user: dict) -> Non
     if status in ("Sent", "Paid") and not prev.get("stock_posted"):
         doc["stock_warnings"] = await _invoice_stock_warnings(doc.get("line_items", prev.get("line_items") or []), user)
     total = doc.get("total", prev.get("total"))
-    doc.update(lc.invoice_payment_state(total, prev.get("paid", 0), doc.get("status", prev.get("status"))))
+    doc.update(lc.invoice_payment_state(total, prev.get("paid", 0), doc.get("status", prev.get("status")),
+                                        prev.get("credited")))
 
 
 async def _sync_invoices(user: dict, *, invoice_id: str = "", sale_id: str = "",
@@ -8557,7 +8749,7 @@ async def _sync_invoices(user: dict, *, invoice_id: str = "", sale_id: str = "",
         for inv in sorted(invs, key=lambda i: str(i.get("date") or "")):
             if inv.get("status") == "Cancelled":
                 continue
-            state = lc.invoice_payment_state(inv.get("total"), remaining, inv.get("status"))
+            state = lc.invoice_payment_state(inv.get("total"), remaining, inv.get("status"), inv.get("credited"))
             remaining = max(0.0, remaining - state["paid"])
             await db.invoices.update_one(tenancy.scope({"id": inv["id"]}, "invoices", user), {"$set": state})
         return
@@ -8575,7 +8767,8 @@ async def _sync_invoices(user: dict, *, invoice_id: str = "", sale_id: str = "",
     if not pays and keep_manual:
         return  # older invoice with a typed-in paid amount and no payment records: leave it
     paid = sum(lc.money(p.get("amount")) * (-1 if p.get("direction") == "Refund" else 1) for p in pays)
-    await db.invoices.update_one(owned, {"$set": lc.invoice_payment_state(inv.get("total"), paid, inv.get("status"))})
+    await db.invoices.update_one(owned, {"$set": lc.invoice_payment_state(inv.get("total"), paid, inv.get("status"),
+                                                                          inv.get("credited"))})
 
 
 async def _invoice_after_write(doc: dict, user: dict):
@@ -8972,7 +9165,254 @@ async def public_delivery_challan(token: str):
 make_crud(api, "tasks", "tasks", TaskCreate, Task, module="tasks", owner_field="assigned_to",
           normalize=normalize_task, personal=True)
 make_crud(api, "invoices", "invoices", InvoiceCreate, Invoice, module="invoice-gen", owner_field="by_user",
-          normalize=normalize_invoice, after_write=_invoice_after_write)
+          normalize=normalize_invoice, after_write=_invoice_after_write, delete_guard=_invoice_delete_guard)
+
+
+# ══════════════════════════════════════════════════════════════════
+# CREDIT NOTES (docs/CREDIT_NOTES.md; rules in credit_notes.py)
+# Goods coming back, or a line taken off, after a tax invoice was issued. A credit note is numbered CN/FY/NNNN and
+# issued in one step against an invoice that is Sent or Paid. It:
+#   * puts the returned pieces back on the shelf (a Return movement per stock line marked "back in stock");
+#   * lowers what the customer owes on the invoice (`credited`), and for an invoice raised from a sales order lowers
+#     the order's value and GST, so balances, P&L and the Sales Tracker follow;
+#   * says how much was received beyond what is now owed (refund due), paid back with a Refund payment.
+# Cancelling a credit note undoes all three. Rides the invoice ("invoice-gen") grant. Invoices from Tally never.
+# ══════════════════════════════════════════════════════════════════
+_CREDIT_NOTE_LOCKS: dict = {}
+
+
+class CreditNoteLineIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    line_index: int
+    qty: float = 0
+    restock: bool = True
+
+
+class CreditNoteIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    date: str = ""
+    reason: str = ""
+    notes: str = ""
+    lines: List[CreditNoteLineIn] = []
+    request_id: str = ""
+
+
+class CreditNoteCancelIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    reason: str = ""
+
+
+CREDIT_NOTE_REASONS = ("Goods returned", "Damaged / defective", "Wrong item supplied", "Price corrected",
+                       "Order reduced", "Other")
+
+
+async def _invoice_for_credit(invoice_id: str, user: dict, action: str) -> dict:
+    roles = await _require_permission("invoice-gen", action, user)
+    inv = await db.invoices.find_one(tenancy.scope({"id": invoice_id}, "invoices", user), {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    owners = await _scope_owners(user, roles, "invoice-gen")
+    if owners is not None and inv.get("by_user") not in owners:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    return inv
+
+
+async def _invoice_credit_notes(invoice_id: str, user: dict) -> list:
+    return await db.credit_notes.find(tenancy.scope({"invoice_id": invoice_id}, "credit_notes", user), {"_id": 0}) \
+        .sort([("date", 1), ("credit_note_no", 1)]).to_list(500)
+
+
+async def _invoice_refund_due(inv: dict, user: dict) -> float:
+    """Received beyond what is owed now: on the order for a sale-linked invoice, else on the invoice itself."""
+    if inv.get("sale_id"):
+        sale = await db.sales.find_one(tenancy.scope({"id": inv["sale_id"]}, "sales", user),
+                                       {"_id": 0, "value": 1, "paid": 1})
+        return round(max(0.0, lc.money((sale or {}).get("paid")) - lc.money((sale or {}).get("value"))), 2)
+    pays = await db.payments.find(tenancy.scope({"against_invoice_id": inv["id"]}, "payments", user),
+                                  {"_id": 0, "amount": 1, "direction": 1}).to_list(1000)
+    if pays:
+        paid = sum(lc.money(p.get("amount")) * (-1 if p.get("direction") == "Refund" else 1) for p in pays)
+    else:
+        paid = lc.money(inv.get("paid"))
+    return credit_notes.refund_due(inv.get("total"), inv.get("credited"), paid)
+
+
+async def _apply_credit(inv: dict, note: dict, sign: int, user: dict) -> None:
+    """Put a credit note's money onto its invoice and order (sign +1 on issue, -1 on cancel)."""
+    total, tax = lc.money(note.get("total")), lc.money(note.get("tax_total"))
+    owned_inv = tenancy.scope({"id": inv["id"]}, "invoices", user)
+    await db.invoices.update_one(owned_inv, {"$inc": {"credited": round(sign * total, 2)}})
+    if inv.get("sale_id"):
+        owned_sale = tenancy.scope({"id": inv["sale_id"]}, "sales", user)
+        sale = await db.sales.find_one(owned_sale, {"_id": 0})
+        if sale:
+            inc = {"value": round(-sign * total, 2), "credited": round(sign * total, 2)}
+            if lc.money(sale.get("tax_total")) > 0:
+                inc["tax_total"] = round(-sign * tax, 2)
+            sale = await db.sales.find_one_and_update(owned_sale, {"$inc": inc}, return_document=ReturnDocument.AFTER)
+            balance, status = lc.sale_payment_state(sale.get("value"), sale.get("paid"))
+            await db.sales.update_one(owned_sale, {"$set": {"balance": balance, "status": status}})
+            await record_activity("sale", sale["id"], "credit_note" if sign > 0 else "credit_note_cancelled", user,
+                                  after={"credit_note_no": note.get("credit_note_no", ""), "amount": total,
+                                         "value": lc.money(sale.get("value"))})
+        await _sync_invoices(user, sale_id=inv["sale_id"])
+        return
+    fresh = await db.invoices.find_one(owned_inv, {"_id": 0})
+    if await db.payments.count_documents(tenancy.scope({"against_invoice_id": inv["id"]}, "payments", user)):
+        await _sync_invoices(user, invoice_id=inv["id"])
+    else:                                   # an older invoice with a typed-in paid amount: keep it
+        await db.invoices.update_one(owned_inv, {"$set": lc.invoice_payment_state(
+            fresh.get("total"), fresh.get("paid"), fresh.get("status"), fresh.get("credited"))})
+
+
+async def _credit_stock(inv: dict, note: dict, sign: int, user: dict) -> bool:
+    """Returned pieces back on the shelf (sign +1), never more than this invoice actually took out of stock (a line
+    whose item wasn't stocked when the invoice was issued took nothing). Cancelling the credit note (sign -1) takes
+    out again exactly what it put back."""
+    if inv.get("source") == "tally":
+        return False
+    label = note.get("credit_note_no", "")
+    if sign < 0:
+        moves = await db.stock_movements.find(tenancy.scope(
+            {"type": "Return", "ref_credit_note_id": note["id"]}, "stock_movements", user), {"_id": 0}).to_list(500)
+        for m in moves:
+            await _post_stock_move({"type": "Issue", "product_id": m["product_id"], "qty": abs(lc.money(m.get("qty"))),
+                                    "warehouse": m.get("warehouse") or "Main", "source_doc": label,
+                                    "ref_invoice_id": inv["id"], "ref_credit_note_id": note["id"],
+                                    "reason": f"Credit note {label} cancelled"}, user)
+        return bool(moves)
+    back = credit_notes.restock(note)
+    if not back or not inv.get("stock_posted"):
+        return False
+    out_now: dict = {}                        # sku -> pieces this invoice still has out (issued − returned)
+    for m in await db.stock_movements.find(tenancy.scope(
+            {"ref_invoice_id": inv["id"], "type": {"$in": ["Issue", "Return"]}}, "stock_movements", user),
+            {"_id": 0, "type": 1, "product_id": 1, "qty": 1}).to_list(2000):
+        q = abs(lc.money(m.get("qty")))
+        out_now[m.get("product_id")] = out_now.get(m.get("product_id"), 0.0) + (q if m["type"] == "Issue" else -q)
+    moved = False
+    for sku, qty in back.items():
+        qty = round(min(qty, out_now.get(sku, 0.0)), 3)
+        if qty <= 0:
+            continue
+        await _post_stock_move({"type": "Return", "product_id": sku, "qty": qty, "warehouse": "Main",
+                                "source_doc": label, "ref_invoice_id": inv["id"], "ref_credit_note_id": note["id"],
+                                "reason": f"Credit note {label}"}, user)
+        moved = True
+    return moved
+
+
+@api.get("/credit-notes")
+async def list_credit_notes(invoice_id: str = "", sale_id: str = "", user: dict = Depends(get_current_user)):
+    roles = await _require_permission("invoice-gen", "view", user)
+    q = {k: v for k, v in (("invoice_id", invoice_id), ("sale_id", sale_id)) if v}
+    owners = await _scope_owners(user, roles, "invoice-gen")
+    if owners is not None:
+        q["by_user"] = {"$in": owners}
+    return await db.credit_notes.find(tenancy.scope(q, "credit_notes", user), {"_id": 0}) \
+        .sort(lc.list_order("credit_notes")).to_list(5000)
+
+
+@api.get("/credit-notes/{note_id}")
+async def get_credit_note(note_id: str, user: dict = Depends(get_current_user)):
+    roles = await _require_permission("invoice-gen", "view", user)
+    note = await db.credit_notes.find_one(tenancy.scope({"id": note_id}, "credit_notes", user), {"_id": 0})
+    owners = await _scope_owners(user, roles, "invoice-gen")
+    if not note or (owners is not None and note.get("by_user") not in owners):
+        raise HTTPException(status_code=404, detail="Credit note not found")
+    return note
+
+
+@api.get("/invoices/{invoice_id}/credit-plan")
+async def invoice_credit_plan(invoice_id: str, user: dict = Depends(get_current_user)):
+    """What can still be credited on each line of an issued invoice, its credit notes so far and any refund due."""
+    inv = await _invoice_for_credit(invoice_id, user, "view")
+    notes = await _invoice_credit_notes(invoice_id, user)
+    return {"invoice_id": inv["id"], "invoice_no": inv.get("invoice_no", ""), "status": inv.get("status", ""),
+            "can_credit": inv.get("status") in credit_notes.ISSUED and inv.get("source") != "tally",
+            "is_igst": bool(inv.get("is_igst")), "stock_posted": bool(inv.get("stock_posted")),
+            "total": lc.money(inv.get("total")), "credited": credit_notes.credited_total(notes),
+            "lines": credit_notes.plan(inv, notes), "credit_notes": notes,
+            "refund_due": await _invoice_refund_due(inv, user), "reasons": list(CREDIT_NOTE_REASONS)}
+
+
+@api.post("/invoices/{invoice_id}/credit-notes")
+async def create_credit_note(invoice_id: str, body: CreditNoteIn, user: dict = Depends(get_current_user)):
+    await _invoice_for_credit(invoice_id, user, "create")
+    reason = str(body.reason or "").strip()[:120]
+    if not reason:
+        raise HTTPException(status_code=400, detail="Say why the credit note is raised.")
+    request_id = str(body.request_id or "").strip()[:64]
+    async with _tenant_turn(_CREDIT_NOTE_LOCKS, user):
+        if request_id:
+            again = await db.credit_notes.find_one(tenancy.scope({"request_id": request_id}, "credit_notes", user),
+                                                   {"_id": 0})
+            if again:
+                return again
+        inv = await db.invoices.find_one(tenancy.scope({"id": invoice_id}, "invoices", user), {"_id": 0})
+        if inv.get("source") == "tally":
+            raise HTTPException(status_code=409, detail="This invoice comes from Tally; raise the credit note in Tally.")
+        if inv.get("status") not in credit_notes.ISSUED:
+            raise HTTPException(status_code=409, detail=(
+                "A credit note goes against an issued invoice (Sent or Paid). A draft can simply be edited; a "
+                "cancelled one has nothing left to credit."))
+        notes = await _invoice_credit_notes(invoice_id, user)
+        try:
+            built = credit_notes.build(inv, notes, [l.model_dump() for l in body.lines])
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        date_s = str(body.date or "").strip()[:10] or lc.today_iso()
+        if date_s < str(inv.get("date") or ""):
+            raise HTTPException(status_code=400, detail="A credit note can't be dated before its invoice.")
+        everyone = await db.credit_notes.find(tenancy.scope({}, "credit_notes", user),
+                                              {"_id": 0, "credit_note_no": 1}).to_list(20000)
+        note = {"id": new_id(), "created_at": now_iso(), "date": date_s, "fy": fy_of(date_s),
+                "credit_note_no": credit_notes.next_no(everyone, fy_of(date_s)), "status": "Issued",
+                "invoice_id": inv["id"], "invoice_no": inv.get("invoice_no", ""), "invoice_date": inv.get("date", ""),
+                **{k: inv.get(k, "") for k in ("sale_id", "project_id", "quote_id", "customer", "customer_id", "phone",
+                                               "gstin", "billing_address", "place_of_supply", "division")},
+                "is_igst": bool(inv.get("is_igst")), "reason": reason, "notes": str(body.notes or "").strip()[:500],
+                **built, "by_user": user.get("name", ""), "created_by_id": user.get("id", ""),
+                "request_id": request_id}
+        tenancy.stamp(note, "credit_notes", user)
+        await db.credit_notes.insert_one(dict(note))
+        note.pop("_id", None)
+        note["stock_returned"] = await _credit_stock(inv, note, +1, user)
+        await db.credit_notes.update_one(tenancy.scope({"id": note["id"]}, "credit_notes", user),
+                                         {"$set": {"stock_returned": note["stock_returned"]}})
+        await _apply_credit(inv, note, +1, user)
+        await record_activity("credit_note", note["id"], "create", user, after={
+            "credit_note_no": note["credit_note_no"], "invoice_no": note["invoice_no"], "total": note["total"]})
+    fresh_inv = await db.invoices.find_one(tenancy.scope({"id": invoice_id}, "invoices", user), {"_id": 0})
+    return {**note, "refund_due": await _invoice_refund_due(fresh_inv, user)}
+
+
+@api.post("/credit-notes/{note_id}/cancel")
+async def cancel_credit_note(note_id: str, body: CreditNoteCancelIn, user: dict = Depends(get_current_user)):
+    """Undo a credit note: the pieces go out of stock again and the invoice / order owe the amount again. The note
+    stays in the numbered series as Cancelled."""
+    roles = await _require_permission("invoice-gen", "edit", user)
+    async with _tenant_turn(_CREDIT_NOTE_LOCKS, user):
+        owned = tenancy.scope({"id": note_id}, "credit_notes", user)
+        note = await db.credit_notes.find_one(owned, {"_id": 0})
+        owners = await _scope_owners(user, roles, "invoice-gen")
+        if not note or (owners is not None and note.get("by_user") not in owners):
+            raise HTTPException(status_code=404, detail="Credit note not found")
+        if note.get("status") == "Cancelled":
+            return note
+        inv = await db.invoices.find_one(tenancy.scope({"id": note.get("invoice_id", "")}, "invoices", user),
+                                         {"_id": 0})
+        if not inv:
+            raise HTTPException(status_code=409, detail="Its invoice is no longer here, so it can't be undone.")
+        await db.credit_notes.update_one(owned, {"$set": {
+            "status": "Cancelled", "cancelled_at": now_iso(), "cancelled_by": user.get("name", ""),
+            "cancel_reason": str(body.reason or "").strip()[:200]}})
+        if note.get("stock_returned"):
+            await _credit_stock(inv, note, -1, user)
+        await _apply_credit(inv, note, -1, user)
+        await record_activity("credit_note", note_id, "cancel", user, before={"status": note.get("status")},
+                              after={"status": "Cancelled"})
+    return await db.credit_notes.find_one(owned, {"_id": 0})
 async def normalize_meet(doc: dict, existing: dict | None, user: dict) -> None:
     """A meeting with an architect is tied to their Architects record: the
     name fills the reference (and "with", when that's blank). The customer /
@@ -18408,6 +18848,8 @@ async def create_payment(payload: PaymentCreate, user: dict = Depends(get_curren
     existing = await db.payments.find(
         tenancy.scope({}, "payments", user), {"payment_id": 1, "_id": 0}).to_list(5000)
     doc["payment_id"] = lc.next_payment_id(existing)
+    if doc.get("against_sale_id") and doc.get("direction") == "Refund":
+        doc["sale_paid_applied"] = True       # this refund takes its amount off the order (_sale_paid_effect)
     await _link("payments", doc, user)
     book = await _wallet_for_receipt(doc, user)
     stamp_fy(doc, "payments")
@@ -18428,11 +18870,38 @@ async def create_payment(payload: PaymentCreate, user: dict = Depends(get_curren
         )
         if sale:
             await _settle_sale_balance(sale, user)
+    elif doc.get("against_sale_id"):
+        await _sale_paid_adjust(doc["against_sale_id"], _sale_paid_effect(doc), user)
     if doc.get("against_invoice_id"):
         await _sync_invoices(user, invoice_id=doc["against_invoice_id"])
     if doc.get("against_sale_id"):
         await _sync_invoices(user, sale_id=doc["against_sale_id"])
     return doc
+
+
+def _sale_paid_effect(payment: dict) -> float:
+    """What a payment adds to its order's `paid`: a receipt its amount; a refund takes its amount off, but only one
+    recorded since refunds started doing so (`sale_paid_applied`, docs/CREDIT_NOTES.md), so deleting an older refund
+    doesn't add money that was never taken off."""
+    amount = lc.money(payment.get("amount"))
+    if payment.get("direction") == "Refund":
+        return -amount if payment.get("sale_paid_applied") else 0.0
+    return amount
+
+
+async def _sale_paid_adjust(sale_id: str, delta: float, user: dict) -> None:
+    """Move an order's `paid` by `delta` (atomic $inc, never below 0) and re-derive its balance and status."""
+    if not delta:
+        return
+    sale = await db.sales.find_one_and_update(
+        tenancy.scope({"id": sale_id}, "sales", user), {"$inc": {"paid": round(delta, 2)}},
+        return_document=ReturnDocument.AFTER)
+    if not sale:
+        return
+    paid = max(0.0, lc.money(sale.get("paid")))
+    balance, status = lc.sale_payment_state(sale.get("value"), paid)
+    await db.sales.update_one(tenancy.scope({"id": sale["id"]}, "sales", user),
+                              {"$set": {"paid": paid, "balance": balance, "status": status}})
 
 
 @api.delete("/payments/{item_id}")
@@ -18451,26 +18920,13 @@ async def delete_payment(item_id: str, user: dict = Depends(get_current_user)):
     if payment.get("cashbook_entry_id"):
         raise HTTPException(status_code=409, detail=(
             "This receipt is banked in a wallet. Delete its Cashbook entry first, then the receipt."))
+    await _to_recycle_bin("payments", payment, user)
     res = await db.payments.delete_one(owned)
     if res.deleted_count == 0:
+        await _drop_from_recycle_bin("payments", item_id, user)
         raise HTTPException(status_code=404, detail="Not found")
-    if payment.get("against_sale_id") and payment.get("direction") != "Refund":
-        sale = await db.sales.find_one_and_update(
-            tenancy.scope({"id": payment["against_sale_id"]}, "sales", user),
-            {"$inc": {"paid": -lc.money(payment.get("amount"))}},
-            return_document=ReturnDocument.AFTER,
-        )
-        if sale:
-            paid = max(0.0, lc.money(sale.get("paid")))
-            if paid != sale.get("paid"):
-                await db.sales.update_one(
-                    tenancy.scope({"id": sale["id"]}, "sales", user), {"$set": {"paid": paid}})
-                sale["paid"] = paid
-            value = lc.money(sale.get("value"))
-            status = "PAID" if paid >= value and value > 0 else ("PARTIAL" if paid > 0 else "PENDING")
-            await db.sales.update_one(
-                tenancy.scope({"id": sale["id"]}, "sales", user),
-                {"$set": {"balance": max(0.0, value - paid), "status": status}})
+    if payment.get("against_sale_id"):
+        await _sale_paid_adjust(payment["against_sale_id"], -_sale_paid_effect(payment), user)
     if payment.get("against_invoice_id"):
         await _sync_invoices(user, invoice_id=payment["against_invoice_id"])
     if payment.get("against_sale_id"):
@@ -18603,6 +19059,8 @@ async def create_order_payment(payload: PaymentCreate, user: dict = Depends(get_
     existing = await db.payments.find(
         tenancy.scope({}, "payments", user), {"payment_id": 1, "_id": 0}).to_list(5000)
     doc["payment_id"] = lc.next_payment_id(existing)
+    if doc.get("against_sale_id") and doc.get("direction") == "Refund":
+        doc["sale_paid_applied"] = True       # this refund takes its amount off the order (_sale_paid_effect)
     await _link("payments", doc, user)
     book = await _wallet_for_receipt(doc, user)
     stamp_fy(doc, "payments")
@@ -18615,12 +19073,19 @@ async def create_order_payment(payload: PaymentCreate, user: dict = Depends(get_
     # comment above) can never lose one to a read-modify-write race.
     order = await db.sales.find_one_and_update(
         tenancy.scope({"id": payload.against_sale_id}, "sales", user),
-        {"$inc": {"paid": lc.money(doc.get("amount"))}},
+        {"$inc": {"paid": _sale_paid_effect(doc)}},
         return_document=ReturnDocument.AFTER,
     )
     if not order:
         raise HTTPException(status_code=404, detail="Sales order not found")
-    order = await _settle_sale_balance(order, user)
+    if doc.get("direction") == "Refund":
+        paid = max(0.0, lc.money(order.get("paid")))
+        balance, status = lc.sale_payment_state(order.get("value"), paid)
+        owned_o = tenancy.scope({"id": order["id"]}, "sales", user)
+        await db.sales.update_one(owned_o, {"$set": {"paid": paid, "balance": balance, "status": status}})
+        order = await db.sales.find_one(owned_o, {"_id": 0})
+    else:
+        order = await _settle_sale_balance(order, user)
     return {"payment": doc, "sales_order": order}
 
 

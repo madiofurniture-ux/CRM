@@ -8,7 +8,7 @@ import {
   Layers, Database, Contact, PhoneCall, TrendingUp, Wallet, LineChart, CalendarCheck2, HandCoins,
   LayoutTemplate, CalendarClock, PackageCheck, Footprints, Landmark, ShoppingCart, Factory, ClipboardSignature, MessageSquare, PhoneOutgoing,
   AlarmClock, ClipboardList, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette, Truck, Link2, Compass,
-  PartyPopper, MessageCircle, CheckCircle2, Star, RefreshCw,
+  PartyPopper, MessageCircle, CheckCircle2, Star, RefreshCw, Trash2,
 } from "lucide-react";
 
 // app: the switcher group · id: unique key · to: route · label/icon: display
@@ -110,6 +110,7 @@ export const NAV = [
   { app: "command", id: "go-live", to: "/admin/go-live", label: "Go-live Data", icon: Database, adminOnly: true },
   { app: "command", id: "staff-import", to: "/admin/staff-import", label: "Staff import", icon: Users, adminOnly: true },
   { app: "command", id: "data-check", to: "/admin/data-check", label: "Data check", icon: Link2, adminOnly: true },
+  { app: "command", id: "recycle-bin", perm: "audit-trail", to: "/admin/recycle-bin", label: "Recycle bin", icon: Trash2, adminOnly: true },
   { app: "command", id: "greetings", to: "/admin/greetings", label: "Greetings", icon: PartyPopper, adminOnly: true },
 ];
 

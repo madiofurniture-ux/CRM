@@ -48,7 +48,7 @@ DIVISIONS = ("Furniture", "MAP", "D&W")
 WIPE_COLLECTIONS = (
     "visitors", "leads", "architects", "quotes", "quote_lines", "sales", "customers",
     "inventory", "stock_movements", "vendors", "purchase_orders", "manufacturer_orders",
-    "invoices", "payments", "finance_payments", "projects", "project_daily_logs",
+    "invoices", "credit_notes", "recycle_bin", "payments", "finance_payments", "projects", "project_daily_logs",
     "tasks", "meets", "calls", "activities", "record_contacts", "documents", "discussions",
     "whatsapp_messages", "notification_logs", "flow_runs", "approval_requests", "service_tickets",
     "site_surveys", "dw_openings", "dw_surveys", "sites",

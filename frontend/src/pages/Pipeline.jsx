@@ -143,8 +143,8 @@ export default function Pipeline() {
       await api.delete(`/quotes/${q.id}`);
       toast.success("Deal deleted");
       load();
-    } catch {
-      toast.error("Delete failed");
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Delete failed");
     }
   };
 

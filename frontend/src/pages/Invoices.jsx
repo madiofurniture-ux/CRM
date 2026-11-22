@@ -23,7 +23,7 @@ const COLUMNS = [
   { key: "total", label: "Total", type: "number" },
   { key: "balance", label: "Balance", type: "number" },
 ];
-import { Trash2, Edit2, Printer, X, Plus, IndianRupee } from "lucide-react";
+import { Trash2, Edit2, Printer, X, Plus, IndianRupee, Undo2 } from "lucide-react";
 import ProductPicker, { StockBadge, rateFromMrp } from "@/components/ProductPicker";
 import StaffPicker from "@/components/StaffPicker";
 
@@ -46,6 +46,7 @@ export default function Invoices() {
   const [saving, setSaving] = useState(false);
   const [office, setOffice] = useState({ name: "", address: "", gstin: "", invoice_prefix: "INV", home_state: "Telangana" });
   const [payFor, setPayFor] = useState(null);
+  const [creditFor, setCreditFor] = useState(null);   // issued invoice getting a credit note
   const [stock, setStock] = useState({});   // sku -> live stock for the lines in the open form
 
   const empty = {
@@ -149,9 +150,11 @@ export default function Invoices() {
     finally { setSaving(false); }
   };
   const remove = async (id) => {
-    if (!window.confirm("Delete invoice?")) return;
-    await api.delete(`/invoices/${id}`); toast.success("Deleted"); load();
+    if (!window.confirm("Delete this draft invoice? An administrator can put it back from the Recycle bin.")) return;
+    try { await api.delete(`/invoices/${id}`); toast.success("Deleted"); load(); }
+    catch (e) { toast.error(e?.response?.data?.detail || "Couldn't delete the invoice"); }
   };
+  const issued = (r) => r.status === "Sent" || r.status === "Paid";
   const setItem = (idx, k, v) => setForm((f) => ({ ...f, line_items: f.line_items.map((it, i) => {
     if (i !== idx) return it;
     const next = { ...it, [k]: v };
@@ -209,7 +212,8 @@ export default function Invoices() {
                     <td className="px-4 py-3 text-right font-mono">{inrFull(r.subtotal)}</td>
                     <td className="px-4 py-3 text-right font-mono text-[var(--ink-2)] hidden lg:table-cell">{inrFull((r.cgst || 0) + (r.sgst || 0) + (r.igst || 0))}</td>
                     <td className="px-4 py-3 text-right font-mono font-semibold">{inrFull(r.total)}</td>
-                    <td className={`px-4 py-3 text-right font-mono ${r.balance > 0 ? "text-[var(--danger)] font-semibold" : "text-[var(--ink-3)]"}`}>{inrFull(r.balance)}</td>
+                    <td className={`px-4 py-3 text-right font-mono ${r.balance > 0 ? "text-[var(--danger)] font-semibold" : "text-[var(--ink-3)]"}`}>{inrFull(r.balance)}
+                      {r.credited > 0 && <div className="text-[10px] font-sans font-normal text-[var(--ink-3)]" data-testid={`inv-credited-${r.id}`}>{inrFull(r.credited)} credited</div>}</td>
                     <td className="px-4 py-3"><StageBadge stage={r.status === "Paid" ? "Delivered" : r.status === "Sent" ? "Quoted" : r.status === "Cancelled" ? "Lost" : "New"} />
                       {r.source === "tally" ? <div className="text-[10px] text-[var(--ink-3)] mt-0.5" title="Raised in Tally; refreshed by the Tally connector">from Tally</div>
                         : r.sale_id && <div className="text-[10px] text-[var(--ink-3)] mt-0.5">from sale</div>}</td>
@@ -221,8 +225,13 @@ export default function Invoices() {
                         <button onClick={() => setPrintRow(r)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--ink-2)]" title="Print" data-testid={`inv-print-${r.id}`}><Printer size={13} /></button>
                         {r.source !== "tally" && (
                           <>
-                            <button onClick={() => openEdit(r)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--ink-2)]"><Edit2 size={13} /></button>
-                            <button onClick={() => remove(r.id)} className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={13} /></button>
+                            {(issued(r) || r.credited > 0) && (
+                              <button onClick={() => setCreditFor(r)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--ink-2)]" title="Credit note / goods returned" data-testid={`inv-credit-${r.id}`}><Undo2 size={13} /></button>
+                            )}
+                            <button onClick={() => openEdit(r)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--ink-2)]" title={issued(r) ? "Edit notes and due date" : "Edit"}><Edit2 size={13} /></button>
+                            {r.status === "Draft" && (
+                              <button onClick={() => remove(r.id)} className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)]" title="Delete draft" data-testid={`inv-delete-${r.id}`}><Trash2 size={13} /></button>
+                            )}
                           </>
                         )}
                       </div>
@@ -244,6 +253,13 @@ export default function Invoices() {
               <button onClick={() => setShow(false)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)]"><X size={16} /></button>
             </div>
             <div className="p-5 overflow-y-auto">
+              {editing && issued(editing) && (
+                <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900" data-testid="inv-locked">
+                  This invoice has been issued, so its lines, amounts and buyer details are locked. You can still change the notes,
+                  due date, phone and address. For goods coming back or an amount taken off, use <b>Credit note</b>; to start again,
+                  set it to Cancelled and raise a new invoice.
+                </div>
+              )}
               <div className="grid grid-cols-2 md:grid-cols-3 gap-3 mb-4">
                 <Fld l="Invoice No" v={form.invoice_no} oc={(v) => setForm({ ...form, invoice_no: v })} t2="inv-no" ph="Assigned on save" />
                 <Fld l="Date" t="date" v={form.date} oc={(v) => setForm({ ...form, date: v })} />
@@ -374,6 +390,7 @@ export default function Invoices() {
 
       {printRow && <InvoicePrint invoice={printRow} office={office} onClose={() => setPrintRow(null)} />}
       {payFor && <RecordPayment invoice={payFor} onClose={() => setPayFor(null)} onSaved={() => { setPayFor(null); load(); }} />}
+      {creditFor && <CreditNoteDialog invoice={creditFor} office={office} onClose={() => setCreditFor(null)} onChanged={load} />}
     </>
   );
 }
@@ -443,7 +460,7 @@ function Fld({ l, v, oc, t = "text", cls = "", t2, ph }) {
   );
 }
 
-function InvoicePrint({ invoice, office, onClose }) {
+function InvoicePrint({ invoice, office, onClose, credit = false }) {
   useEffect(() => {
     document.body.classList.add("printing");
     return () => document.body.classList.remove("printing");
@@ -460,10 +477,12 @@ function InvoicePrint({ invoice, office, onClose }) {
             {office.gstin && <div className="text-xs font-mono text-[var(--ink-3)] mt-1">GSTIN: {office.gstin}</div>}
           </div>
           <div className="text-right">
-            <div className="text-[10px] uppercase tracking-widest text-[var(--ink-3)] font-semibold">Tax Invoice</div>
-            <div className="font-heading font-bold text-lg mt-1">{invoice.invoice_no}</div>
+            <div className="text-[10px] uppercase tracking-widest text-[var(--ink-3)] font-semibold">{credit ? "Credit Note" : "Tax Invoice"}</div>
+            <div className="font-heading font-bold text-lg mt-1">{credit ? invoice.credit_note_no : invoice.invoice_no}</div>
             <div className="text-sm text-[var(--ink-2)] mt-1">{fmtDate(invoice.date)}</div>
-            {invoice.due_date && <div className="text-xs text-[var(--ink-3)] mt-0.5">Due {fmtDate(invoice.due_date)}</div>}
+            {credit ? (
+              <div className="text-xs text-[var(--ink-3)] mt-0.5" data-testid="cn-against">Against invoice {invoice.invoice_no} of {fmtDate(invoice.invoice_date)}</div>
+            ) : invoice.due_date && <div className="text-xs text-[var(--ink-3)] mt-0.5">Due {fmtDate(invoice.due_date)}</div>}
           </div>
         </div>
 
@@ -527,22 +546,197 @@ function InvoicePrint({ invoice, office, onClose }) {
               </>
             )}
             {invoice.round_off ? <div className="flex justify-between"><span className="text-[var(--ink-2)]">Round off</span><span>{paise(invoice.round_off)}</span></div> : null}
-            <div className="flex justify-between border-t border-[var(--ink)] pt-2 mt-2 font-bold text-base"><span>TOTAL</span><span>{inrFull(invoice.total)}</span></div>
-            <div className="flex justify-between text-[var(--ink-3)]"><span>Paid</span><span>{inrFull(invoice.paid)}</span></div>
-            <div className={`flex justify-between font-bold ${invoice.balance > 0 ? "text-[var(--danger)]" : ""}`}><span>Balance</span><span>{inrFull(invoice.balance)}</span></div>
+            <div className="flex justify-between border-t border-[var(--ink)] pt-2 mt-2 font-bold text-base"><span>{credit ? "CREDIT" : "TOTAL"}</span><span>{inrFull(invoice.total)}</span></div>
+            {!credit && (
+              <>
+                {invoice.credited > 0 && <div className="flex justify-between text-[var(--ink-3)]"><span>Credit notes</span><span>−{inrFull(invoice.credited)}</span></div>}
+                <div className="flex justify-between text-[var(--ink-3)]"><span>Paid</span><span>{inrFull(invoice.paid)}</span></div>
+                <div className={`flex justify-between font-bold ${invoice.balance > 0 ? "text-[var(--danger)]" : ""}`}><span>Balance</span><span>{inrFull(invoice.balance)}</span></div>
+              </>
+            )}
           </div>
         </div>
 
         <div className="text-sm text-[var(--ink)] mb-4" data-testid="inv-words"><span className="text-[var(--ink-3)]">Amount in words: </span>{amountInWords(invoice.total)}</div>
+        {credit && <div className="text-sm text-[var(--ink)] mb-2"><span className="text-[var(--ink-3)]">Reason: </span>{invoice.reason}</div>}
         <div className="text-xs text-[var(--ink-3)] italic border-t border-[var(--border)] pt-4">
           {invoice.notes}
         </div>
-        <div className="text-[10px] text-[var(--ink-3)] mt-8">This is a computer-generated invoice.</div>
+        <div className="text-[10px] text-[var(--ink-3)] mt-8">This is a computer-generated {credit ? "credit note" : "invoice"}.</div>
       </div>
       <div className="no-print fixed bottom-6 right-6 flex gap-2 z-10">
         <button onClick={onClose} className="btn-ghost">Close</button>
         <button onClick={() => window.print()} className="btn-primary" data-testid="print-btn"><Printer size={14} />Print / Save PDF</button>
       </div>
+    </div>
+  );
+}
+
+// Credit note / goods returned against an issued invoice (docs/CREDIT_NOTES.md). The server works out the GST exactly
+// as the invoice did and puts "back in stock" pieces on the shelf; this screen previews the same sum.
+function CreditNoteDialog({ invoice, office, onClose, onChanged }) {
+  const [plan, setPlan] = useState(null);
+  const [qty, setQty] = useState({});            // line index -> qty to credit
+  const [restock, setRestock] = useState({});    // line index -> back in stock?
+  const [reason, setReason] = useState("Goods returned");
+  const [date, setDate] = useState(todayIST());
+  const [notes, setNotes] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [printNote, setPrintNote] = useState(null);
+  const requestId = useRef(newRequestId());
+
+  const load = () => api.get(`/invoices/${invoice.id}/credit-plan`, { skipCache: true })
+    .then(({ data }) => setPlan(data))
+    .catch((e) => { toast.error(e?.response?.data?.detail || "Couldn't open the invoice"); onClose(); });
+  useEffect(() => { load(); }, [invoice.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const preview = useMemo(() => {
+    let taxable = 0, tax = 0;
+    for (const l of plan?.lines || []) {
+      const q = Math.min(Number(qty[l.line_index]) || 0, l.returnable);
+      const amt = q * l.rate * (1 - (l.discount_pct || 0) / 100);
+      taxable += amt; tax += Math.round(amt * (l.tax_pct || 0)) / 100;
+    }
+    return { taxable, tax, total: Math.round(taxable + tax) };
+  }, [plan, qty]);
+
+  const save = async () => {
+    if (busy || !(preview.total > 0)) return;
+    setBusy(true);
+    try {
+      const lines = (plan.lines || []).filter((l) => Number(qty[l.line_index]) > 0)
+        .map((l) => ({ line_index: l.line_index, qty: Number(qty[l.line_index]), restock: restock[l.line_index] !== false }));
+      const { data } = await api.post(`/invoices/${invoice.id}/credit-notes`, { date, reason, notes, lines, request_id: requestId.current });
+      toast.success(`Credit note ${data.credit_note_no} raised for ${inrFull(data.total)}`);
+      if (data.refund_due > 0) toast.message(`${inrFull(data.refund_due)} was received beyond what is now owed. Pay it back and record it as a Refund payment.`, { duration: 12000 });
+      requestId.current = newRequestId();
+      setQty({}); setNotes("");
+      onChanged(); load();
+    } catch (e) { toast.error(e?.response?.data?.detail || "Couldn't raise the credit note"); }
+    finally { setBusy(false); }
+  };
+
+  const cancelNote = async (n) => {
+    const why = window.prompt(`Cancel credit note ${n.credit_note_no}? Its pieces go out of stock again and the amount is owed again.\n\nWhy?`, "");
+    if (why === null) return;
+    try {
+      await api.post(`/credit-notes/${n.id}/cancel`, { reason: why });
+      toast.success(`${n.credit_note_no} cancelled`);
+      onChanged(); load();
+    } catch (e) { toast.error(e?.response?.data?.detail || "Couldn't cancel it"); }
+  };
+
+  const inputCls = "w-full px-2 py-1.5 rounded border border-[var(--border)] text-sm";
+  return (
+    <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-2 md:p-4" onClick={onClose}>
+      <div className="bg-white rounded-xl border w-full max-w-3xl max-h-[95vh] flex flex-col" onClick={(e) => e.stopPropagation()} data-testid="cn-dialog">
+        <div className="flex items-center justify-between px-5 py-4 border-b">
+          <h3 className="font-heading font-semibold text-lg">Credit note · {invoice.invoice_no}</h3>
+          <button onClick={onClose} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)]" aria-label="Close"><X size={16} /></button>
+        </div>
+        <div className="p-5 overflow-y-auto space-y-5">
+          {!plan ? <div className="text-sm text-[var(--ink-3)]">Loading…</div> : (
+            <>
+              {plan.refund_due > 0 && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900" data-testid="cn-refund-due">
+                  <b>{inrFull(plan.refund_due)}</b> was received beyond what the customer now owes. Pay it back and record it as a
+                  Refund payment against the {invoice.sale_id ? "order" : "invoice"}.
+                </div>
+              )}
+              {plan.credit_notes?.length > 0 && (
+                <div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] mb-1">Credit notes on this invoice</div>
+                  <div className="divide-y divide-[var(--border-light)] border border-[var(--border)] rounded-lg">
+                    {plan.credit_notes.map((n) => (
+                      <div key={n.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm" data-testid={`cn-row-${n.id}`}>
+                        <span className="font-mono text-xs">{n.credit_note_no}</span>
+                        <span className="text-[var(--ink-2)]">{fmtDate(n.date)}</span>
+                        <span className="text-[var(--ink-2)] flex-1 min-w-[120px]">{n.reason}</span>
+                        <span className={`font-mono font-semibold ${n.status === "Cancelled" ? "line-through text-[var(--ink-3)]" : ""}`}>{inrFull(n.total)}</span>
+                        {n.status === "Cancelled" ? <span className="text-xs text-[var(--ink-3)]">Cancelled</span> : (
+                          <>
+                            <button className="btn-ghost text-xs" onClick={() => setPrintNote(n)}><Printer size={12} />Print</button>
+                            <button className="btn-ghost text-xs text-[var(--danger)]" onClick={() => cancelNote(n)} data-testid={`cn-cancel-${n.id}`}>Cancel</button>
+                          </>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {!plan.can_credit ? (
+                <div className="text-sm text-[var(--ink-2)]">This invoice is {String(plan.status || "").toLowerCase()}, so no new credit note can be raised against it.</div>
+              ) : (
+                <>
+                  <div>
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] mb-1">What is coming back</div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-sm">
+                        <thead className="bg-[var(--surface-2)]">
+                          <tr className="text-[10px] uppercase tracking-wider text-[var(--ink-3)]">
+                            <th className="text-left px-2 py-2">Item</th>
+                            <th className="text-right px-2 py-2 w-20">Invoiced</th>
+                            <th className="text-right px-2 py-2 w-20">Can credit</th>
+                            <th className="text-right px-2 py-2 w-24">Credit qty</th>
+                            <th className="text-center px-2 py-2 w-24">Back in stock</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {plan.lines.map((l) => (
+                            <tr key={l.line_index} className="border-t border-[var(--border-light)]">
+                              <td className="px-2 py-2">{l.description || l.sku}<div className="text-[10px] text-[var(--ink-3)] font-mono">{l.sku} · {inrFull(l.rate)}{l.discount_pct ? ` less ${l.discount_pct}%` : ""} + {l.tax_pct}% GST</div></td>
+                              <td className="px-2 py-2 text-right font-mono">{l.invoiced}</td>
+                              <td className="px-2 py-2 text-right font-mono">{l.returnable}</td>
+                              <td className="px-2 py-2">
+                                <input type="number" min="0" max={l.returnable} step="any" disabled={l.returnable <= 0}
+                                  value={qty[l.line_index] ?? ""} onChange={(e) => setQty((q) => ({ ...q, [l.line_index]: e.target.value }))}
+                                  aria-label={`Quantity to credit for ${l.description || l.sku}`}
+                                  className={`${inputCls} text-right font-mono`} data-testid={`cn-qty-${l.line_index}`} />
+                              </td>
+                              <td className="px-2 py-2 text-center">
+                                {l.sku && plan.stock_posted ? (
+                                  <input type="checkbox" checked={restock[l.line_index] !== false}
+                                    onChange={(e) => setRestock((r) => ({ ...r, [l.line_index]: e.target.checked }))}
+                                    aria-label={`Put ${l.description || l.sku} back in stock`} data-testid={`cn-restock-${l.line_index}`} />
+                                ) : <span className="text-xs text-[var(--ink-3)]">—</span>}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <p className="text-xs text-[var(--ink-3)] mt-1">Untick "Back in stock" for damaged pieces that won't be sold again.</p>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                      <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Reason</label>
+                      <select value={reason} onChange={(e) => setReason(e.target.value)} className={inputCls} data-testid="cn-reason">
+                        {(plan.reasons || []).map((r) => <option key={r}>{r}</option>)}
+                      </select>
+                    </div>
+                    <Fld l="Date" t="date" v={date} oc={setDate} />
+                    <Fld l="Note (printed)" v={notes} oc={setNotes} />
+                  </div>
+                  <div className="bg-[var(--surface-2)] rounded-lg p-4 text-sm font-mono space-y-1">
+                    <Row label="Taxable value" val={preview.taxable} />
+                    <Row label="GST" val={preview.tax} />
+                    <Row label="Credit (rounded)" val={preview.total} bold />
+                  </div>
+                </>
+              )}
+            </>
+          )}
+        </div>
+        <div className="px-5 py-4 border-t flex justify-end gap-2">
+          <button className="btn-ghost" onClick={onClose}>Close</button>
+          {plan?.can_credit && (
+            <button className="btn-primary disabled:opacity-60" disabled={busy || !(preview.total > 0)} onClick={save} data-testid="cn-save">
+              {busy ? "Saving…" : "Raise credit note"}
+            </button>
+          )}
+        </div>
+      </div>
+      {printNote && <div onClick={(e) => e.stopPropagation()}><InvoicePrint invoice={printNote} office={office} credit onClose={() => setPrintNote(null)} /></div>}
     </div>
   );
 }
