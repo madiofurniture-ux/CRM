@@ -294,3 +294,34 @@ def test_nothing_goes_back_on_the_shelf_that_the_invoice_never_took_out():
         await server.cancel_credit_note(note["id"], server.CreditNoteCancelIn(), user=ADMIN)
         assert await _qty() == 5
     run(go())
+
+
+def test_an_issued_invoice_keeps_its_prices_and_gst_split_on_a_notes_edit():
+    async def go():
+        sale, inv = await _sold_and_invoiced(qty=1)
+        await server.db.inventory.update_one({"sku": "WR-1"}, {"$set": {"mrp": 99999}})          # price changed since
+        await server.db.settings.update_many({}, {"$set": {"home_state": "Karnataka"}})
+        same = {k: inv[k] for k in ("line_items", "place_of_supply", "total", "cgst")}
+        out = await update_inv(inv["id"], {**same, "is_igst": True, "notes": "x"}, user=ADMIN)
+        assert (out["total"], out["cgst"], out["is_igst"]) == (inv["total"], inv["cgst"], inv["is_igst"])
+        assert out["line_items"][0]["rate"] == inv["line_items"][0]["rate"]
+    run(go())
+
+
+def test_a_payment_comes_back_only_after_its_order():
+    async def go():
+        await server.db.sales.insert_one(tenancy.stamp({"id": "S9", "sale_no": "MF 9", "value": 1000, "paid": 0,
+                                                        "balance": 1000}, "sales", ADMIN))
+        pay = await server.create_payment(PaymentCreate(date="2026-10-05", amount=400, against_sale_id="S9"),
+                                          user=ADMIN)
+        await server.delete_payment(pay["id"], user=ADMIN)
+        await delete_sale("S9", user=ADMIN)
+        rows = {r["collection"]: r["id"] for r in await server.list_recycle_bin(user=ADMIN)}
+        with pytest.raises(HTTPException) as e:
+            await server.restore_recycle_bin_item(rows["payments"], user=ADMIN)
+        assert e.value.status_code == 409
+        await server.restore_recycle_bin_item(rows["sales"], user=ADMIN)
+        await server.restore_recycle_bin_item(rows["payments"], user=ADMIN)
+        s = await _get("sales", "S9")
+        assert s["paid"] == 400 and s["balance"] == 600
+    run(go())

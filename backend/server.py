@@ -5159,6 +5159,13 @@ async def restore_recycle_bin_item(bin_id: str, user: dict = Depends(require_adm
     rid = record.get("id", "")
     if not rid or await db[coll].find_one(tenancy.scope({"id": rid}, coll, user), {"_id": 1}):
         raise HTTPException(status_code=409, detail="This record is already back.")
+    if coll == "payments":
+        # Its money is counted on the order / invoice it belongs to, so that has to be here first.
+        for field, parent, what in (("against_sale_id", "sales", "order"), ("against_invoice_id", "invoices", "invoice")):
+            if record.get(field) and not await db[parent].find_one(
+                    tenancy.scope({"id": record[field]}, parent, user), {"_id": 1}):
+                raise HTTPException(status_code=409, detail=(
+                    f"The {what} this payment belongs to isn't here. Put the {what} back first, then the payment."))
     tenancy.stamp(record, coll, user)
     await db[coll].insert_one(record)
     await db.recycle_bin.delete_one(owned)
@@ -8700,6 +8707,11 @@ async def normalize_invoice(doc: dict, existing: dict | None, user: dict) -> Non
     prev = existing or {}
     if existing is not None and prev.get("status") in credit_notes.ISSUED and prev.get("source") != "tally":
         await _refuse_issued_invoice_change(doc, prev, user)
+        # Unchanged, so leave them exactly as issued: no re-pricing of stock lines at today's MRP, no GST split
+        # worked out again against today's home state, no totals taken from the form.
+        for f in ("line_items", "place_of_supply", "is_igst", "subtotal", "discount_total", "cgst", "sgst", "igst",
+                  "round_off", "total", "tax_breakup"):
+            doc.pop(f, None)
     no = str(doc.get("invoice_no") or "").strip()
     if existing is None and not no:
         doc["invoice_no"] = await _next_invoice_no(doc.get("date"), user)
