@@ -76,7 +76,8 @@ def overview(visitors: list, leads: list, quotes: list, sales: list, payments: l
     gran = an.granularity(start, end)
     pstart, pend = an.previous_range(start, end)
     sales = [s for s in _live(sales) if _division_ok(s, division)]
-    visitors = [v for v in visitors if _division_ok(v, division)]
+    # An architect who came in on their own is not a customer walk-in (docs/VISITOR_TO_LEAD.md).
+    visitors = [v for v in visitors if _division_ok(v, division) and str(v.get("visit_kind") or "").lower() != "architect"]
     leads = [x for x in leads if _division_ok(x, division)]
     quotes = [q for q in quotes if _division_ok(q, division)]
     payments = [p for p in payments if not division or lc.norm_division(p.get("division")) == division]

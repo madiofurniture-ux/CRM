@@ -68,7 +68,8 @@ def build(*, visitors: Iterable[dict], leads: Iterable[dict], quotes: Iterable[d
     """Everything the dashboard shows. `mine(kind, row)` keeps the records that count (kind: visitor / lead / quote /
     sale); None keeps all."""
     keep = mine or (lambda kind, row: True)
-    visitors = [v for v in visitors if keep("visitor", v)]
+    # An architect who came in on their own is not a customer walk-in (docs/VISITOR_TO_LEAD.md).
+    visitors = [v for v in visitors if keep("visitor", v) and str(v.get("visit_kind") or "").lower() != "architect"]
     leads = [l for l in leads if keep("lead", l)]
     quotes = [q for q in quotes if keep("quote", q)]
     sales = [s for s in sales if keep("sale", s) and _stage(s) != "cancelled"]

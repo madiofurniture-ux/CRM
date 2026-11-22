@@ -177,6 +177,11 @@ class VisitorBase(BaseModel):
     reference: Optional[str] = ""       # display name, kept for legacy rows / CSV export
     reference_id: Optional[str] = ""    # Architect.id when linked via the picker
     referred_by: Optional[str] = ""     # a referral partner (e.g. "Navaki"), for walk-ins counted by referrer
+    # Who walked in (docs/VISITOR_TO_LEAD.md "Architects at the store"): "" / "customer" = a customer's walk-in;
+    # "architect" = an architect on their own (reference_id is that architect; no customer, never a lead).
+    visit_kind: Optional[str] = ""
+    # A customer's walk-in where the linked architect (reference_id) came to the store with them.
+    architect_came: Optional[bool] = False
     phone: Optional[str] = ""
     phone_country_code: Optional[str] = "+91"   # beside `phone` (lifecycle.normalize_phone_for_country)
     requirement: Optional[str] = ""
@@ -260,6 +265,7 @@ class LeadBase(BaseModel):
     source: Optional[str] = ""    # channel the lead came through, e.g. "Referral" / "Instagram"
     architect_id: Optional[str] = ""    # Architect.id, set when source == "Architect"
     architect_name: Optional[str] = ""  # display name, prepopulated from the picker
+    architect_came: Optional[bool] = False  # the architect came to the store with the customer (from the walk-in)
     reference: Optional[str] = ""  # the specific person/campaign/handle, e.g. "Ramesh Kumar" / "@madiointeriors"
     # The record `reference` names, when picked from the Reference picker (or carried from the walk-in):
     # architect / customer / staff / contact = that record's id; partner = a referral partner by name only ("Navaki").

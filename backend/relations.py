@@ -169,6 +169,11 @@ async def link(db, collection: str, doc: dict, user: dict, existing: Optional[di
     cur = {**(existing or {}), **{k: v for k, v in doc.items() if v not in (None, "")}}
     if "project_id" in doc and doc["project_id"] in (None, ""):
         cur.pop("project_id", None)          # "no particular project" unlinks it
+    if collection == "visitors" and str(cur.get("visit_kind") or "").lower() == "architect":
+        # An architect who came in on their own is not a customer: never linked to one, even when their number is
+        # also on a customer card (docs/VISITOR_TO_LEAD.md "Architects at the store").
+        doc["customer_id"] = ""
+        return doc
 
     # A payment against an invoice sits on that invoice's order, project and
     # customer too (so the order's paid and the invoice's balance move together).
