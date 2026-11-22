@@ -121,3 +121,27 @@ def test_pure_helpers():
     assert visitor_lead.is_architect_visit({"visit_kind": "Architect"})
     assert not visitor_lead.architect_came({"architect_came": True})            # no architect picked
     assert visitor_lead.architect_came({"architect_came": True, "reference_id": "ar1"})
+
+
+def test_changing_the_leads_architect_clears_came_with():
+    c, db = _client()
+    asyncio.run(db.architects.insert_one({"id": "ar2", "tenant_id": T, "name": "Ar. Meena"}))
+    v = c.post("/api/visitors", headers=ADMIN, json={
+        "date": "2026-11-21", "name": "ZZ Sita", "phone": "9000000022", "reference": "Ar. Kiran",
+        "reference_id": "ar1", "architect_came": True}).json()
+    lead = c.post(f"/api/convert/visitor-to-lead/{v['id']}", headers=ADMIN).json()
+    r = c.put(f"/api/leads/{lead['id']}", headers=ADMIN, json={"architect_id": "ar2", "architect_name": "Ar. Meena",
+                                                                  "architect_came": True})
+    assert r.status_code == 200, r.text
+    assert asyncio.run(db.leads.find_one({"id": lead["id"]}, {"_id": 0}))["architect_came"] is False
+
+
+def test_live_walkins_and_dashboard_routes_leave_architect_visits_out():
+    c, _ = _client()
+    c.post("/api/visitors", headers=ADMIN, json={**ALONE, "date": date.today().isoformat()})
+    c.post("/api/visitors", headers=ADMIN, json={"date": date.today().isoformat(), "name": "ZZ Ravi",
+                                                 "phone": "9000000023", "reference_id": "ar1", "architect_came": True})
+    k = {x["key"]: x["value"] for x in c.get("/api/analytics/hub/walkins?period=month", headers=ADMIN).json()["kpis"]}
+    assert (k["walkins"], k["architect_visits"], k["with_architect"]) == (1, 1, 1)
+    over = {x["key"]: x["value"] for x in c.get("/api/analytics/hub/overview?period=month", headers=ADMIN).json()["kpis"]}
+    assert over["walkins"] == 1

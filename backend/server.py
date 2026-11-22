@@ -3552,6 +3552,7 @@ async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
     """Leads are this app's customer-intake record. A customer may have many leads (one per enquiry); a new or changed
     number only raises the open-lead duplicate alert (_alert_open_lead), answered with `confirm_new_lead`."""
     doc.pop("shortlist", None)          # server-owned: /shortlist routes only
+    doc.pop("architect_came", None)     # server-owned: set only from the walk-in (visitor_to_lead)
     confirmed = bool(doc.pop("confirm_new_lead", None))
     phone_changed = False
     # First/Surname are the structured input; `name` (search, CSV, relations,
@@ -3582,6 +3583,9 @@ async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
         doc["architect_id"] = ""
         doc["architect_name"] = ""
     await _shape_lead_reference(doc, existing, user)
+    if existing is not None and existing.get("architect_came") and "architect_id" in doc \
+            and str(doc.get("architect_id") or "") != str(existing.get("architect_id") or ""):
+        doc["architect_came"] = False   # the architect who came with them is no longer the lead's architect
     # Lead.remarks stays a plain string (see LeadBase) — CSV export and the
     # list filter read it. New notes append to remarks_history instead, which
     # is stamped here so a client can't forge an author or a timestamp.
@@ -13635,7 +13639,7 @@ async def analytics_hub(tab: str, start: str = "", end: str = "", division: str 
             out = an.walkins_summary(
                 await fetch("visitors", query, {"_id": 0, "date": 1, "name": 1, "phone": 1, "reference": 1,
                                                 "reference_id": 1, "referred_by": 1, "customer_id": 1,
-                                                "division": 1, "requirement": 1}),
+                                                "division": 1, "requirement": 1, "visit_kind": 1, "architect_came": 1}),
                 await fetch("quotes", None, {"_id": 0, "date": 1, "phone": 1, "customer_id": 1}),
                 await fetch("sales", None, {"_id": 0, "date": 1, "phone": 1, "customer_id": 1, "value": 1,
                                             "stage": 1, "status": 1}),
@@ -13681,7 +13685,7 @@ async def _analytics_plus(tab, s, e, division, today, user, roles, fetch):
     if tab == "overview":
         quotes_p = {"_id": 0, "date": 1, "division": 1, "divisions": 1}
         out = ap.overview(
-            await fetch("visitors", mine("attend_person"), {"_id": 0, "date": 1, "division": 1, "divisions": 1}),
+            await fetch("visitors", mine("attend_person"), {"_id": 0, "date": 1, "division": 1, "divisions": 1, "visit_kind": 1}),
             await fetch("leads", mine("assigned_to"), {"_id": 0, "date": 1, "division": 1, "divisions": 1}),
             await fetch("quotes", mine("by_user"), quotes_p),
             await fetch("sales", mine("by_user")),
@@ -24810,7 +24814,7 @@ async def sales_dashboard(period: str = "month", who: str = "me", user: dict = D
     visitors, leads, quotes, sales = await asyncio.gather(
         _visible_rows(user, roles, "visitors", "visitors", "", {"_id": 0, "id": 1, "date": 1, "created_at": 1, "stage": 1,
                                                                 "status": 1, "lead_id": 1, "attend_person": 1,
-                                                                "attend_person_id": 1, "division": 1}, limit=50000),
+                                                                "attend_person_id": 1, "division": 1, "visit_kind": 1}, limit=50000),
         _visible_rows(user, roles, "leads", "leads", "assigned_to",
                       {"_id": 0, "id": 1, "name": 1, "phone": 1, "date": 1, "created_at": 1, "stage": 1, "status": 1,
                        "assigned_to": 1, "assigned_to_id": 1, "follow_up_date": 1, "next_action": 1, "requirement": 1,
