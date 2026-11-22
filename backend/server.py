@@ -67,6 +67,7 @@ import po_reader
 import dw_vendor_estimate as dwest
 import data_check
 import visitor_lead
+import website_leads as wl
 import staff_import as si
 import attendance_rules as ar
 import work_schedule as ws
@@ -22096,6 +22097,145 @@ async def whatsapp_conversation_task(conv_id: str, payload: WhatsAppTaskCreate,
                           after={"customer_id": doc.get("customer_id", ""), "project_id": doc.get("project_id", "")},
                           note=title)
     return doc
+
+
+# ═════════════ Website leads (website_leads.py, docs/WEBSITE_LEADS.md) ═════════════
+# The company's own website posts each enquiry here, server to server, with a per-company key. The company comes
+# from the stored key record, never from the request (same model as the Tally connector key). An enquiry becomes a
+# Lead with source "Website"; a number that already has an open lead in that division gets a note there instead.
+_WEBSITE_LEAD_RATE: dict = {}
+
+
+def _website_lead_user(tenant_id: str) -> dict:
+    return {"id": "website", "name": "Website", "username": "website", "tenant_id": tenant_id, "role": "admin"}
+
+
+@api.get("/leads/website-key")
+async def website_lead_key_status(user: dict = Depends(get_current_user)):
+    """Admin: whether a website key is active (never the key itself), and the last few website enquiries."""
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only an administrator manages the website key")
+    key = await db.website_lead_keys.find_one(tenancy.scope({"revoked": False}, "website_lead_keys", user),
+                                              {"_id": 0, "key_hash": 0})
+    recent = await db.website_lead_log.find(tenancy.scope({}, "website_lead_log", user), {"_id": 0}) \
+        .sort("at", -1).to_list(20)
+    return {"key": key, "recent": recent}
+
+
+@api.post("/leads/website-key")
+async def website_lead_key_create(user: dict = Depends(get_current_user)):
+    """Admin: issue a new website key (shown once) and revoke the previous one."""
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only an administrator manages the website key")
+    if not tenancy.tenant_of(user):
+        raise HTTPException(status_code=403, detail="No company on this account")
+    key = wl.KEY_PREFIX + secrets.token_urlsafe(32)
+    await db.website_lead_keys.update_many(tenancy.scope({"revoked": False}, "website_lead_keys", user),
+                                           {"$set": {"revoked": True, "revoked_at": now_iso()}})
+    doc = {"id": new_id(), "key_hash": _connector_key_hash(key), "prefix": key[:10], "revoked": False,
+           "created_at": now_iso(), "created_by": user.get("name", ""), "last_used_at": ""}
+    tenancy.stamp(doc, "website_lead_keys", user)
+    await db.website_lead_keys.insert_one(dict(doc))
+    await _audit("website_lead_key_issued", user, doc["prefix"])
+    return {"key": key, "prefix": doc["prefix"],
+            "note": "Copy this key into the website's CRM_LEAD_KEY setting now; it is not shown again."}
+
+
+@api.delete("/leads/website-key")
+async def website_lead_key_revoke(user: dict = Depends(get_current_user)):
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only an administrator manages the website key")
+    res = await db.website_lead_keys.update_many(tenancy.scope({"revoked": False}, "website_lead_keys", user),
+                                                 {"$set": {"revoked": True, "revoked_at": now_iso()}})
+    await _audit("website_lead_key_revoked", user, "")
+    return {"revoked": res.modified_count}
+
+
+async def _website_key_record(x_website_key: str) -> dict:
+    if not str(x_website_key or "").startswith(wl.KEY_PREFIX):
+        raise HTTPException(status_code=401, detail="Website key missing")
+    rec = await db.website_lead_keys.find_one({"key_hash": _connector_key_hash(x_website_key), "revoked": False},
+                                              {"_id": 0})
+    if not rec or not rec.get("tenant_id"):
+        raise HTTPException(status_code=401, detail="Website key not recognised or revoked")
+    return rec
+
+
+@api.post("/public/website-leads")
+async def website_lead_intake(payload: dict, x_website_key: str = Header(default="")):
+    """Where the website posts an enquiry. Authenticated by the website key only; acts inside that key's company.
+    Answers {lead_id, created} once the lead (or the note on an existing open lead) is saved."""
+    rec = await _website_key_record(x_website_key)
+    allowed, kept = wl.rate_ok(_WEBSITE_LEAD_RATE.get(rec["id"], []), _time.time())
+    _WEBSITE_LEAD_RATE[rec["id"]] = kept
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Too many website enquiries in the last hour")
+    user = _website_lead_user(rec["tenant_id"])
+    try:
+        lead_in = wl.clean(payload)
+    except wl.WebsiteLeadError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    sub_id = lead_in.get("submission_id", "")
+    if sub_id:
+        seen = await db.website_lead_log.find_one(tenancy.scope({"submission_id": sub_id}, "website_lead_log", user),
+                                                  {"_id": 0})
+        if seen:
+            return {"lead_id": seen["lead_id"], "created": seen["created"], "duplicate_submission": True}
+    try:
+        phone = lc.normalize_phone_for_country(lead_in["phone"], lead_in["phone_country_code"])
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    note = wl.summary(lead_in)
+    division = lead_in.get("division", "")
+    found = await _open_leads_by_phone(phone, user, divisions=[division] if division else None)
+    if found:
+        lead_id, created = found[0]["id"], False
+        entry = {"at": now_iso(), "by": "Website", "by_id": "website", "kind": "note",
+                 "text": ("New website enquiry\n" + note)[:6000]}
+        await db.leads.update_one(tenancy.scope({"id": lead_id}, "leads", user), {"$push": {"log": entry}})
+        await record_activity("lead", lead_id, "update", user, note="New website enquiry on this open lead")
+    else:
+        email = lead_in.get("email", "")
+        try:
+            email = ops.validate_email(email)
+        except ValueError:
+            email = ""                           # still in the note; a typo must not lose the enquiry
+        try:
+            doc = LeadCreate(
+                date=lc.today_iso(), name=lead_in["name"], phone=phone,
+                phone_country_code=lead_in["phone_country_code"], email=email,
+                location=lead_in.get("location", ""), division=division, divisions=[division] if division else [],
+                source=wl.SOURCE, reference=wl.reference(lead_in), requirement=wl.requirement(lead_in),
+                remarks=note[:2000],
+            ).model_dump()
+        except PydanticValidationError as e:
+            raise HTTPException(status_code=422, detail="; ".join(err["msg"] for err in e.errors()))
+        doc["id"] = new_id()
+        doc["created_at"] = now_iso()
+        doc["confirm_new_lead"] = True           # already checked above: no open lead in this division
+        doc["log"] = [{"at": doc["created_at"], "by": "Website", "by_id": "website", "kind": "note",
+                       "text": ("Website enquiry\n" + note)[:6000]}]
+        await normalize_lead(doc, None, user)
+        await validate_stage("leads", doc, user)
+        await _link("leads", doc, user)
+        stamp_fy(doc, "leads")
+        stamp_closure(doc, "leads")
+        tenancy.stamp(doc, "leads", user)
+        await db.leads.insert_one(dict(doc))
+        doc.pop("_id", None)
+        await _sync_lead_followup_task(doc, user)
+        await record_activity("lead", doc["id"], "create", user, after=doc, note="From the website")
+        await run_stage_automation("leads", None, doc, user, created=True)
+        lead_id, created = doc["id"], True
+    at = now_iso()
+    log = {"id": new_id(), "at": at, "submission_id": sub_id, "lead_id": lead_id, "created": created,
+           "name": lead_in["name"], "division": division, "form": lead_in.get("form", ""),
+           "campaign": (lead_in.get("tracking") or {}).get("utm_campaign", "")}
+    tenancy.stamp(log, "website_lead_log", user)
+    await db.website_lead_log.insert_one(dict(log))
+    await db.website_lead_keys.update_one({"id": rec["id"], "tenant_id": rec["tenant_id"]},
+                                          {"$set": {"last_used_at": at}})
+    return {"lead_id": lead_id, "created": created}
 
 
 # ═════════════ Go-live data load (go_live_import.py) ═════════════
