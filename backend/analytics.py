@@ -291,6 +291,10 @@ def is_navaki(visitor: dict, navaki_phones: set) -> bool:
                 or (_phone(visitor.get("phone")) and _phone(visitor.get("phone")) in navaki_phones))
 
 
+def is_architect_visit(visitor: dict) -> bool:
+    return str(visitor.get("visit_kind") or "").strip().lower() == "architect"
+
+
 def walkin_channel(visitor: dict, navaki_phones: set) -> str:
     if is_navaki(visitor, navaki_phones):
         return "Navaki"
@@ -310,6 +314,10 @@ def walkins_summary(visitors: list[dict], quotes: list[dict], sales: list[dict],
     them went on to a quotation and an order (same customer card or phone, on or after the visit)."""
     gran = granularity(start, end)
     rows = [v for v in visitors if _division_ok(v, division)]
+    # An architect who came in on their own is not a customer walk-in: counted apart (docs/VISITOR_TO_LEAD.md).
+    arch_cur = within([v for v in rows if is_architect_visit(v)], "date", start, end)
+    arch_prev = within([v for v in rows if is_architect_visit(v)], "date", *previous_range(start, end))
+    rows = [v for v in rows if not is_architect_visit(v)]
     cur = within(rows, "date", start, end)
     prev = within(rows, "date", *previous_range(start, end))
 
@@ -361,6 +369,9 @@ def walkins_summary(visitors: list[dict], quotes: list[dict], sales: list[dict],
         kpi("navaki_quoted", "Navaki → quoted", nav["quoted"]),
         kpi("navaki_ordered", "Navaki → ordered", nav["ordered"]),
         kpi("navaki_value", "Navaki order value", round(nav["value"]), None, "money"),
+        kpi("with_architect", "Came with an architect", sum(1 for _, v in cur if v.get("architect_came")),
+            sum(1 for _, v in prev if v.get("architect_came"))),
+        kpi("architect_visits", "Architect visits (on their own)", len(arch_cur), len(arch_prev)),
     ]
     trend = _series(start, end, gran, ((d, {"walkins": 1, "navaki": 1 if is_navaki(v, navaki_phones) else 0})
                                        for d, v in cur), ["walkins", "navaki"])

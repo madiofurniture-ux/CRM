@@ -209,7 +209,7 @@ export default function LeadPage() {
             { label: "Priority", value: lead.priority },
             { label: "Source", value: lead.source },
             { label: "Reference", value: lead.reference },
-            { label: "Architect", value: lead.architect_name },
+            { label: "Architect", value: lead.architect_name ? lead.architect_name + (lead.architect_came ? " (came to the store with the customer)" : "") : "" },
             { label: "Attended by", value: lead.attended_by },
             { label: "Owner", value: lead.assigned_to },
             { label: "Value", value: lead.value ? inrFull(lead.value) : "" },

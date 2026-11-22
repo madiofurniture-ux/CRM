@@ -37,3 +37,20 @@ the write).
 ## Create quotation
 Lead page and the Leads list row offer Create quotation when the Role has Leads edit and Quotations create (what the server
 asks); after converting a walk-in the toast offers "Open lead".
+
+## Architects at the store
+An architect can come to the store on their own or with a customer. The Log Visitor form asks **Who came in?**
+
+- **An architect on their own** (`visit_kind: "architect"`): pick (or create) the architect. The server fills the walk-in's
+  name and phone from the Architect record (`_shape_architect_visit`), never links a customer (`relations.link` skips it,
+  even when the number is also on a customer card) and refuses to make it a lead (`visitor_to_lead` answers 400). The list
+  shows an "Architect visit" badge and no Convert button.
+- **A customer, with the architect**: pick the architect as Reference and tick "Architect came with the customer"
+  (`architect_came`, kept only with an architect picked). Converting carries it to the lead (`architect_came`, the architect
+  as `architect_id`, and a note "Came to the store with architect …"). Joining an open lead adds the architect only where the
+  lead has none (`visitor_lead.architect_fills`, this company's architect only); the lead's own source and reference stay.
+
+Either way the Architect record is marked `visited` and its `last_contact` moves up to the visit date (`_visitor_written`).
+Reports: Analytics → Walk-ins counts architect-only visits apart ("Architect visits (on their own)") and shows "Came with an
+architect"; the walk-in totals, conversion and the sales dashboard count customers only. Visitors has an "Architects" view.
+Changing who came in is refused once the walk-in is a lead.

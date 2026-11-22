@@ -3434,8 +3434,42 @@ async def _shape_divisions(doc: dict, existing: dict | None, user: dict) -> None
         doc["divisions"], doc["division"] = [], ""
 
 
+async def _shape_architect_visit(doc: dict, existing: dict | None, user: dict) -> None:
+    """Who walked in (docs/VISITOR_TO_LEAD.md "Architects at the store"). An architect on their own (`visit_kind`
+    "architect") is recorded against that architect: name and phone come from the Architect record, never a customer
+    link. A customer's walk-in may say the linked architect came with them (`architect_came`), only with an architect
+    picked."""
+    if "visit_kind" in doc:
+        kind = str(doc.get("visit_kind") or "").strip().lower()
+        if kind not in ("", "customer", "architect"):
+            raise HTTPException(status_code=400, detail="visit_kind must be customer or architect")
+        doc["visit_kind"] = "" if kind == "customer" else kind
+    kind = doc["visit_kind"] if "visit_kind" in doc else str((existing or {}).get("visit_kind") or "")
+    was = str((existing or {}).get("visit_kind") or "")
+    if existing is not None and kind != was and existing.get("converted_lead_id"):
+        raise HTTPException(status_code=400, detail="This walk-in is already a lead: who came in can't be changed")
+    rid = str(doc["reference_id"] if "reference_id" in doc else (existing or {}).get("reference_id") or "").strip()
+    touched = existing is None or any(k in doc for k in ("visit_kind", "reference_id", "name", "first_name", "phone"))
+    if kind == "architect" and touched:
+        arch = rid and await db.architects.find_one(tenancy.scope({"id": rid}, "architects", user),
+                                                    {"_id": 0, "name": 1, "phone": 1, "phone_country_code": 1})
+        if not arch:
+            raise HTTPException(status_code=400, detail="Pick the architect who came in")
+        name = str(arch.get("name") or "").strip()
+        doc.update({"reference_id": rid, "reference": name, "name": name, "first_name": name, "surname": "",
+                    "phone": str(arch.get("phone") or "").strip(),
+                    "phone_country_code": arch.get("phone_country_code") or "+91",
+                    "customer_id": "", "customer_type": "", "architect_came": False})
+        doc.pop("referred_by", None)
+    elif "architect_came" in doc or "reference_id" in doc:
+        came = doc["architect_came"] if "architect_came" in doc else (existing or {}).get("architect_came")
+        doc["architect_came"] = bool(came) and bool(rid)
+
+
 async def normalize_visitor(doc: dict, existing: dict | None, user: dict) -> None:
     doc.pop("shortlist", None)          # server-owned: /shortlist routes only
+    await _shape_architect_visit(doc, existing, user)
+    architect_visit = visitor_lead.is_architect_visit({**(existing or {}), **doc})
     # First/Surname are the structured input; `name` stays composed from them whenever either
     # changes on an edit (mirrors normalize_lead) — creation already goes through VisitorCreate's
     # own _compose_name — this covers PUT, which bypasses that model and writes a raw partial dict.
@@ -3452,6 +3486,8 @@ async def normalize_visitor(doc: dict, existing: dict | None, user: dict) -> Non
         # on an old row with a blank/junk phone must keep working.
         if existing is not None and raw == existing.get("phone"):
             pass
+        elif architect_visit:
+            pass                        # the architect's own record's number, as it stands there
         else:
             doc["phone"] = _phone_for_country_or_400(raw, doc, existing)
     if "customer_type" in doc and doc["customer_type"] not in _CUSTOMER_TYPES:
@@ -4007,8 +4043,24 @@ async def _handle_lead_followup_reminder(db, task: dict) -> str:
 _TASK_HANDLERS["lead_followup_reminder"] = _handle_lead_followup_reminder
 
 
+async def _visitor_written(doc: dict, user: dict) -> None:
+    """An architect who came to the store (on their own, or with a customer) is marked visited on their Architect record,
+    and its last contact moves up to the visit date (never back)."""
+    rid = str(doc.get("reference_id") or "").strip()
+    if not rid or not (visitor_lead.is_architect_visit(doc) or visitor_lead.architect_came(doc)):
+        return
+    arch = await db.architects.find_one(tenancy.scope({"id": rid}, "architects", user), {"_id": 0, "last_contact": 1})
+    if not arch:
+        return
+    patch = {"visited": True}
+    day = _safe_date(doc.get("date"))
+    if day and day > (_safe_date(arch.get("last_contact")) or ""):
+        patch["last_contact"] = day
+    await db.architects.update_one(tenancy.scope({"id": rid}, "architects", user), {"$set": patch})
+
+
 make_crud(api, "visitors", "visitors", VisitorCreate, Visitor, module="visitors", normalize=normalize_visitor,
-          entity="visitor")
+          entity="visitor", after_write=_visitor_written)
 make_crud(api, "leads", "leads", LeadCreate, Lead, after_write=_sync_lead_followup_task,
           module="leads", owner_field="assigned_to", on_create=_schedule_lead_followup_reminder,
           normalize=normalize_lead_configured, redact=_lead_out, entity="lead")
@@ -19332,6 +19384,9 @@ async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user
     visitor = await db.visitors.find_one(tenancy.scope({"id": visitor_id}, "visitors", user), {"_id": 0})
     if not visitor or not _division_ok(visitor, user, roles, "visitors"):
         raise HTTPException(status_code=404, detail="Visitor not found")
+    if visitor_lead.is_architect_visit(visitor):
+        raise HTTPException(status_code=400, detail="An architect's own visit isn't a customer enquiry: log the customer "
+                                                    "they bring as a walk-in, with the architect on it")
     phone = visitor.get("phone", "")
     existing = await db.leads.find_one(tenancy.scope({"visitor_id": visitor_id}, "leads", user), {"_id": 0})
     if not existing and phone:
@@ -19365,6 +19420,10 @@ async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user
             fills["remarks_history"] = _shape_remark_history(fills["remarks_history"], user)
         if not existing.get("visitor_id"):
             fills["visitor_id"] = visitor_id
+        arch_fills = visitor_lead.architect_fills(existing, visitor)
+        if arch_fills and await db.architects.find_one(
+                tenancy.scope({"id": visitor.get("reference_id")}, "architects", user), {"_id": 1}):
+            fills.update(arch_fills)
         if fills:
             existing.update(fills)
             await db.leads.update_one(tenancy.scope({"id": existing["id"]}, "leads", user), {"$set": fills})

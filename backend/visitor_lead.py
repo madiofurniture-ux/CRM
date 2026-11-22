@@ -26,6 +26,16 @@ def split_name(name: str) -> tuple[str, str]:
     return parts[0], " ".join(parts[1:])
 
 
+def is_architect_visit(visitor: dict) -> bool:
+    """An architect who came to the store on their own: not a customer, never made into a lead."""
+    return _s(visitor.get("visit_kind")).lower() == "architect"
+
+
+def architect_came(visitor: dict) -> bool:
+    """A customer's walk-in where the linked architect came to the store with them."""
+    return bool(visitor.get("architect_came")) and bool(_s(visitor.get("reference_id"))) and not is_architect_visit(visitor)
+
+
 def divisions(visitor: dict) -> list:
     out = [d for d in visitor.get("divisions") or [] if d]
     if not out and visitor.get("division"):
@@ -66,6 +76,9 @@ def remark_entries(visitor: dict) -> list:
         if isinstance(r, dict) and _s(r.get("text")):
             out.append({"text": _s(r["text"]), "created_at": r.get("at") or visitor.get("created_at") or "",
                         "author_name": "From walk-in"})
+    if architect_came(visitor):
+        out.insert(0, {"text": f"Came to the store with architect {_s(visitor.get('reference')) or 'linked on the walk-in'}",
+                       "created_at": visitor.get("created_at") or "", "author_name": "From walk-in"})
     if _s(visitor.get("site_visit")):
         out.append({"text": f"Site visit: {_s(visitor['site_visit'])}",
                     "created_at": visitor.get("created_at") or "", "author_name": "From walk-in"})
@@ -95,6 +108,7 @@ def lead_fields(visitor: dict, today: str) -> dict:
         **ref,
         "architect_id": ref["reference_id"] if has_architect else "",
         "architect_name": ref["reference"] if has_architect else "",
+        "architect_came": has_architect and architect_came(visitor),
         "requirement": _s(visitor.get("requirement")),
         # `remarks` stays a plain string for the list filter and CSV export: the latest walk-in note.
         "remarks": notes[-1]["text"] if notes else "",
@@ -142,6 +156,20 @@ def blank_fills(lead: dict, visitor: dict, today: str = "") -> dict:
             # An older lead keeps its one plain remark (first, as the screens already show it); the walk-in's notes follow.
             legacy = {"text": _s(lead["remarks"]), "created_at": lead.get("created_at") or "", "author_name": ""}
             out["remarks_history"] = [legacy] + want["remarks_history"]
+    return out
+
+
+def architect_fills(lead: dict, visitor: dict) -> dict:
+    """When the walk-in's architect came with the customer: that architect on a lead that has none, and the "came with
+    the customer" mark when the lead's architect is that one. The caller checks the architect is this company's."""
+    if not architect_came(visitor):
+        return {}
+    rid, name = _s(visitor.get("reference_id")), _s(visitor.get("reference"))
+    out = {}
+    if _blank(lead.get("architect_id")):
+        out["architect_id"], out["architect_name"] = rid, name
+    if not lead.get("architect_came") and _s(lead.get("architect_id") or rid) == rid:
+        out["architect_came"] = True
     return out
 
 
