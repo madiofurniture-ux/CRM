@@ -17923,14 +17923,16 @@ async def quote_vendor_estimate_apply(quote_id: str, body: dict, user: dict = De
             "read_at": now_iso(), "by": user.get("name", ""), "gst_pct": lc.money(est.get("gst_pct")),
             "alternatives": bool(est.get("alternatives")),
             "notes": [str(n)[:400] for n in (est.get("notes") or [])[:30]],
+            "specification": str(est.get("specification") or "")[:300],
             "rows": [{k: r.get(k) for k in ("id", "option", "description", "w", "h", "qty", "rate", "vendor_sft",
-                                            "basic", "markup")} for r in rows]}
+                                            "basic", "markup", "location", "piece_rate")} for r in rows]}
     await _save_costing(quote_id, user, {"markup": factor} if "markup" in body else {},
                         push={"estimates": kept})
     alternatives = bool(est.get("alternatives")) and len(rows) > 1
     lines = dwest.quote_lines(rows, quote_id=quote_id, version=int(q.get("version") or 1), markup=use,
                               vendor_name=vendor, group=str(body.get("group") or "")[:80], estimate_id=estimate_id,
-                              groups_by_option=alternatives)
+                              groups_by_option=alternatives,
+                              specification=str(est.get("specification") or "")[:300])
     made = []
     for raw in lines:
         doc = QuoteLineCreate(**raw).model_dump()

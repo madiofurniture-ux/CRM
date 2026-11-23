@@ -49,6 +49,22 @@ Quote workspace → **Vendor pricing** bar (D&W, people who can see landing pric
 Specification fields (series, glass, colour…) are left for the person to pick in the workspace: the vendor's wording
 rarely matches MADIO's strict lists.
 
+### Window schedules (sizes in feet, some openings per piece)
+
+A site's window list works too, laid out as `S.No | Location | Item | Width (ft) | Height (ft) | … | Qty | Area / Unit |
+Total Area | Rate Basis | Rate (₹) | Amount`, with a `Specification | …` row under the table:
+
+- **Units from the heading.** `Width (ft)`, `Height (in)`, `(cm)`, `(m)` are converted to whole millimetres
+  (6'11" → 2108 mm); a heading without a unit is millimetres.
+- **The rate is the numeric rate column.** Of several "rate" headings (`Rate Basis`, `Rate (₹)`) the first holding
+  numbers is the rate; `Rate Basis` (`basis` / `UOM`) says per sq. ft or per piece.
+- **Per piece** (`Per Piece`, `Nos`, `Each`, `Set`…): the row keeps `piece_rate`, and its `rate` becomes the piece
+  price ÷ MADIO's sft of one opening (4 decimals), so the line still bills by sft and comes to piece price × markup.
+  The dialog shows "₹N per piece" under the rate; changing that row's W / H doesn't re-spread the piece price.
+- **Location / Room** becomes the line's group (room headings with subtotals on the PDF) unless a group is typed.
+- **Specification** fills each line's Pattern; it is kept with the estimate (`specification`).
+- **Area / Unit** is per opening (× qty); the vendor name is only read from text above the price table.
+
 ## A vendor quote from Procurement
 
 When a Procurement request ([VENDOR_RFQ.md](VENDOR_RFQ.md)) was made from this quotation and a vendor's quote is

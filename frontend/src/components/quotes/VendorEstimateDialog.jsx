@@ -142,7 +142,7 @@ export default function VendorEstimateDialog({ quoteId, defaultMarkup, range, on
                         <td className="px-2 py-2 align-top"><input type="checkbox" checked={r.include} onChange={(e) => set(i, { include: e.target.checked })}
                                                                    aria-label={`Quote option ${r.option}`} data-testid={`vendor-estimate-pick-${i}`} /></td>
                         <td className="px-2 py-2 min-w-[16rem]">
-                          <div className="text-[10px] text-[var(--ink-3)]">Option {r.option}</div>
+                          <div className="text-[10px] text-[var(--ink-3)]">Option {r.option}{r.location ? ` · ${r.location}` : ""}</div>
                           <textarea rows={2} value={r.description} onChange={(e) => set(i, { description: e.target.value })}
                                     className="w-full px-2 py-1 rounded border border-[var(--border)] bg-white text-sm" />
                         </td>
@@ -150,7 +150,11 @@ export default function VendorEstimateDialog({ quoteId, defaultMarkup, range, on
                         <td className="px-2 py-2"><input type="number" value={r.h} onChange={(e) => set(i, { h: e.target.value })} className={`w-20 ${cell}`} /></td>
                         <td className="px-2 py-2"><input type="number" value={r.qty} onChange={(e) => set(i, { qty: e.target.value })} className={`w-14 ${cell}`} /></td>
                         <td className="px-2 py-2 bg-[var(--warn-soft)]/30"><input type="number" value={r.rate} onChange={(e) => set(i, { rate: e.target.value })}
-                                                                                 className={`w-24 ${cell}`} data-testid={`vendor-estimate-rate-${i}`} /></td>
+                                                                                 className={`w-24 ${cell}`} data-testid={`vendor-estimate-rate-${i}`} />
+                          {r.piece_rate > 0 && (
+                            <div className="text-[10px] text-[var(--ink-3)] text-right mt-0.5" title="The vendor prices this one per piece: its rate per sq. ft is that price over the opening's sft"
+                                 data-testid={`vendor-estimate-piece-${i}`}>{inrFull(r.piece_rate)} per piece</div>
+                          )}</td>
                         <td className="px-2 py-2"><input type="number" step="0.05" value={r.markup} placeholder={markup || ""} onChange={(e) => set(i, { markup: e.target.value })}
                                                          className={`w-16 ${cell} ${inRange(r.markup, range) ? "" : "border-red-500"}`} data-testid={`vendor-estimate-row-markup-${i}`} /></td>
                         <td className="px-2 py-2 text-right font-mono text-[var(--ink-3)]">{f.sft.toFixed(2)}</td>
