@@ -343,6 +343,17 @@ class LeadCreate(LeadBase):
     # the same division (server._alert_open_lead). Never stored.
     confirm_new_lead: Optional[bool] = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reference_from_architect(cls, data):
+        # Source Architect with the architect picked: that architect is the Reference, so it isn't asked twice.
+        if isinstance(data, dict) and not str(data.get("reference") or "").strip() \
+                and str(data.get("source") or "").strip() == "Architect" and str(data.get("architect_name") or "").strip():
+            data = {**data, "reference": str(data["architect_name"]).strip()}
+            if str(data.get("architect_id") or "").strip():
+                data["reference_type"], data["reference_id"] = "architect", str(data["architect_id"]).strip()
+        return data
+
     @field_validator("source")
     @classmethod
     def _source_required(cls, v):

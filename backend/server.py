@@ -3548,6 +3548,15 @@ async def _shape_lead_reference(doc: dict, existing: dict | None, user: dict) ->
     src = doc.get("source") if "source" in doc else (existing or {}).get("source")
     if doc.get("reference_type") == "architect" and doc.get("reference_id") and src == "Architect":
         doc["architect_id"], doc["architect_name"] = doc["reference_id"], str(doc.get("reference") or "").strip()
+    # The other way round: Source Architect with the architect picked and no Reference yet: the architect is the
+    # Reference (one pick, not two).
+    ref = doc["reference"] if "reference" in doc else (existing or {}).get("reference")
+    if src == "Architect" and doc.get("architect_id") and not str(ref or "").strip():
+        arch = await db.architects.find_one(tenancy.scope({"id": str(doc["architect_id"])}, "architects", user),
+                                            {"_id": 0, "name": 1})
+        if arch:
+            doc["reference"] = str(doc.get("architect_name") or arch.get("name") or "").strip()
+            doc["reference_type"], doc["reference_id"] = "architect", str(doc["architect_id"])
 
 
 async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
@@ -17476,13 +17485,54 @@ async def customer_resolver(q: str = "", user: dict = Depends(get_current_user))
         or_clauses.append({"phone": {"$regex": _re.escape(digits[-10:])}})
     rows = await db.customers.find(
         tenancy.scope({"$or": or_clauses}, "customers", user), {"_id": 0}).to_list(20)
+    recent = await _customers_recent([c["id"] for c in rows if c.get("id")], user)
     out = []
     for c in rows:
         match = _customer_match(c)
         projects = await db.projects.count_documents(tenancy.scope(match, "projects", user))
         quotes = await db.quotes.count_documents(tenancy.scope(match, "quotes", user))
-        out.append({**c, "project_count": projects, "quote_count": quotes})
+        out.append({**c, "project_count": projects, "quote_count": quotes, "recent": recent.get(c.get("id")) or {}})
     return out
+
+
+async def _customers_recent(ids: list, user: dict) -> dict:
+    """A returning customer picked on Log Visitor / New Lead: where they're from and who referred them last time (their
+    newest lead or walk-in), so the form fills it instead of it being typed again. {customer_id: {location, source,
+    reference, reference_type, reference_id, architect_id, architect_name}}; only from the lists the person may view."""
+    if not ids:
+        return {}
+    found: dict = {}
+
+    def keep(cid: str, day: str, rec: dict) -> None:
+        if cid and (cid not in found or day > found[cid][0]):
+            found[cid] = (day, rec)
+
+    q = {"customer_id": {"$in": ids}}
+    if await _may_view_module("leads", user):
+        rows = await db.leads.find(tenancy.scope(q, "leads", user), {
+            "_id": 0, "customer_id": 1, "date": 1, "created_at": 1, "location": 1, "source": 1, "reference": 1,
+            "reference_type": 1, "reference_id": 1, "architect_id": 1, "architect_name": 1}).to_list(500)
+        for r in rows:
+            arch_id = str(r.get("architect_id") or "") or (str(r.get("reference_id") or "")
+                                                          if r.get("reference_type") == "architect" else "")
+            arch_name = str(r.get("architect_name") or "") or (str(r.get("reference") or "") if arch_id else "")
+            keep(r.get("customer_id"), str(r.get("date") or r.get("created_at") or ""), {
+                "location": r.get("location") or "", "source": r.get("source") or "",
+                "reference": r.get("reference") or "", "reference_type": r.get("reference_type") or "",
+                "reference_id": r.get("reference_id") or "", "architect_id": arch_id, "architect_name": arch_name})
+    if await _may_view_module("visitors", user):
+        rows = await db.visitors.find(tenancy.scope({**q, "visit_kind": {"$ne": "architect"}}, "visitors", user), {
+            "_id": 0, "customer_id": 1, "date": 1, "created_at": 1, "location": 1, "source": 1, "reference": 1,
+            "reference_id": 1, "referred_by": 1}).to_list(500)
+        for r in rows:
+            rid = str(r.get("reference_id") or "")
+            ref = {"reference": r.get("reference") or "", "reference_type": "architect", "reference_id": rid} if rid else (
+                {"reference": r["referred_by"], "reference_type": "partner", "reference_id": ""} if r.get("referred_by")
+                else {"reference": r.get("reference") or "", "reference_type": "", "reference_id": ""})
+            keep(r.get("customer_id"), str(r.get("date") or r.get("created_at") or ""), {
+                "location": r.get("location") or "", "source": r.get("source") or "", **ref,
+                "architect_id": rid, "architect_name": (r.get("reference") or "") if rid else ""})
+    return {cid: rec for cid, (_, rec) in found.items()}
 
 
 @api.get("/leads/reference-options")
@@ -19872,12 +19922,14 @@ async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user
                                                     "they bring as a walk-in, with the architect on it")
     phone = visitor.get("phone", "")
     existing = await db.leads.find_one(tenancy.scope({"visitor_id": visitor_id}, "leads", user), {"_id": 0})
+    joined = False                      # True when the walk-in joins another open lead (the screen says so)
     if not existing and phone:
         # A returning customer whose earlier leads are all closed (won or lost) is a new enquiry: a new lead, linked to
         # the same customer. An OPEN lead on the number (the newest) is the same deal and is joined (docs/VISITOR_DIVISIONS.md).
         same = await _open_leads_by_phone(phone, user)
         if same:
             existing = await db.leads.find_one(tenancy.scope({"id": same[0]["id"]}, "leads", user), {"_id": 0})
+            joined = bool(existing)
     if existing:
         await db.visitors.update_one(
             tenancy.scope({"id": visitor_id}, "visitors", user),
@@ -19910,7 +19962,7 @@ async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user
         if fills:
             existing.update(fills)
             await db.leads.update_one(tenancy.scope({"id": existing["id"]}, "leads", user), {"$set": fills})
-        return existing
+        return {**existing, "joined": joined}
     # Everything the walk-in told us comes along (visitor_lead.lead_fields): name split, phone and its country code, the
     # walk-in date as the enquiry date, location, source, who referred them (architect / partner link), requirement,
     # who attended them, budget, notes, shortlist and every division wanted.

@@ -145,3 +145,67 @@ def test_live_walkins_and_dashboard_routes_leave_architect_visits_out():
     assert (k["walkins"], k["architect_visits"], k["with_architect"]) == (1, 1, 1)
     over = {x["key"]: x["value"] for x in c.get("/api/analytics/hub/overview?period=month", headers=ADMIN).json()["kpis"]}
     assert over["walkins"] == 1
+
+
+# ── The architect entered once (docs/VISITOR_TO_LEAD.md "Enter the architect once") ──────────────────────────────
+
+def test_a_lead_with_source_architect_takes_the_architect_as_its_reference():
+    c, db = _client()
+    r = c.post("/api/leads", headers=ADMIN, json={"date": "2026-11-21", "name": "ZZ Ravi", "first_name": "ZZ",
+                                                  "surname": "Ravi", "phone": "9000000031", "source": "Architect",
+                                                  "reference": "", "architect_id": "ar1", "architect_name": "Ar. Kiran"})
+    assert r.status_code == 200, r.text
+    lead = r.json()
+    assert (lead["reference"], lead["reference_type"], lead["reference_id"]) == ("Ar. Kiran", "architect", "ar1")
+    assert lead["architect_id"] == "ar1"
+    # Another company's architect is never linked: the Reference is still required then.
+    r2 = c.post("/api/leads", headers=ADMIN, json={"date": "2026-11-21", "name": "ZZ Ravi2", "phone": "9000000032",
+                                                   "source": "Architect", "reference": "", "architect_id": "arX",
+                                                   "architect_name": ""})
+    assert r2.status_code == 422
+
+
+def test_an_edit_that_picks_the_architect_fills_an_empty_reference():
+    c, db = _client()
+    asyncio.run(db.leads.insert_one({"id": "L2", "tenant_id": T, "name": "ZZ Old", "phone": "9000000033",
+                                     "date": "2026-11-01", "source": "Walk-in", "reference": "", "stage": "New"}))
+    e = c.put("/api/leads/L2", headers=ADMIN, json={"source": "Architect", "architect_id": "ar1",
+                                                    "architect_name": "Ar. Kiran"}).json()
+    assert e["reference"] == "Ar. Kiran" and e["reference_id"] == "ar1" and e["reference_type"] == "architect"
+
+
+def test_joining_an_open_lead_adds_a_referring_architect_who_did_not_come():
+    c, db = _client()
+    asyncio.run(db.leads.insert_one({"id": "L3", "tenant_id": T, "name": "ZZ Gita", "phone": "9000000034",
+                                     "date": "2026-11-01", "source": "Google", "reference": "Google", "stage": "New"}))
+    v = c.post("/api/visitors", headers=ADMIN, json={
+        "date": "2026-11-21", "name": "ZZ Gita", "phone": "9000000034", "reference": "Ar. Kiran",
+        "reference_id": "ar1"}).json()
+    out = c.post(f"/api/convert/visitor-to-lead/{v['id']}", headers=ADMIN).json()
+    assert out["id"] == "L3" and out["joined"] is True
+    stored = asyncio.run(db.leads.find_one({"id": "L3"}, {"_id": 0}))
+    assert stored["architect_id"] == "ar1" and not stored.get("architect_came")
+    assert stored["source"] == "Google" and stored["reference"] == "Google"
+
+
+def test_a_returning_customer_brings_their_last_architect_and_location():
+    c, db = _client()
+    asyncio.run(db.customers.insert_one({"id": "c2", "tenant_id": T, "name": "ZZ Latha", "phone": "9000000035"}))
+    asyncio.run(db.leads.insert_one({"id": "L4", "tenant_id": T, "name": "ZZ Latha", "phone": "9000000035",
+                                     "customer_id": "c2", "date": "2026-10-01", "source": "Architect",
+                                     "reference": "Ar. Kiran", "reference_type": "architect", "reference_id": "ar1",
+                                     "architect_id": "ar1", "architect_name": "Ar. Kiran", "location": "Kondapur"}))
+    asyncio.run(db.visitors.insert_one({"id": "V9", "tenant_id": T, "name": "ZZ Latha", "phone": "9000000035",
+                                        "customer_id": "c2", "date": "2026-09-01", "location": "Old place"}))
+    rows = c.get("/api/customers/search?q=ZZ%20Latha", headers=ADMIN).json()
+    recent = next(r for r in rows if r["id"] == "c2")["recent"]
+    assert recent["architect_id"] == "ar1" and recent["location"] == "Kondapur" and recent["reference_type"] == "architect"
+    # The other company's records never show.
+    assert all(r.get("tenant_id", T) == T for r in rows)
+
+
+def test_architect_fills_helper():
+    assert visitor_lead.architect_fills({}, {"reference_id": "ar1", "reference": "Ar. K"}) == \
+        {"architect_id": "ar1", "architect_name": "Ar. K"}
+    assert visitor_lead.architect_fills({"architect_id": "ar2"}, {"reference_id": "ar1"}) == {}
+    assert visitor_lead.architect_fills({}, {"reference_id": "ar1", "visit_kind": "architect"}) == {}

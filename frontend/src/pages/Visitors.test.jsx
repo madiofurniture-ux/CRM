@@ -1,0 +1,96 @@
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import Visitors from "./Visitors";
+import api from "@/lib/api";
+
+// The architect is entered once on Log Visitor: picking them as the Reference moves Source to Architect, and a
+// returning customer brings their last architect and location (docs/VISITOR_TO_LEAD.md "Enter the architect once").
+jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
+  formatApiError: (d) => (typeof d === "string" ? d : "") }));
+jest.mock("react-router-dom", () => ({ useNavigate: () => jest.fn() }), { virtual: true });
+jest.mock("@/components/Topbar", () => ({ onAdd, addLabel }) => (onAdd ? <button data-testid="topbar-add" onClick={onAdd}>{addLabel}</button> : null));
+jest.mock("@/components/guide/GuideProvider", () => ({ EmptyTip: () => null }));
+jest.mock("@/components/ColumnFilters", () => () => null);
+jest.mock("@/components/products/ProductModal", () => () => null);
+jest.mock("@/components/products/ShortlistPanel", () => () => null);
+jest.mock("@/components/RemarksEditor", () => ({ __esModule: true, default: () => null, toRemarksArray: (r) => r || [] }));
+jest.mock("@/components/DivisionPicker", () => ({ __esModule: true, default: () => null, divisionsOf: (r) => r.divisions || [] }));
+jest.mock("@/hooks/useWorkflow", () => ({ __esModule: true, default: () => ({ labels: ["New", "Qualified"], isKnownStage: () => true }),
+  stageErrorMessage: () => "" }));
+jest.mock("@/hooks/useColumnFilters", () => () => ({ apply: (r) => r }));
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1", name: "Desk" }, canDo: () => true }) }));
+global.IS_REACT_ACT_ENVIRONMENT = true;
+
+const ARCHITECTS = [{ id: "ar1", name: "Kiran", type: "Architect", firm: "KD" }];
+const DATA = {
+  "/visitors": [], "/leads": [], "/architects": ARCHITECTS, "/staff": [{ id: "u1", name: "Desk" }],
+  "/picklists": { lead_sources: { values: ["Walk-in", "Architect", "Google"] } },
+};
+let root;
+beforeEach(() => {
+  api.get.mockImplementation((url) => {
+    if (url.startsWith("/customers/search")) {
+      return Promise.resolve({ data: [{ id: "c9", name: "ZZ Latha Rao", phone: "9000000035",
+        recent: { location: "Kondapur", architect_id: "ar1", architect_name: "Kiran" } }] });
+    }
+    return Promise.resolve({ data: DATA[url.split("?")[0]] ?? [] });
+  });
+});
+afterEach(() => { if (root) act(() => root.unmount()); document.body.innerHTML = ""; root = undefined; jest.clearAllMocks(); });
+const $ = (s) => document.querySelector(s);
+const mount = async () => {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<Visitors />); });
+  await act(async () => {});
+  await act(async () => { $("[data-testid=topbar-add]").click(); });
+};
+const pickOption = async (testId, label) => {
+  await act(async () => { $(`[data-testid=${testId}]`).click(); });
+  const btn = [...$(`[data-testid=${testId}]`).parentElement.querySelectorAll("button")].find((b) => b.textContent.includes(label));
+  await act(async () => { btn.click(); });
+};
+
+test("picking the architect as Reference moves Source to Architect, and back when it's taken off", async () => {
+  await mount();
+  expect($("[data-testid=vf-source]").textContent).toContain("Walk-in");
+  await pickOption("vf-ref", "Ar. Kiran");
+  expect($("[data-testid=vf-source]").textContent).toContain("Architect");
+  // Clearing the architect (the x on the picker) puts the default back.
+  const clear = $("[data-testid=vf-ref] svg");
+  await act(async () => { clear.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+  expect($("[data-testid=vf-source]").textContent).toContain("Walk-in");
+});
+
+test("a returning customer brings their last architect and location", async () => {
+  jest.useFakeTimers();
+  try {
+    await mount();
+    const input = $("[data-testid=customer-resolver-input]");
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    await act(async () => { setter.call(input, "Latha"); input.dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => { jest.advanceTimersByTime(400); });
+    await act(async () => {});
+    await act(async () => { $("[data-testid=customer-resolver-c9]").click(); });
+  } finally { jest.useRealTimers(); }
+  expect($("[data-testid=vf-location]").value).toBe("Kondapur");
+  expect($("[data-testid=vf-ref]").textContent).toContain("Ar. Kiran");
+  expect($("[data-testid=vf-source]").textContent).toContain("Architect");
+  expect($("[data-testid=vf-ref-from-last]")).not.toBeNull();
+});
+
+test("Source Architect without the architect is not saved", async () => {
+  await mount();
+  await pickOption("vf-source", "Architect");
+  const set = (sel, v) => {
+    const el = $(sel);
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(el, v);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  await act(async () => { set("[data-testid=vf-first-name]", "ZZ Ravi"); set("[data-testid=vf-location]", "Kondapur"); });
+  await act(async () => { $("[data-testid=visitor-save]").click(); });
+  expect(api.post).not.toHaveBeenCalledWith("/visitors", expect.anything());
+  expect(require("sonner").toast.error).toHaveBeenCalledWith("Pick the architect in Reference (Architect)");
+});
