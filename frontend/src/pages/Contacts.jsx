@@ -347,7 +347,8 @@ function LinkExisting({ onDone }) {
     setBusy(true);
     try {
       const { data } = await api.post("/contacts-backfill");
-      toast.success(`${data.created} contact${data.created === 1 ? "" : "s"} made, ${data.linked} record${data.linked === 1 ? "" : "s"} linked`);
+      toast.success(`${data.created} contact${data.created === 1 ? "" : "s"} made, ${data.linked} record${data.linked === 1 ? "" : "s"} linked`
+        + (data.visitors_linked ? `, ${data.visitors_linked} walk-in${data.visitors_linked === 1 ? "" : "s"} linked` : ""));
       setPreview(null);
       onDone();
     } catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't link them"); }
@@ -364,7 +365,8 @@ function LinkExisting({ onDone }) {
         <>
           <p>
             <b>{preview.create}</b> new card{preview.create === 1 ? "" : "s"} for <b>{preview.link}</b> customer / architect record{preview.link === 1 ? "" : "s"}
-            {preview.both ? <>, of which <b>{preview.both}</b> {preview.both === 1 ? "person is" : "people are"} both a customer and an architect (same number)</> : null}.
+            {preview.both ? <>, of which <b>{preview.both}</b> {preview.both === 1 ? "person is" : "people are"} both a customer and an architect (same number)</> : null}
+            {preview.visitors ? <>; <b data-testid="contacts-backfill-visitors">{preview.visitors}</b> walk-in{preview.visitors === 1 ? "" : "s"} to link to their card</> : null}.
             Only exact phone matches are joined; nothing else changes.
           </p>
           {preview.check?.length > 0 && (
@@ -373,7 +375,7 @@ function LinkExisting({ onDone }) {
             </div>
           )}
           <div className="flex gap-2">
-            <button className="btn-primary text-sm" onClick={apply} disabled={busy || (!preview.create && !preview.link)} data-testid="contacts-backfill-apply">{busy ? "Linking…" : "Link them"}</button>
+            <button className="btn-primary text-sm" onClick={apply} disabled={busy || (!preview.create && !preview.link && !preview.visitors)} data-testid="contacts-backfill-apply">{busy ? "Linking…" : "Link them"}</button>
             <button className="btn-ghost text-sm" onClick={() => setPreview(null)}>Cancel</button>
           </div>
         </>

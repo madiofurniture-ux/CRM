@@ -118,7 +118,7 @@ def test_backfill_links_existing_people_by_exact_phone_once(world):
         {"id": "r1", "tenant_id": T, "name": "ZZ Old Customer", "phone": "+91 90000 00108", "firm": "ZZ F", "created_at": "1"},
         {"id": "r2", "tenant_id": T, "name": "ZZ No Phone Arch", "phone": "", "created_at": "2"}]))
     preview = c.get("/api/contacts-backfill", headers=hdr()).json()
-    assert preview == {"create": 3, "link": 4, "both": 1, "check": []}
+    assert preview == {"create": 3, "link": 4, "both": 1, "visitors": 0, "check": []}
     assert run(db.contacts.count_documents({})) == 0                       # a preview writes nothing
     assert c.post("/api/contacts-backfill", headers=hdr()).json()["created"] == 3
     card = run(db.contacts.find_one({"id": "c1"}, {"_id": 0}))

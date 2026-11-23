@@ -67,7 +67,7 @@ export default function Visitors() {
   const [archDraft, setArchDraft] = useState(null);
   const [savingArch, setSavingArch] = useState(false);
   const { values: pick } = usePicklists();
-  const { user } = useAuth();
+  const { user, canAccess } = useAuth();
   const empty = {
     date: todayIST(), name: "", first_name: "", surname: "", customer_type: "Male", location: "",
     source: "Walk-in", reference: "", reference_id: "", phone: "", phone_country_code: "+91", requirement: "",
@@ -346,6 +346,11 @@ export default function Visitors() {
                       {isArchVisit(v) && (
                         <span className="ml-1.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 uppercase tracking-wider"
                               title="An architect who came to the store on their own" data-testid={`visitor-arch-visit-${v.id}`}>Architect visit</span>
+                      )}
+                      {v.contact_id && canAccess(["customers", "architects"]) && (
+                        <button type="button" onClick={() => navigate(`/contacts/${v.contact_id}`)} title="Open this person's contact card"
+                                className="ml-1.5 text-[10px] font-normal text-[var(--brand)] hover:underline"
+                                data-testid={`visitor-contact-${v.id}`}>Contact →</button>
                       )}
                       {(v.shortlist || []).length > 0 && (
                         <button type="button" onClick={() => setShortlistOf(v)} title="Products shortlisted from the Virtual Catalogue"

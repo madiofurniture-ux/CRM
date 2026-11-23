@@ -19,7 +19,7 @@ jest.mock("@/hooks/useWorkflow", () => ({ __esModule: true, default: () => ({ la
   stageErrorMessage: () => "" }));
 jest.mock("@/hooks/useColumnFilters", () => () => ({ apply: (r) => r }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
-jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1", name: "Desk" }, canDo: () => true }) }));
+jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1", name: "Desk" }, canDo: () => true, canAccess: () => true }) }));
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
 const ARCHITECTS = [{ id: "ar1", name: "Kiran", type: "Architect", firm: "KD" }];
