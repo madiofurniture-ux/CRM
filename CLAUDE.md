@@ -249,6 +249,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   pops them up on any screen (snooze/dismiss kept per browser; optional
   desktop notifications).
 
+- Credit notes (`docs/CREDIT_NOTES.md`, `backend/credit_notes.py`, Invoices → ↶): against a Sent / Paid invoice, CN/FY/NNNN; returned pieces
+  back on the shelf (`Return`, `ref_credit_note_id`), invoice `credited` (balance = total − credited − paid), the order's `value` /
+  `tax_total` lowered; refund due paid back as a Refund payment, which now takes money off the order (`sale_paid_applied`). Issued
+  invoices are locked (`_refuse_issued_invoice_change`). Recycle bin (`docs/RECYCLE_BIN.md`, `/admin/recycle-bin`): `make_crud` and
+  payment deletes keep a copy (`recycle_bin`, admin restore); issued invoices, busy orders and converted quotes can't be deleted.
 - Delivery Challans (`docs/DELIVERY_CHALLANS.md`): against a sales order, quantities only, partial deliveries
   (pending = ordered − on open challans); Draft → Dispatched (vehicle/driver, share link for WhatsApp,
   `GET /api/public/delivery-challans/{token}`) → Delivered (received by, signed-copy photo); stock is NOT moved

@@ -65,6 +65,27 @@ on-premises copy too.
 Without the secrets the job does nothing and stays green, so it is safe to merge before the setup. Scheduled
 workflows only run from `main`: it starts after the release that carries it is merged.
 
+### Why the backups stopped (22 Nov 2026) and how they restart
+
+From 22 Nov every workflow failed within seconds, the backup included (last good backup: 21 Nov, 07:14 IST). The
+cause was the **keep-backend-alive** workflow: it pinged the API every 10 minutes, and on a private repository each
+run is billed as at least one minute, about 4,300 minutes a month against the 2,000 free. Its schedule is now off,
+so a month's use is roughly the backup (≈ 60) plus "backend tests" on each push.
+
+To restart, the owner:
+
+1. **Keeps the API awake another way** (else the first click after 15 idle minutes waits 30–60 s again). Either:
+   * a free outside pinger: cron-job.org or UptimeRobot, a check every 10 minutes on
+     `https://madio-crm-api.onrender.com/api/` (no sign-in, nothing secret); or
+   * Render → `madio-crm-api` → Settings → Instance type → **Starter** (paid; never sleeps, also faster,
+     `docs/PERFORMANCE.md`). Then no pinger is needed.
+2. **Gets this month's Actions minutes back**: GitHub → Settings → Billing and plans → set a small spending limit
+   for Actions (a dollar or two covers the rest of the month), or wait for the monthly reset.
+3. Actions → **database backup** → *Run workflow*, and check the new file in SharePoint `CRM Backups/madio/db/`.
+
+Until then a backup can be taken by hand on any PC with the read-only `crm_backup` connection string
+(`python tools/db_backup.py backup …`, "What the tool does" above).
+
 ### Owner setup (once, about 15 minutes)
 
 1. **Atlas → Database Access → Add user** `crm_backup`, built-in role **read** on `madio_crm` only (it cannot

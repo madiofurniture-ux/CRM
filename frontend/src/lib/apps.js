@@ -22,7 +22,7 @@ export const APPS = [
   { id: "insights", label: "Insights", blurb: "Analytics and reports", color: "#5867E8",
     tabs: ["dashboard", "sales-dashboard", "analytics", "sales-tracker", "alerts", "reports", "executive", "record-chain"] },
   { id: "admin", label: "Setup", blurb: "Users, workflows and data", color: "#706E6B",
-    tabs: ["roles", "workflows", "flows", "forms", "data-centre", "audit-trail", "go-live", "staff-import", "data-check"] },
+    tabs: ["roles", "workflows", "flows", "forms", "data-centre", "audit-trail", "go-live", "staff-import", "data-check", "recycle-bin"] },
 ];
 
 // Object icon tiles, as Lightning colours each object type.
@@ -40,7 +40,7 @@ export const OBJECT_COLOR = {
   attendance: "#C98A1B", payroll: "#C98A1B", discussions: "#C98A1B",
   roles: "#706E6B", workflows: "#706E6B", flows: "#706E6B", forms: "#706E6B", "data-centre": "#706E6B", "audit-trail": "#706E6B",
   "go-live": "#706E6B",
-  "data-check": "#706E6B", "start-here": "#0B827C",
+  "data-check": "#706E6B", "recycle-bin": "#706E6B", "start-here": "#0B827C",
 };
 
 export const NAV_BY_ID = Object.fromEntries(NAV.map((n) => [n.id, n]));

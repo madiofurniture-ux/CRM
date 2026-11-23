@@ -344,9 +344,11 @@ export default function Quotes() {
 
   const remove = async (id) => {
     if (!window.confirm("Delete this quotation?")) return;
-    await api.delete(`/quotes/${id}`);
-    toast.success("Deleted");
-    loadData();
+    try {
+      await api.delete(`/quotes/${id}`);
+      toast.success("Deleted");
+      loadData();
+    } catch (e) { toast.error(e?.response?.data?.detail || "Couldn't delete the quotation"); }
   };
 
   const total = filtered.reduce((a, b) => a + (b.value || 0), 0);

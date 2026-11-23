@@ -807,6 +807,8 @@ LIST_ORDER = {
     "calls": [("date", -1)],
     "quotes": [("date", -1), ("quote_no", -1)],
     "sales": [("date", -1), ("sale_no", -1)],
+    "credit_notes": [("date", -1), ("credit_note_no", -1)],
+    "recycle_bin": [("deleted_at", -1)],
     "invoices": [("date", -1), ("invoice_no", -1)],
     "purchase_orders": [("date", -1), ("po_no", -1)],
     "manufacturer_orders": [("date", -1), ("order_code", -1)],
@@ -1145,10 +1147,12 @@ def is_interstate(place_of_supply: Any, home_state: Any) -> bool:
     return bool(pos and home and pos != home)
 
 
-def invoice_payment_state(total: Any, paid: Any, status: Any) -> dict:
+def invoice_payment_state(total: Any, paid: Any, status: Any, credited: Any = 0) -> dict:
     """paid/balance/status from the money actually received. Paid is never a
-    typed-in status: it follows the balance, and a cancelled invoice stays so."""
-    t, p = money(total), max(0.0, money(paid))
+    typed-in status: it follows the balance, and a cancelled invoice stays so.
+    `credited` is what its credit notes took off (docs/CREDIT_NOTES.md): the
+    customer owes the total less that."""
+    t, p = max(0.0, money(total) - money(credited)), max(0.0, money(paid))
     p = min(p, t) if t > 0 else p
     balance = round(max(0.0, t - p), 2)
     st = str(status or "Draft")

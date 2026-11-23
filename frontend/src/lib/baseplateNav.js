@@ -103,6 +103,7 @@ export const ALL_BASEPLATE_SUBNAV = {
     { code: "CX", label: "Custom Fields", to: "/admin/custom-fields", page: "custom-fields", adminOnly: true },
     { code: "RP2", label: "Roles & Permissions", to: "/admin/roles-permissions", page: "roles-permissions", adminOnly: true },
     { code: "AU", label: "Audit Trail", to: "/audit", page: "audit-trail", adminOnly: true },
+    { code: "RB", label: "Recycle bin", to: "/admin/recycle-bin", page: "audit-trail", adminOnly: true },
     { code: "RC", label: "Record Chain", to: "/record-chain", page: "record-chain" },
     { code: "TB", label: "Discussion Board", to: "/discussions", page: "discussions" },
   ],

@@ -177,7 +177,8 @@ def test_queue_collect_and_report_marks_an_invoice_as_in_tally():
         assert listing["counts"] == {"sent": 2} and all("xml" not in i for i in listing["items"])
         again = await server.tally_outbox_queue({"kind": "invoice", "ids": [inv["id"]]}, user=ADMIN)
         assert again["counts"] == {"unchanged": 1}
-        await _route("/api/invoices/{item_id}", "PUT")(item_id=inv["id"], payload={"line_items": [line(rate=120000)]}, user=ADMIN)
+        # An issued invoice's lines are locked (docs/CREDIT_NOTES.md); its notes still change, and feed the narration.
+        await _route("/api/invoices/{item_id}", "PUT")(item_id=inv["id"], payload={"notes": "Delivered 6 Oct"}, user=ADMIN)
         changed = await server.tally_outbox_queue({"kind": "invoice", "ids": [inv["id"]]}, user=ADMIN)
         assert changed["counts"] == {"queued": 1}
         nxt = (await server.tally_outbox_collect(limit=50, x_tally_key=k))["items"]
