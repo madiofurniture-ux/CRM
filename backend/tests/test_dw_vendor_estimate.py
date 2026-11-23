@@ -366,3 +366,71 @@ def test_procurement_vendor_quote_becomes_the_lines_mfg_rates():
 def test_supplier_name_follows_the_view_supplier_names_rule():
     assert server._rfq_vendor_label({"vendor_name": "AlDoor", "vendor_code": "V-001"}, MANAGER) in ("V-001", "AlDoor")
     assert server._rfq_vendor_label({"vendor_name": "AlDoor", "vendor_code": "V-001"}, ADMIN) == "AlDoor"
+
+
+# ── a window schedule in feet, some openings priced per piece ─────────────
+def window_schedule() -> bytes:
+    """A site's window list as MADIO gets it: sizes in feet (inches beside them as formulas), a "Rate Basis" column
+    (Per Sq.Ft. / Per Piece) before the rate, per-unit and total area as formulas with no saved values, and the
+    specification under the table."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["S.No.", "Location", "Item", "Width (ft)", "Height (ft)", "Width (in)", "Height (in)", "Qty",
+               "Area / Unit (sq.ft.)", "Total Area (sq.ft.)", "Rate Basis", "Rate (₹)", "Amount (₹)", "GST 18% (₹)"])
+    data = [("Living Room", "French Door", 83 / 12, 80 / 12, 1, "Per Sq.Ft.", 1000),
+            ("Pooja Room", "Ventilator", 2, 2, 1, "Per Piece", 5000),
+            ("Kitchen", "Window", 3, 3, 2, "Per Sq.Ft.", 1500)]
+    for i, (loc, item, w, h, q, basis, rate) in enumerate(data, start=2):
+        ws.append([i - 1, loc, item, w, h, f"=D{i}*12", f"=E{i}*12", q, f"=D{i}*E{i}", f"=I{i}*H{i}", basis, rate,
+                   f"=J{i}*L{i}", f"=M{i}*18%"])
+    ws.append([None] * 9 + ["=SUM(J2:J4)", "TOTAL", None, "=SUM(M2:M4)"])
+    ws.append(["Specification", "25 MM Economy Series with Mosquito Mesh, 5 MM Clear Toughened Glass"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def test_reads_a_window_schedule_in_feet_with_per_piece_openings():
+    est = dwest.read_estimate(window_schedule(), "schedule.xlsx")
+    door, vent, win = est["rows"]
+    # "Rate Basis" is not the rate: the numbers are in "Rate (₹)". Feet become millimetres.
+    assert (door["description"], door["location"], door["rate"]) == ("French Door", "Living Room", 1000)
+    assert (door["w"], door["h"]) == (2108, 2032)
+    assert (win["w"], win["h"], win["qty"], win["rate"]) == (914, 914, 2, 1500)
+    # Per piece: ₹5,000 for one 2' × 2' opening = ₹5,000 ÷ MADIO's sft of that opening.
+    assert vent["piece_rate"] == 5000 and vent["basic"] == 5000
+    assert vent["rate"] == round(5000 / (610 * 610 / 90000), 4)
+    assert est["specification"].startswith("25 MM Economy Series")
+    assert est["vendor_name"] == ""                                     # a heading cell is not a vendor
+    assert "piece_rate" not in door
+
+
+def test_feet_and_inches_in_one_cell_are_read_whole():
+    wb = openpyxl.load_workbook(io.BytesIO(window_schedule()))
+    ws = wb.active
+    ws["D2"], ws["E2"], ws["D3"] = "6'11\"", "6' 8\"", "2'"
+    buf = io.BytesIO()
+    wb.save(buf)
+    door, vent, _ = dwest.read_estimate(buf.getvalue())["rows"]
+    assert (door["w"], door["h"]) == (2108, 2032)        # not 6 ft = 1829 mm
+    assert vent["w"] == 610
+
+
+def test_window_schedule_lines_keep_rooms_spec_and_the_piece_price_times_markup():
+    async def go():
+        await _quote()
+        est = dwest.read_estimate(window_schedule())
+        res = await server.quote_vendor_estimate_apply(
+            "q1", {"estimate": est, "row_ids": [r["id"] for r in est["rows"]], "markup": 1.6}, user=MANAGER)
+        assert len(res["lines"]) == 3
+        door, vent, win = await _lines()
+        assert [door["group"], vent["group"], win["group"]] == ["Living Room", "Pooja Room", "Kitchen"]
+        assert door["specs"]["pattern"].startswith("25 MM Economy Series")
+        assert door["rate"] == 1600 and win["rate"] == 2400
+        ws = await server.quote_workspace("q1", user=MANAGER)
+        by_id = {l["id"]: l for l in ws["lines"]}
+        assert abs(by_id[vent["id"]]["amount"] - 5000 * 1.6) < 1          # the piece price × markup
+        costing = await server._quote_costing("q1", MANAGER)
+        kept = costing["estimates"][0]
+        assert kept["specification"].startswith("25 MM") and kept["rows"][1]["piece_rate"] == 5000
+    run(go())

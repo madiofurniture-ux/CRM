@@ -122,33 +122,65 @@ def _label_value(rows: list[list], label: re.Pattern) -> tuple[Optional[float], 
     return None, "mm"
 
 
+_HEAD = {
+    # Checked in this order for each heading; the first that fits takes the column.
+    "basis": re.compile(r".*\bbasis\b.*|\s*(uom|unit of (measure|rate)|per)\s*", re.I),
+    "option": re.compile(r"(option|s\.?\s*no\.?|sl\.?\s*no\.?|#|item\s*no\.?)", re.I),
+    "location": re.compile(r"\s*(location|room|space|floor)\b.*", re.I),
+    "rate": re.compile(r".*\brate\b.*", re.I),
+    "area": re.compile(r".*\b(area|sft|sq\.?\s*ft).*", re.I),
+    "total": re.compile(r".*(incl\.?|including|with)\s*gst.*|.*\btotal\b.*", re.I),
+    "basic": re.compile(r".*\b(basic|amount)\b(?!.*gst).*", re.I),
+    "qty": re.compile(r"\s*(qty|quantity|nos\.?|no\.? of units)\b.*", re.I),
+    "width": re.compile(r"\s*(w|width)\b.*", re.I),
+    "height": re.compile(r"\s*(h|height)\b.*", re.I),
+    "description": re.compile(r".*(description|product|item|typology|particulars).*", re.I),
+}
+_UNIT_IN_HEAD = re.compile(r"\(\s*(mm|cm|m|in|inch|inches|ft|feet)\s*\)|\b(mm|cm|in|inch|inches|ft|feet)\b", re.I)
+_FEET_INCHES = re.compile(r"(\d+(?:\.\d+)?)\s*['’′]\s*(?:(\d+(?:\.\d+)?)\s*(?:\"|”|″|''|in)?)?")
+_PER_PIECE = re.compile(r"\s*(per\s*)?(piece|pc|pcs|no|nos|unit|each|set)\.?\s*", re.I)
+
+
+def _head_unit(text: str) -> str:
+    """The unit a size column states in its heading ("Width (ft)"); millimetres when it says none."""
+    m = _UNIT_IN_HEAD.search(text or "")
+    unit = (m.group(1) or m.group(2)).lower() if m else "mm"
+    return unit if unit in MM_PER_UNIT else "mm"
+
+
 def _header(rows: list[list]) -> tuple[int, dict]:
-    """The price table's heading row and which column holds what."""
-    want = {
-        "option": re.compile(r"(option|s\.?\s*no\.?|sl\.?\s*no\.?|#|item\s*no\.?)", re.I),
-        "description": re.compile(r".*(description|product|item|typology|particulars).*", re.I),
-        "width": re.compile(r"\s*(w|width)\b.*", re.I),
-        "height": re.compile(r"\s*(h|height)\b.*", re.I),
-        "qty": re.compile(r"\s*(qty|quantity|nos\.?|no\.? of units)\b.*", re.I),
-        "area": re.compile(r".*\b(area|sft|sq\.?\s*ft).*", re.I),
-        "rate": re.compile(r".*\brate\b.*", re.I),
-        "basic": re.compile(r".*\b(basic|amount)\b(?!.*gst).*", re.I),
-        "total": re.compile(r".*(incl\.?|including|with)\s*gst.*|.*\btotal\b.*", re.I),
-    }
+    """The price table's heading row and which column holds what (plus `width_unit` / `height_unit` and
+    `area_each` when the area column is per piece, "Area / Unit"). Of several rate columns ("Rate Basis", "Rate (₹)")
+    the first holding numbers is the rate; the basis column says whether a row is priced per sq. ft or per piece."""
     for r, row in enumerate(rows):
         texts = [_text(c) if isinstance(c, str) else "" for c in row]
-        if not any(want["rate"].fullmatch(t) for t in texts) or not any(want["description"].fullmatch(t) for t in texts):
+        if not any(_HEAD["rate"].fullmatch(t) for t in texts) or not any(_HEAD["description"].fullmatch(t) for t in texts):
             continue
         cols: dict = {}
+        rate_cols: list = []
         for c, t in enumerate(texts):
             if not t:
                 continue
-            for key in ("rate", "total", "area", "basic", "qty", "width", "height", "option", "description"):
-                if key not in cols and want[key].fullmatch(t):
-                    if key == "description" and want["rate"].fullmatch(t):
-                        continue
+            for key, pat in _HEAD.items():
+                if not pat.fullmatch(t):
+                    continue
+                if key == "rate":
+                    rate_cols.append(c)
+                elif key == "area" and re.search(r"\b(unit|each|per)\b", t, re.I):
+                    cols.setdefault("area_each", c)
+                elif key == "description" and "description" in cols and not re.search(r"description", t, re.I):
+                    pass
+                elif key == "description" and re.search(r"description", t, re.I):
+                    cols["description"] = c                     # "Description" wins over "Item" / "Product"
+                elif key not in cols:
                     cols[key] = c
-                    break
+                    if key in ("width", "height"):
+                        cols[f"{key}_unit"] = _head_unit(t)
+                break
+        body = [b for b in rows[r + 1:r + 30] if any(x not in (None, "") for x in b)]
+        numeric = [c for c in rate_cols if any(c < len(b) and isinstance(b[c], (int, float)) for b in body)]
+        if numeric or rate_cols:
+            cols["rate"] = (numeric or rate_cols)[0]
         return r, cols
     raise ValueError("No price table found: the sheet needs a heading row with a description and a rate column")
 
@@ -178,6 +210,17 @@ def read_estimate(data: bytes, file_name: str = "") -> dict:
         c = cols.get(key)
         return row[c] if c is not None and c < len(row) else None
 
+    def size_mm(row, key, overall):
+        raw = cell(row, key)
+        # 6'11" (feet and inches written in one cell) is unambiguous whatever the heading says.
+        m = _FEET_INCHES.fullmatch(_text(raw)) if isinstance(raw, str) else None
+        if m:
+            return round((float(m.group(1)) * 12 + float(m.group(2) or 0)) * 25.4)
+        n = _num(raw)
+        unit = cols.get(f"{key}_unit", "mm")
+        # Feet / inches become whole millimetres, as sizes are written on a quotation (6'11" = 2108 mm).
+        return (n if unit == "mm" else round(n * MM_PER_UNIT[unit])) if n else overall
+
     out_rows = []
     for row in rows[head + 1:]:
         desc = _text(cell(row, "description"))
@@ -188,18 +231,33 @@ def read_estimate(data: bytes, file_name: str = "") -> dict:
             continue
         if not desc or rate is None or rate <= 0:
             continue
-        w = _num(cell(row, "width")) or width_mm
-        h = _num(cell(row, "height")) or height_mm
+        w = size_mm(row, "width", width_mm)
+        h = size_mm(row, "height", height_mm)
         qty = _num(cell(row, "qty")) or 1.0
+        location = _text(cell(row, "location"))[:80]
+        per_piece = bool(_PER_PIECE.fullmatch(_text(cell(row, "basis"))))
         area = _num(cell(row, "area"))
+        each = _num(cell(row, "area_each"))
+        if not (area and area > 0) and each and each > 0:
+            area = each * qty
         vendor_sft = round(area if area and area > 0 else (w * h / VENDOR_MM2_PER_SFT * qty if w and h else 0), 2)
         option = _text(cell(row, "option")) or str(len(out_rows) + 1)
-        out_rows.append({
+        item = {
             "id": uuid.uuid4().hex[:10], "option": option[:20], "description": desc[:600],
             "w": round(w or 0, 1), "h": round(h or 0, 1), "qty": round(qty, 3),
             "rate": round(rate, 2), "vendor_sft": vendor_sft,
-            "basic": round(vendor_sft * rate, 2) if vendor_sft else round(rate * qty, 2),
-        })
+            "basic": round(rate * qty, 2) if per_piece else
+            (round(vendor_sft * rate, 2) if vendor_sft else round(rate * qty, 2)),
+        }
+        if location:
+            item["location"] = location
+        if per_piece:
+            # Priced per piece: the line still bills by MADIO's sft (W × H / 90,000), so the piece price becomes the
+            # MFG rate per sft of one opening, and MFG × markup × sft gives back the piece price × markup.
+            item["piece_rate"] = item["rate"]
+            sft_each = (w * h / lc.MM_PER_SFT) if w and h else 0
+            item["rate"] = round(rate / sft_each, 4) if sft_each else 0.0
+        out_rows.append(item)
         if len(out_rows) >= MAX_ROWS:
             break
     if not out_rows:
@@ -223,14 +281,22 @@ def read_estimate(data: bytes, file_name: str = "") -> dict:
         cells = [_text(c) for c in row if c is not None and not str(c).startswith("=")]
         if cells and re.match(r"(transport|lifting|loading|unloading|installation)", cells[0], re.I):
             notes.append(" — ".join(c for c in cells if c))
-    first = next((t for t in texts if t), "")
+    above = [_text(c) for row in rows[:head] for c in row if isinstance(c, str) and not str(c).startswith("=")]
+    first = next((t for t in above if t), "")
     vendor = re.sub(r"[™®©]", "", first).split("|")[0].strip()[:80]
+    # "Specification | 25 MM Economy Series …" under the table: it describes every opening.
+    spec = ""
+    for row in rows[head + 1:]:
+        cells = [c for c in row if c not in (None, "")]
+        if len(cells) >= 2 and isinstance(cells[0], str) and re.fullmatch(r"specifications?\s*:?", _text(cells[0]), re.I):
+            spec = _text(cells[1])[:300]
+            break
     return {
         "vendor_name": vendor, "file_name": str(file_name or "")[:200],
         "width_mm": width_mm, "height_mm": height_mm,
         "gst_pct": round(gst, 2) if gst is not None else 18.0,
         "alternatives": any(_ALTERNATIVE.search(t) for t in texts),
-        "rows": out_rows, "notes": notes[:30],
+        "rows": out_rows, "notes": notes[:30], "specification": spec,
     }
 
 
@@ -246,12 +312,15 @@ def customer_description(text: str, vendor_name: str = "") -> str:
 
 
 def quote_lines(rows: list[dict], *, quote_id: str, version: int, markup: float, vendor_name: str = "",
-                group: str = "", estimate_id: str = "", groups_by_option: bool = False) -> list[dict]:
+                group: str = "", estimate_id: str = "", groups_by_option: bool = False,
+                specification: str = "") -> list[dict]:
     """New quotation lines from the estimate rows someone ticked: millimetre lines with the vendor's rate as the
-    MFG ₹/sft (`cost_rate`), priced at MFG × markup (a row's own `markup` first) by the server (`rate_auto`)."""
+    MFG ₹/sft (`cost_rate`), priced at MFG × markup (a row's own `markup` first) by the server (`rate_auto`).
+    A row's `location` (the sheet's room column) is its group unless a group is given; the sheet's specification
+    goes in each line's pattern."""
     lines = []
     for r in rows:
-        cost = round(lc.money(r.get("rate")), 2)
+        cost = round(lc.money(r.get("rate")), 4 if r.get("piece_rate") else 2)
         if cost <= 0:
             continue
         own = lc.money(r.get("markup"))
@@ -262,8 +331,9 @@ def quote_lines(rows: list[dict], *, quote_id: str, version: int, markup: float,
             "dim_unit": "mm", "w": lc.money(r.get("w")), "h": lc.money(r.get("h")),
             "qty": lc.money(r.get("qty")) or 1, "cost_rate": cost, "rate_auto": True,
             "markup": own or None, "rate": lc.markup_rate(cost, factor),
-            "group": (f"Option {r.get('option')}" if groups_by_option else group or ""),
-            "estimate_id": estimate_id, "specs": {},
+            "group": (f"Option {r.get('option')}" if groups_by_option else group or str(r.get("location") or "")[:80]),
+            "estimate_id": estimate_id,
+            "specs": {"pattern": customer_description(specification, vendor_name)[:200]} if specification else {},
         }
         lines.append(line)
     return lines
