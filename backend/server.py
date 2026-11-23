@@ -17507,11 +17507,28 @@ async def _customers_recent(ids: list, user: dict) -> dict:
         if cid and (cid not in found or day > found[cid][0]):
             found[cid] = (day, rec)
 
-    q = {"customer_id": {"$in": ids}}
-    if await _may_view_module("leads", user):
-        rows = await db.leads.find(tenancy.scope(q, "leads", user), {
+    async def roles_for(module: str):
+        try:
+            return await _require_permission(module, "view", user)
+        except HTTPException:
+            return None
+
+    # Only records the person could open on the list (own / team scope, Role divisions), and each customer's newest
+    # one (date, then created), however long their history is.
+    newest = [("date", -1), ("created_at", -1)]
+
+    async def latest(coll: str, base: dict, projection: dict) -> list:
+        out = []
+        for cid in ids:
+            out += await db[coll].find({**base, "customer_id": cid}, projection).sort(newest).limit(1).to_list(1)
+        return out
+
+    lead_roles = await roles_for("leads")
+    if lead_roles is not None:
+        lq = await _in_scope(tenancy.scope({}, "leads", user), user, lead_roles, "leads", "assigned_to")
+        rows = await latest("leads", lq, {
             "_id": 0, "customer_id": 1, "date": 1, "created_at": 1, "location": 1, "source": 1, "reference": 1,
-            "reference_type": 1, "reference_id": 1, "architect_id": 1, "architect_name": 1}).to_list(500)
+            "reference_type": 1, "reference_id": 1, "architect_id": 1, "architect_name": 1})
         for r in rows:
             arch_id = str(r.get("architect_id") or "") or (str(r.get("reference_id") or "")
                                                           if r.get("reference_type") == "architect" else "")
@@ -17520,10 +17537,13 @@ async def _customers_recent(ids: list, user: dict) -> dict:
                 "location": r.get("location") or "", "source": r.get("source") or "",
                 "reference": r.get("reference") or "", "reference_type": r.get("reference_type") or "",
                 "reference_id": r.get("reference_id") or "", "architect_id": arch_id, "architect_name": arch_name})
-    if await _may_view_module("visitors", user):
-        rows = await db.visitors.find(tenancy.scope({**q, "visit_kind": {"$ne": "architect"}}, "visitors", user), {
+    visitor_roles = await roles_for("visitors")
+    if visitor_roles is not None:
+        vq = _merge_visibility(tenancy.scope({"visit_kind": {"$ne": "architect"}}, "visitors", user),
+                               _division_clause(user, visitor_roles, "visitors"))
+        rows = await latest("visitors", vq, {
             "_id": 0, "customer_id": 1, "date": 1, "created_at": 1, "location": 1, "source": 1, "reference": 1,
-            "reference_id": 1, "referred_by": 1}).to_list(500)
+            "reference_id": 1, "referred_by": 1})
         for r in rows:
             rid = str(r.get("reference_id") or "")
             ref = {"reference": r.get("reference") or "", "reference_type": "architect", "reference_id": rid} if rid else (
