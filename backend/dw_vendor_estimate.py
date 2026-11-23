@@ -137,6 +137,7 @@ _HEAD = {
     "description": re.compile(r".*(description|product|item|typology|particulars).*", re.I),
 }
 _UNIT_IN_HEAD = re.compile(r"\(\s*(mm|cm|m|in|inch|inches|ft|feet)\s*\)|\b(mm|cm|in|inch|inches|ft|feet)\b", re.I)
+_FEET_INCHES = re.compile(r"(\d+(?:\.\d+)?)\s*['’′]\s*(?:(\d+(?:\.\d+)?)\s*(?:\"|”|″|''|in)?)?")
 _PER_PIECE = re.compile(r"\s*(per\s*)?(piece|pc|pcs|no|nos|unit|each|set)\.?\s*", re.I)
 
 
@@ -210,7 +211,12 @@ def read_estimate(data: bytes, file_name: str = "") -> dict:
         return row[c] if c is not None and c < len(row) else None
 
     def size_mm(row, key, overall):
-        n = _num(cell(row, key))
+        raw = cell(row, key)
+        # 6'11" (feet and inches written in one cell) is unambiguous whatever the heading says.
+        m = _FEET_INCHES.fullmatch(_text(raw)) if isinstance(raw, str) else None
+        if m:
+            return round((float(m.group(1)) * 12 + float(m.group(2) or 0)) * 25.4)
+        n = _num(raw)
         unit = cols.get(f"{key}_unit", "mm")
         # Feet / inches become whole millimetres, as sizes are written on a quotation (6'11" = 2108 mm).
         return (n if unit == "mm" else round(n * MM_PER_UNIT[unit])) if n else overall

@@ -405,6 +405,17 @@ def test_reads_a_window_schedule_in_feet_with_per_piece_openings():
     assert "piece_rate" not in door
 
 
+def test_feet_and_inches_in_one_cell_are_read_whole():
+    wb = openpyxl.load_workbook(io.BytesIO(window_schedule()))
+    ws = wb.active
+    ws["D2"], ws["E2"], ws["D3"] = "6'11\"", "6' 8\"", "2'"
+    buf = io.BytesIO()
+    wb.save(buf)
+    door, vent, _ = dwest.read_estimate(buf.getvalue())["rows"]
+    assert (door["w"], door["h"]) == (2108, 2032)        # not 6 ft = 1829 mm
+    assert vent["w"] == 610
+
+
 def test_window_schedule_lines_keep_rooms_spec_and_the_piece_price_times_markup():
     async def go():
         await _quote()
