@@ -401,3 +401,20 @@ def test_tenant_isolation_on_quote_builder_endpoints():
         with pytest.raises(HTTPException):
             await server.quote_pdf("q_globex", user=ADMIN)
     asyncio.run(run())
+
+
+def test_new_quote_must_say_who_it_is_for():
+    """Quote Builder used to create a quotation named "New Customer" before anyone was chosen; leaving the screen
+    then left a placeholder quotation behind. A new quotation now needs a customer, project, lead or name."""
+    async def run():
+        for name in ("", "  ", "New Customer", "new  customer"):
+            with pytest.raises(HTTPException) as exc:
+                await server.normalize_quote_template({"customer": name, "template_id": "x"}, existing=None, user=ADMIN)
+            assert exc.value.status_code == 400
+        # A linked customer / project / lead, or a real name (a name-only quote) is fine.
+        for doc in ({"customer": "", "customer_id": "c1"}, {"customer": "", "project_id": "p1"},
+                    {"customer": "New Customer", "lead_id": "l1"}, {"customer": "Ramesh Kumar"}):
+            await server.normalize_quote_template(dict(doc), existing=None, user=ADMIN)
+        # Editing an older placeholder quotation is never refused.
+        await server.normalize_quote_template({"customer": "New Customer"}, existing={"id": "q1"}, user=ADMIN)
+    asyncio.run(run())
