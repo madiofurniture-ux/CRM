@@ -98,3 +98,19 @@ test("an existing draft shows its number and an Open link instead of a button; n
   expect(host.querySelector('[role="alert"]').textContent).toMatch(/Link a customer/);
   expect(host.querySelector('[data-testid="rq-Furniture"] button').disabled).toBe(true);
 });
+
+test("a board with only the customer's name (no phone, no customer record) can still request a quotation", async () => {
+  mockPost.mockResolvedValue(reply());
+  await mount({ board: board({ customer_id: "", customer_name: "Mrs Rao" }) });
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  const btn = host.querySelector('[data-testid="rq-Furniture"] button');
+  expect(btn.disabled).toBe(false);
+  await click(btn);
+  expect(mockPost).toHaveBeenCalledWith("/moodboards/b1/request-quotation", { division: "Furniture" });
+});
+
+test("a board with neither a customer nor a name asks for one", async () => {
+  await mount({ board: board({ customer_id: "", customer_name: "" }) });
+  expect(host.querySelector('[role="alert"]').textContent).toMatch(/enter their name only/);
+  expect(host.querySelector('[data-testid="rq-Furniture"] button').disabled).toBe(true);
+});

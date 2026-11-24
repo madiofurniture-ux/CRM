@@ -482,9 +482,9 @@ function CustomerSheet({ cust, division, onSave, onClose }) {
           <>
             <input className={field} placeholder="Name" aria-label="Customer name" value={walkIn.customer} autoComplete="off"
                    onChange={(e) => setWalkIn({ ...walkIn, customer: e.target.value })} data-testid="walk-cust-name" />
-            <input className={field} placeholder="Phone" aria-label="Customer phone" inputMode="tel" value={walkIn.phone}
+            <input className={field} placeholder="Phone (optional)" aria-label="Customer phone" inputMode="tel" value={walkIn.phone}
                    onChange={(e) => setWalkIn({ ...walkIn, phone: e.target.value })} data-testid="walk-cust-phone" />
-            <p className="text-xs text-[var(--color-text-muted,#6b7280)]">Saved as a customer with the quotation. If the phone number is already on file, the quotation goes to that customer.</p>
+            <p className="text-xs text-[var(--color-text-muted,#6b7280)]">Phone is optional: some customers only give their name. With a phone, they are saved as a customer with the quotation (or the quotation goes to the customer already on file with that number).</p>
           </>
         ) : (
           <>

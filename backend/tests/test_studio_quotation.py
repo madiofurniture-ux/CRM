@@ -369,3 +369,39 @@ def test_the_plan_is_pure_and_never_invents_a_price_or_a_size():
     assert "price_auto" not in line and "mrp" not in line and "w" not in line and "rate" not in line
     assert plan["needs_estimator"] and plan["needs_pricing"] and plan["notes"] == ["A: n"]
     assert all(k not in line for k in ("cost", "cost_rate", "vendor", "markup", "margin"))
+
+
+def test_a_customer_who_shares_only_their_name_gets_a_quotation_without_a_phone(world):
+    """Architects' customers sometimes won't give a phone number: the board takes the name only, and the draft
+    quotation carries that name with no phone and no customer record (none is made without a number)."""
+    client, db = world
+    b = _board(client)
+    _add(client, b["id"], "MV-0001")
+    r = _do(client, "rep1", "PUT", f"/api/moodboards/{b['id']}", {"customer_name": "  Mrs  Rao ", "expected_revision": 2})
+    assert r.status_code == 200, r.text
+    view = r.json()
+    assert view["customer_name"] == "Mrs Rao" and view["customer_id"] == ""
+    customers_before = asyncio.run(db.customers.count_documents({}))
+    out = _request(client, b["id"])
+    assert out.status_code == 200, out.text
+    [row] = _quotes(db)
+    assert row["customer"] == "Mrs Rao" and row["phone"] == "" and row["customer_id"] == "" and row["project_id"] == ""
+    assert any("no phone number" in x["text"] for x in row["log"])
+    assert asyncio.run(db.customers.count_documents({})) == customers_before
+    pdf = _do(client, "rep1", "GET", f"/api/quotes/{row['id']}/pdf")
+    assert pdf.status_code == 200 and pdf.content[:4] == b"%PDF"
+
+
+def test_a_typed_name_is_checked_and_linking_a_customer_replaces_it(world):
+    client, db = world
+    b = _board(client)
+    _add(client, b["id"], "MV-0001")
+    bad = _do(client, "rep1", "PUT", f"/api/moodboards/{b['id']}", {"customer_name": "<script>", "expected_revision": 2})
+    assert bad.status_code == 400 and "Customer name" in bad.json()["detail"]
+    ok = _do(client, "rep1", "PUT", f"/api/moodboards/{b['id']}", {"customer_name": "Mr Reddy", "expected_revision": 2}).json()
+    linked = _do(client, "rep1", "PUT", f"/api/moodboards/{b['id']}",
+                 {"customer_id": "c1", "project_id": "", "expected_revision": ok["revision"]}).json()
+    assert linked["customer_id"] == "c1" and linked["customer_name"] == "Test Customer One"
+    cleared = _do(client, "rep1", "PUT", f"/api/moodboards/{b['id']}",
+                  {"customer_id": "", "project_id": "", "expected_revision": linked["revision"]}).json()
+    assert cleared["customer_name"] == "" and _request(client, b["id"]).status_code == 400

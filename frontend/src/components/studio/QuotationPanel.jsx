@@ -14,7 +14,7 @@ export default function QuotationPanel({ board, canCreate, onBoard, onReload }) 
 
   const rows = board.quote_requests || [];
   if (!rows.length) return null;
-  const noCustomer = !board.customer_id;
+  const noCustomer = !board.customer_id && !String(board.customer_name || "").trim();
 
   const request = async (division) => {
     if (busy) return;
@@ -40,7 +40,7 @@ export default function QuotationPanel({ board, canCreate, onBoard, onReload }) 
           The board stays as it is, and later board changes do not alter the quote.
         </p>
       </div>
-      {noCustomer && <p className="text-xs text-[var(--color-danger)]" role="alert">Link a customer above to request a quotation.</p>}
+      {noCustomer && <p className="text-xs text-[var(--color-danger)]" role="alert">Link a customer above, or enter their name only, to request a quotation.</p>}
       <ul className="divide-y divide-[var(--color-border)]">
         {rows.map((r) => (
           <li key={r.division} className="py-3 flex flex-wrap items-center gap-x-4 gap-y-2" data-testid={`rq-${r.division}`}>

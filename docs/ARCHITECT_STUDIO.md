@@ -163,6 +163,14 @@ Routes (all behind `ProtectedRoute page={["quotes","visitors","leads"]}`, the sa
 
 **Migration / rollback.** None to run: new fields appear on new `moodboards` and `quotes` documents only. Roll back by deploying the previous commit; existing drafts stay as ordinary quotes.
 
+**Customer's name only (2026-11-24).** Some customers an architect brings won't share a phone number, and a customer record needs one.
+The board's "Customer won't share a phone number? Enter the name only" (`components/NameOnlyCustomer.jsx`) saves
+`PUT /moodboards/{id}` `{customer_name, customer_id: "", project_id: ""}`: the name is checked like any person's name
+(`lc.validate_person_name`, 120 characters), the board keeps `customer_name` with no `customer_id` and no project. Request
+Quotation then accepts the board: the draft's `customer` is that name, `phone` and `customer_id` are empty (relations.py makes no
+customer without a phone), and its timeline notes that only the name was shared. Linking a customer from the picker replaces the
+typed name; clearing the link clears it. The PDF and Excel leave out "Contact No." when there is no number.
+
 **Limits.** One quantity per line (no quantity field on boards yet); mixed-division boards need one request per division; the quote is a snapshot, not kept in sync; no external architect access.
 
 ## 11. Slice 4: structured catalogue, pictures and datasheets
