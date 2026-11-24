@@ -32,6 +32,9 @@ import { useWhyLost } from "@/components/LostReasonDialog";
 // Fallback only: the live list is the tenant's quotation workflow (Admin → Workflows).
 const DEFAULT_STAGES = ["New", "Qualified", "Quoted", "Negotiation", "Won", "Lost"];
 
+// The list shows what the customer pays: the quotation's final amount with GST (`grand_total`). `value` is the figure
+// before GST that P&L and reports use; it stands in only for a quotation with no total stored (an old imported one).
+const quoteAmount = (r) => (Number(r?.grand_total) > 0 ? Number(r.grand_total) : Number(r?.value) || 0);
 const COLUMNS = [
   { key: "quote_no", label: "Quote #", type: "text" },
   { key: "customer", label: "Customer", type: "text" },
@@ -42,14 +45,14 @@ const COLUMNS = [
   { key: "status", label: "Status", type: "select" },
   { key: "by_user", label: "Prepared by", type: "select" },
   { key: "reference", label: "Reference", type: "text" },
-  { key: "value", label: "Value", type: "number" },
+  { key: "value", label: "Value", type: "number", get: quoteAmount },
   { key: "linked", label: "Customer link", type: "select", get: (r) => (r.customer_id ? "Linked" : "Not linked"), options: ["Linked", "Not linked"] },
   { key: "on_project", label: "Project", type: "select", get: (r) => (r.project_id ? "On a project" : "No project"), options: ["On a project", "No project"] },
 ];
 
 // The New Quotation form's lines as the stock check reads them (the form shows them only while it is open).
 // Heading clicks: dates and amounts start newest / biggest first.
-const QUOTE_SORT = { quote_no: { first: "desc" }, date: { first: "desc" }, value: { first: "desc" } };
+const QUOTE_SORT = { quote_no: { first: "desc" }, date: { first: "desc" }, value: { first: "desc", get: quoteAmount } };
 
 const showFormLines = (form) => (form?.line_items || []).map((it) => ({ sku: it.sku || "", qty: it.qty }));
 
@@ -352,7 +355,7 @@ export default function Quotes() {
     } catch (e) { toast.error(e?.response?.data?.detail || "Couldn't delete the quotation"); }
   };
 
-  const total = filtered.reduce((a, b) => a + (b.value || 0), 0);
+  const total = filtered.reduce((a, b) => a + quoteAmount(b), 0);
 
   return (
     <>
@@ -446,7 +449,7 @@ export default function Quotes() {
                               title={`Offer valid until ${fmtDate(r.valid_until)}`} data-testid={`quote-expired-${r.id}`}>Expired</span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right font-mono font-bold text-[var(--color-text)]">{inrFull(r.value)}</td>
+                    <td className="px-4 py-3 text-right font-mono font-bold text-[var(--color-text)]">{inrFull(quoteAmount(r))}</td>
                     <td className="px-4 py-3 text-right space-x-1">
                       <WhatsAppButton phone={r.phone} context="quote-shared" customerName={r.customer}
                                       ref={r.quote_no} refType="quote" refId={r.id}

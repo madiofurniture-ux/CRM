@@ -184,6 +184,12 @@ template from an open quotation starts the new one for the same customer. The se
 no customer, project or lead and a blank or "New Customer" name (`_placeholder_customer` in
 `normalize_quote_template`, 400). Editing an older placeholder quotation is still allowed.
 
+## The quotations list shows the amount with GST (2026-11-24)
+
+The Quotations list's "Quote Value" column, its sort and filter, and the header's Total Value show each quotation's
+final amount with GST (`grand_total`), what the customer pays. `value` (before GST) is still what P&L, the pipeline
+and reports use; the list falls back to it only when a quotation has no `grand_total` stored.
+
 ## Totals follow the lines
 
 `_refresh_quote_totals` re-totals a line-priced quotation and stores the result:
