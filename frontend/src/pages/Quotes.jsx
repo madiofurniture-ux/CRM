@@ -4,6 +4,7 @@ import Topbar from "@/components/Topbar";
 import SectionTabs from "@/components/SectionTabs";
 import GstRateInput from "@/components/GstRateInput";
 import StageBadge from "@/components/StageBadge";
+import ColorKey from "@/components/ColorKey";
 import api from "@/lib/api";
 import useWorkflow from "@/hooks/useWorkflow";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
@@ -58,7 +59,8 @@ const QUOTE_SORT = { quote_no: { first: "desc" }, date: { first: "desc" }, value
 const showFormLines = (form) => (form?.line_items || []).map((it) => ({ sku: it.sku || "", qty: it.qty }));
 
 export default function Quotes() {
-  const STAGES = useWorkflow("quote", DEFAULT_STAGES).labels;
+  const qwf = useWorkflow("quote", DEFAULT_STAGES);
+  const STAGES = qwf.labels;
   const [rows, setRows] = useState([]);
   const [search, setSearch] = useState("");
   const [fDiv, setFDiv] = usePersistedState("quotes.division", "All");
@@ -362,7 +364,7 @@ export default function Quotes() {
 
   return (
     <>
-      <Topbar title="Quotations Engine" subtitle={`${filtered.length} quotes · Total Value ${inrFull(total)}`} onAdd={canCreate ? () => openNew() : undefined} addLabel="New Quotation" />
+      <Topbar title="Quotations Engine" subtitle={`${filtered.length} quotes · Total Value ${inrFull(total)}`} onAdd={canCreate ? () => openNew() : undefined} addLabel="New Quotation" actions={<ColorKey />} />
       <SectionTabs group="quotes" />
 
       <div className="p-6" data-testid="quotes-page">
@@ -446,9 +448,9 @@ export default function Quotes() {
                       </span>
                     </td>
                     <td className="px-4 py-3">
-                      <StageBadge stage={r.stage} />
+                      <StageBadge stage={r.stage} wf={qwf} />
                       {isExpired(r) && (
-                        <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-[var(--color-danger)]/10 text-[var(--color-danger)]"
+                        <span className="ml-1 due-chip due-chip--overdue"
                               title={`Offer valid until ${fmtDate(r.valid_until)}`} data-testid={`quote-expired-${r.id}`}>Expired</span>
                       )}
                     </td>

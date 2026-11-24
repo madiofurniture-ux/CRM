@@ -16,18 +16,12 @@ import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import StaffPicker from "@/components/StaffPicker";
 import CurrencyInput from "@/components/CurrencyInput";
 import { useWhyLost } from "@/components/LostReasonDialog";
+import ColorKey from "@/components/ColorKey";
+import { toneOf, toneAccentClass, toneDotClass } from "@/lib/statusColors";
 
 // Fallback only: columns come from the tenant's quotation workflow
 // (Admin → Workflows), loaded by useWorkflow in the component.
 const DEFAULT_STAGES = ["New", "Qualified", "Quoted", "Negotiation", "Won", "Lost"];
-const STAGE_TINTS = {
-  New: "border-t-blue-400",
-  Qualified: "border-t-blue-600",
-  Quoted: "border-t-amber-500",
-  Negotiation: "border-t-indigo-800",
-  Won: "border-t-[var(--color-success)]",
-  Lost: "border-t-[var(--color-danger)]",
-};
 
 const probabilityTone = (pct) =>
   pct >= 70 ? "bg-[var(--moss-soft)] text-[var(--color-success)]"
@@ -57,11 +51,8 @@ export default function Pipeline() {
   // rep) overrides the stage default configured in the workflow.
   const dealProbability = (q) =>
     Number.isFinite(q?.probability) ? q.probability : (qw.probabilityOf(q?.stage) ?? 0);
-  const stageTint = (s) => {
-    const st = qw.stageOf(s);
-    if (st?.terminal) return st.won ? "border-t-[var(--color-success)]" : "border-t-[var(--color-danger)]";
-    return STAGE_TINTS[s] || "border-t-[var(--color-primary)]";
-  };
+  // Colour by meaning, shared with every stage pill (lib/statusColors.js).
+  const stageTone = (s) => toneOf(s, qw.stageOf(s));
   const [dragId, setDragId] = useState(null);
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -168,7 +159,7 @@ export default function Pipeline() {
 
   return (
     <>
-      <Topbar title="Pipeline" subtitle="Drag deals between stages" onAdd={canCreate ? openNew : undefined} addLabel="New Deal" />
+      <Topbar title="Pipeline" subtitle="Drag deals between stages" onAdd={canCreate ? openNew : undefined} addLabel="New Deal" actions={<ColorKey />} />
       <SectionTabs group="quotes" />
       <div className="p-6" data-testid="pipeline-page">
         {loadError ? (
@@ -202,18 +193,12 @@ export default function Pipeline() {
                 key={s}
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={() => onDrop(s)}
-                className="w-[300px] shrink-0 bg-[var(--color-surface-muted)] rounded-2xl p-3 min-h-[400px]"
+                className={`w-[300px] shrink-0 bg-[var(--color-surface-muted)] rounded-2xl p-3 min-h-[400px] ${toneAccentClass(stageTone(s))}`}
                 data-testid={`kanban-col-${s}`}
               >
                 <div className="flex items-center justify-between px-1 mb-3">
                   <div className="flex items-center gap-2">
-                    <div className={`w-2 h-2 rounded-full ${
-                      s === "New" ? "bg-blue-400" :
-                      s === "Qualified" ? "bg-blue-600" :
-                      s === "Quoted" ? "bg-amber-500" :
-                      s === "Negotiation" ? "bg-indigo-800" :
-                      s === "Won" ? "bg-[var(--color-success)]" : "bg-[var(--color-danger)]"
-                    }`} />
+                    <span className={toneDotClass(stageTone(s))} aria-hidden="true" />
                     <span className="font-heading font-semibold text-[var(--color-text)] text-sm">{s}</span>
                     <span className="text-xs text-[var(--color-text-muted)] font-mono">{items.length}</span>
                   </div>
@@ -226,7 +211,7 @@ export default function Pipeline() {
                       draggable={canEdit}
                       onDragStart={() => canEdit && setDragId(q.id)}
                       onDragEnd={() => setDragId(null)}
-                      className={`group relative bg-[var(--color-surface)] border border-[var(--color-border)] border-t-2 ${stageTint(s)} rounded-[var(--radius-lg)] p-3 ${canEdit ? "cursor-grab active:cursor-grabbing" : ""} hover:shadow-md transition-shadow ${dragId === q.id ? "kanban-card-dragging" : ""}`}
+                      className={`group relative bg-[var(--color-surface)] border border-[var(--color-border)] ${toneAccentClass(stageTone(s))} rounded-[var(--radius-lg)] p-3 ${canEdit ? "cursor-grab active:cursor-grabbing" : ""} hover:shadow-md transition-shadow ${dragId === q.id ? "kanban-card-dragging" : ""}`}
                       data-testid={`kanban-card-${q.id}`}
                     >
                       <div className="absolute top-2 right-2 hidden group-hover:flex items-center gap-1 bg-[var(--color-surface)] rounded-md">
@@ -293,7 +278,7 @@ export default function Pipeline() {
             return (
               <div key={s}>
                 <div className="flex items-center gap-2 mb-2 px-1">
-                  <StageBadge stage={s} />
+                  <StageBadge stage={s} wf={qw} />
                   <span className="text-xs text-[var(--color-text-muted)] font-mono">{items.length} · {inr(items.reduce((a, b) => a + (b.value || 0), 0))}</span>
                 </div>
                 <div className="space-y-2">
