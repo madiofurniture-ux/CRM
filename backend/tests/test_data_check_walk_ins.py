@@ -36,6 +36,9 @@ def test_walk_in_leads_plan():
     assert plan["pairs"] == {"v1": "l1"} and plan["back"] == [("v1", "l1")]
     assert plan["by_phone"] == [("v2", "l2")]
     assert {u["phone"] for u in plan["unsure"]} == {"9000000003", "9000000004", "9000000005"}
+    # A closed lead is never matched by phone: Convert would bring it back for what may be a new visit.
+    closed = data_check.walk_in_leads([{**leads[1], "stage": "Won"}], visitors[1:2], lambda st: st not in ("Won", "Lost"))
+    assert not closed["by_phone"] and closed["unsure"][0]["leads"][0]["stage"] == "Won"
 
 
 def test_contact_gap_reasons():
@@ -67,7 +70,8 @@ def api(monkeypatch):
             t({"id": "l2", "name": "Bina K", "phone": "9000000299"}),          # walk-in v2 has her card
             t({"id": "l3", "name": "Chand", "phone": "9000000303"}),           # one-to-one with v3 by phone
             t({"id": "l4", "name": "Dev", "phone": "9000000404"}),
-            t({"id": "l5", "name": "Dev again", "phone": "9000000404"})])     # two leads: by hand
+            t({"id": "l5", "name": "Dev again", "phone": "9000000404"}),      # two leads: by hand
+            t({"id": "l6", "name": "Esha", "phone": "9000000505", "stage": "Lost"})])   # closed: never matched
         await db.visitors.insert_many([
             t({"id": "v1", "name": "Anil", "phone": "98765"}),                 # its lead has the card
             t({"id": "v2", "name": "Bina", "phone": "9000000202", "converted_lead_id": "l2"}),
@@ -84,11 +88,11 @@ def test_report_counts_walk_in_gaps(api):
     client, _ = api
     r = client.get("/api/admin/data-check", headers=ADMIN).json()
     v = r["summary"]["visitors"]
-    assert (v["with_lead"], v["lead_linkable"], v["lead_by_hand"]) == (1, 2, 1)
+    assert (v["with_lead"], v["lead_linkable"], v["lead_by_hand"]) == (1, 2, 2)
     assert (v["with_contact"], v["contact_linkable"], v["contact_left"]) == (0, 5, 1)
     assert [g["id"] for g in r["contact_gaps"]] == ["v6"] and r["contact_gaps"][0]["why"] == "no phone number"
-    (u,) = r["walk_in_lead_unsure"]
-    assert u["phone"] == "9000000404" and {x["id"] for x in u["leads"]} == {"l4", "l5"}
+    unsure = {u["phone"]: {x["id"] for x in u["leads"]} for u in r["walk_in_lead_unsure"]}
+    assert unsure == {"9000000404": {"l4", "l5"}, "9000000505": {"l6"}}
     gaps = {g["id"]: g["why"] for g in r["visitor_gaps"]}
     assert gaps["v1"] == data_check.CHAINED_CUSTOMER["visitors"]
     assert {g["id"]: g["why"] for g in r["lead_gaps"]}["l2"] == data_check.CHAINED_CUSTOMER["leads"]
@@ -106,6 +110,7 @@ def test_fix_ties_walk_ins_to_leads_customers_and_contacts(api):
     assert one("leads", "l2")["customer_id"] == "c2"                       # from its walk-in, no Prospect card
     assert asyncio.run(db.customers.count_documents({"tenant_id": T, "phone": "9000000299"})) == 0
     assert not one("visitors", "v4").get("converted_lead_id")              # two leads on the number: by hand
+    assert not one("visitors", "v5").get("converted_lead_id") and not one("leads", "l6").get("visitor_id")  # closed
     assert done["walk_in_links"] == {"walk-ins linked to their lead": 1, "walk-ins matched to a lead by phone": 1}
     for vid in ("v1", "v2", "v3", "v4", "v5"):
         assert one("visitors", vid).get("contact_id"), vid

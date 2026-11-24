@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import difflib
 import re
-from typing import Optional
+from typing import Callable, Optional
 
 import contacts as contacts_mod
 import relations as rel
@@ -139,7 +139,7 @@ async def _load(db, user: dict) -> dict:
     proj = {"_id": 0, "id": 1, "name": 1, "phone": 1, "customer_id": 1, "reference": 1, "date": 1, "source": 1,
             "architect_id": 1, "architect_name": 1, "reference_id": 1, "visitor_id": 1, "quote_id": 1,
             "sale_id": 1, "lead_id": 1, "customer": 1, "alt_phone": 1, "converted_lead_id": 1, "visit_kind": 1,
-            "contact_id": 1, "division": 1, "divisions": 1, "phone_country_code": 1}
+            "contact_id": 1, "division": 1, "divisions": 1, "phone_country_code": 1, "stage": 1}
     out = {}
     for coll in ("leads", "visitors", "projects", "quotes", "sales", "customers", "architects"):
         out[coll] = await db[coll].find(tenancy.scope({}, coll, user), proj | {"firm": 1}).to_list(100000)
@@ -185,7 +185,7 @@ def _customer_gap(coll: str, rec: dict, main: dict, alt: dict) -> dict:
             "why": why, "candidates": sugg}
 
 
-def _plan(data: dict) -> dict:
+def _plan(data: dict, lead_open: Optional[Callable] = None) -> dict:
     """What a fix would link, and what stays unresolved (pure: no database)."""
     idx = ArchitectIndex(data["architects"])
     main, alt = {}, {}
@@ -269,7 +269,7 @@ def _plan(data: dict) -> dict:
         hits = main.get(rel.single_phone(r.get("phone")), [])
         return r.get("customer_id") or (hits[0]["id"] if len(hits) == 1 else "")
 
-    wl = walk_in_leads(data["leads"], data["visitors"])
+    wl = walk_in_leads(data["leads"], data["visitors"], lead_open)
     lead_of = {**wl["pairs"], **dict(wl["by_phone"])}             # walk-in -> its lead, once Link everything runs
     walk_in_of = {lid: vid for vid, lid in lead_of.items()}
     for coll in ("leads", "visitors"):
@@ -346,13 +346,15 @@ def _divs(r: dict) -> set:
     return {str(d) for d in (r.get("divisions") or []) if d} | ({r["division"]} if r.get("division") else set())
 
 
-def walk_in_leads(leads: list, visitors: list) -> dict:
+def walk_in_leads(leads: list, visitors: list, lead_open: Optional[Callable] = None) -> dict:
     """Which walk-in each lead came from (pure). A link either way counts: the lead's `visitor_id`, or the walk-in's
     `converted_lead_id`. Returns:
     - `pairs`: {visitor_id: lead_id} already linked one way or both;
     - `back`: [(visitor_id, lead_id)] where the lead names the walk-in but the walk-in doesn't name the lead back;
     - `by_phone`: [(visitor_id, lead_id)] not linked at all, where the number (one readable number) is on exactly one
-      walk-in (an architect's own visit doesn't count) and exactly one lead, and their divisions don't clash;
+      walk-in (an architect's own visit doesn't count) and exactly one lead, that lead is still open
+      (`lead_open(stage)`: a closed one is never reused, or Convert would bring back a won / lost lead for a new visit),
+      and their divisions don't clash;
     - `unsure`: [{phone, walk_ins, leads}] unlinked walk-ins whose number is on a lead, but not one to one, for a
       person to link by hand (never guessed)."""
     lead_ids = {l["id"] for l in leads}
@@ -383,14 +385,16 @@ def walk_in_leads(leads: list, visitors: list) -> dict:
         ls = l_by_phone.get(p, [])
         if not open_vs or not ls:
             continue
-        if len(vs) == 1 and len(ls) == 1 and ls[0]["id"] not in linked_leads and ls[0].get("visitor_id") in (None, ""):
+        if (len(vs) == 1 and len(ls) == 1 and ls[0]["id"] not in linked_leads and ls[0].get("visitor_id") in (None, "")
+                and (lead_open is None or lead_open(ls[0].get("stage") or "New"))):
             a, b = _divs(open_vs[0]), _divs(ls[0])
             if not a or not b or a & b:
                 by_phone.append((open_vs[0]["id"], ls[0]["id"]))
                 continue
         unsure.append({"phone": p,
                        "walk_ins": [{"id": v["id"], "name": v.get("name", ""), "date": v.get("date", "")} for v in vs],
-                       "leads": [{"id": l["id"], "name": l.get("name", ""), "date": l.get("date", "")} for l in ls]})
+                       "leads": [{"id": l["id"], "name": l.get("name", ""), "date": l.get("date", ""),
+                                  "stage": l.get("stage", "")} for l in ls]})
     return {"pairs": pairs, "back": back, "by_phone": by_phone, "unsure": unsure}
 
 
@@ -409,15 +413,16 @@ def contact_gap(v: dict) -> str:
     return ""
 
 
-async def link_walk_ins(db, user: dict) -> dict:
+async def link_walk_ins(db, user: dict, lead_open: Optional[Callable] = None) -> dict:
     """Tie walk-ins to the lead made from them (`walk_in_leads`: the missing half of a one-way link, or a one-to-one
     phone match), filling only empty fields. Counts."""
     leads = await db.leads.find(tenancy.scope({}, "leads", user), {"_id": 0, "id": 1, "visitor_id": 1, "phone": 1,
-                                                                   "division": 1, "divisions": 1}).to_list(100000)
+                                                                   "division": 1, "divisions": 1, "stage": 1}
+                                ).to_list(100000)
     visitors = await db.visitors.find(tenancy.scope({}, "visitors", user), {
         "_id": 0, "id": 1, "converted_lead_id": 1, "phone": 1, "visit_kind": 1, "division": 1, "divisions": 1,
         "reference_id": 1}).to_list(100000)
-    plan = walk_in_leads(leads, visitors)
+    plan = walk_in_leads(leads, visitors, lead_open)
     done = {"walk-ins linked to their lead": 0, "walk-ins matched to a lead by phone": 0}
     for vid, lid in plan["back"] + plan["by_phone"]:
         r = await db.visitors.update_one(tenancy.scope({"id": vid, "converted_lead_id": {"$in": [None, ""]}},
@@ -496,9 +501,9 @@ async def fill_from_visitors(db, user: dict) -> int:
     return done
 
 
-async def report(db, user: dict) -> dict:
+async def report(db, user: dict, lead_open: Optional[Callable] = None) -> dict:
     data = await _load(db, user)
-    plan = _plan(data)
+    plan = _plan(data, lead_open)
     unmatched = sorted(({**u, "references": sorted(u["references"])[:5]} for u in plan["unmatched"].values()),
                        key=lambda u: -u["count"])
     return {"summary": _summary(data, plan),
@@ -535,7 +540,8 @@ async def link_architects(db, user: dict) -> dict:
     return done
 
 
-async def fix(db, user: dict, create_architects: Optional[list] = None) -> dict:
+async def fix(db, user: dict, create_architects: Optional[list] = None,
+              lead_open: Optional[Callable] = None) -> dict:
     """Link what can be linked: customers (relations.backfill, Prospect cards for leads), then architects. Names in
     `create_architects` (from the report's "not in Architects" list) get an Architects card first, so their
     references link too. A name that already matches an architect, or could be several of them, never gets a new
@@ -561,7 +567,7 @@ async def fix(db, user: dict, create_architects: Optional[list] = None) -> dict:
             await db.architects.insert_one(dict(doc))
             idx = ArchitectIndex(list(idx.by_id.values()) + [doc])
             created += 1
-    walk_ins = await link_walk_ins(db, user)
+    walk_ins = await link_walk_ins(db, user, lead_open)
     # Link by phone first and share along walk-in ↔ lead before any Prospect card: a lead whose walk-in has a card
     # needs no new one.
     first = await rel.backfill(db, user, create_prospects=False)

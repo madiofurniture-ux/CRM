@@ -156,7 +156,7 @@ export default function DataCheck() {
 
             <Section title={`Walk-ins to tie to a lead by hand (${(data.walk_in_lead_unsure || []).length})`}
               empty="Every walk-in on a lead's number is tied to it."
-              note="The number is on several walk-ins or several leads (or their divisions differ), so which goes with which is left to you: open the walk-in and Convert, which joins the open lead.">
+              note="The number is on several walk-ins or several leads, the lead is closed, or their divisions differ, so which goes with which is left to you: open the walk-in and Convert, which joins the open lead.">
               {(data.walk_in_lead_unsure || []).map((u) => (
                 <Row key={u.phone} left={<><span className="font-mono">{u.phone}</span> <span className="text-xs text-[var(--ink-3)]">walk-ins: {u.walk_ins.map((w) => `${w.name} (${fmtDate(w.date)})`).join(", ")}</span></>}
                   right={<span data-testid={`walk-in-unsure-${u.phone}`}>leads: {u.leads.map((l) => `${l.name} (${fmtDate(l.date)})`).join(", ")}</span>} />
