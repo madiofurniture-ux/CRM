@@ -1089,7 +1089,7 @@ function StickyTotals({ ws, preset, target }) {
           <div className="flex-1 min-w-0 flex items-baseline gap-x-4 gap-y-0 flex-wrap text-xs text-[var(--ink-3)]">
             <span>{n} item{n > 1 ? "s" : ""}</span>
             <span>Subtotal <b className="font-mono text-[var(--ink-2)]">{inrFull(ws.subtotal)}</b></span>
-            {t.discount > 0 && <span className="hidden sm:inline">Discount <b className="font-mono text-[var(--ink-2)]">−{inrFull(t.discount)}</b></span>}
+            {t.discount > 0 && <span className="hidden sm:inline">{t.deal_price > 0 ? "Deal discount" : "Discount"} <b className="font-mono text-[var(--ink-2)]">−{inrFull(t.discount)}</b></span>}
             <span>GST <b className="font-mono text-[var(--ink-2)]">{inrFull(t.tax_total)}</b></span>
           </div>
           <div className="text-right shrink-0">
@@ -1105,18 +1105,27 @@ function StickyTotals({ ws, preset, target }) {
 }
 
 function TotalsBar({ ws, preset, onSave, busy, transportLabel }) {
-  const [mode, setMode] = useState(ws.quote.discount_pct > 0 ? "pct" : "amt");
+  const modeOf = (qq) => (qq.deal_price > 0 ? "deal" : qq.discount_pct > 0 ? "pct" : "amt");
+  const [mode, setMode] = useState(modeOf(ws.quote));
+  // A deal closed at a round figure: the discount is worked back on the server (docs/QUOTATIONS.md "Deal price").
+  const [deal, setDeal] = useState(ws.quote.deal_price || 0);
+  const [basis, setBasis] = useState(ws.quote.deal_price_basis || (preset.gst_extra ? "excl" : "incl"));
+  useEffect(() => { setDeal(ws.quote.deal_price || 0); setMode(modeOf(ws.quote)); }, [ws.quote.deal_price]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (ws.quote.deal_price_basis) setBasis(ws.quote.deal_price_basis); }, [ws.quote.deal_price_basis]);
   const [discount, setDiscount] = useState(ws.quote.discount || 0);
   const [pct, setPct] = useState(ws.quote.discount_pct || 0);
   const [transport, setTransport] = useState(ws.quote.transport || 0);
   const [taxPct, setTaxPct] = useState(ws.quote.tax_pct ?? 18);
   useEffect(() => { setTaxPct(ws.quote.tax_pct ?? 18); }, [ws.quote.tax_pct]);
   useEffect(() => { setDiscount(ws.quote.discount || 0); }, [ws.quote.discount]);
-  useEffect(() => { setPct(ws.quote.discount_pct || 0); setMode(ws.quote.discount_pct > 0 ? "pct" : "amt"); }, [ws.quote.discount_pct]);
+  useEffect(() => { setPct(ws.quote.discount_pct || 0); setMode(modeOf(ws.quote)); }, [ws.quote.discount_pct]);   // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setTransport(ws.quote.transport || 0); }, [ws.quote.transport]);
   const t = ws.totals;
   const box = "w-24 px-2 py-1.5 rounded border border-[var(--border)] bg-white text-sm text-right font-mono outline-none focus:border-[var(--brand)]";
-  const save = () => onSave(mode === "pct" ? { discount_pct: pct, discount: 0 } : { discount, discount_pct: 0 }, transport, Number(taxPct) || 0);
+  const save = () => onSave(
+    mode === "deal" ? { deal_price: deal, deal_price_basis: basis, discount: 0, discount_pct: 0 }
+      : mode === "pct" ? { discount_pct: pct, discount: 0, deal_price: 0 } : { discount, discount_pct: 0, deal_price: 0 },
+    transport, Number(taxPct) || 0);
   return (
     <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-5 flex flex-col md:flex-row md:items-end gap-4 justify-between" data-testid="quote-totals">
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 text-sm">
@@ -1132,13 +1141,31 @@ function TotalsBar({ ws, preset, onSave, busy, transportLabel }) {
           <div className="flex items-center gap-1 mb-1">
             <label className="text-[10px] uppercase tracking-widest font-semibold text-[var(--ink-3)]">Discount</label>
             <div className="inline-flex rounded border border-[var(--border)] overflow-hidden text-[10px]" role="radiogroup" aria-label="Discount in rupees or percent">
-              {[["amt", "₹"], ["pct", "%"]].map(([k, l]) => (
-                <button key={k} type="button" role="radio" aria-checked={mode === k} onClick={() => setMode(k)}
+              {[["amt", "₹", "Discount in rupees"], ["pct", "%", "Discount in percent"], ["deal", "Deal", "Close at a round figure: the discount is worked out"]].map(([k, l, tip]) => (
+                <button key={k} type="button" role="radio" aria-checked={mode === k} onClick={() => setMode(k)} title={tip}
                         className={`px-1.5 ${mode === k ? "bg-[var(--brand)] text-white" : ""}`} data-testid={`quote-discount-mode-${k}`}>{l}</button>
               ))}
             </div>
           </div>
-          {mode === "pct"
+          {mode === "deal" ? (
+            <>
+              <CurrencyInput value={deal} onChange={(n) => setDeal(n)} className={box} testId="quote-deal-price" />
+              <div className="inline-flex mt-1 rounded border border-[var(--border)] overflow-hidden text-[10px]" role="radiogroup" aria-label="Deal price includes GST or not">
+                {[["incl", "incl. GST"], ["excl", "excl. GST"]].map(([k, l]) => (
+                  <button key={k} type="button" role="radio" aria-checked={basis === k} onClick={() => setBasis(k)}
+                          className={`px-1.5 ${basis === k ? "bg-[var(--brand)] text-white" : ""}`} data-testid={`quote-deal-basis-${k}`}>{l}</button>
+                ))}
+              </div>
+              {t.deal_price > 0 && t.deal_met !== false && t.discount > 0 && (
+                <div className="text-[11px] font-mono text-[var(--ink-2)] mt-0.5" data-testid="quote-deal-discount">
+                  Discount {inrFull(t.discount)} ({t.deal_discount_pct}%)
+                </div>
+              )}
+              {t.deal_price > 0 && t.deal_met === false && (
+                <div className="text-[11px] text-amber-700 mt-0.5" data-testid="quote-deal-unmet">The lines now come to less than the deal price</div>
+              )}
+            </>
+          ) : mode === "pct"
             ? <input type="number" value={pct} onChange={(e) => setPct(parseFloat(e.target.value) || 0)} className={box} data-testid="quote-discount-pct" />
             : <CurrencyInput value={discount} onChange={(n) => setDiscount(n)} className={box} testId="quote-discount" />}
           {mode === "pct" && t.discount > 0 && <div className="text-[11px] font-mono text-[var(--ink-2)] mt-0.5">= {inrFull(t.discount)}</div>}

@@ -111,7 +111,13 @@ def totals_rows(quote: dict, totals: dict, preset: dict, line_discounts: bool = 
     pct = float(totals.get("discount_pct") or 0)
     listed = float(totals.get("list_total") or 0)
     sub, value = totals.get("subtotal"), totals.get("value")
-    if line_discounts and listed > float(sub or 0):
+    if float(totals.get("deal_price") or 0) > 0 and disc > 0:
+        # A deal closed at a round figure: the discount worked back from it is always shown as its own line, so the
+        # sheet adds up from the list prices to the agreed total (docs/QUOTATIONS.md "Deal price").
+        base = listed if line_discounts and listed > float(sub or 0) else float(sub or 0)
+        rows = [("Sub Total", base, True), ("Less : Special Discount (deal price)", -round(base - float(value or 0), 2), False),
+                ("Taxable Value (After Discount)", value, True)]
+    elif line_discounts and listed > float(sub or 0):
         # Sub Total at the list prices, then the value after the lines' discounts (and any on the whole quotation).
         rows = [("Sub Total", listed, True), ("After Discount", value, True)]
     elif disc > 0 and preset.get("discount_style") == "after":

@@ -502,7 +502,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   division's own line columns (`preset.layout`: catalogue / finish / openings). A line's
   own `discount_pct` keeps the list price in `mrp` and the discounted one in `rate`
   (server-side); past the company's `line_discount_limit` (Master Data → Quotations, 45)
-  it needs the same admin sign-off as the 10% rule (`_quote_approval`). Stored quote totals
+  it needs the same admin sign-off as the 10% rule (`_quote_approval`). A deal closed at a round figure: `deal_price` + `deal_price_basis` incl/excl GST (save-total, workspace
+  Discount → Deal), the discount worked back by `lc.quote_total(deal_price=)`, printed as "Less : Special Discount (deal price)"
+  (`docs/QUOTATIONS.md` "Deal price"). Stored quote totals
   follow the lines (`_refresh_quote_totals`). Preview / Export (`PdfPreviewModal`, PDF.js) shows the
   quotation, then downloads the PDF or an Excel workbook (`GET /quotes/{id}/xlsx`, `quote_xlsx.py`, same data
   and `quote_pdf.totals_rows` as the PDF). Typologies + markup live in

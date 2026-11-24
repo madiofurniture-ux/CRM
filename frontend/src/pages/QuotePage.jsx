@@ -215,7 +215,9 @@ export default function QuotePage() {
           ]} />
           <DetailSection title="Pricing" testid="quote-details-pricing" fields={[
             { label: "Lines total", value: inrFull(totals.subtotal || 0) },
-            { label: "Discount", value: totals.discount ? `${inrFull(totals.discount)}${totals.discount_pct ? ` (${totals.discount_pct}%)` : ""}` : "" },
+            { label: "Discount", value: totals.deal_price > 0
+                ? `Deal price ${inrFull(totals.deal_price)} ${totals.deal_basis === "excl" ? "excl." : "incl."} GST${totals.discount ? ` (${inrFull(totals.discount)} off, ${totals.deal_discount_pct}%)` : ""}`
+                : totals.discount ? `${inrFull(totals.discount)}${totals.discount_pct ? ` (${totals.discount_pct}%)` : ""}` : "" },
             { label: "Saved by line discounts", value: discounts.saved > 0 ? inrFull(discounts.saved) : "" },
             { label: "Transport", value: totals.transport ? inrFull(totals.transport) : "" },
             { label: `GST (${q.tax_pct ?? 18}%)`, value: inrFull(totals.tax_total || 0) },
@@ -376,7 +378,7 @@ function LinesTab({ data, quote, canEdit }) {
       </div>
       <dl className="mt-4 ml-auto max-w-xs text-sm grid grid-cols-2 gap-y-1" data-testid="quote-lines-totals">
         <dt className="text-[var(--color-text-muted)]">Lines total</dt><dd className="text-right">{inrFull(totals.subtotal || 0)}</dd>
-        {Number(totals.discount) > 0 && <><dt className="text-[var(--color-text-muted)]">Discount</dt><dd className="text-right">− {inrFull(totals.discount)}</dd></>}
+        {Number(totals.discount) > 0 && <><dt className="text-[var(--color-text-muted)]">{totals.deal_price > 0 ? "Special discount (deal price)" : "Discount"}</dt><dd className="text-right">− {inrFull(totals.discount)}</dd></>}
         {Number(totals.transport) > 0 && <><dt className="text-[var(--color-text-muted)]">Transport</dt><dd className="text-right">{inrFull(totals.transport)}</dd></>}
         <dt className="text-[var(--color-text-muted)]">GST ({quote.tax_pct ?? 18}%)</dt><dd className="text-right">{inrFull(totals.tax_total || 0)}</dd>
         {Number(totals.round_off) !== 0 && totals.round_off !== undefined && <><dt className="text-[var(--color-text-muted)]">Round off</dt><dd className="text-right">{inrFull(totals.round_off)}</dd></>}
