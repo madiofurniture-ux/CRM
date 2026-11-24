@@ -119,6 +119,7 @@ const ArchitectStudio = lazy(() => import("@/pages/ArchitectStudio"));
 const Moodboards = lazy(() => import("@/pages/Moodboards"));
 const PublicCatalogue = lazy(() => import("@/pages/PublicCatalogue"));
 const PublicFeedback = lazy(() => import("@/pages/PublicFeedback"));
+const PublicQuote = lazy(() => import("@/pages/PublicQuote"));
 const Feedback = lazy(() => import("@/pages/Feedback"));
 const FollowUps = lazy(() => import("@/pages/FollowUps"));
 
@@ -202,6 +203,7 @@ function App() {
           <Route path="/login" element={<Login />} />
           <Route path="/c/:token" element={<PublicCatalogue />} />
           <Route path="/f/:token" element={<PublicFeedback />} />
+          <Route path="/q/:token" element={<PublicQuote />} />
           <Route
             path="/"
             element={

@@ -149,7 +149,7 @@ TENANT_COLLECTIONS = {
     # Product pictures added to already-loaded stock from the same books.
     "go_live_picture_runs",
     # Catalogues (catalogues.py): versions, and the links shared outside.
-    "catalogues", "catalogue_shares",
+    "catalogues", "catalogue_shares", "quote_shares",
     # Virtual Catalogue (vendor_catalogue.py): MADIO's made-to-order products
     # imported from vendors' catalogues, and the imports waiting for review.
     "virtual_items", "catalogue_imports", "catalogue_import_items",

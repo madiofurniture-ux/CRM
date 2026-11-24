@@ -8,13 +8,13 @@ import RecordPage, { RelatedCard, RelatedRecords, DetailSection } from "@/compon
 import StagePath from "@/components/StagePath";
 import ApprovalBar from "@/components/ApprovalBar";
 import ActivityTimeline from "@/components/ActivityTimeline";
+import WhatsAppComposer from "@/components/WhatsAppComposer";
 import RemarksTimeline from "@/components/RemarksTimeline";
 import AttachmentPanel from "@/components/AttachmentPanel";
 import ShortlistPanel from "@/components/products/ShortlistPanel";
 import { RecordList, Timeline, GROUPS } from "@/components/ContextRecords";
 import StageBadge from "@/components/StageBadge";
 import VendorQuotesCard from "@/components/procurement/VendorQuotesCard";
-import { waNumber } from "@/components/products/productText";
 import { divisionsOf } from "@/components/DivisionPicker";
 import { useWhyLost } from "@/components/LostReasonDialog";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
@@ -48,6 +48,7 @@ export default function LeadPage() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [converting, setConverting] = useState("");
+  const [composing, setComposing] = useState(false);
   const canEdit = canDo("leads", "edit");
   // As the server asks: a quotation needs Leads edit + Quotations create; a project Leads edit + Projects create.
   const canQuote = canEdit && canDo("quotes", "create");
@@ -152,11 +153,10 @@ export default function LeadPage() {
                        error={msg} onRetry={error === "error" ? load : undefined} testid="lead-page" />;
   }
 
-  const wa = lead && (lead.whatsapp || lead.phone) ? waNumber(lead.whatsapp || lead.phone, lead.phone_country_code || "+91") : "";
   const actions = lead && (
     <>
       {lead.phone && <a href={`tel:${lead.phone_country_code || ""}${lead.phone}`} className="lx-btn" data-testid="lead-call"><Phone size={14} /> Call</a>}
-      {wa && <a href={`https://wa.me/${wa}`} target="_blank" rel="noreferrer" className="lx-btn" data-testid="lead-whatsapp"><MessageCircle size={14} /> WhatsApp</a>}
+      <button type="button" className="lx-btn" onClick={() => setComposing(true)} data-testid="lead-whatsapp"><MessageCircle size={14} /> WhatsApp</button>
       {canEdit && <Link to={`/leads?edit=${lead.id}&back=1`} className="lx-btn" data-testid="lead-edit"><Pencil size={14} /> Edit</Link>}
       {canQuote && <button type="button" className="lx-btn" disabled={!!converting} onClick={() => convert("quote")} data-testid="lead-to-quote">
         <FilePlus2 size={14} /> {converting === "quote" ? "Creating…" : "Create quotation"}</button>}
@@ -302,11 +302,16 @@ export default function LeadPage() {
   );
 
   return (
-    <RecordPage
-      objectId="leads" objectLabel="Lead" breadcrumb={{ label: "Leads", to: "/leads" }}
-      title={lead ? leadTitle(lead) : ""} loading={!lead}
-      subtitle={lead ? [lead.lead_id, lead.created_at && `Created ${fmtDate(lead.created_at)}`].filter(Boolean).join(" · ") : ""}
-      highlights={highlights} actions={actions} path={path} tabs={tabs} side={side} testid="lead-page"
-    />
+    <>
+      {composing && lead && (
+        <WhatsAppComposer recordType="lead" recordId={lead.id} onClose={() => setComposing(false)} onSent={load} />
+      )}
+      <RecordPage
+        objectId="leads" objectLabel="Lead" breadcrumb={{ label: "Leads", to: "/leads" }}
+        title={lead ? leadTitle(lead) : ""} loading={!lead}
+        subtitle={lead ? [lead.lead_id, lead.created_at && `Created ${fmtDate(lead.created_at)}`].filter(Boolean).join(" · ") : ""}
+        highlights={highlights} actions={actions} path={path} tabs={tabs} side={side} testid="lead-page"
+      />
+    </>
   );
 }

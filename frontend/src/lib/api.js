@@ -113,7 +113,7 @@ api.interceptors.response.use(
       localStorage.removeItem("crm_session");
       // Public pages (a shared catalogue at /c/<token>) are opened by people
       // who never log in; a background 401 there must not bounce them.
-      if (window.location.pathname !== "/login" && !window.location.pathname.startsWith("/c/")) {
+      if (window.location.pathname !== "/login" && !window.location.pathname.startsWith("/c/") && !window.location.pathname.startsWith("/q/")) {
         window.location.href = "/login";
       }
     }

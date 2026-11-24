@@ -61,6 +61,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `docs/WHATSAPP.md` for exactly what's built vs. planned before assuming
   more exists (template messages, historical import and AI fields are still
   unbuilt).
+  WhatsApp composer (works without Meta: `wa_compose.py`, `POST /whatsapp/compose|sent`,
+  `components/WhatsAppComposer.jsx` on lead / quote / customer pages): ready messages (Master Data,
+  settings `whatsapp_templates`), logged on the record's `log` (kind `whatsapp`); quotation links
+  `quote_shares` → public `/q/<token>` (`/public/quotes/{token}[/pdf]`), opens counted and logged as
+  `quote-viewed` (not follow-up). Meta Cloud API chosen (no BSP): owner setup in `docs/WHATSAPP_META_SETUP.md`.
 - Activity timeline (`docs/ACTIVITY_TIMELINE.md`): one `ActivityTimeline` on leads, quotations (Activity tab) and projects:
   notes (`log`), remarks, stage changes, calls, tasks (open ones under "Upcoming & overdue") and WhatsApp, from
   `GET /activity/{entity}/{id}` (`backend/activity.py`; record opened by `_timeline_record`, calls / tasks via

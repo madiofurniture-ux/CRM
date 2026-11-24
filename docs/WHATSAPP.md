@@ -228,6 +228,38 @@ paperclip beside the reply box attaches a file; the reply text becomes its
 caption. "Send quotation" lists this person's quotations with a Send button
 each; the sent bubble links back to the quotation.
 
+## Composer and quotation links (works without a WhatsApp Business account)
+
+`backend/wa_compose.py` (pure), the "WhatsApp composer and quotation links" block of `server.py`,
+`frontend/src/components/WhatsAppComposer.jsx`, `pages/PublicQuote.jsx`, tests in
+`backend/tests/test_whatsapp_composer.py`.
+
+- **The WhatsApp button** on a lead page, a quotation page and a customer page opens the composer instead of a bare
+  `wa.me` link. `POST /whatsapp/compose` (`record_type` lead / quote / customer, `record_id`, `origin`) opens the
+  record with the caller's own rights and scope (`_timeline_record`; customers: customers view) and returns the
+  number (a lead's `whatsapp` first, then `phone` + `phone_country_code`), the ready messages for that kind of record
+  already filled in, and for a quotation its link. A record with no number (a quotation saved with a name only) still
+  composes: staff type the number. The number is checked the way the server checks phones (`wa_compose.wa_number`:
+  +91 = an Indian mobile, other codes 6–14 digits).
+- **Ready messages** (`GET|PUT /whatsapp/templates`, settings key `whatsapp_templates`, admin edits them in
+  Master Data → WhatsApp messages; an empty list goes back to `wa_compose.DEFAULT_TEMPLATES`). Fields:
+  `wa_compose.FIELDS` (`{first_name}`, `{name}`, `{staff}`, `{company}`, `{division}`, `{quote_no}`, `{amount}`,
+  `{valid_until}`, `{link}`); an unknown field is refused on save; a sentence whose field is empty is left out
+  (`wa_compose.fill`), so a customer never sees `{field}`.
+- **Open WhatsApp** is a plain link (no popup blocker); pressing it also calls `POST /whatsapp/sent`, which writes
+  the message on the lead / quotation `log` (kind `whatsapp`: shown as "WhatsApp sent" on the activity timeline and
+  counted as follow-up by Going cold), in `notification_logs` (the customer journey, status "Opened in WhatsApp":
+  the CRM can't know whether staff then pressed send) and on the activity trail.
+- **Quotation links** (`quote_shares`, token `qt_…`, `/q/<token>`): composing on a quotation makes a link to its
+  current version, or reuses the newest one still working for that version (`wa_compose.reusable_share`). It works
+  for `SHARE_DAYS` (60) and can be switched off from the quotation's Activity tab ("Links sent to the customer",
+  `GET /quotes/{id}/shares`, `POST /quotes/{id}/shares/{share}/stop`). The public page (`GET /public/quotes/{token}`,
+  `GET /public/quotes/{token}/pdf`, no login: the token is the credential, the company comes from the share row)
+  shows company, number, customer name, total and validity, and the same branded PDF as Preview / Export, for the
+  version that was sent. Every open is counted (`views`, `last_viewed_at`); the first, then at most one every
+  `VIEW_LOG_GAP_HOURS` (12), is written on the quotation's timeline as "Customer opened the quotation" (kind
+  `quote-viewed`, which Going cold does **not** count as follow-up: it is a reason to call them).
+
 ## What's not built yet
 
 Approved template messages (needed to write first, or after the 24-hour

@@ -7,6 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { RecordList, Timeline, GROUPS } from "@/components/ContextRecords";
 import { NewProjectForm } from "@/components/CustomerProjectPicker";
 import ShareDialog, { SharedLinks } from "@/components/CatalogueShare";
+import WhatsAppComposer from "@/components/WhatsAppComposer";
 import PersonProfilePanel from "@/components/PersonProfilePanel";
 import { useAuth } from "@/context/AuthContext";
 import api from "@/lib/api";
@@ -26,6 +27,7 @@ export default function CustomerPage() {
   const [tab, setTab] = useState("timeline");
   const [addingProject, setAddingProject] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [composing, setComposing] = useState(false);
   const [shares, setShares] = useState(null);
   const canCatalogues = canDo("quotes", "view");
   const loadShares = useCallback(() => {
@@ -68,7 +70,6 @@ export default function CustomerPage() {
   const c = data?.customer;
   const t = data?.totals || {};
   const r = data?.records || {};
-  const phone = String(c?.phone || "").replace(/\D/g, "").slice(-10);
   const btn = "inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm hover:bg-[var(--color-surface-muted)]";
 
   return (
@@ -94,7 +95,7 @@ export default function CustomerPage() {
                 </div>
                 <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
                   {c.phone && <a href={`tel:${c.phone}`} className="inline-flex items-center gap-1.5"><Phone size={13} /> {c.phone}</a>}
-                  {phone && <a href={`https://wa.me/91${phone}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-[var(--color-success)]"><MessageCircle size={13} /> WhatsApp</a>}
+                  <button type="button" onClick={() => setComposing(true)} className="inline-flex items-center gap-1.5 text-[var(--color-success)]" data-testid="customer-whatsapp"><MessageCircle size={13} /> WhatsApp</button>
                   {c.email && <a href={`mailto:${c.email}`} className="inline-flex items-center gap-1.5"><Mail size={13} /> {c.email}</a>}
                 </div>
                 {c.address && <div className="text-sm text-[var(--color-text-muted)]">{c.address}</div>}
@@ -161,6 +162,7 @@ export default function CustomerPage() {
           </>
         )}
       </div>
+      {composing && c && <WhatsAppComposer recordType="customer" recordId={c.id} onClose={() => setComposing(false)} onSent={load} />}
       {sharing && c && <ShareDialog customer={c} onClose={() => { setSharing(false); loadShares(); load(); }} />}
     </>
   );
