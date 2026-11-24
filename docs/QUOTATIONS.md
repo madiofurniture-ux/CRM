@@ -483,3 +483,10 @@ GST**. GST is worked out only on the quotation (its `tax_pct`, on the total) or 
 - Store Walk's "approx. total incl. GST" adds each line's GST to the before-GST amounts;
 - labels on stock / catalogue prices say "before GST" (Virtual Catalogue, Store Walk hand-added products, the
   generated catalogue PDF note, the Studio's indicative price).
+
+## Customer's name only, no phone (2026-11-24)
+Some customers (often ones an architect brings) won't give a phone number. The New Quotation form, Architect Studio boards
+(`docs/ARCHITECT_STUDIO.md` section 10) and Store Walk ("Phone (optional)") take the customer's name alone:
+`components/NameOnlyCustomer.jsx` sets `customer` with `customer_id`, `project_id` and `phone` empty. No customer record is made
+(`relations.link` needs a phone for that); link one later from the picker once the number is known. The PDF and Excel print the
+name and leave out "Contact No." when there is no number (`quote_pdf.py`, `quote_xlsx.py`).

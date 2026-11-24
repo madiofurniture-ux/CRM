@@ -8,6 +8,7 @@ import Topbar from "@/components/Topbar";
 import EmptyState from "@/components/EmptyState";
 import ErrorState from "@/components/ErrorState";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
+import NameOnlyCustomer from "@/components/NameOnlyCustomer";
 import ProductImage from "@/components/studio/ProductImage";
 import ProductDrawer from "@/components/studio/ProductDrawer";
 import QuotationPanel from "@/components/studio/QuotationPanel";
@@ -198,6 +199,10 @@ function Builder({ id }) {
           {board.project_restricted && <div className="text-xs mb-1 text-[var(--color-text-muted)]">A project is linked; you don't have access to its details.</div>}
           <CustomerProjectPicker customerId={board.customer_id} projectId={board.project_id} disabled={!editable}
                                  onChange={({ customer, project }) => put({ customer_id: customer?.id || "", project_id: project?.id || "" }, "Link saved")} />
+          {!board.customer_id && (
+            <NameOnlyCustomer value={board.customer_name || ""} disabled={!editable} testid="board-name-only"
+                              onSave={(n) => put({ customer_id: "", project_id: "", customer_name: n }, n ? "Customer name saved" : "Customer name removed")} />
+          )}
         </div>
       </section>
 

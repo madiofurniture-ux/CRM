@@ -18,6 +18,7 @@ import ErrorState from "@/components/ErrorState";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Link, useSearchParams } from "react-router-dom";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
+import NameOnlyCustomer from "@/components/NameOnlyCustomer";
 import SortTh from "@/components/SortTh";
 import useTableSort from "@/hooks/useTableSort";
 import ColumnFilters from "@/components/ColumnFilters";
@@ -503,13 +504,17 @@ export default function Quotes() {
               {/* Who it's for: one customer (and project), not a typed name */}
               <div>
                 <label className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">Customer &amp; project *</label>
-                {!form.customer_id && form.customer && (
+                {!form.customer_id && form.customer && form.phone && (
                   <div className="text-xs text-[var(--color-warning)] mb-1.5" data-testid="quote-unlinked">
                     Typed as “{form.customer}”{form.phone ? ` · ${form.phone}` : ""} — not linked to a customer. Pick or add them below to link it.
                   </div>
                 )}
                 <CustomerProjectPicker customerId={form.customer_id} projectId={form.project_id} division={form.division}
                                        onChange={onPick} testid="quote-cpp" />
+                {!form.customer_id && (
+                  <NameOnlyCustomer value={form.phone ? "" : form.customer} testid="quote-name-only"
+                                    onSave={(n) => setForm((f) => ({ ...f, customer: n, customer_id: "", project_id: "", phone: "" }))} />
+                )}
               </div>
 
               {/* Basic Quote Header Information */}

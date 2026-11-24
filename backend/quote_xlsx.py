@@ -246,7 +246,8 @@ def render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: dic
     left = ["Bill To:", f"Client Name : {quote.get('customer') or ''}",
             f"Customer ID : {cust.get('code')}" if cust.get("code") else "",
             f"Address : {cust.get('address') or quote.get('location') or ''}",
-            f"Contact No. : {quote.get('phone') or cust.get('phone') or ''}", f"Ref : {quote.get('reference') or ''}"]
+            f"Contact No. : {quote.get('phone') or cust.get('phone')}" if (quote.get("phone") or cust.get("phone")) else "",
+            f"Ref : {quote.get('reference') or ''}"]
     right = ["QUOTATION", f"Quotation No. : {quote.get('quote_no') or ''}", f"Quotation Date : {day(quote.get('date'))}",
              f"Valid Until : {day(quote.get('valid_until'))}" if quote.get("valid_until") else "",
              f"GST No. : {cust.get('gstin') or 'NA'}", f"Prepared by : {quote.get('by_user')}" if quote.get("by_user") else ""]

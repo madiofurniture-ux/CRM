@@ -24548,6 +24548,18 @@ async def _board_links(raw: dict, user: dict, roles: list, existing: Optional[di
         if project and project.get("customer_id") and project["customer_id"] != cust["id"]:
             raise HTTPException(status_code=400, detail="That project belongs to a different customer")
         out.update(customer_id=cust["id"], customer_name=cust.get("name", ""))
+    elif "customer_name" in raw and not out.get("project_id"):
+        # Only the customer's name: some customers don't share a phone number, and a customer record needs one.
+        # The quotation drafted from the board then carries the name, with no customer record and no phone.
+        name = studio.text(raw.get("customer_name"), 120)
+        if name:
+            try:
+                name = lc.validate_person_name(name)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=f"Customer name: {e}")
+        out.update(customer_id="", customer_name=name)
+        if "project_id" not in raw:        # a project belongs to a customer record: a name-only board has none
+            out.update(project_id="", project_no="", project_name="")
     elif customer_id == "" and "customer_id" in raw:
         out.update(customer_id="", customer_name="")
     return out
@@ -24688,7 +24700,8 @@ async def update_moodboard(board_id: str, payload: dict, user: dict = Depends(ge
     payload = payload or {}
     expected = _expected(payload, required=True)
     fields = _clean(studio.clean_board_fields, payload, partial=True)
-    links = await _board_links(payload, user, roles) if ("customer_id" in payload or "project_id" in payload) else {}
+    links = (await _board_links(payload, user, roles)
+             if ("customer_id" in payload or "project_id" in payload or "customer_name" in payload) else {})
 
     def mutator(board):
         changes = {**fields, **links}
@@ -24970,12 +24983,16 @@ async def request_quotation(board_id: str, payload: Optional[dict] = None, user:
     items = board.get("items") or []
     if not items:
         raise HTTPException(status_code=400, detail="Add at least one product before requesting a quotation")
-    if not board.get("customer_id"):
-        raise HTTPException(status_code=400, detail="Link a customer to this moodboard first: a quotation needs to know who it is for")
+    name_only = not board.get("customer_id") and bool(str(board.get("customer_name") or "").strip())
+    if not board.get("customer_id") and not name_only:
+        raise HTTPException(status_code=400, detail="Link a customer to this moodboard first, or type the customer's name: "
+                                                    "a quotation needs to know who it is for")
     try:        # re-check the links as THIS caller: the customer must exist, the project must be one they may open
-        links = await _board_links({"customer_id": board["customer_id"], "project_id": board.get("project_id", "")}, user, roles)
+        links = await _board_links({"customer_id": board.get("customer_id", ""), "project_id": board.get("project_id", "")}, user, roles)
     except HTTPException as e:
         raise HTTPException(status_code=e.status_code, detail=f"Can't request a quotation: {e.detail}")
+    if name_only and not links.get("customer_id"):
+        links["customer_name"] = str(board.get("customer_name") or "").strip()
     prods = await _studio_products([i["sku"] for i in items], user, images=True)
     gone = [i for i in items if i["sku"] not in prods or prods[i["sku"]].get("status") == "Archived"]
     if gone:
@@ -25024,11 +25041,15 @@ async def request_quotation(board_id: str, payload: Optional[dict] = None, user:
             quote, plan = orphan, studio.quote_plan(div_items, prods, div)
         else:
             plan = studio.quote_plan(div_items, prods, div)
-            cust = await db.customers.find_one(tenancy.scope({"id": links["customer_id"]}, "customers", user), {"_id": 0, "phone": 1}) or {}
+            cust = (await db.customers.find_one(tenancy.scope({"id": links["customer_id"]}, "customers", user), {"_id": 0, "phone": 1})
+                    if links.get("customer_id") else None) or {}
             now = now_iso()
             log = [{"at": now, "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "note",
                     "text": f"Drafted from Architect Studio moodboard “{board.get('name', '')}” ({len(div_items)} product(s)). "
                             + " ".join(plan["reasons"])}]
+            if not links.get("customer_id"):
+                log.append({"at": now, "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "note",
+                            "text": "Customer's name only: no phone number was shared, so no customer record is linked yet."})
             if plan["reference"]:
                 log.append({"at": now, "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "note",
                             "text": "Catalogue details for the estimator (reference only, not confirmed): " + " | ".join(plan["reference"])[:1500]})
@@ -25038,7 +25059,7 @@ async def request_quotation(board_id: str, payload: Optional[dict] = None, user:
             quote = {"id": new_id(), "created_at": now, "date": lc.today_iso(), "customer": links["customer_name"],
                      "phone": cust.get("phone", ""), "reference": f"Architect Studio: {board.get('name', '')}"[:120],
                      "division": div, "by_user": user.get("name", ""), "stage": "Quoted", "status": "Draft", "value": 0,
-                     "version": 1, "customer_id": links["customer_id"], "project_id": links.get("project_id", ""),
+                     "version": 1, "customer_id": links.get("customer_id", ""), "project_id": links.get("project_id", ""),
                      "moodboard_id": board_id, "moodboard_name": board.get("name", ""), "moodboard_division": div,
                      "moodboard_revision": int(board.get("revision") or 1),
                      "studio_review": {"needs_estimator": plan["needs_estimator"], "needs_pricing": plan["needs_pricing"],
