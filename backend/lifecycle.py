@@ -997,7 +997,8 @@ def payroll_approval_blocked(attendance_exceptions: list) -> bool:
 
 def quote_total(subtotal: float, discount: float, tax_pct: float,
                 transport: float = 0, round_to: float = 0, *,
-                tax_transport: bool = False, discount_pct: Any = None, round_mode: str = "nearest") -> dict:
+                tax_transport: bool = False, discount_pct: Any = None, round_mode: str = "nearest",
+                deal_price: Any = None, deal_basis: str = "incl") -> dict:
     """Roll lines → subtotal → discount → tax → grand total.
 
     Discount is an absolute ₹, or with `discount_pct` that percentage of the
@@ -1011,24 +1012,56 @@ def quote_total(subtotal: float, discount: float, tax_pct: float,
     and reports the difference as round_off; 0 keeps the exact figure.
     `round_mode` "down" rounds down to that step (the Doors & Windows template: ROUNDDOWN(total, -2)),
     otherwise to the nearest.
-    `before_tax` is taxable value + transport: the "GST extra" total MAP prints."""
+    `before_tax` is taxable value + transport: the "GST extra" total MAP prints.
+
+    `deal_price` closes the deal at a round figure ("₹5,00,000 all-in", docs/QUOTATIONS.md "Deal price"): the
+    discount is worked back so the grand total (`deal_basis` "incl", with GST) or the total before GST ("excl")
+    comes to exactly that figure, and follows the lines as they change. It replaces `discount` / `discount_pct`.
+    An incl. GST deal is not rounded again (it is already the figure agreed); `deal_met` is False when the lines
+    come to less than the deal price, or the price is below what transport alone costs."""
     sub = round(money(subtotal), 2)
-    pct = min(max(money(discount_pct), 0), 100) if discount_pct not in (None, "") else 0
-    disc = round(sub * pct / 100, 2) if pct else money(discount)
+    carriage = round(max(money(transport), 0), 2)
+    rate = money(tax_pct) / 100
+    deal = round(money(deal_price), 2) if deal_price not in (None, "") else 0.0
+    deal = max(deal, 0.0)
+    basis = "excl" if str(deal_basis or "").lower().startswith("excl") else "incl"
+    tax_of = lambda taxable: round((taxable + (carriage if tax_transport else 0)) * money(tax_pct) / 100, 2)  # noqa: E731
+    pct = 0
+    if deal:
+        if basis == "excl":
+            disc = round(sub - (deal - carriage), 2)
+        else:
+            want = (deal - carriage * (1 + (rate if tax_transport else 0))) / (1 + rate)
+            disc = round(sub - want, 2)
+            # GST is worked to the paisa, so a nearby discount may land on the figure exactly; take it if so.
+            for d in sorted((round(disc + k / 100, 2) for k in range(-3, 4)), key=lambda d: abs(d - disc)):
+                if round(sub - d + tax_of(round(sub - d, 2)) + carriage, 2) == deal:
+                    disc = d
+                    break
+    else:
+        pct = min(max(money(discount_pct), 0), 100) if discount_pct not in (None, "") else 0
+        disc = round(sub * pct / 100, 2) if pct else money(discount)
+    met = not deal or 0 <= disc <= sub
     disc = min(max(disc, 0), sub)               # a discount never exceeds the subtotal
     taxable = round(sub - disc, 2)
-    carriage = round(max(money(transport), 0), 2)
-    tax = round((taxable + (carriage if tax_transport else 0)) * money(tax_pct) / 100, 2)
+    tax = tax_of(taxable)
     total = round(taxable + tax + carriage, 2)
     step = money(round_to)
-    if step > 0:
+    if deal and basis == "incl":
+        # The agreed figure is the total; any paisa GST leaves over shows as round off.
+        rounded = deal if met and abs(deal - total) < 1 else total
+    elif step > 0:
         rounded = round((math.floor(round(total / step, 6)) if round_mode == "down" else round(total / step)) * step, 2)
     else:
         rounded = total
-    return {"subtotal": sub, "discount": round(disc, 2), "discount_pct": pct, "tax_total": tax,
-            "transport": carriage, "tax_on_transport": bool(tax_transport),
-            "before_tax": round(taxable + carriage, 2), "round_off": round(rounded - total, 2),
-            "grand_total": rounded, "value": round(taxable, 2)}
+    out = {"subtotal": sub, "discount": round(disc, 2), "discount_pct": pct, "tax_total": tax,
+           "transport": carriage, "tax_on_transport": bool(tax_transport),
+           "before_tax": round(taxable + carriage, 2), "round_off": round(rounded - total, 2),
+           "grand_total": rounded, "value": round(taxable, 2)}
+    if deal:
+        out.update(deal_price=deal, deal_basis=basis, deal_met=met,
+                   deal_discount_pct=round(disc / sub * 100, 2) if sub else 0)
+    return out
 
 
 # ── payment schedule ───────────────────────────────────────────────────────

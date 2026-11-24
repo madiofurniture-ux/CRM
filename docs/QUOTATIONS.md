@@ -187,6 +187,31 @@ A quotation with no lines that was never priced by lines (imported, or typed in 
 
 A percentage discount is set only through `POST /quotes/{id}/save-total` (`discount_pct`). A plain quote edit can't change it.
 
+## Deal price (a round figure, 2026-11-24)
+
+Some deals close at a round figure ("₹5,00,000 all-in") instead of a negotiated discount. The workspace's
+Totals bar has a third discount mode, **Deal**: type the agreed figure and say whether it is **incl. GST**
+(the amount payable) or **excl. GST** (the value before GST; GST is then added on top).
+
+- Stored on the quotation as `deal_price` + `deal_price_basis` (`incl` / `excl`), set only through
+  `POST /quotes/{id}/save-total` (`{"deal_price": 500000, "deal_price_basis": "incl"}`); sending `discount` or
+  `discount_pct` without `deal_price` (or `deal_price: 0`) goes back to an ordinary discount.
+- `lc.quote_total(..., deal_price=, deal_basis=)` works the discount back: incl. GST, taxable =
+  (deal − transport × (1 + GST if GST is charged on transport)) ÷ (1 + GST); excl. GST, taxable = deal − transport.
+  An incl. GST deal is the grand total exactly (never rounded again; a paisa left by GST shows as round off).
+  An excl. GST deal keeps the division's usual rounding of the grand total.
+- The discount is stored as rupees (`discount`), so orders, invoices and P&L read it as before. It follows the
+  lines: adding or removing a line keeps the deal price and changes the discount. If the lines fall below the
+  deal price, the discount is 0 and `totals.deal_met` is false (the workspace warns).
+- A deal price above what the quotation comes to without discount, or one that can't cover transport and its
+  GST, is refused (400).
+- The worked-back discount goes through the same sign-off as any discount (more than 10% of the subtotal needs an
+  admin). An approval stands while the deal price and its basis are unchanged.
+- PDF and Excel (`quote_pdf.totals_rows`): "Sub Total", "Less : Special Discount (deal price)", "Taxable Value
+  (After Discount)", then transport, GST and the total as usual, for every division (also those whose discount
+  normally prints as "After Discount" only), so the sheet adds up to the agreed figure.
+- Record page: the Discount field reads "Deal price ₹5,00,000 incl. GST (13.11% off)".
+
 ## MFG rate and margin (landing price rules)
 
 - **Who sees it:** a line's `cost_rate` (manufacturer's rate) is a landing price. Only admin, accountant and people with *Can see landing price* (`_can_see_cost_prices`) see or set it.

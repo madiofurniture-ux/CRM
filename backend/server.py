@@ -17768,7 +17768,8 @@ def _quote_totals(q: dict, lines: list, preset: dict, discount=None, transport=N
                           transport=q.get("transport") or 0 if transport is None else transport,
                           round_to=preset.get("round_to") or 0, round_mode=preset.get("round_mode") or "nearest",
                           tax_transport=bool(preset.get("tax_transport")),
-                          discount_pct=pct if lc.money(pct) > 0 else None)
+                          discount_pct=pct if lc.money(pct) > 0 else None,
+                          deal_price=q.get("deal_price") or None, deal_basis=q.get("deal_price_basis") or "incl")
 
 
 # What the workspace needs from a division preset. `markup` is left out for
@@ -18290,7 +18291,20 @@ async def quote_save_total(quote_id: str, payload: dict,
     discount = lc.money(payload.get("discount"))
     transport = lc.money(payload["transport"]) if "transport" in payload else lc.money(q.get("transport"))
     prev_pct = lc.money(q.get("discount_pct"))
-    if "discount_pct" in payload:
+    prev_deal = (lc.money(q.get("deal_price")), str(q.get("deal_price_basis") or "incl"))
+    if "deal_price" in payload:
+        # A round figure the deal closed at (docs/QUOTATIONS.md "Deal price"): the discount is worked back from
+        # it. 0 / empty goes back to an ordinary discount.
+        deal = lc.money(payload.get("deal_price"))
+        if deal < 0:
+            raise HTTPException(status_code=400, detail="The deal price can't be negative")
+        basis = "excl" if str(payload.get("deal_price_basis") or "incl").lower().startswith("excl") else "incl"
+        q = {**q, "deal_price": round(deal, 2) if deal else 0, "deal_price_basis": basis}
+        if deal:
+            q["discount_pct"] = 0
+    elif "discount" in payload or "discount_pct" in payload:
+        q = {**q, "deal_price": 0}                   # an ordinary discount replaces a deal price
+    if "discount_pct" in payload and not lc.money(q.get("deal_price")):
         pct = lc.money(payload.get("discount_pct"))
         if not 0 <= pct <= 100:
             raise HTTPException(status_code=400, detail="Discount % must be between 0 and 100")
@@ -18306,6 +18320,14 @@ async def quote_save_total(quote_id: str, payload: dict,
                 terms = lc.quote_terms(restated, None)
         q = {**q, "tax_pct": tax}
     totals = _quote_totals(q, lines, preset, discount=discount, transport=transport)
+    if lc.money(q.get("deal_price")) and not totals.get("deal_met"):
+        plain = _quote_totals({**q, "deal_price": 0, "discount_pct": 0}, lines, preset, discount=0, transport=transport)
+        top = plain["grand_total"] if q.get("deal_price_basis") != "excl" else plain["before_tax"]
+        if lc.money(q["deal_price"]) > top:
+            raise HTTPException(status_code=400, detail=(
+                f"The deal price is more than the quotation comes to without any discount (₹{top:,.2f}"
+                f"{' before GST' if q.get('deal_price_basis') == 'excl' else ' with GST'}). A deal price can only lower it."))
+        raise HTTPException(status_code=400, detail="The deal price is too low: it doesn't cover the transport and GST on it")
 
     # A discount past the threshold needs an admin. An existing approval only
     # survives if the discount is unchanged (the same % in % mode, else the
@@ -18313,14 +18335,18 @@ async def quote_save_total(quote_id: str, payload: dict,
     # inherit the old approval.
     prev = lc.money(q.get("discount"))
     pct_now = lc.money(q.get("discount_pct"))
-    unchanged = abs(pct_now - prev_pct) < 0.005 if pct_now else abs(totals["discount"] - prev) < 0.005
+    deal_now = (lc.money(q.get("deal_price")), str(q.get("deal_price_basis") or "incl"))
+    if deal_now[0]:
+        unchanged = abs(deal_now[0] - prev_deal[0]) < 0.005 and deal_now[1] == prev_deal[1]
+    else:
+        unchanged = abs(pct_now - prev_pct) < 0.005 if pct_now else abs(totals["discount"] - prev) < 0.005
     limit = (await _quote_settings(user))["line_discount_limit"]
 
     upd = {"discount": totals["discount"], "discount_pct": pct_now, "subtotal": totals["subtotal"],
            "tax_total": totals["tax_total"], "grand_total": totals["grand_total"],
            "transport": totals["transport"], "round_off": totals["round_off"],
            "tax_pct": q.get("tax_pct") if q.get("tax_pct") is not None else 18.0,
-           "value": totals["value"],
+           "value": totals["value"], "deal_price": deal_now[0], "deal_price_basis": deal_now[1],
            **_quote_approval(q, lines, totals, limit, resaved=True, discount_kept=unchanged)}
     if lines:
         upd["priced_by_lines"] = True
