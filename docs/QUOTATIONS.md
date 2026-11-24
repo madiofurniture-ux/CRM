@@ -174,6 +174,16 @@ gaps between blocks, smaller table padding and slimmer top / bottom margins (`qu
 0.4 of the normal spacing) and the first layout that needs fewer pages is kept. A short quotation is untouched and a
 long one still runs over, with its table heading and totals as before. Text size is never reduced.
 
+## A quotation says who it is for (2026-11-24)
+
+Quote Builder used to create the quotation the moment "Blank Quote" or a template was clicked, named
+"New Customer", before anyone was chosen; leaving the screen (or pressing "Load Industry Template" again) left
+that placeholder in the quotations list (e.g. AF-2611-233). The starting-point dialog now asks "Who is it for?"
+first (`CustomerProjectPicker`, or a name only, `NameOnlyCustomer`) and only then makes the quotation; loading a
+template from an open quotation starts the new one for the same customer. The server refuses a new quotation with
+no customer, project or lead and a blank or "New Customer" name (`_placeholder_customer` in
+`normalize_quote_template`, 400). Editing an older placeholder quotation is still allowed.
+
 ## Totals follow the lines
 
 `_refresh_quote_totals` re-totals a line-priced quotation and stores the result:

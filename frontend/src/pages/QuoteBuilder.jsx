@@ -4,6 +4,7 @@ import Topbar from "@/components/Topbar";
 import SectionTabs from "@/components/SectionTabs";
 import api, { formatApiError } from "@/lib/api";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
+import NameOnlyCustomer from "@/components/NameOnlyCustomer";
 import PdfPreviewModal from "@/components/PdfPreviewModal";
 import CurrencyInput from "@/components/CurrencyInput";
 import PicklistSelect from "@/components/PicklistSelect";
@@ -120,27 +121,33 @@ export default function QuoteBuilder() {
     });
   };
 
-  const applyTemplate = async (templateId) => {
-    try {
-      const { data } = await api.post("/quotes", {
-        quote_no: "", date: todayIST(), customer: "New Customer",
-        template_id: templateId,
-      });
-      setShowTemplates(false);
-      navigate(`/quotes/builder/${data.id}`, { replace: true });
-    } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); }
+  // Who the new quotation is for, asked BEFORE it is made. A quotation used to be created the moment a starting
+  // point was clicked, named "New Customer"; leaving the screen then left that placeholder in the quotations list.
+  const [forWhom, setForWhom] = useState({ customer: "", customer_id: "", project_id: "", phone: "" });
+  const pickFor = ({ customer, project }) => setForWhom(customer
+    ? { customer: customer.name || "", customer_id: customer.id, project_id: project?.id || "", phone: customer.phone || "" }
+    : { customer: "", customer_id: "", project_id: "", phone: "" });
+  const openTemplates = () => {
+    // Loading a template from an open quotation starts a new one for the same customer.
+    if (quote) setForWhom({ customer: quote.customer || "", customer_id: quote.customer_id || "",
+                            project_id: quote.project_id || "", phone: quote.phone || "" });
+    setShowTemplates(true);
   };
+  const hasFor = Boolean(forWhom.customer_id || forWhom.customer.trim());
 
-  const startBlank = async () => {
+  const createQuote = async (extra) => {
+    if (!hasFor) { toast.error("Pick who the quotation is for first"); return; }
     try {
       const { data } = await api.post("/quotes", {
-        quote_no: "", date: todayIST(), customer: "New Customer",
-        sections: [], layout_config: { section_order: [], visible: {} },
+        quote_no: "", date: todayIST(), customer: forWhom.customer.trim(), customer_id: forWhom.customer_id,
+        project_id: forWhom.project_id, phone: forWhom.phone, ...extra,
       });
       setShowTemplates(false);
       navigate(`/quotes/builder/${data.id}`, { replace: true });
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); }
   };
+  const applyTemplate = (templateId) => createQuote({ template_id: templateId });
+  const startBlank = () => createQuote({ sections: [], layout_config: { section_order: [], visible: {} } });
 
   const addSection = (type) => {
     if (!quote) return;
@@ -248,7 +255,7 @@ export default function QuoteBuilder() {
   return (
     <>
       <Topbar title="Quote Builder" subtitle={quote ? `${quote.quote_no} — ${quote.customer}` : "Choose a starting point"}
-        actions={<button onClick={() => setShowTemplates(true)} className="btn-ghost" data-testid="qb-load-template"><LayoutTemplate size={14} /> Load Industry Template</button>} />
+        actions={<button onClick={openTemplates} className="btn-ghost" data-testid="qb-load-template"><LayoutTemplate size={14} /> Load Industry Template</button>} />
       <SectionTabs group="quotes" />
 
       {loading && <div className="p-6 text-sm text-[var(--ink-3)]">Loading…</div>}
@@ -517,10 +524,20 @@ export default function QuoteBuilder() {
               <h3 className="font-heading font-semibold text-lg">Choose a Starting Point</h3>
               {quote && <button onClick={() => setShowTemplates(false)}><X size={16} /></button>}
             </div>
+            <div className="mb-4" data-testid="qb-for">
+              <div className="text-xs font-semibold text-[var(--ink-3)] mb-1">Who is it for? *</div>
+              <CustomerProjectPicker customerId={forWhom.customer_id} projectId={forWhom.project_id}
+                                     onChange={pickFor} testid="qb-new-cpp" />
+              {!forWhom.customer_id && (
+                <NameOnlyCustomer value={forWhom.customer} testid="qb-name-only"
+                                  onSave={(n) => setForWhom({ customer: n, customer_id: "", project_id: "", phone: "" })} />
+              )}
+              {!hasFor && <p className="mt-1 text-[11px] text-[var(--ink-3)]">Pick the customer, then a starting point.</p>}
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               {templates.map((t) => (
-                <button key={t.id} onClick={() => applyTemplate(t.id)}
-                  className="text-left p-4 rounded-xl border border-[var(--border)] hover:border-[var(--brand)] hover:bg-[var(--brand-soft)] transition"
+                <button key={t.id} onClick={() => applyTemplate(t.id)} disabled={!hasFor}
+                  className="text-left p-4 rounded-xl border border-[var(--border)] hover:border-[var(--brand)] hover:bg-[var(--brand-soft)] transition disabled:opacity-50 disabled:pointer-events-none"
                   data-testid={`qb-template-${t.id}`}>
                   <LayoutTemplate size={20} className="text-[var(--brand)] mb-2" />
                   <div className="font-semibold text-sm mb-1">{t.name}</div>
@@ -528,8 +545,8 @@ export default function QuoteBuilder() {
                   <div className="mt-2 text-xs font-medium text-[var(--brand)]">Use Template →</div>
                 </button>
               ))}
-              <button onClick={startBlank}
-                className="text-left p-4 rounded-xl border border-dashed border-[var(--border)] hover:border-[var(--brand)] transition"
+              <button onClick={startBlank} disabled={!hasFor}
+                className="text-left p-4 rounded-xl border border-dashed border-[var(--border)] hover:border-[var(--brand)] transition disabled:opacity-50 disabled:pointer-events-none"
                 data-testid="qb-blank-quote">
                 <Plus size={20} className="text-[var(--ink-3)] mb-2" />
                 <div className="font-semibold text-sm mb-1">Blank Quote</div>

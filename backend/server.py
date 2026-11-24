@@ -4454,11 +4454,25 @@ def _guard_quote_approval(doc: dict, existing: dict | None) -> None:
         doc.update(approval="", approved_by="", approved_at="")
 
 
+# Names that only stand in for "nobody chosen yet" (Quote Builder's old default).
+_PLACEHOLDER_CUSTOMERS = {"", "new customer"}
+
+
+def _placeholder_customer(name) -> bool:
+    return " ".join(str(name or "").split()).lower() in _PLACEHOLDER_CUSTOMERS
+
+
 async def normalize_quote_template(doc: dict, existing: dict | None, user: dict) -> None:
     """Instantiates a pre-built template's sections onto a brand-new quote
     (create only — never overwrites sections a user is actively editing),
     then recomputes financial_summary from whatever sections the write
     carries, so every save's totals are server-derived."""
+    if (existing is None and "customer" in doc and not any(doc.get(k) for k in ("customer_id", "project_id", "lead_id"))
+            and _placeholder_customer(doc["customer"])):
+        # Quote Builder used to make a quotation named "New Customer" the moment a starting point was clicked, and
+        # leaving the screen left that placeholder in the list. A new quotation says who it is for: a linked customer,
+        # its project or lead, or at least a name (docs/QUOTATIONS.md "A quotation says who it is for").
+        raise HTTPException(status_code=400, detail="Say who the quotation is for: pick the customer, or enter their name")
     if existing is None and not str(doc.get("by_user") or "").strip():
         # Prepared-by on save: a new quote is the creator's unless given — otherwise a Role-scoped
         # (non-admin) creator can't even add their own line items to it. The Quotations form's "Prepared
