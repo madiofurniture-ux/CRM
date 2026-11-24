@@ -531,3 +531,17 @@ Some customers (often ones an architect brings) won't give a phone number. The N
 `components/NameOnlyCustomer.jsx` sets `customer` with `customer_id`, `project_id` and `phone` empty. No customer record is made
 (`relations.link` needs a phone for that); link one later from the picker once the number is known. The PDF and Excel print the
 name and leave out "Contact No." when there is no number (`quote_pdf.py`, `quote_xlsx.py`).
+
+## Architect or referral on a quotation, and trace back (2026-11-24)
+A quotation keeps who referred it whatever its customer is, a name-only one included (docs/QUOTATIONS.md "Customer's name only").
+- Fields: `reference` (text, printed as "Ref"), `reference_type` / `reference_id` (architect / partner / customer / staff / contact, the
+  lead's `ReferencePicker` on the New Quotation form's "Architect / Reference"), and `architect_id` / `architect_name` when it is an
+  architect. Checked by `server._shape_quote_reference` (through `_shape_lead_reference`: a link to a record that isn't there is dropped,
+  new text without a link clears the old one). `GET /leads/reference-options` opens with the Leads or the Quotes grant.
+- A new quotation with no link takes it from its lead (reference link, else the lead's architect), else its project's architect.
+  Lead → quote now copies the lead's Reference text (else its source as before).
+- Quotation page: the architect / referral in the highlights, Details and a side card, linked to the contact card (or customer) when the
+  Role opens it (`GET /quotes/{id}/context` `reference_link`). Tab **Customer history** (`trace`, `server._quote_trace`): showroom visits,
+  other quotations, orders and meetings of the same person or deal, by customer, lead, its walk-in, phone, project, and for a name-only
+  quotation the exact same name on records with no customer and no phone; meetings with the quotation's architect are marked. Each list
+  only with that module's grant and scope (`_context_records`).

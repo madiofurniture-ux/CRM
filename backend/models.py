@@ -464,6 +464,12 @@ class QuoteBase(BaseModel):
     date: str
     customer: str
     reference: Optional[str] = ""
+    # Who referred the deal (Architect / referral partner / customer / staff / referrer contact), from the same
+    # ReferencePicker as leads (server._shape_quote_reference). An architect also sits in `architect_id`.
+    reference_type: Optional[str] = ""
+    reference_id: Optional[str] = ""
+    architect_id: Optional[str] = ""
+    architect_name: Optional[str] = ""
     phone: Optional[str] = ""
     division: str = "Furniture"  # Furniture / MAP / D&W
     by_user: Optional[str] = ""

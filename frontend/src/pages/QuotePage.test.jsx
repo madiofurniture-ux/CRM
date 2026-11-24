@@ -120,3 +120,31 @@ test("a missing quotation says so", async () => {
   await mount();
   expect($("[data-testid=err]").textContent).toContain("doesn't exist");
 });
+
+test("a name-only quotation shows its architect and traces visits, quotations, orders and meetings", async () => {
+  mockSearch = new URLSearchParams("tab=history");
+  api.get.mockResolvedValue({ data: {
+    ...CONTEXT,
+    quote: { ...CONTEXT.quote, customer: "ZZ Mrs Rao", customer_id: "", phone: "", architect_id: "A1", reference: "Ar. Meera",
+             reference_type: "architect", reference_id: "A1" },
+    customer: null,
+    reference_link: { type: "architect", id: "A1", name: "Ar. Meera", contact_id: "K1", openable: true, firm: "Studio M" },
+    trace: {
+      visitors: [{ id: "V1", date: "2026-11-20", requirement: "Sofa" }],
+      quotes: [{ id: "Q2", quote_no: "AF-2" }],
+      sales: [],
+      meets: [{ id: "M1", title: "Site walk", with_architect: true }],
+    },
+  } });
+  await mount();
+  const hl = $("[data-testid=quote-hl-reference]");
+  expect(hl.textContent).toContain("Ar. Meera");
+  expect(hl.querySelector("a").getAttribute("href")).toBe("/contacts/K1");
+  expect($("[data-testid=quote-side-reference]").textContent).toContain("Studio M");
+  const trace = $("[data-testid=quote-trace]");
+  expect(trace.textContent).toContain("Showroom visits (1)");
+  expect(trace.textContent).toContain("Other quotations (1)");
+  expect(trace.textContent).toContain("Orders (0)");
+  expect($("[data-testid=quote-trace-meets]").textContent).toContain("With the architect");
+  expect($("[data-testid=quote-trace-quotes-row]").getAttribute("href")).toBe("/quotes/Q2");
+});
