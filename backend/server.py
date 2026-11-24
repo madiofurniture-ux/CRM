@@ -4462,6 +4462,53 @@ def _placeholder_customer(name) -> bool:
     return " ".join(str(name or "").split()).lower() in _PLACEHOLDER_CUSTOMERS
 
 
+async def _shape_quote_reference(doc: dict, existing: dict | None, user: dict) -> None:
+    """A quotation's architect or referral (docs/QUOTATIONS.md "Architect or referral on a quotation"). Same text + link
+    as a lead's Reference (`reference`, `reference_type`, `reference_id`, checked by _shape_lead_reference); a linked
+    architect is also `architect_id` / `architect_name`. A new quotation with no link takes it from its lead, else its
+    project's architect, so a quote for a name-only customer still knows who brought it."""
+    if existing is not None and not any(k in doc for k in ("reference", "reference_type", "reference_id")):
+        return
+    probe = {k: doc[k] for k in ("reference", "reference_type", "reference_id") if k in doc}
+    await _shape_lead_reference(probe, existing, user)      # no `source` on a quote: only the link is checked
+    for k in ("reference", "reference_type", "reference_id"):
+        if k in probe:
+            doc[k] = probe[k]
+    kind = doc.get("reference_type") if "reference_type" in doc else (existing or {}).get("reference_type")
+    rid = doc.get("reference_id") if "reference_id" in doc else (existing or {}).get("reference_id")
+    if existing is None and not rid and kind != "partner":
+        inherited = None
+        if doc.get("lead_id"):
+            lead = await db.leads.find_one(tenancy.scope({"id": doc["lead_id"]}, "leads", user),
+                                           {"_id": 0, "reference": 1, "reference_type": 1, "reference_id": 1,
+                                            "architect_id": 1, "architect_name": 1, "source": 1})
+            if lead and (lead.get("reference_type") or lead.get("architect_id")):
+                inherited = lead
+        if inherited is None and doc.get("project_id"):
+            proj = await db.projects.find_one(tenancy.scope({"id": doc["project_id"]}, "projects", user),
+                                              {"_id": 0, "architect_id": 1, "architect_name": 1})
+            if proj and proj.get("architect_id"):
+                inherited = {"architect_id": proj["architect_id"], "architect_name": proj.get("architect_name", "")}
+        if inherited:
+            if inherited.get("reference_type") and (inherited.get("reference_id") or inherited["reference_type"] == "partner"):
+                doc["reference_type"], doc["reference_id"] = inherited["reference_type"], inherited.get("reference_id", "")
+                if not str(doc.get("reference") or "").strip() or doc.get("reference") == inherited.get("source"):
+                    doc["reference"] = inherited.get("reference", "")
+            elif inherited.get("architect_id"):
+                arch = await db.architects.find_one(tenancy.scope({"id": inherited["architect_id"]}, "architects", user),
+                                                    {"_id": 0, "id": 1, "name": 1})
+                if arch:
+                    doc["reference_type"], doc["reference_id"] = "architect", arch["id"]
+                    if not str(doc.get("reference") or "").strip() or doc.get("reference") == inherited.get("source"):
+                        doc["reference"] = arch.get("name", "")
+            kind, rid = doc.get("reference_type"), doc.get("reference_id")
+    if kind == "architect" and rid:
+        doc["architect_id"] = rid
+        doc["architect_name"] = str(doc.get("reference") if "reference" in doc else (existing or {}).get("reference") or "").strip()
+    elif "reference_type" in doc or "reference_id" in doc:
+        doc["architect_id"], doc["architect_name"] = "", ""
+
+
 async def normalize_quote_template(doc: dict, existing: dict | None, user: dict) -> None:
     """Instantiates a pre-built template's sections onto a brand-new quote
     (create only — never overwrites sections a user is actively editing),
@@ -4483,6 +4530,7 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
         # person. See docs/QUOTATIONS.md "A new quote is prepared by its creator unless given".
         doc["by_user"] = user.get("name", "")
     _guard_quote_approval(doc, existing)
+    await _shape_quote_reference(doc, existing, user)
     if "lost_note" in doc and doc["lost_note"] is not None:
         doc["lost_note"] = str(doc["lost_note"]).strip()[:500]
     # A percentage discount is set through /save-total only, which re-checks
@@ -17649,8 +17697,10 @@ async def _customers_recent(ids: list, user: dict) -> dict:
 async def lead_reference_options(q: str = "", user: dict = Depends(get_current_user)):
     """The Reference picker on the lead forms: who referred them, from the company's own records: referral partners
     (the walk-in book's "Referred by", e.g. Navaki), architects, customers, staff and contacts marked as referrers.
-    Architects / customers / contacts only for a Role that may view them. Up to 8 of each, matching `q` by name."""
-    await _require_permission("leads", "view", user)
+    Architects / customers / contacts only for a Role that may view them. Up to 8 of each, matching `q` by name.
+    Also the quotation form's Architect / Reference (docs/QUOTATIONS.md), so the Leads or Quotes grant opens it."""
+    if not (await _may_view_module("leads", user) or await _may_view_module("quotes", user)):
+        raise HTTPException(status_code=403, detail="Not permitted: view leads")
     text = str(q or "").strip()[:60]
     rx = {"$regex": re.escape(text), "$options": "i"} if text else None
     n = 8
@@ -18192,6 +18242,97 @@ _QUOTE_CONTEXT_FIELDS = {
 }
 
 
+_TRACE_FIELDS = {
+    "visitors": {"_id": 0, "id": 1, "date": 1, "name": 1, "phone": 1, "requirement": 1, "attend_person": 1, "stage": 1,
+                 "division": 1, "visit_kind": 1},
+    "quotes": _CONTEXT_FIELDS["quotes"],
+    "sales": {"_id": 0, "id": 1, "sale_no": 1, "date": 1, "stage": 1, "status": 1, "division": 1, "value": 1,
+              "paid": 1, "balance": 1, "quote_id": 1, "quote_ref": 1},
+    "meets": {"_id": 0, "id": 1, "title": 1, "date": 1, "start_time": 1, "with_person": 1, "location": 1, "status": 1,
+              "customer_id": 1, "project_id": 1, "architect_id": 1, "ref_name": 1},
+}
+
+
+async def _quote_trace(q: dict, user: dict) -> dict:
+    """Everything behind and around a quotation (docs/QUOTATIONS.md "Trace back"): the showroom visits, the other
+    quotations, the orders and the meetings of the same person or deal, found by customer, lead, walk-in, phone,
+    project and (for a name-only customer) the exact name, plus meetings with its architect. Each list only for a
+    person whose Role opens that module, in their own / team scope, as on the list screens (_context_records)."""
+    cid, lead_id, pid = q.get("customer_id") or "", q.get("lead_id") or "", q.get("project_id") or ""
+    phone = rel.norm_phone(q.get("phone"))
+    name = str(q.get("customer") or "").strip()
+    visitor_id = ""
+    if lead_id:
+        lead = await db.leads.find_one(tenancy.scope({"id": lead_id}, "leads", user), {"_id": 0, "visitor_id": 1})
+        visitor_id = (lead or {}).get("visitor_id") or ""
+    by_phone = {"phone": {"$regex": re.escape(phone) + "$"}} if phone else None
+    # A name-only quotation has nothing else to go by: the same name on records with no customer and no phone.
+    by_name = ({"customer_id": {"$in": [None, ""]}, "phone": {"$in": [None, ""]},
+                "customer": {"$regex": "^" + re.escape(name) + "$", "$options": "i"}}
+               if name and not cid and not phone and not lead_id else None)
+
+    def either(*conds):
+        conds = [c for c in conds if c]
+        return {"$or": conds} if conds else None
+
+    def match(key):
+        if key == "visitors":
+            m = either(visitor_id and {"id": visitor_id}, lead_id and {"converted_lead_id": lead_id},
+                       cid and {"customer_id": cid}, by_phone)
+        elif key == "quotes":
+            m = either(cid and {"customer_id": cid}, lead_id and {"lead_id": lead_id}, pid and {"project_id": pid},
+                       by_phone, by_name)
+            m = m and {"$and": [m, {"id": {"$ne": q["id"]}}]}
+        elif key == "meets":
+            m = either(cid and {"customer_id": cid}, pid and {"project_id": pid},
+                       q.get("architect_id") and {"architect_id": q["architect_id"]})
+        else:
+            return None
+        return m
+
+    found = await _context_records(match, user, skip=("leads", "sales", "projects", "invoices", "payments", "tasks",
+                                                      "calls", "service_tickets", "purchase_orders", "manufacturer_orders"))
+    quote_ids = [q["id"]] + [r["id"] for r in found.get("quotes", [])]
+    sales = await _context_records(
+        lambda key: either({"quote_id": {"$in": quote_ids}}, cid and {"customer_id": cid}, lead_id and {"lead_id": lead_id})
+        if key == "sales" else None, user, skip=tuple(k for k, *_ in _CONTEXT_SOURCES if k != "sales"))
+    found.update(sales)
+    out = {}
+    for key in ("visitors", "quotes", "sales", "meets"):
+        if key in found:
+            rows = [{k: r[k] for k in _TRACE_FIELDS[key] if k != "_id" and k in r} for r in found[key]]
+            if key == "meets":
+                for r in rows:
+                    r["with_architect"] = bool(q.get("architect_id")) and r.get("architect_id") == q.get("architect_id")
+            out[key] = rows[:50]
+    return out
+
+
+async def _quote_reference_link(q: dict, user: dict, roles: list) -> Optional[dict]:
+    """The quotation's architect or referral as something to open: its kind, name and, where the person's Role opens
+    it, the record (architect / contact / customer)."""
+    kind, rid = q.get("reference_type") or "", q.get("reference_id") or ""
+    if not kind and q.get("architect_id"):
+        kind, rid = "architect", q["architect_id"]
+    if not kind:
+        return None
+    out = {"type": kind, "id": rid, "name": str(q.get("reference") or q.get("architect_name") or "").strip()}
+    if rid and kind == "architect" and perm.can(user, roles, "architects", "view"):
+        a = await db.architects.find_one(tenancy.scope({"id": rid}, "architects", user),
+                                         {"_id": 0, "name": 1, "firm": 1, "phone": 1, "contact_id": 1})
+        if a:
+            out.update(name=a.get("name") or out["name"], firm=a.get("firm", ""), phone=a.get("phone", ""),
+                       contact_id=a.get("contact_id") or "", openable=True)
+    elif rid and kind == "customer" and perm.can(user, roles, "customers", "view"):
+        c = await db.customers.find_one(tenancy.scope({"id": rid}, "customers", user),
+                                        {"_id": 0, "name": 1, "public_id": 1})
+        if c:
+            out.update(name=c.get("name") or out["name"], public_id=c.get("public_id", ""), openable=True)
+    elif rid and kind == "contact" and any(perm.can(user, roles, m, "view") for m in ("customers", "architects")):
+        out.update(contact_id=rid, openable=True)
+    return out
+
+
 @api.get("/quotes/{quote_id}/context")
 async def quote_context(quote_id: str, user: dict = Depends(get_current_user)):
     """The quotation record page (docs/QUOTATIONS.md "Record page"): the quote as the workspace reads it (same
@@ -18228,6 +18369,8 @@ async def quote_context(quote_id: str, user: dict = Depends(get_current_user)):
         if key in records:
             records[key] = [{k: r[k] for k in fields if k != "_id" and k in r} for r in records[key]]
 
+    trace, reference_link = await asyncio.gather(_quote_trace(q, user), _quote_reference_link(q, user, roles))
+
     customer = None
     if q.get("customer_id") and perm.can(user, roles, "customers", "view"):
         customer = await db.customers.find_one(
@@ -18252,6 +18395,7 @@ async def quote_context(quote_id: str, user: dict = Depends(get_current_user)):
                                    {"_id": 0, "id": 1, "sale_no": 1}) if sale_ids else None
     return {**view, "sale": sale or None,
             "customer": customer, "records": records, "deal": deal,
+            "reference_link": reference_link, "trace": trace,
             "totals_by_kind": {k: len(v) for k, v in records.items()},
             "version_list": quote_versions.summaries(lines, int(q.get("version") or 1)),
             "timeline": _with_record_events(timeline, {**records, "quotes": [q]})}
@@ -20146,7 +20290,9 @@ async def lead_to_quote(lead_id: str, user: dict = Depends(get_current_user)):
         "id": new_id(), "created_at": now_iso(),
         "quote_no": lc.next_quote_no(existing), "date": lc.today_iso(),
         "customer": lead.get("name", ""), "phone": lead.get("phone", ""),
-        "reference": lead.get("source", ""),
+        # The lead's Reference (who referred them) when it has one, else its source; the link itself (architect /
+        # referral) is taken from the lead by _shape_quote_reference.
+        "reference": lead.get("reference") or lead.get("source", ""),
         # The lead's division; for a lead with none yet, the first one the caller's Role works in.
         "division": lead.get("division") or (perm.divisions_for(user, roles) or ["Furniture"])[0],
         "by_user": user.get("name", ""), "stage": "Quoted", "status": "Sent",

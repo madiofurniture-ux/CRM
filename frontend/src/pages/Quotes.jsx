@@ -19,6 +19,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Link, useSearchParams } from "react-router-dom";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import NameOnlyCustomer from "@/components/NameOnlyCustomer";
+import ReferencePicker from "@/components/ReferencePicker";
 import SortTh from "@/components/SortTh";
 import useTableSort from "@/hooks/useTableSort";
 import ColumnFilters from "@/components/ColumnFilters";
@@ -105,6 +106,8 @@ export default function Quotes() {
     customer_id: "",
     project_id: "",
     reference: "",
+    reference_type: "",
+    reference_id: "",
     phone: "",
     division: allowedDivisions?.[0] || "Furniture",
     by_user: "",
@@ -550,14 +553,11 @@ export default function Quotes() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">Architect / Reference</label>
-                  <input
-                    type="text"
-                    placeholder="Ar Ravindra / Walk-in"
-                    value={form.reference}
-                    onChange={(e) => setForm({ ...form, reference: e.target.value })}
-                    className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--color-border)] outline-none focus:border-[var(--color-primary)]"
-                  />
+                  <label htmlFor="quote-form-reference" className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">Architect / Reference</label>
+                  {/* Pick the architect or referral to link them (kept whoever the customer is, a name-only one too); or type. */}
+                  <ReferencePicker id="quote-form-reference" testId="quote-form-reference"
+                                   value={{ reference: form.reference || "", reference_type: form.reference_type || "", reference_id: form.reference_id || "" }}
+                                   onChange={(r) => setForm((f) => ({ ...f, ...r }))} />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">GST %</label>

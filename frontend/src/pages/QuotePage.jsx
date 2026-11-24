@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   MessageCircle, Pencil, FileDown, GitBranch, ArrowRightCircle, UserRound, Target, FolderKanban, ShoppingBag,
-  Receipt, Truck, Paperclip, IndianRupee, GitCompare,
+  Receipt, Truck, Paperclip, IndianRupee, GitCompare, DraftingCompass,
 } from "lucide-react";
 import RecordPage, { RelatedCard, RelatedRecords, DetailSection } from "@/components/record/RecordPage";
 import StagePath from "@/components/StagePath";
@@ -28,6 +28,30 @@ const RELATED = ["leads", "sales", "projects", "invoices", "purchase_orders"];
 const FIELD_LABEL = { description: "Description", sku: "Product code", group: "Room", qty: "Qty", rate: "Rate", discount_pct: "Discount %",
                       w: "Width", h: "Height", amount: "Amount" };
 const MONEY = new Set(["rate", "amount"]);
+// What the quotation page traces back to (GET /quotes/{id}/context `trace`), in this order.
+const TRACE = [["visitors", "Showroom visits"], ["quotes", "Other quotations"], ["sales", "Orders"], ["meets", "Meetings"]];
+const REF_KIND = { architect: "Architect", partner: "Referral partner", customer: "Referred by a customer", staff: "Referred by staff", contact: "Referrer" };
+
+/** Where the quotation's architect / referral opens, when the person may open it. */
+export const referencePath = (ref) => {
+  if (!ref?.openable) return "";
+  if (ref.contact_id) return `/contacts/${ref.contact_id}`;
+  if (ref.type === "architect") return `/architects?q=${encodeURIComponent(ref.name || "")}`;
+  if (ref.type === "customer") return `/customers/${ref.public_id || ref.id}`;
+  return "";
+};
+
+function ReferenceValue({ refLink, fallback }) {
+  if (!refLink) return fallback || "";
+  const to = referencePath(refLink);
+  const name = refLink.name || fallback || "";
+  return (
+    <span data-testid="quote-reference">
+      {to ? <Link to={to} className="text-[var(--color-primary)] hover:underline">{name}</Link> : name}
+      <span className="text-xs text-[var(--color-text-muted)]"> · {REF_KIND[refLink.type] || "Reference"}</span>
+    </span>
+  );
+}
 
 /** Builder quotations (sections, no lines) are edited in the Quote Builder; the rest in the line workspace. */
 export const quoteEditPath = (q) => ((q?.sections || []).length ? `/quotes/builder/${q.id}` : `/quotes/ws/${q.id}`);
@@ -110,6 +134,8 @@ export default function QuotePage() {
         ? <Link to={`/customers/${data.customer.public_id || q.customer_id}`} className="text-[var(--color-primary)] hover:underline">{q.customer}</Link>
         : q.customer },
       { label: divisionLabel || "Division", value: q.division },
+      (data?.reference_link || q.reference) && { label: data?.reference_link?.type === "architect" ? "Architect" : "Architect / Referral",
+        value: <ReferenceValue refLink={data?.reference_link} fallback={q.reference} />, testid: "quote-hl-reference" },
       { label: "Grand total", value: inrFull(data?.totals?.grand_total || 0), testid: "quote-hl-total" },
       { label: "Valid until", value: q.valid_until
         ? <span className={q.expired ? "text-[var(--color-danger)] font-semibold" : ""}>{fmtDate(q.valid_until)}{q.expired ? " (expired)" : ""}</span> : "",
@@ -165,6 +191,9 @@ export default function QuotePage() {
     </>
   );
 
+  const trace = data?.trace || {};
+  const traceKinds = TRACE.filter(([k]) => k in trace);
+  const traceCount = traceKinds.reduce((n, [k]) => n + trace[k].length, 0);
   const relatedKinds = RELATED.filter((k) => (records[k] || []).length);
   const relatedCount = relatedKinds.reduce((n, k) => n + records[k].length, 0);
   const versions = data?.version_list || [];
@@ -204,7 +233,7 @@ export default function QuotePage() {
             { label: "Valid until", value: fmtDate(q.valid_until) },
             { label: "Confidence", value: q.confidence_level },
             { label: "Next follow-up", value: fmtDate(q.next_follow_up) },
-            { label: "Reference", value: q.reference },
+            { label: "Architect / Reference", value: <ReferenceValue refLink={data.reference_link} fallback={q.reference} /> },
             { label: "Lost reason", value: [q.lost_reason, q.lost_note].filter(Boolean).join(" — ") },
           ]} />
           <DetailSection title="Customer as issued" fields={[
@@ -239,6 +268,25 @@ export default function QuotePage() {
             { label: "Last changed", value: fmtDateTime(q.updated_at) },
             { label: "Revised", value: fmtDateTime(q.revised_at) },
           ]} />
+        </div>
+      ),
+    },
+    {
+      id: "history", label: "Customer history", count: traceCount || undefined,
+      content: (
+        <div className="space-y-5" data-testid="quote-trace">
+          <p className="text-xs text-[var(--color-text-muted)]">
+            {q.customer_id ? "This customer's" : q.phone ? "Records on this phone number:" : "Records under this name and enquiry:"} showroom visits,
+            other quotations, orders and meetings{q.architect_id ? ", and meetings with the architect" : ""}.
+          </p>
+          {traceKinds.map(([k, label]) => (
+            <div key={k}>
+              <h3 className="rec-section-title">{label} ({trace[k].length})</h3>
+              <RecordList kind={k} rows={k === "meets" ? trace[k].map((r) => (r.with_architect ? { ...r, with_person: r.with_person || "With the architect" } : r)) : trace[k]}
+                          empty={`No ${label.toLowerCase()} found.`} testid={`quote-trace-${k}`} />
+            </div>
+          ))}
+          {traceKinds.length === 0 && <p className="text-sm text-[var(--color-text-muted)] py-4 text-center">Your access doesn't include visits, orders or meetings.</p>}
         </div>
       ),
     },
@@ -280,6 +328,16 @@ export default function QuotePage() {
             <div className="text-sm font-medium text-[var(--color-primary)]">{customer.name}{customer.code ? ` · ${customer.code}` : ""}</div>
             <div className="text-xs text-[var(--color-text-muted)]">{[customer.phone, customer.stage].filter(Boolean).join(" · ")}</div>
           </Link>
+        </RelatedCard>
+      )}
+      {data?.reference_link && (
+        <RelatedCard title={data.reference_link.type === "architect" ? "Architect" : "Referred by"} icon={DraftingCompass} testid="quote-side-reference">
+          <div className="px-1 py-1.5">
+            <div className="text-sm font-medium"><ReferenceValue refLink={data.reference_link} fallback={q.reference} /></div>
+            {(data.reference_link.firm || data.reference_link.phone) && (
+              <div className="text-xs text-[var(--color-text-muted)]">{[data.reference_link.firm, data.reference_link.phone].filter(Boolean).join(" · ")}</div>
+            )}
+          </div>
         </RelatedCard>
       )}
       {(records.leads || []).length > 0 && <RelatedRecords kind="leads" rows={records.leads} icon={Target} onViewAll={() => showTab("related")} testid="quote-side-lead" />}
