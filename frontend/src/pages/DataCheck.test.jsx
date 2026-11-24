@@ -44,3 +44,28 @@ test("shows why each suggestion is made, what is ambiguous and what a new card m
   expect(api.post).toHaveBeenCalledWith("/admin/data-check/fix", { create_architects: [] }, { timeout: 300000 });
   expect($("[data-testid=data-check-skipped]").textContent).toContain("Suresh (could be Suresh Rao, Suresh Babu)");
 });
+
+test("lists walk-ins left without a contact card or lead, and what Link everything did for walk-ins", async () => {
+  const report = { ...REPORT,
+    summary: { ...REPORT.summary, visitors: n({ total: 6, with_lead: 1, lead_linkable: 2, lead_by_hand: 1,
+      with_contact: 0, contact_linkable: 5, contact_left: 1 }) },
+    contact_gaps: [{ id: "v6", name: "", phone: "", date: "2026-10-02", why: "no phone number" }],
+    walk_in_lead_unsure: [{ phone: "9000000404", walk_ins: [{ id: "v4", name: "ZZ Dev", date: "2026-10-03" }],
+      leads: [{ id: "l4", name: "ZZ Dev", date: "2026-10-03" }, { id: "l5", name: "ZZ Dev again", date: "2026-10-04" }] }] };
+  api.get.mockResolvedValue({ data: report });
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<DataCheck />); });
+  expect(document.body.textContent).toContain("2 more can be linked · 1 to link by hand");
+  expect(document.body.textContent).toContain("5 can get one now · 1 need fixing first");
+  expect($("[data-testid=contact-gap-v6]").textContent).toBe("no phone number");
+  expect($("[data-testid=walk-in-unsure-9000000404]").textContent).toContain("ZZ Dev again");
+
+  api.post.mockResolvedValue({ data: { report, done: { customer_links: {}, architect_links: {}, architects_created: 0,
+    walk_in_links: { "walk-ins matched to a lead by phone": 1 },
+    contacts: { "contact cards made": 0, "walk-ins given a contact card": 5 } } } });
+  await act(async () => { $("[data-testid=data-check-fix]").click(); });
+  expect($("[data-testid=data-check-done]").textContent).toContain("1 walk-ins matched to a lead by phone · 5 walk-ins given a contact card");
+  expect($("[data-testid=data-check-done]").textContent).not.toContain("contact cards made");
+});

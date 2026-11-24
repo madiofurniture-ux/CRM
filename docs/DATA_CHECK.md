@@ -6,6 +6,7 @@
 - `frontend/src/pages/DataCheck.jsx` (Admin → Setup → **Data check**, `/admin/data-check`, admins only).
 
 **Tests:** `backend/tests/test_data_check.py`, `backend/tests/test_data_check_matching.py`,
+`backend/tests/test_data_check_walk_ins.py`,
 `frontend/src/pages/DataCheck.test.jsx`.
 
 ## Why
@@ -75,9 +76,24 @@ The report also lists:
   or could be several (`architects_skipped`, with the reason), so ticking can't make a duplicate.
 - Leads that share a phone. These are shown only: merge them by hand.
 
+## Walk-ins
+
+Before 2026-11-24 Link everything left walk-ins half done: only a walk-in whose phone already had a customer card got
+linked, walk-ins never got their contact card here, and a walk-in was not tied to the lead made from it. Now
+(`data_check.walk_in_leads`, `link_walk_ins`, `share_customers`, `contact_gap`):
+
+| | Linked when |
+|---|---|
+| Walk-in ↔ its lead (`converted_lead_id` / lead `visitor_id`) | one side already names the other (the other half is filled), or the walk-in's one number is on exactly one walk-in (an architect's own visit doesn't count) and exactly one lead that is still open (a won or lost lead is never reused: Convert would bring it back for a new visit), and their divisions don't clash. Anything else on a lead's number is listed under "Walk-ins to tie to a lead by hand". |
+| Walk-in ↔ customer card, through its lead | the walk-in and its lead are the same person: whichever has the card gives it to the other. Linking by phone runs first, so a lead whose walk-in has a card gets no Prospect card of its own. |
+| Walk-in → contact card (`contact_id`) | after the customer links, the same link-up as Contacts → Link existing people (`server._contacts_link_existing`): an architect's own visit takes the architect's card, a customer's walk-in the customer's card, else the card with its number, else a new card. A walk-in with no name, no usable number (or several in one field), or an architect's visit with no architect picked is listed with the reason. |
+
+A walk-in still has no customer card until they become a lead or buy, and that is not a gap: its contact card is
+enough.
+
 ## The fix
 
-**Link everything** only fills empty links: an existing customer or architect link is never changed. It can be run
+**Link everything** only fills empty links (nothing is deleted or merged): an existing customer or architect link is never changed. It can be run
 any number of times. Each run is in the audit log ("data_check_fix").
 
 Every go-live load now also links architects right after it links customers.
