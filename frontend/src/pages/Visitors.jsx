@@ -39,6 +39,7 @@ import ShortlistPanel from "@/components/products/ShortlistPanel";
 // Fallback only: the live list is the tenant's visitor workflow (Admin → Workflows).
 const DEFAULT_STAGES = ["New", "Qualified", "Quoted", "Negotiation", "Won", "Lost", "Delivered"];
 const CUSTOMER_TYPES = ["Male", "Female", "Company"];
+const ARCHITECT_SOURCE = "Architect";
 
 // Heading clicks (useTableSort): dates, numbers and amounts start newest / biggest first.
 const VISITORS_SORT = { date: { first: "desc" }, ticket_value: { first: "desc" } };
@@ -57,7 +58,6 @@ export default function Visitors() {
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
   const [leadByVisitor, setLeadByVisitor] = useState({});
-  const [leadsByPhone, setLeadsByPhone] = useState({});
   const [converting, setConverting] = useState(null);
   const [shortlistOf, setShortlistOf] = useState(null);       // a walk-in's shortlisted products
   const navigate = useNavigate();
@@ -67,7 +67,7 @@ export default function Visitors() {
   const [archDraft, setArchDraft] = useState(null);
   const [savingArch, setSavingArch] = useState(false);
   const { values: pick } = usePicklists();
-  const { user } = useAuth();
+  const { user, canAccess } = useAuth();
   const empty = {
     date: todayIST(), name: "", first_name: "", surname: "", customer_type: "Male", location: "",
     source: "Walk-in", reference: "", reference_id: "", phone: "", phone_country_code: "+91", requirement: "",
@@ -79,6 +79,30 @@ export default function Visitors() {
   // if the user then picks an existing customer from the dropdown instead.
   const [createNewCustomer, setCreateNewCustomer] = useState(false);
 
+  // The architect is picked once, as the Reference: Source follows it to "Architect" (from the default "Walk-in" or
+  // blank only, never over a source someone chose), and back to "Walk-in" when the architect is taken off again.
+  const hasArchitectSource = () => (pick("lead_sources", "") || []).includes(ARCHITECT_SOURCE);
+  const withArchitect = (f, id, name) => {
+    const next = { ...f, reference_id: id || "", reference: id ? name || "" : "", architect_came: id ? f.architect_came : false };
+    if (f.visit_kind === "architect") return next;
+    if (id && (!f.source || f.source === "Walk-in") && hasArchitectSource()) next.source = ARCHITECT_SOURCE;
+    if (!id && f.source === ARCHITECT_SOURCE) next.source = "Walk-in";
+    return next;
+  };
+  // A returning customer: their location and the architect from their last lead or walk-in come along (only into
+  // what's still empty), so neither is typed again.
+  const fromCustomer = (f, c) => {
+    const r = c.recent || {};
+    let next = { ...f, ...splitLegacyName(c.name), name: c.name, phone: c.phone || f.phone, customer_id: c.id,
+                 phone_country_code: c.phone_country_code || f.phone_country_code || "+91" };
+    if (!String(next.location || "").trim() && r.location) next.location = r.location;
+    if (!next.reference_id && r.architect_id && architects.some((a) => a.id === r.architect_id)) {
+      next = withArchitect(next, r.architect_id, r.architect_name);
+      next.reference_from_last = true;
+    }
+    return next;
+  };
+
   const saveArchitect = async () => {
     const name = (archDraft?.name || "").trim();
     if (!name) { toast.error("Architect name is required"); return; }
@@ -88,7 +112,7 @@ export default function Visitors() {
         name, phone: archDraft.phone || "", firm: archDraft.firm || "", type: "Architect",
       });
       setArchitects((a) => [data, ...a]);
-      setForm((f) => ({ ...f, reference_id: data.id, reference: data.name || "" }));
+      setForm((f) => withArchitect(f, data.id, data.name));
       setArchDraft(null);
       toast.success("Architect created");
     } catch (e) {
@@ -102,9 +126,6 @@ export default function Visitors() {
     // A login without the Leads grant (Reception) still logs walk-ins: it just has no lead links to show.
     const leads = await api.get("/leads").then((r) => r.data || []).catch(() => []);
     setLeadByVisitor(Object.fromEntries(leads.filter((l) => l.visitor_id).map((l) => [l.visitor_id, l])));
-    const byPhone = {};
-    for (const l of leads) if (l.phone) byPhone[l.phone] = l;
-    setLeadsByPhone(byPhone);
   };
   const loadRefs = async () => {
     // Each list on its own: a login without the Architects grant (Reception) was refused that list, and the
@@ -132,13 +153,15 @@ export default function Visitors() {
 
   const convertToLead = async (v) => {
     if (converting) return;
-    const dupe = v.phone && leadsByPhone[v.phone];
-    if (dupe && !window.confirm(`A lead with this phone already exists (${dupe.name}). Create another lead for this visitor anyway?`)) return;
     setConverting(v.id);
     try {
+      // The server decides: an OPEN lead on this number is the same deal and the walk-in joins it (filling what it
+      // misses, the architect included); otherwise a new lead is made (docs/MULTIPLE_LEADS.md). No question first.
       const { data: lead } = await api.post(`/convert/visitor-to-lead/${v.id}`);
+      const joined = Boolean(lead.joined);
       // Straight on to the lead (its page has Create quotation), or stay on the walk-ins list.
-      toast.success(`Linked to Lead — ${lead.name}`, lead.id ? { action: { label: "Open lead", onClick: () => navigate(`/leads/${lead.id}`) } } : undefined);
+      toast.success(joined ? `Added to ${lead.name}'s open lead` : `Lead created: ${lead.name}`,
+                    lead.id ? { action: { label: "Open lead", onClick: () => navigate(`/leads/${lead.id}`) } } : undefined);
       await load();
     } catch { toast.error("Couldn't convert visitor to lead"); }
     finally { setConverting(null); }
@@ -201,7 +224,8 @@ export default function Visitors() {
     setCreateNewCustomer(false);
     setForm((f) => (kind === "architect"
       ? { ...f, visit_kind: "architect", architect_came: false, customer_id: "", customer_type: "", first_name: "", surname: "", phone: "", location: "" }
-      : { ...f, visit_kind: "", customer_type: "Male", name: "", first_name: "", surname: "", phone: "", reference: "", reference_id: "" }));
+      : { ...f, visit_kind: "", customer_type: "Male", name: "", first_name: "", surname: "", phone: "", reference: "", reference_id: "",
+          source: f.source === ARCHITECT_SOURCE ? "Walk-in" : f.source }));
   };
 
   const save = async () => {
@@ -210,6 +234,9 @@ export default function Visitors() {
     if (!phoneCheck.valid) { toast.error(phoneCheck.message); return; }
     if (!form.first_name.trim()) { toast.error(isCompany ? "Company name is required" : "First name is required"); return; }
     if (!form.location.trim() && (!editing || String(editing.location || "").trim())) { toast.error("Location is required"); return; }
+    // Source Architect needs the architect: else the lead made from this walk-in would say "Architect" with no one
+    // linked, and the architect would have to be entered again on the lead.
+    if (form.source === ARCHITECT_SOURCE && !form.reference_id) { toast.error("Pick the architect in Reference (Architect)"); return; }
     setSaving(true);
     let { customer_id } = form;
     const name = [form.first_name.trim(), isCompany ? "" : form.surname.trim()].filter(Boolean).join(" ");
@@ -223,7 +250,8 @@ export default function Visitors() {
         });
         customer_id = customer.id;
       }
-      const payload = { ...form, name, customer_id, phone: phoneCheck.normalized, remarks: toRemarksArray(form.remarks),
+      const { reference_from_last, ...rest } = form;   // eslint-disable-line no-unused-vars
+      const payload = { ...rest, name, customer_id, phone: phoneCheck.normalized, remarks: toRemarksArray(form.remarks),
                         divisions: form.divisions || [], division: (form.divisions || [])[0] || "" };
       if (editing) {
         await api.put(`/visitors/${editing.id}`, payload);
@@ -244,7 +272,8 @@ export default function Visitors() {
     if (!form.reference_id) { toast.error("Pick the architect who came in"); return; }
     setSaving(true);
     try {
-      const payload = { ...form, visit_kind: "architect", name: form.reference || "Architect", customer_id: "",
+      const { reference_from_last, ...rest } = form;   // eslint-disable-line no-unused-vars
+      const payload = { ...rest, visit_kind: "architect", name: form.reference || "Architect", customer_id: "",
                         architect_came: false, remarks: toRemarksArray(form.remarks),
                         divisions: form.divisions || [], division: (form.divisions || [])[0] || "" };
       if (editing) await api.put(`/visitors/${editing.id}`, payload);
@@ -317,6 +346,11 @@ export default function Visitors() {
                       {isArchVisit(v) && (
                         <span className="ml-1.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 uppercase tracking-wider"
                               title="An architect who came to the store on their own" data-testid={`visitor-arch-visit-${v.id}`}>Architect visit</span>
+                      )}
+                      {v.contact_id && canAccess(["customers", "architects"]) && (
+                        <button type="button" onClick={() => navigate(`/contacts/${v.contact_id}`)} title="Open this person's contact card"
+                                className="ml-1.5 text-[10px] font-normal text-[var(--brand)] hover:underline"
+                                data-testid={`visitor-contact-${v.id}`}>Contact →</button>
                       )}
                       {(v.shortlist || []).length > 0 && (
                         <button type="button" onClick={() => setShortlistOf(v)} title="Products shortlisted from the Virtual Catalogue"
@@ -423,8 +457,7 @@ export default function Visitors() {
               <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Search Existing Customer</label>
               <CustomerResolver
                 onSelect={(c) => {
-                  const legacy = splitLegacyName(c.name);
-                  setForm({ ...form, ...legacy, name: c.name, phone: c.phone, customer_id: c.id });
+                  setForm((f) => fromCustomer(f, c));
                   setCreateNewCustomer(false);
                 }}
                 onCreateNew={(query) => {
@@ -493,11 +526,11 @@ export default function Visitors() {
               </>)}
 
               <div className={archVisit ? "col-span-2" : ""}>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">{archVisit ? "Architect *" : "Reference (Architect)"}</label>
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">{archVisit ? "Architect *" : form.source === ARCHITECT_SOURCE ? "Reference (Architect) *" : "Reference (Architect)"}</label>
                 <SearchSelect
                   options={architectOptions}
                   value={form.reference_id}
-                  onChange={(id, opt) => setForm({ ...form, reference_id: id, reference: opt ? opt.name : "", architect_came: id ? form.architect_came : false })}
+                  onChange={(id, opt) => setForm((f) => ({ ...withArchitect(f, id, opt ? opt.name : ""), reference_from_last: false }))}
                   placeholder="Search architect by name, firm or phone…"
                   emptyLabel="No architects found"
                   testId="vf-ref"
@@ -522,6 +555,9 @@ export default function Visitors() {
                 )}
                 {!form.reference_id && form.reference && (
                   <div className="text-[11px] text-[var(--ink-3)] mt-1">Currently: {form.reference} (unlinked — pick from the list to link)</div>
+                )}
+                {!archVisit && form.reference_id && form.reference_from_last && (
+                  <div className="text-[11px] text-[var(--ink-3)] mt-1" data-testid="vf-ref-from-last">Architect from this customer's last visit. Change it if someone else referred them.</div>
                 )}
                 {!archVisit && form.reference_id && (
                   <label className="flex items-center gap-2 mt-2 text-sm text-[var(--ink-2)]">

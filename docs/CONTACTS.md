@@ -135,3 +135,20 @@ With step 2a run, every person's records already share one id, so the screens ca
    role-specific fields (customer stage, lifetime value; architect type, handled by) move onto the card.
 
 2. New customers and architects are made only from a card ("Add a role"), so the separate create forms go.
+
+## Walk-ins
+Every walk-in carries `contact_id`, the person's card (`server._visitor_contact`, run after every walk-in save and under
+the company's contacts turn):
+
+1. a customer's walk-in: the customer's card (made through `_contact_sync` if the customer has none);
+2. an architect's own visit: the architect's card;
+3. else the card with the walk-in's number (`phone_key`);
+4. else a new card with **no role yet** (name, number, location; `visitor_id` = the walk-in that made it). When the person
+   later becomes a customer or architect, that card takes the role (one card per number).
+
+A walk-in with no name or no usable number, and no customer / architect, gets no card. Existing walk-ins: "Link existing
+people" (`GET|POST /contacts-backfill`, preview `visitors`, result `visitors_linked` / `visitors_left`) and opening Contacts
+(`_contacts_autolink`) link them, oldest first so a returning customer's visits share one card; running it again changes
+nothing. The Visitors list shows "Contact →" on a linked walk-in for people with the Customers or Architects grant.
+Tests: `tests/test_visitor_contacts.py`.
+

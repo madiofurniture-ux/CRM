@@ -244,7 +244,7 @@ export default function Leads() {
   }, [form.first_name, form.surname, show]);
 
   const pickNameMatch = (c) => {
-    setForm((f) => ({ ...f, ...splitLegacyName(c.name), name: c.name, phone: c.phone || f.phone, customer_id: c.id }));
+    setForm((f) => fromCustomer(f, c));
     setShowNameMatches(false);
   };
 
@@ -312,12 +312,17 @@ export default function Leads() {
     setSearchParams(searchParams, { replace: true });
     if (!canCreate) return;
     if (!cid) { openNew(); return; }
-    api.get(`/customers/${cid}/context`, { skipCache: true })
-      .then(({ data }) => {
+    Promise.all([
+      api.get(`/customers/${cid}/context`, { skipCache: true }),
+      // Who referred them last time (`recent`): the customer search finds a customer by id too.
+      api.get(`/customers/search?q=${encodeURIComponent(cid)}`, { skipCache: true }).catch(() => ({ data: [] })),
+    ])
+      .then(([{ data }, found]) => {
         const c = data?.customer || {};
+        const recent = (found.data || []).find((x) => x.id === (c.id || cid))?.recent;
         setEditing(null); setArchDraft(null); setAbandonPrompt(false);
-        setForm({ ...empty, ...splitLegacyName(c.name || ""), name: c.name || "", phone: c.phone || "",
-                  email: c.email || "", address: c.address || "", customer_id: c.id || cid });
+        setForm(fromCustomer({ ...empty, email: c.email || "", address: c.address || "" },
+                             { ...c, id: c.id || cid, name: c.name || "", phone: c.phone || "", recent }));
         setShow(true);
       })
       .catch(() => { toast.error("Couldn't read that customer"); openNew(); });
@@ -436,6 +441,55 @@ export default function Leads() {
     setShow(true);
   };
 
+  // The architect is entered once (docs/VISITOR_TO_LEAD.md "Reference picker"): picking them under Source Architect
+  // also makes them the Reference (when the Reference is still empty, the source repeated, or the architect picked
+  // before), and picking an architect as the Reference fills the Architect box (Source moves from the default
+  // "Walk-in" to Architect, never over a source someone chose).
+  const staffFromArchitect = (f, archId) => {
+    const opt = architectOptions.find((a) => a.id === archId);
+    if (f.assigned_to_id || !opt?.assignedTo) return {};
+    const match = staffOptions.find((s) => s.name.toLowerCase() === opt.assignedTo.toLowerCase());
+    return match ? { assigned_to_id: match.id, assigned_to: match.name } : {};
+  };
+  const withArchitect = (f, id, name) => {
+    const next = { ...f, architect_id: id || "", architect_name: id ? name || "" : "", ...(id ? staffFromArchitect(f, id) : {}) };
+    const ref = String(f.reference || "").trim();
+    const refIsArchitect = f.reference_type === "architect" && (!f.reference_id || f.reference_id === f.architect_id);
+    const refIsDefault = !ref || (!f.reference_type && [String(f.source || "").trim(), "Walk-in", "Architect"].includes(ref));
+    if (id && (refIsArchitect || refIsDefault)) Object.assign(next, { reference: name || "", reference_type: "architect", reference_id: id });
+    if (!id && refIsArchitect) Object.assign(next, { reference: "", reference_type: "", reference_id: "" });
+    return next;
+  };
+  const onReference = (v) => setForm((f) => {
+    const next = { ...f, ...v, reference_from_last: false };
+    if (v.reference_type === "architect" && v.reference_id) {
+      if ((!f.source || f.source === "Walk-in") && (pick("lead_sources", "") || []).includes("Architect")) next.source = "Architect";
+      if (next.source === "Architect") {
+        Object.assign(next, { architect_id: v.reference_id, architect_name: v.reference, ...staffFromArchitect(f, v.reference_id) });
+      }
+    }
+    return next;
+  });
+  // A returning customer picked on the form: where they're from and who referred them on their last lead or walk-in
+  // (GET /customers/search `recent`) fill what's still empty, so the architect isn't typed again.
+  const fromCustomer = (f, c) => {
+    const r = c.recent || {};
+    let next = { ...f, ...splitLegacyName(c.name), name: c.name, phone: c.phone || f.phone, customer_id: c.id,
+                 phone_country_code: c.phone_country_code || f.phone_country_code || "+91" };
+    if (!String(next.location || "").trim() && r.location) next.location = r.location;
+    const ref = String(next.reference || "").trim();
+    if (!ref && r.architect_id && architects.some((a) => a.id === r.architect_id)) {
+      if ((pick("lead_sources", "") || []).includes("Architect") && (!next.source || next.source === "Walk-in")) next.source = "Architect";
+      next = next.source === "Architect" ? withArchitect(next, r.architect_id, r.architect_name)
+        : { ...next, reference: r.architect_name, reference_type: "architect", reference_id: r.architect_id };
+      next.reference_from_last = true;
+    } else if (!ref && r.reference) {
+      next = { ...next, reference: r.reference, reference_type: r.reference_type || "", reference_id: r.reference_id || "",
+               reference_from_last: true };
+    }
+    return next;
+  };
+
   // "+ Create …" in the architect picker. Posts to the same /architects
   // endpoint the Architects page uses, with type "Architect" — the field that
   // distinguishes an architect from a Builder/Designer/Vendor contact — then
@@ -454,7 +508,7 @@ export default function Leads() {
         email: archDraft.email.trim(), type: "Architect",
       });
       setArchitects((p) => [data, ...p]);
-      setForm((f) => ({ ...f, architect_id: data.id, architect_name: data.name }));
+      setForm((f) => withArchitect(f, data.id, data.name));
       setArchDraft(null);
       toast.success("Architect created");
     } catch (e) {
@@ -474,7 +528,7 @@ export default function Leads() {
       return toast.error('Phone number is required (or tick "Check with manager")');
     }
     if (!form.source.trim()) return toast.error("Source is required");
-    if (!editing && !form.reference.trim()) return toast.error("Reference is required");
+    if (!editing && !form.reference.trim() && !(form.source === "Architect" && form.architect_id)) return toast.error("Reference is required");
     if (!waCheck.valid) { toast.error(`WhatsApp: ${waCheck.message}`); return; }
     if (form.email && !/^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$/.test(form.email.trim())) { toast.error("Enter a valid email address"); return; }
     const closed = ["won", "lost"].includes(String(form.stage || "").toLowerCase());
@@ -488,7 +542,8 @@ export default function Leads() {
       return toast.error("Follow-up date can't be in the past");
     }
     setSaving(true);
-    const payload = { ...form, phone: phoneCheck.normalized, whatsapp: waCheck.normalized, email: (form.email || "").trim() };
+    const { reference_from_last, ...rest } = form;   // eslint-disable-line no-unused-vars
+    const payload = { ...rest, phone: phoneCheck.normalized, whatsapp: waCheck.normalized, email: (form.email || "").trim() };
     try {
       if (editing) {
         // Marked Lost here? The server asks why; the question pops up and the save goes again with the reason.
@@ -527,9 +582,10 @@ export default function Leads() {
     setDraftSaving(true);
     const phone = phoneCheck.valid ? phoneCheck.normalized : "";
     try {
+      const { reference_from_last, ...rest } = form;   // eslint-disable-line no-unused-vars
       const saved = await withOpenLeadCheck((dup) => api.post("/leads", {
         ...dup,
-        ...form,
+        ...rest,
         first_name: form.first_name.trim() || "Draft",
         surname: form.surname.trim() || "Lead",
         source: form.source?.trim() || "Walk-in",
@@ -922,7 +978,7 @@ export default function Leads() {
             </div>
             <div className="px-5 pt-4">
               <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Search Existing Customer</label>
-              <CustomerResolver onSelect={(c) => setForm({ ...form, ...splitLegacyName(c.name), name: c.name, phone: c.phone, customer_id: c.id })} />
+              <CustomerResolver onSelect={(c) => setForm((f) => fromCustomer(f, c))} />
             </div>
             <div className="p-5 grid grid-cols-2 gap-4">
               <Fld l="Date" t="date" v={form.date} oc={(v) => setForm({ ...form, date: v })} />
@@ -1002,9 +1058,12 @@ export default function Leads() {
                   value={form.source}
                   onChange={(source) => {
                     source = source || "";
-                    setForm((f) => source === "Architect"
-                      ? { ...f, source }
-                      : { ...f, source, architect_id: "", architect_name: "" });
+                    setForm((f) => {
+                      if (source !== "Architect") return { ...f, source, architect_id: "", architect_name: "" };
+                      // An architect already picked as the Reference is the lead's architect too.
+                      const linked = f.reference_type === "architect" && f.reference_id && !f.architect_id;
+                      return linked ? { ...f, source, architect_id: f.reference_id, architect_name: f.reference } : { ...f, source };
+                    });
                   }}
                   placeholder="— Select —"
                   emptyLabel="Not on the list. Add it in Master Data → Lists"
@@ -1017,19 +1076,7 @@ export default function Leads() {
                   <SearchSelect
                     options={architectOptions}
                     value={form.architect_id}
-                    onChange={(id, opt) => setForm((f) => {
-                      if (!opt) return { ...f, architect_id: "", architect_name: "" };
-                      // Prepopulate the assigned staff from the architect's own
-                      // "assigned to" contact, matched by name — only if the
-                      // user hasn't already picked someone, so this never
-                      // clobbers a deliberate choice.
-                      let staffFill = {};
-                      if (!f.assigned_to_id && opt.assignedTo) {
-                        const match = staffOptions.find((s) => s.name.toLowerCase() === opt.assignedTo.toLowerCase());
-                        if (match) staffFill = { assigned_to_id: match.id, assigned_to: match.name };
-                      }
-                      return { ...f, architect_id: id, architect_name: opt.name, ...staffFill };
-                    })}
+                    onChange={(id, opt) => setForm((f) => ({ ...withArchitect(f, opt ? id : "", opt ? opt.name : ""), reference_from_last: false }))}
                     placeholder="Search architect by name or phone…"
                     emptyLabel="No architects found"
                     testId="lf-architect"
@@ -1059,7 +1106,13 @@ export default function Leads() {
                 <label htmlFor="lf-reference" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Reference *</label>
                 <ReferencePicker id="lf-reference" testId="lf-reference"
                   value={{ reference: form.reference, reference_type: form.reference_type, reference_id: form.reference_id }}
-                  onChange={(v) => setForm((f) => ({ ...f, ...v }))} />
+                  onChange={onReference} />
+                {form.reference_from_last && (
+                  <div className="text-[11px] text-[var(--color-text-muted)] mt-1" data-testid="lf-reference-from-last">From this customer's last enquiry. Change it if someone else referred them.</div>
+                )}
+                {form.source === "Architect" && form.architect_id && form.reference_type === "architect" && form.reference_id === form.architect_id && (
+                  <div className="text-[11px] text-[var(--color-text-muted)] mt-1" data-testid="lf-reference-architect">Same as the architect above.</div>
+                )}
               </div>
               <div className="sm:col-span-2">
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">{divisionLabel}</label>

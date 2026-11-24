@@ -3548,6 +3548,15 @@ async def _shape_lead_reference(doc: dict, existing: dict | None, user: dict) ->
     src = doc.get("source") if "source" in doc else (existing or {}).get("source")
     if doc.get("reference_type") == "architect" and doc.get("reference_id") and src == "Architect":
         doc["architect_id"], doc["architect_name"] = doc["reference_id"], str(doc.get("reference") or "").strip()
+    # The other way round: Source Architect with the architect picked and no Reference yet: the architect is the
+    # Reference (one pick, not two).
+    ref = doc["reference"] if "reference" in doc else (existing or {}).get("reference")
+    if src == "Architect" and doc.get("architect_id") and not str(ref or "").strip():
+        arch = await db.architects.find_one(tenancy.scope({"id": str(doc["architect_id"])}, "architects", user),
+                                            {"_id": 0, "name": 1})
+        if arch:
+            doc["reference"] = str(doc.get("architect_name") or arch.get("name") or "").strip()
+            doc["reference_type"], doc["reference_id"] = "architect", str(doc["architect_id"])
 
 
 async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
@@ -4050,8 +4059,11 @@ _TASK_HANDLERS["lead_followup_reminder"] = _handle_lead_followup_reminder
 
 
 async def _visitor_written(doc: dict, user: dict) -> None:
-    """An architect who came to the store (on their own, or with a customer) is marked visited on their Architect record,
-    and its last contact moves up to the visit date (never back)."""
+    """The walk-in joins the person's contact card (docs/CONTACTS.md "Walk-ins"). An architect who came to the store (on
+    their own, or with a customer) is marked visited on their Architect record, and its last contact moves up to the
+    visit date (never back)."""
+    if doc.get("id"):
+        await _visitor_contact(doc, user)
     rid = str(doc.get("reference_id") or "").strip()
     if not rid or not (visitor_lead.is_architect_visit(doc) or visitor_lead.architect_came(doc)):
         return
@@ -16568,6 +16580,7 @@ async def contacts_backfill_preview(user: dict = Depends(require_admin)):
     """What linking existing customers and architects to contact cards would do (nothing is written)."""
     plan = await _contacts_plan(user)
     return {"create": len(plan["create"]), "link": len(plan["link"]),
+            "visitors": len(await _visitors_without_contact(user)),
             "both": sum(1 for d in plan["create"] if len(d.get("roles", [])) > 1),
             "check": plan["check"][:200]}
 
@@ -16578,7 +16591,8 @@ async def _contacts_link_existing(user: dict) -> dict:
     its turn: the Contacts page asks for the count and the list together, and two runs side by side made every new
     card twice (docs/CONTACTS.md "Duplicates")."""
     async with _tenant_turn(_CONTACT_LOCKS, user):
-        return await _contacts_link_existing_now(user)
+        out = await _contacts_link_existing_now(user)
+        return {**out, **await _contacts_link_visitors_now(user)}
 
 
 async def _contacts_link_existing_now(user: dict) -> dict:
@@ -16619,13 +16633,83 @@ async def _contacts_autolink(user: dict) -> None:
         db.architects.find_one(tenancy.scope(dict(_UNLINKED), "architects", user), {"_id": 1}))
     if c or a:
         await _contacts_link_existing(user)
+    # Walk-ins: only the ones that can have a card (a name and a number, or a customer / architect), so a walk-in
+    # with neither doesn't send every Contacts visit through the link-up again.
+    elif await db.visitors.find_one(tenancy.scope({**_UNLINKED, "$and": [{"$or": [
+            {"customer_id": {"$nin": [None, ""]}}, {"visit_kind": "architect"},
+            {"phone": {"$nin": [None, ""]}, "name": {"$nin": [None, ""]}}]}]}, "visitors", user), {"_id": 1}):
+        async with _tenant_turn(_CONTACT_LOCKS, user):
+            await _contacts_link_visitors_now(user)
+
+
+# ── Walk-ins and their contact card (docs/CONTACTS.md "Walk-ins"). A walk-in is a person: it carries `contact_id`, the
+# card of its customer (or, for an architect's own visit, of the architect), else the card with its phone number, else a
+# new card with no role yet. Never a second card for a number that already has one. ──
+async def _visitor_contact_now(v: dict, user: dict) -> str:
+    """The contact card this walk-in belongs to (made if needed); writes the walk-in's `contact_id`. Call inside the
+    company's contacts turn."""
+    contact_id = ""
+    if visitor_lead.is_architect_visit(v) and v.get("reference_id"):
+        arch = await db.architects.find_one(tenancy.scope({"id": v["reference_id"]}, "architects", user), {"_id": 0})
+        if arch:
+            if not arch.get("contact_id"):
+                await _contact_sync_now("architects", arch, user)
+                arch = await db.architects.find_one(tenancy.scope({"id": arch["id"]}, "architects", user), {"_id": 0})
+            contact_id = str((arch or {}).get("contact_id") or "")
+    elif v.get("customer_id"):
+        cust = await db.customers.find_one(tenancy.scope({"id": v["customer_id"]}, "customers", user), {"_id": 0})
+        if cust:
+            if not cust.get("contact_id"):
+                await _contact_sync_now("customers", cust, user)
+                cust = await db.customers.find_one(tenancy.scope({"id": cust["id"]}, "customers", user), {"_id": 0})
+            contact_id = str((cust or {}).get("contact_id") or "")
+    if not contact_id and not visitor_lead.is_architect_visit(v):
+        found = await _contact_by_phone(v.get("phone"), user)
+        if found:
+            contact_id = found["id"]
+        elif str(v.get("name") or "").strip() and contacts_mod.norm_phone(v.get("phone")):
+            card = tenancy.stamp({
+                "id": new_id(), "division": "", "roles": [], "name": str(v["name"]).strip(),
+                "phone": str(v.get("phone") or "").strip(), "phone_country_code": v.get("phone_country_code") or "+91",
+                "location": str(v.get("location") or "").strip(), "phone_key": contacts_mod.norm_phone(v.get("phone")),
+                "visitor_id": v.get("id", ""), "created_at": now_iso(), "updated_at": now_iso(),
+                "created_by": user.get("name", "")}, "contacts", user)
+            await db.contacts.insert_one(dict(card))
+            contact_id = card["id"]
+    if contact_id and contact_id != v.get("contact_id"):
+        await db.visitors.update_one(tenancy.scope({"id": v["id"]}, "visitors", user), {"$set": {"contact_id": contact_id}})
+    return contact_id
+
+
+async def _visitor_contact(v: dict, user: dict) -> str:
+    async with _tenant_turn(_CONTACT_LOCKS, user):
+        return await _visitor_contact_now(v, user)
+
+
+async def _visitors_without_contact(user: dict, limit: int = 20000) -> list:
+    return await db.visitors.find(tenancy.scope(dict(_UNLINKED), "visitors", user), {
+        "_id": 0, "id": 1, "name": 1, "phone": 1, "phone_country_code": 1, "location": 1, "customer_id": 1,
+        "visit_kind": 1, "reference_id": 1, "contact_id": 1}).sort([("created_at", 1)]).to_list(limit)
+
+
+async def _contacts_link_visitors_now(user: dict) -> dict:
+    """Existing walk-ins without a card get theirs (oldest first, so a returning customer's visits share one card).
+    Walk-ins with no name or no usable number, and not tied to a customer / architect, are left (counted)."""
+    linked = left = 0
+    for v in await _visitors_without_contact(user):
+        if await _visitor_contact_now(v, user):
+            linked += 1
+        else:
+            left += 1
+    return {"visitors_linked": linked, "visitors_left": left}
 
 
 @api.post("/contacts-backfill")
 async def contacts_backfill_apply(user: dict = Depends(require_admin)):
     """Give every customer and architect without one a contact card now (exact phone matches only)."""
     out = await _contacts_link_existing(user)
-    await _audit("contacts.backfill", user, f"{out['created']} made, {out['linked']} linked")
+    await _audit("contacts.backfill", user, f"{out['created']} made, {out['linked']} linked, "
+                                            f"{out.get('visitors_linked', 0)} walk-ins linked")
     return out
 
 
@@ -17476,13 +17560,75 @@ async def customer_resolver(q: str = "", user: dict = Depends(get_current_user))
         or_clauses.append({"phone": {"$regex": _re.escape(digits[-10:])}})
     rows = await db.customers.find(
         tenancy.scope({"$or": or_clauses}, "customers", user), {"_id": 0}).to_list(20)
+    recent = await _customers_recent([c["id"] for c in rows if c.get("id")], user)
     out = []
     for c in rows:
         match = _customer_match(c)
         projects = await db.projects.count_documents(tenancy.scope(match, "projects", user))
         quotes = await db.quotes.count_documents(tenancy.scope(match, "quotes", user))
-        out.append({**c, "project_count": projects, "quote_count": quotes})
+        out.append({**c, "project_count": projects, "quote_count": quotes, "recent": recent.get(c.get("id")) or {}})
     return out
+
+
+async def _customers_recent(ids: list, user: dict) -> dict:
+    """A returning customer picked on Log Visitor / New Lead: where they're from and who referred them last time (their
+    newest lead or walk-in), so the form fills it instead of it being typed again. {customer_id: {location, source,
+    reference, reference_type, reference_id, architect_id, architect_name}}; only from the lists the person may view."""
+    if not ids:
+        return {}
+    found: dict = {}
+
+    def keep(cid: str, day: str, rec: dict) -> None:
+        if cid and (cid not in found or day > found[cid][0]):
+            found[cid] = (day, rec)
+
+    async def roles_for(module: str):
+        try:
+            return await _require_permission(module, "view", user)
+        except HTTPException:
+            return None
+
+    # Only records the person could open on the list (own / team scope, Role divisions), and each customer's newest
+    # one (date, then created), however long their history is.
+    newest = [("date", -1), ("created_at", -1)]
+
+    async def latest(coll: str, base: dict, projection: dict) -> list:
+        out = []
+        for cid in ids:
+            out += await db[coll].find(tenancy.scope({**base, "customer_id": cid}, coll, user),
+                                       projection).sort(newest).limit(1).to_list(1)
+        return out
+
+    lead_roles = await roles_for("leads")
+    if lead_roles is not None:
+        lq = await _in_scope(tenancy.scope({}, "leads", user), user, lead_roles, "leads", "assigned_to")
+        rows = await latest("leads", lq, {
+            "_id": 0, "customer_id": 1, "date": 1, "created_at": 1, "location": 1, "source": 1, "reference": 1,
+            "reference_type": 1, "reference_id": 1, "architect_id": 1, "architect_name": 1})
+        for r in rows:
+            arch_id = str(r.get("architect_id") or "") or (str(r.get("reference_id") or "")
+                                                          if r.get("reference_type") == "architect" else "")
+            arch_name = str(r.get("architect_name") or "") or (str(r.get("reference") or "") if arch_id else "")
+            keep(r.get("customer_id"), str(r.get("date") or r.get("created_at") or ""), {
+                "location": r.get("location") or "", "source": r.get("source") or "",
+                "reference": r.get("reference") or "", "reference_type": r.get("reference_type") or "",
+                "reference_id": r.get("reference_id") or "", "architect_id": arch_id, "architect_name": arch_name})
+    visitor_roles = await roles_for("visitors")
+    if visitor_roles is not None:
+        vq = _merge_visibility(tenancy.scope({"visit_kind": {"$ne": "architect"}}, "visitors", user),
+                               _division_clause(user, visitor_roles, "visitors"))
+        rows = await latest("visitors", vq, {
+            "_id": 0, "customer_id": 1, "date": 1, "created_at": 1, "location": 1, "source": 1, "reference": 1,
+            "reference_id": 1, "referred_by": 1})
+        for r in rows:
+            rid = str(r.get("reference_id") or "")
+            ref = {"reference": r.get("reference") or "", "reference_type": "architect", "reference_id": rid} if rid else (
+                {"reference": r["referred_by"], "reference_type": "partner", "reference_id": ""} if r.get("referred_by")
+                else {"reference": r.get("reference") or "", "reference_type": "", "reference_id": ""})
+            keep(r.get("customer_id"), str(r.get("date") or r.get("created_at") or ""), {
+                "location": r.get("location") or "", "source": r.get("source") or "", **ref,
+                "architect_id": rid, "architect_name": (r.get("reference") or "") if rid else ""})
+    return {cid: rec for cid, (_, rec) in found.items()}
 
 
 @api.get("/leads/reference-options")
@@ -19872,12 +20018,14 @@ async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user
                                                     "they bring as a walk-in, with the architect on it")
     phone = visitor.get("phone", "")
     existing = await db.leads.find_one(tenancy.scope({"visitor_id": visitor_id}, "leads", user), {"_id": 0})
+    joined = False                      # True when the walk-in joins another open lead (the screen says so)
     if not existing and phone:
         # A returning customer whose earlier leads are all closed (won or lost) is a new enquiry: a new lead, linked to
         # the same customer. An OPEN lead on the number (the newest) is the same deal and is joined (docs/VISITOR_DIVISIONS.md).
         same = await _open_leads_by_phone(phone, user)
         if same:
             existing = await db.leads.find_one(tenancy.scope({"id": same[0]["id"]}, "leads", user), {"_id": 0})
+            joined = bool(existing)
     if existing:
         await db.visitors.update_one(
             tenancy.scope({"id": visitor_id}, "visitors", user),
@@ -19910,7 +20058,7 @@ async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user
         if fills:
             existing.update(fills)
             await db.leads.update_one(tenancy.scope({"id": existing["id"]}, "leads", user), {"$set": fills})
-        return existing
+        return {**existing, "joined": joined}
     # Everything the walk-in told us comes along (visitor_lead.lead_fields): name split, phone and its country code, the
     # walk-in date as the enquiry date, location, source, who referred them (architect / partner link), requirement,
     # who attended them, budget, notes, shortlist and every division wanted.

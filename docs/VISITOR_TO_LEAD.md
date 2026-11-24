@@ -54,3 +54,24 @@ Either way the Architect record is marked `visited` and its `last_contact` moves
 Reports: Analytics → Walk-ins counts architect-only visits apart ("Architect visits (on their own)") and shows "Came with an
 architect"; the walk-in totals, conversion and the sales dashboard count customers only. Visitors has an "Architects" view.
 Changing who came in is refused once the walk-in is a lead.
+
+## Enter the architect once
+The architect who brought (or referred) a customer is picked once and goes everywhere it's needed:
+
+- **Log Visitor**: picking the architect as Reference moves Source from the default "Walk-in" (or blank) to Architect, and
+  back to "Walk-in" when the architect is taken off; a source someone chose is never changed. Source Architect with no
+  architect picked is refused ("Pick the architect in Reference (Architect)"), so the lead never arrives saying Architect
+  with nobody linked.
+- **New / Edit Lead**: picking the architect under Source Architect also fills Reference (when the Reference is empty, is the
+  source repeated, or was the architect picked before); picking an architect in Reference fills Source (from "Walk-in" /
+  blank) and the Architect box. The server does the same for any other caller: `LeadCreate` takes the architect as the
+  Reference when Source is Architect and Reference is blank, and an edit that sets the architect fills an empty Reference
+  (`_shape_lead_reference`, this company's architect only).
+- **Joining an open lead**: the walk-in's architect goes onto a lead with no architect whether or not they came along
+  (`visitor_lead.architect_fills`; "came with the customer" only when ticked). The lead's own source and reference stay.
+  The convert answer carries `joined: true` and the screen says "Added to …'s open lead" instead of asking first.
+- **Returning customers**: `GET /customers/search` rows carry `recent` (location, source, reference and architect from the
+  customer's newest lead or walk-in, only from lists the person may view; `_customers_recent`). Picking the customer on
+  Log Visitor or New Lead (also "New lead" on the customer page) fills the location and the architect / reference where still
+  empty, with a note "From this customer's last …".
+

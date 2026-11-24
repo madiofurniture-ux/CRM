@@ -160,15 +160,16 @@ def blank_fills(lead: dict, visitor: dict, today: str = "") -> dict:
 
 
 def architect_fills(lead: dict, visitor: dict) -> dict:
-    """When the walk-in's architect came with the customer: that architect on a lead that has none, and the "came with
-    the customer" mark when the lead's architect is that one. The caller checks the architect is this company's."""
-    if not architect_came(visitor):
-        return {}
+    """The walk-in's architect (picked as its Reference, whether or not they came along) on a lead that has none, so
+    the architect isn't entered again on the lead; and the "came with the customer" mark when the architect came and
+    the lead's architect is that one. The caller checks the architect is this company's."""
     rid, name = _s(visitor.get("reference_id")), _s(visitor.get("reference"))
+    if not rid or is_architect_visit(visitor):
+        return {}
     out = {}
     if _blank(lead.get("architect_id")):
         out["architect_id"], out["architect_name"] = rid, name
-    if not lead.get("architect_came") and _s(lead.get("architect_id") or rid) == rid:
+    if architect_came(visitor) and not lead.get("architect_came") and _s(lead.get("architect_id") or rid) == rid:
         out["architect_came"] = True
     return out
 
