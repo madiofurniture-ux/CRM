@@ -132,7 +132,7 @@ export default function LeadPage() {
     if (!lead) return [];
     const overdue = lead.follow_up_date && lead.follow_up_date < todayIST() && !lw.stageOf(lead.stage)?.terminal;
     return [
-      { label: "Stage", value: <StageBadge stage={lead.stage || "New"} />, testid: "lead-hl-stage" },
+      { label: "Stage", value: <StageBadge stage={lead.stage || "New"} wf={lw} />, testid: "lead-hl-stage" },
       { label: "Phone", value: lead.phone ? <a href={`tel:${lead.phone_country_code || ""}${lead.phone}`} className="text-[var(--color-primary)] hover:underline">{lead.phone}</a> : "", testid: "lead-hl-phone" },
       { label: divisionLabel || "Division", value: divisionsOf(lead).join(", ") },
       { label: "Owner", value: lead.assigned_to },
