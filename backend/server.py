@@ -23061,12 +23061,16 @@ async def quote_shares_list(quote_id: str, user: dict = Depends(get_current_user
 
 @api.post("/quotes/{quote_id}/shares/{share_id}/stop")
 async def quote_share_stop(quote_id: str, share_id: str, user: dict = Depends(get_current_user)):
-    """Switch a link off: it stops opening the quotation at once."""
+    """Switch a link off: it stops opening the quotation at once. The person who made it, or someone who can edit
+    the quotation."""
     await _quote_or_404(quote_id, user)
     owned = tenancy.scope({"id": share_id, "quote_id": quote_id}, "quote_shares", user)
     share = await db.quote_shares.find_one(owned, {"_id": 0})
     if not share:
         raise HTTPException(status_code=404, detail="Not found")
+    if share.get("created_by_id") != user.get("id") and not perm.can(user, await _roles_for(user), "quotes", "edit"):
+        raise HTTPException(status_code=403, detail="Only the person who sent this link, or someone who can edit the "
+                                                    "quotation, can switch it off")
     await db.quote_shares.update_one(owned, {"$set": {"revoked": True, "revoked_at": now_iso(),
                                                       "revoked_by": user.get("name", "")}})
     return wac.share_out({**share, "revoked": True})
@@ -23108,7 +23112,29 @@ async def public_quote_pdf(token: str, download: bool = False):
     """The quotation's PDF, the version that was sent. Each open is counted; the first, and then one every
     wa_compose.VIEW_LOG_GAP_HOURS, is written on the quotation's timeline so the salesperson sees it."""
     share, viewer = await _shared_quote(token)
-    quote, pdf = await _quote_document(share["quote_id"], viewer, version=int(share.get("version") or 1))
+    version = int(share.get("version") or 1)
+    quote = await db.quotes.find_one(tenancy.scope({"id": share["quote_id"]}, "quotes", viewer), {"_id": 0})
+    if not quote:
+        raise HTTPException(status_code=404, detail="This quotation is no longer available. Ask us for a new one.")
+    name = f"Quotation {_quote_file_name(quote)}.pdf"
+    resp = None
+    if int(quote.get("version") or 1) > version:
+        # Revised since it was sent: the copy kept when it was revised is exactly what the customer was sent
+        # (today's terms and discount would otherwise be printed on the old lines).
+        kept = await db.documents.find_one(tenancy.scope(
+            {"entity_type": "quote", "entity_id": quote["id"], "quote_version": version, "quote_pdf": "version"},
+            "documents", viewer), {"_id": 0})
+        if kept:
+            try:
+                resp = await _stored_file_response(kept["file_url"], name, "application/pdf", download=download)
+            except HTTPException:
+                resp = None
+    if resp is None:
+        quote, pdf = await _quote_document(share["quote_id"], viewer, version=version)
+        disposition = "attachment" if download else "inline"
+        resp = Response(content=pdf, media_type="application/pdf",
+                        headers={"Content-Disposition": f'{disposition}; filename="{name}"',
+                                 "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
     owned = tenancy.scope({"id": share["id"]}, "quote_shares", viewer)
     now = now_iso()
     update = {"$inc": {"views": 1}, "$set": {"last_viewed_at": now}}
@@ -23119,11 +23145,7 @@ async def public_quote_pdf(token: str, download: bool = False):
                          f"from the link sent on WhatsApp"}
         await db.quotes.update_one(tenancy.scope({"id": quote["id"]}, "quotes", viewer), {"$push": {"log": entry}})
     await db.quote_shares.update_one(owned, update)
-    name = f"Quotation {_quote_file_name(quote)}.pdf"
-    disposition = "attachment" if download else "inline"
-    return Response(content=pdf, media_type="application/pdf",
-                    headers={"Content-Disposition": f'{disposition}; filename="{name}"',
-                             "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+    return resp
 
 
 # ═════════════ Go-live data load (go_live_import.py) ═════════════

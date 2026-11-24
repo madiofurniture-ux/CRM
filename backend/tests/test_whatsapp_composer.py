@@ -231,3 +231,38 @@ def test_a_stopped_or_expired_or_made_up_link_opens_nothing():
                 await server.public_quote(bad)
             assert e.value.status_code == 404
     run(go())
+
+
+def test_only_the_sender_or_a_quote_editor_switches_a_link_off():
+    async def go():
+        await _company()
+        await _quote("q1")
+        await server.db.roles.insert_one({"id": "rv", "tenant_id": "acme", "permissions": [
+            {"module": "quotes", "view": True, "scope": "all"}]})
+        viewer = {"id": "u9", "tenant_id": "acme", "name": "ZZ Viewer", "role": "user", "role_id": "rv"}
+        out = await server.whatsapp_compose(server.WhatsAppCompose(record_type="quote", record_id="q1"), user=ADMIN)
+        with pytest.raises(HTTPException) as e:
+            await server.quote_share_stop("q1", out["share"]["id"], user=viewer)
+        assert e.value.status_code == 403
+        assert (await server.db.quote_shares.find_one({"id": out["share"]["id"]}))["revoked"] is False
+    run(go())
+
+
+def test_a_link_to_a_revised_quotation_serves_the_copy_kept_when_it_was_revised(monkeypatch, tmp_path):
+    import storage
+    monkeypatch.setattr(storage, "UPLOAD_ROOT", tmp_path)
+    for name in ("STORAGE_BACKEND", "RENDER", "REQUIRE_PERSISTENT_STORAGE"):
+        monkeypatch.delenv(name, raising=False)
+
+    async def go():
+        await _company()
+        await _quote("q1")
+        out = await server.whatsapp_compose(server.WhatsAppCompose(record_type="quote", record_id="q1"), user=ADMIN)
+        kept = await server._keep_quote_pdf("q1", ADMIN, kind="version", version=1)
+        assert kept
+        sent = (tmp_path / kept["file_url"][len("/uploads/"):]).read_bytes()
+        await server.db.quotes.update_one({"id": "q1"}, {"$set": {"version": 2, "discount_pct": 9}})
+        resp = await server.public_quote_pdf(out["share"]["token"])
+        assert Path(resp.path).read_bytes() == sent
+        assert (await server.db.quote_shares.find_one({"token": out["share"]["token"]}))["views"] == 1
+    run(go())
