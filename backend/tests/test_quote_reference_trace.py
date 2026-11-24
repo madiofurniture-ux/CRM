@@ -127,3 +127,29 @@ def test_trace_lists_only_what_the_role_opens(db):
     out = asyncio.run(quote_context("Q9", QUOTES_ONLY))
     assert set(out["trace"]) == {"quotes"}                            # no visits, orders or meetings grant
     assert out["reference_link"]["name"] == "Ar. Meera" and not out["reference_link"].get("openable")
+
+
+def test_an_architect_id_sent_by_a_client_is_ignored():
+    doc = _shape({"customer": "Mr Reddy", "architect_id": "A1", "architect_name": "Ar. Meera"})
+    assert "architect_id" not in doc or doc["architect_id"] == ""
+    existing = {"reference": "Instagram"}
+    doc = _shape({"architect_id": "A1"}, existing)
+    assert "architect_id" not in doc
+
+
+def test_name_only_trace_finds_walk_ins_by_name_and_orders_by_project_or_phone(db):
+    base = {"tenant_id": TENANT, "date": TODAY, "division": "Furniture", "tax_pct": 18.0, "by_user": "Admin"}
+    asyncio.run(db.quotes.insert_many([
+        {**base, "id": "N1", "quote_no": "Q-11", "customer": "Mr Reddy", "phone": ""},
+        {**base, "id": "P1", "quote_no": "Q-21", "customer": "Mr Shah", "phone": "9876511111", "project_id": "PR1"},
+    ]))
+    asyncio.run(db.visitors.insert_many([
+        {"id": "V7", "tenant_id": TENANT, "name": "mr reddy", "date": TODAY, "phone": ""},
+        {"id": "V8", "tenant_id": TENANT, "name": "Mr Reddy", "date": TODAY, "phone": "9000000099"},
+    ]))
+    asyncio.run(db.sales.insert_many([
+        {"id": "S7", "tenant_id": TENANT, "sale_no": "SO-7", "project_id": "PR1", "date": TODAY, "by_user": "Admin"},
+        {"id": "S8", "tenant_id": TENANT, "sale_no": "SO-8", "phone": "9876511111", "date": TODAY, "by_user": "Admin"},
+    ]))
+    assert [r["id"] for r in asyncio.run(quote_context("N1", ADMIN))["trace"]["visitors"]] == ["V7"]
+    assert sorted(r["id"] for r in asyncio.run(quote_context("P1", ADMIN))["trace"]["sales"]) == ["S7", "S8"]

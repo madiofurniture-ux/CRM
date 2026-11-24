@@ -4467,6 +4467,8 @@ async def _shape_quote_reference(doc: dict, existing: dict | None, user: dict) -
     as a lead's Reference (`reference`, `reference_type`, `reference_id`, checked by _shape_lead_reference); a linked
     architect is also `architect_id` / `architect_name`. A new quotation with no link takes it from its lead, else its
     project's architect, so a quote for a name-only customer still knows who brought it."""
+    doc.pop("architect_id", None)          # server-owned: only ever derived from a checked reference link below
+    doc.pop("architect_name", None)
     if existing is not None and not any(k in doc for k in ("reference", "reference_type", "reference_id")):
         return
     probe = {k: doc[k] for k in ("reference", "reference_type", "reference_id") if k in doc}
@@ -18267,9 +18269,10 @@ async def _quote_trace(q: dict, user: dict) -> dict:
         visitor_id = (lead or {}).get("visitor_id") or ""
     by_phone = {"phone": {"$regex": re.escape(phone) + "$"}} if phone else None
     # A name-only quotation has nothing else to go by: the same name on records with no customer and no phone.
-    by_name = ({"customer_id": {"$in": [None, ""]}, "phone": {"$in": [None, ""]},
-                "customer": {"$regex": "^" + re.escape(name) + "$", "$options": "i"}}
-               if name and not cid and not phone and not lead_id else None)
+    name_only = name and not cid and not phone and not lead_id
+    exact = {"$regex": "^" + re.escape(name) + "$", "$options": "i"} if name_only else None
+    by_name = {"customer_id": {"$in": [None, ""]}, "phone": {"$in": [None, ""]}, "customer": exact} if exact else None
+    visitor_by_name = {"customer_id": {"$in": [None, ""]}, "phone": {"$in": [None, ""]}, "name": exact} if exact else None
 
     def either(*conds):
         conds = [c for c in conds if c]
@@ -18278,7 +18281,7 @@ async def _quote_trace(q: dict, user: dict) -> dict:
     def match(key):
         if key == "visitors":
             m = either(visitor_id and {"id": visitor_id}, lead_id and {"converted_lead_id": lead_id},
-                       cid and {"customer_id": cid}, by_phone)
+                       cid and {"customer_id": cid}, by_phone, visitor_by_name)
         elif key == "quotes":
             m = either(cid and {"customer_id": cid}, lead_id and {"lead_id": lead_id}, pid and {"project_id": pid},
                        by_phone, by_name)
@@ -18294,7 +18297,8 @@ async def _quote_trace(q: dict, user: dict) -> dict:
                                                       "calls", "service_tickets", "purchase_orders", "manufacturer_orders"))
     quote_ids = [q["id"]] + [r["id"] for r in found.get("quotes", [])]
     sales = await _context_records(
-        lambda key: either({"quote_id": {"$in": quote_ids}}, cid and {"customer_id": cid}, lead_id and {"lead_id": lead_id})
+        lambda key: either({"quote_id": {"$in": quote_ids}}, cid and {"customer_id": cid}, lead_id and {"lead_id": lead_id},
+                           pid and {"project_id": pid}, by_phone)
         if key == "sales" else None, user, skip=tuple(k for k, *_ in _CONTEXT_SOURCES if k != "sales"))
     found.update(sales)
     out = {}
