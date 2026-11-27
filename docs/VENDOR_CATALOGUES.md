@@ -218,6 +218,8 @@ then virtual items.
 `backend/catalogue_pdf.py` uses ReportLab with the quotation PDF's fonts,
 colours and division logo. It prints:
 - **a cover:** logo, title, subtitle, month, and the first four products;
+- **an "About <company>" page** (`intro`): the division's default introduction (`catalogue_pdf.default_intro`)
+  unless the request sends its own text; an empty `intro` leaves it out. Kept on the catalogue and on "Make again";
 - **products, in one of two layouts** (`layout`):
   - `products`, two a page: pictures, MV code, category, name,
     specification, description, and the price or "Price on request";
@@ -227,6 +229,8 @@ colours and division logo. It prints:
     MAP;
 - **a back page:** how to order (quote the MV code), the price note, and the
   showroom's address and phones.
+
+Every picture carries the division logo as a faint watermark (`render(watermark=True)`).
 
 Only MADIO's fields are handed to it; the vendor's name, code and price never
 are.

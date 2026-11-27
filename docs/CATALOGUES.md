@@ -22,6 +22,10 @@ each one. Files sit in SharePoint.
   Virtual Catalogue products as a branded PDF. They can carry a render kit
   (cut-outs and mockups) that the share link offers to architects. *Make
   again with today's prices* replaces *Publish new version* on them.
+- **Stock & incoming catalogues** (`origin: "stock"`) list furniture ready in
+  stock and on its way on issued purchase orders, each labelled In stock or
+  Arriving by …; *Make again with today's stock* brings them up to date. See
+  `docs/STOCK_CATALOGUE.md`.
 - **Vendor brochures** (`origin: "vendor"`) are vendors' own files. They have
   their own page (Sales → Vendor Brochures), are always restricted, and are
   left out of this list.

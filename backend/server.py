@@ -47,6 +47,7 @@ import catalogues as catx
 import catalogue_pdf
 import studio
 import studio_catalogue as sc
+import stock_catalogue as stkcat
 import mockups
 import vendor_catalogue as vcat
 import pictures as picmod
@@ -20762,6 +20763,9 @@ async def create_catalogue(title: str = Form(""), division: str = Form(""), kind
     if previous and previous.get("origin") == "generated":
         raise HTTPException(status_code=400, detail="This catalogue is made from the Virtual Catalogue; "
                                                     "regenerate it there instead")
+    if previous and previous.get("origin") == "stock":
+        raise HTTPException(status_code=400, detail="This catalogue is made from stock and incoming goods; "
+                                                    "use Make again to bring it up to date")
     given = {"title": title, "division": division, "kind": kind, "audience": audience,
              "notes": notes, "valid_from": valid_from}
     raw = {k: (v if str(v or "").strip() else previous.get(k, "")) for k, v in given.items()}
@@ -21911,6 +21915,15 @@ async def virtual_render_kit(payload: dict, user: dict = Depends(get_current_use
         "Cache-Control": "private, no-store"})
 
 
+def _catalogue_intro(opts: dict, preset: dict, office: dict, division: str, stock: bool) -> str:
+    """The "About <company>" page: what staff typed (an empty text leaves the page out), else the company's
+    default introduction for the division."""
+    if isinstance(opts.get("intro"), str):
+        return catalogue_pdf.clean_intro(opts["intro"])
+    company, address, _ = catalogue_pdf.brand(preset, office)
+    return catalogue_pdf.default_intro(company, address, division, stock=stock)
+
+
 async def _make_madio_catalogue(opts: dict, previous: dict, user: dict) -> dict:
     """Render MADIO's catalogue of the chosen virtual items (and, if asked, its
     render kit), store it and publish it as a catalogue version."""
@@ -21951,6 +21964,7 @@ async def _make_madio_catalogue(opts: dict, previous: dict, user: dict) -> dict:
     office = await _get_settings(user)
     subtitle = re.sub(r"\s+", " ", str(opts.get("subtitle") or "")).strip()[:120]
     note = str(opts.get("note") or "").strip()[:600]
+    intro = _catalogue_intro(opts, preset, office, brand_div, stock=False)
     pdf = await asyncio.to_thread(
         catalogue_pdf.render, title=meta["title"], subtitle=subtitle, items=[
             {"code": v.get("sku", ""), "name": v.get("name", ""), "subtitle": v.get("subtitle", ""),
@@ -21958,7 +21972,7 @@ async def _make_madio_catalogue(opts: dict, previous: dict, user: dict) -> dict:
              "description": v.get("description", ""), "price": v.get("mrp") or 0, "unit": v.get("unit") or "",
              "images": v.get("images") or []} for v in items],
         preset=preset, tenant_id=tid, office=office, show_prices=show_prices,
-        valid_from=meta.get("valid_from", ""), note=note, layout=layout)
+        valid_from=meta.get("valid_from", ""), note=note, layout=layout, intro=intro)
     file_name = f"{mockups.slug(meta['title'])}.pdf"
     kit_url, kit_size = "", 0
     try:
@@ -21977,7 +21991,7 @@ async def _make_madio_catalogue(opts: dict, previous: dict, user: dict) -> dict:
               "size_bytes": len(pdf), "sharepoint_web_url": ""}
     extra = {"origin": "generated", "item_ids": [v["id"] for v in items], "show_prices": show_prices, "layout": layout,
              "subtitle": subtitle, "note": note, "render_kit": bool(opts.get("render_kit")),
-             "kit_url": kit_url, "kit_size": kit_size, "item_count": len(items)}
+             "kit_url": kit_url, "kit_size": kit_size, "item_count": len(items), "intro": intro}
     return await _publish_catalogue(meta, source, previous, user, extra)
 
 
@@ -22002,17 +22016,185 @@ async def make_madio_catalogue(payload: dict, user: dict = Depends(get_current_u
 async def regenerate_madio_catalogue(cat_id: str, user: dict = Depends(get_current_user)):
     """Make a catalogue from the Virtual Catalogue again with today's names,
     prices and pictures, as its next version (shared links follow it)."""
+    c = await _catalogue_or_404(cat_id, user)
+    if c.get("origin") == "stock":
+        return await _regenerate_stock_catalogue(c, user)
     await _require_product_view(user)
     await _require_permission("documents", "create", user)
-    c = await _catalogue_or_404(cat_id, user)
     if c.get("origin") != "generated":
         raise HTTPException(status_code=400, detail="Only a catalogue made from the Virtual Catalogue can be regenerated")
     top = await db.catalogues.find_one(tenancy.scope({"family_id": c["family_id"], "status": "Current"}, "catalogues", user),
                                        {"_id": 0}) or c
     opts = {k: top.get(k) for k in ("title", "division", "audience", "notes", "valid_from", "subtitle", "note",
                                     "show_prices", "render_kit", "item_ids", "layout")}
+    if isinstance(top.get("intro"), str):
+        opts["intro"] = top["intro"]
     opts["valid_from"] = lc.today_iso()
     return await _make_madio_catalogue(opts, top, user)
+
+
+# ── Stock & incoming catalogue (stock_catalogue.py, docs/STOCK_CATALOGUE.md) ─────────────────────────────────────
+# Furniture ready in the store plus furniture still on its way on Issued purchase orders, as one MADIO catalogue on
+# the Catalogues page. Rides the Stock view grant (to see what is there) and Catalogues create (to publish it).
+async def _stock_catalogue_rows(user: dict) -> list:
+    items, positions, pos, lists, settings = await asyncio.gather(
+        db.inventory.find(tenancy.scope({}, "inventory", user),
+                          {"_id": 0, "id": 1, "sku": 1, "name": 1, "category": 1, "division": 1, "status": 1,
+                           "qty": 1, "mrp": 1, "unit": 1, "thumb": 1, "location": 1, "dimensions": 1,
+                           "width_mm": 1, "depth_mm": 1, "height_mm": 1, "dimension_unit": 1,
+                           "material_finish": 1}).to_list(20000),
+        _stock_positions(user),
+        db.purchase_orders.find(tenancy.scope({"status": {"$in": list(stkcat.INCOMING_PO_STATUSES)}},
+                                              "purchase_orders", user), {"_id": 0}).to_list(5000),
+        _picklists(user), _quote_settings(user))
+    received = {po["id"]: _po_received(po) for po in pos}
+    landing = {po["id"]: lc.po_landing_units(po) for po in pos}
+    divisions = {po.get("division") or "" for po in pos}
+    markups = {d: await _catalogue_markup(d or "Furniture", user, settings) for d in divisions}
+    lines = stkcat.incoming_lines(pos, received, landing)
+    cats = (lists.get("inventory_categories") or {}).get("values") or []
+    return stkcat.entries(items, positions, lines, markups, cats)
+
+
+def _stock_catalogue_filters(raw: dict) -> dict:
+    raw = raw or {}
+    kinds = [k for k in (raw.get("kinds") or list(stkcat.KINDS)) if k in stkcat.KINDS] or list(stkcat.KINDS)
+    return {"division": str(raw.get("division") or "").strip()[:40], "category": str(raw.get("category") or "").strip()[:80],
+            "kinds": kinds, "q": str(raw.get("q") or "").strip()[:80]}
+
+
+@api.get("/stock-catalogue/items")
+async def stock_catalogue_items(division: str = "", category: str = "", kinds: str = "", q: str = "",
+                                user: dict = Depends(get_current_user)):
+    """What a stock & incoming catalogue can hold: every stock item with pieces free to sell and every product still
+    to arrive on an Issued purchase order, with its availability (in stock now, arriving and when). Nothing is saved;
+    no landing price, vendor or PO is returned."""
+    await _require_permission("inventory", "view", user)
+    f = _stock_catalogue_filters({"division": division, "category": category,
+                                  "kinds": [k for k in kinds.split(",") if k] if kinds else None, "q": q})
+    rows = await _stock_catalogue_rows(user)
+    shown = [r for r in rows if stkcat.matches(r, **f)]
+    in_division = [r for r in rows if stkcat.matches(r, division=f["division"])]
+    cats: dict = {}
+    for r in in_division:
+        cats[r["category"] or ""] = cats.get(r["category"] or "", 0) + 1
+    preset = quotation_templates.division_preset(tenancy.tenant_of(user) or "__no_tenant__",
+                                                 f["division"] if f["division"] not in ("", "All") else "Furniture",
+                                                 await _quote_settings(user))
+    intro = _catalogue_intro({}, preset, await _get_settings(user),
+                                   f["division"] if f["division"] not in ("", "All") else "Furniture", stock=True)
+    return {"rows": shown, "counts": stkcat.counts(shown), "filters": f, "intro": intro,
+            "categories": [{"name": k, "count": v} for k, v in sorted(cats.items(), key=lambda kv: kv[0].lower()) if k],
+            "limit": stkcat.MAX_ENTRIES}
+
+
+async def _stock_catalogue_pictures(rows: list, user: dict) -> dict:
+    """key -> up to three pictures (data URLs): the stock item's, else the PO line's (from the vendor's document)."""
+    item_ids = [r["item_id"] for r in rows if r.get("item_id")]
+    pic_ids = [r["picture_id"] for r in rows if not r.get("item_id") and r.get("picture_id")]
+    items = await db.inventory.find(tenancy.scope({"id": {"$in": item_ids}}, "inventory", user),
+                                    {"_id": 0, "id": 1, "images": 1, "image_url": 1}).to_list(len(item_ids) or 1)
+    pics = await db.po_pictures.find(tenancy.scope({"id": {"$in": pic_ids}}, "po_pictures", user),
+                                     {"_id": 0, "id": 1, "images": 1}).to_list(len(pic_ids) or 1) if pic_ids else []
+    by_item = {i["id"]: (list(i.get("images") or []) or [i.get("image_url") or ""])[:3] for i in items}
+    by_pic = {p["id"]: list(p.get("images") or [])[:3] for p in pics}
+    return {r["key"]: [u for u in (by_item.get(r["item_id"]) if r.get("item_id") else by_pic.get(r.get("picture_id"), []))
+                       or [] if u] for r in rows}
+
+
+async def _make_stock_catalogue(opts: dict, previous: dict, user: dict) -> dict:
+    filters = _stock_catalogue_filters(opts.get("filters") or {})
+    rows = await _stock_catalogue_rows(user)
+    if opts.get("all_matching"):
+        rows = [r for r in rows if stkcat.matches(r, **filters)]
+    else:
+        # Picked products stay in while they are in stock or on their way, whatever the list was filtered by.
+        keys = [str(k) for k in (opts.get("keys") or []) if isinstance(k, str) and k]
+        if not keys:
+            raise HTTPException(status_code=400, detail="Pick the products to include")
+        order = {k: n for n, k in enumerate(dict.fromkeys(keys))}
+        rows = sorted([r for r in rows if r["key"] in order], key=lambda r: order[r["key"]])
+    if not rows:
+        raise HTTPException(status_code=400, detail="None of those products is in stock or on its way any more")
+    rows = rows[:stkcat.MAX_ENTRIES]
+    divs = {r["division"] for r in rows if r.get("division")}
+    division = filters["division"] if filters["division"] and filters["division"] != "All" else (
+        next(iter(divs)) if len(divs) == 1 else "All")
+    brand_div = division if division != "All" else (max(divs, key=lambda d: sum(1 for r in rows if r["division"] == d))
+                                                     if divs else "Furniture")
+    month = catalogue_pdf._month(lc.today_iso())
+    try:
+        meta = catx.clean_meta({"title": opts.get("title") or f"Ready stock & arriving soon — {month}",
+                                "division": division, "kind": "", "audience": opts.get("audience") or "external",
+                                "notes": opts.get("notes") or "", "valid_from": lc.today_iso()})
+    except catx.CatalogueError as e:
+        raise _cat_bad(e)
+    kinds = (await _picklists(user))["catalogue_types"]["values"]
+    meta["kind"] = "Product catalogue" if not kinds or "Product catalogue" in kinds else ""
+    show_prices = opts.get("show_prices", True) is not False
+    show_quantities = bool(opts.get("show_quantities"))
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    preset = quotation_templates.division_preset(tid, brand_div, await _quote_settings(user))
+    office = await _get_settings(user)
+    subtitle = re.sub(r"\s+", " ", str(opts.get("subtitle") or "")).strip()[:120]
+    note = str(opts.get("note") or "").strip()[:600]
+    pictures = await _stock_catalogue_pictures(rows, user)
+    intro = _catalogue_intro(opts, preset, office, brand_div, stock=True)
+    today = lc.parse_date(lc.today_iso())
+    n = stkcat.counts(rows)
+    count_line = " · ".join(x for x in (f"{n['stock']} in stock" if n["stock"] else "",
+                                        f"{n['incoming']} arriving" if n["incoming"] else ""))
+    pdf = await asyncio.to_thread(
+        catalogue_pdf.render, title=meta["title"], subtitle=subtitle, items=[
+            {"code": r["sku"], "name": r["name"], "subtitle": "", "category": r["category"], "features": r["features"],
+             "description": "", "price": r["price"], "unit": r["unit"], "images": pictures.get(r["key"]) or [],
+             "badge": stkcat.badge(r, today, show_quantities)} for r in rows],
+        preset=preset, tenant_id=tid, office=office, show_prices=show_prices, valid_from=meta["valid_from"],
+        note=note, layout="products", steps=stkcat.ORDER_STEPS, count_line=count_line, intro=intro)
+    file_name = f"{mockups.slug(meta['title'])}.pdf"
+    try:
+        file_url = await asyncio.to_thread(storage.save, tid, "catalogues", storage.safe_filename(file_name, new_id()), pdf)
+    except storage.SharePointError as e:
+        logger.warning(f"Stock catalogue save failed: {e}")
+        raise _storage_save_error(e, "the catalogue")
+    source = {"source": "upload", "file_url": file_url, "file_name": file_name, "content_type": "application/pdf",
+              "size_bytes": len(pdf), "sharepoint_web_url": ""}
+    extra = {"origin": "stock", "entry_keys": [r["key"] for r in rows], "all_matching": bool(opts.get("all_matching")),
+             "filters": filters, "show_prices": show_prices, "show_quantities": show_quantities, "subtitle": subtitle,
+             "note": note, "item_count": len(rows), "stock_count": n["stock"], "incoming_count": n["incoming"],
+             "layout": "products", "intro": intro}
+    return await _publish_catalogue(meta, source, previous, user, extra)
+
+
+@api.post("/stock-catalogue")
+async def make_stock_catalogue(payload: dict, user: dict = Depends(get_current_user)):
+    """A MADIO catalogue of furniture ready in stock and on its way from vendors: each product with its pictures,
+    price (before GST) and an In stock / Arriving by … label, published on the Catalogues page to share by link.
+    `keys` are the picked rows of GET /stock-catalogue/items; with `all_matching` it takes everything the `filters`
+    match (and keeps doing so when it is made again). `replaces` makes it the next version of one made here."""
+    await _require_permission("inventory", "view", user)
+    await _require_permission("documents", "create", user)
+    previous = {}
+    if (payload or {}).get("replaces"):
+        previous = await _catalogue_or_404(payload["replaces"], user)
+        if previous.get("origin") != "stock":
+            raise HTTPException(status_code=400, detail="Only a stock & incoming catalogue can be replaced this way")
+    return await _make_stock_catalogue(payload or {}, previous, user)
+
+
+async def _regenerate_stock_catalogue(c: dict, user: dict) -> dict:
+    """Make it again with today's stock, arrivals and prices. One made from "everything matching" picks up new stock
+    and new POs; one made from picked products keeps those still in stock or on their way."""
+    await _require_permission("inventory", "view", user)
+    await _require_permission("documents", "create", user)
+    top = await db.catalogues.find_one(tenancy.scope({"family_id": c["family_id"], "status": "Current"}, "catalogues", user),
+                                       {"_id": 0}) or c
+    opts = {k: top.get(k) for k in ("title", "audience", "notes", "subtitle", "note", "show_prices", "show_quantities",
+                                    "all_matching", "filters")}
+    if isinstance(top.get("intro"), str):
+        opts["intro"] = top["intro"]
+    opts["keys"] = top.get("entry_keys") or []
+    return await _make_stock_catalogue(opts, top, user)
 
 
 @api.get("/admin/storage/status")
