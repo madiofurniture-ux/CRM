@@ -364,6 +364,65 @@ body {
   }
 }
 
+/* ── Colour coding (lib/statusColors.js) ───────────────────────────────
+   One palette for every stage / status pill, kanban accent and due date, in
+   Salesforce Lightning's picklist colours. Each pill is text-on-tint at
+   4.5:1 or better; "strong" is the accent / dot colour. Pills always carry
+   their text, so colour is never the only signal. */
+:root {
+  --tone-new-bg: #eef4ff;      --tone-new-fg: #0b5cab;      --tone-new-strong: #1b96ff;
+  --tone-working-bg: #d8e6fe;  --tone-working-fg: #014486;  --tone-working-strong: #0176d3;
+  --tone-proposal-bg: #fef1e6; --tone-proposal-fg: #8c4b02; --tone-proposal-strong: #dd7a01;
+  --tone-closing-bg: #f2ebfd;  --tone-closing-fg: #5a1ba9;  --tone-closing-strong: #9050e9;
+  --tone-moving-bg: #def9f3;   --tone-moving-fg: #056764;   --tone-moving-strong: #0b827c;
+  --tone-won-bg: #ebf7e6;      --tone-won-fg: #22683e;      --tone-won-strong: #2e844a;
+  --tone-lost-bg: #fef1ee;     --tone-lost-fg: #a0060f;     --tone-lost-strong: #ea001e;
+  --tone-hold-bg: #f3f3f3;     --tone-hold-fg: #444444;     --tone-hold-strong: #939393;
+  --tone-neutral-bg: #f3f3f3;  --tone-neutral-fg: #5c5c5c;  --tone-neutral-strong: #aeaeae;
+}
+.tone-pill { display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.125rem 0.5rem; border-radius: 9999px;
+  font-size: 11px; font-weight: 600; line-height: 1.35; white-space: nowrap; }
+.tone-dot { display: inline-block; width: 0.4rem; height: 0.4rem; border-radius: 9999px; flex-shrink: 0; }
+.tone-accent { border-top-width: 3px !important; border-top-style: solid !important; }
+.tone-pill--new { background: var(--tone-new-bg); color: var(--tone-new-fg); }
+.tone-dot--new { background: var(--tone-new-strong); }
+.tone-accent--new { border-top-color: var(--tone-new-strong) !important; }
+.tone-pill--working { background: var(--tone-working-bg); color: var(--tone-working-fg); }
+.tone-dot--working { background: var(--tone-working-strong); }
+.tone-accent--working { border-top-color: var(--tone-working-strong) !important; }
+.tone-pill--proposal { background: var(--tone-proposal-bg); color: var(--tone-proposal-fg); }
+.tone-dot--proposal { background: var(--tone-proposal-strong); }
+.tone-accent--proposal { border-top-color: var(--tone-proposal-strong) !important; }
+.tone-pill--closing { background: var(--tone-closing-bg); color: var(--tone-closing-fg); }
+.tone-dot--closing { background: var(--tone-closing-strong); }
+.tone-accent--closing { border-top-color: var(--tone-closing-strong) !important; }
+.tone-pill--moving { background: var(--tone-moving-bg); color: var(--tone-moving-fg); }
+.tone-dot--moving { background: var(--tone-moving-strong); }
+.tone-accent--moving { border-top-color: var(--tone-moving-strong) !important; }
+.tone-pill--won { background: var(--tone-won-bg); color: var(--tone-won-fg); }
+.tone-dot--won { background: var(--tone-won-strong); }
+.tone-accent--won { border-top-color: var(--tone-won-strong) !important; }
+.tone-pill--lost { background: var(--tone-lost-bg); color: var(--tone-lost-fg); }
+.tone-dot--lost { background: var(--tone-lost-strong); }
+.tone-accent--lost { border-top-color: var(--tone-lost-strong) !important; }
+.tone-pill--hold { background: var(--tone-hold-bg); color: var(--tone-hold-fg); }
+.tone-dot--hold { background: var(--tone-hold-strong); }
+.tone-accent--hold { border-top-color: var(--tone-hold-strong) !important; }
+.tone-pill--neutral { background: var(--tone-neutral-bg); color: var(--tone-neutral-fg); }
+.tone-dot--neutral { background: var(--tone-neutral-strong); }
+.tone-accent--neutral { border-top-color: var(--tone-neutral-strong) !important; }
+/* Due / follow-up dates (dueState): overdue red, today amber, soon blue. */
+.due--overdue { color: var(--tone-lost-fg); font-weight: 600; }
+.due--today { color: var(--tone-proposal-fg); font-weight: 600; }
+.due--soon { color: var(--tone-working-fg); }
+.due-chip { display: inline-flex; align-items: center; padding: 0 0.375rem; border-radius: 0.25rem; font-size: 10px;
+  font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; }
+.due-chip--overdue { background: var(--tone-lost-bg); color: var(--tone-lost-fg); }
+.due-chip--today { background: var(--tone-proposal-bg); color: var(--tone-proposal-fg); }
+/* A list row that needs attention: a red bar down its left edge (Visitors uses green for converted). */
+.row-flag--overdue { box-shadow: inset 3px 0 0 var(--tone-lost-strong); }
+.row-flag--today { box-shadow: inset 3px 0 0 var(--tone-proposal-strong); }
+
 /* ── Stage Path (components/StagePath.jsx) ─────────────────────────────
    Lightning-style chevrons. Complete = green with a check, current = deep
    blue, closed-won/lost = green/red, the rest neutral. Chevron shape is a

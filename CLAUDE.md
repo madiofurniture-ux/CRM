@@ -243,6 +243,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`components/ListViewPicker.jsx`, `hooks/useListViews.js`): built-ins Recently viewed (`/recent-views`,
   `recent_views`), My open leads / Open customers / Balance due, All; saved views (`/saved-views`: filters +
   `layout` table|board; only an admin shares) and a table / Kanban toggle (Customers' board by workflow stage).
+- Colour coding (`frontend/src/lib/statusColors.js`): every stage / status pill (`StageBadge`), kanban accent and due date reads by meaning,
+  Salesforce picklist colours (`toneOf`: new / working / proposal / closing / moving / won / lost / hold; a workflow's closed stage wins:
+  won green, else red), `.tone-*` classes in index.css (4.5:1+); due dates `dueState` + `DueDate` (overdue red, today amber, row bar
+  `row-flag--*`); `ColorKey` popover on Leads, Quotes, Pipeline. New status words go in `RULES`.
 - Reminders: tasks carry `due_time` + `remind_minutes`, meetings
   `remind_minutes` (default 15); `GET /reminders` lists the signed-in
   person's timed tasks/meetings (yesterday–tomorrow) and `ReminderCenter`

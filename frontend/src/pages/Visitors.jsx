@@ -7,6 +7,7 @@ import RemarksEditor, { toRemarksArray } from "@/components/RemarksEditor";
 import api, { formatApiError } from "@/lib/api";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import { fmtDate, inrFull, todayIST } from "@/lib/format";
+import { toneOf } from "@/lib/statusColors";
 import { validatePhoneForCountry } from "@/lib/phone";
 import PhoneField from "@/components/PhoneField";
 import { splitLegacyName } from "@/lib/personName";
@@ -381,7 +382,7 @@ export default function Visitors() {
                     <td className="px-4 py-3 text-[var(--ink-2)] max-w-[200px] truncate">{v.requirement}</td>
                     <td className="px-4 py-3 text-[var(--ink-2)]">{v.attend_person}</td>
                     <td className="px-4 py-3">
-                      <select value={v.stage || "New"} onChange={(e) => updateStage(v, e.target.value)} className="px-2 py-1 rounded-md border border-[var(--border)] bg-white text-xs" title={!isKnownStage(v.stage) ? "Legacy/imported value — pick a stage to normalize it" : undefined}>
+                      <select value={v.stage || "New"} onChange={(e) => updateStage(v, e.target.value)} className={`tone-pill tone-pill--${toneOf(v.stage || "New", vw.stageOf(v.stage || "New"))} !rounded-md border border-transparent !py-1 cursor-pointer`} title={!isKnownStage(v.stage) ? "Legacy/imported value — pick a stage to normalize it" : undefined}>
                         {v.stage && !isKnownStage(v.stage) && <option value={v.stage}>{v.stage} (unrecognized)</option>}
                         {STAGES.map((s) => <option key={s}>{s}</option>)}
                       </select>
