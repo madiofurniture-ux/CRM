@@ -214,7 +214,9 @@ export default function Invoices() {
                     <td className="px-4 py-3 text-right font-mono font-semibold">{inrFull(r.total)}</td>
                     <td className={`px-4 py-3 text-right font-mono ${r.balance > 0 ? "text-[var(--danger)] font-semibold" : "text-[var(--ink-3)]"}`}>{inrFull(r.balance)}
                       {r.credited > 0 && <div className="text-[10px] font-sans font-normal text-[var(--ink-3)]" data-testid={`inv-credited-${r.id}`}>{inrFull(r.credited)} credited</div>}</td>
-                    <td className="px-4 py-3"><StageBadge stage={r.status === "Paid" ? "Delivered" : r.status === "Sent" ? "Quoted" : r.status === "Cancelled" ? "Lost" : "New"} />
+                    <td className="px-4 py-3"><StageBadge stage={r.status || "Draft"} />
+                      {r.balance > 0 && !["Paid", "Cancelled", "Draft"].includes(r.status) && r.due_date && r.due_date < todayIST() && (
+                        <span className="ml-1 due-chip due-chip--overdue" title={`Payment was due ${fmtDate(r.due_date)}`} data-testid={`inv-overdue-${r.id}`}>Overdue</span>)}
                       {r.source === "tally" ? <div className="text-[10px] text-[var(--ink-3)] mt-0.5" title="Raised in Tally; refreshed by the Tally connector">from Tally</div>
                         : r.sale_id && <div className="text-[10px] text-[var(--ink-3)] mt-0.5">from sale</div>}</td>
                     <td className="px-2 py-3">

@@ -24,7 +24,7 @@ import { fmtDate, inr, inrFull, todayIST } from "@/lib/format";
 import { validateIndianPhone, validatePhoneForCountry, COUNTRY_CODES } from "@/lib/phone";
 import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
-import { Phone, Calendar, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks, LayoutGrid, List, GripVertical, Mic, FilePlus2 } from "lucide-react";
+import { Phone, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks, LayoutGrid, List, GripVertical, Mic, FilePlus2 } from "lucide-react";
 import SortTh from "@/components/SortTh";
 import useTableSort from "@/hooks/useTableSort";
 import WhatsAppButton from "@/components/WhatsAppButton";
@@ -37,6 +37,9 @@ import DivisionPicker, { divisionsOf } from "@/components/DivisionPicker";
 import CurrencyInput from "@/components/CurrencyInput";
 import { useWhyLost } from "@/components/LostReasonDialog";
 import { useOpenLeadCheck } from "@/components/OpenLeadDialog";
+import ColorKey from "@/components/ColorKey";
+import DueDate from "@/components/DueDate";
+import { toneOf, toneAccentClass, toneDotClass, dueState } from "@/lib/statusColors";
 
 // Fallback only: the live stage list is the tenant's lead workflow
 // (Admin → Workflows), loaded by useWorkflow below.
@@ -159,11 +162,10 @@ export default function Leads() {
   // Leads stages are tenant-configurable (Admin → Workflows), so unlike a
   // fixed enum there's no name to hardcode a color for — only terminal/won
   // (set by the workflow itself) says anything universal about a stage.
-  const stageTint = (s) => {
-    const st = lw.stageOf(s);
-    if (st?.terminal) return st.won ? "border-t-[var(--color-success)]" : "border-t-[var(--color-danger)]";
-    return "border-t-[var(--color-primary)]";
-  };
+  // Colour by meaning (lib/statusColors.js): a closed stage is won green or
+  // lost red, the rest by what its name says (Quoted amber, Negotiation purple…).
+  const stageTone = (s) => toneOf(s, lw.stageOf(s));
+  const isClosedStage = (s) => Boolean(lw.stageOf(s)?.terminal) || ["Won", "Lost"].includes(s);
   // null = the inline "new architect" sub-form is closed. It lives in its own
   // state so opening or cancelling it never touches `form` — the lead being
   // edited keeps every unsaved field the user has already typed.
@@ -664,6 +666,8 @@ export default function Leads() {
         <div className="flex items-end justify-between gap-3 mb-3">
           <ListViewPicker objectLabel="Leads" lv={lv} builtins={LEAD_VIEWS} filters={viewFilters} layout={layout}
                           dirty={viewDirty} onApply={applyView} canShare={user?.role === "admin"} testid="leads-list-view" />
+          <div className="flex items-center gap-2 shrink-0">
+          <ColorKey />
           <div className="flex items-center gap-1 shrink-0 bg-[var(--color-surface-muted)] rounded-lg p-1">
             <button type="button" onClick={() => setBoardView(false)} title="Table view"
                     className={`p-1.5 rounded-md ${!boardView ? "bg-[var(--color-surface)] shadow-sm text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}
@@ -671,6 +675,7 @@ export default function Leads() {
             <button type="button" onClick={() => setBoardView(true)} title="Board view"
                     className={`p-1.5 rounded-md ${boardView ? "bg-[var(--color-surface)] shadow-sm text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}
                     data-testid="leads-view-board"><LayoutGrid size={15} /></button>
+          </div>
           </div>
         </div>
         <div className="flex flex-wrap gap-2 mb-3">
@@ -739,12 +744,12 @@ export default function Leads() {
                   key={s}
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={() => onBoardDrop(s)}
-                  className="w-[280px] shrink-0 bg-[var(--color-surface-muted)] rounded-2xl p-3 min-h-[400px]"
+                  className={`w-[280px] shrink-0 bg-[var(--color-surface-muted)] rounded-2xl p-3 min-h-[400px] border-t border-transparent ${toneAccentClass(stageTone(s))}`}
                   data-testid={`lead-kanban-col-${s}`}
                 >
                   <div className="flex items-center justify-between px-1 mb-3">
                     <div className="flex items-center gap-2">
-                      <div className={`w-2 h-2 rounded-full ${stageTint(s).replace("border-t-", "bg-")}`} />
+                      <span className={toneDotClass(stageTone(s))} aria-hidden="true" />
                       <span className="font-heading font-semibold text-[var(--color-text)] text-sm">{s}</span>
                       <span className="text-xs text-[var(--color-text-muted)] font-mono">{items.length}</span>
                     </div>
@@ -752,7 +757,6 @@ export default function Leads() {
                   </div>
                   <div className="space-y-2">
                     {items.map((l) => {
-                      const overdue = l.follow_up_date && l.follow_up_date < today && !["Won", "Lost"].includes(l.stage);
                       const prob = lw.probabilityOf(l.stage);
                       return (
                         <div
@@ -760,7 +764,7 @@ export default function Leads() {
                           draggable={canEdit}
                           onDragStart={() => canEdit && setDragId(l.id)}
                           onDragEnd={() => setDragId(null)}
-                          className={`group relative bg-[var(--color-surface)] border border-[var(--color-border)] border-t-2 ${stageTint(s)} rounded-[var(--radius-lg)] p-3 ${canEdit ? "cursor-grab active:cursor-grabbing" : ""} hover:shadow-md transition-shadow ${dragId === l.id ? "kanban-card-dragging" : ""}`}
+                          className={`group relative bg-[var(--color-surface)] border border-[var(--color-border)] ${toneAccentClass(stageTone(s))} rounded-[var(--radius-lg)] p-3 ${canEdit ? "cursor-grab active:cursor-grabbing" : ""} hover:shadow-md transition-shadow ${dragId === l.id ? "kanban-card-dragging" : ""}`}
                           data-testid={`lead-kanban-card-${l.id}`}
                         >
                           <div className="absolute top-2 right-2 hidden group-hover:flex items-center gap-1 bg-[var(--color-surface)] rounded-md">
@@ -779,7 +783,7 @@ export default function Leads() {
                             {divisionsOf(l).map((d, i) => <span key={d} className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${i === 0 ? "bg-[var(--color-primary-soft)] text-[var(--color-primary)]" : "bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"}`}>{d}</span>)}
                           </div>
                           <div className="flex items-center justify-between gap-2">
-                            <span className={`text-[11px] font-mono ${overdue ? "text-[var(--color-danger)] font-semibold" : "text-[var(--color-text-muted)]"}`}>{l.follow_up_date ? fmtDate(l.follow_up_date) : "no follow-up"}</span>
+                            <DueDate date={l.follow_up_date} closed={isClosedStage(l.stage)} today={today} empty="no follow-up" icon={false} className="text-[11px] font-mono text-[var(--color-text-muted)]" testid={`lead-kanban-due-${l.id}`} />
                             <div className="flex items-center gap-1.5 shrink-0">
                               {prob != null && (
                                 <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-700" title="Probability of closing at this stage">{prob}%</span>
@@ -814,7 +818,7 @@ export default function Leads() {
               return (
                 <div key={s}>
                   <div className="flex items-center gap-2 mb-2 px-1">
-                    <StageBadge stage={s} />
+                    <StageBadge stage={s} wf={lw} />
                     <span className="text-xs text-[var(--color-text-muted)] font-mono">{items.length} · {inr(items.reduce((a, b) => a + (b.value || 0), 0))}</span>
                   </div>
                   <div className="space-y-2">
@@ -882,9 +886,10 @@ export default function Leads() {
                   </tr>
                 ))}
                 {!loading && sortedLeads.map((l) => {
-                  const overdue = l.follow_up_date && l.follow_up_date < today && !["Won", "Lost"].includes(l.stage);
+                  const due = dueState(l.follow_up_date, today, { closed: isClosedStage(l.stage) });
+                      const overdue = due === "overdue";
                   return (
-                    <tr key={l.id} className="border-t border-[var(--color-border)] hover:bg-[var(--color-surface-muted)]/50">
+                    <tr key={l.id} className={`border-t border-[var(--color-border)] hover:bg-[var(--color-surface-muted)]/50 ${due === "overdue" || due === "today" ? `row-flag--${due}` : ""}`} data-due={due}>
                       <td className="hidden lg:table-cell px-4 py-3 text-[var(--color-text-muted)] whitespace-nowrap">{fmtDate(l.date)}</td>
                       <td className="px-4 py-3">
                         <Link to={`/leads/${l.id}`} className="font-medium text-left hover:underline" data-testid={`lead-open-${l.id}`}>{leadDisplayName(l)}</Link>
@@ -896,7 +901,7 @@ export default function Leads() {
                             <button type="button" onClick={() => openLead(l)} className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"
                                     title="Products shortlisted from the Virtual Catalogue" data-testid={`lead-shortlist-${l.id}`}>{l.shortlist.length} shortlisted</button>
                           )}
-                          <span className={`md:hidden text-[10px] ${overdue ? "text-[var(--color-danger)] font-semibold" : "text-[var(--color-text-muted)]"}`}>{l.follow_up_date ? `FU ${fmtDate(l.follow_up_date)}` : ""}</span>
+                          <span className={`md:hidden text-[10px] ${overdue ? "due--overdue" : due === "today" ? "due--today" : "text-[var(--color-text-muted)]"}`}>{l.follow_up_date ? `FU ${fmtDate(l.follow_up_date)}` : ""}</span>
                         </div>
                       </td>
                       <td className="hidden md:table-cell px-4 py-3 font-mono text-xs text-[var(--color-text-muted)]">
@@ -904,13 +909,13 @@ export default function Leads() {
                       </td>
                       <td className="hidden lg:table-cell px-4 py-3 text-[var(--color-text-muted)]">{l.reference}</td>
                       <td className="px-4 py-3">
-                        <select aria-label={`Stage of ${l.name || "lead"}`} value={l.stage || "New"} onChange={(e) => updateStage(l, e.target.value).catch(() => {})} disabled={!canEdit} className="px-2 py-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-xs disabled:opacity-60 disabled:cursor-not-allowed" title={!canEdit ? "You don't have permission to change a lead's stage" : !isKnownStage(l.stage) ? "Legacy/imported value — pick a stage to normalize it" : undefined}>
+                        <select aria-label={`Stage of ${l.name || "lead"}`} value={l.stage || "New"} onChange={(e) => updateStage(l, e.target.value).catch(() => {})} disabled={!canEdit} className={`tone-pill tone-pill--${stageTone(l.stage || "New")} !rounded-md border border-transparent !py-1 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed`} data-tone={stageTone(l.stage || "New")} title={!canEdit ? "You don't have permission to change a lead's stage" : !isKnownStage(l.stage) ? "Legacy/imported value — pick a stage to normalize it" : undefined}>
                           {l.stage && !isKnownStage(l.stage) && <option value={l.stage}>{l.stage} (unrecognized)</option>}
                           {STAGES.map((s) => <option key={s}>{s}</option>)}
                         </select>
                       </td>
-                      <td className={`hidden md:table-cell px-4 py-3 whitespace-nowrap ${overdue ? "text-[var(--color-danger)] font-semibold" : "text-[var(--color-text-muted)]"}`}>
-                        <span className="inline-flex items-center gap-1"><Calendar size={11} />{fmtDate(l.follow_up_date)}</span>
+                      <td className="hidden md:table-cell px-4 py-3 whitespace-nowrap text-[var(--color-text-muted)]">
+                        <DueDate date={l.follow_up_date} closed={isClosedStage(l.stage)} today={today} testid={`lead-due-${l.id}`} />
                         {l.next_action
                           ? <div className="text-[11px] text-[var(--color-text)] truncate max-w-[180px]" title={l.next_action}>{l.next_action}</div>
                           : !["Won", "Lost"].includes(l.stage) && <div className="text-[11px] text-[var(--color-danger)]">no next action</div>}

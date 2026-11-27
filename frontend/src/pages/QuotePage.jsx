@@ -131,7 +131,7 @@ export default function QuotePage() {
   const highlights = useMemo(() => {
     if (!q) return [];
     return [
-      { label: "Status", value: <StageBadge stage={q.derived_status || q.stage} />, testid: "quote-hl-status" },
+      { label: "Status", value: <StageBadge stage={q.derived_status || q.stage} wf={qw} />, testid: "quote-hl-status" },
       { label: "Customer", value: q.customer_id && data?.customer
         ? <Link to={`/customers/${data.customer.public_id || q.customer_id}`} className="text-[var(--color-primary)] hover:underline">{q.customer}</Link>
         : q.customer },
@@ -146,7 +146,7 @@ export default function QuotePage() {
       { label: "Version", value: `v${q.version || 1}` },
       q.next_follow_up && { label: "Next follow-up", value: fmtDate(q.next_follow_up) },
     ];
-  }, [q, data, divisionLabel]);
+  }, [q, data, divisionLabel, qw]);
 
   if (error) {
     const msg = error === "missing" ? "This quotation doesn't exist, or it isn't one you can see"

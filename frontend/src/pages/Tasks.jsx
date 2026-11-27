@@ -3,6 +3,7 @@ import { EmptyTip } from "@/components/guide/GuideProvider";
 import Topbar from "@/components/Topbar";
 import PlannerTabs from "@/components/PlannerTabs";
 import StageBadge from "@/components/StageBadge";
+import { dueState } from "@/lib/statusColors";
 import api from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
 import { Check, Calendar, User, Trash2, X, Pencil, FolderKanban, Search, MapPin, CalendarPlus } from "lucide-react";
@@ -155,9 +156,9 @@ export default function Tasks() {
 
         <div className="space-y-2">
           {filtered.map((t) => {
-            const overdue = t.due_date && t.due_date < today && !t.done;
+            const due = dueState(t.due_date, today, { closed: Boolean(t.done) });
             return (
-              <div key={t.id} className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-4 flex items-start gap-3 hover:shadow-sm transition" data-testid={`task-${t.id}`}>
+              <div key={t.id} className={`bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-4 flex items-start gap-3 hover:shadow-sm transition ${due === "overdue" || due === "today" ? `row-flag--${due}` : ""}`} data-due={due} data-testid={`task-${t.id}`}>
                 <button
                   onClick={() => toggle(t)}
                   aria-label={t.done ? `Mark "${t.title}" not done` : `Mark "${t.title}" done`}
@@ -170,7 +171,7 @@ export default function Tasks() {
                 <div className="flex-1 min-w-0">
                   <div className={`text-sm font-medium ${t.done ? "line-through text-[var(--ink-3)]" : "text-[var(--ink)]"}`}>{t.title}</div>
                   <div className="flex flex-wrap items-center gap-3 mt-1.5 text-[11px] text-[var(--ink-3)]">
-                    <span className={`flex items-center gap-1 ${overdue ? "text-[var(--danger)] font-semibold" : ""}`}>
+                    <span className={`flex items-center gap-1 due--${due}`}>
                       <Calendar size={11} />{fmtDate(t.due_date)}{t.due_time ? `, ${t.due_time}${t.end_time ? `–${t.end_time}` : ""}` : ""}{t.due_time && t.remind_minutes != null ? " · reminder on" : ""}
                     </span>
                     {t.location && <span className="flex items-center gap-1"><MapPin size={11} />{t.location}</span>}
