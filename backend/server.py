@@ -22915,6 +22915,239 @@ async def whatsapp_conversation_task(conv_id: str, payload: WhatsAppTaskCreate,
     return doc
 
 
+# ═════════════ WhatsApp composer and quotation links (wa_compose.py, docs/WHATSAPP.md) ═════════════
+# Works without a WhatsApp Business account: the screen opens the staff member's own WhatsApp with the message
+# filled in (wa.me), and the CRM writes what was sent on the record. A quotation's message carries a link that
+# opens its PDF (unguessable token, stops after wa_compose.SHARE_DAYS, can be switched off); each open is counted
+# and written on the quotation's timeline.
+import wa_compose as wac
+
+
+async def _wa_saved_templates(user: dict) -> list:
+    row = await db.settings.find_one(tenancy.scope({"key": "whatsapp_templates"}, "settings", user), {"_id": 0})
+    return (row or {}).get("templates") or []
+
+
+async def _wa_company_name(user: dict) -> str:
+    tenant = await db.tenants.find_one({"id": tenancy.tenant_of(user) or "__no_tenant__"}, {"_id": 0}) or {}
+    return tenant.get("display_name") or tenant.get("name") or ""
+
+
+async def _wa_record(record_type: str, record_id: str, user: dict) -> dict:
+    """The lead / quotation / customer a message is about, opened with the caller's own rights and scope."""
+    if record_type in ("lead", "quote"):
+        _, _, record = await _timeline_record(record_type, record_id, user)
+        return record
+    if record_type == "customer":
+        await _require_permission("customers", "view", user)
+        return await _resolve_customer(record_id, user)
+    raise HTTPException(status_code=404, detail="Unknown record type")
+
+
+async def _quote_share_for(quote: dict, user: dict, origin: str = "") -> dict:
+    """A working link to the quotation's current version: the newest one still active, else a new one."""
+    version = int(quote.get("version") or 1)
+    shares = await db.quote_shares.find(tenancy.scope({"quote_id": quote["id"]}, "quote_shares", user),
+                                        {"_id": 0}).to_list(200)
+    share = wac.reusable_share(shares, version)
+    if not share:
+        share = {"id": new_id(), "token": wac.new_token(), "quote_id": quote["id"], "version": version,
+                 "quote_no": _quote_display_no(quote), "expires_at": wac.share_expiry(), "revoked": False,
+                 "views": 0, "last_viewed_at": "", "last_logged_view_at": "",
+                 "created_by": user.get("name", ""), "created_by_id": user.get("id", ""), "created_at": now_iso()}
+        tenancy.stamp(share, "quote_shares", user)
+        await db.quote_shares.insert_one(dict(share))
+        share.pop("_id", None)
+    out = wac.share_out(share)
+    base = wac.link_base(origin)
+    out["url"] = f"{base}{out['path']}" if base else out["path"]
+    return out
+
+
+@api.get("/whatsapp/templates")
+async def whatsapp_compose_templates(user: dict = Depends(get_current_user)):
+    """The company's ready messages (its own list, else the defaults) and the fields they can use."""
+    saved = await _wa_saved_templates(user)
+    return {"templates": saved or wac.DEFAULT_TEMPLATES, "custom": bool(saved), "fields": wac.FIELDS,
+            "defaults": wac.DEFAULT_TEMPLATES}
+
+
+@api.put("/whatsapp/templates")
+async def whatsapp_compose_templates_save(payload: dict, user: dict = Depends(require_admin)):
+    """Admin: replace the ready messages. An empty list goes back to the defaults."""
+    try:
+        rows = wac.clean_templates((payload or {}).get("templates"))
+    except wac.ComposeError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await db.settings.update_one(tenancy.scope({"key": "whatsapp_templates"}, "settings", user),
+                                 {"$set": tenancy.stamp({"key": "whatsapp_templates", "templates": rows,
+                                                         "updated_at": now_iso(),
+                                                         "updated_by": user.get("name", "")}, "settings", user)},
+                                 upsert=True)
+    return {"templates": rows or wac.DEFAULT_TEMPLATES, "custom": bool(rows)}
+
+
+class WhatsAppCompose(BaseModel):
+    record_type: str = Field(pattern="^(lead|quote|customer)$")
+    record_id: str = Field(min_length=1, max_length=80)
+    origin: str = Field("", max_length=200)
+
+
+@api.post("/whatsapp/compose")
+async def whatsapp_compose(payload: WhatsAppCompose, user: dict = Depends(get_current_user)):
+    """Everything the composer needs for one record: the number to message, the ready messages for this kind of
+    record already filled in, and (for a quotation) the link that opens its PDF."""
+    record = await _wa_record(payload.record_type, payload.record_id, user)
+    name = record.get("name") or record.get("customer_name") or record.get("customer") or ""
+    values = {"name": name, "first_name": wac.first_name(name), "staff": user.get("name", ""),
+              "company": await _wa_company_name(user), "division": record.get("division", "")}
+    share = None
+    if payload.record_type == "quote":
+        share = await _quote_share_for(record, user, payload.origin)
+        values.update({"quote_no": _quote_display_no(record),
+                       "amount": wac.money_text(record.get("grand_total") or record.get("value")),
+                       "valid_until": wac.valid_until(record), "link": share["url"]})
+    templates = [{**t, "filled": wac.fill(t["text"], values)}
+                 for t in wac.templates_for(await _wa_saved_templates(user), payload.record_type)]
+    return {**wac.phone_parts(record), "name": name, "values": values, "templates": templates, "share": share,
+            "whatsapp_connected": notif.whatsapp_connected()}
+
+
+class WhatsAppSent(BaseModel):
+    record_type: str = Field(pattern="^(lead|quote|customer)$")
+    record_id: str = Field(min_length=1, max_length=80)
+    phone: str = Field(min_length=6, max_length=20)
+    phone_country_code: str = Field("+91", max_length=6)
+    text: str = Field("", max_length=wac.MAX_TEXT + 600)
+    template_id: str = Field("", max_length=60)
+    template_name: str = Field("", max_length=60)
+
+
+@api.post("/whatsapp/sent")
+async def whatsapp_composer_sent(payload: WhatsAppSent, user: dict = Depends(get_current_user)):
+    """The composer opened WhatsApp with this message: write it on the record's timeline (a lead or quotation:
+    it counts as follow-up for Going cold), in the customer's journey, and on the activity trail."""
+    record = await _wa_record(payload.record_type, payload.record_id, user)
+    number = wac.wa_number(payload.phone, payload.phone_country_code)
+    if not number:
+        raise HTTPException(status_code=400, detail="That isn't a WhatsApp number we can open")
+    shown = f"+{number}"
+    text = wac.log_text(shown, payload.text, payload.template_name)
+    if payload.record_type in ("lead", "quote"):
+        collection = tenancy.ENTITY_COLLECTION[payload.record_type]
+        entry = {"at": now_iso(), "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "whatsapp",
+                 "text": text}
+        await db[collection].update_one(tenancy.scope({"id": record["id"]}, collection, user),
+                                        {"$push": {"log": entry}})
+    name = record.get("name") or record.get("customer_name") or record.get("customer") or ""
+    log = {"id": new_id(), "created_at": now_iso(), "event": payload.template_id or "composer", "channel": "whatsapp",
+           "to": payload.phone, "customer_name": name, "ref_type": payload.record_type, "ref_id": record["id"],
+           "message": payload.text[:wac.MAX_TEXT + 600], "status": "Opened in WhatsApp", "error": "",
+           "customer_id": record.get("customer_id") or (record["id"] if payload.record_type == "customer" else "")}
+    tenancy.stamp(log, "notification_logs", user)
+    await db.notification_logs.insert_one(dict(log))
+    await record_activity(payload.record_type, record["id"], "whatsapp", user, note=text[:300])
+    return {"ok": True, "logged": text}
+
+
+@api.get("/quotes/{quote_id}/shares")
+async def quote_shares_list(quote_id: str, user: dict = Depends(get_current_user)):
+    """The links made for this quotation, newest first, with how often each was opened."""
+    await _quote_or_404(quote_id, user)
+    rows = await db.quote_shares.find(tenancy.scope({"quote_id": quote_id}, "quote_shares", user), {"_id": 0}) \
+        .sort("created_at", -1).to_list(200)
+    return [wac.share_out(r) for r in rows]
+
+
+@api.post("/quotes/{quote_id}/shares/{share_id}/stop")
+async def quote_share_stop(quote_id: str, share_id: str, user: dict = Depends(get_current_user)):
+    """Switch a link off: it stops opening the quotation at once. The person who made it, or someone who can edit
+    the quotation."""
+    await _quote_or_404(quote_id, user)
+    owned = tenancy.scope({"id": share_id, "quote_id": quote_id}, "quote_shares", user)
+    share = await db.quote_shares.find_one(owned, {"_id": 0})
+    if not share:
+        raise HTTPException(status_code=404, detail="Not found")
+    if share.get("created_by_id") != user.get("id") and not perm.can(user, await _roles_for(user), "quotes", "edit"):
+        raise HTTPException(status_code=403, detail="Only the person who sent this link, or someone who can edit the "
+                                                    "quotation, can switch it off")
+    await db.quote_shares.update_one(owned, {"$set": {"revoked": True, "revoked_at": now_iso(),
+                                                      "revoked_by": user.get("name", "")}})
+    return wac.share_out({**share, "revoked": True})
+
+
+async def _shared_quote(token: str) -> tuple:
+    """(share, viewer) for a public quotation link, or 404 / 410. The token is the credential; the company comes
+    from the share row and every read after it is scoped to that company."""
+    if not token.startswith("qt_") or len(token) > 80:
+        raise HTTPException(status_code=404, detail="This link isn't valid")
+    share = await db.quote_shares.find_one({"token": token}, {"_id": 0})  # tenant-safe: unguessable token
+    if not share or not share.get("tenant_id"):
+        raise HTTPException(status_code=404, detail="This link isn't valid")
+    state = wac.share_state(share)
+    if state == "stopped":
+        raise HTTPException(status_code=404, detail="This link has been switched off. Ask us for a new one.")
+    if state == "expired":
+        raise HTTPException(status_code=410, detail="This link has expired. Ask us for a new one.")
+    viewer = {"id": "quote-link", "name": "Shared link", "username": "quote-link",
+              "tenant_id": share["tenant_id"], "role": "admin"}
+    return share, viewer
+
+
+@api.get("/public/quotes/{token}")
+async def public_quote(token: str):
+    """What the customer's page shows above the PDF: company, quotation number, name, total, validity."""
+    share, viewer = await _shared_quote(token)
+    q = await db.quotes.find_one(tenancy.scope({"id": share["quote_id"]}, "quotes", viewer), {"_id": 0})
+    if not q:
+        raise HTTPException(status_code=404, detail="This quotation is no longer available. Ask us for a new one.")
+    return {"company": await _wa_company_name(viewer), "quote_no": share.get("quote_no") or _quote_display_no(q),
+            "version": int(share.get("version") or 1), "customer_name": q.get("customer_name") or q.get("customer", ""),
+            "division": q.get("division", ""), "date": q.get("date", ""), "valid_until": wac.valid_until(q),
+            "grand_total": lc.money(q.get("grand_total") or q.get("value")), "expires_at": share.get("expires_at", "")}
+
+
+@api.get("/public/quotes/{token}/pdf")
+async def public_quote_pdf(token: str, download: bool = False):
+    """The quotation's PDF, the version that was sent. Each open is counted; the first, and then one every
+    wa_compose.VIEW_LOG_GAP_HOURS, is written on the quotation's timeline so the salesperson sees it."""
+    share, viewer = await _shared_quote(token)
+    version = int(share.get("version") or 1)
+    quote = await db.quotes.find_one(tenancy.scope({"id": share["quote_id"]}, "quotes", viewer), {"_id": 0})
+    if not quote:
+        raise HTTPException(status_code=404, detail="This quotation is no longer available. Ask us for a new one.")
+    name = f"Quotation {_quote_file_name(quote)}.pdf"
+    resp = None
+    if int(quote.get("version") or 1) > version:
+        # Revised since it was sent: the copy kept when it was revised is exactly what the customer was sent
+        # (today's terms and discount would otherwise be printed on the old lines).
+        kept = await db.documents.find_one(tenancy.scope(
+            {"entity_type": "quote", "entity_id": quote["id"], "quote_version": version, "quote_pdf": "version"},
+            "documents", viewer), {"_id": 0})
+        if kept:
+            try:
+                resp = await _stored_file_response(kept["file_url"], name, "application/pdf", download=download)
+            except HTTPException:
+                resp = None
+    if resp is None:
+        quote, pdf = await _quote_document(share["quote_id"], viewer, version=version)
+        disposition = "attachment" if download else "inline"
+        resp = Response(content=pdf, media_type="application/pdf",
+                        headers={"Content-Disposition": f'{disposition}; filename="{name}"',
+                                 "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+    owned = tenancy.scope({"id": share["id"]}, "quote_shares", viewer)
+    now = now_iso()
+    update = {"$inc": {"views": 1}, "$set": {"last_viewed_at": now}}
+    if wac.should_log_view(share):
+        update["$set"]["last_logged_view_at"] = now
+        entry = {"at": now, "by": "Customer", "by_id": "", "kind": "quote-viewed",
+                 "text": f"Customer opened quotation {share.get('quote_no') or _quote_display_no(quote)} "
+                         f"from the link sent on WhatsApp"}
+        await db.quotes.update_one(tenancy.scope({"id": quote["id"]}, "quotes", viewer), {"$push": {"log": entry}})
+    await db.quote_shares.update_one(owned, update)
+    return resp
+
+
 # ═════════════ Go-live data load (go_live_import.py) ═════════════
 # Admin-only. Preview reads MADIO's spreadsheets and reports what would load;
 # load archives every business record this company has (data_reset_archive),
@@ -25936,7 +26169,10 @@ async def startup():
             # One conversation per number per tenant — a webhook delivery racing its own
             # retry (or two deliveries in one batch) must not open a second thread for it.
             db.whatsapp_conversations.create_index([("tenant_id", 1), ("phone", 1)], unique=True),
-            db.whatsapp_conversations.create_index([("tenant_id", 1), ("status", 1), ("last_message_at", -1)]))
+            db.whatsapp_conversations.create_index([("tenant_id", 1), ("status", 1), ("last_message_at", -1)]),
+            # Quotation links (wa_compose.py): the public page finds its link by token alone.
+            db.quote_shares.create_index("token", unique=True),
+            db.quote_shares.create_index([("tenant_id", 1), ("quote_id", 1)]))
     except Exception as e:
         logger.warning(f"WhatsApp indexes not created: {e}")
 

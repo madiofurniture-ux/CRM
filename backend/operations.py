@@ -409,7 +409,7 @@ COLD_THRESHOLDS = {"needs_attention": 3, "going_cold": 7, "at_risk": 14}
 COLD_BUCKETS = ("needs_attention", "going_cold", "at_risk")
 COLD_LABELS = {"needs_attention": "Needs attention", "going_cold": "Going cold", "at_risk": "At risk"}
 # Timeline entries that are not a person following up: the system's own reminders.
-NOT_ACTIVITY_KINDS = {"reminder"}
+NOT_ACTIVITY_KINDS = {"reminder", "quote-viewed"}   # a customer opening the link is not follow-up by us
 ACTIVITY_LABELS = {"call": "Call", "whatsapp": "WhatsApp", "customer-reply": "Customer replied",
                    "visit": "Visit", "imported-note": "Imported note"}
 

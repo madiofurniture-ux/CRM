@@ -8,12 +8,12 @@ import RecordPage, { RelatedCard, RelatedRecords, DetailSection } from "@/compon
 import StagePath from "@/components/StagePath";
 import ApprovalBar from "@/components/ApprovalBar";
 import ActivityTimeline from "@/components/ActivityTimeline";
+import WhatsAppComposer, { QuoteShareLinks } from "@/components/WhatsAppComposer";
 import AttachmentPanel from "@/components/AttachmentPanel";
 import PdfPreviewModal from "@/components/PdfPreviewModal";
 import { RecordList, Timeline, GROUPS } from "@/components/ContextRecords";
 import StageBadge from "@/components/StageBadge";
 import VendorQuotesCard from "@/components/procurement/VendorQuotesCard";
-import { waNumber } from "@/components/products/productText";
 import { useWhyLost } from "@/components/LostReasonDialog";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import { useAuth } from "@/context/AuthContext";
@@ -70,6 +70,8 @@ export default function QuotePage() {
   const [busy, setBusy] = useState(false);
   const [exporting, setExporting] = useState(0);        // 0 = closed; else the version to open (current = its number)
   const [filesKey, setFilesKey] = useState(0);
+  const [composing, setComposing] = useState(false);
+  const [sentKey, setSentKey] = useState(0);
   const canEdit = canDo("quotes", "edit");
   const isAdmin = user?.role === "admin";
 
@@ -153,11 +155,10 @@ export default function QuotePage() {
                        error={msg} onRetry={error === "error" ? load : undefined} testid="quote-page" />;
   }
 
-  const wa = q?.phone ? waNumber(q.phone, "+91") : "";
   const sale = data?.sale;
   const actions = q && (
     <>
-      {wa && <a href={`https://wa.me/${wa}`} target="_blank" rel="noreferrer" className="lx-btn" data-testid="quote-whatsapp"><MessageCircle size={14} /> WhatsApp</a>}
+      <button type="button" className="lx-btn" onClick={() => setComposing(true)} data-testid="quote-whatsapp"><MessageCircle size={14} /> WhatsApp</button>
       <button type="button" className="lx-btn" onClick={() => setExporting(q.version || 1)} data-testid="quote-page-pdf"><FileDown size={14} /> Preview / Export</button>
       {canEdit && <Link to={quoteEditPath(q)} className="lx-btn" data-testid="quote-page-edit"><Pencil size={14} /> Edit lines</Link>}
       {canEdit && !(q.sections || []).length && <button type="button" className="lx-btn" disabled={busy} onClick={revise} data-testid="quote-page-revise"><GitBranch size={14} /> Revise</button>}
@@ -208,6 +209,7 @@ export default function QuotePage() {
       content: (
         <div className="space-y-5">
           <ActivityTimeline entity="quote" record={q} onLogAppended={(log, rec) => patchQuote({ ...(rec || {}), log })} />
+          <QuoteShareLinks quoteId={q.id} refreshKey={sentKey} />
           <div>
             <h3 className="rec-section-title">History</h3>
             <Timeline rows={data.timeline} testid="quote-timeline" />
@@ -361,6 +363,10 @@ export default function QuotePage() {
                          filename={`Quotation ${q.display_no || q.quote_no || q.id}${exporting !== current ? ` v${exporting}` : ""}`}
                          saveTo={{ entity_type: "quote", entity_id: q.id, category: "Quotation" }}
                          onSaved={() => setFilesKey((n) => n + 1)} onClose={() => setExporting(0)} />
+      )}
+      {composing && q && (
+        <WhatsAppComposer recordType="quote" recordId={q.id} onClose={() => setComposing(false)}
+                          onSent={() => { setSentKey((n) => n + 1); load(); }} />
       )}
       <RecordPage
         objectId="quotes" objectLabel="Quotation" breadcrumb={{ label: "Quotations", to: "/quotes" }}
