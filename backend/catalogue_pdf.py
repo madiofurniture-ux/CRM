@@ -20,6 +20,7 @@ from io import BytesIO
 from typing import Optional
 from xml.sax.saxutils import escape
 
+import quotation_templates as qtpl
 import quote_pdf as qpdf
 
 MAX_ITEMS = 200
@@ -51,18 +52,83 @@ def _reader(src: str):
         return None
 
 
-def _fit(c, reader, x: float, y: float, w: float, h: float) -> None:
-    """Draw a picture as large as fits in the box, centred."""
+def _fit(c, reader, x: float, y: float, w: float, h: float) -> tuple:
+    """Draw a picture as large as fits in the box, centred; returns where it went (x, y, w, h)."""
     iw, ih = reader.getSize()
     s = min(w / iw, h / ih)
     dw, dh = iw * s, ih * s
     c.drawImage(reader, x + (w - dw) / 2, y + (h - dh) / 2, width=dw, height=dh, mask="auto")
+    return x + (w - dw) / 2, y + (h - dh) / 2, dw, dh
 
 
 def _month(valid_from: str) -> str:
     m = re.match(r"(\d{4})-(\d{2})", str(valid_from or ""))
     d = date(int(m.group(1)), int(m.group(2)), 1) if m else date.today()
     return d.strftime("%B %Y")
+
+
+WATERMARK_OPACITY = 0.28
+
+
+def _watermark_reader(logo):
+    """The logo made faint (its alpha scaled down) for stamping over pictures; None without a readable logo."""
+    if not logo:
+        return None
+    try:
+        from PIL import Image
+        from reportlab.lib.utils import ImageReader
+
+        im = Image.open(str(logo)).convert("RGBA")
+        alpha = im.getchannel("A").point(lambda a: int(a * WATERMARK_OPACITY))
+        im.putalpha(alpha)
+        buf = BytesIO()
+        im.save(buf, "PNG")
+        buf.seek(0)
+        return ImageReader(buf)
+    except Exception:
+        return None
+
+
+def brand(preset: dict, office: Optional[dict] = None) -> tuple:
+    """(company, address, phone) as the catalogue prints them."""
+    office = office or {}
+    company = preset.get("name") or office.get("name") or "MADIO"
+    address = office.get("address") if office.get("address") and office.get("address") != "Hyderabad, Telangana" \
+        else preset.get("address", "")
+    return company, address or "", preset.get("phone") or office.get("phone") or ""
+
+
+_INTRO_RANGE = {
+    "Furniture": "furniture for living rooms, dining rooms, bedrooms and workspaces, chosen for how it looks, how it "
+                 "feels and how long it lasts",
+    "MAP": "textures, finishes and paints for walls and surfaces, applied by our own trained teams",
+    "D&W": "doors and windows made to the size of each opening, in the profiles, glass and finishes you choose",
+}
+
+
+def default_intro(company: str, address: str = "", division: str = "", stock: bool = False) -> str:
+    """A short "About us" for the page after the cover, in the company's own name and division. Staff can edit it
+    before making the catalogue; it makes no claim (years, awards, numbers) the company has not made itself."""
+    company = str(company or "").strip() or "Our company"
+    key = qtpl.division_key(division) if division else ""
+    offer = _INTRO_RANGE.get(key, "products for homes and workplaces, chosen for how they look and how long they last")
+    where = " Visit our showroom to see them for yourself." if str(address or "").strip() else ""
+    stock_line = (" Some pieces are ready in our store today; others are on their way to us and can be booked now."
+                  if stock else "")
+    return (f"{company} brings together {offer}.\n\n"
+            f"Every product in this catalogue carries our own code and price, so you can ask for it by name.{stock_line}"
+            f"{where}\n\n"
+            "Our team will help you with sizes, finishes and delivery, and confirm availability and price on your "
+            "quotation.")
+
+
+INTRO_MAX = 1500
+
+
+def clean_intro(text) -> str:
+    """Staff's own introduction: plain text, at most INTRO_MAX characters, blank lines between paragraphs kept."""
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in str(text or "").replace("\r", "").split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()[:INTRO_MAX]
 
 
 LAYOUTS = ("products", "swatches")   # two products a page | a shade card, twelve a page
@@ -80,7 +146,8 @@ def common_features(items: list) -> list:
 
 def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Optional[dict] = None,
            subtitle: str = "", show_prices: bool = True, valid_from: str = "", note: str = "",
-           layout: str = "products", steps: Optional[list] = None, count_line: str = "") -> bytes:
+           layout: str = "products", steps: Optional[list] = None, count_line: str = "",
+           intro: str = "", watermark: bool = True) -> bytes:
     """items: [{code, name, subtitle, category, features[], description,
     price, unit, images[data URL], badge?}] — MADIO's fields only. layout
     "swatches" prints a shade card: twelve to a page, with the
@@ -88,7 +155,9 @@ def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Opt
     {text, detail, tone: stock | incoming} is printed over its picture (the
     stock & incoming catalogue, stock_catalogue.py); `steps` replaces the
     back page's "How to order" lines and `count_line` the cover's product
-    count."""
+    count. `intro` (a few short paragraphs, blank lines between them) is
+    printed as an "About <company>" page after the cover; `watermark` puts
+    the company's logo, faint, over every product picture."""
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_CENTER
     from reportlab.lib.pagesizes import A4
@@ -100,11 +169,7 @@ def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Opt
     font, bold = qpdf._fonts()
     navy, gold, pale = colors.HexColor(qpdf.NAVY), colors.HexColor(qpdf.GOLD), colors.HexColor(qpdf.PALE)
     grey, ink = colors.HexColor("#6B6B6B"), colors.HexColor("#20213D")
-    office = office or {}
-    company = preset.get("name") or office.get("name") or "MADIO"
-    address = office.get("address") if office.get("address") and office.get("address") != "Hyderabad, Telangana" \
-        else preset.get("address", "")
-    phone = preset.get("phone") or office.get("phone") or ""
+    company, address, phone = brand(preset, office)
     items = [i for i in items if i][:MAX_ITEMS]
     e = lambda t: escape(str(t or ""))  # noqa: E731
 
@@ -139,6 +204,29 @@ def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Opt
             c.setFont(bold, h * 0.6)
             c.setFillColor(navy)
             (c.drawCentredString(W / 2, y + h * 0.2, company) if centre else c.drawString(x, y + h * 0.2, company))
+
+    mark = _watermark_reader(logo) if watermark else None
+    mark_text = (company.split() or ["MADIO"])[0].upper()[:20]
+
+    def stamp(x, y, w, h) -> None:
+        """The company's logo, faint, across the middle of a picture box (its own name, when it has no logo)."""
+        if not watermark or w < 20 or h < 20:
+            return
+        if mark is not None:
+            iw, ih = mark.getSize()
+            sw = min(w * 0.62, h * 0.62 * iw / ih)
+            sh = sw * ih / iw
+            c.drawImage(mark, x + (w - sw) / 2, y + (h - sh) / 2, width=sw, height=sh, mask="auto")
+            return
+        c.saveState()
+        c.setFillColor(colors.HexColor("#FFFFFF"))
+        c.setFillAlpha(0.35)
+        size = max(8.0, min(w, h) * 0.16)
+        c.setFont(bold, size)
+        c.translate(x + w / 2, y + h / 2)
+        c.rotate(30)
+        c.drawCentredString(0, -size / 3, mark_text)
+        c.restoreState()
 
     def footer(n: int) -> None:
         c.setStrokeColor(gold)
@@ -185,8 +273,9 @@ def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Opt
                 c.clipPath(clip, stroke=0, fill=0)
                 c.drawImage(r, x + (cw - iw * sc) / 2, y + (ch - ih * sc) / 2, width=iw * sc, height=ih * sc, mask="auto")
                 c.restoreState()
+                stamp(x, y, cw, ch)
             else:
-                _fit(c, r, x + 4 * mm, y + 4 * mm, cw - 8 * mm, ch - 8 * mm)
+                stamp(*_fit(c, r, x + 4 * mm, y + 4 * mm, cw - 8 * mm, ch - 8 * mm))
     c.setFillColor(navy)
     c.rect(0, 0, W, 30 * mm, stroke=0, fill=1)
     strip = [x for x in (preset.get("tagline"), address, phone) if x]
@@ -246,6 +335,38 @@ def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Opt
 
     head_h, foot_h = 22 * mm, 16 * mm
     page = 2
+    paras = [p.strip() for p in re.split(r"\n\s*\n", str(intro or "")) if p.strip()][:6]
+    if paras:
+        # ── about the company ──
+        page_head()
+        top = H - head_h - 14 * mm
+        top -= put(para(f"<b>About {e(company)}</b>", 20, 25, bold, navy), M + 10 * mm, top, W - 2 * M - 20 * mm) + 3 * mm
+        c.setStrokeColor(gold)
+        c.setLineWidth(1)
+        c.line(M + 10 * mm, top, M + 50 * mm, top)
+        top -= 8 * mm
+        for ptxt in paras:
+            p = para(e(ptxt).replace("\n", "<br/>"), 11, 16.5, font, colors.HexColor("#33344F"))
+            _, h = p.wrapOn(c, W - 2 * M - 20 * mm, H)
+            if top - h < foot_h + 40 * mm:
+                break
+            p.drawOn(c, M + 10 * mm, top - h)
+            top -= h + 5 * mm
+        c.setFillColor(colors.HexColor("#F7F3E8"))
+        c.roundRect(M + 10 * mm, foot_h + 10 * mm, W - 2 * M - 20 * mm, 26 * mm, 2 * mm, stroke=0, fill=1)
+        c.setFillColor(navy)
+        c.setFont(bold, 11)
+        c.drawString(M + 16 * mm, foot_h + 28 * mm, f"Visit {company}"[:80])
+        c.setFont(font, 9)
+        c.setFillColor(ink)
+        yy = foot_h + 22 * mm
+        for line in [address, phone]:
+            if line:
+                c.drawString(M + 16 * mm, yy, str(line)[:110])
+                yy -= 5.5 * mm
+        footer(page)
+        c.showPage()
+        page += 1
     if layout == "swatches" and items:
         # ── a shade card: the shared specification once, then the shades ──
         shared = common_features(items)
@@ -282,6 +403,7 @@ def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Opt
                 r = _reader((it.get("images") or [""])[0])
                 if r:
                     cover_fit(r, x, y + label_h, cell_w, pic_h)
+                    stamp(x, y + label_h, cell_w, pic_h)
                 draw_badge(it.get("badge"), x + 1.5 * mm, y + label_h + pic_h - 1.5 * mm, cell_w - 3 * mm)
                 c.setFillColor(navy)
                 c.setFont(bold, 8.5)
@@ -317,15 +439,15 @@ def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Opt
         if imgs:
             thumbs = imgs[1:3]
             main_h = slot_h * (0.74 if thumbs else 1)
-            _fit(c, imgs[0], M + 4 * mm, slot_top - main_h + 4 * mm, pic_w - 8 * mm, main_h - 8 * mm)
+            stamp(*_fit(c, imgs[0], M + 4 * mm, slot_top - main_h + 4 * mm, pic_w - 8 * mm, main_h - 8 * mm))
             if thumbs:
                 tw = (pic_w - 8 * mm - 3 * mm) / 2
                 th = slot_h - main_h - 6 * mm
                 for t, r in enumerate(thumbs):
                     c.setFillColor(colors.white)
                     c.rect(M + 4 * mm + t * (tw + 3 * mm), slot_bottom + 3 * mm, tw, th, stroke=0, fill=1)
-                    _fit(c, r, M + 4 * mm + t * (tw + 3 * mm) + 1.5 * mm, slot_bottom + 4.5 * mm, tw - 3 * mm,
-                         th - 3 * mm)
+                    stamp(*_fit(c, r, M + 4 * mm + t * (tw + 3 * mm) + 1.5 * mm, slot_bottom + 4.5 * mm, tw - 3 * mm,
+                                th - 3 * mm))
         else:
             c.setFont(font, 9)
             c.setFillColor(grey)

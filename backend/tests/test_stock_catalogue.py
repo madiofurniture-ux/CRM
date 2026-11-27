@@ -200,3 +200,45 @@ def test_a_sold_item_on_order_keeps_its_code_and_picked_items_survive_a_filter_c
                                               "product_id": "MF-0001", "qty": 3}))
     again = run(server.regenerate_madio_catalogue(cat["id"], user=ADMIN))
     assert again["entry_keys"] == ["item:i1"] and again["incoming_count"] == 1
+
+
+def test_the_catalogue_opens_with_an_about_page_that_staff_can_edit_or_leave_out():
+    run(_seed())
+    listed = run(server.stock_catalogue_items(user=ADMIN))
+    assert "ready in our store today" in listed["intro"]
+    cat = run(server.make_stock_catalogue({"keys": ["item:i1"]}, user=ADMIN))
+    resp = run(server.catalogue_file(cat["id"], user=ADMIN))
+    text = _pdf_text(resp.body if hasattr(resp, "body") else Path(resp.path).read_bytes())
+    assert "About " in text and "ready in our store today" in text
+    assert cat["intro"] == listed["intro"]
+    # Staff's own words are printed, and kept when it is made again.
+    own = run(server.make_stock_catalogue({"keys": ["item:i1"], "intro": "Family run since we opened.\n\n\n\nCome by."},
+                                          user=ADMIN))
+    assert own["intro"] == "Family run since we opened.\n\nCome by."
+    again = run(server.regenerate_madio_catalogue(own["id"], user=ADMIN))
+    assert again["intro"] == own["intro"]
+    resp = run(server.catalogue_file(again["id"], user=ADMIN))
+    text = _pdf_text(resp.body if hasattr(resp, "body") else Path(resp.path).read_bytes())
+    assert "Family run since we opened." in text and "ready in our store today" not in text
+    # An empty introduction leaves the page out.
+    none = run(server.make_stock_catalogue({"keys": ["item:i1"], "intro": ""}, user=ADMIN))
+    resp = run(server.catalogue_file(none["id"], user=ADMIN))
+    assert "About " not in _pdf_text(resp.body if hasattr(resp, "body") else Path(resp.path).read_bytes())
+
+
+def test_every_product_picture_carries_the_logo_as_a_watermark():
+    import catalogue_pdf
+    import quotation_templates
+    from pypdf import PdfReader
+
+    preset = quotation_templates.division_preset("madio", "Furniture", {})
+    items = [{"code": "MF-1", "name": "Sofa", "images": [_jpeg(), _jpeg()], "price": 100}]
+
+    def pictures_on_product_page(watermark):
+        pdf = catalogue_pdf.render(title="T", items=items, preset=preset, tenant_id="madio", watermark=watermark)
+        page = PdfReader(io.BytesIO(pdf)).pages[1]                      # no intro: page 2 is the product
+        return len(page.images)
+
+    with_mark, without = pictures_on_product_page(True), pictures_on_product_page(False)
+    assert without >= 2 and with_mark > without                       # the logo is drawn over the pictures
+    assert catalogue_pdf._watermark_reader(None) is None

@@ -21915,6 +21915,15 @@ async def virtual_render_kit(payload: dict, user: dict = Depends(get_current_use
         "Cache-Control": "private, no-store"})
 
 
+def _catalogue_intro(opts: dict, preset: dict, office: dict, division: str, stock: bool) -> str:
+    """The "About <company>" page: what staff typed (an empty text leaves the page out), else the company's
+    default introduction for the division."""
+    if isinstance(opts.get("intro"), str):
+        return catalogue_pdf.clean_intro(opts["intro"])
+    company, address, _ = catalogue_pdf.brand(preset, office)
+    return catalogue_pdf.default_intro(company, address, division, stock=stock)
+
+
 async def _make_madio_catalogue(opts: dict, previous: dict, user: dict) -> dict:
     """Render MADIO's catalogue of the chosen virtual items (and, if asked, its
     render kit), store it and publish it as a catalogue version."""
@@ -21955,6 +21964,7 @@ async def _make_madio_catalogue(opts: dict, previous: dict, user: dict) -> dict:
     office = await _get_settings(user)
     subtitle = re.sub(r"\s+", " ", str(opts.get("subtitle") or "")).strip()[:120]
     note = str(opts.get("note") or "").strip()[:600]
+    intro = _catalogue_intro(opts, preset, office, brand_div, stock=False)
     pdf = await asyncio.to_thread(
         catalogue_pdf.render, title=meta["title"], subtitle=subtitle, items=[
             {"code": v.get("sku", ""), "name": v.get("name", ""), "subtitle": v.get("subtitle", ""),
@@ -21962,7 +21972,7 @@ async def _make_madio_catalogue(opts: dict, previous: dict, user: dict) -> dict:
              "description": v.get("description", ""), "price": v.get("mrp") or 0, "unit": v.get("unit") or "",
              "images": v.get("images") or []} for v in items],
         preset=preset, tenant_id=tid, office=office, show_prices=show_prices,
-        valid_from=meta.get("valid_from", ""), note=note, layout=layout)
+        valid_from=meta.get("valid_from", ""), note=note, layout=layout, intro=intro)
     file_name = f"{mockups.slug(meta['title'])}.pdf"
     kit_url, kit_size = "", 0
     try:
@@ -21981,7 +21991,7 @@ async def _make_madio_catalogue(opts: dict, previous: dict, user: dict) -> dict:
               "size_bytes": len(pdf), "sharepoint_web_url": ""}
     extra = {"origin": "generated", "item_ids": [v["id"] for v in items], "show_prices": show_prices, "layout": layout,
              "subtitle": subtitle, "note": note, "render_kit": bool(opts.get("render_kit")),
-             "kit_url": kit_url, "kit_size": kit_size, "item_count": len(items)}
+             "kit_url": kit_url, "kit_size": kit_size, "item_count": len(items), "intro": intro}
     return await _publish_catalogue(meta, source, previous, user, extra)
 
 
@@ -22017,6 +22027,8 @@ async def regenerate_madio_catalogue(cat_id: str, user: dict = Depends(get_curre
                                        {"_id": 0}) or c
     opts = {k: top.get(k) for k in ("title", "division", "audience", "notes", "valid_from", "subtitle", "note",
                                     "show_prices", "render_kit", "item_ids", "layout")}
+    if isinstance(top.get("intro"), str):
+        opts["intro"] = top["intro"]
     opts["valid_from"] = lc.today_iso()
     return await _make_madio_catalogue(opts, top, user)
 
@@ -22066,7 +22078,12 @@ async def stock_catalogue_items(division: str = "", category: str = "", kinds: s
     cats: dict = {}
     for r in in_division:
         cats[r["category"] or ""] = cats.get(r["category"] or "", 0) + 1
-    return {"rows": shown, "counts": stkcat.counts(shown), "filters": f,
+    preset = quotation_templates.division_preset(tenancy.tenant_of(user) or "__no_tenant__",
+                                                 f["division"] if f["division"] not in ("", "All") else "Furniture",
+                                                 await _quote_settings(user))
+    intro = _catalogue_intro({}, preset, await _get_settings(user),
+                                   f["division"] if f["division"] not in ("", "All") else "Furniture", stock=True)
+    return {"rows": shown, "counts": stkcat.counts(shown), "filters": f, "intro": intro,
             "categories": [{"name": k, "count": v} for k, v in sorted(cats.items(), key=lambda kv: kv[0].lower()) if k],
             "limit": stkcat.MAX_ENTRIES}
 
@@ -22122,6 +22139,7 @@ async def _make_stock_catalogue(opts: dict, previous: dict, user: dict) -> dict:
     subtitle = re.sub(r"\s+", " ", str(opts.get("subtitle") or "")).strip()[:120]
     note = str(opts.get("note") or "").strip()[:600]
     pictures = await _stock_catalogue_pictures(rows, user)
+    intro = _catalogue_intro(opts, preset, office, brand_div, stock=True)
     today = lc.parse_date(lc.today_iso())
     n = stkcat.counts(rows)
     count_line = " · ".join(x for x in (f"{n['stock']} in stock" if n["stock"] else "",
@@ -22132,7 +22150,7 @@ async def _make_stock_catalogue(opts: dict, previous: dict, user: dict) -> dict:
              "description": "", "price": r["price"], "unit": r["unit"], "images": pictures.get(r["key"]) or [],
              "badge": stkcat.badge(r, today, show_quantities)} for r in rows],
         preset=preset, tenant_id=tid, office=office, show_prices=show_prices, valid_from=meta["valid_from"],
-        note=note, layout="products", steps=stkcat.ORDER_STEPS, count_line=count_line)
+        note=note, layout="products", steps=stkcat.ORDER_STEPS, count_line=count_line, intro=intro)
     file_name = f"{mockups.slug(meta['title'])}.pdf"
     try:
         file_url = await asyncio.to_thread(storage.save, tid, "catalogues", storage.safe_filename(file_name, new_id()), pdf)
@@ -22144,7 +22162,7 @@ async def _make_stock_catalogue(opts: dict, previous: dict, user: dict) -> dict:
     extra = {"origin": "stock", "entry_keys": [r["key"] for r in rows], "all_matching": bool(opts.get("all_matching")),
              "filters": filters, "show_prices": show_prices, "show_quantities": show_quantities, "subtitle": subtitle,
              "note": note, "item_count": len(rows), "stock_count": n["stock"], "incoming_count": n["incoming"],
-             "layout": "products"}
+             "layout": "products", "intro": intro}
     return await _publish_catalogue(meta, source, previous, user, extra)
 
 
@@ -22173,6 +22191,8 @@ async def _regenerate_stock_catalogue(c: dict, user: dict) -> dict:
                                        {"_id": 0}) or c
     opts = {k: top.get(k) for k in ("title", "audience", "notes", "subtitle", "note", "show_prices", "show_quantities",
                                     "all_matching", "filters")}
+    if isinstance(top.get("intro"), str):
+        opts["intro"] = top["intro"]
     opts["keys"] = top.get("entry_keys") or []
     return await _make_stock_catalogue(opts, top, user)
 

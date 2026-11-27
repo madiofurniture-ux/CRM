@@ -30,10 +30,17 @@ when the list fits in one catalogue (200); a longer list starts empty. The form:
 In stock, amber Arriving by …), the cover's count line ("20 in stock · 4 arriving") and its own "How to order"
 steps. Two products a page.
 
+- **About page**: after the cover, "About <company>" with a few paragraphs and a "Visit" box (address, phone). The screen
+  fills the box with the company's own introduction for the division (`catalogue_pdf.default_intro`, returned as `intro`
+  by `GET /stock-catalogue/items`); staff edit it, and an empty box leaves the page out. Saved on the catalogue
+  (`intro`) and kept when it is made again.
+- **Watermark**: the division logo, faint (`WATERMARK_OPACITY`), over the middle of every product picture, cover tile
+  and thumbnail (`render(watermark=True)`; the company's name when it has no logo).
+
 ## Saved as a catalogue
 
 `origin: "stock"`, with `entry_keys` (`item:<id>` / `po:<po id>:<line>`), `all_matching`, `filters`,
-`show_prices`, `show_quantities`, `stock_count`, `incoming_count`. It is shared by link like any catalogue.
+`show_prices`, `show_quantities`, `stock_count`, `incoming_count`, `intro`. It is shared by link like any catalogue.
 
 **Make again with today's stock** (Catalogues card menu, `POST /catalogues/{id}/regenerate`) makes the next
 version, so shared links open it:
@@ -50,7 +57,7 @@ replaced by a stock one.
 | Route | |
 |---|---|
 | `GET /stock-catalogue/items?division=&category=&kinds=stock,incoming&q=` | the candidates, counts and category facets (Stock view) |
-| `POST /stock-catalogue` | `{keys | all_matching, filters, title, subtitle, show_prices, show_quantities, audience, note, replaces}` (Stock view + Catalogues create) |
+| `POST /stock-catalogue` | `{keys | all_matching, filters, title, subtitle, show_prices, show_quantities, audience, note, intro, replaces}` (Stock view + Catalogues create) |
 | `POST /catalogues/{id}/regenerate` | the next version with today's stock |
 
 Pure rules: `backend/stock_catalogue.py`. Server block: "Stock & incoming catalogue" in `server.py`. Tests:

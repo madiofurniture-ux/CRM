@@ -50,7 +50,7 @@ export default function StockCatalogue() {
   const [made, setMade] = useState(null);
   const month = new Date().toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "Asia/Kolkata" });
   const [form, setForm] = useState({ title: `Ready stock & arriving soon — ${month}`, subtitle: "", show_prices: true,
-                                     show_quantities: false, audience: "external" });
+                                     show_quantities: false, audience: "external", intro: null });
   const set = (p) => setForm((f) => ({ ...f, ...p }));
 
   const filters = useMemo(() => ({ division: division === "All" ? "" : division, category,
@@ -60,6 +60,8 @@ export default function StockCatalogue() {
     api.get(`/stock-catalogue/items?${qs}`, { skipCache: true })
       .then(({ data: d }) => {
         setData(d);
+        // The "About us" page starts from the company's own introduction; once staff edit it, it stays as they wrote it.
+        setForm((f) => (f.intro === null && typeof d.intro === "string" ? { ...f, intro: d.intro } : f));
         // Everything is ticked when it fits in one catalogue; a longer list starts empty, to pick from or narrow down.
         const all = d.rows || [];
         setPicked(new Set(all.length <= (d.limit || 200) ? all.map((r) => r.key) : []));
@@ -84,7 +86,7 @@ export default function StockCatalogue() {
     setMaking(true);
     try {
       // Everything listed ticked = "everything matching": making it again later picks up new stock and new orders.
-      const body = { ...form, filters, all_matching: allPicked, keys: chosen.map((r) => r.key) };
+      const body = { ...form, intro: form.intro ?? undefined, filters, all_matching: allPicked, keys: chosen.map((r) => r.key) };
       const { data: cat } = await api.post("/stock-catalogue", body, { timeout: 300000 });
       toast.success("Catalogue made");
       setMade(cat);
@@ -166,6 +168,11 @@ export default function StockCatalogue() {
             <input className={`${field} w-full`} value={form.title} onChange={(e) => set({ title: e.target.value })} required data-testid="stockcat-title" /></label>
           <label className="block text-sm space-y-1"><span className="font-medium">Subtitle</span>
             <input className={`${field} w-full`} value={form.subtitle} onChange={(e) => set({ subtitle: e.target.value })} placeholder="e.g. Living room · for Ar. Meera" /></label>
+          <label className="block text-sm space-y-1"><span className="font-medium">About us page</span>
+            <textarea className={`${field} w-full min-h-[8rem] text-xs leading-relaxed`} value={form.intro ?? ""} maxLength={1500}
+                      onChange={(e) => set({ intro: e.target.value })} placeholder="A few lines about the company (leave empty for no page)"
+                      data-testid="stockcat-intro" />
+            <span className="block text-xs text-[var(--color-text-muted)]">Printed after the cover. Leave a blank line between paragraphs; empty leaves the page out. Every picture carries the logo as a watermark.</span></label>
           <div className="space-y-1.5 text-sm">
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.show_prices} onChange={(e) => set({ show_prices: e.target.checked })} data-testid="stockcat-prices" /> Show prices (before GST)</label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.show_quantities} onChange={(e) => set({ show_quantities: e.target.checked })} data-testid="stockcat-qty" /> Show how many pieces</label>
