@@ -144,7 +144,15 @@ def pdf_text(raw: bytes, layout: bool = False) -> str:
     """The PDF's text. `layout` keeps columns apart with spaces, as printed (Tally prints a row's numbers so close
     together that plain extraction runs them into one: "11,500.001,754.24185,750.00294018000"). A PDF that reads
     empty is read again with stray NUL bytes taken out (`_scrub_pdf`)."""
-    text = _pdf_text(raw, layout)
+    try:
+        text = _pdf_text(raw, layout)
+    except ReadError as e:
+        if "password" in str(e).lower():
+            raise
+        clean = _scrub_pdf(raw)
+        if clean == raw:
+            raise
+        return _pdf_text(clean, layout)       # pypdf refused the file outright: once more, cleaned
     if not text.strip():
         clean = _scrub_pdf(raw)
         if clean != raw:

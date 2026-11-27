@@ -95,6 +95,29 @@ def average_cost(on_hand: float, cost: float, qty_in: float, unit_cost: float) -
     return round((on_hand * cost + qty_in * unit_cost) / (on_hand + qty_in), 2)
 
 
+def remove_from_average(on_hand: float, cost: float, qty_out: float, unit_cost: float) -> float:
+    """The average landing cost before `qty_out` pieces bought at `unit_cost` were averaged in (undoing a receipt).
+    Nothing left, or a result that makes no sense (the stock moved since): the cost stays as it is."""
+    on_hand, cost, qty_out, unit_cost = (lc.money(on_hand), lc.money(cost), lc.money(qty_out), lc.money(unit_cost))
+    left = on_hand - qty_out
+    if left <= 0 or qty_out <= 0:
+        return round(cost, 2)
+    before = (on_hand * cost - qty_out * unit_cost) / left
+    return round(before, 2) if before > 0 else round(cost, 2)
+
+
+def margin_pct(mrp, cost) -> float:
+    """Stored beside cost on a stock item: ((mrp − cost) / cost) × 100, 0 without both."""
+    mrp, cost = lc.money(mrp), lc.money(cost)
+    return round((mrp - cost) / cost * 100, 2) if cost > 0 and mrp else 0
+
+
+def same_division(item_division, project_division) -> bool:
+    """Material goes to a project of its own division; either side without one is open to all."""
+    a, b = str(item_division or "").strip().lower(), str(project_division or "").strip().lower()
+    return not a or not b or a == b
+
+
 def is_use(move: dict) -> bool:
     return bool(move.get("project_use")) and move.get("type") in USE_TYPES
 

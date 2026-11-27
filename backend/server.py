@@ -6325,7 +6325,7 @@ async def _stock_doc_apply(payload: StockDocApply, user: dict, *, move_extra: di
             if ln.item_id:
                 target = await db.inventory.find_one(tenancy.scope({"id": ln.item_id}, "inventory", user),
                                                      {"_id": 0, "id": 1, "sku": 1, "name": 1, "qty": 1, "cost": 1,
-                                                      "unit": 1})
+                                                      "unit": 1, "mrp": 1})
                 if not target:
                     raise HTTPException(status_code=400, detail=f"{label}: that stock item was not found")
             else:
@@ -6343,14 +6343,17 @@ async def _stock_doc_apply(payload: StockDocApply, user: dict, *, move_extra: di
         if not plan:
             raise HTTPException(status_code=400, detail="Nothing is ticked to load.")
         created, topped_up, loaded = [], [], []
+        running: dict = {}                    # item id -> (qty, cost) as this load tops it up, line after line
         for idx, ln, target in plan:
             if target:
                 sku = target["sku"]
                 topped_up.append({"id": target["id"], "sku": sku, "name": ln.description[:80]})
                 if average_cost and ln.qty > 0 and units[idx] > 0:
-                    cost = material_stock.average_cost(target.get("qty"), target.get("cost"), ln.qty, units[idx])
-                    await db.inventory.update_one(tenancy.scope({"id": target["id"]}, "inventory", user),
-                                                  {"$set": {"cost": cost, "updated_at": now_iso()}})
+                    have_qty, have_cost = running.get(target["id"], (target.get("qty"), target.get("cost")))
+                    cost = material_stock.average_cost(have_qty, have_cost, ln.qty, units[idx])
+                    running[target["id"]] = (lc.money(have_qty) + ln.qty, cost)
+                    await db.inventory.update_one(tenancy.scope({"id": target["id"]}, "inventory", user), {"$set": {
+                        "cost": cost, "margin": material_stock.margin_pct(target.get("mrp"), cost), "updated_at": now_iso()}})
                 item_id, item_name = target["id"], target.get("name") or ln.description
             else:
                 spec = {"sku": ln.sku.strip(), "name": ln.name.strip(), "model_no": ln.model_no, "category": ln.category,
@@ -6626,17 +6629,29 @@ async def material_receipt_undo(receipt_id: str, user: dict = Depends(get_curren
             if ln.get("movement_id") and lc.money(ln.get("qty")) > 0:
                 need[ln["sku"]] = need.get(ln["sku"], 0.0) + lc.money(ln["qty"])
         items = {i["sku"]: i for i in await db.inventory.find(
-            tenancy.scope({"sku": {"$in": list(need)}}, "inventory", user), {"_id": 0, "sku": 1, "name": 1, "qty": 1}
-        ).to_list(1000)}
+            tenancy.scope({"sku": {"$in": list(need)}}, "inventory", user),
+            {"_id": 0, "id": 1, "sku": 1, "name": 1, "qty": 1, "cost": 1, "mrp": 1}).to_list(1000)}
         short = [f"{(items.get(s) or {}).get('name') or s} (only {lc.money((items.get(s) or {}).get('qty')):g} left)"
                  for s, q in need.items() if lc.money((items.get(s) or {}).get("qty")) + 1e-9 < q]
         if short:
             raise HTTPException(status_code=409, detail="Some of this invoice's material has been used or sold since: "
                                                         + ", ".join(short[:5]))
+        # The landing cost goes back to what it was before this invoice's pieces were averaged in.
+        for ln in reversed(rec.get("lines") or []):
+            item = items.get(ln.get("sku"))
+            if item and ln.get("movement_id") and lc.money(ln.get("qty")) > 0:
+                on_hand = lc.money(item.get("qty"))
+                item["cost"] = material_stock.remove_from_average(on_hand, item.get("cost"), ln["qty"], ln.get("landing_cost"))
+                item["qty"] = on_hand - lc.money(ln["qty"])
         for sku, q in need.items():
             await _post_stock_move({"type": "Adjustment", "product_id": sku, "qty": -q, "warehouse": "Main",
                                     "receipt_id": receipt_id, "source_doc": rec.get("receipt_no", ""),
                                     "reason": f"Undo {rec.get('receipt_no', '')} (invoice {rec.get('invoice_no', '')})"}, user)
+            item = items.get(sku)
+            if item:
+                await db.inventory.update_one(tenancy.scope({"id": item["id"]}, "inventory", user), {"$set": {
+                    "cost": item["cost"], "margin": material_stock.margin_pct(item.get("mrp"), item["cost"]),
+                    "updated_at": now_iso()}})
         await db.material_receipts.update_one(owned, {"$set": {"status": "Undone", "undone_at": now_iso(),
                                                                "undone_by": user.get("name", "")}})
     await _audit("material_receipt_undo", user, f"{rec.get('receipt_no')}: invoice {rec.get('invoice_no')}")
@@ -6713,11 +6728,14 @@ async def project_material_use(project_id: str, payload: MaterialUse, user: dict
             want[ln.item_id] = want.get(ln.item_id, 0.0) + ln.qty
         items = {i["id"]: i for i in await db.inventory.find(
             tenancy.scope({"id": {"$in": list(want)}}, "inventory", user),
-            {"_id": 0, "id": 1, "sku": 1, "name": 1, "qty": 1, "unit": 1, "cost": 1}).to_list(500)}
+            {"_id": 0, "id": 1, "sku": 1, "name": 1, "qty": 1, "unit": 1, "cost": 1, "division": 1}).to_list(500)}
         for item_id, qty in want.items():
             item = items.get(item_id)
             if not item:
                 raise HTTPException(status_code=400, detail="A stock item on the list was not found.")
+            if not material_stock.same_division(item.get("division"), project.get("division")):
+                raise HTTPException(status_code=400, detail=f"{item.get('name') or item['sku']} is {item.get('division')} "
+                                                            f"stock; this is a {project.get('division')} project.")
             if lc.money(item.get("qty")) + 1e-9 < qty:
                 raise HTTPException(status_code=400, detail=f"{item.get('name') or item['sku']}: only "
                                                             f"{lc.money(item.get('qty')):g} {item.get('unit') or ''} on hand.".replace(" .", "."))

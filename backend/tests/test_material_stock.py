@@ -261,3 +261,41 @@ def test_the_kept_invoice_file_opens_for_stock_viewers(api):
     r = client.get(f"/api/documents/{rec['document_id']}/file", headers=ADMIN)
     assert r.status_code == 200 and r.content.startswith(b"Tax Invoice")
     assert client.get(f"/api/documents/{rec['document_id']}/file", headers=OTHER).status_code == 404
+
+
+def test_a_pdf_the_library_refuses_is_tried_again_cleaned(monkeypatch):
+    def fake(raw, layout):
+        if b"\x00" in raw:
+            raise po_reader.ReadError("This file is not a PDF the CRM can open.")
+        return "text"
+    monkeypatch.setattr(po_reader, "_pdf_text", fake)
+    assert po_reader.pdf_text(b"<< /A \x00 >>") == "text"
+
+
+def test_cost_rules():
+    assert ms.remove_from_average(10, 220, 4, 250) == 200            # undoes average_cost(6, 200, 4, 250)
+    assert ms.remove_from_average(4, 250, 4, 250) == 250             # nothing left: unchanged
+    assert ms.margin_pct(300, 200) == 50 and ms.margin_pct(0, 200) == 0
+    assert ms.same_division("MAP", "map") and ms.same_division("", "MAP") and not ms.same_division("Furniture", "MAP")
+
+
+def test_two_lines_into_one_item_average_together_and_undo_restores_the_cost(api):
+    client, db = api
+    p = _read(client).json()
+    body = _save_body(p)
+    body["lines"][0].update(item_id="i1", sku="", name="")            # both lines top up i1: 10 @ 1000 and 4 @ 250
+    r = client.post("/api/material-receipts", headers=ADMIN, json=body)
+    assert r.status_code == 200, r.text
+    coat = asyncio.run(db.inventory.find_one({"id": "i1"}))
+    assert coat["qty"] == 20 and coat["cost"] == round((6 * 200 + 10 * 1000 + 4 * 250) / 20, 2)
+    assert client.post(f"/api/material-receipts/{r.json()['id']}/undo", headers=ADMIN).status_code == 200
+    coat = asyncio.run(db.inventory.find_one({"id": "i1"}))
+    assert coat["qty"] == 6 and coat["cost"] == 200
+
+
+def test_material_goes_only_to_a_project_of_its_division(api):
+    client, db = api
+    asyncio.run(db.inventory.insert_one({"id": "f1", "tenant_id": T, "sku": "MF-0001", "name": "Sofa", "qty": 3,
+                                         "cost": 100, "division": "Furniture"}))
+    r = client.post("/api/projects/p1/material-usage", headers=ADMIN, json={"lines": [{"item_id": "f1", "qty": 1}]})
+    assert r.status_code == 400 and "Furniture" in r.json()["detail"]
