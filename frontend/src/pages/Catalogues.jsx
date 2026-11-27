@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import {
   Archive, ArchiveRestore, Download, ExternalLink, Eye, FileImage, FileSpreadsheet, FileText, Globe, Lock,
   MoreHorizontal, Pencil, Share2, ShieldCheck, Trash2, Upload, X, FolderOpen, RefreshCw, PackageOpen, Sparkles,
-  Boxes,
+  Boxes, PackageCheck,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import Topbar from "@/components/Topbar";
@@ -48,7 +48,7 @@ function useDocsPermission() {
  * landing-price holders only and never shared outside; their products are
  * imported into the Virtual Catalogue to make MADIO's own version. */
 export default function Catalogues({ vendorMode = false }) {
-  const { user, canSeeCost } = useAuth();
+  const { user, canSeeCost, canAccess } = useAuth();
   const { divisions } = useTenantConfig();
   const can = useDocsPermission();
   const navigate = useNavigate();
@@ -124,6 +124,11 @@ export default function Catalogues({ vendorMode = false }) {
             {divisions.map((d) => <option key={d.id || d.slug} value={d.slug}>{d.slug}</option>)}
           </select>
           <PicklistSelect list="catalogue_types" value={kind} onChange={setKind} placeholder="All types" className={field} ariaLabel="Type" />
+          {!vendorMode && can("create") && canAccess?.("inventory") && (
+            <button type="button" className="lx-btn inline-flex items-center gap-1" onClick={() => navigate("/catalogues/stock")}
+                    title="A catalogue of furniture ready in stock and on its way from vendors" data-testid="catalogue-from-stock">
+              <PackageCheck size={14} /> From stock &amp; incoming</button>
+          )}
           <div className="inline-flex rounded-lg border border-[var(--color-border)] overflow-hidden text-sm ml-auto" role="tablist">
             {["Current", "Archived"].map((s) => (
               <button key={s} role="tab" aria-selected={status === s} onClick={() => setStatus(s)}
@@ -170,7 +175,8 @@ function CatalogueCard({ c, can, isAdmin, vendorMode, onImport, onRegenerate, re
   const Icon = fileIcon(c.content_type);
   const aud = AUDIENCE[c.audience] || AUDIENCE.external;
   const shareable = c.audience === "external" && c.status === "Current";
-  const generated = c.origin === "generated";
+  const fromStock = c.origin === "stock";
+  const generated = c.origin === "generated" || fromStock;
   const importable = (c.content_type || "") === "application/pdf";
   const btn = "lx-btn inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed";
   return (
@@ -194,7 +200,7 @@ function CatalogueCard({ c, can, isAdmin, vendorMode, onImport, onRegenerate, re
                  onMouseLeave={() => setMenu(false)}>
               {can("edit") && <MenuItem Icon={Pencil} onClick={() => { setMenu(false); onEdit(); }}>Edit details</MenuItem>}
               {can("create") && c.status === "Current" && (generated
-                ? <MenuItem Icon={RefreshCw} onClick={() => { setMenu(false); onRegenerate(); }} testid={`catalogue-regenerate-${c.id}`}>{remaking ? "Making it again…" : "Make again with today's prices"}</MenuItem>
+                ? <MenuItem Icon={RefreshCw} onClick={() => { setMenu(false); onRegenerate(); }} testid={`catalogue-regenerate-${c.id}`}>{remaking ? "Making it again…" : fromStock ? "Make again with today's stock" : "Make again with today's prices"}</MenuItem>
                 : <MenuItem Icon={Upload} onClick={() => { setMenu(false); onNewVersion(); }} testid={`catalogue-newversion-${c.id}`}>Publish new version</MenuItem>)}
               {generated && c.kit_url && <MenuItem Icon={PackageOpen} onClick={() => { setMenu(false); downloadFile(`/catalogues/${c.id}/render-kit`, `${c.title} render kit.zip`).catch(() => toast.error("Couldn't download the render kit")); }}>Download render kit</MenuItem>}
               <MenuItem Icon={Download} onClick={() => { setMenu(false); openCatalogueFile(c, true); }}>Download</MenuItem>
@@ -217,7 +223,8 @@ function CatalogueCard({ c, can, isAdmin, vendorMode, onImport, onRegenerate, re
         <div className="text-[var(--color-text-muted)] truncate" title={c.file_name}>
           {c.source === "sharepoint" ? "SharePoint · " : ""}{c.file_name}{c.size_bytes ? ` · ${size(c.size_bytes)}` : ""}
         </div>
-        {generated && <div className="inline-flex items-center gap-1 text-[var(--color-primary)]"><Sparkles size={12} /> Made from the Virtual Catalogue · {c.item_count || (c.item_ids || []).length} products{c.render_kit ? " · with render kit" : ""}</div>}
+        {fromStock ? <div className="inline-flex items-center gap-1 text-[var(--color-primary)]" data-testid={`catalogue-stock-${c.id}`}><PackageCheck size={12} /> From stock &amp; incoming · {c.stock_count || 0} in stock · {c.incoming_count || 0} arriving</div>
+          : generated && <div className="inline-flex items-center gap-1 text-[var(--color-primary)]"><Sparkles size={12} /> Made from the Virtual Catalogue · {c.item_count || (c.item_ids || []).length} products{c.render_kit ? " · with render kit" : ""}</div>}
         {c.notes && <div className="text-[var(--color-text)] line-clamp-2">{c.notes}</div>}
         {(c.share_count > 0 || c.view_count > 0) && (
           <div className="text-[var(--color-text-muted)]">

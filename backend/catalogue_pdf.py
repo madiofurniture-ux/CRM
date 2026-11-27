@@ -80,11 +80,15 @@ def common_features(items: list) -> list:
 
 def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Optional[dict] = None,
            subtitle: str = "", show_prices: bool = True, valid_from: str = "", note: str = "",
-           layout: str = "products") -> bytes:
+           layout: str = "products", steps: Optional[list] = None, count_line: str = "") -> bytes:
     """items: [{code, name, subtitle, category, features[], description,
-    price, unit, images[data URL]}] — MADIO's fields only. layout
+    price, unit, images[data URL], badge?}] — MADIO's fields only. layout
     "swatches" prints a shade card: twelve to a page, with the
-    specification they share printed once."""
+    specification they share printed once. An item's optional `badge`
+    {text, detail, tone: stock | incoming} is printed over its picture (the
+    stock & incoming catalogue, stock_catalogue.py); `steps` replaces the
+    back page's "How to order" lines and `count_line` the cover's product
+    count."""
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_CENTER
     from reportlab.lib.pagesizes import A4
@@ -156,7 +160,8 @@ def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Opt
     top -= put(para(f"<b>{e(title)}</b>", 26, 31, bold, navy, TA_CENTER), M, top, W - 2 * M) + 3 * mm
     if subtitle:
         top -= put(para(e(subtitle), 13, 17, font, grey, TA_CENTER), M, top, W - 2 * M) + 2 * mm
-    top -= put(para(f"{e(_month(valid_from))} · {len(items)} product{'s' if len(items) != 1 else ''}",
+    top -= put(para(f"{e(_month(valid_from))} · " + (e(count_line) if count_line else
+                    f"{len(items)} product{'s' if len(items) != 1 else ''}"),
                     10, 13, font, grey, TA_CENTER), M, top, W - 2 * M)
     pics = [r for r in (_reader((i.get("images") or [""])[0]) for i in items[:12]) if r][:4]
     box_top, box_bottom = top - 10 * mm, 42 * mm
@@ -213,6 +218,32 @@ def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Opt
         c.drawImage(reader, x + (w - iw * s) / 2, y + (h - ih * s) / 2, width=iw * s, height=ih * s, mask="auto")
         c.restoreState()
 
+    tones = {"stock": ("#1E7B3A", "#E6F4EA"), "incoming": ("#8A5A00", "#FFF3D6")}
+
+    def draw_badge(b, x, top_y, max_w) -> None:
+        """An availability pill (In stock / Arriving by 12 Dec) at the top-left of a picture box."""
+        if not b or not b.get("text"):
+            return
+        ink_c, fill_c = tones.get(b.get("tone"), tones["stock"])
+        text = str(b["text"])[:40]
+        detail = str(b.get("detail") or "")[:48]
+        c.setFont(bold, 8.5)
+        w = c.stringWidth(text, bold, 8.5)
+        if detail:
+            w = max(w, c.stringWidth(detail, font, 7))
+        w = min(w + 6 * mm, max_w)
+        h = 10.5 * mm if detail else 6.5 * mm
+        c.setFillColor(colors.HexColor(fill_c))
+        c.setStrokeColor(colors.HexColor(ink_c))
+        c.setLineWidth(0.6)
+        c.roundRect(x, top_y - h, w, h, 1.6 * mm, stroke=1, fill=1)
+        c.setFillColor(colors.HexColor(ink_c))
+        c.setFont(bold, 8.5)
+        c.drawString(x + 3 * mm, top_y - 4.5 * mm, text)
+        if detail:
+            c.setFont(font, 7)
+            c.drawString(x + 3 * mm, top_y - 8.5 * mm, detail)
+
     head_h, foot_h = 22 * mm, 16 * mm
     page = 2
     if layout == "swatches" and items:
@@ -251,6 +282,7 @@ def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Opt
                 r = _reader((it.get("images") or [""])[0])
                 if r:
                     cover_fit(r, x, y + label_h, cell_w, pic_h)
+                draw_badge(it.get("badge"), x + 1.5 * mm, y + label_h + pic_h - 1.5 * mm, cell_w - 3 * mm)
                 c.setFillColor(navy)
                 c.setFont(bold, 8.5)
                 c.drawString(x, y + label_h - 4.5 * mm, str(it.get("name") or "")[:34])
@@ -298,10 +330,12 @@ def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Opt
             c.setFont(font, 9)
             c.setFillColor(grey)
             c.drawCentredString(M + pic_w / 2, slot_bottom + slot_h / 2, "Picture on request")
+        draw_badge(it.get("badge"), M + 3 * mm, slot_top - 3 * mm, pic_w - 6 * mm)
         x = M + pic_w + 7 * mm
         w = W - M - x
         top = slot_top - 1 * mm
-        top -= put(para(f"<b>{e(it.get('code'))}</b>" + (f"  ·  {e(it.get('category'))}" if it.get("category") else ""),
+        top -= put(para("  ·  ".join(x for x in (f"<b>{e(it.get('code'))}</b>" if it.get("code") else "",
+                                                 e(it.get("category"))) if x),
                         8, 10, bold, colors.HexColor("#8A6D1A")), x, top, w) + 2 * mm
         top -= put(para(f"<b>{e(it.get('name'))}</b>", 15, 18, bold, navy), x, top, w) + 1 * mm
         if it.get("subtitle"):
@@ -343,7 +377,7 @@ def render(*, title: str, items: list, preset: dict, tenant_id: str, office: Opt
     draw_logo(M, H - 48 * mm, 20 * mm, centre=True)
     top = H - 62 * mm
     top -= put(para("<b>How to order</b>", 14, 18, bold, navy, TA_CENTER), M, top, W - 2 * M) + 4 * mm
-    steps = ["Quote the code printed beside each product (for example "
+    steps = [e(x) for x in steps] if steps else ["Quote the code printed beside each product (for example "
              f"{e((items[0] or {}).get('code') if items else 'MV-0001')}) when you call or visit us.",
              "Every product is made to order; your quotation confirms the size, finish and delivery time.",
              "Architects and designers: ask us for the render kit — each product cut out on a transparent "

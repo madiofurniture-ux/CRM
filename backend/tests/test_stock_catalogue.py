@@ -1,0 +1,185 @@
+"""Stock & incoming catalogue (docs/STOCK_CATALOGUE.md): furniture free to sell in the store plus furniture still to
+arrive on Issued purchase orders, printed as one MADIO catalogue with In stock / Arriving labels."""
+import asyncio
+import base64
+import io
+import sys
+from datetime import date
+from pathlib import Path
+
+import pytest
+from fastapi import HTTPException
+from mongomock_motor import AsyncMongoMockClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import server  # noqa: E402
+import stock_catalogue as sc  # noqa: E402
+
+ADMIN = {"id": "u1", "tenant_id": "madio", "name": "Admin", "role": "admin", "username": "admin"}
+OTHER = {"id": "u9", "tenant_id": "globex", "name": "Globex", "role": "admin", "username": "g"}
+
+
+@pytest.fixture(autouse=True)
+def _db(monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "db", AsyncMongoMockClient()["stock_catalogue"])
+    monkeypatch.setattr(server.storage, "UPLOAD_ROOT", tmp_path)
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+
+
+def run(c):
+    return asyncio.run(c)
+
+
+def _jpeg() -> str:
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (60, 40), (150, 90, 40)).save(buf, "JPEG")
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def _pdf_text(data: bytes) -> str:
+    from pypdf import PdfReader
+    return "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(data)).pages)
+
+
+async def _seed(tenant="madio"):
+    db = server.db
+    await db.inventory.insert_many([
+        {"id": "i1", "tenant_id": tenant, "sku": "MF-0001", "name": "Teak Sofa", "category": "Sofa",
+         "division": "Furniture", "qty": 3, "mrp": 85000, "cost": 40000, "status": "In Stock",
+         "images": [_jpeg()], "image_url": "", "dimensions": "84 x 36 in", "material_finish": "Teak, tan leather",
+         "vendor": "Secret Supplier"},
+        {"id": "i2", "tenant_id": tenant, "sku": "MF-0002", "name": "Glass Dining Table", "category": "Dining",
+         "division": "Furniture", "qty": 1, "mrp": 60000, "cost": 30000, "status": "In Stock"},
+        {"id": "i3", "tenant_id": tenant, "sku": "MF-0003", "name": "Sold Chair", "division": "Furniture",
+         "qty": 2, "mrp": 9000, "status": "Sold"},
+        {"id": "i4", "tenant_id": tenant, "sku": "MF-0004", "name": "Empty Shelf", "division": "Furniture",
+         "qty": 0, "mrp": 5000, "status": "In Stock"},
+    ])
+    # The dining table's one piece is held by a confirmed order: nothing is free to sell.
+    await db.stock_movements.insert_one({"id": "m1", "tenant_id": tenant, "type": "Reservation", "product_id": "MF-0002",
+                                         "qty": 1})
+    await db.po_pictures.insert_one({"id": "pp1", "tenant_id": tenant, "images": [_jpeg()]})
+    await db.purchase_orders.insert_many([
+        {"id": "po1", "tenant_id": tenant, "po_no": "AF/26-27/001", "status": "Issued", "division": "Furniture",
+         "vendor_id": "v1", "vendor_name": "Secret Supplier", "expected_date": "2099-12-12", "billing_pct": 100,
+         "line_items": [
+             {"sku": "MF-0001", "description": "Teak Sofa", "qty": 4, "rate": 40000},
+             {"sku": "VEN-77", "description": "RECLINER 2516 3 STR : 82\"X40\" TAN", "qty": 2, "rate": 25000,
+              "picture_id": "pp1", "thumb": "t"},
+             {"description": "Transport", "qty": 1, "rate": 3000, "is_charge": True},
+             {"sku": "MF-0002", "description": "Glass Dining Table", "qty": 2, "rate": 30000}],
+         "received_qty": [1, 0, 0, 0]},
+        {"id": "po2", "tenant_id": tenant, "status": "Draft", "division": "Furniture",
+         "line_items": [{"description": "Draft Bed", "qty": 1, "rate": 1}]},
+        {"id": "po3", "tenant_id": tenant, "status": "Received", "division": "Furniture",
+         "line_items": [{"description": "Old Bed", "qty": 1, "rate": 1}], "received_qty": [1]},
+    ])
+
+
+# ── the pure rules ──────────────────────────────────────────────────────────
+def test_incoming_is_what_is_still_to_come_on_issued_orders():
+    pos = [{"id": "a", "status": "Issued", "expected_date": "2026-12-01",
+            "line_items": [{"sku": "X", "qty": 5}, {"qty": 1, "is_charge": True}, {"qty": 2}]},
+           {"id": "b", "status": "Draft", "line_items": [{"qty": 9}]}]
+    lines = sc.incoming_lines(pos, {"a": [2, 1, 2]}, {"a": [100, 0, 50]})
+    assert [(ln["index"], ln["qty"]) for ln in lines] == [(0, 3)]          # charge skipped, line 2 all received
+
+
+def test_badges():
+    today = date(2026, 11, 27)
+    assert sc.badge({"in_stock": 2, "incoming": 0}, today) == {"text": "In stock", "detail": "", "tone": "stock"}
+    b = sc.badge({"in_stock": 2, "incoming": 3, "expected_date": "2026-12-12"}, today, True)
+    assert b["text"] == "2 in stock" and b["detail"] == "3 more arriving by 12 Dec"
+    assert sc.badge({"in_stock": 0, "incoming": 1, "expected_date": "2027-01-05"}, today)["text"] == "Arriving by 5 Jan 2027"
+    assert sc.badge({"in_stock": 0, "incoming": 1, "expected_date": "2026-11-01"}, today)["text"] == "Arriving soon"
+    assert sc.badge({"in_stock": 0, "incoming": 1, "expected_date": ""}, today)["tone"] == "incoming"
+
+
+# ── the screen's list ───────────────────────────────────────────────────────
+def test_list_combines_stock_and_incoming_without_cost_or_vendor():
+    run(_seed())
+    out = run(server.stock_catalogue_items(user=ADMIN))
+    rows = {r["key"]: r for r in out["rows"]}
+    assert set(rows) == {"item:i1", "item:i2", "po:po1:1"}               # sold, empty, draft and received are out
+    sofa = rows["item:i1"]
+    assert sofa["kind"] == "stock" and sofa["in_stock"] == 3 and sofa["incoming"] == 3
+    assert sofa["expected_date"] == "2099-12-12"
+    table = rows["item:i2"]                                               # reserved now, two more on the way
+    assert table["kind"] == "incoming" and table["in_stock"] == 0 and table["incoming"] == 2
+    new = rows["po:po1:1"]
+    assert new["kind"] == "incoming" and new["name"] == "RECLINER 2516" and new["sku"] == ""
+    assert new["price"] > 25000 * 2.6 and new["price"] % 100 == 0 and any(f.startswith("Size:") for f in new["features"])
+    assert out["counts"] == {"total": 3, "stock": 1, "incoming": 2}
+    text = str(out).lower()
+    for secret in ("secret supplier", "ven-77", "af/26-27", "40000", "cost"):
+        assert secret not in text
+    assert [r["key"] for r in out["rows"]][0] == "item:i1"                # stock first
+    only_stock = run(server.stock_catalogue_items(kinds="stock", user=ADMIN))
+    assert [r["key"] for r in only_stock["rows"]] == ["item:i1"]
+
+
+def test_another_company_sees_nothing():
+    run(_seed())
+    assert run(server.stock_catalogue_items(user=OTHER))["rows"] == []
+
+
+def test_needs_the_stock_grant():
+    run(server.db.roles.insert_one({"id": "r1", "tenant_id": "madio", "permissions": [
+        {"module": "documents", "view": True, "create": True}]}))
+    clerk = {"id": "u5", "tenant_id": "madio", "name": "Clerk", "role": "user", "role_id": "r1"}
+    with pytest.raises(HTTPException) as e:
+        run(server.stock_catalogue_items(user=clerk))
+    assert e.value.status_code == 403
+    with pytest.raises(HTTPException):
+        run(server.make_stock_catalogue({"all_matching": True}, user=clerk))
+
+
+# ── the catalogue ───────────────────────────────────────────────────────────
+def test_make_publishes_a_catalogue_with_labels_and_no_vendor():
+    run(_seed())
+    cat = run(server.make_stock_catalogue({"keys": ["item:i1", "po:po1:1"], "title": "Ready & arriving"}, user=ADMIN))
+    assert cat["origin"] == "stock" and cat["item_count"] == 2 and cat["stock_count"] == 1
+    assert cat["incoming_count"] == 1 and cat["entry_keys"] == ["item:i1", "po:po1:1"]
+    assert cat["status"] == "Current" and cat["version"] == 1
+    resp = run(server.catalogue_file(cat["id"], user=ADMIN))
+    data = resp.body if hasattr(resp, "body") else Path(resp.path).read_bytes()
+    text = _pdf_text(data)
+    assert "In stock" in text and "Arriving by 12 Dec 2099" in text
+    assert "MF-0001" in text and "Teak Sofa" in text and "RECLINER 2516" in text
+    assert "1 in stock · 1 arriving" in text
+    for secret in ("Secret Supplier", "VEN-77", "AF/26-27"):
+        assert secret not in text
+    listed = run(server.list_catalogues(user=ADMIN))
+    assert [c["id"] for c in listed] == [cat["id"]]
+
+
+def test_make_again_follows_todays_stock_and_keeps_shared_links():
+    run(_seed())
+    cat = run(server.make_stock_catalogue({"all_matching": True, "filters": {"kinds": ["stock", "incoming"]}},
+                                          user=ADMIN))
+    assert cat["item_count"] == 3
+    # The recliners arrive and the sofa sells out: the next version follows.
+    run(server.db.purchase_orders.update_one({"id": "po1"}, {"$set": {"received_qty": [4, 2, 0, 0]}}))
+    run(server.db.inventory.update_one({"id": "i1"}, {"$set": {"qty": 0}}))
+    again = run(server.regenerate_madio_catalogue(cat["id"], user=ADMIN))
+    assert again["family_id"] == cat["family_id"] and again["version"] == 2
+    assert again["entry_keys"] == ["item:i2"]                            # only the table is still on its way
+    old = run(server.db.catalogues.find_one({"id": cat["id"]}, {"_id": 0}))
+    assert old["status"] == "Archived"
+
+
+def test_nothing_left_is_refused_and_other_catalogues_cant_be_replaced():
+    run(_seed())
+    with pytest.raises(HTTPException) as e:
+        run(server.make_stock_catalogue({"keys": ["item:i3"]}, user=ADMIN))
+    assert e.value.status_code == 400
+    with pytest.raises(HTTPException) as e:
+        run(server.make_stock_catalogue({"keys": []}, user=ADMIN))
+    assert e.value.status_code == 400
+    run(server.db.catalogues.insert_one({"id": "c1", "tenant_id": "madio", "family_id": "c1", "origin": "generated",
+                                         "status": "Current", "title": "x"}))
+    with pytest.raises(HTTPException) as e:
+        run(server.make_stock_catalogue({"keys": ["item:i1"], "replaces": "c1"}, user=ADMIN))
+    assert e.value.status_code == 400

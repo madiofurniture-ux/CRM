@@ -217,6 +217,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   login) that follow the latest version, expire, can be stopped, count views.
   `backend/catalogues.py`, `catalogues` + `catalogue_shares`, rides the
   `documents` permission and `quotes` page grant. See `docs/CATALOGUES.md`.
+- Stock & incoming catalogue (`docs/STOCK_CATALOGUE.md`, Catalogues → From stock & incoming, `/catalogues/stock`,
+  `pages/StockCatalogue.jsx`): stock free to sell (on hand − reserved) plus what is still to arrive on Issued POs
+  (`backend/stock_catalogue.py`, `GET /stock-catalogue/items`, `POST /stock-catalogue`), printed by `catalogue_pdf.render`
+  with In stock / Arriving by … labels; saved as a catalogue `origin: "stock"`, "Make again" follows today's stock.
 - Vendor brochures → Virtual Catalogue (`/vendor-brochures`, `/virtual-catalogue`):
   - vendors' own brochures are catalogues with `origin: "vendor"`, always
     restricted and never shared (nav item `costOnly`);
