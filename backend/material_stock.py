@@ -220,4 +220,5 @@ def receipt_no(existing: Iterable[str], today_iso: str) -> str:
 def invoice_key(vendor_id: str, vendor_name: str, invoice_no: str) -> str:
     """Two loads of the same vendor invoice share this key (the vendor by id, else by name; spaces and case ignored)."""
     who = (vendor_id or re.sub(r"\W+", "", str(vendor_name or "")).lower()) or "-"
-    return f"{who}|{re.sub(r'\s+', '', str(invoice_no or '')).upper()}"
+    number = re.sub(r"\s+", "", str(invoice_no or "")).upper()
+    return f"{who}|{number}"
