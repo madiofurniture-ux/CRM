@@ -275,7 +275,7 @@ COMPANY_PRESETS = {
             "markup": 1.6, "tax_transport": True, "validity_days": 3,
             # The markup a D&W quotation (or one of its lines) may choose over the vendor's rate
             # (docs/DW_VENDOR_ESTIMATES.md); the 1.6 above is the default until someone picks one.
-            "markup_range": [1.4, 1.8],
+            "markup_range": [1.1, 2.0],
             "spec_defaults": {"series": "Madio Domal 27", "section": "CPHN REGULAR", "glass": "5 mm Clear Toughen",
                               "color_type": "Akzonobel Coating", "make": "Hivik", "brand": "MDW"},
             "payment_plans": [
