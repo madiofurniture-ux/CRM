@@ -65,6 +65,7 @@ import feedback as fbk
 import sales_dashboard as sdash
 import tenant_cache
 import po_reader
+import material_stock
 import dw_vendor_estimate as dwest
 import data_check
 import visitor_lead
@@ -6178,6 +6179,7 @@ class StockDocLine(BaseModel):
     mrp_auto: bool = False               # MRP = landing price x the multiplier, worked out on the server
     material_finish: Optional[str] = Field(None, max_length=120)
     dimensions: Optional[str] = Field(None, max_length=160)
+    batch: str = Field("", max_length=40)   # the maker's batch / lot (material receipts)
 
 
 class StockDocApply(BaseModel):
@@ -6208,6 +6210,12 @@ async def stock_document_read(file: UploadFile = File(...), vendor_id: str = For
     if not 1 <= share <= 100:
         raise HTTPException(status_code=400, detail="Billed share must be between 1% and 100%")
     got = await _read_vendor_upload(file, user)
+    return await _stock_doc_preview(got, file.filename or "", vendor_id, division, share, user)
+
+
+async def _stock_doc_preview(got: dict, file_name: str, vendor_id: str, division: str, share: float, user: dict) -> dict:
+    """The preview rows for a document already read (`_read_vendor_upload`): shared by Add from vendor document and
+    the material receipts (docs/MATERIAL_STOCK.md)."""
     draft, vendor = got["draft"], got["vendor"]
     if vendor_id:
         vendor = await db.vendors.find_one(tenancy.scope({"id": vendor_id}, "vendors", user), {"_id": 0}) or vendor
@@ -6262,7 +6270,7 @@ async def stock_document_read(file: UploadFile = File(...), vendor_id: str = For
             row["landing_cost"] = landing
         out.append(row)
     ref = _vendor_doc_ref(draft)
-    return {"reference": ref, "date": draft.get("date") or "", "source": got["source"], "file_name": file.filename or "",
+    return {"reference": ref, "date": draft.get("date") or "", "source": got["source"], "file_name": file_name,
             "vendor": {"id": vendor["id"], "name": vendor.get("name", ""), "code": vendor.get("code", "")} if vendor else None,
             "division": division, "billing_pct": share, "markup": markup, "categories": cats,
             "document_total": lc.money(draft.get("grand_total")), "notes": list(draft.get("notes") or []), "lines": out}
@@ -6273,6 +6281,18 @@ async def stock_document_apply(payload: StockDocApply, user: dict = Depends(get_
     """Create the ticked items (and put their quantities on the shelf). Everything is checked first, so a bad line
     saves nothing. Landing cost is worked out here from the document's own figures, never taken from the screen."""
     await _require_permission("inventory", "create", user)
+    out = await _stock_doc_apply(payload, user)
+    await _audit("stock_document_import", user, f"{out['reference']}: {len(out['created'])} new items, "
+                                                f"{len(out['topped_up'])} topped up"
+                                                f"{'' if payload.add_stock else ' (no quantities added)'}")
+    return {"created": out["created"], "topped_up": out["topped_up"], "stock_added": bool(payload.add_stock)}
+
+
+async def _stock_doc_apply(payload: StockDocApply, user: dict, *, move_extra: dict | None = None,
+                           average_cost: bool = False, locked: bool = False) -> dict:
+    """Make / top up the ticked items and post their Receipts. `move_extra` goes on every Receipt (a material
+    receipt's id); `average_cost` moves a topped-up item's landing cost to the average of what was there and what
+    came in (material stock, whose price changes invoice to invoice). `locked`: the caller already holds the turn."""
     if not payload.lines:
         raise HTTPException(status_code=400, detail="Nothing to load.")
     share = lc.money(payload.billing_pct) or 100
@@ -6291,7 +6311,7 @@ async def stock_document_apply(payload: StockDocApply, user: dict = Depends(get_
               "picture_id": ln.picture_id} for ln in payload.lines]
     po_like = _stock_doc_po(vendor, division, share, lines, ref)
     units = lc.po_landing_units(po_like)
-    async with _tenant_turn(_STOCK_DOC_LOCKS, user):
+    async with (contextlib.nullcontext() if locked else _tenant_turn(_STOCK_DOC_LOCKS, user)):
         existing = await db.inventory.find(tenancy.scope({}, "inventory", user),
                                            {"_id": 0, "id": 1, "sku": 1}).to_list(50000)
         taken = {str(i.get("sku") or "").lower() for i in existing}
@@ -6304,7 +6324,8 @@ async def stock_document_apply(payload: StockDocApply, user: dict = Depends(get_
             target = None
             if ln.item_id:
                 target = await db.inventory.find_one(tenancy.scope({"id": ln.item_id}, "inventory", user),
-                                                     {"_id": 0, "id": 1, "sku": 1})
+                                                     {"_id": 0, "id": 1, "sku": 1, "name": 1, "qty": 1, "cost": 1,
+                                                      "unit": 1})
                 if not target:
                     raise HTTPException(status_code=400, detail=f"{label}: that stock item was not found")
             else:
@@ -6321,11 +6342,16 @@ async def stock_document_apply(payload: StockDocApply, user: dict = Depends(get_
             plan.append((idx, ln, target))
         if not plan:
             raise HTTPException(status_code=400, detail="Nothing is ticked to load.")
-        created, topped_up = [], []
+        created, topped_up, loaded = [], [], []
         for idx, ln, target in plan:
             if target:
                 sku = target["sku"]
                 topped_up.append({"id": target["id"], "sku": sku, "name": ln.description[:80]})
+                if average_cost and ln.qty > 0 and units[idx] > 0:
+                    cost = material_stock.average_cost(target.get("qty"), target.get("cost"), ln.qty, units[idx])
+                    await db.inventory.update_one(tenancy.scope({"id": target["id"]}, "inventory", user),
+                                                  {"$set": {"cost": cost, "updated_at": now_iso()}})
+                item_id, item_name = target["id"], target.get("name") or ln.description
             else:
                 spec = {"sku": ln.sku.strip(), "name": ln.name.strip(), "model_no": ln.model_no, "category": ln.category,
                         "mrp": ln.mrp, "mrp_auto": ln.mrp_auto, "markup": typed_markup}
@@ -6336,13 +6362,441 @@ async def stock_document_apply(payload: StockDocApply, user: dict = Depends(get_
                 item = await _stock_item_from_po(po_like, lines[idx], spec, user, units[idx])
                 sku = item["sku"]
                 created.append({"id": item["id"], "sku": sku, "name": item.get("name", "")})
+                item_id, item_name = item["id"], item.get("name", "")
+            move_id = ""
             if payload.add_stock and ln.qty > 0:
-                await _post_stock_move({"type": "Receipt", "product_id": sku, "qty": ln.qty,
-                                        "unit": ln.unit or "pc", "warehouse": payload.warehouse or "Main",
-                                        "to_warehouse": "", "source_doc": ref, "reason": f"Stock import: {ref}"}, user)
-    await _audit("stock_document_import", user, f"{ref}: {len(created)} new items, {len(topped_up)} topped up"
-                                                f"{'' if payload.add_stock else ' (no quantities added)'}")
-    return {"created": created, "topped_up": topped_up, "stock_added": bool(payload.add_stock)}
+                move = {"type": "Receipt", "product_id": sku, "qty": ln.qty,
+                        "unit": ln.unit or "pc", "warehouse": payload.warehouse or "Main",
+                        "to_warehouse": "", "source_doc": ref, "reason": f"Stock import: {ref}"}
+                if move_extra is not None:
+                    move.update(move_extra, unit_cost=units[idx], batch=ln.batch.strip(), reason=f"Received: {ref}")
+                move_id = (await _post_stock_move(move, user))["id"]
+            loaded.append({"index": idx, "item_id": item_id, "sku": sku, "name": item_name, "description": ln.description,
+                           "qty": ln.qty, "unit": ln.unit, "rate": lc.money(ln.rate), "tax_pct": lc.money(ln.tax_pct),
+                           "hsn": ln.hsn, "batch": ln.batch.strip(), "landing_cost": units[idx],
+                           "amount": round(ln.qty * units[idx], 2), "movement_id": move_id,
+                           "new_item": target is None})
+    return {"reference": ref, "created": created, "topped_up": topped_up, "lines": loaded, "division": division,
+            "vendor": vendor}
+
+
+# ---------- Material stock: MAP material from vendor invoices, used on projects (material_stock.py, docs/MATERIAL_STOCK.md) ----------
+# The accounts team loads a manufacturing partner's invoice PDF (Heuristic Formulations for MAP): it is read into a
+# preview (same reader and item builder as Add from vendor document), checked, then saved as one material receipt
+# with a Receipt per line in the stock ledger and the PDF kept in Documents. Material used on a project is an Issue
+# (project_use) at the item's average landing cost; what is brought back is a Return. The cost of what was used goes
+# into the project's costing and Deal P&L. Rides the Stock (inventory) grant; usage also with Projects edit.
+_MATERIAL_LOCKS: dict = {}
+MATERIAL_DRAFT_HOURS = 24
+MATERIAL_RECEIPT_COST_FIELDS = ("subtotal", "tax_total", "grand_total")
+MATERIAL_LINE_COST_FIELDS = ("rate", "landing_cost", "amount")
+
+
+class MaterialReceiptApply(BaseModel):
+    draft_id: str = Field("", max_length=64)            # the reading (its file) from /material-receipts/read
+    vendor_id: str = Field("", max_length=64)
+    vendor_name: str = Field("", max_length=120)       # printed name, when the vendor is not in Vendors yet
+    vendor_gstin: str = Field("", max_length=20)
+    division: str = Field(material_stock.DEFAULT_DIVISION, max_length=40)
+    invoice_no: str = Field(..., min_length=1, max_length=60)
+    invoice_date: str = Field("", max_length=10)
+    po_id: str = Field("", max_length=64)
+    po_reference: str = Field("", max_length=40)
+    invoice_total: Optional[float] = None               # the total printed on the invoice (with GST and rounding)
+    markup: Optional[float] = None
+    warehouse: str = Field("Main", max_length=60)
+    note: str = Field("", max_length=300)
+    lines: list[StockDocLine] = Field(default_factory=list, max_length=STOCK_DOC_MAX_LINES)
+
+
+class MaterialUseLine(BaseModel):
+    item_id: str = Field(..., min_length=1, max_length=64)
+    qty: float = Field(..., gt=0)
+
+
+class MaterialUse(BaseModel):
+    date: str = Field("", max_length=10)
+    note: str = Field("", max_length=300)
+    lines: list[MaterialUseLine] = Field(..., min_length=1, max_length=material_stock.MAX_USAGE_LINES)
+
+
+class MaterialReturn(BaseModel):
+    qty: float = Field(..., gt=0)
+    date: str = Field("", max_length=10)
+    note: str = Field("", max_length=300)
+
+
+def _material_receipt_view(rec: dict, see_cost: bool) -> dict:
+    out = {k: v for k, v in rec.items() if k not in ("_id", "tenant_id", "key")}
+    if not see_cost:
+        for f in MATERIAL_RECEIPT_COST_FIELDS:
+            out.pop(f, None)
+        out["lines"] = [{k: v for k, v in ln.items() if k not in MATERIAL_LINE_COST_FIELDS} for ln in rec.get("lines") or []]
+    return out
+
+
+async def _material_receipt_by_key(key: str, user: dict) -> Optional[dict]:
+    return await db.material_receipts.find_one(
+        tenancy.scope({"key": key, "status": {"$ne": "Undone"}}, "material_receipts", user),
+        {"_id": 0, "id": 1, "receipt_no": 1, "invoice_no": 1, "created_at": 1, "created_by": 1})
+
+
+async def _drop_material_drafts(user: dict) -> None:
+    """Files read more than a day ago and never saved as a receipt."""
+    from datetime import datetime, timedelta, timezone
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=MATERIAL_DRAFT_HOURS)).isoformat()
+    q = tenancy.scope({"entity_type": "material_receipt", "entity_id": "", "uploaded_at": {"$lt": cutoff}}, "documents", user)
+    for doc in await db.documents.find(q, {"_id": 0, "id": 1, "file_url": 1}).to_list(200):
+        await asyncio.to_thread(storage.delete, doc.get("file_url") or "")
+        await db.documents.delete_one(tenancy.scope({"id": doc["id"]}, "documents", user))
+
+
+@api.post("/material-receipts/read")
+async def material_receipt_read(file: UploadFile = File(...), vendor_id: str = Form(""),
+                                division: str = Form(material_stock.DEFAULT_DIVISION),
+                                user: dict = Depends(get_current_user)):
+    """A vendor invoice read into a receipt preview: each line matched to a stock item (or a new one), its batch,
+    qty and landing cost; the invoice number, date and the PO it quotes; whether it was loaded before. Nothing is
+    stocked yet; the file is kept for a day as a draft so the saved receipt can carry it."""
+    await _require_permission("inventory", "create", user)
+    got = await _read_vendor_upload(file, user)
+    out = await _stock_doc_preview(got, file.filename or "", vendor_id, division or material_stock.DEFAULT_DIVISION,
+                                   100, user)
+    draft = got["draft"]
+    units = (await _picklists(user)).get("units", {}).get("values") or []
+    for row, ln in zip(out["lines"], draft.get("lines") or []):
+        row["batch"] = str(ln.get("batch") or "")
+        mapped = material_stock.unit_for(row.get("unit"), units)
+        row["unit_known"] = bool(mapped) or not row.get("unit")
+        row["unit"] = mapped or row.get("unit") or ""
+    out["units"] = units
+    # Prefer an item of the same division with the same name (the general match looks across all stock).
+    div_items = await db.inventory.find(tenancy.scope({"division": out["division"]}, "inventory", user),
+                                        {"_id": 0, "id": 1, "sku": 1, "name": 1, "qty": 1, "unit": 1}).to_list(20000)
+    by_name = {picmod.name_key(i.get("name")): i for i in div_items if i.get("name")}
+    for row in out["lines"]:
+        hit = by_name.get(picmod.name_key(row["new_item"].get("name"))) or by_name.get(picmod.name_key(row["description"]))
+        if hit and not row["is_charge"]:
+            row["match"] = {"id": hit["id"], "sku": hit["sku"], "name": hit.get("name", ""), "qty": hit.get("qty", 0)}
+    invoice_no = str(draft.get("document_no") or "").strip()
+    vendor = out.get("vendor")
+    po_ref = material_stock.po_reference(got.get("text") or "")
+    po = None
+    if po_ref:
+        po = await db.purchase_orders.find_one(tenancy.scope({"po_no": po_ref}, "purchase_orders", user),
+                                               {"_id": 0, "id": 1, "po_no": 1, "status": 1, "vendor_id": 1})
+    notes = list(out.get("notes") or [])
+    if po:
+        notes.append(f"This invoice quotes purchase order {po['po_no']}. Its goods are received here, not with "
+                     f"Receive goods on that PO as well, or they would be counted twice.")
+    elif po_ref:
+        notes.append(f"This invoice quotes PO {po_ref}, which is not in the CRM.")
+    if not vendor:
+        notes.append("The vendor was not found in Vendors: pick one, or the printed name is kept on the receipt.")
+    key = material_stock.invoice_key((vendor or {}).get("id", ""), draft.get("vendor_name", ""), invoice_no)
+    dup = await _material_receipt_by_key(key, user) if invoice_no else None
+    # Keep the file until the receipt is saved (or a day passes).
+    document_id = ""
+    await _drop_material_drafts(user)
+    try:
+        filename = storage.safe_filename(file.filename or "invoice.pdf", new_id())
+        url = await asyncio.to_thread(storage.save, tenancy.tenant_of(user) or "__no_tenant__", "material_receipt",
+                                      filename, got["raw"])
+        doc = tenancy.stamp({"id": new_id(), "entity_type": "material_receipt", "entity_id": "",
+                             "file_name": file.filename or filename, "file_url": url,
+                             "content_type": _upload_content_type(file.content_type, got["raw"]),
+                             "size_bytes": len(got["raw"]), "uploaded_by": user.get("name", ""),
+                             "uploaded_at": now_iso(), "caption": f"Vendor invoice {invoice_no}".strip(),
+                             "category": "Invoice"}, "documents", user)
+        await db.documents.insert_one(dict(doc))
+        document_id = doc["id"]
+    except Exception as e:                                # no file storage: the reading still works
+        logger.warning(f"Material invoice file not kept: {e}")
+        notes.append("The invoice file could not be kept (file storage is not set up); its figures are.")
+    see_cost = _can_see_cost_prices(user)
+    out.update(draft_id=document_id, invoice_no=invoice_no, invoice_date=draft.get("date") or "",
+               vendor_name=draft.get("vendor_name") or "", vendor_gstin=draft.get("vendor_gstin") or "",
+               po_reference=po_ref, po={"id": po["id"], "po_no": po["po_no"], "status": po.get("status", "")} if po else None,
+               duplicate=dup, notes=notes)
+    if see_cost:
+        out.update(subtotal=lc.money(draft.get("subtotal")), tax_total=lc.money(draft.get("tax_total")),
+                   grand_total=lc.money(draft.get("grand_total")))
+    else:
+        out.pop("document_total", None)
+    return out
+
+
+@api.post("/material-receipts")
+async def material_receipt_save(payload: MaterialReceiptApply, user: dict = Depends(get_current_user)):
+    """Save the checked invoice: items made or topped up, a Receipt per line (batch, landing cost), the receipt
+    record with the invoice file. The same vendor invoice can't be loaded twice."""
+    await _require_permission("inventory", "create", user)
+    invoice_no = payload.invoice_no.strip()
+    if payload.invoice_date and not lc.parse_date(payload.invoice_date):
+        raise HTTPException(status_code=400, detail="Invoice date must be a valid date (YYYY-MM-DD)")
+    vendor = None
+    if payload.vendor_id:
+        vendor = await db.vendors.find_one(tenancy.scope({"id": payload.vendor_id}, "vendors", user),
+                                           {"_id": 0, "id": 1, "name": 1, "code": 1})
+        if not vendor:
+            raise HTTPException(status_code=400, detail="That vendor was not found.")
+    vendor_name = (vendor or {}).get("name") or payload.vendor_name.strip()
+    key = material_stock.invoice_key((vendor or {}).get("id", ""), vendor_name, invoice_no)
+    po = None
+    if payload.po_id:
+        po = await db.purchase_orders.find_one(tenancy.scope({"id": payload.po_id}, "purchase_orders", user),
+                                               {"_id": 0, "id": 1, "po_no": 1, "project_id": 1})
+    doc = None
+    if payload.draft_id:
+        doc = await db.documents.find_one(tenancy.scope({"id": payload.draft_id, "entity_type": "material_receipt",
+                                                         "entity_id": ""}, "documents", user), {"_id": 0, "id": 1})
+    units = (await _picklists(user)).get("units", {}).get("values") or []
+    for ln in payload.lines:                    # the invoice's "CONT" / "PCS" as the company's own unit names
+        ln.unit = material_stock.unit_for(ln.unit, units) or ln.unit
+    rid = new_id()
+    async with _tenant_turn(_MATERIAL_LOCKS, user):
+        dup = await _material_receipt_by_key(key, user)
+        if dup:
+            raise HTTPException(status_code=409, detail=f"Invoice {invoice_no} from {vendor_name or 'this vendor'} "
+                                                        f"was already loaded as {dup.get('receipt_no')}.")
+        apply = StockDocApply(markup=payload.markup, vendor_id=payload.vendor_id,
+                              division=payload.division or material_stock.DEFAULT_DIVISION, billing_pct=100,
+                              add_stock=True, warehouse=payload.warehouse or "Main",
+                              reference=f"Invoice {invoice_no}"[:80], lines=payload.lines)
+        async with _tenant_turn(_STOCK_DOC_LOCKS, user):
+            got = await _stock_doc_apply(apply, user, move_extra={"receipt_id": rid}, average_cost=True, locked=True)
+        existing = await db.material_receipts.find(tenancy.scope({}, "material_receipts", user),
+                                                   {"_id": 0, "receipt_no": 1}).to_list(20000)
+        subtotal = round(sum(ln["amount"] for ln in got["lines"]), 2)
+        tax = round(sum(ln["amount"] * ln["tax_pct"] / 100 for ln in got["lines"]), 2)
+        rec = {"id": rid, "receipt_no": material_stock.receipt_no((r.get("receipt_no") for r in existing), lc.today_iso()),
+               "key": key, "status": "Received", "division": got["division"],
+               "vendor_id": (vendor or {}).get("id", ""), "vendor_name": vendor_name,
+               "vendor_gstin": payload.vendor_gstin.strip().upper(),
+               "invoice_no": invoice_no, "invoice_date": payload.invoice_date or lc.today_iso(),
+               "date": payload.invoice_date or lc.today_iso(),
+               "purchase_order_id": (po or {}).get("id", ""), "po_no": (po or {}).get("po_no") or payload.po_reference.strip(),
+               "lines": got["lines"], "subtotal": subtotal, "tax_total": tax,
+               "grand_total": lc.money(payload.invoice_total) or round(subtotal + tax, 2),
+               "items_created": len(got["created"]), "document_id": (doc or {}).get("id", ""),
+               "note": payload.note.strip(), "created_at": now_iso(), "created_by": user.get("name", "")}
+        stamp_fy(rec, "material_receipts")
+        await db.material_receipts.insert_one(tenancy.stamp(dict(rec), "material_receipts", user))
+    if doc:
+        await db.documents.update_one(tenancy.scope({"id": doc["id"]}, "documents", user),
+                                      {"$set": {"entity_id": rid, "caption": f"Vendor invoice {invoice_no} ({rec['receipt_no']})"}})
+    await _audit("material_receipt", user, f"{rec['receipt_no']}: invoice {invoice_no} from {vendor_name or '-'}, "
+                                           f"{len(got['lines'])} lines, {len(got['created'])} new items")
+    return _material_receipt_view(rec, _can_see_cost_prices(user))
+
+
+@api.get("/material-receipts")
+async def material_receipt_list(division: str = "", user: dict = Depends(get_current_user)):
+    await _require_permission("inventory", "view", user)
+    q = {"division": division} if division else {}
+    rows = await db.material_receipts.find(tenancy.scope(q, "material_receipts", user), {"_id": 0}) \
+        .sort([("date", -1), ("receipt_no", -1)]).to_list(2000)
+    see_cost = _can_see_cost_prices(user)
+    return [_material_receipt_view(r, see_cost) for r in rows]
+
+
+@api.get("/material-receipts/{receipt_id}")
+async def material_receipt_get(receipt_id: str, user: dict = Depends(get_current_user)):
+    await _require_permission("inventory", "view", user)
+    rec = await db.material_receipts.find_one(tenancy.scope({"id": receipt_id}, "material_receipts", user), {"_id": 0})
+    if not rec:
+        raise HTTPException(status_code=404, detail="Not found")
+    return _material_receipt_view(rec, _can_see_cost_prices(user))
+
+
+@api.post("/material-receipts/{receipt_id}/undo")
+async def material_receipt_undo(receipt_id: str, user: dict = Depends(get_current_user)):
+    """Take a wrongly loaded invoice back off the shelf (an Adjustment per line). Refused when some of it has been
+    used or sold since; items it made stay, at their remaining quantity."""
+    await _require_permission("inventory", "edit", user)
+    async with _tenant_turn(_MATERIAL_LOCKS, user):
+        owned = tenancy.scope({"id": receipt_id}, "material_receipts", user)
+        rec = await db.material_receipts.find_one(owned, {"_id": 0})
+        if not rec:
+            raise HTTPException(status_code=404, detail="Not found")
+        if rec.get("status") == "Undone":
+            raise HTTPException(status_code=409, detail="This receipt was already undone.")
+        need: dict = {}
+        for ln in rec.get("lines") or []:
+            if ln.get("movement_id") and lc.money(ln.get("qty")) > 0:
+                need[ln["sku"]] = need.get(ln["sku"], 0.0) + lc.money(ln["qty"])
+        items = {i["sku"]: i for i in await db.inventory.find(
+            tenancy.scope({"sku": {"$in": list(need)}}, "inventory", user), {"_id": 0, "sku": 1, "name": 1, "qty": 1}
+        ).to_list(1000)}
+        short = [f"{(items.get(s) or {}).get('name') or s} (only {lc.money((items.get(s) or {}).get('qty')):g} left)"
+                 for s, q in need.items() if lc.money((items.get(s) or {}).get("qty")) + 1e-9 < q]
+        if short:
+            raise HTTPException(status_code=409, detail="Some of this invoice's material has been used or sold since: "
+                                                        + ", ".join(short[:5]))
+        for sku, q in need.items():
+            await _post_stock_move({"type": "Adjustment", "product_id": sku, "qty": -q, "warehouse": "Main",
+                                    "receipt_id": receipt_id, "source_doc": rec.get("receipt_no", ""),
+                                    "reason": f"Undo {rec.get('receipt_no', '')} (invoice {rec.get('invoice_no', '')})"}, user)
+        await db.material_receipts.update_one(owned, {"$set": {"status": "Undone", "undone_at": now_iso(),
+                                                               "undone_by": user.get("name", "")}})
+    await _audit("material_receipt_undo", user, f"{rec.get('receipt_no')}: invoice {rec.get('invoice_no')}")
+    return {"ok": True, "id": receipt_id, "status": "Undone"}
+
+
+@api.get("/material-stock")
+async def material_stock_list(division: str = material_stock.DEFAULT_DIVISION, user: dict = Depends(get_current_user)):
+    """The division's stock items with on hand, received, used on projects and (landing-price holders) value."""
+    await _require_permission("inventory", "view", user)
+    items = await db.inventory.find(tenancy.scope({"division": division}, "inventory", user),
+                                    {"_id": 0, "id": 1, "sku": 1, "name": 1, "category": 1, "unit": 1, "division": 1,
+                                     "qty": 1, "cost": 1, "reorder_level": 1}).to_list(20000)
+    skus = [i["sku"] for i in items if i.get("sku")]
+    moves = await db.stock_movements.find(
+        tenancy.scope({"product_id": {"$in": skus}, "type": {"$in": ["Receipt", "Issue", "Return"]}}, "stock_movements", user),
+        {"_id": 0, "product_id": 1, "type": 1, "qty": 1, "date": 1, "project_use": 1}).to_list(100000)
+    see_cost = _can_see_cost_prices(user)
+    rows = material_stock.stock_rows(items, moves, show_cost=see_cost)
+    out = {"division": division, "rows": rows, "count": len(rows), "low": sum(1 for r in rows if r["low"])}
+    if see_cost:
+        out["value"] = round(sum(r["value"] for r in rows), 2)
+    return out
+
+
+async def _material_use_access(user: dict) -> list:
+    """Recording use: the Stock create grant, or Projects edit (site staff run the project, not the store)."""
+    roles = await _roles_for(user)
+    if not (perm.can(user, roles, "inventory", "create") or perm.can(user, roles, "projects", "edit")):
+        raise HTTPException(status_code=403, detail="Not permitted: recording material use needs Stock create or "
+                                                    "Projects edit")
+    return roles
+
+
+async def _project_use_moves(user: dict, project_id: str | None = None) -> list:
+    q = {"project_use": True, "type": {"$in": list(material_stock.USE_TYPES)}}
+    if project_id is not None:
+        q["project_id"] = project_id
+    return await db.stock_movements.find(tenancy.scope(q, "stock_movements", user), {"_id": 0}).to_list(50000)
+
+
+async def _project_material_cost(project_id: str, user: dict) -> float:
+    return material_stock.used_cost(await _project_use_moves(user, project_id))
+
+
+@api.get("/projects/{project_id}/material-usage")
+async def project_material_usage(project_id: str, user: dict = Depends(get_current_user)):
+    roles = await _require_permission("projects", "view", user)
+    await _project_or_404(project_id, user)
+    moves = await _project_use_moves(user, project_id)
+    items = await db.inventory.find(tenancy.scope({"sku": {"$in": list({m.get("product_id") for m in moves})}},
+                                                  "inventory", user), {"_id": 0, "sku": 1, "name": 1, "unit": 1}).to_list(5000)
+    may_fin = await _may_see_project_financials(user, roles)
+    out = {"project_id": project_id,
+           "rows": material_stock.usage_lines(moves, {i["sku"]: i for i in items}, show_cost=may_fin)}
+    if may_fin:
+        out["total_cost"] = material_stock.used_cost(moves)
+    return out
+
+
+@api.post("/projects/{project_id}/material-usage")
+async def project_material_use(project_id: str, payload: MaterialUse, user: dict = Depends(get_current_user)):
+    """Material taken from the shelf for this project: an Issue per line at the item's average landing cost. Not
+    more than is on hand."""
+    await _material_use_access(user)
+    project = await _project_or_404(project_id, user)
+    if payload.date and not lc.parse_date(payload.date):
+        raise HTTPException(status_code=400, detail="Date must be a valid date (YYYY-MM-DD)")
+    usage_id = new_id()
+    posted = []
+    async with _tenant_turn(_MATERIAL_LOCKS, user):
+        want: dict = {}
+        for ln in payload.lines:
+            want[ln.item_id] = want.get(ln.item_id, 0.0) + ln.qty
+        items = {i["id"]: i for i in await db.inventory.find(
+            tenancy.scope({"id": {"$in": list(want)}}, "inventory", user),
+            {"_id": 0, "id": 1, "sku": 1, "name": 1, "qty": 1, "unit": 1, "cost": 1}).to_list(500)}
+        for item_id, qty in want.items():
+            item = items.get(item_id)
+            if not item:
+                raise HTTPException(status_code=400, detail="A stock item on the list was not found.")
+            if lc.money(item.get("qty")) + 1e-9 < qty:
+                raise HTTPException(status_code=400, detail=f"{item.get('name') or item['sku']}: only "
+                                                            f"{lc.money(item.get('qty')):g} {item.get('unit') or ''} on hand.".replace(" .", "."))
+        label = project.get("project_no") or project.get("project_name") or project_id
+        for ln in payload.lines:
+            item = items[ln.item_id]
+            unit_cost = lc.money(item.get("cost"))
+            posted.append(await _post_stock_move({
+                "type": "Issue", "product_id": item["sku"], "qty": ln.qty, "unit": item.get("unit") or "",
+                "warehouse": "Main", "date": payload.date or lc.today_iso(), "project_id": project_id,
+                "customer_id": project.get("customer_id", ""), "project_use": True, "usage_id": usage_id,
+                "unit_cost": unit_cost, "cost_value": round(ln.qty * unit_cost, 2), "note": payload.note.strip(),
+                "item_name": item.get("name", ""), "source_doc": label, "reason": f"Used on project {label}"}, user))
+    await record_activity("project", project_id, "update", user,
+                          note="Material used: " + ", ".join(f"{m['qty']:g} {m.get('unit') or ''} {m.get('item_name')}".replace("  ", " ")
+                                                             for m in posted)[:400])
+    return {"usage_id": usage_id, "count": len(posted)}
+
+
+@api.post("/projects/{project_id}/material-usage/{move_id}/return")
+async def project_material_return(project_id: str, move_id: str, payload: MaterialReturn,
+                                  user: dict = Depends(get_current_user)):
+    """Unused material brought back from the site: a Return at the cost it went out at, so the project is charged
+    only for what was used."""
+    await _material_use_access(user)
+    project = await _project_or_404(project_id, user)
+    if payload.date and not lc.parse_date(payload.date):
+        raise HTTPException(status_code=400, detail="Date must be a valid date (YYYY-MM-DD)")
+    async with _tenant_turn(_MATERIAL_LOCKS, user):
+        moves = await _project_use_moves(user, project_id)
+        issue = next((m for m in moves if m.get("id") == move_id and m.get("type") == "Issue"), None)
+        if not issue:
+            raise HTTPException(status_code=404, detail="Not found")
+        row = next(r for r in material_stock.usage_lines(moves) if r["id"] == move_id)
+        if payload.qty > row["still_out"] + 1e-9:
+            raise HTTPException(status_code=400, detail=f"Only {row['still_out']:g} of this is still out on the project.")
+        unit_cost = lc.money(issue.get("unit_cost"))
+        label = project.get("project_no") or project.get("project_name") or project_id
+        move = await _post_stock_move({
+            "type": "Return", "product_id": issue["product_id"], "qty": payload.qty, "unit": issue.get("unit", ""),
+            "warehouse": "Main", "date": payload.date or lc.today_iso(), "project_id": project_id,
+            "customer_id": issue.get("customer_id", ""), "project_use": True, "usage_id": issue.get("usage_id", ""),
+            "returns_move_id": move_id, "unit_cost": unit_cost, "cost_value": round(payload.qty * unit_cost, 2),
+            "note": payload.note.strip(), "item_name": issue.get("item_name", ""), "source_doc": label,
+            "reason": f"Brought back from project {label}"}, user)
+    await record_activity("project", project_id, "update", user,
+                          note=f"Material brought back: {payload.qty:g} {issue.get('unit') or ''} {issue.get('item_name', '')}")
+    return {"id": move["id"], "movement_no": move.get("movement_no", "")}
+
+
+@api.get("/material-usage")
+async def material_usage_list(division: str = material_stock.DEFAULT_DIVISION, user: dict = Depends(get_current_user)):
+    """Every use of the division's material on projects, newest first, with each project's net cost."""
+    await _require_permission("inventory", "view", user)
+    items = await db.inventory.find(tenancy.scope({"division": division} if division else {}, "inventory", user),
+                                    {"_id": 0, "sku": 1, "name": 1, "unit": 1}).to_list(20000)
+    by_sku = {i["sku"]: i for i in items if i.get("sku")}
+    moves = [m for m in await _project_use_moves(user) if m.get("product_id") in by_sku]
+    visible = await _visible_project_ids(user)
+    if visible is not None:
+        moves = [m for m in moves if m.get("project_id") in set(visible)]
+    projects = {p["id"]: p for p in await db.projects.find(
+        tenancy.scope({"id": {"$in": list({m.get("project_id") for m in moves})}}, "projects", user),
+        {"_id": 0, "id": 1, "project_no": 1, "project_name": 1, "customer": 1}).to_list(5000)}
+    see_cost = _can_see_cost_prices(user)
+    rows = material_stock.usage_lines(moves, by_sku, show_cost=see_cost)
+    for r in rows:
+        p = projects.get(r["project_id"]) or {}
+        r["project_no"] = p.get("project_no", "")
+        r["project_name"] = p.get("project_name") or p.get("customer") or ""
+    out = {"division": division, "rows": rows}
+    if see_cost:
+        totals = material_stock.used_by_project(moves)
+        out["by_project"] = sorted(
+            [{"project_id": pid, "project_no": (projects.get(pid) or {}).get("project_no", ""),
+              "project_name": (projects.get(pid) or {}).get("project_name") or (projects.get(pid) or {}).get("customer", ""),
+              "cost": cost} for pid, cost in totals.items()], key=lambda x: -x["cost"])
+        out["total_cost"] = round(sum(totals.values()), 2)
+    return out
 
 
 # ---------- Purchase order import (po_import.py, docs/PO_IMPORT.md) ----------
@@ -10771,6 +11225,7 @@ async def _lineage_data(user: dict) -> dict:
             else {"_id": 0, "image_url": 0} if coll == "manufacturer_orders" else {"_id": 0}
         data[coll] = await db[coll].find(tenancy.scope({}, coll, user), proj).to_list(50000)
     data["book_project"] = {b["id"]: b.get("project_id") or "" for b in data["cashbooks"]}
+    data["material_use"] = await _project_use_moves(user)        # stock material used on projects
     return data
 
 
@@ -10830,6 +11285,7 @@ def _narrow_deal(data: dict, *, project_id="", sale_id="", quote_id="", lead_id=
         "mos": [x for x in data["manufacturer_orders"] if _on_deal(x, pid, sale_ids)],
         "entries": [e for e in data["cashbook_entries"] if spend_hit(e)],
         "petty": [v for v in data["petty_cash"] if pid and v.get("project_id") == pid],
+        "materials": [m for m in data.get("material_use") or [] if pid and m.get("project_id") == pid],
         "requests": [r for r in data["money_requests"] if (pid and r.get("project_id") == pid)
                      or (r.get("sale_id") and r.get("sale_id") in sale_ids)
                      or (r.get("quote_id") and r.get("quote_id") in quote_ids)],
@@ -10889,6 +11345,7 @@ async def deal_list(mask_other: bool = True, user: dict = Depends(get_current_us
             "date": (lambda d: d.isoformat() if d else "")(lc.parse_date(rec.get("date") or rec.get("start_date"))),
             "division": rec.get("division", ""),
             "revenue": p["revenue"], "revenue_basis": p["revenue_basis"], "vendor_cost": p["vendor_cost"],
+            "material_cost": p["material_cost"],
             "gross_margin": p["gross_margin"], "gross_margin_pct": p["gross_margin_pct"],
             "expenses": p["expenses"], "net_margin": p["net_margin"], "net_margin_pct": p["net_margin_pct"],
             "collected": p["collected"], "receivable": p["receivable"],
@@ -12658,7 +13115,7 @@ PICKLISTS = {
     "dw_glass": ("D&W glass", ["Single", "Double (DGU)", "Toughened", "Frosted", "Tinted", "None"]),
     "dw_hardware_finishes": ("D&W hardware finishes", ["Black", "White", "Silver", "Champagne", "Brown", "SS"]),
     "inventory_categories": ("Stock categories", []),          # first read: the categories already in stock
-    "units": ("Units", ["pcs", "nos", "set", "sqft", "rft", "sqm", "kg", "ltr", "box", "roll"]),
+    "units": ("Units", ["pcs", "nos", "set", "sqft", "rft", "sqm", "kg", "ltr", "box", "roll", "cont"]),
     "catalogue_types": ("Catalogue types", ["Price list", "Product catalogue", "Brochure", "Shade / swatch card",
                                             "Spec sheet", "Installation guide"]),
     # Virtual Catalogue (vendor_catalogue.py): empty (anything accepted) until
@@ -14803,11 +15260,11 @@ async def toggle_project_milestone(project_id: str, payload: MilestoneToggle,
     return _project_workflow_view({**project, **patch})
 
 
-def _costing_view(project: dict, received: float, may_fin: bool = True) -> dict:
+def _costing_view(project: dict, received: float, may_fin: bool = True, stock_material: float = 0.0) -> dict:
     costing = project.get("costing") or {}
     order_value = lc.money(project.get("value")) or lc.money(project.get("estimated_value"))
     if may_fin:
-        out = ops.costing_summary(order_value, costing.get("estimated"), costing.get("actual"))
+        out = ops.costing_summary(order_value, costing.get("estimated"), costing.get("actual"), stock_material)
     else:
         # Payment status stays; cost, profit and margin do not (F22). `restricted` tells the screen to leave out the profitability block.
         out = {"revenue": round(order_value, 2), "restricted": True}
@@ -14820,7 +15277,8 @@ def _costing_view(project: dict, received: float, may_fin: bool = True) -> dict:
 async def get_project_costing(project_id: str, user: dict = Depends(get_current_user)):
     roles = await _require_permission("projects", "view", user)
     project = await _project_or_404(project_id, user)
-    return _costing_view(project, await _project_received(project, user), await _may_see_project_financials(user, roles))
+    return _costing_view(project, await _project_received(project, user), await _may_see_project_financials(user, roles),
+                         await _project_material_cost(project_id, user))
 
 
 @api.put("/projects/{project_id}/costing")
@@ -14848,7 +15306,7 @@ async def update_project_costing(project_id: str, payload: ProjectCostingUpdate,
                           before={"costing": project.get("costing")}, after={"costing": costing},
                           note="Costing updated")
     project = {**project, **patch}
-    return _costing_view(project, await _project_received(project, user))
+    return _costing_view(project, await _project_received(project, user), True, await _project_material_cost(project_id, user))
 
 
 @api.get("/projects/{project_id}/summary")
@@ -14893,7 +15351,7 @@ async def project_summary(project_id: str, user: dict = Depends(get_current_user
     return {
         "project": _shape_project(project, user, may_fin),
         "workflow": _project_workflow_view(project),
-        "costing": _costing_view(project, received, may_fin),
+        "costing": _costing_view(project, received, may_fin, await _project_material_cost(project_id, user)),
         "warranty_active": ops.warranty_active(project),
         "service_tickets": tickets,
         "site_surveys": site_surveys, "dw_surveys": dw,
@@ -20467,6 +20925,7 @@ DOCUMENT_ENTITY_COLLECTION = {
     "customer": "customers", "service_ticket": "service_tickets",
     "site_survey": "site_surveys", "dw_survey": "dw_surveys", "payment": "payments",
     "purchase_order": "purchase_orders", "vendor_order": "manufacturer_orders", "vendor_rfq": "vendor_rfqs",
+    "material_receipt": "material_receipts",
 }
 DOCUMENT_CATEGORIES = ["Quotation", "Invoice", "Drawing", "Measurement", "Site Photo",
                        "Customer Reference", "PO", "Payment Proof", "Warranty",
@@ -20480,6 +20939,7 @@ DOCUMENT_ENTITY_MODULES = {
     "sale": ("sales",), "customer": ("customers",), "service_ticket": ("projects",),
     "site_survey": ("projects",), "dw_survey": ("quotes",), "payment": RECEIPT_MODULES,
     "purchase_order": ("inventory",), "vendor_order": ("vendor-orders",), "vendor_rfq": ("vendor-orders",),
+    "material_receipt": ("inventory",),
 }
 DOCUMENT_ENTITY_OWNER = {"lead": ("leads", "assigned_to"), "quote": ("quotes", "by_user"), "sale": ("sales", "by_user"),
                          "purchase_order": ("inventory", "by_user"), "vendor_order": ("vendor-orders", "by_user"),

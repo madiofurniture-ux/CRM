@@ -376,6 +376,13 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`POST /inventory/sold-out[/preview]`, edit grant) posts an Adjustment −qty per item, sets qty 0 / status Sold, skips items held by an
   open order; `quantities` {id: pieces} marks only some pieces sold (the rest stay on sale; a held item's free pieces can go); batch kept in `stock_sold_out_runs`, `POST /inventory/sold-out/{run}/undo`. Stock coming back flips Sold → In Stock
   (`_bump_item_qty`). Item record page `/inventory/:id` (`pages/InventoryItemPage.jsx`, `GET /inventory/{id}/context`).
+- MAP Materials (`docs/MATERIAL_STOCK.md`, Stock → MAP Materials, `/materials`, `pages/MapMaterials.jsx`): the accounts team loads a
+  partner's invoice PDF (Heuristic Formulations, Tally; `POST /material-receipts/read` → checked → `POST /material-receipts`,
+  `material_receipts` MR-YYMM-NNN, one per vendor invoice, PDF kept in Documents, undo while still on the shelf); lines → stock
+  Receipts with `batch` / `unit_cost`, topped-up items at average landing cost. Use on a project = Issue with `project_use`
+  (+ Return to bring back), at average cost; its net cost (`material_stock.used_cost`) is in project costing (`stock_material`),
+  Deal P&L (`material_cost`) and the Project P&L report — not the Company P&L. `po_reader` reads Tally PDFs with stray NUL bytes
+  (`_scrub_pdf`), batch lines, CONT units, letterhead names. Rides `inventory` (use also with Projects edit).
 - Reorder levels (`docs/STOCK_REORDER.md`): items carry `reorder_level` / `reorder_qty` (None = not watched); low = on hand −
   order reservations ≤ level (`lc.low_stock`, `GET /inventory/low-stock`); Inventory "Low stock" filter + "Reorder N".
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a

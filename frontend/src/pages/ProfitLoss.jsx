@@ -390,6 +390,7 @@ function DealDetail({ query, onBack }) {
           <dl className="text-sm">
             <Line label="Revenue" v={p.revenue} strong />
             <Line label="Vendor orders & POs" v={p.vendor_cost} minus />
+            {p.material_cost > 0 && <Line label="Stock material used" v={p.material_cost} minus />}
             <Line label="Gross margin" v={p.gross_margin} total note={pct(p.gross_margin_pct)} />
             <Line label="Expenses" v={p.expenses} minus />
             <Line label="Incentives" v={p.incentives} minus />

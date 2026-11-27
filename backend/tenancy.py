@@ -89,7 +89,7 @@ LOCKED_STAGES: dict[str, list] = {
 TENANT_COLLECTIONS = {
     "visitors", "leads", "architects", "quotes", "sales", "inventory", "tasks",
     "invoices", "credit_notes", "recycle_bin", "meets", "meets_merge_archive", "contacts", "contact_merges", "dedupe_runs", "payment_reminder_log", "feedback_requests", "tally_cash_ledgers", "petty_cash", "quote_lines", "quote_costings", "dw_openings", "dw_surveys",
-    "projects", "payments", "stock_movements", "customers", "activities",
+    "projects", "payments", "stock_movements", "material_receipts", "customers", "activities",
     "settings", "workflows", "attendance", "vendors", "floors",
     # Flows (flows.py): definitions and their run log.
     "flows", "flow_runs", "rr_cursors",
