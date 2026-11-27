@@ -13,11 +13,11 @@ quotation then prices each opening from that rate, as the D&W working sheet does
 | GST | `(Taxable + Transport) × 18%` | `tax_transport` (D&W preset) |
 | Net payable | `ROUNDDOWN(…, -2)` | `round_to = 100`, `round_mode = "down"` |
 
-`backend/tests/test_dw_vendor_estimate.py` holds the CRM to the sheet's figures at markups 1.4, 1.5, 1.6 and 1.8.
+`backend/tests/test_dw_vendor_estimate.py` holds the CRM to the sheet's figures at markups 1.1, 1.4, 1.5, 1.6, 1.8 and 2.0.
 
-## Markup: 1.4 – 1.8, for the quotation or a line
+## Markup: 1.1 – 2.0, for the quotation or a line
 
-- The D&W preset carries `markup_range: [1.4, 1.8]` (MADIO; other companies/divisions: any factor) and the default
+- The D&W preset carries `markup_range: [1.1, 2.0]` (MADIO; other companies/divisions: any factor) and the default
   `markup` (1.6, Master Data → Quotations).
 - **The quotation's markup** (`PUT /quotes/{id}/markup` `{markup, apply_to}`) is kept in `quote_costings` (one per
   quotation, tenant-scoped, never on the quote record). Lines priced from their MFG rate (`rate_auto`) follow it;

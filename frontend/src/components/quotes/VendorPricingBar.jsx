@@ -6,7 +6,7 @@ import { FileSpreadsheet, Truck } from "lucide-react";
 import VendorEstimateDialog, { inRange } from "@/components/quotes/VendorEstimateDialog";
 
 /** Doors & Windows, for people who can see landing prices: the quotation's markup over the vendor's rates
- *  (1.4 – 1.8 at MADIO), a vendor estimate read into lines, and a vendor quote from Procurement used as the MFG
+ *  (1.1 – 2.0 at MADIO), a vendor estimate read into lines, and a vendor quote from Procurement used as the MFG
  *  rates (docs/DW_VENDOR_ESTIMATES.md). Never printed. */
 export default function VendorPricingBar({ quoteId, costing, preset, onChanged }) {
   const range = preset.markup_range || [];

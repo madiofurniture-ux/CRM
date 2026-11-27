@@ -142,12 +142,13 @@ def test_vendor_name_never_reaches_the_customer_description():
 
 
 # ── markup ────────────────────────────────────────────────────────────────
-def test_markup_range_is_1_4_to_1_8_for_madio_dw():
+def test_markup_range_is_1_1_to_2_for_madio_dw():
     preset = qt.division_preset("madio", "D&W")
-    assert preset["markup_range"] == [1.4, 1.8] and preset["markup"] == 1.6
+    assert preset["markup_range"] == [1.1, 2.0] and preset["markup"] == 1.6
+    assert dwest.check_markup(1.1, preset) == 1.1 and dwest.check_markup("2", preset) == 2.0
     assert dwest.check_markup(1.4, preset) == 1.4 and dwest.check_markup("1.8", preset) == 1.8
     assert dwest.check_markup(None, preset) is None and dwest.check_markup("", preset) is None
-    for bad in (1.39, 1.81, 2.6, "x"):
+    for bad in (1.09, 2.01, 2.6, "x"):
         with pytest.raises(ValueError):
             dwest.check_markup(bad, preset)
     # Other divisions / companies have no range: any sensible factor.
@@ -173,7 +174,7 @@ def _sheet_net(rows, markup, discount_pct, transport, gst=0.18):
     return sub, math.floor(total / 100) * 100
 
 
-@pytest.mark.parametrize("markup", [1.4, 1.5, 1.6, 1.8])
+@pytest.mark.parametrize("markup", [1.1, 1.4, 1.5, 1.6, 1.8, 2.0])
 def test_quotation_matches_the_working_sheet(markup):
     async def go():
         await _quote()
@@ -187,7 +188,7 @@ def test_quotation_matches_the_working_sheet(markup):
         assert saved["grand_total"] == net
         ws = await server.quote_workspace("q1", user=MANAGER)
         assert ws["costing"]["markup"] == markup
-        assert ws["preset"]["markup_range"] == [1.4, 1.8]
+        assert ws["preset"]["markup_range"] == [1.1, 2.0]
         # Margin = value after discount − MFG × sft.
         cost = sum(w * h / 90000 * mfg for w, h, mfg in SHEET_ROWS)
         assert abs(ws["cost_summary"]["cost"] - cost) < 0.05
@@ -234,17 +235,17 @@ def test_alternatives_ticked_together_land_in_their_own_groups_with_a_warning():
     run(go())
 
 
-def test_markup_outside_1_4_to_1_8_is_refused():
+def test_markup_outside_1_1_to_2_is_refused():
     async def go():
         await _quote()
         est = dwest.read_estimate(estimate_workbook())
         with pytest.raises(HTTPException) as e:
-            await server.quote_set_markup("q1", {"markup": 2}, user=MANAGER)
-        assert e.value.status_code == 400 and "1.4" in e.value.detail
+            await server.quote_set_markup("q1", {"markup": 2.1}, user=MANAGER)
+        assert e.value.status_code == 400 and "1.1" in e.value.detail
         with pytest.raises(HTTPException):
             await server.quote_vendor_estimate_apply(
-                "q1", {"estimate": est, "row_ids": [est["rows"][0]["id"]], "markup": 1.2}, user=MANAGER)
-        est["rows"][0]["markup"] = 1.9
+                "q1", {"estimate": est, "row_ids": [est["rows"][0]["id"]], "markup": 1.05}, user=MANAGER)
+        est["rows"][0]["markup"] = 2.2
         with pytest.raises(HTTPException):
             await server.quote_vendor_estimate_apply(
                 "q1", {"estimate": est, "row_ids": [est["rows"][0]["id"]], "markup": 1.5}, user=MANAGER)
@@ -252,7 +253,7 @@ def test_markup_outside_1_4_to_1_8_is_refused():
                                                  user=MANAGER)
         line = (await _lines())[0]
         with pytest.raises(HTTPException) as e:
-            await update_line(line["id"], {**line, "markup": 1.3}, user=MANAGER)
+            await update_line(line["id"], {**line, "markup": 1.0}, user=MANAGER)
         assert e.value.status_code == 400
     run(go())
 
