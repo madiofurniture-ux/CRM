@@ -183,3 +183,20 @@ def test_nothing_left_is_refused_and_other_catalogues_cant_be_replaced():
     with pytest.raises(HTTPException) as e:
         run(server.make_stock_catalogue({"keys": ["item:i1"], "replaces": "c1"}, user=ADMIN))
     assert e.value.status_code == 400
+
+
+def test_a_sold_item_on_order_keeps_its_code_and_picked_items_survive_a_filter_change():
+    run(_seed())
+    # MF-0003 is marked Sold, but two more are on an issued order: it shows as arriving under its own code.
+    run(server.db.purchase_orders.insert_one({"id": "po4", "tenant_id": "madio", "status": "Issued", "division": "Furniture",
+                                              "line_items": [{"sku": "MF-0003", "description": "vendor text", "qty": 2,
+                                                              "rate": 100}]}))
+    rows = {r["key"]: r for r in run(server.stock_catalogue_items(user=ADMIN))["rows"]}
+    assert rows["item:i3"]["kind"] == "incoming" and rows["item:i3"]["in_stock"] == 0
+    assert rows["item:i3"]["name"] == "Sold Chair" and not any(k.startswith("po:po4") for k in rows)
+    # Picked while it was in stock (list filtered to In stock); all its pieces then get reserved, more are coming.
+    cat = run(server.make_stock_catalogue({"keys": ["item:i1"], "filters": {"kinds": ["stock"]}}, user=ADMIN))
+    run(server.db.stock_movements.insert_one({"id": "m2", "tenant_id": "madio", "type": "Reservation",
+                                              "product_id": "MF-0001", "qty": 3}))
+    again = run(server.regenerate_madio_catalogue(cat["id"], user=ADMIN))
+    assert again["entry_keys"] == ["item:i1"] and again["incoming_count"] == 1

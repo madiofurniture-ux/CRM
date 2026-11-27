@@ -22026,7 +22026,7 @@ async def regenerate_madio_catalogue(cat_id: str, user: dict = Depends(get_curre
 # the Catalogues page. Rides the Stock view grant (to see what is there) and Catalogues create (to publish it).
 async def _stock_catalogue_rows(user: dict) -> list:
     items, positions, pos, lists, settings = await asyncio.gather(
-        db.inventory.find(tenancy.scope({"status": {"$nin": list(stkcat.NOT_FOR_SALE)}}, "inventory", user),
+        db.inventory.find(tenancy.scope({}, "inventory", user),
                           {"_id": 0, "id": 1, "sku": 1, "name": 1, "category": 1, "division": 1, "status": 1,
                            "qty": 1, "mrp": 1, "unit": 1, "thumb": 1, "location": 1, "dimensions": 1,
                            "width_mm": 1, "depth_mm": 1, "height_mm": 1, "dimension_unit": 1,
@@ -22087,8 +22087,11 @@ async def _stock_catalogue_pictures(rows: list, user: dict) -> dict:
 
 async def _make_stock_catalogue(opts: dict, previous: dict, user: dict) -> dict:
     filters = _stock_catalogue_filters(opts.get("filters") or {})
-    rows = [r for r in await _stock_catalogue_rows(user) if stkcat.matches(r, **filters)]
-    if not opts.get("all_matching"):
+    rows = await _stock_catalogue_rows(user)
+    if opts.get("all_matching"):
+        rows = [r for r in rows if stkcat.matches(r, **filters)]
+    else:
+        # Picked products stay in while they are in stock or on their way, whatever the list was filtered by.
         keys = [str(k) for k in (opts.get("keys") or []) if isinstance(k, str) and k]
         if not keys:
             raise HTTPException(status_code=400, detail="Pick the products to include")

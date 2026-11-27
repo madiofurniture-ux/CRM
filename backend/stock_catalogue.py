@@ -6,7 +6,7 @@ purchase orders and the reservations, and prints through catalogue_pdf.render.
 
 What counts:
 * **In stock** = a stock item's pieces free to sell: on hand − reserved by confirmed orders (the same figure as the
-  quotation stock check, `lc.stock_split`). Items marked Sold or Missing are left out.
+  quotation stock check, `lc.stock_split`). Items marked Sold or Missing have none, but still match a PO line.
 * **Incoming** = what is still to arrive on an Issued purchase order: each product line's qty − what has been received
   (a charge line — transport, packing — is never a product). Draft POs are not ordered yet; Received and Cancelled
   ones have nothing more to come. A line whose code is a stock item adds to that item ("2 in stock · 4 arriving");
@@ -110,10 +110,12 @@ def entries(items: Iterable[dict], positions: dict, lines: Iterable[dict], marku
     by_sku: dict = {}
     rows: dict = {}
     for it in items:
-        if str(it.get("status") or "") in NOT_FOR_SALE or not it.get("id"):
+        if not it.get("id"):
             continue
         sku = str(it.get("sku") or "").strip()
         pos = positions.get(sku) or lc.stock_position(it.get("qty"), 0)
+        if str(it.get("status") or "") in NOT_FOR_SALE:
+            pos = {"available": 0}                    # nothing to sell now, but more of it may be on order
         row = {"key": _key_item(it["id"]), "kind": "stock", "item_id": it["id"], "sku": sku,
                "name": it.get("name") or sku, "category": it.get("category") or "", "division": it.get("division") or "",
                "in_stock": max(0.0, lc.money(pos.get("available"))), "incoming": 0.0, "expected_date": "",

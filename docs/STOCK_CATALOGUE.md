@@ -8,7 +8,7 @@ for customers and architects. Catalogues → **From stock & incoming** (`/catalo
 
 | | Rule |
 |---|---|
-| **In stock** | A stock item's pieces free to sell: on hand − reserved by confirmed orders (the same figure as the quotation stock check). Items marked Sold or Missing are left out. |
+| **In stock** | A stock item's pieces free to sell: on hand − reserved by confirmed orders (the same figure as the quotation stock check). Items marked Sold or Missing have none, but still show as Arriving under their own code when more are on order. |
 | **Arriving** | What is still to come on an **Issued** purchase order: each product line's qty − what has been received. Draft POs (not ordered), Received and Cancelled ones add nothing. Charge lines (transport, packing) are never products. |
 | Same product both ways | A PO line whose code is a stock item adds to that item: "2 in stock · 3 more arriving by 15 Dec". An item whose pieces are all reserved but more are coming shows as Arriving. |
 | New product on a PO | A line that is not a stock item yet is its own product: name, size and finish read off the line (`po_reader.item_from_line`), the line's pictures from the vendor's document (`po_pictures`), and the price the Receive goods dialog will give it (landing × the division's catalogue markup, rounded up to ₹100). It has no code until it is received. |
@@ -39,7 +39,8 @@ steps. Two products a page.
 version, so shared links open it:
 - made from **everything listed** (`all_matching`): it takes everything the saved filters match today, so new
   stock and new orders appear;
-- made from **picked products**: it keeps those still in stock or on their way and drops the rest.
+- made from **picked products**: it keeps those still in stock or on their way (whatever the list was filtered by
+  when they were picked) and drops the rest.
 
 A stock catalogue can't be replaced by an upload ("Publish new version"), and a Virtual Catalogue one can't be
 replaced by a stock one.
