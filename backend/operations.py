@@ -172,17 +172,20 @@ def clean_cost_map(raw: Any) -> dict:
     return out
 
 
-def costing_summary(order_value: Any, estimated: Any, actual: Any) -> dict:
+def costing_summary(order_value: Any, estimated: Any, actual: Any, stock_material: Any = 0) -> dict:
     """Revenue − cost = gross profit; gross profit / revenue = margin %.
 
     Actual cost drives the headline figures once any has been booked;
     before that, the estimate stands in so a new project still shows its
-    planned margin."""
+    planned margin. `stock_material` is the cost of stock material used on
+    the project (material_stock.used_cost, docs/MATERIAL_STOCK.md): an actual
+    cost of its own, beside the typed categories, never typed."""
     revenue = round(lc.money(order_value), 2)
     est = clean_cost_map(estimated)
     act = clean_cost_map(actual)
+    stock_material = round(lc.money(stock_material), 2)
     est_total = round(sum(est.values()), 2)
-    act_total = round(sum(act.values()), 2)
+    act_total = round(sum(act.values()) + stock_material, 2)
 
     def margin(cost: float) -> dict:
         gp = round(revenue - cost, 2)
@@ -195,6 +198,7 @@ def costing_summary(order_value: Any, estimated: Any, actual: Any) -> dict:
         "revenue": revenue,
         "estimated": est, "actual": act,
         "estimated_total": est_total, "actual_total": act_total,
+        "stock_material": stock_material,
         "estimated_margin": margin(est_total),
         "actual_margin": margin(act_total),
         "basis": basis,

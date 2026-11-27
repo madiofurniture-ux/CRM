@@ -10,6 +10,7 @@ import { useAuth } from "@/context/AuthContext";
 import api from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import ProjectFeedback from "@/components/projects/ProjectFeedback";
+import ProjectMaterialsCard from "@/components/materials/ProjectMaterialsCard";
 
 const TABS = ["timeline", "quotes", "sales", "payments", "invoices", "meets", "tasks", "purchase_orders",
               "manufacturer_orders", "service_tickets", "leads", "calls"];
@@ -135,6 +136,8 @@ export default function ProjectPage() {
             </div>
 
             <ProjectFeedback projectId={p.id} stage={p.stage} />
+
+            <ProjectMaterialsCard projectId={p.id} division={p.division} />
 
             <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]">
               <div className="flex gap-1 overflow-x-auto border-b border-[var(--color-border)] px-2" role="tablist">

@@ -139,3 +139,32 @@ def test_connector_reads_money_vouchers_and_upgrades_old_settings(tmp_path):
     assert "money_vouchers" in s["kinds"] and "cash_bank_ledgers" in s["kinds"] and "Bank Accounts" in s["cash_groups"]
     ini.write_text("[connector]\ncrm_url = https://x.onrender.com\nconnector_key = mtc_abc\nkinds = stock_items\n")
     assert tc.load_settings(ini)["kinds"] == ["stock_items"]          # a deliberate choice is kept
+
+
+def test_payment_for_a_partner_invoice_loaded_without_a_po_is_not_counted_twice():
+    """A supplier payment whose bill names a partner invoice loaded on MAP Materials (no CRM PO) is a Vendor payment
+    against that invoice, left out of the Company P&L (the invoice is the cost there)."""
+    async def go():
+        db = server.db
+        key = (await server.tally_connector_key_create(user=ADMIN))["key"]
+        await db.cashbooks.insert_one({"id": "w-hdfc", "tenant_id": "madio", "book_name": "HDFC", "current_balance": 0,
+                                       "initial_balance": 0, "status": "ACTIVE"})
+        await db.material_receipts.insert_one({"id": "mr1", "tenant_id": "madio", "invoice_no": "AHF/3794",
+                                               "vendor_id": "vh", "status": "Received", "purchase_order_id": ""})
+        await db.material_receipts.insert_one({"id": "mr2", "tenant_id": "studio", "invoice_no": "AHF/3830",
+                                               "vendor_id": "vx", "status": "Received"})
+        await ingest(key, "cash_bank_ledgers", [{"name": "HDFC Bank", "group": "Bank Accounts", "closing_balance": 0}])
+        await server.tally_cash_ledger_link(server.TallyLedgerLink(ledger="HDFC Bank", cashbook_id="w-hdfc"), user=ADMIN)
+        pay = {"guid": "p-h", "voucher_no": "31", "voucher_type": "Payment", "date": "20261125",
+               "entries": [{"ledger": "HDFC Bank", "amount": -11800},
+                           {"ledger": "Heuristic", "amount": 11800, "bill_refs": [{"name": "ahf/3794"}]}]}
+        other = {**pay, "guid": "p-x", "voucher_no": "32",
+                 "entries": [{"ledger": "HDFC Bank", "amount": -500},
+                             {"ledger": "Heuristic", "amount": 500, "bill_refs": [{"name": "AHF/3830"}]}]}
+        await ingest(key, "money_vouchers", [pay, other])
+        rows = {e["tally_key"]: e for e in await db.cashbook_entries.find({}, {"_id": 0}).to_list(10)}
+        h = rows["p-h#HDFC Bank"]
+        assert (h["category"], h["material_receipt_id"], h["vendor_id"]) == ("Vendor payment", "mr1", "vh")
+        x = rows["p-x#HDFC Bank"]                                   # another company's invoice: not matched
+        assert not x["material_receipt_id"] and x["category"] == "Payment"
+    run(go())

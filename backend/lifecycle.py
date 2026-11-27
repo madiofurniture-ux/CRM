@@ -817,6 +817,7 @@ LIST_ORDER = {
     "payments": [("date", -1), ("payment_id", -1)],
     "finance_payments": [("date", -1)],
     "stock_movements": [("date", -1), ("movement_no", -1)],
+    "material_receipts": [("date", -1), ("receipt_no", -1)],
     "petty_cash": [("date", -1)],
     "cashbook_entries": [("date", -1)],
     "cashbook_transactions": [("date", -1)],

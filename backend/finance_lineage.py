@@ -18,7 +18,9 @@ Money rules, shared with csv_engine.compute_project_pnl so the two agree:
     and cancellations are not money owed;
   * expenses = Approved CASH_OUT (excluding vendor-order payouts, which are
     already in vendor cost) + Approved petty-cash Out vouchers;
-  * gross margin = revenue − vendor cost (sale value − total PO cost);
+  * stock material used on the project (material_stock.used_cost: MAP paint
+    issued from the shelf, less what came back) is a cost beside vendor cost;
+  * gross margin = revenue − vendor cost − stock material used;
     net margin = gross margin − expenses − incentives.
 """
 from __future__ import annotations
@@ -28,6 +30,7 @@ from datetime import date
 from typing import Iterable, Optional
 
 import lifecycle as lc
+import material_stock
 from models import MO_COMMITTED_STATUSES, PO_COMMITTED_STATUSES
 
 OPEN_REQUEST_STATUSES = {"Pending review", "Pending transfer"}
@@ -45,7 +48,8 @@ def _m(v) -> float:
 def costed_elsewhere(e: dict) -> bool:
     """A payout to a vendor against a PO or vendor order: that document is
     already the cost, so the cash leaving the wallet is not counted again."""
-    return bool(e.get("manufacturer_order_id") or e.get("purchase_order_id") or e.get("pnl_exclude"))
+    return bool(e.get("manufacturer_order_id") or e.get("purchase_order_id") or e.get("material_receipt_id")
+                or e.get("pnl_exclude"))
 
 
 def entry_cost(entries: Iterable[dict]) -> tuple[float, float]:
@@ -91,8 +95,9 @@ def _node(key: str, label: str, *, done: bool, title: str = "", date_: str = "",
 
 def deal_lineage(*, visitor: Optional[dict], lead: Optional[dict], quotes: list, sales: list,
                  project: Optional[dict], pos: list, mos: list, entries: list, petty: list,
-                 requests: list, payments: list, payouts: list) -> dict:
+                 requests: list, payments: list, payouts: list, materials: Iterable[dict] = ()) -> dict:
     """The chain and P&L for one deal. Lists are already narrowed to this deal."""
+    materials = [m for m in materials if material_stock.is_use(m)]
     quotes = sorted(quotes, key=lambda q: str(q.get("date") or q.get("created_at") or ""))
     sales_value = sum(lc.net_of_gst(s) for s in sales)
     if sales:
@@ -108,6 +113,7 @@ def deal_lineage(*, visitor: Optional[dict], lead: Optional[dict], quotes: list,
         revenue, revenue_basis = 0.0, "none yet"
 
     v_cost = vendor_cost(pos, mos)
+    m_cost = material_stock.used_cost(materials)
     e_appr, e_pend = entry_cost(entries)
     p_appr, p_pend = petty_cost(petty)
     # An open request that settles a PO / vendor order is that document's cost, not a second one.
@@ -121,7 +127,7 @@ def deal_lineage(*, visitor: Optional[dict], lead: Optional[dict], quotes: list,
     refunded = sum(_m(p.get("amount")) for p in payments if p.get("direction") in ("Out", "Refund"))
     collected = round(received - refunded, 2) if payments \
         else round(sum(_m(s.get("paid")) for s in sales), 2)
-    gross = round(revenue - v_cost, 2)
+    gross = round(revenue - v_cost - m_cost, 2)
     net = round(gross - expenses - incentives, 2)
     vendor_paid = round(sum(_m(m.get("total_paid")) for m in mos), 2)
     vendor_due = round(sum(_m(m.get("total_balance_due")) for m in mos
@@ -129,7 +135,7 @@ def deal_lineage(*, visitor: Optional[dict], lead: Optional[dict], quotes: list,
 
     pnl = {
         "revenue": round(revenue, 2), "revenue_basis": revenue_basis,
-        "vendor_cost": v_cost, "gross_margin": gross, "gross_margin_pct": _pct(gross, revenue),
+        "vendor_cost": v_cost, "material_cost": m_cost, "gross_margin": gross, "gross_margin_pct": _pct(gross, revenue),
         "expenses": expenses, "pending_expenses": pending_expenses, "incentives": incentives,
         "net_margin": net, "net_margin_pct": _pct(net, revenue),
         "collected": collected, "receivable": round(max(revenue - collected, 0), 2) if sales else None,
@@ -194,6 +200,16 @@ def deal_lineage(*, visitor: Optional[dict], lead: Optional[dict], quotes: list,
         _node("pnl", "Profit", done=bool(sales), amount=net,
               detail=f"{pnl['net_margin_pct']}% net margin" if pnl["net_margin_pct"] is not None else ""),
     ]
+    if materials:                      # MAP paint and the like issued from stock to this project's site
+        brought_back = -sum(material_stock.move_cost(m) for m in materials if m.get("type") == "Return")
+        node = _node("materials", "Stock material used", done=True, amount=m_cost or None,
+                     title=f"{sum(1 for m in materials if m.get('type') == 'Issue')} issue(s) from stock",
+                     detail=f"₹{brought_back:,.0f} brought back" if brought_back else "",
+                     items=[{"date": m.get("date"), "no": m.get("movement_no"),
+                             "title": m.get("item_name") or m.get("product_id"), "qty": m.get("qty"),
+                             "type": m.get("type"), "amount": material_stock.move_cost(m)}
+                            for m in sorted(materials, key=lambda x: str(x.get("date") or ""), reverse=True)[:50]])
+        chain.insert(next(i for i, n in enumerate(chain) if n["key"] == "project"), node)
     customer = (sales[0] if sales else {}).get("customer") or (project or {}).get("customer") \
         or (quotes[-1] if quotes else {}).get("customer") or (lead or {}).get("name") or (visitor or {}).get("name", "")
     return {"customer": customer, "chain": chain, "pnl": pnl}
@@ -218,11 +234,14 @@ def _in(d: Optional[date], start: date, end: date) -> bool:
 
 def company_pnl(*, sales: list, pos: list, mos: list, entries: list, petty: list, payouts: list,
                 book_project: dict, projects: dict, start: date, end: date, division: str = "",
-                payroll: list = ()) -> dict:
+                payroll: list = (), material_receipts: list = ()) -> dict:
     """Revenue (sales orders by date), direct cost (vendor orders/POs by date,
     project expenses by date), overheads (spend not tied to a project), and
     incentives, for [start, end]. `book_project` maps cashbook id -> project id;
-    `projects` maps project id -> project (for division)."""
+    `projects` maps project id -> project (for division). `material_receipts` are partner invoices loaded
+    on MAP Materials (docs/MATERIAL_STOCK.md): one loaded without a CRM PO is a purchase in its own right,
+    counted at its value before GST on the invoice date; one linked to a PO is left to the PO, and an
+    undone one is not counted."""
     def div_ok(doc_div: str) -> bool:
         return not division or lc.norm_division(doc_div) == division
 
@@ -256,6 +275,18 @@ def company_pnl(*, sales: list, pos: list, mos: list, entries: list, petty: list
             vendor += v
             add(d, "vendor_cost", v)
             by_division[lc.norm_division(m.get("division"))]["vendor_cost"] += v
+
+    material_purchases = 0.0
+    for r in material_receipts:
+        d = lc.parse_date(r.get("invoice_date") or r.get("date"))
+        if (r.get("status", "Received") == "Undone" or r.get("purchase_order_id")
+                or not _in(d, start, end) or not div_ok(r.get("division"))):
+            continue
+        v = _m(r.get("subtotal"))
+        material_purchases += v
+        vendor += v
+        add(d, "vendor_cost", v)
+        by_division[lc.norm_division(r.get("division"))]["vendor_cost"] += v
 
     project_exp = overheads = 0.0
     overhead_by_cat: dict[str, float] = defaultdict(float)
@@ -343,6 +374,7 @@ def company_pnl(*, sales: list, pos: list, mos: list, entries: list, petty: list
     return {
         "statement": {
             "revenue": round(revenue, 2), "vendor_cost": round(vendor, 2),
+            "material_purchases": round(material_purchases, 2),      # part of vendor_cost
             "project_expenses": round(project_exp, 2), "gross_profit": round(gross, 2),
             "gross_margin_pct": _pct(gross, revenue),
             "overheads": round(overheads, 2), "salaries": round(salaries, 2),

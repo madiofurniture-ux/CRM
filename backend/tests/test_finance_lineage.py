@@ -203,3 +203,25 @@ def test_company_pnl_month_axis_spans_the_range():
                          projects={}, start=date(2025, 11, 15), end=date(2026, 2, 3))
     assert [r["month"] for r in out["series"]] == ["2025-11", "2025-12", "2026-01", "2026-02"]
     assert out["statement"]["gross_margin_pct"] is None
+
+
+def test_company_pnl_counts_partner_invoices_loaded_without_a_po():
+    """MAP Materials: a partner invoice loaded with no CRM PO is a purchase (before GST, on its invoice date);
+    one on a PO is the PO's, an undone one is nothing, and a payment matched to the invoice isn't counted again."""
+    receipts = [
+        {"status": "Received", "invoice_date": "2026-11-20", "division": "MAP", "subtotal": 10000, "purchase_order_id": ""},
+        {"status": "Received", "invoice_date": "2026-11-21", "division": "MAP", "subtotal": 5000, "purchase_order_id": "po1"},
+        {"status": "Undone", "invoice_date": "2026-11-22", "division": "MAP", "subtotal": 7000},
+        {"status": "Received", "invoice_date": "2026-10-01", "division": "MAP", "subtotal": 900},       # outside range
+    ]
+    paid = [{"type": "CASH_OUT", "status": "Approved", "amount": 11800, "category": "Vendor payment",
+             "approved_at": "2026-11-25T10:00:00+05:30", "material_receipt_id": "mr1"}]
+    out = fl.company_pnl(sales=[], pos=[], mos=[], entries=paid, petty=[], payouts=[], book_project={}, projects={},
+                         start=date(2026, 11, 1), end=date(2026, 11, 30), material_receipts=receipts)
+    st = out["statement"]
+    assert st["vendor_cost"] == 10000 and st["material_purchases"] == 10000 and st["overheads"] == 0
+    assert out["by_division"][0]["name"] == "MAP" and out["by_division"][0]["vendor_cost"] == 10000
+    other = fl.company_pnl(sales=[], pos=[], mos=[], entries=[], petty=[], payouts=[], book_project={}, projects={},
+                           start=date(2026, 11, 1), end=date(2026, 11, 30), division="Furniture",
+                           material_receipts=receipts)
+    assert other["statement"]["vendor_cost"] == 0

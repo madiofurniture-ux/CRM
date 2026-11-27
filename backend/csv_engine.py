@@ -21,6 +21,7 @@ from typing import Any, AsyncGenerator, Optional
 from pydantic import ValidationError
 
 import lifecycle as lc
+import material_stock
 import tenancy
 from models import (LeadCreate, CustomerCreate, new_id, now_iso,
                     PO_COMMITTED_STATUSES, MO_COMMITTED_STATUSES)
@@ -257,6 +258,15 @@ async def compute_project_pnl(db, user: dict) -> dict:
         material_by_project[pid] = round(
             material_by_project.get(pid, 0.0) + lc.mo_net(mo), 2)
 
+    # Stock material used on a project (MAP paint issued from the shelf, less what came back,
+    # docs/MATERIAL_STOCK.md) is material cost too: bought into stock, not on the project's PO.
+    use_moves = await db.stock_movements.find(
+        tenancy.scope({"project_use": True, "type": {"$in": list(material_stock.USE_TYPES)}}, "stock_movements", user),
+        {"_id": 0}).to_list(50000)
+    stock_material = material_stock.used_by_project(use_moves)
+    for pid, cost in stock_material.items():
+        material_by_project[pid] = round(material_by_project.get(pid, 0.0) + cost, 2)
+
     book_ids = [b["id"] for b in books if b.get("project_id")]
     book_project = {b["id"]: b.get("project_id") or "" for b in books}
     # Both CASH_IN and CASH_OUT — the ledger view needs full history, even
@@ -347,6 +357,7 @@ async def compute_project_pnl(db, user: dict) -> dict:
             # field-settlement figure on its own — every quantity that would
             # (gross_profit, margin_pct, net_margin) is masked alongside it.
             "material_cost": material_cost,
+            "stock_material_cost": stock_material.get(pid, 0.0),
             "gross_profit": gross_profit, "margin_pct": margin_pct,
             "net_margin": net_margin,
             # Survives masking: the lifecycle pipeline only needs to know

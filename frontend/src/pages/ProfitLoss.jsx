@@ -155,7 +155,8 @@ function CompanyPnl() {
               <h3 className="font-heading font-semibold mb-3">Statement</h3>
               <dl className="text-sm">
                 <Line label="Sales (revenue)" v={st.revenue} strong />
-                <Line label="Vendor orders & POs" v={st.vendor_cost} minus />
+                <Line label="Vendor orders & POs" v={st.vendor_cost} minus
+                      note={st.material_purchases ? `incl. ${inr(st.material_purchases)} partner invoices` : null} />
                 <Line label="Project expenses" v={st.project_expenses} minus />
                 <Line label="Gross profit" v={st.gross_profit} total note={pct(st.gross_margin_pct)} />
                 <Line label="Overheads" v={st.overheads} minus />
@@ -390,6 +391,7 @@ function DealDetail({ query, onBack }) {
           <dl className="text-sm">
             <Line label="Revenue" v={p.revenue} strong />
             <Line label="Vendor orders & POs" v={p.vendor_cost} minus />
+            {p.material_cost > 0 && <Line label="Stock material used" v={p.material_cost} minus />}
             <Line label="Gross margin" v={p.gross_margin} total note={pct(p.gross_margin_pct)} />
             <Line label="Expenses" v={p.expenses} minus />
             <Line label="Incentives" v={p.incentives} minus />

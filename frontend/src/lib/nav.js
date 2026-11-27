@@ -8,7 +8,7 @@ import {
   Layers, Database, Contact, PhoneCall, TrendingUp, Wallet, LineChart, CalendarCheck2, HandCoins,
   LayoutTemplate, CalendarClock, PackageCheck, Footprints, Landmark, ShoppingCart, Factory, ClipboardSignature, MessageSquare, PhoneOutgoing,
   AlarmClock, ClipboardList, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette, Truck, Link2, Compass,
-  PartyPopper, MessageCircle, CheckCircle2, Star, RefreshCw, Trash2,
+  PartyPopper, MessageCircle, CheckCircle2, Star, RefreshCw, Trash2, PaintBucket,
 } from "lucide-react";
 
 // app: the switcher group · id: unique key · to: route · label/icon: display
@@ -64,6 +64,8 @@ export const NAV = [
   { app: "stock", id: "goods-receipts", perm: "inventory", to: "/goods-receipts", label: "Goods Receipts", icon: PackageCheck },
   // Stock Counts (docs/STOCK_FLOW.md): count the shelves; stock is corrected once someone else approves.
   { app: "stock", id: "stock-counts", perm: "inventory", to: "/stock-counts", label: "Stock Counts", icon: ClipboardList },
+  // MAP Materials (docs/MATERIAL_STOCK.md): partner invoices loaded into stock, material used on projects; rides the inventory grant.
+  { app: "stock", id: "map-materials", perm: "inventory", to: "/materials", label: "MAP Materials", icon: PaintBucket },
   // Procurement (docs/VENDOR_RFQ.md): ask vendors to quote, compare, choose one; rides the Vendor Orders grant.
   { app: "stock", id: "procurement", perm: "manufacturer-orders", to: "/procurement", label: "Procurement", icon: ClipboardSignature },
   { app: "stock", id: "manufacturer-orders", to: "/manufacturer-orders", label: "Vendor Orders", icon: Factory },

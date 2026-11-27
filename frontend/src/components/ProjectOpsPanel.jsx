@@ -273,6 +273,13 @@ function MoneyTab({ project, data, reload }) {
                   </td>
                 </tr>
               ))}
+              {c.stock_material > 0 && (
+                <tr className="border-t border-[var(--border-light)]" data-testid="costing-stock-material">
+                  <td className="py-1.5">Stock material used <span className="text-[11px] text-[var(--ink-3)]">(from MAP Materials)</span></td>
+                  <td className="text-right text-[var(--ink-3)]">—</td>
+                  <td className="text-right font-mono">{inrFull(c.stock_material)}</td>
+                </tr>
+              )}
               <tr className="border-t border-[var(--border)] font-semibold">
                 <td className="py-1.5">Total</td>
                 <td className="text-right font-mono">{inrFull(c.estimated_total)}</td>

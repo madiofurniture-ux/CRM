@@ -48,7 +48,9 @@ DATE_RE = re.compile(
 TOKEN_RE = re.compile(rf"(?<![\w.,/”″\"'])(?:{NUM})(?![\w.,/”″\"'%]|\s?%|\s?(?:mm|cm|ft)\b)", re.I)
 SERIAL_RE = re.compile(r"^\s*(\d{1,3})[.)]?\s+(?=[A-Za-z])")
 TOTAL_WORDS = re.compile(r"\b(sub\s*total|total|cgst|sgst|igst|round|taxable|amount in words|grand)\b", re.I)
-UNIT_RE = re.compile(r"\b(nos?|pcs?|sets?|sq\.?\s?ft|sft|rft|kgs?|ltrs?|mtrs?|box(?:es)?|each|units?)\b", re.I)
+UNIT_RE = re.compile(r"\b(nos?|pcs?|sets?|sq\.?\s?ft|sft|rft|kgs?|ltrs?|mtrs?|box(?:es)?|each|units?|conts?|bkts?|buckets?|drums?|cans?|tins?|pails?|bags?|rolls?)\b", re.I)
+# A batch / lot line under an item row (paint makers print one per row: "Batch : 261029AETW01   10 CONT").
+BATCH_RE = re.compile(r"^\s*(?:Batch|Lot)\s*(?:No\.?)?\s*[:.\-]\s*([A-Z0-9][A-Z0-9/\-]{2,30})", re.I)
 COMPANY_RE = re.compile(r"\b(pvt\.?\s*ltd|private\s+limited|limited|ltd\.?|llp|enterprises|industries|traders|"
                         r"corporation|& co\.?)\s*$", re.I)
 # "Sub Total (Tax Inclusive)", "rates inclusive of GST", "incl. GST": the rates and amounts already carry the GST.
@@ -126,9 +128,39 @@ def iso_date(text: str) -> str:
         return ""
 
 
+def _scrub_pdf(raw: bytes) -> bytes:
+    """Some Tally-made PDFs carry stray NUL bytes inside an object's dictionary ("/ProcSet [/PDF /Text \\x00\\x00/ImageB]"),
+    which pypdf refuses. They are turned into spaces outside the streams; the length stays the same, so the file's
+    cross-reference offsets still hold."""
+    out, at = [], 0
+    for m in re.finditer(rb"stream\r?\n.*?endstream", raw, re.S):
+        out += [raw[at:m.start()].replace(b"\x00", b" "), m.group(0)]
+        at = m.end()
+    out.append(raw[at:].replace(b"\x00", b" "))
+    return b"".join(out)
+
+
 def pdf_text(raw: bytes, layout: bool = False) -> str:
     """The PDF's text. `layout` keeps columns apart with spaces, as printed (Tally prints a row's numbers so close
-    together that plain extraction runs them into one: "11,500.001,754.24185,750.00294018000")."""
+    together that plain extraction runs them into one: "11,500.001,754.24185,750.00294018000"). A PDF that reads
+    empty is read again with stray NUL bytes taken out (`_scrub_pdf`)."""
+    try:
+        text = _pdf_text(raw, layout)
+    except ReadError as e:
+        if "password" in str(e).lower():
+            raise
+        clean = _scrub_pdf(raw)
+        if clean == raw:
+            raise
+        return _pdf_text(clean, layout)       # pypdf refused the file outright: once more, cleaned
+    if not text.strip():
+        clean = _scrub_pdf(raw)
+        if clean != raw:
+            text = _pdf_text(clean, layout)
+    return text
+
+
+def _pdf_text(raw: bytes, layout: bool) -> str:
     from pypdf import PdfReader
 
     try:
@@ -185,10 +217,19 @@ def _line(row: str, hsn_column: bool = True) -> Optional[dict]:
             if len(re.sub(r"[^A-Za-z]", "", desc_clean)) < 3:
                 return None
             unit = UNIT_RE.search(row[nums[k - 1][0]:nums[k][0]])
-            return {"description": re.sub(r"\s{2,}", " ", desc_clean)[:200], "hsn": hsn.group(1) if hsn else "",
+            desc_clean = _drop_unit(re.sub(r"\s{2,}", " ", desc_clean), unit.group(1) if unit else "")
+            return {"description": desc_clean[:200], "hsn": hsn.group(1) if hsn else "",
                     "qty": q, "unit": unit.group(1) if unit else "", "rate": r, "discount_pct": max(disc, 0) if abs(q * r - a) > max(1.0, 0.01 * a) else 0,
                     "gst_pct": float(gst.group(1)) if gst else 0.0, "amount": a}
     return None
+
+
+def _drop_unit(desc: str, unit: str) -> str:
+    """The row's unit printed again in a "per" column ("MASKING TAPE  PCS", "CIMENTO WS Base- 20kg CONT") is not
+    part of the name. Only the row's own unit, and only at the end."""
+    if not unit:
+        return desc.strip()
+    return re.sub(rf"(?:\s+{re.escape(unit)}\b\.?)+\s*$", "", desc, flags=re.I).strip() or desc.strip()
 
 
 def _record(rows: list, hsn_column: bool) -> Optional[dict]:
@@ -220,7 +261,7 @@ def _record(rows: list, hsn_column: bool) -> Optional[dict]:
     hsn = re.search(r"\b(\d{4}(?:\d{2}){0,2})\b", desc) if hsn_column else None
     if hsn:
         desc = desc.replace(hsn.group(1), " ", 1)
-    desc = re.sub(r"\s{2,}", " ", desc).strip(" -|:\t")
+    desc = _drop_unit(re.sub(r"\s{2,}", " ", desc).strip(" -|:\t"), unit.group(1) if unit else "")
     if len(re.sub(r"[^A-Za-z]", "", desc)) < 3:
         return None
     gst = re.search(r"\b(0|5|12|18|28)\s?%", text)
@@ -240,6 +281,12 @@ def _rows(text: str, hsn_column: bool) -> list:
     out, i = [], 0
     while i < len(lines):
         row = lines[i]
+        batch = BATCH_RE.match(row)
+        if batch:                                   # belongs to the item above it
+            if out and not out[-1].get("batch"):
+                out[-1]["batch"] = batch.group(1).upper()
+            i += 1
+            continue
         if TOTAL_WORDS.search(row):
             i += 1
             continue
@@ -375,6 +422,24 @@ def _vendor_name(text: str) -> str:
         m = COMPANY_NAME_RE.search(ln)
         if m and not NOT_A_NAME_RE.search(m.group(1)):
             return re.sub(r"\s{2,}", " ", m.group(1)).strip()
+    return _letterhead_name(rows)
+
+
+LETTERHEAD_SKIP_RE = re.compile(r"\b(tax|invoice|original|duplicate|triplicate|copy|recipient|bill|estimate|quotation|"
+                                r"proforma|challan|delivery|gstin?|state|page)\b", re.I)
+
+
+def _letterhead_name(rows: list) -> str:
+    """Tally's letterhead: the seller's name in capitals at the top-left, before the first GSTIN ("HEURISTIC
+    FORMULATIONS   Invoice No.   Dated"). Its first column only; two or more words, letters only."""
+    for ln in rows[:12]:
+        if GSTIN_RE.search(ln) or BUYER_RE.search(ln):
+            break
+        cell = re.split(r"\s{2,}", ln.strip())[0] if ln.strip() else ""
+        words = cell.split()
+        if 2 <= len(words) <= 6 and cell.upper() == cell and re.fullmatch(r"[A-Z&.' ]{5,60}", cell) \
+                and not LETTERHEAD_SKIP_RE.search(cell):
+            return cell
     return ""
 
 
@@ -415,6 +480,8 @@ def read_text(text: str, lines: Optional[list] = None) -> dict:
     grand = grand or _near(lone, sub + tax)
     if not sub and lines:
         sub = row_sum
+    if not doc_rate and sub and tax:             # "IGST  109.32" with the rate only in the HSN summary below
+        doc_rate = next((g for g in (5, 12, 18, 28) if abs(sub * g / 100 - tax) <= max(1.0, 0.002 * tax)), 0)
     near = lambda a, b: bool(a and b) and abs(a - b) <= max(2.0, 0.005 * b)
     if not grand and (near(plain_total, sub + tax) or near(plain_total, sub)):
         grand = plain_total                # a plain "Total" line, when it agrees with the rest
@@ -442,6 +509,9 @@ def read_text(text: str, lines: Optional[list] = None) -> dict:
             notes.append("The vendor's rates include GST but no GST rate was found: set each line's GST and rate.")
     if not grand and sub:
         grand = round(sub + tax, 2)
+        rounding = _total(t, r"Round(?:ing|ed)?\s*[- ]?\s*Off")
+        if rounding and abs(rounding) < 5:             # Tally's "Rounding Off  0.35" up to the whole rupee
+            grand = round(grand + rounding, 2)
     # One GST rate for the whole document (CGST 9% + SGST 9%, IGST 18% or GST 18%) goes on rows that show none, when
     # it agrees with the tax charged.
     if doc_rate and sub and tax and abs(sub * doc_rate / 100 - tax) <= max(2.0, 0.01 * tax):
@@ -841,7 +911,7 @@ def _words(desc: str) -> set:
 # items: they are spread over the products' landing cost (lifecycle.po_landing_units), never made into stock.
 CHARGE_RE = re.compile(
     r"\b(transport(?:ation)?|freight|cartage|carriage|packing|packaging|forwarding|loading|unloading|handling|insurance|"
-    r"courier|logistics|shipping|hamali|labou?r|(?:delivery|installation|service)\s+charges?)\b", re.I)
+    r"courier|logistics|shipping|hamali|labou?r|tinting(?:\s+charges?)?|(?:delivery|installation|service)\s+charges?)\b", re.I)
 
 
 def is_charge_description(description) -> bool:
