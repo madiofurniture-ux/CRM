@@ -53,8 +53,9 @@ export default function DataCheck() {
             {done && (
               <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-900" data-testid="data-check-done">
                 <b>Done.</b>{" "}
-                {[...Object.entries(done.customer_links || {}), ...Object.entries(done.architect_links || {}).map(([k, v]) => [`${k} linked to an architect`, v])]
-                  .map(([k, v]) => `${v} ${k}`).join(" · ") || "Nothing needed linking."}
+                {[...Object.entries(done.customer_links || {}), ...Object.entries(done.architect_links || {}).map(([k, v]) => [`${k} linked to an architect`, v]),
+                  ...Object.entries(done.walk_in_links || {}), ...Object.entries(done.contacts || {})]
+                  .filter(([, v]) => v).map(([k, v]) => `${v} ${k}`).join(" · ") || "Nothing needed linking."}
                 {done.architects_created ? ` · ${done.architects_created} architect card(s) added` : ""}
                 {done.leads_filled_from_walk_ins ? ` · ${done.leads_filled_from_walk_ins} lead(s) filled from their walk-in` : ""}
                 {done.architects_skipped?.length ? (
@@ -64,7 +65,7 @@ export default function DataCheck() {
                 ) : null}
               </div>
             )}
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               <Stat label="Leads with a customer card" value={`${s.leads.with_customer} / ${s.leads.total}`}
                 sub={[s.leads.linkable_now ? `${s.leads.linkable_now} can be linked now` : "all linkable ones are linked",
                   s.leads.unreadable_phone ? `${s.leads.unreadable_phone} with a phone that can't be read` : "",
@@ -73,6 +74,12 @@ export default function DataCheck() {
                 sub={s.leads.architect_linkable ? `${s.leads.architect_linkable} more can be linked` : "nothing more to link"} />
               <Stat label="Walk-ins with their architect" value={`${s.visitors.with_architect} / ${s.visitors.total}`}
                 sub={s.visitors.architect_linkable ? `${s.visitors.architect_linkable} more can be linked` : "nothing more to link"} />
+              <Stat label="Walk-ins tied to their lead" value={s.visitors.with_lead ?? 0}
+                sub={[s.visitors.lead_linkable ? `${s.visitors.lead_linkable} more can be linked` : "nothing more to link",
+                  s.visitors.lead_by_hand ? `${s.visitors.lead_by_hand} to link by hand` : ""].filter(Boolean).join(" · ")} />
+              <Stat label="Walk-ins with a contact card" value={`${s.visitors.with_contact ?? 0} / ${s.visitors.total}`}
+                sub={[s.visitors.contact_linkable ? `${s.visitors.contact_linkable} can get one now` : "all that can have one",
+                  s.visitors.contact_left ? `${s.visitors.contact_left} need fixing first` : ""].filter(Boolean).join(" · ")} />
               <Stat label="Projects with their architect" value={`${s.projects.with_architect} / ${s.projects.total}`}
                 sub={s.projects.architect_linkable ? `${s.projects.architect_linkable} more can be linked` : "nothing more to link"} />
             </div>
@@ -135,6 +142,24 @@ export default function DataCheck() {
               {data.visitor_gaps.map((g) => (
                 <Row key={g.id} left={<>{g.name} <span className="text-xs text-[var(--ink-3)]">{g.phone || "no phone"}</span></>}
                   right={<Why g={g} />} />
+              ))}
+            </Section>
+
+            <Section title={`Walk-ins that can't get a contact card (${(data.contact_gaps || []).length})`}
+              empty="Every walk-in has, or can get, its contact card."
+              note="Open the walk-in and add the missing name or number (or pick the architect); its card is made when you save.">
+              {(data.contact_gaps || []).map((g) => (
+                <Row key={g.id} left={<>{g.name || "(no name)"} <span className="text-xs text-[var(--ink-3)]">{g.phone || "no phone"} · {fmtDate(g.date)}</span></>}
+                  right={<span className="text-[var(--ink-3)]" data-testid={`contact-gap-${g.id}`}>{g.why}</span>} />
+              ))}
+            </Section>
+
+            <Section title={`Walk-ins to tie to a lead by hand (${(data.walk_in_lead_unsure || []).length})`}
+              empty="Every walk-in on a lead's number is tied to it."
+              note="The number is on several walk-ins or several leads, the lead is closed, or their divisions differ, so which goes with which is left to you: open the walk-in and Convert, which joins the open lead.">
+              {(data.walk_in_lead_unsure || []).map((u) => (
+                <Row key={u.phone} left={<><span className="font-mono">{u.phone}</span> <span className="text-xs text-[var(--ink-3)]">walk-ins: {u.walk_ins.map((w) => `${w.name} (${fmtDate(w.date)})`).join(", ")}</span></>}
+                  right={<span data-testid={`walk-in-unsure-${u.phone}`}>leads: {u.leads.map((l) => `${l.name} (${fmtDate(l.date)})`).join(", ")}</span>} />
               ))}
             </Section>
 

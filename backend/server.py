@@ -23194,7 +23194,13 @@ async def go_live_preview(files: List[UploadFile] = File(...), include_hr: bool 
 @api.get("/admin/data-check")
 async def admin_data_check(user: dict = Depends(require_admin)):
     """What is linked and what is not, with samples. Reads only."""
-    return await data_check.report(db, user)
+    return await data_check.report(db, user, await _lead_open_check(user))
+
+
+async def _lead_open_check(user: dict):
+    """stage -> is the lead still open, by the company's lead workflow (as Convert decides it)."""
+    stages, _enforced = await workflow_for("lead", user)
+    return lambda stage: _lead_stage_open(stage, stages)
 
 
 class DataCheckFix(BaseModel):
@@ -23204,10 +23210,17 @@ class DataCheckFix(BaseModel):
 @api.post("/admin/data-check/fix")
 async def admin_data_check_fix(payload: DataCheckFix, user: dict = Depends(require_admin)):
     """Fill the empty links (never overwrites one); returns what was done and the report afterwards."""
-    done = await data_check.fix(db, user, payload.create_architects)
-    n = done["architects_created"] + sum(done["customer_links"].values()) + sum(done["architect_links"].values()) + done["leads_filled_from_walk_ins"]
+    lead_open = await _lead_open_check(user)
+    done = await data_check.fix(db, user, payload.create_architects, lead_open)
+    # Contact cards last, so a walk-in just tied to a customer shares the customer's card (docs/CONTACTS.md "Walk-ins").
+    cards = await _contacts_link_existing(user)
+    done["contacts"] = {"contact cards made": cards.get("created", 0),
+                        "customers / architects given their card": cards.get("linked", 0),
+                        "walk-ins given a contact card": cards.get("visitors_linked", 0)}
+    n = (done["architects_created"] + sum(done["customer_links"].values()) + sum(done["architect_links"].values())
+         + done["leads_filled_from_walk_ins"] + sum(done["walk_in_links"].values()) + sum(done["contacts"].values()))
     await _audit("data_check_fix", user, f"Data check: {n} change(s) — {done}")
-    return {"done": done, "report": await data_check.report(db, user)}
+    return {"done": done, "report": await data_check.report(db, user, lead_open)}
 
 
 # ── Staff import: the Employee Data sheet -> staff profiles and Roles (staff_import.py, docs/STAFF_IMPORT.md) ──
