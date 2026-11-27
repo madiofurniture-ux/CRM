@@ -381,7 +381,7 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `material_receipts` MR-YYMM-NNN, one per vendor invoice, PDF kept in Documents, undo while still on the shelf); lines → stock
   Receipts with `batch` / `unit_cost`, topped-up items at average landing cost. Use on a project = Issue with `project_use`
   (+ Return to bring back), at average cost; its net cost (`material_stock.used_cost`) is in project costing (`stock_material`),
-  Deal P&L (`material_cost`) and the Project P&L report — not the Company P&L. `po_reader` reads Tally PDFs with stray NUL bytes
+  Deal P&L (`material_cost`) and the Project P&L report; the Company P&L counts an invoice loaded without a CRM PO as a purchase (`material_purchases`, before GST; a Tally payment naming it is `material_receipt_id`, not counted again). `po_reader` reads Tally PDFs with stray NUL bytes
   (`_scrub_pdf`), batch lines, CONT units, letterhead names. Rides `inventory` (use also with Projects edit).
 - Reorder levels (`docs/STOCK_REORDER.md`): items carry `reorder_level` / `reorder_qty` (None = not watched); low = on hand −
   order reservations ≤ level (`lc.low_stock`, `GET /inventory/low-stock`); Inventory "Low stock" filter + "Reorder N".

@@ -1392,6 +1392,7 @@ class CashbookEntryBase(BaseModel):
     # or vendor order are already costed there, so P&L does not count them twice.
     purchase_order_id: Optional[str] = ""
     manufacturer_order_id: Optional[str] = ""
+    material_receipt_id: Optional[str] = ""   # a partner invoice loaded on MAP Materials (costed there)
     vendor_id: Optional[str] = ""
     # Customer-side lineage, 1-1: the receipt (payments.id) this CASH_IN banks,
     # or the split payment (finance_payments.id) it was credited from.

@@ -155,7 +155,8 @@ function CompanyPnl() {
               <h3 className="font-heading font-semibold mb-3">Statement</h3>
               <dl className="text-sm">
                 <Line label="Sales (revenue)" v={st.revenue} strong />
-                <Line label="Vendor orders & POs" v={st.vendor_cost} minus />
+                <Line label="Vendor orders & POs" v={st.vendor_cost} minus
+                      note={st.material_purchases ? `incl. ${inr(st.material_purchases)} partner invoices` : null} />
                 <Line label="Project expenses" v={st.project_expenses} minus />
                 <Line label="Gross profit" v={st.gross_profit} total note={pct(st.gross_margin_pct)} />
                 <Line label="Overheads" v={st.overheads} minus />

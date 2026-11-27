@@ -11391,7 +11391,11 @@ async def company_pnl(start: str = "", end: str = "", division: str = "", mask_o
         payroll=await db.payroll_periods.find(
             tenancy.scope({"status": "Paid"}, "payroll_periods", user),
             {"_id": 0, "status": 1, "paid_at": 1, "period_end": 1, "gross_pay": 1, "bonuses": 1,
-             "employer_contributions": 1}).to_list(50000))
+             "employer_contributions": 1}).to_list(50000),
+        material_receipts=await db.material_receipts.find(
+            tenancy.scope({"status": {"$ne": "Undone"}}, "material_receipts", user),
+            {"_id": 0, "status": 1, "date": 1, "invoice_date": 1, "division": 1, "subtotal": 1,
+             "purchase_order_id": 1}).to_list(50000))
     out.update(start=s_.isoformat(), end=e_.isoformat(), division=division)
     return fl.mask_company(out) if mask_other else out
 
@@ -11914,6 +11918,18 @@ async def _po_for_bills(refs: list, user: dict) -> dict | None:
     return found[0] if len(found) == 1 else None
 
 
+async def _material_receipt_for_bills(refs: list, user: dict) -> dict | None:
+    """The one partner invoice loaded on MAP Materials without a CRM PO that a supplier payment's bill names
+    point at (docs/MATERIAL_STOCK.md): that invoice is already the cost in the Company P&L."""
+    rx = [{"$regex": f"^{re.escape(n)}$", "$options": "i"} for n in (refs or []) if n]
+    if not rx:
+        return None
+    found = await db.material_receipts.find(tenancy.scope(
+        {"$or": [{"invoice_no": r} for r in rx], "status": {"$ne": "Undone"}}, "material_receipts", user),
+        {"_id": 0, "id": 1, "vendor_id": 1, "purchase_order_id": 1}).to_list(3)
+    return found[0] if len(found) == 1 else None
+
+
 async def _ingest_money_vouchers(records: list, user: dict, counts: dict, errors: list) -> None:
     linked_books = await _tally_linked_books(user)
     linked = {name: b["id"] for name, b in linked_books.items()}
@@ -11944,12 +11960,14 @@ async def _ingest_money_vouchers(records: list, user: dict, counts: dict, errors
                 counts["skipped"] += 1
                 continue
             for mv in moves:
-                po = await _po_for_bills(mv["bill_refs"], user) if mv["type"] == "CASH_OUT" and mv["kind"] == "payment" else None
+                paying = mv["type"] == "CASH_OUT" and mv["kind"] == "payment"
+                po = await _po_for_bills(mv["bill_refs"], user) if paying else None
+                bill = await _material_receipt_for_bills(mv["bill_refs"], user) if paying and not po else None
                 transfer = mv["kind"] == "contra" or mv["party_is_wallet"] or bool(own_petty and own_petty[0] == tally.PETTY_TOPUP)
                 label = {"payment": "Payment", "receipt": "Receipt", "contra": "Transfer"}.get(mv["kind"], "Tally")
                 fields = {
                     "cashbook_id": mv["cashbook_id"], "type": mv["type"], "amount": mv["amount"],
-                    "category": "Transfer" if transfer else ("Vendor payment" if po else
+                    "category": "Transfer" if transfer else ("Vendor payment" if po or bill else
                                                             "Customer receipt" if mv["type"] == "CASH_IN" else label),
                     "payment_mode": "ONLINE" if "bank" in (linked_books[mv["ledger"]].get("tally_group") or "").lower()
                     else "OTHER",
@@ -11960,7 +11978,9 @@ async def _ingest_money_vouchers(records: list, user: dict, counts: dict, errors
                     "approved_at": f"{rec['date']}T10:00:00+05:30" if rec["date"] else "", "date": rec["date"],
                     # Transfers aren't spending; a payment against a PO is costed by the PO.
                     "pnl_exclude": transfer, "purchase_order_id": (po or {}).get("id", ""),
-                    "vendor_id": (po or {}).get("vendor_id", ""), "source": "tally", "tally_key": mv["key"],
+                    # A partner invoice loaded on MAP Materials is costed by that invoice (Company P&L).
+                    "material_receipt_id": (bill or {}).get("id", ""),
+                    "vendor_id": (po or bill or {}).get("vendor_id", ""), "source": "tally", "tally_key": mv["key"],
                     "tally_party": mv["party"], "tally_voucher_no": rec["voucher_no"]}
                 owned = tenancy.scope({"tally_key": mv["key"]}, "cashbook_entries", user)
                 if await db.cashbook_entries.find_one(owned, {"_id": 1}):

@@ -48,7 +48,8 @@ def _m(v) -> float:
 def costed_elsewhere(e: dict) -> bool:
     """A payout to a vendor against a PO or vendor order: that document is
     already the cost, so the cash leaving the wallet is not counted again."""
-    return bool(e.get("manufacturer_order_id") or e.get("purchase_order_id") or e.get("pnl_exclude"))
+    return bool(e.get("manufacturer_order_id") or e.get("purchase_order_id") or e.get("material_receipt_id")
+                or e.get("pnl_exclude"))
 
 
 def entry_cost(entries: Iterable[dict]) -> tuple[float, float]:
@@ -233,11 +234,14 @@ def _in(d: Optional[date], start: date, end: date) -> bool:
 
 def company_pnl(*, sales: list, pos: list, mos: list, entries: list, petty: list, payouts: list,
                 book_project: dict, projects: dict, start: date, end: date, division: str = "",
-                payroll: list = ()) -> dict:
+                payroll: list = (), material_receipts: list = ()) -> dict:
     """Revenue (sales orders by date), direct cost (vendor orders/POs by date,
     project expenses by date), overheads (spend not tied to a project), and
     incentives, for [start, end]. `book_project` maps cashbook id -> project id;
-    `projects` maps project id -> project (for division)."""
+    `projects` maps project id -> project (for division). `material_receipts` are partner invoices loaded
+    on MAP Materials (docs/MATERIAL_STOCK.md): one loaded without a CRM PO is a purchase in its own right,
+    counted at its value before GST on the invoice date; one linked to a PO is left to the PO, and an
+    undone one is not counted."""
     def div_ok(doc_div: str) -> bool:
         return not division or lc.norm_division(doc_div) == division
 
@@ -271,6 +275,18 @@ def company_pnl(*, sales: list, pos: list, mos: list, entries: list, petty: list
             vendor += v
             add(d, "vendor_cost", v)
             by_division[lc.norm_division(m.get("division"))]["vendor_cost"] += v
+
+    material_purchases = 0.0
+    for r in material_receipts:
+        d = lc.parse_date(r.get("invoice_date") or r.get("date"))
+        if (r.get("status", "Received") == "Undone" or r.get("purchase_order_id")
+                or not _in(d, start, end) or not div_ok(r.get("division"))):
+            continue
+        v = _m(r.get("subtotal"))
+        material_purchases += v
+        vendor += v
+        add(d, "vendor_cost", v)
+        by_division[lc.norm_division(r.get("division"))]["vendor_cost"] += v
 
     project_exp = overheads = 0.0
     overhead_by_cat: dict[str, float] = defaultdict(float)
@@ -358,6 +374,7 @@ def company_pnl(*, sales: list, pos: list, mos: list, entries: list, petty: list
     return {
         "statement": {
             "revenue": round(revenue, 2), "vendor_cost": round(vendor, 2),
+            "material_purchases": round(material_purchases, 2),      # part of vendor_cost
             "project_expenses": round(project_exp, 2), "gross_profit": round(gross, 2),
             "gross_margin_pct": _pct(gross, revenue),
             "overheads": round(overheads, 2), "salaries": round(salaries, 2),

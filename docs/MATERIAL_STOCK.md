@@ -51,8 +51,13 @@ The net cost (issued − brought back, `material_stock.used_cost`) is charged to
   "Stock material used" step in the chain (only when there is some);
 - **Project P&L report** (`csv_engine.compute_project_pnl`): added to `material_cost`, also as `stock_material_cost`.
 
-The **Company P&L is unchanged**: it counts purchases (POs) when they are made, not when material is used. A partner
-invoice loaded here without a PO in the CRM is therefore not in the Company P&L yet.
+The **Company P&L** counts purchases when they are made, not when material is used:
+- an invoice loaded **without a CRM PO** is a purchase in its own right: its value before GST goes into "Vendor orders &
+  POs" on the invoice date, in its division (`statement.material_purchases` shows how much of that line it is);
+- an invoice linked to a PO is left to the PO (the PO is the cost), and an undone invoice is not counted;
+- paying for it is not counted again: a Tally payment whose bill reference is the invoice number is recorded as a
+  Vendor payment against it (`cashbook_entries.material_receipt_id`, `_material_receipt_for_bills`), which the P&L
+  leaves out. A payment typed into a CRM wallet by hand should be ticked "not spending" (`pnl_exclude`).
 
 Don't charge the same material twice: material bought on a PO **linked to the project** is already that project's
 vendor cost; record use from stock only for material bought into general stock.
