@@ -115,6 +115,7 @@ const RecordChain = lazy(() => import("@/pages/RecordChain"));
 const Service = lazy(() => import("@/pages/Service"));
 const Catalogues = lazy(() => import("@/pages/Catalogues"));
 const StockCatalogue = lazy(() => import("@/pages/StockCatalogue"));
+const BrochureRebrand = lazy(() => import("@/pages/BrochureRebrand"));
 const VendorBrochures = lazy(() => import("@/pages/VendorBrochures"));
 const VirtualCatalogue = lazy(() => import("@/pages/VirtualCatalogue"));
 const ArchitectStudio = lazy(() => import("@/pages/ArchitectStudio"));
@@ -256,6 +257,7 @@ function App() {
           <Route path="/projects/:id" element={<ProtectedRoute page="projects"><Layout><ProjectPage /></Layout></ProtectedRoute>} />
           <Route path="/catalogues" element={<ProtectedRoute page="quotes"><Layout><Catalogues /></Layout></ProtectedRoute>} />
           <Route path="/catalogues/stock" element={<ProtectedRoute page="inventory"><Layout><StockCatalogue /></Layout></ProtectedRoute>} />
+          <Route path="/catalogues/rebrand" element={<ProtectedRoute page="quotes"><Layout><BrochureRebrand /></Layout></ProtectedRoute>} />
           <Route path="/architect-studio" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><ArchitectStudio /></Layout></ProtectedRoute>} />
           <Route path="/architect-studio/boards" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><Moodboards /></Layout></ProtectedRoute>} />
           <Route path="/architect-studio/boards/:id" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><Moodboards /></Layout></ProtectedRoute>} />

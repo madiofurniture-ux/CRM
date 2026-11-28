@@ -1,0 +1,93 @@
+# Rebrand a partner brochure
+
+Partners who make products for MADIO send finished brochures with their own
+name, logo and contact details on them. For MAP, Heuristic Formulations print
+their brochures as **Aarka Paints** (for example *Silcol*, 20 pages, 30 MB).
+MADIO shares the same pages with customers and architects, but as MAP's own:
+
+- the partner's name is reworded ("Aarka Primer" → "MAP Primer");
+- their addresses, phone numbers, e-mails, websites, social handles and
+  "Write to us at:" style labels come out;
+- their logos and the social icons beside their contacts come out, and the
+  division's logo goes where their logo was;
+- the division's own contact details go where theirs were;
+- "subject to Mumbai Jurisdiction" becomes the company's own city.
+
+**Catalogues → Rebrand a partner brochure** (`/catalogues/rebrand`,
+`pages/BrochureRebrand.jsx`). Rides the documents grant, like every
+catalogue.
+
+## The steps
+
+1. **Upload** the PDF, pick the division and type the partner's names
+   ("Aarka Paints, Aarka, Heuristic Formulations") and what their name becomes
+   ("MAP"). The names are remembered per division, so the next brochure from
+   the same partner starts with them.
+2. **Review** page by page. The page is shown with what will change:
+   red comes out, amber is reworded, green gets the logo, blue is a cover you
+   drew. Beside it:
+   - every changed line, with Keep / Reword / Take out and the new wording;
+   - *Show all text* to take out or reword anything else;
+   - the page's small pictures (logos, icons) to tick out or keep;
+   - "Our logo where theirs was" (dark or white) and "Our contact details
+     where theirs were" (editable lines; from the division's quotation
+     preset: name, address, phone, e-mail, website);
+   - *Leave this page out*;
+   - links to websites and e-mail (taken out by default).
+3. **Cover something in a photo.** Words printed inside a photo (Aarka's logo
+   on the bucket, "AARKA PAINTS" engraved on the trowel) are part of the
+   picture and can't be read. Press *Cover something in a photo* and drag a
+   box over it. The cover is made in the browser from the page itself:
+   *Fill from around it* (default: blends the colours at the box's edges,
+   so a mark on a plain label disappears), *Blur*, or a *Flat colour*. A cover
+   can carry the logo too (the bucket's label gets the MAP logo).
+4. **Make rebranded PDF**, then flip to *Rebranded* to check every page. The
+   report lists anything that still reads like the partner (their names, an
+   e-mail or a website left in the text) with a link to the page.
+5. **Save catalogue**: title, type, who it's for. It becomes a normal
+   catalogue (`origin: "rebranded"`), shared with the usual links. The
+   partner's own PDF is deleted once its rebranded copy is saved, and the
+   logos taken out are remembered (by their bytes) so their next brochure has
+   them ticked already ("Seen before").
+
+## How it works
+
+`backend/brochure_rebrand.py` (pypdf, reportlab, Pillow; pure functions) and
+the "Brochure rebrand" block in `server.py`:
+
+| Route | |
+|---|---|
+| `GET /catalogues/rebrand/defaults?division=` | remembered names, the division's contact lines, whether it has a logo |
+| `POST /catalogues/rebrand` (multipart) | reads the PDF: every text run, picture and suggested change; keeps the PDF privately (`brochure_rebrands`) |
+| `GET /catalogues/rebrand/{id}/file?which=original\|result` | the PDF for the viewer |
+| `POST /catalogues/rebrand/{id}/build` | makes the rebranded PDF from the reviewer's choices |
+| `POST /catalogues/rebrand/{id}/save` | publishes it as a catalogue (or the next version of one) |
+
+- **The PDF is edited, not redrawn.** Pictures, layout and fonts stay. Text
+  is found in each page's drawing instructions (and the forms it places);
+  each text-showing instruction is a *run*. A reworded run is written back in
+  its own font when that font (usually a subset) holds the letters, else
+  letter by letter from another subset of the same face in the PDF, else in
+  the same face from `backend/assets/fonts/brochure/` (Poppins, SIL OFL, the
+  face Aarka uses), else Helvetica. A run taken out leaves its width behind,
+  so the rest of the line doesn't move. Colour and opacity follow the run.
+- **Logos** suggested: see-through pictures under 5 % of the page on the first
+  and last page, small icons beside the partner's contacts, and anything
+  remembered from their earlier brochures. Where a logo cluster is removed
+  the division's logo (`quote_pdf.logo_path`, the division preset's `logo`;
+  white version made by `recolor`) is drawn in its box, white when the logo
+  it replaces was light, widened about its centre when the old mark was a
+  square icon.
+- **Hidden traces** removed: document info and XMP metadata, editors'
+  private data (`/PieceInfo`), the tagged-text tree (which repeats the
+  words), outlines, JavaScript / embedded files, and links to websites and
+  e-mail (the link objects are emptied too).
+- One brochure is read or made at a time (`_REBRAND_TURN`): a 30 MB PDF is
+  heavy for the 512 MB server. Aarka's Silcol (20 pages, 30 MB) reads in
+  under a second and is made in about half a second.
+- Rebrands left for 14 days are deleted with their files the next time
+  someone uploads a brochure.
+
+Limits: PDFs up to 50 MB and 80 pages. Scanned brochures (one picture per
+page) have no text to rework: use covers. Text drawn as outlines (shapes,
+not text) can't be read either: cover it.
