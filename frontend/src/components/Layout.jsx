@@ -4,7 +4,8 @@ import ErrorBoundary from "@/components/ErrorBoundary";
 import LightAppShell from "@/components/light/LightAppShell";
 import LightningShell from "@/components/lightning/LightningShell";
 import ModernShell from "@/components/modern/ModernShell";
-import { IS_LIGHT_THEME, IS_LIGHTNING, IS_MODERN } from "@/lib/featureFlags";
+import { IS_LIGHT_THEME } from "@/lib/featureFlags";
+import { useShell } from "@/lib/menuLayout";
 
 const IS_STAGING = process.env.REACT_APP_ENV === "staging";
 
@@ -14,6 +15,7 @@ export default function Layout({ children }) {
   // different screen clears a caught error instead of stranding the user on
   // the fallback panel.
   const { pathname } = useLocation();
+  const shell = useShell();
   const page = <ErrorBoundary key={pathname}>{children}</ErrorBoundary>;
   const stagingBanner = IS_STAGING && (
     <div className="bg-amber-500 text-white text-center text-xs font-bold py-1 tracking-wider" data-testid="staging-banner">
@@ -21,7 +23,7 @@ export default function Layout({ children }) {
     </div>
   );
 
-  if (IS_MODERN) {
+  if (shell === "modern") {
     return (
       <>
         {stagingBanner}
@@ -30,7 +32,7 @@ export default function Layout({ children }) {
     );
   }
 
-  if (IS_LIGHTNING) {
+  if (shell === "lightning") {
     return (
       <>
         {stagingBanner}

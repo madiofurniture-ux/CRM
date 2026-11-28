@@ -204,6 +204,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Brochures); the others are reached from the strip under the page header (`components/SectionTabs.jsx`, mounted on each
   page of a group) and keep the tab lit. Sales is ten tabs; a new page in a group needs the strip mounted on it.
   See `docs/NAVIGATION.md`.
+  Each person can switch Top (Lightning) / Left (modern) in the account menu: `lib/menuLayout.js` `useShell()` replaces the
+  build-time `IS_LIGHTNING` / `IS_MODERN` checks, saved as `users.ui_prefs.menu_layout` (`PUT /me/preferences`) + a browser copy.
   `=sidebar` the older one. `Topbar` renders each page's header.
 - Master data lists: `PICKLISTS` in server.py (lead sources, project types,
   task categories, service types, architect types, D&W opening types /
