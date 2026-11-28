@@ -46,3 +46,15 @@ test("the account's saved choice wins once the profile loads; an account with no
   expect(getMenuLayout()).toBe("top");
   expect(api.put).not.toHaveBeenCalled();                      // reading never writes
 });
+
+test("a baseplate build keeps its own layout whatever the choice", () => {
+  jest.isolateModules(() => {
+    const prev = process.env.REACT_APP_UI_THEME;
+    process.env.REACT_APP_UI_THEME = "baseplate";
+    const m = require("@/lib/menuLayout");
+    expect(m.MENU_SWITCHABLE).toBe(false);
+    expect(m.shellFor("left")).toBe("baseplate");
+    expect(m.shellFor("top")).toBe("baseplate");
+    if (prev === undefined) delete process.env.REACT_APP_UI_THEME; else process.env.REACT_APP_UI_THEME = prev;
+  });
+});

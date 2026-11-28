@@ -35,8 +35,9 @@ const snapshot = () => current;
 
 export const getMenuLayout = () => current;
 
-/** The shell this person's pages render in: "lightning", "modern", or the build's own when it can't be switched. */
+/** The shell this person's pages render in: "lightning", "modern", the build's own sidebar, or "baseplate". */
 export function shellFor(layout) {
+  if (!IS_LIGHT_THEME) return "baseplate";          // the older dark-header layout, never a light shell
   if (!MENU_SWITCHABLE) return UI_SHELL;
   return layout === "left" ? "modern" : "lightning";
 }

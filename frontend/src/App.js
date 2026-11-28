@@ -14,7 +14,7 @@ import Layout from "@/components/Layout";
 import GlobalLoader from "@/components/GlobalLoader";
 import { GuideProvider, isSalesPerson, useGuide } from "@/components/guide/GuideProvider";
 import { LostReasonProvider } from "@/components/LostReasonDialog";
-import { UI_THEME } from "@/lib/featureFlags";
+import { UI_THEME, UI_SHELL } from "@/lib/featureFlags";
 import { MenuLayoutSync } from "@/components/MenuLayoutSwitch";
 import { useShell } from "@/lib/menuLayout";
 
@@ -183,7 +183,7 @@ function App() {
   // (lib/menuLayout.js), so data-ui-shell is set again whenever they switch.
   const shell = useShell();
   useEffect(() => { document.documentElement.setAttribute("data-ui-theme", UI_THEME); }, []);
-  useEffect(() => { document.documentElement.setAttribute("data-ui-shell", shell); }, [shell]);
+  useEffect(() => { document.documentElement.setAttribute("data-ui-shell", shell === "baseplate" ? UI_SHELL : shell); }, [shell]);
 
   return (
     <AuthProvider>
