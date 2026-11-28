@@ -29,7 +29,7 @@ const SORT = { rfq_no: { first: "desc" }, date: { first: "desc" }, respond_by: {
  * opens a new request for that quotation or lead (the quotation and lead pages link here). */
 export default function Procurement() {
   const nav = useNavigate();
-  const { canDo } = useAuth();
+  const { canDo, canSeeCost } = useAuth();
   const canCreate = canDo("vendor-orders", "create");
   const [params, setParams] = useSearchParams();
   const [rows, setRows] = useState([]);
@@ -71,6 +71,10 @@ export default function Procurement() {
         <p className="text-sm text-[var(--ink-2)] max-w-3xl">
           Ask vendors to quote, compare what comes back, and choose one. Only the chosen quote becomes a{" "}
           <Link to="/manufacturer-orders" className="text-[var(--color-primary)] hover:underline">vendor order</Link>; the others stay on the request as Lost, Expired or Declined.
+        {canSeeCost && (
+            <> Doors &amp; Windows rate cards from manufacturers are under{" "}
+              <Link to="/procurement/price-lists" className="text-[var(--color-primary)] hover:underline" data-testid="procurement-price-lists">Manufacturer price lists</Link>.</>
+          )}
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex gap-1 overflow-x-auto max-w-full bg-[var(--surface-2)] rounded-lg p-0.5" role="tablist" aria-label="List views">

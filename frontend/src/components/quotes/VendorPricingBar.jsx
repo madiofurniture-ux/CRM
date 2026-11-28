@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import api, { formatApiError } from "@/lib/api";
 import { inrFull } from "@/lib/format";
 import { toast } from "sonner";
-import { FileSpreadsheet, Truck } from "lucide-react";
+import { FileSpreadsheet, Table2, Truck } from "lucide-react";
 import VendorEstimateDialog, { inRange } from "@/components/quotes/VendorEstimateDialog";
 
 /** Doors & Windows, for people who can see landing prices: the quotation's markup over the vendor's rates
@@ -16,6 +16,11 @@ export default function VendorPricingBar({ quoteId, costing, preset, onChanged }
   const [dialog, setDialog] = useState(false);
   const [vendorQuotes, setVendorQuotes] = useState([]);
   useEffect(() => { setValue(current === "" || current == null ? "" : String(current)); }, [current]);
+  const [priceLists, setPriceLists] = useState([]);
+  useEffect(() => {
+    api.get(`/quotes/${quoteId}/price-lists`, { skipCache: true })
+      .then(({ data }) => setPriceLists(Array.isArray(data) ? data : [])).catch(() => setPriceLists([]));
+  }, [quoteId, costing]);
   useEffect(() => {
     api.get(`/quotes/${quoteId}/vendor-quotes`, { skipCache: true })
       .then(({ data }) => setVendorQuotes(Array.isArray(data) ? data : [])).catch(() => setVendorQuotes([]));
@@ -44,6 +49,25 @@ export default function VendorPricingBar({ quoteId, costing, preset, onChanged }
     finally { setBusy(false); }
   };
 
+  // A manufacturer's price list (docs/DW_PRICE_LISTS.md): each opening takes the MFG rate of the row that fits it.
+  const applyPriceList = async (pl, replace = false) => {
+    if (!replace && !window.confirm(`Price the openings from ${pl.vendor}'s price list of ${pl.price_date}? Lines that already have an MFG rate keep theirs.`)) return;
+    setBusy(true);
+    try {
+      const { data } = await api.post(`/quotes/${quoteId}/vendor-costs/from-price-list`, { price_list_id: pl.id, replace });
+      const kept = (data.missed || []).filter((m) => m.reason === "Already has an MFG rate");
+      const notFit = (data.missed || []).filter((m) => m.reason !== "Already has an MFG rate");
+      toast.success(`${data.lines_costed} of ${data.lines} lines priced from ${pl.vendor}'s price list`);
+      if (notFit.length) toast.warning(`${notFit.length} line${notFit.length === 1 ? "" : "s"} not priced: ${notFit.slice(0, 3).map((m) => `${m.description} (${m.reason})`).join("; ")}`);
+      onChanged?.();
+      if (!replace && kept.length && window.confirm(`${kept.length} line${kept.length === 1 ? " has" : "s have"} an MFG rate already. Replace ${kept.length === 1 ? "it" : "them"} from this price list too?`)) {
+        setBusy(false);
+        await applyPriceList(pl, true);
+      }
+    } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't use that price list"); }
+    finally { setBusy(false); }
+  };
+
   const estimates = costing?.estimates || [];
   return (
     <div className="bg-[var(--warn-soft)]/40 border border-[var(--warn)]/40 rounded-2xl p-3 text-sm flex flex-wrap items-center gap-x-4 gap-y-2" data-testid="vendor-pricing">
@@ -69,6 +93,12 @@ export default function VendorPricingBar({ quoteId, costing, preset, onChanged }
         <button key={vq.response_id} type="button" className="btn-ghost text-sm disabled:opacity-60" disabled={busy} onClick={() => applyVendorQuote(vq)}
                 title={`${vq.rfq_no} · ${inrFull(vq.amount)} before GST · prices ${vq.lines_priced} line(s)`} data-testid={`quote-use-vendor-quote-${vq.response_id}`}>
           <Truck size={14} /> Use {vq.vendor}'s quote{vq.chosen ? " (chosen)" : ""}
+        </button>
+      ))}
+      {priceLists.map((pl) => (
+        <button key={pl.id} type="button" className="btn-ghost text-sm disabled:opacity-60" disabled={busy} onClick={() => applyPriceList(pl)}
+                title={`Price list of ${pl.price_date} · ${pl.row_count} rates · fits ${pl.lines_fit} line(s)`} data-testid={`quote-use-price-list-${pl.id}`}>
+          <Table2 size={14} /> Price from {pl.vendor}'s price list
         </button>
       ))}
       <button type="button" className="btn-primary text-sm" onClick={() => setDialog(true)} disabled={busy} data-testid="quote-vendor-estimate">
