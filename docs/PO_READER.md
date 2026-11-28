@@ -112,7 +112,8 @@ A spreadsheet is read on the server; nothing leaves it. The busiest sheet of the
 The vendor is matched against this company's Vendors only, in this order:
 
 1. The GSTIN on the document, when a vendor record carries the same `gstin`. Our own GSTIN (Business Settings) is
-   skipped, because it is the bill-to.
+   skipped, because it is the bill-to. A vendor's GSTIN is typed in Master Data → Vendors & Applicators (stored
+   upper case without spaces, and hidden together with the supplier's name from people who can't see supplier names).
 2. Otherwise, the longest vendor name printed in the document, so "Sunrise Woodcraft" wins over "Sunrise".
 
 When neither matches, the vendor is left blank and the note asks the person to pick one.

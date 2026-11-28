@@ -3711,6 +3711,7 @@ def redact_vendor(item: dict, user: dict) -> dict:
         return item                       # applicators work on site with the team: their name is shown
     item = dict(item)
     item.pop("name", None)
+    item.pop("gstin", None)               # the GSTIN names the supplier just as well
     return item
 
 

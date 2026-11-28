@@ -1,4 +1,5 @@
 """Pydantic models for MADIO CRM."""
+import re
 from pydantic import AliasChoices, BaseModel, Field, ConfigDict, field_validator, model_validator, ValidationInfo
 from typing import List, Literal, Optional, Any
 from datetime import datetime, timezone
@@ -597,7 +598,13 @@ class VendorBase(BaseModel):
     division: Optional[str] = ""              # "" = any division
     phone: Optional[str] = ""
     contact_person: Optional[str] = ""
+    gstin: Optional[str] = Field("", max_length=20)   # matches the vendor's own documents (read vendor document)
     active: bool = True
+
+    @field_validator("gstin", mode="before")
+    @classmethod
+    def _clean_gstin(cls, v):
+        return re.sub(r"\s+", "", str(v or "")).upper()
 
 
 class VendorCreate(VendorBase):

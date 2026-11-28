@@ -398,6 +398,17 @@ def test_project_partner_applicator_for_map_supplier_otherwise():
     run(go())
 
 
+def test_vendor_keeps_its_gstin_and_hides_it_with_the_name():
+    async def go():
+        from models import VendorCreate
+        sup = await create_vendor(VendorCreate(name="Heuristic Formulations", vendor_type="Manufacturer", division="MAP",
+                                               gstin=" 27aagfh5872h1z3 "), user=ADMIN)
+        assert sup["gstin"] == "27AAGFH5872H1Z3"
+        row = {v["code"]: v for v in await list_vendors(user=REP)}[sup["code"]]
+        assert "gstin" not in row and "name" not in row          # a supplier's GSTIN names it as well
+    run(go())
+
+
 def test_quantity_price_breaks_and_landing_price_permission():
     import lifecycle as lc
     from models import InventoryCreate, QuoteLineCreate

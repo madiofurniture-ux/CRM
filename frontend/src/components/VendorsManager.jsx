@@ -13,7 +13,7 @@ export default function VendorsManager() {
   const [rows, setRows] = useState(null);
   const [fType, setFType] = useState("All");
   const [q, setQ] = useState("");
-  const [adding, setAdding] = useState({ name: "", vendor_type: "Applicator", division: "MAP", phone: "", contact_person: "" });
+  const [adding, setAdding] = useState({ name: "", vendor_type: "Applicator", division: "MAP", phone: "", contact_person: "", gstin: "" });
   const [busy, setBusy] = useState(false);
 
   const load = () => api.get("/vendors", { skipCache: true }).then(({ data }) => setRows(data || [])).catch(() => setRows([]));
@@ -21,7 +21,7 @@ export default function VendorsManager() {
 
   const shown = useMemo(() => (rows || []).filter((v) =>
     (fType === "All" || (v.vendor_type || "Supplier") === fType) &&
-    (!q || [v.name, v.code, v.phone, v.contact_person].some((x) => String(x || "").toLowerCase().includes(q.toLowerCase())))
+    (!q || [v.name, v.code, v.phone, v.contact_person, v.gstin].some((x) => String(x || "").toLowerCase().includes(q.toLowerCase())))
   ).sort((a, b) => String(a.name || a.code).localeCompare(String(b.name || b.code))), [rows, fType, q]);
 
   const save = async (v, patch) => {
@@ -36,7 +36,7 @@ export default function VendorsManager() {
     try {
       const { data } = await api.post("/vendors", { ...adding, name: adding.name.trim() });
       setRows((list) => [data, ...(list || [])]);
-      setAdding((a) => ({ ...a, name: "", phone: "", contact_person: "" }));
+      setAdding((a) => ({ ...a, name: "", phone: "", contact_person: "", gstin: "" }));
       toast.success(`${data.vendor_type} ${data.code} added`);
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't add"); }
     finally { setBusy(false); }
@@ -49,7 +49,7 @@ export default function VendorsManager() {
         <h3 className="font-heading font-semibold">Vendors &amp; Applicators</h3>
         <p className="text-xs text-[var(--ink-3)]">Applicators paint MAP projects; Suppliers and Manufacturers supply Furniture and Doors &amp; Windows. Projects pick from this list.</p>
       </div>
-      <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-end">
+      <div className="grid grid-cols-2 sm:grid-cols-7 gap-2 items-end">
         <input className={`${cell} col-span-2`} placeholder="Name *" value={adding.name} onChange={(e) => setAdding({ ...adding, name: e.target.value })} data-testid="vendor-new-name" />
         <select className={cell} value={adding.vendor_type} onChange={(e) => setAdding({ ...adding, vendor_type: e.target.value, division: e.target.value === "Applicator" ? "MAP" : adding.division })} data-testid="vendor-new-type">
           {VENDOR_TYPES.map((t) => <option key={t}>{t}</option>)}
@@ -59,10 +59,11 @@ export default function VendorsManager() {
           {divisions.map((d) => <option key={d.id} value={d.slug}>{d.slug}</option>)}
         </select>
         <input className={cell} placeholder="Phone" value={adding.phone} onChange={(e) => setAdding({ ...adding, phone: e.target.value })} />
+        <input className={cell} placeholder="GSTIN" value={adding.gstin} onChange={(e) => setAdding({ ...adding, gstin: e.target.value.toUpperCase() })} data-testid="vendor-new-gstin" />
         <button className="btn-primary justify-center disabled:opacity-60" onClick={add} disabled={busy} data-testid="vendor-add">Add</button>
       </div>
       <div className="flex flex-wrap gap-2">
-        <input className={`${cell} w-56`} placeholder="Search name, code, phone…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input className={`${cell} w-56`} placeholder="Search name, code, phone, GSTIN…" value={q} onChange={(e) => setQ(e.target.value)} />
         <select className={cell} value={fType} onChange={(e) => setFType(e.target.value)}>
           <option>All</option>
           {VENDOR_TYPES.map((t) => <option key={t}>{t}</option>)}
@@ -83,6 +84,11 @@ export default function VendorsManager() {
                 {divisions.map((d) => <option key={d.id} value={d.slug}>{d.slug}</option>)}
               </select>
               <span className="text-xs text-[var(--ink-3)] w-28 truncate">{v.phone}</span>
+              {v.name && (
+                <input className={`${cell} w-44 font-mono text-xs`} placeholder="GSTIN" defaultValue={v.gstin || ""} aria-label="GSTIN"
+                  title="Matches this vendor's invoices and documents automatically"
+                  onBlur={(e) => { const g = e.target.value.replace(/\s+/g, "").toUpperCase(); if (g !== (v.gstin || "")) save(v, { gstin: g }); }} />
+              )}
             </div>
           ))}
           {!shown.length && <div className="text-sm text-[var(--ink-3)] py-4 text-center">No vendors match.</div>}
