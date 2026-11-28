@@ -41,14 +41,34 @@ catalogue.
    *Fill from around it* (default: blends the colours at the box's edges,
    so a mark on a plain label disappears), *Blur*, or a *Flat colour*. A cover
    can carry the logo too (the bucket's label gets the MAP logo).
-4. **Make rebranded PDF**, then flip to *Rebranded* to check every page. The
+   Their logo printed inside a photo gets ours: a cover can carry the logo,
+   turned to follow the surface (*Turn*, e.g. −15° along a trowel) and
+   printed lighter (*Strength*, for an engraving). Covers are remembered by
+   the photo they sit on: when the same photo comes in the partner's next
+   brochure, the same cover is there already ("Seen before"; its fill is
+   made again from that page).
+4. **Our look** (beside every page): the brochure is given the look of the
+   division's own catalogues (for MAP: Cimento, Marmarino, Oyester):
+   - *Our cover* in place of theirs: one of the brochure's own photos, full
+     page, our logo in white at the top left, the product's name large in a
+     handwritten script and a line under it in capitals (both guessed from
+     their cover, both editable). Pick the photo from the brochure's photos.
+   - *Our back cover* in place of their last page: a brand colour (slate,
+     cocoa, umber, charcoal, olive, taupe), a photo framed on it, and along
+     the bottom our logo | a QR code to the website | the phone numbers (in a
+     light tint of the colour), address and website (editable lines).
+   - *Our small logo at the top of the pages*: grey on light pages, white on
+     dark photos, only where nothing else is printed (per page on/off).
+   Every logo of theirs gets ours, small ones too: a sideways icon on a spine
+   gets a sideways logo, as long as room allows without touching text.
+5. **Make rebranded PDF**, then flip to *Rebranded* to check every page. The
    report lists anything that still reads like the partner (their names, an
    e-mail or a website left in the text) with a link to the page.
-5. **Save catalogue**: title, type, who it's for. It becomes a normal
+6. **Save catalogue**: title, type, who it's for. It becomes a normal
    catalogue (`origin: "rebranded"`), shared with the usual links. The
    partner's own PDF is deleted once its rebranded copy is saved, and the
    logos taken out are remembered (by their bytes) so their next brochure has
-   them ticked already ("Seen before").
+   them ticked already ("Seen before"), and so are the covers (by the photo).
 
 ## How it works
 
@@ -78,6 +98,25 @@ the "Brochure rebrand" block in `server.py`:
   white version made by `recolor`) is drawn in its box, white when the logo
   it replaces was light, widened about its centre when the old mark was a
   square icon.
+- **Our look** is `backend/brochure_look.py`: `suggest` (photos ≥ a quarter
+  of a page as choices, title / subtitle from the cover's largest upright
+  text, page-logo spots checked against text and small pictures, tone from
+  the photo under them) and `apply` (new pages drawing the brochure's own
+  photo by reference, not re-encoded, plus a reportlab layer: logo, script
+  title, shade, QR code). Their cover / last page are dropped when ours
+  replace them. Fonts: free look-alikes of MAP's own (Amsi Pro is paid):
+  Barlow Semi Condensed and Sacramento (SIL OFL) in `backend/assets/fonts/map/`.
+  Colours `PALETTE`, sampled from MAP's catalogues.
+- **Logo spots**: `_logo_spot` widens our logo along their mark (up to 3.5
+  times), centred or from either end, never over text that stays or a picture
+  drawn over theirs, 12 pt from the page edge; `_beside_angle` turns it when
+  the text beside runs up or down the page.
+- **Remembered covers**: settings `brochure_rebrand.covers` [{hash of the
+  photo, rel box on it, mode, logo, angle, opacity}] (last 300), stored from
+  the build report on save; `remembered_covers` puts them back. A cover with
+  no fill picture from the screen is healed / blurred on the server from the
+  photo itself (`_photo_patch`, the photo decoded at a reduced scale); heal
+  adds the border's own grain (also in `lib/patches.js`).
 - **Hidden traces** removed: document info and XMP metadata, editors'
   private data (`/PieceInfo`), the tagged-text tree (which repeats the
   words), outlines, JavaScript / embedded files, and links to websites and

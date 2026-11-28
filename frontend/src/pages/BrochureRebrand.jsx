@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { ArrowLeft, Eraser, Eye, FileText, Loader2, Save, Square, Trash2, Upload, Wand2 } from "lucide-react";
+import { ArrowLeft, Eraser, Eye, FileText, Loader2, Palette, Save, Square, Trash2, Upload, Wand2 } from "lucide-react";
 import Topbar from "@/components/Topbar";
 import SectionTabs from "@/components/SectionTabs";
 import PicklistSelect from "@/components/PicklistSelect";
@@ -9,6 +9,7 @@ import { useTenantConfig } from "@/context/TenantConfigContext";
 import api, { formatApiError } from "@/lib/api";
 import { loadPdfJs } from "@/lib/pdfjs";
 import { healPatch, blurPatch, edgeColour } from "@/lib/patches";
+import { resultOrder } from "@/lib/rebrandPages";
 
 const field = "w-full px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-sm";
 const WHY = { contact: "Contact", name: "Partner name", jurisdiction: "Jurisdiction", logo: "Logo", remembered: "Seen before" };
@@ -38,6 +39,7 @@ export default function BrochureRebrand() {
   const [save, setSave] = useState({ title: "", kind: "Brochure", audience: "external", notes: "" });
   const [saving, setSaving] = useState(false);
   const [showAll, setShowAll] = useState(false);
+  const [look, setLook] = useState(null);        // our cover, back cover and page marks (see LookPanel)
 
   useEffect(() => {
     let live = true;
@@ -70,7 +72,12 @@ export default function BrochureRebrand() {
         p.images.forEach((x) => { im[x.id] = !!x.remove; });
         p.blocks.forEach((b) => bl.push({ ...b, page: p.n }));
       });
-      setRuns(r); setImages(im); setBlocks(bl); setBoxes([]); setDrop([]); setPage(0); setView("original"); setBuilt(null);
+      const seen = (data.boxes || []).map((b, i) => ({ ...b, id: `r${i}`, mode: b.mode === "flat" ? "fill" : b.mode }));
+      const lk = { ...(data.look || {}) };
+      delete lk.pictures;
+      delete lk.palette;
+      setRuns(r); setImages(im); setBlocks(bl); setBoxes(seen); setDrop([]); setPage(0); setView("original"); setBuilt(null);
+      setLook(data.look ? lk : null);
       setSave((s) => ({ ...s, title: s.title || form.file.name.replace(/\.pdf$/i, "").replace(/[_-]+/g, " ") }));
       const s = data.summary;
       toast.success(`${s.text_changes} text changes and ${s.pictures_out} pictures found across ${s.pages} pages`);
@@ -85,7 +92,9 @@ export default function BrochureRebrand() {
     title: save.title,
     runs, images, links, drop_pages: drop,
     blocks: blocks.map((b) => ({ ...b, lines: b.kind === "contact" ? (b.lines || []) : undefined })),
-    boxes: boxes.map(({ page: p, box, fill, patch, logo }) => ({ page: p, box, fill, patch, logo })),
+    boxes: boxes.map(({ page: p, box, fill, patch, logo, mode, picture, angle, opacity }) => (
+      { page: p, box, fill, patch, logo, mode: mode === "fill" ? "flat" : mode, picture, angle, opacity })),
+    look: look || undefined,
   });
 
   const build = async () => {
@@ -119,6 +128,7 @@ export default function BrochureRebrand() {
 
   const changed = () => setBuilt((b) => (b ? { ...b, stale: true } : b));
   const p = job?.pages?.[page];
+  const order = useMemo(() => resultOrder(job?.pages?.length || 0, drop, look), [job, drop, look]);
 
   return (
     <>
@@ -186,16 +196,25 @@ export default function BrochureRebrand() {
                   <Upload size={14} /> Another brochure</button>
               </div>
               <PageStrip count={job.pages.length} page={page} setPage={setPage} drop={drop} />
+              {view === "original" && look && ((page === 0 && look.cover?.on && look.cover?.replace) ||
+                (page === job.pages.length - 1 && look.back?.on && look.back?.replace)) && (
+                <p className="text-xs rounded-lg bg-[var(--color-surface-2,#f4f4f5)] px-3 py-2" data-testid="rebrand-replaced-note">
+                  Our {page === 0 ? "cover" : "back cover"} takes this page's place (see "Our look"). Make the PDF to see it.</p>
+              )}
               {view === "original" ? (
                 <PageEditor key={`o-${job.id}`} job={job} page={p} runs={runs} setRuns={(f) => { setRuns(f); changed(); }}
                             images={images} setImages={(f) => { setImages(f); changed(); }} blocks={blocks}
-                            boxes={boxes} setBoxes={(f) => { setBoxes(f); changed(); }} showAll={showAll} />
+                            boxes={boxes} setBoxes={(f) => { setBoxes(f); changed(); }} showAll={showAll} look={look} />
               ) : (
-                <ResultView key={`r-${built?.nonce}`} jobId={job.id} page={page} drop={drop} />
+                <ResultView key={`r-${built?.nonce}`} jobId={job.id} page={page} order={order} />
               )}
             </div>
             <aside className="space-y-3 text-sm">
-              {view === "result" && built && <Report built={built} drop={drop} setPage={setPage} />}
+              {view === "result" && built && <Report built={built} order={order} setPage={setPage} />}
+              {view === "original" && look && (
+                <LookPanel look={look} setLook={(f) => { setLook(f); changed(); }} pictures={job.look?.pictures || []}
+                           palette={job.look?.palette || {}} page={page} last={job.pages.length - 1} />
+              )}
               {view === "original" && p && (
                 <PagePanel page={p} runs={runs} setRuns={(f) => { setRuns(f); changed(); }} images={images}
                            setImages={(f) => { setImages(f); changed(); }} blocks={blocks}
@@ -315,13 +334,21 @@ function PageCanvas({ doc, n, onDraw, children, onPointer }) {
 
 const PATCH_MODES = [["heal", "Fill from around it"], ["blur", "Blur"], ["fill", "Flat colour"]];
 
-function PageEditor({ job, page, runs, setRuns, images, setImages, blocks, boxes, setBoxes, showAll }) {
+function PageEditor({ job, page, runs, setRuns, images, setImages, blocks, boxes, setBoxes, showAll, look }) {
   const { doc, error } = usePdf(`/catalogues/rebrand/${job.id}/file?which=original`);
   const drawn = useRef({ canvas: null, px: 1 });
   const drag = useRef(null);
   const [draft, setDraft] = useState(null);
   const [cover, setCover] = useState(false);
-  const onDraw = useCallback((c, px) => { drawn.current = { canvas: c, px }; }, []);
+  const [tick, setTick] = useState(0);
+  const onDraw = useCallback((c, px) => { drawn.current = { canvas: c, px }; setTick((t) => t + 1); }, []);
+  // Covers remembered from the partner's earlier brochures come without a picture: make it from this page.
+  useEffect(() => {
+    if (!tick || !page) return;
+    const missing = boxes.filter((b) => b.page === page.n && !b.patch && (b.mode === "heal" || b.mode === "blur"));
+    if (!missing.length || !drawn.current.canvas) return;
+    setBoxes((list) => list.map((b) => (missing.includes(b) ? { ...b, ...makePatch(drawn.current, b.box, page.height, b.mode) } : b)));
+  }, [tick]); // eslint-disable-line react-hooks/exhaustive-deps
   if (error) return <p className="text-sm text-[var(--color-danger)]">{error}</p>;
   if (!doc || !page) return <div className="py-16 text-center text-[var(--color-text-muted)]"><Loader2 className="animate-spin inline" size={18} /> Opening the brochure…</div>;
   const H = page.height;
@@ -383,7 +410,11 @@ function PageEditor({ job, page, runs, setRuns, images, setImages, blocks, boxes
                       onClick={() => setImages((m) => ({ ...m, [im.id]: !m[im.id] }))} />
             ))}
             {blocks.filter((b) => b.page === page.n && b.kind === "logo" && b.on).map((b) => (
-              <div key={b.id} className="absolute pointer-events-none" style={{ ...toBox(b.box, s), border: "2px dashed #16a34a" }} />
+              <div key={b.id} className="absolute pointer-events-none" style={{ ...toBox(b.spot || b.box, s), border: "2px dashed #16a34a" }} />
+            ))}
+            {look?.marks?.on && (look.marks.pages || []).filter((m) => m.page === page.n && m.on).map((m) => (
+              <div key={`m${m.page}`} title="Our small logo" className="absolute pointer-events-none"
+                   style={{ ...toBox(m.box, s), border: "2px dashed #16a34a" }} />
             ))}
             {pageBoxes.map((b) => (
               <div key={b.id} className="absolute pointer-events-none" style={{ ...toBox(b.box, s), border: "2px solid #2563eb", background: b.patch ? `center / 100% 100% no-repeat url(${b.patch})` : b.fill }} />
@@ -419,6 +450,18 @@ function PageEditor({ job, page, runs, setRuns, images, setImages, blocks, boxes
                 <option value="dark">Our logo (dark)</option>
                 <option value="light">Our logo (white)</option>
               </select>
+              {b.logo && (
+                <>
+                  <label className="inline-flex items-center gap-1 text-xs">Turn
+                    <input type="number" min={-90} max={90} step={1} value={b.angle || 0} aria-label="Turn the logo (degrees)"
+                           className="w-14 px-1 py-0.5 rounded border border-[var(--color-border)]"
+                           onChange={(e) => setBoxes((list) => list.map((x) => (x.id === b.id ? { ...x, angle: Number(e.target.value) || 0 } : x)))} />°</label>
+                  <label className="inline-flex items-center gap-1 text-xs">Strength
+                    <input type="range" min={20} max={100} step={5} value={Math.round((b.opacity ?? 1) * 100)} aria-label="How strong the logo prints"
+                           onChange={(e) => setBoxes((list) => list.map((x) => (x.id === b.id ? { ...x, opacity: Number(e.target.value) / 100 } : x)))} /></label>
+                </>
+              )}
+              {b.remembered && <span className="text-[10px] uppercase tracking-wide text-[var(--color-text-muted)]">Seen before</span>}
               <button type="button" className="ml-auto text-[var(--color-danger)]" aria-label="Remove cover"
                       onClick={() => setBoxes((list) => list.filter((x) => x.id !== b.id))}><Trash2 size={14} /></button>
             </div>
@@ -526,20 +569,16 @@ function PagePanel({ page, runs, setRuns, images, setImages, blocks, setBlocks, 
   );
 }
 
-function ResultView({ jobId, page, drop }) {
+function ResultView({ jobId, page, order }) {
   const { doc, error } = usePdf(`/catalogues/rebrand/${jobId}/file?which=result`);
-  const kept = useMemo(() => {
-    let k = page;
-    for (const d of drop) if (d < page) k -= 1;
-    return drop.includes(page) ? -1 : k;
-  }, [page, drop]);
+  const kept = order.indexOf(page);
   if (error) return <p className="text-sm text-[var(--color-danger)]">{error}</p>;
   if (!doc) return <div className="py-16 text-center text-[var(--color-text-muted)]"><Loader2 className="animate-spin inline" size={18} /> Opening the rebranded PDF…</div>;
   if (kept < 0) return <p className="py-16 text-center text-sm text-[var(--color-text-muted)]">This page is left out.</p>;
   return <PageCanvas doc={doc} n={kept} />;
 }
 
-function Report({ built, drop, setPage }) {
+function Report({ built, order, setPage }) {
   const r = built.report || {};
   const left = r.remaining || [];
   return (
@@ -549,13 +588,16 @@ function Report({ built, drop, setPage }) {
         <li>{r.replaced || 0} reworded in the brochure's own font{r.redrawn ? `, ${r.redrawn} redrawn in a plain font` : ""}</li>
         <li>{r.removed || 0} lines taken out · {r.pictures_out || 0} pictures taken out</li>
         <li>{r.boxes || 0} covers · {r.links_out || 0} links taken out · {(built.size_bytes / 1048576).toFixed(1)} MB</li>
+        {(r.look?.cover || r.look?.back || r.page_marks) ? (
+          <li>Our look: {[r.look?.cover && "cover", r.look?.back && "back cover", r.page_marks && `logo on ${r.page_marks} pages`].filter(Boolean).join(" · ")}</li>
+        ) : null}
       </ul>
       {left.length > 0 ? (
         <div className="text-xs">
           <div className="font-medium text-[var(--color-warning,#b45309)]">Still look like the partner's:</div>
           <ul className="space-y-0.5">
             {left.map((x, i) => {
-              const orig = original(x.page, drop);
+              const orig = typeof order[x.page] === "number" ? order[x.page] : x.page;
               return <li key={i}><button type="button" className="underline" onClick={() => setPage(orig)}>Page {orig + 1}</button>: {x.text}</li>;
             })}
           </ul>
@@ -566,13 +608,81 @@ function Report({ built, drop, setPage }) {
   );
 }
 
-/** The original page number of a page in the made PDF (pages left out shift the rest). */
-function original(n, drop) {
-  let k = 0;
-  let seen = -1;
-  for (; ; k += 1) {
-    if (!drop.includes(k)) seen += 1;
-    if (seen === n) return k;
-    if (k > 999) return n;
-  }
+const PICK = "rounded-md border-2 overflow-hidden aspect-[3/4] bg-[var(--color-surface-2,#f4f4f5)]";
+
+/** Our cover, back cover and the small logo on the pages in between, in the style of the division's own
+ * catalogues (docs/BROCHURE_REBRAND.md "Our look"). */
+function LookPanel({ look, setLook, pictures, palette, page, last }) {
+  const set = (part, patch) => setLook((l) => ({ ...l, [part]: { ...l[part], ...patch } }));
+  const marks = look.marks || { on: false, pages: [] };
+  const mark = (marks.pages || []).find((m) => m.page === page);
+  const Pictures = ({ part }) => (
+    <div className="grid grid-cols-4 gap-1">
+      {pictures.map((pic) => (
+        <button key={pic.id} type="button" onClick={() => set(part, { picture: pic.id })} title={`Photo on page ${pic.page + 1}`}
+                className={`${PICK} ${look[part]?.picture === pic.id ? "border-[var(--color-primary)]" : "border-transparent"}`}>
+          <img src={pic.thumb} alt={`Page ${pic.page + 1}`} className="w-full h-full object-cover" />
+        </button>
+      ))}
+    </div>
+  );
+  return (
+    <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 space-y-3" data-testid="rebrand-look">
+      <div className="font-semibold inline-flex items-center gap-1"><Palette size={14} /> Our look</div>
+      <p className="text-xs text-[var(--color-text-muted)]">As our own catalogues: our cover and back cover in place of theirs, and our small logo on the pages between.</p>
+      <div className="space-y-2">
+        <label className="flex items-center gap-2 font-medium">
+          <input type="checkbox" checked={!!look.cover?.on} onChange={(e) => set("cover", { on: e.target.checked })} data-testid="rebrand-look-cover" />
+          Our cover (in place of theirs)</label>
+        {look.cover?.on && (
+          <>
+            <Pictures part="cover" />
+            <input className={field} value={look.cover.title || ""} maxLength={40} placeholder="Product name" aria-label="Product name on the cover"
+                   onChange={(e) => set("cover", { title: e.target.value })} />
+            <input className={field} value={look.cover.subtitle || ""} maxLength={70} placeholder="Line under it" aria-label="Line under the name"
+                   onChange={(e) => set("cover", { subtitle: e.target.value })} />
+          </>
+        )}
+      </div>
+      <div className="space-y-2">
+        <label className="flex items-center gap-2 font-medium">
+          <input type="checkbox" checked={!!look.back?.on} onChange={(e) => set("back", { on: e.target.checked })} data-testid="rebrand-look-back" />
+          Our back cover (in place of their last page)</label>
+        {look.back?.on && (
+          <>
+            <Pictures part="back" />
+            <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Back cover colour">
+              {Object.entries(palette).map(([name, hex]) => (
+                <button key={name} type="button" role="radio" aria-checked={look.back.color === name} title={name}
+                        onClick={() => set("back", { color: name })}
+                        className={`w-7 h-7 rounded-full border-2 ${look.back.color === name ? "border-[var(--color-primary)]" : "border-white"}`}
+                        style={{ background: hex }} />
+              ))}
+            </div>
+            <textarea className={field} rows={3} value={(look.back.lines || []).join("\n")} aria-label="Contact lines on the back cover"
+                      onChange={(e) => set("back", { lines: e.target.value.split("\n") })} placeholder="Phone&#10;Address&#10;Website" />
+            <input className={field} value={look.back.link || ""} placeholder="Website for the QR code" aria-label="Website for the QR code"
+                   onChange={(e) => set("back", { link: e.target.value })} />
+          </>
+        )}
+      </div>
+      <div className="space-y-1">
+        <label className="flex items-center gap-2 font-medium">
+          <input type="checkbox" checked={!!marks.on} onChange={(e) => set("marks", { on: e.target.checked })} />
+          Our small logo at the top of the pages</label>
+        {marks.on && mark && page !== 0 && page !== last && (
+          <label className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={!!mark.on}
+                   onChange={(e) => set("marks", { pages: marks.pages.map((m) => (m.page === page ? { ...m, on: e.target.checked } : m)) })} />
+            On page {page + 1}
+            <select className="ml-auto px-1 py-0.5 rounded border border-[var(--color-border)]" value={mark.tone} aria-label="Logo colour on this page"
+                    onChange={(e) => set("marks", { pages: marks.pages.map((m) => (m.page === page ? { ...m, tone: e.target.value } : m)) })}>
+              <option value="grey">Grey</option>
+              <option value="light">White</option>
+            </select>
+          </label>
+        )}
+      </div>
+    </div>
+  );
 }

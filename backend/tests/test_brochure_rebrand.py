@@ -239,3 +239,107 @@ def test_another_company_cant_see_a_rebrand_and_bad_files_are_refused():
         run(server.rebrand_read(division="MAP", terms="", file=_upload(), user=ADMIN))
     with pytest.raises(HTTPException):
         run(server.rebrand_save(job["id"], {"title": "Not made yet"}, user=ADMIN))
+
+
+# ── Our look (docs/BROCHURE_REBRAND.md "Our look") and logos everywhere ────────────────────────────────────────────
+
+def _page_photos(pdf: bytes, n: int) -> list:
+    from pypdf import PdfReader
+    res = PdfReader(io.BytesIO(pdf)).pages[n].get("/Resources") or {}
+    return list((res.get("/XObject") or {}).keys())
+
+
+def test_our_cover_back_cover_and_page_logo_replace_theirs():
+    data = brochure()
+    plan = br.analyse(data, TERMS, "MAP", COMPANY)
+    look = plan["look"]
+    assert look["cover"]["on"] and look["cover"]["title"] == "Silcol" and look["cover"]["picture"]
+    assert look["back"]["on"] and look["back"]["lines"][0] == "040-3520 9199"
+    assert look["pictures"] and look["pictures"][0]["thumb"].startswith("data:image/jpeg")
+    assert "slate" in look["palette"]
+    # The page between gets our small logo where nothing is printed.
+    assert [m["page"] for m in look["marks"]["pages"] if m["on"]] == [1]
+    dec = _decisions(plan)
+    dec["look"] = {k: v for k, v in look.items() if k not in ("pictures", "palette")}
+    dec["look"]["back"]["link"] = "www.madio.in"
+    logo = _logo_png((30, 30, 30, 255))
+    pdf, report = br.build(data, dec, {"dark": logo, "light": br.recolor(logo)}, title="MAP Silcol",
+                           known_terms=plan["terms"])
+    from pypdf import PdfReader
+    reader = PdfReader(io.BytesIO(pdf))
+    assert len(reader.pages) == 3                       # their cover and back page replaced, not added to
+    assert report["look"] == {"cover": True, "back": True} and report["page_marks"] == 1
+    assert "/MapPhoto" in _page_photos(pdf, 0) and "/MapPhoto" in _page_photos(pdf, 2)
+    first, last = reader.pages[0].extract_text(), reader.pages[2].extract_text()
+    assert "Silcol" in first and "040-3520 9199" in last and "CONNECT" in last     # the QR code to our site
+    assert report["remaining"] == []                    # our own website isn't flagged as the partner's
+    assert b"aarka" not in pdf.lower() and "MAP Silcol is a premium texture paint." in _text(pdf)
+
+
+def test_without_our_look_the_brochure_keeps_its_own_cover():
+    data = brochure()
+    plan = br.analyse(data, TERMS, "MAP", COMPANY)
+    dec = _decisions(plan)
+    dec["look"] = {"cover": {**plan["look"]["cover"], "on": False}, "back": {**plan["look"]["back"], "on": False},
+                   "marks": {"on": False, "pages": []}}
+    pdf, report = br.build(data, dec, {"dark": _logo_png()}, title="t")
+    assert "look" not in report and "/MapPhoto" not in _page_photos(pdf, 0)
+    assert "Silcol" in _text(pdf)
+
+
+def test_with_no_logo_their_cover_and_back_page_stay():
+    data = brochure()
+    plan = br.analyse(data, TERMS, "MAP", COMPANY)
+    dec = _decisions(plan)
+    dec["look"] = {k: v for k, v in plan["look"].items() if k not in ("pictures", "palette")}
+    dec["look"]["marks"] = {"on": False, "pages": []}
+    from pypdf import PdfReader
+    pdf, report = br.build(data, dec, {}, title="t")
+    assert len(PdfReader(io.BytesIO(pdf)).pages) == 3 and "look" not in report     # nothing taken away unreplaced
+
+
+def test_a_small_sideways_mark_gets_a_sideways_logo_clear_of_the_text():
+    runs = [{"page": 0, "action": "keep", "text": "A Tactile Experience", "angle": 90,
+             "bbox": [24, 500, 40, 770]}]
+    box = [22, 782, 43, 802]
+    assert br._beside_angle(box, runs) == 90
+    spot = br._logo_spot(box, (595, 842), [r["bbox"] for r in runs], 3.0, 90)
+    assert spot[0] == 22 and spot[2] == 43                  # as wide as their mark
+    assert spot[3] - spot[1] > 40 and spot[1] >= 770 and spot[3] <= 830   # longer, away from the text, off the edge
+    # Upright, with room either side: centred on their mark.
+    spot = br._logo_spot([100, 100, 120, 120], (595, 842), [], 3.0, 0)
+    assert spot == [80.0, 100, 140.0, 120]
+
+
+def test_a_cover_on_a_photo_is_remembered_for_the_partners_next_brochure():
+    data = brochure()
+    plan = br.analyse(data, TERMS, "MAP", COMPANY)
+    photo = next(im for im in plan["pages"][0]["images"] if im["why"] == "")
+    dec = _decisions(plan)
+    dec["boxes"] = [{"page": 0, "box": [200, 500, 300, 560], "mode": "heal", "fill": "", "patch": "",
+                     "picture": photo["id"], "logo": "dark", "angle": -15, "opacity": 0.5}]
+    pdf, report = br.build(data, dec, {"dark": _logo_png()}, title="t")
+    assert report["boxes"] == 1
+    (mem,) = report["covers"]
+    assert mem["hash"] == photo["hash"] and mem["mode"] == "heal" and mem["angle"] == -15 and mem["logo"] == "dark"
+    again = br.analyse(data, TERMS, "MAP", COMPANY, covers=[mem])
+    (box,) = again["boxes"]
+    assert box["page"] == 0 and box["remembered"] and box["patch"] == "" and box["picture"] == photo["id"]
+    assert [round(v) for v in box["box"]] == [200, 500, 300, 560]
+    # The heal is made from the photo itself when the screen sent none: a plain photo stays plain.
+    from PIL import Image
+    healed = br.heal_pixels(Image.new("RGB", (6, 6), (120, 110, 100)))
+    assert healed.getpixel((3, 3)) == (120, 110, 100)
+
+
+def test_saving_remembers_the_covers():
+    job = run(server.rebrand_read(division="MAP", terms=TERMS, replacement="MAP", file=_upload(), user=ADMIN))
+    photo = next(im for im in job["pages"][0]["images"] if im["why"] == "")
+    dec = {**_decisions(job), "title": "MAP Silcol",
+           "boxes": [{"page": 0, "box": [200, 500, 300, 560], "mode": "blur", "picture": photo["id"], "logo": ""}]}
+    run(server.rebrand_build(job["id"], dec, user=ADMIN))
+    run(server.rebrand_save(job["id"], {"title": "MAP Silcol", "kind": "", "audience": "external"}, user=ADMIN))
+    again = run(server.rebrand_read(division="MAP", terms=TERMS, replacement="MAP", file=_upload(), user=ADMIN))
+    assert [b["mode"] for b in again["boxes"]] == ["blur"]
+    other = run(server.rebrand_read(division="MAP", terms=TERMS, replacement="MAP", file=_upload(), user=OTHER))
+    assert other["boxes"] == []                          # another company's covers stay theirs
