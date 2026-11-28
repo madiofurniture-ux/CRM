@@ -45,6 +45,7 @@ import api_budget
 import operations as ops
 import catalogues as catx
 import catalogue_pdf
+import catalogue_pptx
 import studio
 import studio_catalogue as sc
 import stock_catalogue as stkcat
@@ -21392,7 +21393,7 @@ async def delete_catalogue(cat_id: str, user: dict = Depends(require_admin)):
     # A file uploaded (or made) here goes with it; a linked SharePoint file is
     # the team's own and is never touched.
     if c.get("source") == "upload":
-        for url in (c["file_url"], c.get("kit_url")):
+        for url in (c["file_url"], c.get("kit_url"), c.get("pptx_url")):
             if not url:
                 continue
             try:
@@ -22414,6 +22415,31 @@ async def virtual_render_kit(payload: dict, user: dict = Depends(get_current_use
         "Cache-Control": "private, no-store"})
 
 
+async def _catalogue_pptx_copy(content: dict, tid: str, file_name: str) -> dict:
+    """The same catalogue as a PowerPoint deck (catalogue_pptx.render), stored beside the PDF. A deck that can't be
+    made never stops the PDF: the catalogue is then published without one."""
+    try:
+        deck = await asyncio.to_thread(lambda: catalogue_pptx.render(**content))
+        url = await asyncio.to_thread(storage.save, tid, "catalogues",
+                                      storage.safe_filename(file_name[:-4] + ".pptx", new_id()), deck)
+    except Exception as e:                      # making or saving it: the PDF is published either way
+        logger.warning(f"Catalogue PowerPoint failed: {e}")
+        return {"pptx_url": "", "pptx_size": 0}
+    return {"pptx_url": url, "pptx_size": len(deck)}
+
+
+@api.get("/catalogues/{cat_id}/pptx")
+async def catalogue_pptx_file(cat_id: str, user: dict = Depends(get_current_user)):
+    """The PowerPoint copy of a catalogue made here (stock & incoming or Virtual Catalogue): the same pages as its
+    PDF, made at the same time. Older ones have none until they are made again."""
+    await _require_permission("documents", "view", user)
+    c = await _catalogue_or_404(cat_id, user)
+    if not c.get("pptx_url"):
+        raise HTTPException(status_code=404, detail="This catalogue has no PowerPoint copy yet: use Make again to get one")
+    name = re.sub(r"\.pdf$", "", c.get("file_name") or mockups.slug(c.get("title") or "catalogue")) + ".pptx"
+    return await _stored_file_response(c["pptx_url"], name, catalogue_pptx.MIME, download=True)
+
+
 def _catalogue_intro(opts: dict, preset: dict, office: dict, division: str, stock: bool) -> str:
     """The "About <company>" page: what staff typed (an empty text leaves the page out), else the company's
     default introduction for the division."""
@@ -22464,18 +22490,19 @@ async def _make_madio_catalogue(opts: dict, previous: dict, user: dict) -> dict:
     subtitle = re.sub(r"\s+", " ", str(opts.get("subtitle") or "")).strip()[:120]
     note = str(opts.get("note") or "").strip()[:600]
     intro = _catalogue_intro(opts, preset, office, brand_div, stock=False)
-    pdf = await asyncio.to_thread(
-        catalogue_pdf.render, title=meta["title"], subtitle=subtitle, items=[
+    content = dict(title=meta["title"], subtitle=subtitle, items=[
             {"code": v.get("sku", ""), "name": v.get("name", ""), "subtitle": v.get("subtitle", ""),
              "category": v.get("category", ""), "features": v.get("features") or [],
              "description": v.get("description", ""), "price": v.get("mrp") or 0, "unit": v.get("unit") or "",
              "images": v.get("images") or []} for v in items],
         preset=preset, tenant_id=tid, office=office, show_prices=show_prices,
         valid_from=meta.get("valid_from", ""), note=note, layout=layout, intro=intro)
+    pdf = await asyncio.to_thread(lambda: catalogue_pdf.render(**content))
     file_name = f"{mockups.slug(meta['title'])}.pdf"
     kit_url, kit_size = "", 0
     try:
         file_url = await asyncio.to_thread(storage.save, tid, "catalogues", storage.safe_filename(file_name, new_id()), pdf)
+        pptx = await _catalogue_pptx_copy(content, tid, file_name)
         if opts.get("render_kit"):
             kit_items = await _kit_items([v["id"] for v in items][:mockups.MAX_KIT_ITEMS], user)
             if kit_items:
@@ -22490,7 +22517,7 @@ async def _make_madio_catalogue(opts: dict, previous: dict, user: dict) -> dict:
               "size_bytes": len(pdf), "sharepoint_web_url": ""}
     extra = {"origin": "generated", "item_ids": [v["id"] for v in items], "show_prices": show_prices, "layout": layout,
              "subtitle": subtitle, "note": note, "render_kit": bool(opts.get("render_kit")),
-             "kit_url": kit_url, "kit_size": kit_size, "item_count": len(items), "intro": intro}
+             "kit_url": kit_url, "kit_size": kit_size, "item_count": len(items), "intro": intro, **pptx}
     return await _publish_catalogue(meta, source, previous, user, extra)
 
 
@@ -22643,16 +22670,17 @@ async def _make_stock_catalogue(opts: dict, previous: dict, user: dict) -> dict:
     n = stkcat.counts(rows)
     count_line = " · ".join(x for x in (f"{n['stock']} in stock" if n["stock"] else "",
                                         f"{n['incoming']} arriving" if n["incoming"] else ""))
-    pdf = await asyncio.to_thread(
-        catalogue_pdf.render, title=meta["title"], subtitle=subtitle, items=[
+    content = dict(title=meta["title"], subtitle=subtitle, items=[
             {"code": r["sku"], "name": r["name"], "subtitle": "", "category": r["category"], "features": r["features"],
              "description": "", "price": r["price"], "unit": r["unit"], "images": pictures.get(r["key"]) or [],
              "badge": stkcat.badge(r, today, show_quantities)} for r in rows],
         preset=preset, tenant_id=tid, office=office, show_prices=show_prices, valid_from=meta["valid_from"],
         note=note, layout="products", steps=stkcat.ORDER_STEPS, count_line=count_line, intro=intro)
+    pdf = await asyncio.to_thread(lambda: catalogue_pdf.render(**content))
     file_name = f"{mockups.slug(meta['title'])}.pdf"
     try:
         file_url = await asyncio.to_thread(storage.save, tid, "catalogues", storage.safe_filename(file_name, new_id()), pdf)
+        pptx = await _catalogue_pptx_copy(content, tid, file_name)
     except storage.SharePointError as e:
         logger.warning(f"Stock catalogue save failed: {e}")
         raise _storage_save_error(e, "the catalogue")
@@ -22661,7 +22689,7 @@ async def _make_stock_catalogue(opts: dict, previous: dict, user: dict) -> dict:
     extra = {"origin": "stock", "entry_keys": [r["key"] for r in rows], "all_matching": bool(opts.get("all_matching")),
              "filters": filters, "show_prices": show_prices, "show_quantities": show_quantities, "subtitle": subtitle,
              "note": note, "item_count": len(rows), "stock_count": n["stock"], "incoming_count": n["incoming"],
-             "layout": "products", "intro": intro}
+             "layout": "products", "intro": intro, **pptx}
     return await _publish_catalogue(meta, source, previous, user, extra)
 
 

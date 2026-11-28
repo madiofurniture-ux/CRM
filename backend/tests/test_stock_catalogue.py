@@ -242,3 +242,68 @@ def test_every_product_picture_carries_the_logo_as_a_watermark():
     with_mark, without = pictures_on_product_page(True), pictures_on_product_page(False)
     assert without >= 2 and with_mark > without                       # the logo is drawn over the pictures
     assert catalogue_pdf._watermark_reader(None) is None
+
+
+def _deck_text(data: bytes) -> str:
+    from pptx import Presentation
+    out = []
+    for slide in Presentation(io.BytesIO(data)).slides:
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                out.append(shape.text_frame.text)
+    return "\n".join(out)
+
+
+def test_each_catalogue_comes_with_the_same_pages_as_a_powerpoint():
+    run(_seed())
+    cat = run(server.make_stock_catalogue({"keys": ["item:i1", "po:po1:1"], "title": "Ready & arriving"}, user=ADMIN))
+    assert cat["pptx_url"] and cat["pptx_size"] > 0
+    resp = run(server.catalogue_pptx_file(cat["id"], user=ADMIN))
+    data = resp.body if hasattr(resp, "body") else Path(resp.path).read_bytes()
+    text = _deck_text(data)
+    assert "Ready & arriving" in text and "About " in text and "In stock" in text and "Arriving by 12 Dec 2099" in text
+    assert "MF-0001" in text and "Teak Sofa" in text and "RECLINER 2516" in text and "before GST" in text
+    for secret in ("Secret Supplier", "VEN-77", "AF/26-27"):
+        assert secret not in text
+    # Made again: a fresh deck with the new version.
+    again = run(server.regenerate_madio_catalogue(cat["id"], user=ADMIN))
+    assert again["pptx_url"] and again["pptx_url"] != cat["pptx_url"]
+    # A catalogue made before decks existed says how to get one.
+    run(server.db.catalogues.update_one({"id": again["id"]}, {"$set": {"pptx_url": ""}}))
+    with pytest.raises(HTTPException) as e:
+        run(server.catalogue_pptx_file(again["id"], user=ADMIN))
+    assert e.value.status_code == 404 and "Make again" in e.value.detail
+
+
+def test_powerpoint_shade_card_and_a_broken_picture():
+    import catalogue_pptx
+    import quotation_templates
+    from pptx import Presentation
+
+    preset = quotation_templates.division_preset("madio", "MAP", {})
+    items = [{"code": f"MV-{n:04d}", "name": f"Shade {n}", "images": [_jpeg()], "price": 450, "features": ["Finish: Matt"]}
+             for n in range(8)] + [{"code": "MV-0099", "name": "No picture", "images": ["data:image/png;base64,xx"]}]
+    deck = Presentation(io.BytesIO(catalogue_pptx.render(title="Shades", items=items, preset=preset, tenant_id="madio",
+                                                         layout="swatches")))
+    assert len(deck.slides) == 1 + 2 + 1                                # cover, two grids of six, back
+    assert catalogue_pptx._picture("not a picture") is None
+
+
+def test_the_server_installs_the_powerpoint_library():
+    # Render installs requirements-prod.txt; without python-pptx every catalogue would quietly have no deck.
+    prod = (Path(__file__).resolve().parents[1] / "requirements-prod.txt").read_text().lower()
+    assert "python-pptx" in prod
+
+
+def test_a_deck_that_cant_be_saved_never_stops_the_pdf(monkeypatch):
+    run(_seed())
+    real_save = server.storage.save
+
+    def save(tid, kind, name, data):
+        if name.endswith(".pptx"):
+            raise server.storage.SharePointError("upload failed")
+        return real_save(tid, kind, name, data)
+
+    monkeypatch.setattr(server.storage, "save", save)
+    cat = run(server.make_stock_catalogue({"keys": ["item:i1"]}, user=ADMIN))
+    assert cat["status"] == "Current" and cat["pptx_url"] == "" and cat["file_url"]

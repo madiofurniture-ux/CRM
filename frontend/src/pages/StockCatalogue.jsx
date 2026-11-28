@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { BookOpen, Boxes, CheckCircle2, Layers, Loader2, Share2, Truck } from "lucide-react";
+import { BookOpen, Boxes, CheckCircle2, Download, Layers, Loader2, Presentation, Share2, Truck } from "lucide-react";
 import Topbar from "@/components/Topbar";
 import SectionTabs from "@/components/SectionTabs";
 import Modal from "@/components/products/ProductModal";
-import ShareDialog, { openCatalogueFile } from "@/components/CatalogueShare";
+import ShareDialog, { downloadPptx, openCatalogueFile } from "@/components/CatalogueShare";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, inrFull } from "@/lib/format";
@@ -202,6 +202,10 @@ function MadeDialog({ catalogue, onClose, onCatalogues }) {
         <p>{catalogue.stock_count} in stock · {catalogue.incoming_count} arriving. It's on the Catalogues page; share links always open its newest version.</p>
         <div className="flex flex-wrap gap-2">
           <button type="button" className="lx-btn inline-flex items-center gap-1" onClick={() => openCatalogueFile(catalogue)} data-testid="stockcat-open"><BookOpen size={14} /> Open PDF</button>
+          <button type="button" className="lx-btn inline-flex items-center gap-1" onClick={() => openCatalogueFile(catalogue, true)} data-testid="stockcat-pdf"><Download size={14} /> Download PDF</button>
+          {catalogue.pptx_url && (
+            <button type="button" className="lx-btn inline-flex items-center gap-1" onClick={() => downloadPptx(catalogue)} data-testid="stockcat-pptx"><Presentation size={14} /> Download PowerPoint</button>
+          )}
           {catalogue.audience === "external" && (
             <button type="button" className="lx-btn lx-btn-brand inline-flex items-center gap-1" onClick={() => setSharing(true)}><Share2 size={14} /> Share with a customer or architect</button>
           )}

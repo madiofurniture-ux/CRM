@@ -221,6 +221,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `pages/StockCatalogue.jsx`): stock free to sell (on hand − reserved) plus what is still to arrive on Issued POs
   (`backend/stock_catalogue.py`, `GET /stock-catalogue/items`, `POST /stock-catalogue`), printed by `catalogue_pdf.render`
   with In stock / Arriving by … labels; saved as a catalogue `origin: "stock"`, "Make again" follows today's stock.
+  About page (`intro`) and logo watermark on every picture; each made catalogue (stock or Virtual Catalogue) also gets a
+  PowerPoint copy (`catalogue_pptx.py`, `pptx_url`, `GET /catalogues/{id}/pptx`).
 - Vendor brochures → Virtual Catalogue (`/vendor-brochures`, `/virtual-catalogue`):
   - vendors' own brochures are catalogues with `origin: "vendor"`, always
     restricted and never shared (nav item `costOnly`);

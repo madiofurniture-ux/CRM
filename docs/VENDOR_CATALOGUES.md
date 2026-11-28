@@ -232,6 +232,9 @@ colours and division logo. It prints:
 
 Every picture carries the division logo as a faint watermark (`render(watermark=True)`).
 
+The same pages are also made as a PowerPoint deck (`backend/catalogue_pptx.py`, `pptx_url`,
+`GET /catalogues/{id}/pptx`, Catalogues card menu → Download PowerPoint); see docs/STOCK_CATALOGUE.md "PowerPoint".
+
 Only MADIO's fields are handed to it; the vendor's name, code and price never
 are.
 
