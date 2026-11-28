@@ -45,6 +45,7 @@ const ManufacturerOrders = lazy(() => import("@/pages/ManufacturerOrders"));
 const VendorOrderPage = lazy(() => import("@/pages/VendorOrderPage"));
 const Procurement = lazy(() => import("@/pages/Procurement"));
 const ProcurementRequestPage = lazy(() => import("@/pages/ProcurementRequestPage"));
+const DwPriceLists = lazy(() => import("@/pages/DwPriceLists"));
 const Tasks = lazy(() => import("@/pages/Tasks"));
 const DailyPlanner = lazy(() => import("@/pages/DailyPlanner"));
 const WorkScheduler = lazy(() => import("@/pages/WorkScheduler"));
@@ -244,6 +245,8 @@ function App() {
           <Route path="/manufacturer-orders" element={<ProtectedRoute page="manufacturer-orders"><Layout><ManufacturerOrders /></Layout></ProtectedRoute>} />
           <Route path="/manufacturer-orders/:id" element={<ProtectedRoute page="manufacturer-orders"><Layout><VendorOrderPage /></Layout></ProtectedRoute>} />
           {/* Procurement: vendor quotation requests (docs/VENDOR_RFQ.md); rides the Vendor Orders grant. */}
+          {/* Doors & Windows manufacturer price lists (docs/DW_PRICE_LISTS.md): same grant, landing-price holders. */}
+          <Route path="/procurement/price-lists" element={<ProtectedRoute page="manufacturer-orders"><Layout><DwPriceLists /></Layout></ProtectedRoute>} />
           <Route path="/procurement" element={<ProtectedRoute page="manufacturer-orders"><Layout><Procurement /></Layout></ProtectedRoute>} />
           <Route path="/procurement/:id" element={<ProtectedRoute page="manufacturer-orders"><Layout><ProcurementRequestPage /></Layout></ProtectedRoute>} />
           <Route path="/tasks" element={<ProtectedRoute page="tasks"><Layout><Tasks /></Layout></ProtectedRoute>} />

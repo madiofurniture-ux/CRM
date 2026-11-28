@@ -68,6 +68,7 @@ import tenant_cache
 import po_reader
 import material_stock
 import dw_vendor_estimate as dwest
+import dw_price_list as dwpl
 import data_check
 import visitor_lead
 import staff_import as si
@@ -16488,7 +16489,7 @@ async def _quote_preset_for(q: dict, user: dict, settings: dict | None = None) -
 
 # A quotation line's cost-side fields: the manufacturer's rate, the markup over it (rate ÷ markup = the cost) and the
 # vendor estimate it came from. Only admin, accounts and "Can see landing price" staff get them.
-QUOTE_LINE_COST_FIELDS = ("cost_rate", "markup", "estimate_id")
+QUOTE_LINE_COST_FIELDS = ("cost_rate", "markup", "estimate_id", "price_list_id")
 
 
 def _redact_quote_line(item: dict, user: dict) -> dict:
@@ -18726,6 +18727,239 @@ async def quote_costs_from_rfq(quote_id: str, body: dict, user: dict = Depends(g
     await record_activity("quote", quote_id, "vendor_costs", user, after={"lines_costed": len(costs)},
                           note=f"MFG rates taken from vendor quote {rfq.get('rfq_no') or ''}".strip())
     return {"lines_costed": len(costs), "lines": len(current)}
+
+
+# ── Doors & Windows manufacturer price lists (docs/DW_PRICE_LISTS.md) ───────
+# A manufacturer fills MADIO's template (GET /dw-price-lists/template.xlsx); the filled sheet is read and checked
+# (POST /dw-price-lists/read, nothing saved), then loaded for that vendor in one click (POST /dw-price-lists). A
+# vendor has one Current list; a new one replaces it (the old stays as Replaced). Quotations take their MFG rates
+# from it (POST /quotes/{id}/vendor-costs/from-price-list). All of it is landing-price data.
+_PRICE_LIST_PICKLISTS = ("dw_categories", "dw_series", "dw_sections", "dw_spec_glass", "dw_color_types",
+                         "dw_color_names")
+_PRICE_LIST_SUMMARY = {"_id": 0, "rows": 0}
+_PRICE_LIST_LOCKS: dict = {}     # company -> lock: loads and removals take turns
+
+
+async def _price_list_access(user: dict, action: str = "view") -> None:
+    if not _can_see_cost_prices(user):
+        raise HTTPException(status_code=403, detail="Only people who can see landing prices can work with price lists")
+    roles = await _roles_for(user)
+    if not perm.can(user, roles, "vendor-orders", action):
+        raise HTTPException(status_code=403, detail=f"Not permitted: {action} vendor-orders")
+
+
+async def _price_list_inputs(user: dict) -> tuple[dict, list]:
+    """The company's own names the template offers and the reader checks: Master Data lists and typologies."""
+    lists = await _picklists(user)
+    typologies = (await _quote_settings(user)).get("typologies") or []
+    return ({k: lists[k]["values"] for k in _PRICE_LIST_PICKLISTS if k in lists},
+            [{"code": t.get("code"), "name": t.get("name", ""), "category": t.get("category", "")}
+             for t in typologies if t.get("code")])
+
+
+def _price_list_out(doc: dict, user: dict) -> dict:
+    out = {k: v for k, v in doc.items() if k != "_id"}
+    out["vendor"] = _rfq_vendor_label(doc, user)
+    if not perm.has_special(user, "view_supplier_names"):
+        out.pop("vendor_name", None)
+        out.pop("vendor_details", None)
+    out["row_count"] = doc.get("row_count", len(doc.get("rows") or []))
+    return out
+
+
+@api.get("/dw-price-lists/template.xlsx")
+async def dw_price_list_template(user: dict = Depends(get_current_user)):
+    """The blank price-list workbook to send to a manufacturer, its dropdowns filled from Master Data."""
+    await _price_list_access(user)
+    lists, typologies = await _price_list_inputs(user)
+    tid = tenancy.tenant_of(user)
+    tenant = await db.tenants.find_one({"id": tid}, {"_id": 0, "name": 1}) or {}
+    brand = "MADIO" if tid == DEFAULT_TENANT else (tenant.get("name") or "")
+    data = await asyncio.to_thread(dwpl.template, lists, typologies, brand)
+    name = f"{(brand or 'Company').replace(' ', '-')}-Doors-Windows-Price-List-Template.xlsx"
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+async def _price_list_vendor_match(vendor: dict, user: dict) -> dict | None:
+    """The vendor a filled sheet is from: same GSTIN, else the same name (exactly one)."""
+    vendors = await db.vendors.find(tenancy.scope({}, "vendors", user),
+                                    {"_id": 0, "id": 1, "name": 1, "code": 1, "gstin": 1, "division": 1}).to_list(5000)
+    gstin = str(vendor.get("gstin") or "").upper()
+    hit = next((v for v in vendors if gstin and str(v.get("gstin") or "").upper() == gstin), None)
+    if hit:
+        return {**hit, "matched_by": "GSTIN"}
+    want = dwpl._key(vendor.get("vendor_name"))
+    named = [v for v in vendors if want and dwpl._key(v.get("name")) == want]
+    return {**named[0], "matched_by": "name"} if len(named) == 1 else None
+
+
+@api.post("/dw-price-lists/read")
+async def dw_price_list_read(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    """Read a filled price list: rows with their errors / warnings, the manufacturer's details and the vendor it
+    matches. Nothing is saved."""
+    await _price_list_access(user, "create")
+    data = await file.read(dwpl.MAX_BYTES + 1)
+    lists, typologies = await _price_list_inputs(user)
+    try:
+        out = await asyncio.to_thread(dwpl.read, data, file.filename or "", lists=lists, typologies=typologies)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    match = await _price_list_vendor_match(out["vendor"], user)
+    out["vendor_match"] = {"id": match["id"], "name": match.get("name", ""), "code": match.get("code", ""),
+                           "matched_by": match["matched_by"]} if match else None
+    if match and not perm.has_special(user, "view_supplier_names"):
+        out["vendor_match"]["name"] = ""
+    return out
+
+
+@api.post("/dw-price-lists")
+async def dw_price_list_load(body: dict, user: dict = Depends(get_current_user)):
+    """Load a read price list for a vendor: the rows without errors (each checked again here), the manufacturer's
+    terms, and the dates. The vendor's Current list becomes Replaced."""
+    await _price_list_access(user, "create")
+    vendor = await db.vendors.find_one(tenancy.scope({"id": str(body.get("vendor_id") or "")}, "vendors", user),
+                                       {"_id": 0})
+    if not vendor:
+        raise HTTPException(status_code=400, detail="Pick the vendor this price list is from")
+    sheet = body.get("price_list") or {}
+    rows = [dwpl.stored_row(r) for r in (sheet.get("rows") or [])[:dwpl.MAX_ROWS]
+            if isinstance(r, dict) and not r.get("errors")]
+    rows = [r for r in rows if r["description"] and lc.money(r["rate"]) > 0]
+    if not rows:
+        raise HTTPException(status_code=400, detail="The price list has no rows that can be loaded")
+    details = {k: str(v)[:300] for k, v in (sheet.get("vendor") or {}).items()
+               if k in {f[0] for f in dwpl.VENDOR_FIELDS} and v not in (None, "")}
+    price_date = dwpl._iso_date(body.get("price_date") or details.get("price_date")) or lc.today_iso()
+    valid_until = dwpl._iso_date(body.get("valid_until") or details.get("valid_until"))
+    if valid_until and valid_until < price_date:
+        raise HTTPException(status_code=400, detail="Valid until is before the price list date")
+    async with _tenant_turn(_PRICE_LIST_LOCKS, user):
+        current = await db.dw_price_lists.find(
+            tenancy.scope({"vendor_id": vendor["id"], "status": "Current"}, "dw_price_lists", user),
+            {"_id": 0, "id": 1}).to_list(50)
+        doc = {"id": new_id(), "vendor_id": vendor["id"], "vendor_name": vendor.get("name", ""),
+               "vendor_code": vendor.get("code", ""), "division": vendor.get("division") or "D&W",
+               "status": "Current", "price_date": price_date, "valid_until": valid_until,
+               "gst_pct": lc.money(details.get("gst_pct")) if details.get("gst_pct") else None,
+               "vendor_details": details, "file_name": str(sheet.get("file_name") or "")[:200],
+               "template": str(sheet.get("template") or "")[:40], "rows": rows, "row_count": len(rows),
+               "skipped": max(0, len(sheet.get("rows") or []) - len(rows)),
+               "replaces": [c["id"] for c in current], "created_by": user.get("name", ""),
+               "created_at": now_iso(), "updated_at": now_iso()}
+        tenancy.stamp(doc, "dw_price_lists", user)
+        await db.dw_price_lists.insert_one(dict(doc))
+        if current:
+            await db.dw_price_lists.update_many(
+                tenancy.scope({"id": {"$in": [c["id"] for c in current]}}, "dw_price_lists", user),
+                {"$set": {"status": "Replaced", "replaced_by": doc["id"], "updated_at": now_iso()}})
+    doc.pop("_id", None)
+    return _price_list_out(doc, user)
+
+
+@api.get("/dw-price-lists")
+async def dw_price_lists(status: str = "", vendor_id: str = "", user: dict = Depends(get_current_user)):
+    """The loaded price lists (without their rows), newest first; `status` Current / Replaced / Removed."""
+    await _price_list_access(user)
+    q: dict = {}
+    if status:
+        q["status"] = status
+    if vendor_id:
+        q["vendor_id"] = vendor_id
+    docs = await db.dw_price_lists.find(tenancy.scope(q, "dw_price_lists", user), _PRICE_LIST_SUMMARY) \
+        .sort(lc.list_order("dw_price_lists")).to_list(1000)
+    return [_price_list_out(d, user) for d in docs]
+
+
+async def _price_list_or_404(list_id: str, user: dict) -> dict:
+    doc = await db.dw_price_lists.find_one(tenancy.scope({"id": list_id}, "dw_price_lists", user), {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Price list not found")
+    return doc
+
+
+@api.get("/dw-price-lists/{list_id}")
+async def dw_price_list_get(list_id: str, user: dict = Depends(get_current_user)):
+    await _price_list_access(user)
+    return _price_list_out(await _price_list_or_404(list_id, user), user)
+
+
+@api.post("/dw-price-lists/{list_id}/remove")
+async def dw_price_list_remove(list_id: str, user: dict = Depends(get_current_user)):
+    """Take a loaded list out of use (kept as Removed). If it was the vendor's Current list, the one it replaced
+    becomes Current again. Quotation lines already priced from it keep their rates."""
+    await _price_list_access(user, "edit")
+    async with _tenant_turn(_PRICE_LIST_LOCKS, user):
+        doc = await _price_list_or_404(list_id, user)
+        if doc.get("status") == "Removed":
+            return {"ok": True, "restored": None}
+        await db.dw_price_lists.update_one(tenancy.scope({"id": list_id}, "dw_price_lists", user), {"$set": {
+            "status": "Removed", "removed_by": user.get("name", ""), "removed_at": now_iso(), "updated_at": now_iso()}})
+        restored = None
+        if doc.get("status") == "Current" and doc.get("replaces"):
+            prev = await db.dw_price_lists.find_one(tenancy.scope(
+                {"id": {"$in": doc["replaces"]}, "status": "Replaced"}, "dw_price_lists", user),
+                {"_id": 0, "id": 1}, sort=[("created_at", -1)])
+            if prev:
+                await db.dw_price_lists.update_one(tenancy.scope({"id": prev["id"]}, "dw_price_lists", user), {
+                    "$set": {"status": "Current", "replaced_by": None, "updated_at": now_iso()}})
+                restored = prev["id"]
+    return {"ok": True, "restored": restored}
+
+
+async def _typology_categories(user: dict) -> dict:
+    return {t.get("code"): t.get("category", "") for t in (await _quote_settings(user)).get("typologies") or []}
+
+
+@api.get("/quotes/{quote_id}/price-lists")
+async def quote_price_lists(quote_id: str, user: dict = Depends(get_current_user)):
+    """The vendors' Current price lists that can price this quotation, with how many of its lines each fits."""
+    q, preset = await _costing_quote(quote_id, user)
+    roles = await _roles_for(user)
+    if preset.get("dims") != "mm" or not perm.can(user, roles, "vendor-orders", "view"):
+        return []
+    version = int(q.get("version") or 1)
+    current = [l for l in await _quote_lines(quote_id, user) if int(l.get("version") or 1) == version]
+    cats = await _typology_categories(user)
+    out = []
+    async for doc in db.dw_price_lists.find(tenancy.scope({"status": "Current"}, "dw_price_lists", user), {"_id": 0}):
+        priced, _ = dwpl.price_lines(current, doc.get("rows") or [], cats, replace=True)
+        item = _price_list_out({k: v for k, v in doc.items() if k != "rows"}, user)
+        item["lines_fit"] = len(priced)
+        out.append(item)
+    out.sort(key=lambda x: (-x["lines_fit"], x.get("vendor") or ""))
+    return out
+
+
+@api.post("/quotes/{quote_id}/vendor-costs/from-price-list")
+async def quote_costs_from_price_list(quote_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """Price this quotation's openings from a vendor's price list: each millimetre line takes the MFG ₹/sft of the
+    row that fits its typology and specification best, and is priced at MFG × markup again. Lines that already
+    have an MFG rate keep it unless `replace`. Returns what was priced and why the others weren't."""
+    q, preset = await _costing_quote(quote_id, user)
+    if preset.get("dims") != "mm":
+        raise HTTPException(status_code=400, detail="Price lists are for Doors & Windows quotations (sizes in mm)")
+    await _price_list_access(user)
+    doc = await _price_list_or_404(str(body.get("price_list_id") or ""), user)
+    if doc.get("status") == "Removed":
+        raise HTTPException(status_code=400, detail="That price list was removed")
+    version = int(q.get("version") or 1)
+    current = [l for l in await _quote_lines(quote_id, user) if int(l.get("version") or 1) == version]
+    priced, missed = dwpl.price_lines(current, doc.get("rows") or [], await _typology_categories(user),
+                                      replace=bool(body.get("replace")))
+    costing = await _quote_costing(quote_id, user)
+    by_id = {l["id"]: l for l in current}
+    for c in priced:
+        line = {**by_id[c["line_id"]], "cost_rate": c["cost_rate"], "rate_auto": True}
+        rate = lc.markup_rate(c["cost_rate"], dwest.effective_markup(line, costing.get("markup"), preset))
+        await db.quote_lines.update_one(tenancy.scope({"id": c["line_id"]}, "quote_lines", user), {"$set": {
+            "cost_rate": c["cost_rate"], "rate_auto": True, "rate": rate, "price_list_id": doc["id"],
+            "updated_at": now_iso()}})
+    if priced:
+        await _refresh_quote_totals(quote_id, user)
+        await record_activity("quote", quote_id, "vendor_costs", user, after={"lines_costed": len(priced)},
+                              note="MFG rates taken from a vendor price list")
+    return {"lines_costed": len(priced), "lines": len(current), "missed": missed}
 
 
 # The quotation record page's side lists: just what a row shows (ContextRecords GROUPS), never a cost.

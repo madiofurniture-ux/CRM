@@ -156,6 +156,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (cost viewers) reads AlDoor's estimate .xlsx into mm lines (vendor rate = `cost_rate`), markup 1.1 – 2.0 (`preset.markup_range`)
   per quotation (`quote_costings`, `PUT /quotes/{id}/markup`) or per line (`quote_lines.markup`); line → quotation → division default;
   a Procurement vendor quote can set the MFG rates (`/quotes/{id}/vendor-costs/from-rfq`). `QUOTE_LINE_COST_FIELDS` are redacted.
+- D&W manufacturer price lists (`docs/DW_PRICE_LISTS.md`, `backend/dw_price_list.py`, `dw_price_lists`, Procurement → Manufacturer
+  price lists `/procurement/price-lists`): Excel template made from Master Data (`GET /dw-price-lists/template.xlsx`), filled sheet read
+  and checked (`/dw-price-lists/read`), loaded per vendor (one Current, older Replaced, Remove brings the previous back); the Vendor
+  pricing bar prices a quotation's openings from it (`/quotes/{id}/vendor-costs/from-price-list`, most exact row wins). Cost viewers +
+  `vendor-orders` grant.
 - Furniture quotes can print as a picture price list (`quote.print_layout =
   "pricelist"`, line `mrp` before GST beside the offer rate).
 - Connected records: every record carries `customer_id` (and `project_id`
