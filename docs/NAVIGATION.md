@@ -120,3 +120,19 @@ a sale goes, with nothing under "More":
 - Nothing was deleted: every page keeps its address, permission grant, tests and screen. The strips are in the pages, so
   they also show in the modern (sidebar) shell, whose own rows are unchanged.
 
+
+### Top or left menu, chosen by each person (2026-11-28)
+
+Each person picks their own menu in the account menu (the round initials button, top right): **Menu: Top | Left**.
+
+- **Top** (the default) is the Lightning shell: app launcher and the app's tabs along the top (`components/lightning/*`).
+- **Left** is the modern shell: the grouped left-hand menu, with a drawer and the bottom tab bar on phones (`components/modern/*`).
+
+The page changes at once, without a reload. The choice is saved on the person's account (`users.ui_prefs.menu_layout`,
+`PUT /me/preferences`, sent back with `/auth/me` and `/bootstrap`), so it follows them to every device, and a copy is kept
+in the browser (`localStorage` `madio.menuLayout`) so the page opens in the right layout straight away. An account with
+no choice gets the build's default (`REACT_APP_UI_SHELL`: top unless it says `modern`). Both menus list the same pages
+by the same access rules (`canAccess`, admin-only, landing-price-only), so switching never changes what anyone may open.
+Code: `lib/menuLayout.js` (`useShell`, `setMenuLayout`), `components/MenuLayoutSwitch.jsx` (the switch and
+`MenuLayoutSync`). A build set to `REACT_APP_UI_THEME=baseplate` or `REACT_APP_UI_SHELL=sidebar` keeps its one layout and
+shows no switch.

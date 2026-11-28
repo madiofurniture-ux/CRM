@@ -23379,6 +23379,31 @@ async def my_guide_update(payload: GuideUpdate, user: dict = Depends(get_current
     return g
 
 
+# ── Screen preferences (docs/NAVIGATION.md "Top or left menu"): each person's own choices for how the app looks,
+# kept on their user record as `ui_prefs` and sent back with their profile (/auth/me, /bootstrap). Only the
+# person themselves sets them; nothing here changes what they may open.
+UI_PREF_CHOICES = {"menu_layout": ("top", "left")}
+
+
+@api.put("/me/preferences")
+async def my_preferences_update(body: dict, user: dict = Depends(get_current_user)):
+    """Set your own screen preferences. `menu_layout`: "top" (the app's tabs along the top) or "left" (the grouped
+    left-hand menu). Unknown keys are ignored; a value outside the choices is refused."""
+    q = {"id": user["id"], "tenant_id": tenancy.tenant_of(user) or "__no_tenant__"}
+    u = await db.users.find_one(q, {"_id": 0, "ui_prefs": 1})
+    if u is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    prefs = {k: v for k, v in (u.get("ui_prefs") or {}).items() if k in UI_PREF_CHOICES}
+    for key, choices in UI_PREF_CHOICES.items():
+        if key in (body or {}):
+            value = body[key]
+            if value not in choices:
+                raise HTTPException(status_code=400, detail=f"{key} must be one of: {', '.join(choices)}")
+            prefs[key] = value
+    await db.users.update_one(q, {"$set": {"ui_prefs": prefs}})
+    return prefs
+
+
 @api.put("/presence/me")
 async def presence_set_mine(body: dict, user: dict = Depends(get_current_user)):
     """Set your own status ("in_showroom", "in_meeting", "on_site", "away") or clear it ("" / "online")."""

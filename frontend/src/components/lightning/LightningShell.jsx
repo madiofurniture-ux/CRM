@@ -10,6 +10,7 @@ import GlobalSearch from "@/components/lightning/GlobalSearch";
 import ReminderCenter from "@/components/lightning/ReminderCenter";
 import TeamPanel from "@/components/team/TeamPanel";
 import OrgSwitcher from "@/components/OrgSwitcher";
+import MenuLayoutSwitch from "@/components/MenuLayoutSwitch";
 
 // Same reversible module gating as the sidebar shell (featureFlags.js).
 const ITEM_FLAG = {
@@ -100,6 +101,7 @@ export default function LightningShell({ children }) {
                   <div className="font-semibold text-sm">{user?.name}</div>
                   <div className="text-xs text-[var(--color-text-muted)]">{tenant?.name}</div>
                 </div>
+                <MenuLayoutSwitch onDone={() => setProfile(false)} />
                 {user?.role === "admin" && (
                   <Link to="/admin/master-data" onClick={() => setProfile(false)} className="flex items-center gap-2 px-4 py-2 text-sm hover:bg-[var(--color-surface-muted)]">
                     <Settings2 size={15} /> Setup

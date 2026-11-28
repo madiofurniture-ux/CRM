@@ -1,6 +1,6 @@
 import { useState, useRef } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { IS_LIGHTNING, IS_MODERN } from "@/lib/featureFlags";
+import { useShell } from "@/lib/menuLayout";
 import { sectionLabel, sectionOf } from "@/lib/navModel";
 import { navItemForPath } from "@/lib/apps";
 import { ObjectTile } from "@/components/lightning/LightningShell";
@@ -23,6 +23,7 @@ export default function Topbar({ title, subtitle, onAdd, addLabel = "New", actio
   const { isOtherHidden, requestUnlock, relock } = usePrivacyMode();
   const nav = useNavigate();
   const { pathname } = useLocation();
+  const shell = useShell();
   const [q, setQ] = useState("");
   const [results, setResults] = useState([]);
   const [open, setOpen2] = useState(false);
@@ -81,7 +82,7 @@ export default function Topbar({ title, subtitle, onAdd, addLabel = "New", actio
 
   // Modern shell: search, reminders and the account live in the global top bar; the page gets a header
   // with a breadcrumb, its title and its own actions.
-  if (IS_MODERN) {
+  if (shell === "modern") {
     const item = navItemForPath(pathname);
     const crumb = item ? sectionLabel(sectionOf(item)) : "";
     return (
@@ -113,7 +114,7 @@ export default function Topbar({ title, subtitle, onAdd, addLabel = "New", actio
 
   // Lightning shell: search and the bell live in the global header; the page
   // gets a header card with its object's icon tile, title and actions.
-  if (IS_LIGHTNING) {
+  if (shell === "lightning") {
     const item = navItemForPath(pathname);
     const objectLabel = item && item.label !== title ? item.label : "";
     return (

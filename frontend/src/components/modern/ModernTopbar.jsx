@@ -9,6 +9,7 @@ import OrgSwitcher from "@/components/OrgSwitcher";
 import { CompanyLogo } from "@/components/BrandLogo";
 import ChangePasswordDialog from "@/components/auth/ChangePasswordDialog";
 import DevicesDialog from "@/components/auth/DevicesDialog";
+import MenuLayoutSwitch from "@/components/MenuLayoutSwitch";
 
 /** Global top bar: sidebar toggle, brand, search (Ctrl/⌘ K), reminders and the account menu. Page titles and actions belong to
  * each page's own header (components/Topbar.jsx). */
@@ -59,6 +60,7 @@ export default function ModernTopbar({ collapsed, onToggle, onOpenMobile }) {
               <div className="font-semibold text-sm text-[var(--color-text)]">{user?.name}</div>
               <div className="text-xs text-[var(--color-text-muted)]">{tenant?.name}</div>
             </div>
+            <MenuLayoutSwitch onDone={() => setMenu(false)} />
             {user?.role === "admin" && (
               <Link role="menuitem" to="/admin/master-data" onClick={() => setMenu(false)} className="flex items-center gap-2 px-4 min-h-[40px] text-sm hover:bg-[var(--color-surface-muted)]"><Settings2 size={15} /> Setup</Link>
             )}

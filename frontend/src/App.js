@@ -14,7 +14,9 @@ import Layout from "@/components/Layout";
 import GlobalLoader from "@/components/GlobalLoader";
 import { GuideProvider, isSalesPerson, useGuide } from "@/components/guide/GuideProvider";
 import { LostReasonProvider } from "@/components/LostReasonDialog";
-import { UI_THEME, UI_SHELL } from "@/lib/featureFlags";
+import { UI_THEME } from "@/lib/featureFlags";
+import { MenuLayoutSync } from "@/components/MenuLayoutSwitch";
+import { useShell } from "@/lib/menuLayout";
 
 // Login is the only screen every visitor needs before auth, so it stays in
 // the main bundle. Everything past it loads on demand — the app was
@@ -176,17 +178,17 @@ function Home() {
 }
 
 function App() {
-  // Static per build (UI_THEME comes from a build-time env var, not runtime
-  // state), so this only needs to run once — sets the attribute every CSS
-  // rule in index.css's [data-ui-theme="light"] block keys off.
-  useEffect(() => {
-    document.documentElement.setAttribute("data-ui-theme", UI_THEME);
-    document.documentElement.setAttribute("data-ui-shell", UI_SHELL);
-  }, []);
+  // UI_THEME is static per build (a build-time env var), so it is set once — the attribute every CSS rule in
+  // index.css's [data-ui-theme="light"] block keys off. The shell follows the person's Top / Left menu choice
+  // (lib/menuLayout.js), so data-ui-shell is set again whenever they switch.
+  const shell = useShell();
+  useEffect(() => { document.documentElement.setAttribute("data-ui-theme", UI_THEME); }, []);
+  useEffect(() => { document.documentElement.setAttribute("data-ui-shell", shell); }, [shell]);
 
   return (
     <AuthProvider>
       <IdleSignOut />
+      <MenuLayoutSync />
       <RouteTracker />
       <TenantConfigProvider>
       <PrivacyModeProvider>
