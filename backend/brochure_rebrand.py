@@ -1044,19 +1044,22 @@ def build(data: bytes, decisions: dict, logos: dict, title: str = "", known_term
             page[NameObject("/Annots")] = keep
     import brochure_look
     cover, back = look.get("cover") or {}, look.get("back") or {}
-    by_id = {im["id"]: im for im in images}
+    by_id = {im["id"]: im for im in images if im.get("idnum")}
+    # Only pages we will really draw count: no logo or no usable picture = their page stays.
+    our_cover = bool(logos) and bool(cover.get("on")) and cover.get("picture") in by_id
+    our_back = bool(logos) and bool(back.get("on")) and back.get("picture") in by_id
     drops = {int(_num(x, -1)) for x in (decisions or {}).get("drop_pages") or []}
-    if cover.get("on") and cover.get("replace") and cover.get("picture") in by_id:
+    if our_cover and cover.get("replace"):
         drops.add(0)                                    # their cover goes; ours comes in its place
-    if back.get("on") and back.get("replace") and back.get("picture") in by_id and len(sizes) > 1:
+    if our_back and back.get("replace") and len(sizes) > 1:
         drops.add(len(sizes) - 1)
     drop = sorted(drops, reverse=True)
-    if len([n for n in drop if 0 <= n < len(writer.pages)]) >= len(writer.pages) and not (cover.get("on") or back.get("on")):
+    if len([n for n in drop if 0 <= n < len(writer.pages)]) >= len(writer.pages) and not (our_cover or our_back):
         drop = drop[1:]                                 # never an empty brochure
     for n in drop:
-        if 0 <= n < len(writer.pages) and (len(writer.pages) > 1 or cover.get("on") or back.get("on")):
+        if 0 <= n < len(writer.pages) and (len(writer.pages) > 1 or our_cover or our_back):
             writer.remove_page(n)
-    if (cover.get("on") or back.get("on")) and logos:
+    if our_cover or our_back:
         made = brochure_look.apply(writer, look, images, sizes, logos)
         report["look"] = {"cover": made[0], "back": made[1]}
     _scrub_hidden(writer, title)

@@ -287,6 +287,17 @@ def test_without_our_look_the_brochure_keeps_its_own_cover():
     assert "Silcol" in _text(pdf)
 
 
+def test_with_no_logo_their_cover_and_back_page_stay():
+    data = brochure()
+    plan = br.analyse(data, TERMS, "MAP", COMPANY)
+    dec = _decisions(plan)
+    dec["look"] = {k: v for k, v in plan["look"].items() if k not in ("pictures", "palette")}
+    dec["look"]["marks"] = {"on": False, "pages": []}
+    from pypdf import PdfReader
+    pdf, report = br.build(data, dec, {}, title="t")
+    assert len(PdfReader(io.BytesIO(pdf)).pages) == 3 and "look" not in report     # nothing taken away unreplaced
+
+
 def test_a_small_sideways_mark_gets_a_sideways_logo_clear_of_the_text():
     runs = [{"page": 0, "action": "keep", "text": "A Tactile Experience", "angle": 90,
              "bbox": [24, 500, 40, 770]}]

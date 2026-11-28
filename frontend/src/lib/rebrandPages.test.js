@@ -11,3 +11,8 @@ test("an added cover comes before their own, and no look keeps the pages as they
   expect(resultOrder(3, [], look)).toEqual(["cover", 0, 1, 2]);
   expect(resultOrder(3, [1], null)).toEqual([0, 2]);
 });
+
+test("a one-page brochure keeps its page and gains our back cover after it", () => {
+  const look = { cover: { on: false }, back: { on: true, picture: "i1", replace: true } };
+  expect(resultOrder(1, [], look)).toEqual([0, "back"]);
+});

@@ -5,15 +5,16 @@
 export function resultOrder(count, drop, look) {
   const last = count - 1;
   const cover = !!(look?.cover?.on && look.cover.picture);
-  const back = !!(look?.back?.on && look.back.picture && count > 1);
+  const back = !!(look?.back?.on && look.back.picture);
+  const backReplaces = back && !!look.back.replace && count > 1; // a one-page brochure keeps its page and gains ours
   const out = [];
   if (cover) out.push(look.cover.replace ? 0 : "cover");
   for (let k = 0; k < count; k += 1) {
     if (drop.includes(k)) continue;
     if (cover && look.cover.replace && k === 0) continue;
-    if (back && look.back.replace && k === last) continue;
+    if (backReplaces && k === last) continue;
     out.push(k);
   }
-  if (back) out.push(look.back.replace ? last : "back");
+  if (back) out.push(backReplaces ? last : "back");
   return out;
 }
