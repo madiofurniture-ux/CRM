@@ -293,3 +293,17 @@ def test_the_server_installs_the_powerpoint_library():
     # Render installs requirements-prod.txt; without python-pptx every catalogue would quietly have no deck.
     prod = (Path(__file__).resolve().parents[1] / "requirements-prod.txt").read_text().lower()
     assert "python-pptx" in prod
+
+
+def test_a_deck_that_cant_be_saved_never_stops_the_pdf(monkeypatch):
+    run(_seed())
+    real_save = server.storage.save
+
+    def save(tid, kind, name, data):
+        if name.endswith(".pptx"):
+            raise server.storage.SharePointError("upload failed")
+        return real_save(tid, kind, name, data)
+
+    monkeypatch.setattr(server.storage, "save", save)
+    cat = run(server.make_stock_catalogue({"keys": ["item:i1"]}, user=ADMIN))
+    assert cat["status"] == "Current" and cat["pptx_url"] == "" and cat["file_url"]

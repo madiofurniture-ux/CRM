@@ -22419,11 +22419,11 @@ async def _catalogue_pptx_copy(content: dict, tid: str, file_name: str) -> dict:
     made never stops the PDF: the catalogue is then published without one."""
     try:
         deck = await asyncio.to_thread(lambda: catalogue_pptx.render(**content))
-    except Exception as e:
+        url = await asyncio.to_thread(storage.save, tid, "catalogues",
+                                      storage.safe_filename(file_name[:-4] + ".pptx", new_id()), deck)
+    except Exception as e:                      # making or saving it: the PDF is published either way
         logger.warning(f"Catalogue PowerPoint failed: {e}")
         return {"pptx_url": "", "pptx_size": 0}
-    url = await asyncio.to_thread(storage.save, tid, "catalogues",
-                                  storage.safe_filename(file_name[:-4] + ".pptx", new_id()), deck)
     return {"pptx_url": url, "pptx_size": len(deck)}
 
 
