@@ -19,6 +19,7 @@ const spec = (r) => [r.category, r.typology, r.series, r.section, r.glass, r.col
 export default function DwPriceLists() {
   const { canDo, canSeeCost } = useAuth();
   const canLoad = canSeeCost && canDo("vendor-orders", "create");
+  const canRemove = canSeeCost && canDo("vendor-orders", "edit");     // the server's remove needs edit
   const [lists, setLists] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showOld, setShowOld] = useState(false);
@@ -106,7 +107,7 @@ export default function DwPriceLists() {
                         <td className="px-3 py-2"><span className={`px-2 py-0.5 rounded-full text-xs ${STATUS_TONE[l.status] || ""}`}>{l.status}</span></td>
                         <td className="px-3 py-2 text-xs text-[var(--ink-3)] whitespace-nowrap">{fmtDate(l.created_at)} · {l.created_by}</td>
                         <td className="px-3 py-2 text-right">
-                          {canLoad && l.status !== "Removed" && (
+                          {canRemove && l.status !== "Removed" && (
                             <button type="button" className="text-xs text-[var(--danger)] hover:underline" onClick={(e) => { e.stopPropagation(); remove(l); }}
                                     data-testid={`dw-price-remove-${l.id}`}>Remove</button>
                           )}
