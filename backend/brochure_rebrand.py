@@ -40,6 +40,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import math
 import re
 from pathlib import Path
 from typing import Iterable, Optional
@@ -442,6 +443,7 @@ def _walk(writer, page_index: int, page, owners: dict, runs: list, images: list,
                     "x": round(ox, 2), "y": round(oy, 2), "size": round(scale, 2), "adv": adv,
                     "fs": fs, "th": th, "font_name": str(fname), "font": font,
                     "upright": abs(full[1]) < 1e-3 and abs(full[2]) < 1e-3 and full[0] > 0,
+                    "angle": round(math.degrees(math.atan2(full[1], full[0]))),
                     "color": [round(v, 3) for v in fill], "gs": gs, "alpha": alpha,
                     "kind": op.decode(),
                 })
@@ -561,7 +563,8 @@ def _contact_run(text: str) -> bool:
 
 
 def analyse(data: bytes, terms, replacement: str = "", company: Optional[dict] = None,
-            known_marks: Iterable[str] = ()) -> dict:
+            known_marks: Iterable[str] = (), covers: Iterable[dict] = (), logo_aspect: float = 3.0,
+            look: bool = True) -> dict:
     """What the brochure says and shows, with the suggested change for each
     part. Nothing is changed. `company` = {name, address, phone, email,
     website} for the contact block; `known_marks` = hashes of pictures taken
@@ -579,7 +582,13 @@ def analyse(data: bytes, terms, replacement: str = "", company: Optional[dict] =
         mb = page.mediabox
         sizes.append((float(mb.width), float(mb.height)))
         _walk(reader, n, page, owners, runs, images, fonts)
-    return _plan(reader, runs, images, sizes, terms, replacement, company or {}, set(known_marks or ()))
+    plan = _plan(reader, runs, images, sizes, terms, replacement, company or {}, set(known_marks or ()), logo_aspect)
+    # Covers the partner's photos had last time (the same photo, by its bytes), and our look.
+    plan["boxes"] = remembered_covers(images, sizes, covers)
+    if look:
+        import brochure_look
+        plan["look"] = brochure_look.suggest(runs, images, sizes, plan, company or {}, _photo)
+    return plan
 
 
 def _image_hash(obj) -> str:
@@ -617,7 +626,7 @@ def _thumb(obj) -> tuple[str, float]:
         return "", 0.5
 
 
-def _plan(reader, runs, images, sizes, terms, replacement, company, known) -> dict:
+def _plan(reader, runs, images, sizes, terms, replacement, company, known, logo_aspect: float = 3.0) -> dict:
     pages = [{"n": n, "width": round(w, 2), "height": round(h, 2), "runs": [], "images": [], "blocks": []}
              for n, (w, h) in enumerate(sizes)]
     lines = _lines(runs)
@@ -716,9 +725,17 @@ def _plan(reader, runs, images, sizes, terms, replacement, company, known) -> di
             b = c["bbox"]
             lights = [m["light"] for m in c["members"] if m["thumb"]]
             light = sum(lights) / len(lights) if lights else 0.3
+            # Text that stays and pictures drawn over their mark are in the way; pictures under it are not.
+            order = {id(im): k for k, im in enumerate(images)}
+            top = max(order[id(m)] for m in c["members"])
+            kept = [r["bbox"] for r in runs if r["page"] == p["n"] and r["action"] != "remove" and r["text"].strip()] + \
+                   [im["bbox"] for k, im in enumerate(images) if im["page"] == p["n"] and k > top and not im["remove"]]
+            angle = _beside_angle(b, [r for r in runs if r["page"] == p["n"]])
+            spot = _logo_spot(b, sizes[p["n"]], kept, logo_aspect, angle)
+            # Every mark of theirs gets ours: the small ones too (a sideways icon on a spine gets a sideways logo).
             p["blocks"].append({"id": f"L{p['n']}-{j}", "kind": "logo", "box": [round(v, 2) for v in b],
-                                "tone": "light" if light >= 0.72 else "dark",
-                                "on": max(b[2] - b[0], b[3] - b[1]) >= 30})
+                                "spot": [round(v, 2) for v in spot], "angle": angle,
+                                "tone": "light" if light >= 0.72 else "dark", "on": True})
     # The company's own contacts where the partner's were.
     lines_out = contact_lines(company)
     for p in pages:
@@ -755,6 +772,46 @@ def _plan(reader, runs, images, sizes, terms, replacement, company, known) -> di
             "summary": {"pages": len(pages), "text_changes": found,
                         "pictures_out": sum(1 for im in images if im["remove"]),
                         "remembered": sum(1 for im in images if im["why"] == "remembered")}}
+
+
+def _beside_angle(box, runs) -> int:
+    """0, or ±90 when the text beside a mark runs up or down the page (a brochure's spine)."""
+    near = [r for r in runs if r["action"] != "remove" and _overlap(r["bbox"], box, 60) and r["text"].strip()]
+    if not near:
+        return 0
+    turned = [r.get("angle", 0) for r in near if abs(abs(r.get("angle", 0)) - 90) < 10]
+    if len(turned) * 2 > len(near):
+        return 90 if sum(1 for a in turned if a > 0) * 2 >= len(turned) else -90
+    return 0
+
+
+def _logo_spot(box, size, obstacles, aspect: float, angle: int = 0) -> list:
+    """Where our logo goes in place of their mark: as tall as their mark, as wide as the logo needs (up to 3.5
+    times their mark), centred on it, else starting at either end of it, never over text or pictures that stay
+    and never nearer the page edge than 12 pt (or than their mark was). Sideways for a sideways mark."""
+    x0, y0, x1, y1 = box
+    turned = abs(angle) == 90
+    lo, hi = (y0, y1) if turned else (x0, x1)              # along the logo's length
+    thick = (x1 - x0) if turned else (y1 - y0)
+    edge = size[1] if turned else size[0]
+    floor_, ceil_ = min(lo, 12.0), edge - min(edge - hi, 12.0)
+    own = hi - lo
+    want = min(thick * max(aspect, 0.2), own * 3.5)
+    if want <= own:
+        return list(box)
+
+    def place(a, b):
+        return [x0, a, x1, b] if turned else [a, y0, b, y1]
+
+    while want > own + 0.5:
+        mid = (lo + hi) / 2
+        for a in (mid - want / 2, lo, hi - want):
+            a = max(floor_, min(a, ceil_ - want))
+            cand = place(a, a + want)
+            if a >= floor_ - 1e-6 and a + want <= ceil_ + 1e-6 and not any(_overlap(cand, o, 3) for o in obstacles):
+                return cand
+        want *= 0.88
+    return list(box)
 
 
 def contact_lines(company: dict) -> list:
@@ -900,7 +957,11 @@ def build(data: bytes, decisions: dict, logos: dict, title: str = "", known_term
             continue
         if b.get("kind") == "logo":
             box = [_num(v) for v in (b.get("box") or [])][:4]
-            if len(box) == 4:
+            spot = [_num(v) for v in (b.get("spot") or [])][:4]
+            if len(spot) == 4 and spot[2] > spot[0] and spot[3] > spot[1]:
+                overlays.setdefault(n, []).append({"logo": "light" if b.get("tone") == "light" else "dark", "box": spot,
+                                                   "angle": _turn(b.get("angle"))})
+            elif len(box) == 4:
                 overlays.setdefault(n, []).append({"logo": "light" if b.get("tone") == "light" else "dark", "box": box,
                                                    "widen": True})
         elif b.get("kind") == "contact":
@@ -908,6 +969,7 @@ def build(data: bytes, decisions: dict, logos: dict, title: str = "", known_term
     for r in fallback:
         _draw_text(r, run_by, owners, [(r["x"], r["y"], r["new"].rstrip())], r["size"], r["color"],
                    additions, overlays, r["page"], fonts)
+    covers_used: list = []
     for b in ((decisions or {}).get("boxes") or [])[:MAX_BOXES]:
         if not isinstance(b, dict):
             continue
@@ -915,10 +977,19 @@ def build(data: bytes, decisions: dict, logos: dict, title: str = "", known_term
         box = [_num(v) for v in (b.get("box") or [])][:4]
         if not 0 <= n < len(sizes) or len(box) != 4 or box[2] <= box[0] or box[3] <= box[1]:
             continue
-        overlays.setdefault(n, []).append({"cover": {"box": box, "fill": str(b.get("fill") or ""),
-                                                     "patch": str(b.get("patch") or "")}})
+        patch = str(b.get("patch") or "")
+        raw = b""
+        if not patch and b.get("mode") in ("heal", "blur") and b.get("picture"):
+            # A cover remembered from the partner's earlier brochure (same photo): made here from the photo itself.
+            im = next((i for i in images if i["id"] == b["picture"]), None)
+            raw = _photo_patch(im, box, b["mode"]) if im else b""
+        if patch or raw or b.get("fill") or b.get("mode") == "flat":
+            overlays.setdefault(n, []).append({"cover": {"box": box, "fill": str(b.get("fill") or ""), "patch": patch,
+                                                         "raw": raw}})
         if b.get("logo") in ("light", "dark"):
-            overlays[n].append({"logo": b["logo"], "box": _inset(box, 0.12)})
+            overlays.setdefault(n, []).append({"logo": b["logo"], "box": _inset(box, 0.12), "angle": _turn(b.get("angle")),
+                                               "alpha": max(0.2, min(1.0, _num(b.get("opacity"), 1.0)))})
+        covers_used.append(_cover_memory(b, box, n, images))
         report["boxes"] += 1
     # Write the edited streams.
     for key, owner in owners.items():
@@ -939,6 +1010,18 @@ def build(data: bytes, decisions: dict, logos: dict, title: str = "", known_term
             owner.obj.replace_contents(cs)
         else:
             owner.obj.set_data(cs.get_data())
+    # Our look: the small logo at the top of the inside pages.
+    look = (decisions or {}).get("look") if isinstance((decisions or {}).get("look"), dict) else {}
+    mk = look.get("marks") or {}
+    if mk.get("on") and logos:
+        if "grey" not in logos and logos.get("dark"):
+            logos = {**logos, "grey": recolor(logos["dark"], (128, 128, 128))}
+        for m in (mk.get("pages") or [])[:MAX_PAGES]:
+            n = int(_num((m or {}).get("page"), -1)) if isinstance(m, dict) else -1
+            box = [_num(v) for v in (m.get("box") or [])][:4] if n >= 0 else []
+            if m and m.get("on") and 0 <= n < len(sizes) and len(box) == 4 and box[2] > box[0] and box[3] > box[1]:
+                overlays.setdefault(n, []).append({"logo": "light" if m.get("tone") == "light" else "grey", "box": box})
+                report["page_marks"] = report.get("page_marks", 0) + 1
     # Drawn on top: logos, cover boxes, text the font couldn't hold.
     for n, items in overlays.items():
         _overlay(writer.pages[n], sizes[n], items, logos)
@@ -959,10 +1042,23 @@ def build(data: bytes, decisions: dict, logos: dict, title: str = "", known_term
                 else:
                     keep.append(a)
             page[NameObject("/Annots")] = keep
-    drop = sorted({int(_num(x, -1)) for x in (decisions or {}).get("drop_pages") or []}, reverse=True)
+    import brochure_look
+    cover, back = look.get("cover") or {}, look.get("back") or {}
+    by_id = {im["id"]: im for im in images}
+    drops = {int(_num(x, -1)) for x in (decisions or {}).get("drop_pages") or []}
+    if cover.get("on") and cover.get("replace") and cover.get("picture") in by_id:
+        drops.add(0)                                    # their cover goes; ours comes in its place
+    if back.get("on") and back.get("replace") and back.get("picture") in by_id and len(sizes) > 1:
+        drops.add(len(sizes) - 1)
+    drop = sorted(drops, reverse=True)
+    if len([n for n in drop if 0 <= n < len(writer.pages)]) >= len(writer.pages) and not (cover.get("on") or back.get("on")):
+        drop = drop[1:]                                 # never an empty brochure
     for n in drop:
-        if 0 <= n < len(writer.pages) and len(writer.pages) > 1:
+        if 0 <= n < len(writer.pages) and (len(writer.pages) > 1 or cover.get("on") or back.get("on")):
             writer.remove_page(n)
+    if (cover.get("on") or back.get("on")) and logos:
+        made = brochure_look.apply(writer, look, images, sizes, logos)
+        report["look"] = {"cover": made[0], "back": made[1]}
     _scrub_hidden(writer, title)
     try:
         writer.compress_identical_objects(remove_identicals=False, remove_orphans=True)
@@ -971,8 +1067,11 @@ def build(data: bytes, decisions: dict, logos: dict, title: str = "", known_term
     out = io.BytesIO()
     writer.write(out)
     pdf = out.getvalue()
-    report["remaining"] = still_mentions(pdf, known_terms)
+    own = [str(x) for x in (back.get("lines") or [])] + [str(back.get("link") or "")] + \
+          [str(x) for b in (decisions or {}).get("blocks") or [] if isinstance(b, dict) for x in (b.get("lines") or [])]
+    report["remaining"] = still_mentions(pdf, known_terms, own)
     report["marks"] = sorted(set(gone_marks))
+    report["covers"] = [c for c in covers_used if c]
     return pdf, report
 
 
@@ -1174,8 +1273,8 @@ def _overlay(page, size, items, logos) -> None:
             continue
         x0, y0, x1, y1 = it["cover"]["box"]
         patch = it["cover"]["patch"]
-        raw = b""
-        m = re.match(r"data:image/(png|jpeg|jpg|webp);base64,(.+)$", patch or "", re.S)
+        raw = it["cover"].get("raw") or b""
+        m = None if raw else re.match(r"data:image/(png|jpeg|jpg|webp);base64,(.+)$", patch or "", re.S)
         if m:
             try:
                 raw = base64.b64decode(m.group(2))
@@ -1203,9 +1302,22 @@ def _overlay(page, size, items, logos) -> None:
             if it.get("widen") and (x1 - x0) / max(y1 - y0, 1e-6) < iw / ih:
                 cx, want = (x0 + x1) / 2, min((y1 - y0) * iw / ih, (x1 - x0) * 3.5)
                 x0, x1 = cx - want / 2, cx + want / 2
-            scale = min((x1 - x0) / iw, (y1 - y0) / ih)
+            angle = it.get("angle") or 0
+            bw, bh = (y1 - y0, x1 - x0) if abs(angle) == 90 else (x1 - x0, y1 - y0)
+            if abs(angle) not in (0, 90):            # a turned logo on a cover: fit it inside the box when turned
+                rad = math.radians(abs(angle))
+                k = min((x1 - x0) / (iw * math.cos(rad) + ih * math.sin(rad)),
+                        (y1 - y0) / (iw * math.sin(rad) + ih * math.cos(rad)))
+                bw, bh = iw * k, ih * k
+            scale = min(bw / iw, bh / ih)
             dw, dh = iw * scale, ih * scale
-            c.drawImage(img, x0 + ((x1 - x0) - dw) / 2, y0 + ((y1 - y0) - dh) / 2, dw, dh, mask="auto")
+            c.saveState()
+            c.setFillAlpha(it.get("alpha", 1.0))
+            c.translate((x0 + x1) / 2, (y0 + y1) / 2)
+            if angle:
+                c.rotate(angle)
+            c.drawImage(img, -dw / 2, -dh / 2, dw, dh, mask="auto")
+            c.restoreState()
         elif "text" in it:
             t = it["text"]
             c.setFillColorRGB(*[max(0.0, min(1.0, _num(v))) for v in (t.get("color") or [0, 0, 0])[:3]])
@@ -1222,6 +1334,139 @@ def _overlay(page, size, items, logos) -> None:
         page.merge_transformed_page(over, Transformation().translate(float(mb.left), float(mb.bottom)))
     else:
         page.merge_page(over)
+
+
+def _turn(v) -> int:
+    """A logo's turn in degrees, -90 to 90 (anticlockwise is positive)."""
+    return int(max(-90, min(90, round(_num(v)))))
+
+
+def _photo(obj, side: int = 1600):
+    """A picture as an RGB Pillow image, at most `side` pixels: a JPEG is decoded at a reduced scale (draft),
+    so a 30 MB brochure's photos stay light on the server."""
+    from PIL import Image
+    filters = obj.get("/Filter")
+    names = [str(f) for f in (filters if isinstance(filters, list) else [filters])] if filters is not None else []
+    img = None
+    if names == ["/DCTDecode"]:
+        try:
+            img = Image.open(io.BytesIO(obj._data if getattr(obj, "_data", None) else obj.get_data()))
+            img.draft("RGB", (side, side))
+            if img.mode == "CMYK" and "/Decode" in obj:      # an inverted CMYK JPEG
+                from PIL import ImageChops
+                img = ImageChops.invert(img)
+            img = img.convert("RGB")
+        except Exception:
+            img = None
+    if img is None:
+        img = obj.decode_as_image()
+        if img is None:
+            return None
+        img = img.convert("RGB")
+    img.thumbnail((side, side))
+    return img
+
+
+def _picture_under(images, box):
+    """The picture the box sits on (the one drawn last that holds its centre)."""
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    under = [i for i in images if i["bbox"][0] <= cx <= i["bbox"][2] and i["bbox"][1] <= cy <= i["bbox"][3]]
+    return under[-1] if under else None
+
+
+def _rel(box, frame) -> list:
+    fw, fh = max(frame[2] - frame[0], 1e-6), max(frame[3] - frame[1], 1e-6)
+    return [round((box[0] - frame[0]) / fw, 5), round((box[1] - frame[1]) / fh, 5),
+            round((box[2] - frame[0]) / fw, 5), round((box[3] - frame[1]) / fh, 5)]
+
+
+def _cover_memory(b, box, n, images) -> Optional[dict]:
+    """How a cover sits on its photo, to put the same cover on the same photo in the partner's next brochure."""
+    im = _picture_under([i for i in images if i["page"] == n], box)
+    mode = b.get("mode") if b.get("mode") in ("heal", "blur", "flat") else ("flat" if b.get("fill") else "heal")
+    if not im:
+        return None
+    return {"hash": _image_hash(im["obj"]), "rel": _rel(box, im["bbox"]), "mode": mode,
+            "fill": str(b.get("fill") or "")[:9], "logo": b.get("logo") if b.get("logo") in ("light", "dark") else "",
+            "angle": _turn(b.get("angle")), "opacity": max(0.2, min(1.0, _num(b.get("opacity"), 1.0)))}
+
+
+def remembered_covers(images, sizes, covers) -> list:
+    """Covers from the partner's earlier brochures for the photos this one shares with them."""
+    by_hash: dict = {}
+    for c in covers or []:
+        if isinstance(c, dict) and c.get("hash"):
+            by_hash.setdefault(c["hash"], []).append(c)
+    out = []
+    for im in images:
+        for c in by_hash.get(im.get("hash") or "", []):
+            f, r = im["bbox"], c.get("rel") or [0, 0, 0, 0]
+            fw, fh = f[2] - f[0], f[3] - f[1]
+            box = [round(f[0] + r[0] * fw, 2), round(f[1] + r[1] * fh, 2), round(f[0] + r[2] * fw, 2), round(f[1] + r[3] * fh, 2)]
+            if box[2] - box[0] < 2 or box[3] - box[1] < 2:
+                continue
+            out.append({"page": im["page"], "box": box, "mode": c.get("mode") or "heal", "fill": c.get("fill") or "",
+                        "patch": "", "picture": im["id"], "logo": c.get("logo") or "", "angle": c.get("angle") or 0,
+                        "opacity": c.get("opacity") or 1.0, "remembered": True})
+    return out[:MAX_BOXES]
+
+
+def heal_pixels(img):
+    """Each pixel blended from the box's own edges (as lib/patches.js heal): a smooth fill that follows the light
+    and colour around it. RGB Pillow image in and out."""
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(img.convert("RGB"), dtype=np.float32)
+    h, w = a.shape[:2]
+    fx = (np.arange(w) / max(w - 1, 1))[None, :, None]
+    fy = (np.arange(h) / max(h - 1, 1))[:, None, None]
+    hz = a[:, :1, :] * (1 - fx) + a[:, -1:, :] * fx
+    vt = a[:1, :, :] * (1 - fy) + a[-1:, :, :] * fy
+    wh = 1 / (np.minimum(fx, 1 - fx) + 0.05)
+    wv = 1 / (np.minimum(fy, 1 - fy) + 0.05)
+    out = (hz * wh + vt * wv) / (wh + wv)
+    # The grain of what is around it (brushed metal, a plaster wall), so the fill isn't a smooth, flat patch: the
+    # fine detail of the box's border, as fine noise of the same strength (always the same for the same picture).
+    ring = np.concatenate([a[0], a[-1], a[:, 0], a[:, -1]])
+    if len(ring) > 8:
+        smooth = np.stack([np.convolve(ring[:, ch], np.ones(5) / 5, mode="same") for ch in range(3)], axis=1)
+        grain = float(np.clip((ring - smooth)[2:-2].std(), 0, 40))
+        if grain > 0.5:
+            rng = np.random.default_rng(len(ring))
+            noise = rng.normal(0, grain, size=(h, w, 1))
+            edge = np.minimum(np.minimum(fx, 1 - fx) * w, np.minimum(fy, 1 - fy) * h)
+            out = out + noise * np.clip(edge / 3.0, 0, 1)        # none at the very edge: it meets the photo exactly
+    return Image.fromarray(np.clip(out, 0, 255).astype("uint8"), "RGB")
+
+
+def _photo_patch(im, box, mode: str) -> bytes:
+    """A cover made from the photo under it (heal or blur), as PNG / JPEG bytes."""
+    from PIL import ImageFilter
+    try:
+        img = _photo(im["obj"])
+        if img is None:
+            return b""
+        f = im["bbox"]
+        W, H = img.size
+        sx = lambda x: (x - f[0]) / max(f[2] - f[0], 1e-6) * W      # noqa: E731
+        sy = lambda y: (f[3] - y) / max(f[3] - f[1], 1e-6) * H      # noqa: E731
+        crop = img.crop((int(sx(box[0])), int(sy(box[3])), max(int(sx(box[2])), int(sx(box[0])) + 2),
+                         max(int(sy(box[1])), int(sy(box[3])) + 2)))
+        if mode == "blur":
+            pad = 8
+            wide = img.crop((max(0, int(sx(box[0])) - pad), max(0, int(sy(box[3])) - pad),
+                             min(W, int(sx(box[2])) + pad), min(H, int(sy(box[1])) + pad)))
+            wide = wide.filter(ImageFilter.GaussianBlur(max(4, min(crop.size) // 6)))
+            out_img = wide.resize(crop.size)
+            fmt = "JPEG"
+        else:
+            out_img = heal_pixels(crop.filter(ImageFilter.GaussianBlur(1))).filter(ImageFilter.GaussianBlur(0.6))
+            fmt = "PNG"
+        buf = io.BytesIO()
+        out_img.save(buf, fmt, **({"quality": 88} if fmt == "JPEG" else {}))
+        return buf.getvalue()
+    except Exception:
+        return b""
 
 
 def _scrub_hidden(writer, title: str) -> None:
@@ -1266,12 +1511,15 @@ def _all_objects(writer):
             yield o
 
 
-def still_mentions(pdf: bytes, terms: Iterable[str]) -> list:
+def still_mentions(pdf: bytes, terms: Iterable[str], own: Iterable[str] = ()) -> list:
     """[{page, text}] lines of the new PDF that still name the partner or
-    carry a contact (e-mail, website): what the reviewer should look at."""
+    carry a contact (e-mail, website): what the reviewer should look at.
+    Our own website / e-mail (`own`) are left out."""
     from pypdf import PdfReader
     terms = term_list(terms) if terms else []
     words = _distinct(terms)
+    mine = {m.group(0).lower().removeprefix("www.") for v in own or () for m in
+            re.finditer(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?:www\.)?[\w-]+(?:\.[\w-]+)+", str(v or ""))}
     out = []
     try:
         reader = PdfReader(io.BytesIO(pdf))
@@ -1284,8 +1532,14 @@ def still_mentions(pdf: bytes, terms: Iterable[str]) -> list:
             continue
         for line in text.splitlines():
             low = line.lower()
-            if (any(w in low for w in words) or EMAIL_RE.search(line) or
-                    re.search(r"\bwww\.|https?://", line, re.I)):
+            if any(w in low for w in words):
+                out.append({"page": n, "text": line.strip()[:160]})
+                continue
+            if mine and any(m in low for m in mine):
+                low = low.replace("www.", "")
+                for m in mine:
+                    low = low.replace(m, "")
+            if EMAIL_RE.search(low) or re.search(r"\bwww\.|https?://", low, re.I):
                 out.append({"page": n, "text": line.strip()[:160]})
     return out[:60]
 

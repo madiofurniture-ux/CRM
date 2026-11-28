@@ -22823,6 +22823,16 @@ async def _rebrand_brand(division: str, user: dict) -> tuple[dict, dict]:
     return details, logos
 
 
+def _logo_aspect(logos: dict) -> float:
+    """Width ÷ height of the division's logo (3 when there is none or it can't be read)."""
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(logos["dark"])) as im:
+            return round(im.width / max(im.height, 1), 3)
+    except Exception:
+        return 3.0
+
+
 async def _rebrand_or_404(job_id: str, user: dict) -> dict:
     await _require_permission("documents", "create", user)
     job = await db.brochure_rebrands.find_one(tenancy.scope({"id": job_id}, "brochure_rebrands", user), {"_id": 0})
@@ -22877,7 +22887,8 @@ async def rebrand_read(division: str = Form("MAP"), terms: str = Form(""), repla
     async with _REBRAND_TURN:
         try:
             plan = await asyncio.to_thread(brochure_rebrand.analyse, data, terms, replacement, details,
-                                           settings.get("marks") or [])
+                                           settings.get("marks") or [], settings.get("covers") or [],
+                                           _logo_aspect(logos))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         except Exception as e:
@@ -22983,9 +22994,15 @@ async def rebrand_save(job_id: str, payload: dict, user: dict = Depends(get_curr
     divisions = dict(settings.get("divisions") or {})
     divisions[job.get("division") or ""] = {"terms": job.get("terms", ""), "replacement": job.get("replacement", "")}
     marks = list(dict.fromkeys(list(settings.get("marks") or []) + list((job.get("report") or {}).get("marks") or [])))[-500:]
+    # Covers drawn on the partner's photos, by photo: the same photo in their next brochure gets the same cover.
+    fresh = [c for c in (job.get("report") or {}).get("covers") or [] if isinstance(c, dict) and c.get("hash")]
+    again = {(c["hash"], tuple(c.get("rel") or ())) for c in fresh}
+    covers = ([c for c in settings.get("covers") or [] if (c.get("hash"), tuple(c.get("rel") or ())) not in again]
+              + fresh)[-300:]
     await db.settings.update_one(tenancy.scope({"key": REBRAND_SETTINGS_KEY}, "settings", user),
                                  {"$set": tenancy.stamp({"key": REBRAND_SETTINGS_KEY, "divisions": divisions, "marks": marks,
-                                                         "updated_at": now_iso()}, "settings", user)}, upsert=True)
+                                                         "covers": covers, "updated_at": now_iso()}, "settings", user)},
+                                 upsert=True)
     return doc
 
 

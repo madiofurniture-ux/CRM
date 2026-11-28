@@ -226,7 +226,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   a partner's finished PDF (MAP: Aarka Paints / Heuristic Formulations) edited in place by `backend/brochure_rebrand.py` (their name reworded
   in the brochure's own font, contacts / logos / links / metadata out, the division logo and contact lines in; covers drawn in the browser,
   `lib/patches.js`, for marks inside photos); `brochure_rebrands` jobs, saved as a catalogue `origin: "rebranded"`; names and removed logo
-  hashes remembered in settings `brochure_rebrand`. Fallback faces in `backend/assets/fonts/brochure/` (Poppins, OFL).
+  hashes remembered in settings `brochure_rebrand` (and covers, by photo hash). Fallback faces in `backend/assets/fonts/brochure/` (Poppins, OFL).
+  "Our look" (`backend/brochure_look.py`): our cover / back cover replace theirs (their own photo, MAP-catalogue style: white logo, script
+  title, brand-colour back with QR + contacts), small logo on inside pages; fonts Barlow Semi Condensed + Sacramento in `assets/fonts/map/`.
 - Stock & incoming catalogue (`docs/STOCK_CATALOGUE.md`, Catalogues → From stock & incoming, `/catalogues/stock`,
   `pages/StockCatalogue.jsx`): stock free to sell (on hand − reserved) plus what is still to arrive on Issued POs
   (`backend/stock_catalogue.py`, `GET /stock-catalogue/items`, `POST /stock-catalogue`), printed by `catalogue_pdf.render`
