@@ -6,6 +6,7 @@ import { fmtDate, fmtRelativeDateTime } from "@/lib/format";
 import { useAuth } from "@/context/AuthContext";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import SearchSelect from "@/components/SearchSelect";
+import { downloadFile } from "@/lib/pdf";
 
 export const EXPIRY_OPTIONS = [[7, "7 days"], [30, "30 days"], [90, "90 days"], [365, "1 year"], [0, "No expiry"]];
 
@@ -24,6 +25,12 @@ export const shareMessage = (share, company) =>
 
 /** Open (or download) a catalogue's file as the signed-in user. The file
  * route needs the login token, so it is fetched, not linked. */
+/** The PowerPoint copy made with a stock & incoming or Virtual Catalogue catalogue (the same pages as its PDF). */
+export function downloadPptx(cat) {
+  const name = `${String(cat.file_name || cat.title || "catalogue").replace(/\.pdf$/i, "")}.pptx`;
+  return downloadFile(`/catalogues/${cat.id}/pptx`, name).catch(() => toast.error("Couldn't download the PowerPoint"));
+}
+
 export async function openCatalogueFile(cat, download = false) {
   const tab = download ? null : window.open("", "_blank");
   try {

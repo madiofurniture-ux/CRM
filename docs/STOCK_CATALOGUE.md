@@ -37,6 +37,15 @@ steps. Two products a page.
 - **Watermark**: the division logo, faint (`WATERMARK_OPACITY`), over the middle of every product picture, cover tile
   and thumbnail (`render(watermark=True)`; the company's name when it has no logo).
 
+## PowerPoint
+
+Every catalogue made here (and every Virtual Catalogue one) is also made as a PowerPoint deck at the same time
+(`backend/catalogue_pptx.py`, 16:9): the same cover, About slide, one product a slide (pictures watermarked, the
+In stock / Arriving label, code, name, size, material, price before GST) and How to order. It is stored beside the PDF
+(`pptx_url`, `pptx_size`) and downloaded with `GET /catalogues/{id}/pptx` (Download PowerPoint on the "ready" dialog and
+the Catalogues card menu; the PDF downloads beside it). A catalogue made before this has no deck until it is made
+again. A deck that fails never stops the PDF. Shared links still open the PDF.
+
 ## Saved as a catalogue
 
 `origin: "stock"`, with `entry_keys` (`item:<id>` / `po:<po id>:<line>`), `all_matching`, `filters`,

@@ -3,14 +3,14 @@ import { toast } from "sonner";
 import {
   Archive, ArchiveRestore, Download, ExternalLink, Eye, FileImage, FileSpreadsheet, FileText, Globe, Lock,
   MoreHorizontal, Pencil, Share2, ShieldCheck, Trash2, Upload, X, FolderOpen, RefreshCw, PackageOpen, Sparkles,
-  Boxes, PackageCheck,
+  Boxes, PackageCheck, Presentation,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import Topbar from "@/components/Topbar";
 import SectionTabs from "@/components/SectionTabs";
 import PicklistSelect from "@/components/PicklistSelect";
 import VendorSelect from "@/components/VendorSelect";
-import ShareDialog, { openCatalogueFile } from "@/components/CatalogueShare";
+import ShareDialog, { downloadPptx, openCatalogueFile } from "@/components/CatalogueShare";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import api, { formatApiError } from "@/lib/api";
@@ -203,7 +203,8 @@ function CatalogueCard({ c, can, isAdmin, vendorMode, onImport, onRegenerate, re
                 ? <MenuItem Icon={RefreshCw} onClick={() => { setMenu(false); onRegenerate(); }} testid={`catalogue-regenerate-${c.id}`}>{remaking ? "Making it again…" : fromStock ? "Make again with today's stock" : "Make again with today's prices"}</MenuItem>
                 : <MenuItem Icon={Upload} onClick={() => { setMenu(false); onNewVersion(); }} testid={`catalogue-newversion-${c.id}`}>Publish new version</MenuItem>)}
               {generated && c.kit_url && <MenuItem Icon={PackageOpen} onClick={() => { setMenu(false); downloadFile(`/catalogues/${c.id}/render-kit`, `${c.title} render kit.zip`).catch(() => toast.error("Couldn't download the render kit")); }}>Download render kit</MenuItem>}
-              <MenuItem Icon={Download} onClick={() => { setMenu(false); openCatalogueFile(c, true); }}>Download</MenuItem>
+              <MenuItem Icon={Download} onClick={() => { setMenu(false); openCatalogueFile(c, true); }}>{generated ? "Download PDF" : "Download"}</MenuItem>
+              {generated && c.pptx_url && <MenuItem Icon={Presentation} onClick={() => { setMenu(false); downloadPptx(c); }} testid={`catalogue-pptx-${c.id}`}>Download PowerPoint</MenuItem>}
               {c.sharepoint_web_url && <MenuItem Icon={ExternalLink} onClick={() => { setMenu(false); window.open(c.sharepoint_web_url, "_blank", "noopener"); }}>Edit in SharePoint</MenuItem>}
               {can("edit") && (c.status === "Current"
                 ? <MenuItem Icon={Archive} onClick={() => { setMenu(false); onArchive(); }}>Archive</MenuItem>
