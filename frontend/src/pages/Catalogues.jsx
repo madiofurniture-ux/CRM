@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import {
   Archive, ArchiveRestore, Download, ExternalLink, Eye, FileImage, FileSpreadsheet, FileText, Globe, Lock,
   MoreHorizontal, Pencil, Share2, ShieldCheck, Trash2, Upload, X, FolderOpen, RefreshCw, PackageOpen, Sparkles,
-  Boxes, PackageCheck, Presentation,
+  Boxes, PackageCheck, Presentation, Wand2,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import Topbar from "@/components/Topbar";
@@ -129,6 +129,11 @@ export default function Catalogues({ vendorMode = false }) {
                     title="A catalogue of furniture ready in stock and on its way from vendors" data-testid="catalogue-from-stock">
               <PackageCheck size={14} /> From stock &amp; incoming</button>
           )}
+          {!vendorMode && can("create") && (
+            <button type="button" className="lx-btn inline-flex items-center gap-1" onClick={() => navigate("/catalogues/rebrand")}
+                    title="A partner's brochure with their name, contacts and logo replaced by yours" data-testid="catalogue-rebrand">
+              <Wand2 size={14} /> Rebrand a partner brochure</button>
+          )}
           <div className="inline-flex rounded-lg border border-[var(--color-border)] overflow-hidden text-sm ml-auto" role="tablist">
             {["Current", "Archived"].map((s) => (
               <button key={s} role="tab" aria-selected={status === s} onClick={() => setStatus(s)}
@@ -226,6 +231,7 @@ function CatalogueCard({ c, can, isAdmin, vendorMode, onImport, onRegenerate, re
         </div>
         {fromStock ? <div className="inline-flex items-center gap-1 text-[var(--color-primary)]" data-testid={`catalogue-stock-${c.id}`}><PackageCheck size={12} /> From stock &amp; incoming · {c.stock_count || 0} in stock · {c.incoming_count || 0} arriving</div>
           : generated && <div className="inline-flex items-center gap-1 text-[var(--color-primary)]"><Sparkles size={12} /> Made from the Virtual Catalogue · {c.item_count || (c.item_ids || []).length} products{c.render_kit ? " · with render kit" : ""}</div>}
+        {c.origin === "rebranded" && <div className="inline-flex items-center gap-1 text-[var(--color-primary)]" data-testid={`catalogue-rebranded-${c.id}`}><Wand2 size={12} /> Rebranded from a partner's brochure</div>}
         {c.notes && <div className="text-[var(--color-text)] line-clamp-2">{c.notes}</div>}
         {(c.share_count > 0 || c.view_count > 0) && (
           <div className="text-[var(--color-text-muted)]">

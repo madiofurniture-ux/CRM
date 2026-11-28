@@ -46,6 +46,7 @@ import operations as ops
 import catalogues as catx
 import catalogue_pdf
 import catalogue_pptx
+import brochure_rebrand
 import studio
 import studio_catalogue as sc
 import stock_catalogue as stkcat
@@ -22557,6 +22558,201 @@ async def regenerate_madio_catalogue(cat_id: str, user: dict = Depends(get_curre
         opts["intro"] = top["intro"]
     opts["valid_from"] = lc.today_iso()
     return await _make_madio_catalogue(opts, top, user)
+
+
+# ── Brochure rebrand (brochure_rebrand.py, docs/BROCHURE_REBRAND.md) ──────────────────────────────────────────────
+# A partner's finished brochure (MAP: Aarka Paints / Heuristic Formulations) shared as the company's own: the
+# partner's name, logo, contacts and links taken out, the division's logo put in. Read → review → build → save as a
+# catalogue (origin "rebranded"). Rides the documents grant, like every catalogue.
+_REBRAND_TURN = asyncio.Semaphore(1)        # one brochure at a time: a 30 MB PDF is a lot for a 512 MB server
+REBRAND_SETTINGS_KEY = "brochure_rebrand"
+
+
+async def _rebrand_settings(user: dict) -> dict:
+    row = await db.settings.find_one(tenancy.scope({"key": REBRAND_SETTINGS_KEY}, "settings", user), {"_id": 0})
+    return row or {"key": REBRAND_SETTINGS_KEY, "divisions": {}, "marks": []}
+
+
+async def _rebrand_brand(division: str, user: dict) -> tuple[dict, dict]:
+    """(the division's contact lines {name, address, phone, email, website}, its logos {dark, light} as PNG)."""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    preset = quotation_templates.division_preset(tid, division, await _quote_settings(user))
+    office = await _get_settings(user)
+    company, address, phone = catalogue_pdf.brand(preset, office)
+    details = {"name": company, "address": address, "phone": phone,
+               "email": preset.get("email") or "", "website": preset.get("website") or ""}
+    logos: dict = {}
+    path = qpdf.logo_path(tid, preset)
+    if path:
+        dark = await asyncio.to_thread(path.read_bytes)
+        logos = {"dark": dark, "light": await asyncio.to_thread(brochure_rebrand.recolor, dark)}
+    return details, logos
+
+
+async def _rebrand_or_404(job_id: str, user: dict) -> dict:
+    await _require_permission("documents", "create", user)
+    job = await db.brochure_rebrands.find_one(tenancy.scope({"id": job_id}, "brochure_rebrands", user), {"_id": 0})
+    if not job:
+        raise HTTPException(status_code=404, detail="Not found")
+    return job
+
+
+async def _purge_stale_rebrands(user: dict) -> None:
+    """Rebrands left for two weeks go, with their files (a saved one keeps its result: it is the catalogue's file)."""
+    from datetime import datetime, timedelta, timezone
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
+    async for j in db.brochure_rebrands.find(
+            tenancy.scope({"created_at": {"$lt": cutoff}}, "brochure_rebrands", user), {"_id": 0}):
+        urls = [j.get("file_url")] + ([] if j.get("catalogue_id") else [j.get("result_url")])  # file_url "" once saved
+        for url in urls:
+            if url:
+                try:
+                    await asyncio.to_thread(storage.delete, url)
+                except Exception as e:
+                    logger.warning(f"Rebrand file delete failed: {e}")
+        await db.brochure_rebrands.delete_one(tenancy.scope({"id": j["id"]}, "brochure_rebrands", user))
+
+
+@api.get("/catalogues/rebrand/defaults")
+async def rebrand_defaults(division: str = "MAP", user: dict = Depends(get_current_user)):
+    """What the upload form starts with: the names taken out last time for this division, and what goes in."""
+    await _require_permission("documents", "create", user)
+    saved = ((await _rebrand_settings(user)).get("divisions") or {}).get(quotation_templates.division_key(division)) or {}
+    details, logos = await _rebrand_brand(division, user)
+    key = quotation_templates.division_key(division)
+    return {"terms": saved.get("terms", ""), "replacement": saved.get("replacement") or (key if key else ""),
+            "company": details, "has_logo": bool(logos)}
+
+
+@api.post("/catalogues/rebrand")
+async def rebrand_read(division: str = Form("MAP"), terms: str = Form(""), replacement: str = Form(""),
+                       file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    """Read a partner's brochure PDF: what would change, page by page. Nothing is shared or published yet."""
+    await _require_permission("documents", "create", user)
+    if not (file.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Upload the partner's brochure as a PDF")
+    terms = re.sub(r"\s+", " ", terms or "").strip()[:400]
+    if not brochure_rebrand.term_list(terms):
+        raise HTTPException(status_code=400, detail="Type the partner's names to take out (e.g. Aarka Paints, Aarka)")
+    data = await _read_capped(file, catx.MAX_CATALOGUE_BYTES)
+    if not data.startswith(b"%PDF"):
+        raise HTTPException(status_code=400, detail="That file isn't a PDF")
+    await _purge_stale_rebrands(user)
+    details, logos = await _rebrand_brand(division, user)
+    settings = await _rebrand_settings(user)
+    async with _REBRAND_TURN:
+        try:
+            plan = await asyncio.to_thread(brochure_rebrand.analyse, data, terms, replacement, details,
+                                           settings.get("marks") or [])
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except Exception as e:
+            logger.warning(f"Brochure read failed: {e}")
+            raise HTTPException(status_code=400, detail="Couldn't read that PDF. Is it a finished, unlocked brochure?")
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    try:
+        file_url = await asyncio.to_thread(storage.save, tid, "catalogue-rebrand",
+                                           storage.safe_filename(file.filename, new_id()), data)
+    except storage.SharePointError as e:
+        raise _storage_save_error(e)
+    now = now_iso()
+    job = {"id": new_id(), "file_url": file_url, "file_name": file.filename[:160], "size_bytes": len(data),
+           "division": quotation_templates.division_key(division) or division, "terms": terms,
+           "replacement": plan["replacement"], "result_url": "", "report": {}, "catalogue_id": "",
+           "created_at": now, "created_by": user.get("name", ""), "created_by_id": user.get("id", "")}
+    tenancy.stamp(job, "brochure_rebrands", user)
+    await db.brochure_rebrands.insert_one(dict(job))
+    job.pop("_id", None)
+    return {**job, **plan, "company": details, "has_logo": bool(logos)}
+
+
+@api.get("/catalogues/rebrand/{job_id}/file")
+async def rebrand_file(job_id: str, which: str = "original", user: dict = Depends(get_current_user)):
+    """The partner's PDF (to review) or the rebranded one (to check)."""
+    job = await _rebrand_or_404(job_id, user)
+    url = job.get("result_url") if which == "result" else job.get("file_url")
+    if not url:
+        raise HTTPException(status_code=404, detail="Make the rebranded PDF first")
+    name = job.get("file_name") or "brochure.pdf"
+    return await _stored_file_response(url, ("rebranded-" if which == "result" else "") + name, "application/pdf")
+
+
+@api.post("/catalogues/rebrand/{job_id}/build")
+async def rebrand_build(job_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Make the rebranded PDF from the reviewer's choices; it replaces the last one made for this brochure."""
+    job = await _rebrand_or_404(job_id, user)
+    if job.get("catalogue_id"):
+        raise HTTPException(status_code=400, detail="This brochure is already saved as a catalogue; upload it again to redo it")
+    decisions = payload if isinstance(payload, dict) else {}
+    data = await _stored_file_bytes(job["file_url"])
+    _, logos = await _rebrand_brand(job.get("division", ""), user)
+    title = str(decisions.get("title") or "").strip()[:120] or re.sub(r"\.pdf$", "", job.get("file_name", ""), flags=re.I)
+    async with _REBRAND_TURN:
+        try:
+            pdf, report = await asyncio.to_thread(brochure_rebrand.build, data, decisions, logos, title,
+                                                  brochure_rebrand.term_list(job.get("terms", "")))
+        except Exception as e:
+            logger.warning(f"Brochure rebrand failed: {e}")
+            raise HTTPException(status_code=400, detail="Couldn't make the rebranded PDF from that brochure")
+    del data
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    name = f"{mockups.slug(title) or 'brochure'}.pdf"
+    try:
+        url = await asyncio.to_thread(storage.save, tid, "catalogue-rebrand", storage.safe_filename(name, new_id()), pdf)
+    except storage.SharePointError as e:
+        raise _storage_save_error(e)
+    if job.get("result_url"):
+        try:
+            await asyncio.to_thread(storage.delete, job["result_url"])
+        except Exception as e:
+            logger.warning(f"Old rebrand delete failed: {e}")
+    await db.brochure_rebrands.update_one(
+        tenancy.scope({"id": job_id}, "brochure_rebrands", user),
+        {"$set": {"result_url": url, "result_name": name, "result_bytes": len(pdf), "report": report,
+                  "built_at": now_iso()}})
+    return {"report": report, "size_bytes": len(pdf), "file_name": name}
+
+
+@api.post("/catalogues/rebrand/{job_id}/save")
+async def rebrand_save(job_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Publish the rebranded PDF as a catalogue (or the next version of one), and remember this partner's names
+    and the pictures taken out, so their next brochure starts with them."""
+    job = await _rebrand_or_404(job_id, user)
+    if not job.get("result_url"):
+        raise HTTPException(status_code=400, detail="Make the rebranded PDF first")
+    if job.get("catalogue_id"):
+        raise HTTPException(status_code=400, detail="This brochure is already saved as a catalogue")
+    payload = payload or {}
+    previous = await _catalogue_or_404(payload["replaces"], user) if payload.get("replaces") else {}
+    if previous and previous.get("origin") in ("generated", "stock", "vendor"):
+        raise HTTPException(status_code=400, detail="Pick a brochure or uploaded catalogue to replace")
+    raw = {"title": payload.get("title") or previous.get("title", ""), "division": payload.get("division") or job.get("division"),
+           "kind": payload.get("kind") if "kind" in payload else previous.get("kind", ""),
+           "audience": payload.get("audience") or "external", "notes": payload.get("notes", ""),
+           "valid_from": payload.get("valid_from", "")}
+    try:
+        meta = catx.clean_meta(raw)
+    except catx.CatalogueError as e:
+        raise _cat_bad(e)
+    await _check_picklists("catalogues", meta, previous or None, user)
+    source = {"source": "upload", "file_url": job["result_url"], "file_name": job.get("result_name") or "brochure.pdf",
+              "content_type": "application/pdf", "size_bytes": int(job.get("result_bytes") or 0), "sharepoint_web_url": ""}
+    doc = await _publish_catalogue(meta, source, previous, user, {"origin": "rebranded", "rebrand_id": job_id})
+    await db.brochure_rebrands.update_one(tenancy.scope({"id": job_id}, "brochure_rebrands", user),
+                                          {"$set": {"catalogue_id": doc["id"], "saved_at": now_iso(), "file_url": ""}})
+    # The partner's own PDF isn't kept once its rebranded copy is saved.
+    try:
+        await asyncio.to_thread(storage.delete, job["file_url"])
+    except Exception as e:
+        logger.warning(f"Rebrand original delete failed: {e}")
+    settings = await _rebrand_settings(user)
+    divisions = dict(settings.get("divisions") or {})
+    divisions[job.get("division") or ""] = {"terms": job.get("terms", ""), "replacement": job.get("replacement", "")}
+    marks = list(dict.fromkeys(list(settings.get("marks") or []) + list((job.get("report") or {}).get("marks") or [])))[-500:]
+    await db.settings.update_one(tenancy.scope({"key": REBRAND_SETTINGS_KEY}, "settings", user),
+                                 {"$set": tenancy.stamp({"key": REBRAND_SETTINGS_KEY, "divisions": divisions, "marks": marks,
+                                                         "updated_at": now_iso()}, "settings", user)}, upsert=True)
+    return doc
 
 
 # ── Stock & incoming catalogue (stock_catalogue.py, docs/STOCK_CATALOGUE.md) ─────────────────────────────────────

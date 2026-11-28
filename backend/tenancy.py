@@ -150,6 +150,8 @@ TENANT_COLLECTIONS = {
     "go_live_picture_runs",
     # Catalogues (catalogues.py): versions, and the links shared outside.
     "catalogues", "catalogue_shares", "quote_shares",
+    # Partner brochures being rebranded (brochure_rebrand.py), until saved as a catalogue.
+    "brochure_rebrands",
     # Virtual Catalogue (vendor_catalogue.py): MADIO's made-to-order products
     # imported from vendors' catalogues, and the imports waiting for review.
     "virtual_items", "catalogue_imports", "catalogue_import_items",
