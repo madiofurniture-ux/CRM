@@ -287,3 +287,9 @@ def test_powerpoint_shade_card_and_a_broken_picture():
                                                          layout="swatches")))
     assert len(deck.slides) == 1 + 2 + 1                                # cover, two grids of six, back
     assert catalogue_pptx._picture("not a picture") is None
+
+
+def test_the_server_installs_the_powerpoint_library():
+    # Render installs requirements-prod.txt; without python-pptx every catalogue would quietly have no deck.
+    prod = (Path(__file__).resolve().parents[1] / "requirements-prod.txt").read_text().lower()
+    assert "python-pptx" in prod
