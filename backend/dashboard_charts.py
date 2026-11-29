@@ -30,7 +30,8 @@ OBJECTS = {
     "visitors": {"label": "Walk-ins", "owner": "attend_person", "owner_label": "Attended by", "default_stage": "New",
                  "value": lambda r: lc.money(r.get("ticket_value"))},
     "quotes": {"label": "Quotations", "owner": "by_user", "owner_label": "Prepared by", "default_stage": "Draft",
-               "value": lambda r: lc.money(r.get("value"))},
+               # As the Quotations list shows it: the total with GST, else the stored value.
+               "value": lambda r: lc.money(r.get("grand_total")) or lc.money(r.get("value"))},
 }
 GROUPS = {"division": "Division", "owner": "Person handling", "stage": "Status", "type": "Visitor type"}
 OBJECT_GROUPS = {"leads": ("division", "owner", "stage"), "quotes": ("division", "owner", "stage"),
@@ -46,8 +47,16 @@ def stage_of(obj: str, row: dict) -> str:
 
 
 def state_of(stage: str) -> str:
-    s = stage.strip().lower()
+    s = str(stage or "").strip().lower()
     return "won" if s in sdash.WON else "lost" if s in sdash.LOST | NOT_WON else "open"
+
+
+def record_state(obj: str, row: dict) -> str:
+    """Open / won / lost. A quotation goes by its sales status (lc.quote_status: a converted one is Won even while its
+    stage still says Quoted); the rest by their stage."""
+    if obj == "quotes":
+        return state_of(lc.quote_status(row))
+    return state_of(stage_of(obj, row))
 
 
 def group_value(obj: str, group: str, row: dict, navaki_phones: Iterable[str] = ()) -> str:
@@ -101,7 +110,7 @@ def keep(obj: str, rows: Iterable[dict], *, lo: Optional[date], hi: Optional[dat
                     continue
             elif division not in divs:
                 continue
-        if state in ("open", "won", "lost") and state_of(stage_of(obj, r)) != state:
+        if state in ("open", "won", "lost") and record_state(obj, r) != state:
             continue
         out.append(r)
     return out
@@ -145,7 +154,7 @@ def build(*, rows: dict, today: date, period: str = "month", date_from: str = ""
         spec = OBJECTS[obj]
         states = {"open": 0, "won": 0, "lost": 0}
         for r in kept:
-            states[state_of(stage_of(obj, r))] += 1
+            states[record_state(obj, r)] += 1
         objects[obj] = {
             "label": spec["label"], "count": len(kept),
             "value": round(sum(spec["value"](r) for r in kept), 2), "states": states,

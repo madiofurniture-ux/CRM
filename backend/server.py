@@ -27275,7 +27275,8 @@ _CHART_SOURCES = {
                   "referrer_customer_id": 1, "ticket_value": 1}),
     "quotes": ("quotes", "quotes", "by_user",
                {"_id": 0, "id": 1, "quote_no": 1, "customer": 1, "phone": 1, "date": 1, "created_at": 1, "stage": 1,
-                "status": 1, "by_user": 1, "value": 1, "division": 1}),
+                "status": 1, "by_user": 1, "value": 1, "grand_total": 1, "division": 1, "stage_entered_at": 1,
+                "revised_at": 1}),
 }
 _CHART_KIND = {"leads": "lead", "visitors": "visitor", "quotes": "quote"}
 

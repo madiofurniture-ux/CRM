@@ -44,7 +44,9 @@ def test_build_groups_by_division_person_and_status():
              {"id": "l4", "date": D(-800), "division": "MAP", "assigned_to": "Old", "stage": "New"}]
     visitors = [{"id": "v1", "date": D(0), "division": "D&W", "attend_person": "Sita", "visit_type": "navaki"},
                 {"id": "v2", "date": D(0), "division": "D&W", "attend_person": "Sita", "phone": "9000000001"}]
-    quotes = [{"id": "q1", "date": D(0), "division": "MAP", "by_user": "Ravi", "stage": "Sent", "value": 1000}]
+    quotes = [{"id": "q1", "date": D(0), "division": "MAP", "by_user": "Ravi", "stage": "Sent", "value": 1000},
+              {"id": "q2", "date": D(0), "division": "MAP", "by_user": "Ravi", "stage": "Quoted", "status": "Won",
+               "value": 1000, "grand_total": 1180}]
     out = dc.build(rows={"leads": leads, "visitors": visitors, "quotes": quotes}, today=TODAY, period="month",
                    navaki_phones={"9000000001"})
     L = out["objects"]["leads"]
@@ -54,7 +56,10 @@ def test_build_groups_by_division_person_and_status():
     assert by_label(chart(L, "stage"))["Won"]["state"] == "won"
     V = out["objects"]["visitors"]
     assert by_label(chart(V, "type"))["Referred by Navaki"]["count"] == 2      # picked, or phone on a Navaki lead
-    assert out["objects"]["quotes"]["value"] == 1000
+    Q = out["objects"]["quotes"]
+    assert Q["value"] == 2180                                               # GST-inclusive total where stored
+    assert Q["states"] == {"open": 1, "won": 1, "lost": 0}                 # converted: Won though its stage says Quoted
+    assert by_label(chart(Q, "stage"))["Quoted"]["count"] == 1
     # Filters: all time brings back the old lead; open only; one division.
     assert dc.build(rows={"leads": leads}, today=TODAY, period="all")["objects"]["leads"]["count"] == 4
     assert dc.build(rows={"leads": leads}, today=TODAY, period="all", state="open")["objects"]["leads"]["count"] == 2

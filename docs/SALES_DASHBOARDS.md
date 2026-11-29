@@ -14,7 +14,7 @@ writes out every slice (count, share, value).
 quarter, financial year, custom range; by the record's `date`, else `created_at`), division (any of a walk-in's or
 lead's divisions; "No division" for records without one), status (open / won or converted / lost, by the current stage),
 person handling ("Everyone I can see", mine, my team, or one person for administrators and all-records Roles), and
-**Count / Value ₹** (value = lead value or budget, quotation value incl. GST; walk-ins always count).
+**Count / Value ₹** (value = lead value or budget, quotation total with GST as the Quotations list shows it; walk-ins always count). A quotation is open / won / lost by its sales status (`lc.quote_status`), so a converted one counts as won.
 
 **Click-through**: a wedge or legend row opens the records behind it in a side panel (newest first, up to 500), each
 linking to its record page, as a Salesforce dashboard opens its source report. More than 9 slices fold the smallest into
