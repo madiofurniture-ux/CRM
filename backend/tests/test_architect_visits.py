@@ -114,7 +114,10 @@ def test_walk_in_report_counts_architect_visits_apart():
     out = analytics.walkins_summary(rows, [], [], set(), date(2026, 11, 1), date(2026, 11, 30))
     k = {x["key"] if "key" in x else x.get("id"): x for x in out["kpis"]}
     vals = {key: (x.get("value") if isinstance(x, dict) else None) for key, x in k.items()}
-    assert vals["walkins"] == 2 and vals["architect_visits"] == 1 and vals["with_architect"] == 1
+    assert vals["footfall"] == 3 and vals["architect_visits"] == 1 and vals["with_architect"] == 1
+    assert vals["regular"] == 1
+    conv = {r["key"]: r for r in out["tables"]["by_type"]}
+    assert "leads" not in conv["architect"] and conv["with_architect"]["leads"] == 0
 
 
 def test_pure_helpers():
@@ -142,7 +145,7 @@ def test_live_walkins_and_dashboard_routes_leave_architect_visits_out():
     c.post("/api/visitors", headers=ADMIN, json={"date": date.today().isoformat(), "name": "ZZ Ravi",
                                                  "phone": "9000000023", "reference_id": "ar1", "architect_came": True})
     k = {x["key"]: x["value"] for x in c.get("/api/analytics/hub/walkins?period=month", headers=ADMIN).json()["kpis"]}
-    assert (k["walkins"], k["architect_visits"], k["with_architect"]) == (1, 1, 1)
+    assert (k["footfall"], k["architect_visits"], k["with_architect"]) == (2, 1, 1)
     over = {x["key"]: x["value"] for x in c.get("/api/analytics/hub/overview?period=month", headers=ADMIN).json()["kpis"]}
     assert over["walkins"] == 1
 

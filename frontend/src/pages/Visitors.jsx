@@ -19,12 +19,14 @@ import DivisionPicker, { divisionsOf } from "@/components/DivisionPicker";
 import useColumnFilters from "@/hooks/useColumnFilters";
 import usePicklists from "@/hooks/usePicklists";
 import { useAuth } from "@/context/AuthContext";
+import { VISIT_TYPES, NEEDS_ARCHITECT, visitTypeOf, visitTypeInfo, visitTypeLabel } from "@/lib/visitTypes";
 
 const COLUMNS = [
   { key: "date", label: "Date", type: "date" },
   { key: "name", label: "Name", type: "text" },
   { key: "phone", label: "Phone", type: "text" },
   { key: "requirement", label: "Requirement", type: "text" },
+  { key: "visit_type", label: "Visitor type", type: "select", get: (r) => visitTypeLabel(r) },
   { key: "reference", label: "Reference", type: "select" },
   { key: "attend_person", label: "Attended by", type: "select" },
   { key: "division", label: "Division", type: "select", get: (r) => divisionsOf(r) },
@@ -74,6 +76,7 @@ export default function Visitors() {
     source: "Walk-in", reference: "", reference_id: "", phone: "", phone_country_code: "+91", requirement: "",
     attend_person: "", attend_person_id: "", remarks: [], status: "New", stage: "New", ticket_value: 0,
     customer_id: "", divisions: [], visit_kind: "", architect_came: false,
+    visit_type: "regular", referrer_customer_id: "",
   };
   const [form, setForm] = useState(empty);
   // true once "None of these — create new customer" is chosen; cleared again
@@ -86,6 +89,7 @@ export default function Visitors() {
   const withArchitect = (f, id, name) => {
     const next = { ...f, reference_id: id || "", reference: id ? name || "" : "", architect_came: id ? f.architect_came : false };
     if (f.visit_kind === "architect") return next;
+    if (id && !NEEDS_ARCHITECT.has(f.visit_type)) next.visit_type = "architect_referral";
     if (id && (!f.source || f.source === "Walk-in") && hasArchitectSource()) next.source = ARCHITECT_SOURCE;
     if (!id && f.source === ARCHITECT_SOURCE) next.source = "Walk-in";
     return next;
@@ -177,14 +181,15 @@ export default function Visitors() {
   const inView = (r, name) => name === "All" || (name === "Today" && r.date === today)
     || (name === "Converted" && isConverted(r)) || (name === "Not converted" && !isConverted(r) && !isArchVisit(r))
     || (name === "Architects" && (isArchVisit(r) || r.architect_came));
+  const [fType, setFType] = usePersistedState("visitors.type", "All");
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
     return applyColumns(rows.filter((r) => {
       const stage = String(r.stage || "New").trim().toLowerCase();
-      return inView(r, view) && (fStage === "All" || stage === fStage.toLowerCase()) &&
+      return inView(r, view) && (fStage === "All" || stage === fStage.toLowerCase()) && (fType === "All" || visitTypeOf(r) === fType) &&
         (!q || [r.name, r.requirement, r.reference, r.phone].some((v) => String(v || "").toLowerCase().includes(q)));
     }));
-  }, [rows, search, fStage, applyColumns, view, leadByVisitor, today]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [rows, search, fStage, fType, applyColumns, view, leadByVisitor, today]); // eslint-disable-line react-hooks/exhaustive-deps
   const sorter = useTableSort("visitors", VISITORS_SORT);
   const sorted = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
 
@@ -212,7 +217,7 @@ export default function Visitors() {
     setForm({
       ...empty, ...v, customer_type: v.customer_type || "Male",
       first_name: v.first_name || legacy.first_name, surname: v.surname || legacy.surname,
-      divisions: divisionsOf(v),
+      divisions: divisionsOf(v), visit_type: visitTypeOf(v),
     });
     setCreateNewCustomer(false);
     setShow(true);
@@ -220,13 +225,27 @@ export default function Visitors() {
 
   const isCompany = form.customer_type === "Company";
   const archVisit = form.visit_kind === "architect";
-  const setWho = (kind) => {
-    if (kind === form.visit_kind) return;
-    setCreateNewCustomer(false);
-    setForm((f) => (kind === "architect"
-      ? { ...f, visit_kind: "architect", architect_came: false, customer_id: "", customer_type: "", first_name: "", surname: "", phone: "", location: "" }
-      : { ...f, visit_kind: "", customer_type: "Male", name: "", first_name: "", surname: "", phone: "", reference: "", reference_id: "",
-          source: f.source === ARCHITECT_SOURCE ? "Walk-in" : f.source }));
+  // Visitor type (docs/FOOTFALL.md): picking one keeps the form's referral fields in step; the server does the same.
+  const navakiSource = () => (pick("lead_sources", "") || []).find((x) => /navaki/i.test(x));
+  const setType = (t) => {
+    if (t === form.visit_type) return;
+    const toArch = t === "architect";
+    if (toArch !== archVisit) {
+      setCreateNewCustomer(false);
+      setForm((f) => (toArch
+        ? { ...f, visit_type: t, visit_kind: "architect", architect_came: false, referrer_customer_id: "", customer_id: "", customer_type: "", first_name: "", surname: "", phone: "", location: "" }
+        : { ...f, visit_type: t, visit_kind: "", customer_type: "Male", name: "", first_name: "", surname: "", phone: "", reference: "", reference_id: "",
+            architect_came: t === "with_architect", source: f.source === ARCHITECT_SOURCE ? "Walk-in" : f.source }));
+      return;
+    }
+    setForm((f) => {
+      let next = { ...f, visit_type: t, architect_came: t === "with_architect" };
+      if (!NEEDS_ARCHITECT.has(t) && f.reference_id) next = { ...withArchitect(next, "", ""), visit_type: t };
+      if (t !== "customer_referral" && f.referrer_customer_id) next = { ...next, referrer_customer_id: "", reference: "" };
+      if (t === "navaki" && navakiSource() && (!f.source || f.source === "Walk-in")) next.source = navakiSource();
+      if (t !== "navaki" && f.source && f.source === navakiSource()) next.source = "Walk-in";
+      return next;
+    });
   };
 
   const save = async () => {
@@ -238,6 +257,10 @@ export default function Visitors() {
     // Source Architect needs the architect: else the lead made from this walk-in would say "Architect" with no one
     // linked, and the architect would have to be entered again on the lead.
     if (form.source === ARCHITECT_SOURCE && !form.reference_id) { toast.error("Pick the architect in Reference (Architect)"); return; }
+    if (NEEDS_ARCHITECT.has(form.visit_type) && !form.reference_id) {
+      toast.error(form.visit_type === "with_architect" ? "Pick the architect who came with them" : "Pick the architect who referred them"); return;
+    }
+    if (form.visit_type === "customer_referral" && !form.referrer_customer_id) { toast.error("Pick the customer who referred them"); return; }
     setSaving(true);
     let { customer_id } = form;
     const name = [form.first_name.trim(), isCompany ? "" : form.surname.trim()].filter(Boolean).join(" ");
@@ -274,7 +297,7 @@ export default function Visitors() {
     setSaving(true);
     try {
       const { reference_from_last, ...rest } = form;   // eslint-disable-line no-unused-vars
-      const payload = { ...rest, visit_kind: "architect", name: form.reference || "Architect", customer_id: "",
+      const payload = { ...rest, visit_type: "architect", visit_kind: "architect", name: form.reference || "Architect", customer_id: "",
                         architect_came: false, remarks: toRemarksArray(form.remarks),
                         divisions: form.divisions || [], division: (form.divisions || [])[0] || "" };
       if (editing) await api.put(`/visitors/${editing.id}`, payload);
@@ -301,7 +324,8 @@ export default function Visitors() {
     <>
       <Topbar title="Visitors" subtitle={`${filtered.length} walk-ins · today's lobby`} onAdd={openNew} addLabel="Log Visitor" />
       <div className="p-6" data-testid="visitors-page">
-        <div className="flex flex-wrap items-center gap-1 mb-3 bg-[var(--surface-2)] w-fit rounded-lg p-0.5" role="group" aria-label="Show visitors">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div className="flex flex-wrap items-center gap-1 bg-[var(--surface-2)] w-fit rounded-lg p-0.5" role="group" aria-label="Show visitors">
           {["All", "Today", "Not converted", "Converted", "Architects"].map((name) => (
             <button key={name} type="button" onClick={() => setView(name)} aria-pressed={view === name}
                     className={`px-3 py-1.5 text-sm rounded-md font-medium transition ${view === name ? "bg-white shadow-sm text-[var(--ink)]" : "text-[var(--ink-2)]"}`}
@@ -311,11 +335,23 @@ export default function Visitors() {
             </button>
           ))}
         </div>
+        {canAccess("analytics") && (
+          <button type="button" onClick={() => navigate("/analytics?tab=walkins")} data-testid="visitors-footfall"
+                  className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-white text-sm font-medium text-[var(--brand)] hover:bg-[var(--brand-soft)]">
+            Footfall report
+          </button>
+        )}
+        </div>
         <div className="flex flex-wrap gap-2 mb-4">
-          <input placeholder="Search name, requirement, reference…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-80" data-testid="visitors-search" />
+          <input placeholder="Search name, requirement, reference…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-full sm:w-80" data-testid="visitors-search" />
           <select value={fStage} onChange={(e) => setFStage(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm">
             <option value="All">All</option>
             {STAGES.map((s) => <option key={s} value={s}>{s}</option>)}
+          </select>
+          <select value={fType} onChange={(e) => setFType(e.target.value)} aria-label="Visitor type" data-testid="visitors-type-filter"
+                  className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm">
+            <option value="All">All visitor types</option>
+            {VISIT_TYPES.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
           </select>
           <ColumnFilters filters={cf} rows={rows} shown={filtered.length} testid="visitors-filters" />
         </div>
@@ -328,7 +364,7 @@ export default function Visitors() {
                   <SortTh sorter={sorter} k="date" className="text-left font-semibold px-4 py-2.5">Date</SortTh>
                   <SortTh sorter={sorter} k="name" className="text-left font-semibold px-4 py-2.5">Name</SortTh>
                   <SortTh sorter={sorter} k="phone" className="text-left font-semibold px-4 py-2.5">Phone</SortTh>
-                  <th className="text-left font-semibold px-4 py-2.5">Reference</th>
+                  <th className="text-left font-semibold px-4 py-2.5">Visitor type</th>
                   <th className="text-left font-semibold px-4 py-2.5">Requirement</th>
                   <th className="text-left font-semibold px-4 py-2.5">Attended by</th>
                   <SortTh sorter={sorter} k="stage" className="text-left font-semibold px-4 py-2.5">Stage</SortTh>
@@ -344,10 +380,7 @@ export default function Visitors() {
                     <td className="px-4 py-3 text-[var(--ink-2)] whitespace-nowrap">{fmtDate(v.date)}</td>
                     <td className="px-4 py-3 font-medium">
                       {v.name}
-                      {isArchVisit(v) && (
-                        <span className="ml-1.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 uppercase tracking-wider"
-                              title="An architect who came to the store on their own" data-testid={`visitor-arch-visit-${v.id}`}>Architect visit</span>
-                      )}
+                      {isArchVisit(v) && <span className="sr-only" data-testid={`visitor-arch-visit-${v.id}`}>Architect visit</span>}
                       {v.contact_id && canAccess(["customers", "architects"]) && (
                         <button type="button" onClick={() => navigate(`/contacts/${v.contact_id}`)} title="Open this person's contact card"
                                 className="ml-1.5 text-[10px] font-normal text-[var(--brand)] hover:underline"
@@ -374,9 +407,11 @@ export default function Visitors() {
                       )}
                     </td>
                     <td className="px-4 py-3 text-[var(--ink-2)]">
-                      {isArchVisit(v) ? "" : v.reference}
+                      <span className={`tone-pill tone-pill--${visitTypeInfo(visitTypeOf(v)).tone} !text-[10px] whitespace-nowrap`}
+                            title={visitTypeLabel(v)} data-testid={`visitor-type-${v.id}`}>{visitTypeInfo(visitTypeOf(v)).short}</span>
+                      {!isArchVisit(v) && v.reference && visitTypeOf(v) !== "navaki" && <span className="block text-xs mt-0.5">{v.reference}</span>}
                       {v.architect_came && !isArchVisit(v) && (
-                        <span className="block text-[10px] text-amber-800" data-testid={`visitor-arch-came-${v.id}`}>came with them</span>
+                        <span className="sr-only" data-testid={`visitor-arch-came-${v.id}`}>came with them</span>
                       )}
                     </td>
                     <td className="px-4 py-3 text-[var(--ink-2)] max-w-[200px] truncate">{v.requirement}</td>
@@ -436,20 +471,25 @@ export default function Visitors() {
               <button onClick={() => setShow(false)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)]"><X size={16} /></button>
             </div>
             <div className="px-5 pt-4">
-              <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Who came in?</label>
-              <div className="flex gap-2" role="group" aria-label="Who came in">
-                {[["", "A customer"], ["architect", "An architect on their own"]].map(([k, label]) => (
-                  <button key={k || "customer"} type="button" aria-pressed={(form.visit_kind || "") === k}
-                          disabled={Boolean(editing && (editing.converted_lead_id || leadByVisitor[editing.id]))}
-                          onClick={() => setWho(k)}
-                          className={`px-3 py-1.5 rounded-lg border text-sm font-medium transition disabled:opacity-60 ${(form.visit_kind || "") === k ? "bg-[var(--brand)] text-white border-[var(--brand)]" : "border-[var(--border)] bg-white text-[var(--ink-2)] hover:bg-[var(--surface-2)]"}`}
-                          data-testid={`vf-who-${k || "customer"}`}>{label}</button>
-                ))}
+              <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Visitor type *</label>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2" role="radiogroup" aria-label="Visitor type" data-testid="vf-visit-type">
+                {VISIT_TYPES.map((t) => {
+                  const locked = Boolean(editing && (editing.converted_lead_id || leadByVisitor[editing.id]))
+                    && ((t.key === "architect") !== archVisit);
+                  const on = (form.visit_type || "regular") === t.key;
+                  return (
+                    <button key={t.key} type="button" role="radio" aria-checked={on} disabled={locked}
+                            onClick={() => setType(t.key)}
+                            title={locked ? "This walk-in is already a lead" : undefined}
+                            className={`px-3 py-2 rounded-lg border text-sm font-medium text-left leading-tight transition disabled:opacity-50 ${on ? "bg-[var(--brand)] text-white border-[var(--brand)]" : "border-[var(--border)] bg-white text-[var(--ink-2)] hover:bg-[var(--surface-2)]"}`}
+                            data-testid={`vf-type-${t.key}`}>{t.label}</button>
+                  );
+                })}
               </div>
               {archVisit && (
                 <div className="mt-2 text-xs text-[var(--ink-2)]">
                   Logged against the architect, not as a customer. Their visit shows on the Architect record. If they brought a customer,
-                  log the customer instead and tick “came with the customer”.
+                  log the customer instead as “Visitor with architect”.
                 </div>
               )}
             </div>
@@ -526,8 +566,25 @@ export default function Visitors() {
               </div>
               </>)}
 
+              {form.visit_type === "customer_referral" && (
+                <div className="col-span-2" data-testid="vf-referrer">
+                  <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Referred by (Customer) *</label>
+                  {form.referrer_customer_id ? (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] text-sm">
+                      <span className="font-medium">{form.reference || "Customer"}</span>
+                      <button type="button" className="text-xs text-[var(--brand)]" data-testid="vf-referrer-clear"
+                              onClick={() => setForm({ ...form, referrer_customer_id: "", reference: "" })}>Change</button>
+                    </div>
+                  ) : (
+                    <CustomerResolver allowCreate={false} placeholder="Search the referring customer by phone or name…"
+                                      onSelect={(c) => setForm((f) => ({ ...f, referrer_customer_id: c.id, reference: c.name }))} />
+                  )}
+                </div>
+              )}
+
+              {(archVisit || NEEDS_ARCHITECT.has(form.visit_type)) && (
               <div className={archVisit ? "col-span-2" : ""}>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">{archVisit ? "Architect *" : form.source === ARCHITECT_SOURCE ? "Reference (Architect) *" : "Reference (Architect)"}</label>
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">{archVisit ? "Architect *" : form.visit_type === "with_architect" ? "Architect who came with them *" : "Referred by (Architect) *"}</label>
                 <SearchSelect
                   options={architectOptions}
                   value={form.reference_id}
@@ -560,14 +617,8 @@ export default function Visitors() {
                 {!archVisit && form.reference_id && form.reference_from_last && (
                   <div className="text-[11px] text-[var(--ink-3)] mt-1" data-testid="vf-ref-from-last">Architect from this customer's last visit. Change it if someone else referred them.</div>
                 )}
-                {!archVisit && form.reference_id && (
-                  <label className="flex items-center gap-2 mt-2 text-sm text-[var(--ink-2)]">
-                    <input type="checkbox" checked={Boolean(form.architect_came)} data-testid="vf-arch-came"
-                           onChange={(e) => setForm({ ...form, architect_came: e.target.checked })} />
-                    Architect came with the customer
-                  </label>
-                )}
               </div>
+              )}
 
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Attended by (Staff)</label>

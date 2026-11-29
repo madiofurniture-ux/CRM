@@ -21,6 +21,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Callable, Iterable, Optional
 
 import lifecycle as lc
+import visit_types as vt
 
 MAX_RANGE_DAYS = 3 * 366
 
@@ -310,16 +311,18 @@ def walkin_channel(visitor: dict, navaki_phones: set) -> str:
 
 def walkins_summary(visitors: list[dict], quotes: list[dict], sales: list[dict], navaki_phones: set,
                     start: date, end: date, *, division: str = "") -> dict:
-    """Walk-ins in the range by where they came from, with Navaki on its own: how many, by period, and how many of
-    them went on to a quotation and an order (same customer card or phone, on or after the visit)."""
+    """Footfall (docs/FOOTFALL.md): everyone who came to the store in the range by visitor type (regular, referred by
+    an architect / a customer / Navaki, an architect on their own, a visitor with their architect), against the period
+    before, by day / week / month, and how many went on to a lead, a quotation and an order (same customer card or
+    phone, on or after the visit). The Reference breakdown and the Navaki list stay for customer walk-ins."""
     gran = granularity(start, end)
     rows = [v for v in visitors if _division_ok(v, division)]
-    # An architect who came in on their own is not a customer walk-in: counted apart (docs/VISITOR_TO_LEAD.md).
-    arch_cur = within([v for v in rows if is_architect_visit(v)], "date", start, end)
-    arch_prev = within([v for v in rows if is_architect_visit(v)], "date", *previous_range(start, end))
-    rows = [v for v in rows if not is_architect_visit(v)]
-    cur = within(rows, "date", start, end)
-    prev = within(rows, "date", *previous_range(start, end))
+    typed = [(vt.type_of(v, navaki_phones), v) for v in rows]
+    every_cur = within(typed, lambda tv: tv[1].get("date"), start, end)
+    every_prev = within(typed, lambda tv: tv[1].get("date"), *previous_range(start, end))
+    # An architect who came in on their own is not a customer walk-in: in footfall, never in the conversion figures.
+    cur = [(d, v) for d, (t, v) in every_cur if t != "architect"]
+    type_of = {id(v): t for t, v in typed}
 
     def person(doc):
         return doc.get("customer_id") or "", _phone(doc.get("phone"))
@@ -346,40 +349,55 @@ def walkins_summary(visitors: list[dict], quotes: list[dict], sales: list[dict],
         ss = [s for s in later(s_c, s_p, v, vd) if str(s.get("stage") or s.get("status") or "") != "Cancelled"]
         return bool(qs), bool(ss), round(sum(lc.money(s.get("value")) for s in ss), 2)
 
-    groups = defaultdict(lambda: {"walkins": 0, "quoted": 0, "ordered": 0, "value": 0.0})
+    def fresh():
+        return {"walkins": 0, "leads": 0, "quoted": 0, "ordered": 0, "value": 0.0}
+
+    groups = defaultdict(fresh)
+    by_type = defaultdict(fresh)
     navaki_rows = []
     for vd, v in cur:
-        ch = walkin_channel(v, navaki_phones)
+        t = type_of[id(v)]
+        ch = ("Navaki" if t == "navaki" else "Customer referral" if t == "customer_referral"
+              else walkin_channel(v, navaki_phones))
         quoted, ordered, value = outcome(vd, v)
-        g = groups[ch]
-        g["walkins"] += 1
-        g["quoted"] += quoted
-        g["ordered"] += ordered
-        g["value"] = round(g["value"] + value, 2)
-        if ch == "Navaki":
+        for g in (groups[ch], by_type[t]):
+            g["walkins"] += 1
+            g["leads"] += bool(v.get("converted_lead_id"))
+            g["quoted"] += quoted
+            g["ordered"] += ordered
+            g["value"] = round(g["value"] + value, 2)
+        if t == "navaki":
             navaki_rows.append({"date": vd.isoformat() if vd else "", "name": v.get("name", ""),
                                 "requirement": v.get("requirement", ""), "quoted": quoted, "ordered": ordered,
                                 "value": value})
-    nav = groups.get("Navaki", {"walkins": 0, "quoted": 0, "ordered": 0, "value": 0.0})
-    prev_nav = sum(1 for _, v in prev if is_navaki(v, navaki_phones))
+    count_cur = Counter(t for _, (t, _v) in every_cur)
+    count_prev = Counter(t for _, (t, _v) in every_prev)
+    leads_cur = sum(1 for _, v in cur if v.get("converted_lead_id"))
+    leads_prev = sum(1 for _, (t, v) in every_prev if t != "architect" and v.get("converted_lead_id"))
     kpis = [
-        kpi("walkins", "Walk-ins", len(cur), len(prev)),
-        kpi("navaki", "Through Navaki", nav["walkins"], prev_nav),
-        kpi("navaki_share", "Navaki share", pct(nav["walkins"], len(cur)), pct(prev_nav, len(prev)), "percent"),
-        kpi("navaki_quoted", "Navaki → quoted", nav["quoted"]),
-        kpi("navaki_ordered", "Navaki → ordered", nav["ordered"]),
-        kpi("navaki_value", "Navaki order value", round(nav["value"]), None, "money"),
-        kpi("with_architect", "Came with an architect", sum(1 for _, v in cur if v.get("architect_came")),
-            sum(1 for _, v in prev if v.get("architect_came"))),
-        kpi("architect_visits", "Architect visits (on their own)", len(arch_cur), len(arch_prev)),
+        kpi("footfall", "Footfall (everyone)", len(every_cur), len(every_prev)),
+        *[kpi("architect_visits" if t == "architect" else t, vt.label(t), count_cur.get(t, 0), count_prev.get(t, 0))
+          for t in vt.VISIT_TYPES],
+        kpi("leads", "Became leads", leads_cur, leads_prev),
     ]
-    trend = _series(start, end, gran, ((d, {"walkins": 1, "navaki": 1 if is_navaki(v, navaki_phones) else 0})
-                                       for d, v in cur), ["walkins", "navaki"])
+    trend = _series(start, end, gran, ((d, {t: 1, "footfall": 1}) for d, (t, _v) in every_cur),
+                    ["footfall", *vt.VISIT_TYPES])
+    types_table = []
+    for t in vt.VISIT_TYPES:
+        g = by_type.get(t, fresh())
+        n = count_cur.get(t, 0)
+        row = {"key": t, "name": vt.label(t), "visits": n, "prev": count_prev.get(t, 0),
+               "share": pct(n, len(every_cur))}
+        if t != "architect":
+            row.update({"leads": g["leads"], "lead_rate": pct(g["leads"], n), "quoted": g["quoted"],
+                        "ordered": g["ordered"], "value": g["value"]})
+        types_table.append(row)
     by_source = [{"name": k, **g, "conversion": pct(g["ordered"], g["walkins"])}
                  for k, g in sorted(groups.items(), key=lambda kv: -kv[1]["walkins"])][:15]
     navaki_rows.sort(key=lambda r: r["date"], reverse=True)
     return {"granularity": gran, "kpis": kpis, "series": {"trend": trend},
-            "tables": {"by_source": by_source, "navaki": navaki_rows[:200]}}
+            "types": [{"key": t, "label": vt.label(t)} for t in vt.VISIT_TYPES],
+            "tables": {"by_type": types_table, "by_source": by_source, "navaki": navaki_rows[:200]}}
 
 
 # ── calls ──────────────────────────────────────────────────────────────────
