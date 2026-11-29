@@ -25,6 +25,7 @@ import { useShell } from "@/lib/menuLayout";
 import Login from "@/pages/Login";
 const CommandCentre = lazy(() => import("@/pages/CommandCentre"));
 const SalesDashboard = lazy(() => import("@/pages/SalesDashboard"));
+const SalesDashboards = lazy(() => import("@/pages/SalesDashboards"));
 const AccountsHome = lazy(() => import("@/pages/AccountsHome"));
 const Pipeline = lazy(() => import("@/pages/Pipeline"));
 const Quotes = lazy(() => import("@/pages/Quotes"));
@@ -220,6 +221,7 @@ function App() {
             }
           />
           <Route path="/sales-dashboard" element={<ProtectedRoute page={["leads", "quotes", "visitors"]}><Layout><SalesDashboard /></Layout></ProtectedRoute>} />
+          <Route path="/dashboards" element={<ProtectedRoute page={["leads", "quotes", "visitors"]}><Layout><SalesDashboards /></Layout></ProtectedRoute>} />
           <Route path="/accounts" element={<ProtectedRoute page={["invoice-gen", "cashbook"]}><Layout><AccountsHome /></Layout></ProtectedRoute>} />
           <Route
             path="/overview"
