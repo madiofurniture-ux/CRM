@@ -8,7 +8,10 @@ which is how every Role behaved before and how existing Roles stay until someone
 
 The sales records: **visitors, leads, quotations and sales orders**. For a person whose Role is limited:
 
-- **Lists** show only records in the Role's divisions.
+- **Lists** show only records in the Role's divisions. **Walk-ins are the exception** (2026-11-29, Salesforce
+  "Public Read Only"): everyone with the walk-ins grant sees and opens every walk-in, whatever its division
+  (`server.DIVISION_READ_OPEN`), so the sales team knows who is in the store; changing, deleting or converting one still
+  needs its division. "Open up sales access" also gives the sales Roles walk-ins view + create.
 - **Opening, changing or deleting** another division's record answers "not found" (404), the same as a record
   outside an own / team scope. That includes a quotation's workspace, PDF, totals, revisions and lines, a
   lead's timeline and shortlist, documents attached to one, and the visitor → lead and lead → quotation

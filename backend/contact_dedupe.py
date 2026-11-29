@@ -192,6 +192,16 @@ def merged_card(kept: dict, others: list, customer_id: str = "", architect_id: s
         if links.get(f):
             roles.add(role)
     upd["roles"] = [r for r in contacts_mod.ROLES if r in roles]
+    # Related contacts (docs/CONTACTS.md "Related contacts"): every relation the cards had, once each.
+    rels, seen = [], set()
+    for c in [kept, *others]:
+        for r in c.get("relations") or []:
+            k = (r.get("type"), r.get("id"))
+            if k not in seen:
+                seen.add(k)
+                rels.append(r)
+    if rels:
+        upd["relations"] = rels
     if "phone" in upd:
         upd["phone_key"] = contacts_mod.norm_phone(upd["phone"])
     return upd

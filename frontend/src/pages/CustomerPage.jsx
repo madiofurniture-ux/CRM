@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { BookOpen, ChevronRight, FilePlus2, Sparkles, FolderPlus, CalendarPlus, ListPlus, Pencil, Phone, MessageCircle, Mail, Contact } from "lucide-react";
+import { BookOpen, ChevronRight, FilePlus2, Sparkles, FolderPlus, CalendarPlus, ListPlus, Pencil, Phone, MessageCircle, Mail, Contact, Compass, ListChecks } from "lucide-react";
 import Topbar from "@/components/Topbar";
 import ErrorState from "@/components/ErrorState";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -9,6 +9,7 @@ import { NewProjectForm } from "@/components/CustomerProjectPicker";
 import ShareDialog, { SharedLinks } from "@/components/CatalogueShare";
 import WhatsAppComposer from "@/components/WhatsAppComposer";
 import PersonProfilePanel from "@/components/PersonProfilePanel";
+import JourneyDrawer from "@/components/JourneyDrawer";
 import { useAuth } from "@/context/AuthContext";
 import api from "@/lib/api";
 import { inrFull } from "@/lib/format";
@@ -28,6 +29,7 @@ export default function CustomerPage() {
   const [addingProject, setAddingProject] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [composing, setComposing] = useState(false);
+  const [journey, setJourney] = useState(false);   // Customer 360 drawer (notification log, agent chats)
   const [shares, setShares] = useState(null);
   const canCatalogues = canDo("quotes", "view");
   const loadShares = useCallback(() => {
@@ -95,6 +97,10 @@ export default function CustomerPage() {
                     {canDo("customers", "edit") && (
                       <Link to={`/customers?edit=${c.public_id || c.id}`} className={btn} data-testid="customer-edit"><Pencil size={14} /> Edit</Link>
                     )}
+                    {canDo("customers", "edit") && (
+                      <Link to={`/customers?details=${c.public_id || c.id}`} className={btn} data-testid="customer-detailed-edit"><ListChecks size={14} /> Detailed edit</Link>
+                    )}
+                    {c.phone && <button type="button" className={btn} onClick={() => setJourney(true)} data-testid="customer-360"><Compass size={14} /> Customer 360</button>}
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
@@ -103,9 +109,16 @@ export default function CustomerPage() {
                   {c.email && <a href={`mailto:${c.email}`} className="inline-flex items-center gap-1.5"><Mail size={13} /> {c.email}</a>}
                 </div>
                 {c.address && <div className="text-sm text-[var(--color-text-muted)]">{c.address}</div>}
-                {(data.contacts || []).length > 0 && (
-                  <div className="text-xs text-[var(--color-text-muted)]">
-                    Contacts: {data.contacts.map((x) => [x.contact_name, x.role, x.contact_phone].filter(Boolean).join(" · ")).join("; ")}
+                {/* Other people on this customer: their own Contact cards, related with a role (docs/CONTACTS.md
+                    "Related contacts"); added on the customer's Contact card. */}
+                {(data.related_contacts || []).length > 0 && (
+                  <div className="text-xs text-[var(--color-text-muted)] flex flex-wrap gap-x-2 gap-y-1" data-testid="customer-related-contacts">
+                    <span>Related contacts:</span>
+                    {data.related_contacts.map((x) => (
+                      <Link key={x.id} to={`/contacts/${x.id}`} className="text-[var(--color-primary)] hover:underline">
+                        {[x.name, x.role, x.phone].filter(Boolean).join(" · ")}
+                      </Link>
+                    ))}
                   </div>
                 )}
                 <div className="flex flex-wrap gap-2 pt-1">
@@ -166,6 +179,7 @@ export default function CustomerPage() {
           </>
         )}
       </div>
+      {journey && c && <JourneyDrawer phone={c.phone} name={c.name} onClose={() => setJourney(false)} />}
       {composing && c && <WhatsAppComposer recordType="customer" recordId={c.id} onClose={() => setComposing(false)} onSent={load} />}
       {sharing && c && <ShareDialog customer={c} onClose={() => { setSharing(false); loadShares(); load(); }} />}
     </>

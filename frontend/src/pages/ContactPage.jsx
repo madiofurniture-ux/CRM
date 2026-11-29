@@ -2,13 +2,15 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   Phone, MessageCircle, Pencil, Sparkles, FileText, Footprints, FolderKanban, ShoppingBag, UserRound, ListChecks, Link2,
+  Users, UserPlus, X,
 } from "lucide-react";
+import { toast } from "sonner";
 import RecordPage, { RelatedCard, RelatedRecords, DetailSection } from "@/components/record/RecordPage";
 import { RecordList, Timeline, GROUPS } from "@/components/ContextRecords";
 import PersonProfilePanel from "@/components/PersonProfilePanel";
 import { waNumber } from "@/components/products/productText";
 import { useAuth } from "@/context/AuthContext";
-import api from "@/lib/api";
+import api, { formatApiError } from "@/lib/api";
 import { fmtDate, fmtDateTime, inrFull } from "@/lib/format";
 import { ContactForm, AddRole, ArchitectRole, RoleChips, ROLE_LABELS } from "./Contacts";
 
@@ -29,6 +31,7 @@ export default function ContactPage() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [editing, setEditing] = useState(false);
+  const [relating, setRelating] = useState(false);
 
   const load = useCallback(() => {
     setError(null);
@@ -43,6 +46,17 @@ export default function ContactPage() {
   const r = data?.records || {};
   const t = data?.totals || {};
   const showTab = (tab) => nav({ search: `?tab=${tab}` }, { replace: true });
+  // Other people on this person's customer / architect record (Salesforce Account Contact Relationship), and the
+  // records this person is related to (docs/CONTACTS.md "Related contacts").
+  const relatedContacts = data?.related_contacts || [];
+  const relatedTo = data?.related_to || [];
+  const relTarget = links.customer && canDo("customers", "edit")
+    ? { type: "customer", id: links.customer.id, name: c?.name }
+    : links.architect && canDo("architects", "edit") ? { type: "architect", id: links.architect.id, name: c?.name } : null;
+  const unrelate = async (contactId, type, recId) => {
+    try { await api.delete(`/contacts/${contactId}/relations/${type}/${recId}`); toast.success("Relation removed"); load(); }
+    catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't remove it"); }
+  };
 
   const highlights = useMemo(() => {
     if (!c) return [];
@@ -121,6 +135,42 @@ export default function ContactPage() {
               <AddRole contact={c} onDone={load} />
             </div>
           </DetailSection>
+          <DetailSection title="Related contacts">
+            <div className="space-y-2" data-testid="contact-related-contacts">
+              {relatedContacts.map((p) => (
+                <div key={`${p.type}-${p.id}`} className="flex items-center justify-between rounded-lg border p-2.5 text-sm">
+                  <Link to={`/contacts/${p.id}`} className="hover:underline min-w-0">
+                    <b>{p.name}</b>{p.role ? ` · ${p.role}` : ""}{p.phone ? ` · ${p.phone}` : ""}
+                  </Link>
+                  {canDo(p.type === "customer" ? "customers" : "architects", "edit") && (
+                    <button type="button" className="p-1 text-[var(--color-text-muted)] hover:text-[var(--color-danger)]" title="Remove relation"
+                            aria-label={`Remove ${p.name}`} onClick={() => unrelate(p.id, p.type, p.type === "customer" ? links.customer?.id : links.architect?.id)}><X size={14} /></button>
+                  )}
+                </div>
+              ))}
+              {!relatedContacts.length && <p className="text-sm text-[var(--color-text-muted)]">No other people on this {links.customer ? "customer" : links.architect ? "architect" : "contact"} yet.</p>}
+              {relTarget && (
+                <button type="button" className="lx-btn" onClick={() => setRelating(true)} data-testid="contact-add-related"><UserPlus size={14} /> Add related contact</button>
+              )}
+            </div>
+          </DetailSection>
+          {relatedTo.length > 0 && (
+            <DetailSection title="Related to">
+              <div className="space-y-2" data-testid="contact-related-to">
+                {relatedTo.map((r) => (
+                  <div key={`${r.type}-${r.id}`} className="flex items-center justify-between rounded-lg border p-2.5 text-sm">
+                    <Link to={r.contact_id ? `/contacts/${r.contact_id}` : r.type === "customer" ? `/customers/${r.public_id || r.id}` : `/architects/${r.id}`} className="hover:underline">
+                      <b>{r.name}</b> · {r.type === "customer" ? `Customer ${r.code || ""}` : `Architect${r.firm ? ` · ${r.firm}` : ""}`}{r.role ? ` · ${r.role}` : ""}
+                    </Link>
+                    {canDo(r.type === "customer" ? "customers" : "architects", "edit") && (
+                      <button type="button" className="p-1 text-[var(--color-text-muted)] hover:text-[var(--color-danger)]" title="Remove relation"
+                              aria-label={`Remove relation to ${r.name}`} onClick={() => unrelate(c.id, r.type, r.id)}><X size={14} /></button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </DetailSection>
+          )}
           {/* Birthdays, anniversaries, photo and family / partner links: kept on the customer (else architect) record. */}
           {(links.customer || links.architect) && (
             <DetailSection title="Personal">
@@ -162,6 +212,26 @@ export default function ContactPage() {
           )}
         </div>
       </RelatedCard>
+      {(relatedContacts.length > 0 || relatedTo.length > 0 || relTarget) && (
+        <RelatedCard title="Related contacts" count={relatedContacts.length + relatedTo.length} icon={Users} testid="contact-side-related"
+                     action={relTarget ? <button type="button" className="text-xs text-[var(--color-primary)] hover:underline" onClick={() => setRelating(true)}>New</button> : null}>
+          <div className="divide-y divide-[var(--color-border)]">
+            {relatedContacts.map((p) => (
+              <Link key={`rc-${p.id}`} to={`/contacts/${p.id}`} className="block py-2 px-1 hover:underline">
+                <div className="text-sm font-medium text-[var(--color-primary)]">{p.name}</div>
+                <div className="text-xs text-[var(--color-text-muted)]">{[p.role, p.phone].filter(Boolean).join(" · ") || "Related contact"}</div>
+              </Link>
+            ))}
+            {relatedTo.map((x) => (
+              <Link key={`rt-${x.type}-${x.id}`} to={x.contact_id ? `/contacts/${x.contact_id}` : x.type === "customer" ? `/customers/${x.public_id || x.id}` : `/architects/${x.id}`} className="block py-2 px-1 hover:underline">
+                <div className="text-sm font-medium text-[var(--color-primary)]">{x.name}</div>
+                <div className="text-xs text-[var(--color-text-muted)]">{[x.role, x.type === "customer" ? "Customer" : "Architect"].filter(Boolean).join(" · ")}</div>
+              </Link>
+            ))}
+            {!relatedContacts.length && !relatedTo.length && <p className="text-sm text-[var(--color-text-muted)] py-3 text-center">No related contacts yet.</p>}
+          </div>
+        </RelatedCard>
+      )}
       {r.leads && <RelatedRecords kind="leads" title="Leads" rows={r.leads} icon={Sparkles} onViewAll={() => showTab("related")} testid="contact-side-leads" />}
       {r.quotes && <RelatedRecords kind="quotes" rows={r.quotes} icon={FileText} onViewAll={() => showTab("related")} testid="contact-side-quotes" />}
       {r.visitors && <RelatedRecords kind="visitors" title="Walk-ins" rows={r.visitors} icon={Footprints} onViewAll={() => showTab("related")} testid="contact-side-walkins" />}
@@ -192,6 +262,9 @@ export default function ContactPage() {
         highlights={highlights} actions={actions} tabs={tabs} side={side} testid="contact-page"
       />
       {editing && c && <ContactForm initial={c} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); load(); }} />}
+      {relating && relTarget && (
+        <ContactForm initial={{}} relatedTo={relTarget} onClose={() => setRelating(false)} onSaved={() => { setRelating(false); load(); }} />
+      )}
     </>
   );
 }

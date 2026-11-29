@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import ContactPage from "./ContactPage";
 import api from "@/lib/api";
 
-jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn(), put: jest.fn() }, formatApiError: (d) => (typeof d === "string" ? d : "") }));
+jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() }, formatApiError: (d) => (typeof d === "string" ? d : "") }));
 const mockNav = jest.fn();
 jest.mock("react-router-dom", () => ({
   Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a>,
@@ -91,4 +91,28 @@ test("a merged or deleted contact says so", async () => {
   api.get.mockRejectedValue({ response: { status: 404 } });
   await mount();
   expect($("[data-testid=rp-error]").textContent).toContain("doesn't exist");
+});
+
+test("related contacts: other people on the customer, who this person is related to, and adding one", async () => {
+  api.get.mockResolvedValue({ data: { ...CONTEXT,
+    related_contacts: [{ id: "k2", name: "ZZ Sita", role: "Wife", phone: "9000000202", type: "customer" }],
+    related_to: [{ type: "architect", id: "a9", name: "ZZ Arun", firm: "ZZ Studio", contact_id: "k9", role: "Other contact" }] } });
+  await mount();
+  const rel = $("[data-testid=contact-related-contacts]");
+  expect(rel.textContent).toContain("ZZ Sita");
+  expect(rel.querySelector("a").getAttribute("href")).toBe("/contacts/k2");
+  expect($("[data-testid=contact-related-to] a").getAttribute("href")).toBe("/contacts/k9");
+  expect($("[data-testid=contact-side-related]").textContent).toContain("ZZ Arun");
+  await act(async () => { $("[data-testid=contact-add-related]").click(); });
+  const input = $("[data-testid=contact-name]");
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+  await act(async () => { setter.call(input, "ZZ Son"); input.dispatchEvent(new Event("input", { bubbles: true })); });
+  const role = $("[data-testid=contact-relation-role]");
+  await act(async () => { setter.call(role, "Son"); role.dispatchEvent(new Event("input", { bubbles: true })); });
+  expect($("[data-testid=contact-new-roles]")).toBeNull();                       // a related person isn't made a customer here
+  api.post.mockResolvedValue({ data: { id: "k3" } });
+  const save = [...document.querySelectorAll("button")].find((b) => /save|add/i.test(b.textContent) && b.closest("[role=dialog]") && !/role/i.test(b.textContent));
+  await act(async () => { save.click(); });
+  expect(api.post).toHaveBeenCalledWith("/contacts", expect.objectContaining({
+    name: "ZZ Son", related_to: { type: "customer", id: "c1", role: "Son" } }));
 });

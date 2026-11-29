@@ -37,9 +37,12 @@ export function RoleChips({ roles }) {
   );
 }
 
-export function ContactForm({ initial, onSaved, onClose }) {
+export function ContactForm({ initial, onSaved, onClose, relatedTo }) {
   const { canDo } = useAuth();
   const [form, setForm] = useState({ ...EMPTY, ...initial });
+  // `relatedTo` {type, id, name}: a new person related to that customer / architect with a role (Salesforce Account
+  // Contact Relationship, docs/CONTACTS.md "Related contacts"). A number that already has a card relates that card.
+  const [relRole, setRelRole] = useState("");
   const [saving, setSaving] = useState(false);
   // A new person and what they are to us in one save (step 2b): customer and / or architect, made through the same
   // checks as their own screens.
@@ -59,6 +62,7 @@ export function ContactForm({ initial, onSaved, onClose }) {
       const body = Object.fromEntries(Object.keys(EMPTY).map((k) => [k, form[k] ?? ""]));
       if (isNew) {
         body.roles = [asCustomer && { role: "customer", division }, asArchitect && { role: "architect", type: archType }].filter(Boolean);
+        if (relatedTo) body.related_to = { type: relatedTo.type, id: relatedTo.id, role: relRole.trim() };
       }
       const { data } = initial?.id ? await api.put(`/contacts/${initial.id}`, body) : await api.post("/contacts", body);
       if (data.problems?.length) toast.warning(`Contact added, but: ${data.problems.join("; ")}`);
@@ -66,6 +70,14 @@ export function ContactForm({ initial, onSaved, onClose }) {
       onSaved(data);
     } catch (e) {
       const d = e?.response?.data?.detail;
+      if (relatedTo && isNew && e?.response?.status === 409 && d?.existing_id) {
+        try {
+          const { data } = await api.post(`/contacts/${d.existing_id}/relations`, { type: relatedTo.type, id: relatedTo.id, role: relRole.trim() });
+          toast.success(`${d.existing_name || "That person"} already had a contact card: related it`);
+          onSaved(data);
+        } catch (e2) { toast.error(formatApiError(e2?.response?.data?.detail) || "Couldn't relate the contact"); }
+        return;
+      }
       toast.error((d && d.message) || formatApiError(d) || "Couldn't save");
     } finally { setSaving(false); }
   };
@@ -78,7 +90,7 @@ export function ContactForm({ initial, onSaved, onClose }) {
     <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center sm:p-4" onClick={onClose}>
       <div role="dialog" aria-modal="true" className="bg-white rounded-t-2xl sm:rounded-xl w-full max-w-lg p-5 space-y-3" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between">
-          <h3 className="font-heading font-semibold">{initial?.id ? "Edit contact" : "New contact"}</h3>
+          <h3 className="font-heading font-semibold">{initial?.id ? "Edit contact" : relatedTo ? `New related contact · ${relatedTo.name || ""}` : "New contact"}</h3>
           <button onClick={onClose} aria-label="Close"><X size={16} /></button>
         </div>
         {initial?.roles?.length ? (
@@ -95,10 +107,15 @@ export function ContactForm({ initial, onSaved, onClose }) {
           {field("location", "Area / city")}
           {field("address", "Address")}
         </div>
+        {relatedTo && isNew && (
+          <label className="block text-xs text-[var(--ink-2)]">Role at {relatedTo.name || "this record"} (e.g. Wife, Site engineer)
+            <input className="input mt-1 w-full" value={relRole} onChange={(e) => setRelRole(e.target.value)} maxLength={80} data-testid="contact-relation-role" />
+          </label>
+        )}
         <label className="block text-xs text-[var(--ink-2)]">Notes
           <textarea className="input mt-1 w-full" rows={2} value={form.notes || ""} onChange={set("notes")} />
         </label>
-        {isNew && (canDo("customers", "create") || canDo("architects", "create")) && (
+        {isNew && !relatedTo && (canDo("customers", "create") || canDo("architects", "create")) && (
           <div className="rounded-lg bg-[var(--surface-2)] p-3 space-y-2" data-testid="contact-new-roles">
             <div className="text-xs font-semibold text-[var(--ink-2)]">This person is a…</div>
             {canDo("customers", "create") && (
@@ -384,6 +401,65 @@ function OneIdPerPerson({ onDone }) {
   );
 }
 
+/** Admin: a customer's alternate contact, an architect's other contacts and the "People" rows become their own contact
+ * cards related to the customer / architect with a role (docs/CONTACTS.md "Related contacts"). Old fields are kept.
+ * Preview, run, undo. */
+function MoveRelatedPeople({ onDone }) {
+  const [preview, setPreview] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const call = async (fn) => {
+    setBusy(true);
+    try { await fn(); }
+    catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't do that"); }
+    finally { setBusy(false); }
+  };
+  const look = () => call(async () => setPreview((await api.get("/contacts-related", { skipCache: true })).data));
+  const apply = () => call(async () => {
+    const { data } = await api.post("/contacts-related");
+    toast.success(`${data.related} related, ${data.made} new card${data.made === 1 ? "" : "s"}`);
+    setPreview(null); onDone();
+  });
+  const undo = () => call(async () => {
+    const { data } = await api.post("/contacts-related/undo");
+    toast.success(`Took back ${data.restored}`);
+    setPreview(null); onDone();
+  });
+  return (
+    <div className="card p-3 text-sm space-y-2" data-testid="contacts-related-tool">
+      {!preview ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[var(--ink-2)]">Move alternate contacts and "People" onto their own contact cards, related to the customer or architect.</span>
+          <button className="btn-ghost text-sm" onClick={look} disabled={busy} data-testid="contacts-related-preview">{busy ? "Checking…" : "Check"}</button>
+        </div>
+      ) : (
+        <>
+          <p data-testid="contacts-related-summary">
+            {preview.links ? <><b>{preview.links}</b> {preview.links === 1 ? "person" : "people"} to relate: <b>{preview.new_cards}</b> new
+              card{preview.new_cards === 1 ? "" : "s"}, {preview.existing_cards} already on a card
+              {preview.by_source?.length ? ` (${preview.by_source.map((b) => `${b.label}: ${b.count}`).join(", ")})` : ""}.
+              The old fields stay as they are.</> : "Everyone is already on a contact card."}
+          </p>
+          {preview.people?.length > 0 && (
+            <p className="text-xs text-[var(--ink-3)]">
+              {preview.people.slice(0, 10).map((p) => `${p.name}${p.role ? ` (${p.role})` : ""} → ${p.related_to}`).join("; ")}{preview.people.length > 10 ? "…" : ""}
+            </p>
+          )}
+          {preview.check?.length > 0 && (
+            <div className="text-xs text-amber-800 bg-amber-50 rounded p-2">
+              Skipped, to look at ({preview.check.length}): {preview.check.slice(0, 8).map((x) => `${x.name} (${x.why})`).join("; ")}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button className="btn-primary text-sm disabled:opacity-50" onClick={apply} disabled={busy || !preview.links} data-testid="contacts-related-apply">{busy ? "Working…" : "Move them"}</button>
+            {preview.last_run && <button className="btn-ghost text-sm" onClick={undo} disabled={busy} data-testid="contacts-related-undo">Undo last run ({preview.last_run.count})</button>}
+            <button className="btn-ghost text-sm" onClick={() => setPreview(null)}>Close</button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Admin: find and merge duplicates (the same card twice, two cards for one person, two customers for one number:
  * mostly Tally debtors under another name). Preview with a tick per customer pair, run, undo. docs/CONTACTS.md. */
 function CleanUpDuplicates({ onDone }) {
@@ -521,6 +597,7 @@ export default function Contacts() {
               <CleanUpDuplicates onDone={load} />
               <LinkExisting onDone={load} />
               <OneIdPerPerson onDone={load} />
+              <MoveRelatedPeople onDone={load} />
             </div>
           </details>
         )}
