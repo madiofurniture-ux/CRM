@@ -82,13 +82,26 @@ export default function Login() {
   }, [user, nav, loc.state]);
 
   // Sign in with Google appears once the company has set up a Google client id (GET /auth/config).
+  // The server may be waking up (free plan) or down: ask again a few times, then say so on screen instead of
+  // silently leaving the Google button out (2026-11-29: the API was suspended and the button just vanished).
+  const [configTry, setConfigTry] = useState(0);
+  const [serverDown, setServerDown] = useState(false);
   useEffect(() => {
     let alive = true;
-    api.get("/auth/config", { skipCache: true })
-      .then(({ data }) => { if (alive) setGoogleId(data?.google_client_id || ""); })
-      .catch(() => {});
-    return () => { alive = false; };
-  }, []);
+    let timer = null;
+    const ask = (attempt) => {
+      api.get("/auth/config", { skipCache: true, background: attempt > 0 })
+        .then(({ data }) => { if (alive) { setServerDown(false); setGoogleId(data?.google_client_id || ""); } })
+        .catch(() => {
+          if (!alive) return;
+          if (attempt < 4) timer = setTimeout(() => ask(attempt + 1), 3000 * (attempt + 1));
+          else setServerDown(true);
+        });
+    };
+    setServerDown(false);
+    ask(0);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [configTry]);
 
   useEffect(() => {
     if (!googleId || !googleBox.current) return;
@@ -240,6 +253,12 @@ export default function Login() {
                 {submitting ? "Signing in…" : "Sign in"}
               </button>
             </form>
+            {serverDown && !googleId && (
+              <div role="status" className="mt-6 p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--border)] text-sm text-[var(--ink-2)]" data-testid="server-unreachable">
+                The CRM server isn't answering right now, so Sign in with Google can't be shown and sign-in may fail.
+                {" "}<button type="button" onClick={() => setConfigTry((n) => n + 1)} className="font-semibold text-[var(--brand)] underline" data-testid="server-retry">Try again</button>
+              </div>
+            )}
             {googleId && (
               <div className="mt-6" data-testid="google-signin">
                 <div className="flex items-center gap-3 text-xs text-[var(--ink-3)] mb-4">
