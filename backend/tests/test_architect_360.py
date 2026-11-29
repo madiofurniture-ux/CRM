@@ -170,3 +170,26 @@ def test_no_architects_grant_or_other_company_is_refused():
     with pytest.raises(HTTPException) as e:
         run(context("ar1", user=nobody))
     assert e.value.status_code == 403
+
+
+def test_projects_follow_project_scope_and_hide_money():
+    db = server.db
+    run(db.projects.update_one({"id": "p1"}, {"$set": {"assigned_engineer": "Someone", "costing": {"x": 1},
+                                                       "incentive_total": 4000}}))
+    run(db.projects.insert_one({"id": "p2", "tenant_id": T, "project_no": "PM-2", "architect_id": "ar1",
+                                "assigned_engineer": "Rep", "costing": {"x": 2}, "created_at": "2026-11-07"}))
+    own = [{"module": m, **_ALL, "scope": "all"} for m in ("architects", "visitors", "leads", "quotes")] + \
+        [{"module": "projects", **_ALL, "scope": "own"}]
+    run(db.roles.insert_one({"id": "r-own", "tenant_id": T, "name": "Own projects", "active": True, "permissions": own}))
+    me = {"id": "r2", "tenant_id": T, "name": "Rep", "role": "user", "role_id": "r-own"}
+    rows = run(context("ar1", user=me))["records"]["projects"]
+    assert [p["id"] for p in rows] == ["p2"]                       # p1 is someone else's project
+    assert "costing" not in rows[0]                                # no project-money grant
+    full = run(context("ar1", user=ADMIN))["records"]["projects"]
+    assert sorted(p["id"] for p in full) == ["p1", "p2"] and all("costing" in p for p in full)
+
+
+def test_a_namesake_architect_does_not_get_another_architects_project_payout():
+    run(server.db.architects.insert_one({"id": "ar3", "tenant_id": T, "name": "Ar. Sameera"}))
+    out = run(context("ar3", user=ADMIN))
+    assert [p["id"] for p in out["payouts"]] == ["oc2"]            # oc1 is filed against ar1's project

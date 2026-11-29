@@ -70,12 +70,15 @@ def project_match(architect_id: str, lead_ids, quote_ids, sale_ids) -> dict:
 
 
 def payout_match(architect: dict, project_ids: Iterable[str]) -> dict:
-    """Commission rows for this architect: carrying their id, their exact name (how deal-won rows are made), or
-    filed against one of their projects."""
+    """Commission rows for this architect: carrying their id, filed against one of their projects (how deal-won rows
+    are made), or, naming no project, carrying their exact name."""
     clauses: list = [{"payee_id": architect["id"]}]
     name = str(architect.get("name") or "").strip()
     if name:
-        clauses.append({"payee": {"$regex": "^" + re.escape(name) + "$", "$options": "i"}})
+        # by name only when the row names no project: a project's row belongs to that project's architect
+        # (two architects may share a name)
+        clauses.append({"payee": {"$regex": "^" + re.escape(name) + "$", "$options": "i"},
+                        "project_id": {"$in": [None, ""]}})
     ids = [i for i in project_ids if i]
     if ids:
         clauses.append({"project_id": {"$in": ids}})
