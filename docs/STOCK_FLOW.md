@@ -112,6 +112,24 @@ Known limits:
 
 Tests: `backend/tests/test_stock_ledger_integrity.py`.
 
+## Sold when the order holds every piece (2026-11-29)
+
+When a quotation becomes a sales order (Convert to sale, or Approve on a discounted quote) each stock line is held for
+the order (a `Reservation` movement, as before). Then `_sync_sold_by_orders` looks at each item: if sales orders now
+hold **every piece on hand** (free to sell ≤ 0) and the item was In Stock / Display / Reserved, its status becomes
+**Sold**, with `sold_by_orders: true`, `status_before_sold` and `sold_by_orders_at` beside it, and a line on the item's
+history ("Sold on SO-…"). The quantity does not change: the issued invoice still takes the stock out, once.
+
+- Pieces left over (10 on hand, 3 on the order) keep the item In Stock; the record page shows 3 held, 7 free.
+- Two orders that together hold everything mark it Sold.
+- Products not in stock (virtual / made to order) and items marked Missing are left alone.
+- Back on sale: when pieces are free again (order cancelled or deleted, an invoice cancelled so the pieces return,
+  new stock received) the item goes back to the status it had (`status_before_sold`, e.g. Display). `_bump_item_qty`
+  now puts a Sold item back on sale only when it has free pieces, so an invoice for part of an order leaves it Sold.
+- Record page: a banner names the orders holding the pieces (`item-sold-by-orders-banner`).
+
+Tests: `tests/test_sold_on_conversion.py`.
+
 ## Stock counts (`stock_counts`, workflow entity `stock_count`, 2026-10-23)
 
 > An item kept in several places is counted at the place being counted: see docs/STOCK_PLACES.md.

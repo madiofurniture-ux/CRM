@@ -49,6 +49,11 @@ def is_manager_role(name: Any) -> bool:
     return _plain(name) in {_plain(n) for n in MANAGER_ROLES}
 
 
+def is_sales_manager_role(name: Any) -> bool:
+    """Only the Role called "Sales Manager" (not plain "Manager"): it is the one given "Convert quotations to sales"."""
+    return _plain(name) == _plain("Sales Manager")
+
+
 def open_up(role: dict) -> tuple:
     """(new permissions, ["Leads: own records → everyone's", "Stock: added (view)", ...]). Never mutates `role`."""
     perms = copy.deepcopy(role.get("permissions") or [])

@@ -32,7 +32,7 @@ function readShowCost() { try { return localStorage.getItem(SHOW_COST_KEY) === "
 export default function QuoteWorkspace() {
   const { id } = useParams();
   const nav = useNavigate();
-  const { user } = useAuth();
+  const { user, hasSpecial } = useAuth();
   const [ws, setWs] = useState(null);
   // Preview first: the quotation is shown as it will print, then saved as a PDF or an Excel workbook.
   const [exporting, setExporting] = useState(false);
@@ -139,6 +139,8 @@ export default function QuoteWorkspace() {
   const discounts = ws.discounts || { over: [], limit: 100, saved: 0, list_total: 0 };
   const overLimit = (l) => Number(l.discount_pct) > Number(discounts.limit);
   const isAdmin = user?.role === "admin";
+  // Convert to Sale: an admin, or a Role / permission set with "Convert quotations to sales" (the Sales Manager).
+  const canConvert = isAdmin || !!hasSpecial?.("convert_quotes");
   const rejected = q.approval === "rejected";
   // Rejected must block conversion too — checking only "pending" meant a
   // refused discount unlocked the Convert button instead of holding it.
@@ -266,7 +268,7 @@ export default function QuoteWorkspace() {
   };
   const convert = async () => {
     if (busy) return;
-    if (!isAdmin) { toast.error("Only an admin can convert a quote to a sale"); return; }
+    if (!canConvert) { toast.error("Your access doesn't include converting a quote to a sale"); return; }
     if (pending) { toast.error("Approve the discount before converting"); return; }
     if (!window.confirm(`Convert ${q.quote_no} to a sale?`)) return;
     setBusy(true);
@@ -296,9 +298,9 @@ export default function QuoteWorkspace() {
               <button onClick={() => nav(`/sales?q=${encodeURIComponent(ws.sale.sale_no || "")}`)} className="btn-primary" data-testid="quote-open-sale"
                       aria-label={`Open sale ${ws.sale.sale_no}`}><ArrowRightCircle size={15} /><span className="hidden sm:inline"> Sale {ws.sale.sale_no}</span></button>
             ) : (
-              <button onClick={convert} disabled={pending || busy || !isAdmin} aria-label="Convert to Sale" data-testid="quote-convert"
-                title={!isAdmin ? "Admin approval required to convert a quote to a sale" : undefined}
-                className={`btn-primary ${pending || busy || !isAdmin ? "opacity-50 cursor-not-allowed" : ""}`}><ArrowRightCircle size={15} /><span className="hidden sm:inline"> Convert to Sale</span></button>
+              <button onClick={convert} disabled={pending || busy || !canConvert} aria-label="Convert to Sale" data-testid="quote-convert"
+                title={!canConvert ? "Ask an admin to convert this quotation to a sale" : undefined}
+                className={`btn-primary ${pending || busy || !canConvert ? "opacity-50 cursor-not-allowed" : ""}`}><ArrowRightCircle size={15} /><span className="hidden sm:inline"> Convert to Sale</span></button>
             )}
           </div>
         } />
@@ -322,7 +324,7 @@ export default function QuoteWorkspace() {
             <span className="ml-1 text-[11px]" title="Name and phone as issued on this quotation; the customer record holds the current details">(as issued)</span>
           </span>
         </div>
-        {!ws.sale && !isAdmin && !pending && (
+        {!ws.sale && !canConvert && !pending && (
           <div className="rounded border border-[var(--border)] bg-[var(--surface-2,#f7f7f7)] px-3 py-2 text-sm text-[var(--ink-2)]" data-testid="quote-convert-admin-note">
             Ask an admin to convert this quotation to a sale.
           </div>

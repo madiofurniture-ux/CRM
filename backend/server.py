@@ -8691,10 +8691,12 @@ async def _bump_item_qty(sku: str, delta: float, user: dict) -> None:
         item = await db.inventory.find_one_and_update(
             tenancy.scope({"sku": sku}, "inventory", user), {"$inc": {"qty": round(delta, 3)}},
             projection={"_id": 0, "id": 1, "qty": 1, "places": 1, "status": 1}, return_document=True)
-        # Stock came back to an item marked sold out (a receipt, a return, an undo): it is on sale again.
+        # Stock came back to an item marked sold (a receipt, a return, an undo): it is on sale again, unless every
+        # piece is still held by sales orders (an invoice issuing part of an order's pieces leaves it Sold).
         if item and lc.money(item.get("qty")) > 0 and item.get("status") == sso.SOLD:
-            await db.inventory.update_one(tenancy.scope({"id": item["id"], "status": sso.SOLD}, "inventory", user),
-                                          {"$set": {"status": "In Stock"}})
+            pos = (await _stock_positions(user, [sku])).get(sku) or {}
+            if lc.money(pos.get("available", item.get("qty"))) > 0:
+                await _unmark_sold_by_orders(item["id"], user, note="Stock back on sale")
         # Stock fell below what the other places hold: take it off the main location's rest, then the pieces.
         if item and item.get("places") and sum(lc.money(p.get("qty")) for p in item["places"]) > lc.money(item.get("qty")):
             await db.inventory.update_one(tenancy.scope({"id": item["id"]}, "inventory", user),
@@ -9182,6 +9184,50 @@ async def _reserve_for_sale(sale: dict, user: dict) -> None:
                                 "unit": line.get("unit") or "pcs", "warehouse": "Main",
                                 "source_doc": sale.get("sale_no", ""), "ref_sale_id": sale["id"],
                                 "reason": f"Reserved for {sale.get('sale_no', '')}"}, user)
+    await _sync_sold_by_orders([line.get("sku") for line in sale.get("line_items") or []], user,
+                               why=f"Sold on {sale.get('sale_no', '')}")
+
+
+# Sold on conversion (docs/STOCK_FLOW.md "Sold when the order holds every piece"): a stock item whose every piece on
+# hand is held by sales orders reads "Sold" on the item, with the status it had kept beside it; when pieces are free
+# again (order cancelled or changed, a return, new stock) it goes back. Pieces still free keep the item on sale.
+SOLD_BY_ORDER_FROM = ("In Stock", "Display", "Reserved", "")
+
+
+async def _unmark_sold_by_orders(item_id: str, user: dict, *, note: str) -> None:
+    item = await db.inventory.find_one(tenancy.scope({"id": item_id, "status": sso.SOLD}, "inventory", user),
+                                       {"_id": 0, "id": 1, "status_before_sold": 1, "sold_by_orders": 1})
+    if not item:
+        return
+    back = (item.get("status_before_sold") or "In Stock") if item.get("sold_by_orders") else "In Stock"
+    await db.inventory.update_one(tenancy.scope({"id": item_id, "status": sso.SOLD}, "inventory", user),
+                                  {"$set": {"status": back, "updated_at": now_iso()},
+                                   "$unset": {"sold_by_orders": "", "status_before_sold": "", "sold_by_orders_at": ""}})
+    await record_activity("inventory", item_id, "update", user, before={"status": sso.SOLD}, after={"status": back},
+                          note=note)
+
+
+async def _sync_sold_by_orders(skus, user: dict, *, why: str = "") -> None:
+    """Mark Sold the items whose every piece the sales orders now hold; put back on sale the ones marked that way
+    that have free pieces again. Items not in stock (virtual / made to order) are not in `inventory` and are skipped."""
+    skus = [s for s in dict.fromkeys(str(x or "") for x in skus) if s]
+    if not skus:
+        return
+    pos = await _stock_positions(user, skus)
+    items = await db.inventory.find(tenancy.scope({"sku": {"$in": skus}}, "inventory", user),
+                                    {"_id": 0, "id": 1, "sku": 1, "status": 1, "sold_by_orders": 1}).to_list(500)
+    for it in items:
+        p = pos.get(it["sku"]) or {}
+        on_hand, free, status = lc.money(p.get("on_hand")), lc.money(p.get("available")), str(it.get("status") or "")
+        if on_hand > 0 and free <= 0 and status in SOLD_BY_ORDER_FROM:
+            await db.inventory.update_one(
+                tenancy.scope({"id": it["id"], "status": it.get("status")}, "inventory", user),
+                {"$set": {"status": sso.SOLD, "sold_by_orders": True, "status_before_sold": status or "In Stock",
+                          "sold_by_orders_at": now_iso(), "updated_at": now_iso()}})
+            await record_activity("inventory", it["id"], "update", user, before={"status": status},
+                                  after={"status": sso.SOLD}, note=why or "Every piece held by sales orders")
+        elif status == sso.SOLD and it.get("sold_by_orders") and free > 0:
+            await _unmark_sold_by_orders(it["id"], user, note=why or "Pieces free again")
 
 
 async def _release_sale_reservation(sale_id: str, user: dict, *, only: dict | None = None, why: str = "") -> None:
@@ -9195,6 +9241,7 @@ async def _release_sale_reservation(sale_id: str, user: dict, *, only: dict | No
             await _post_stock_move({"type": "Reservation", "product_id": sku, "qty": -release,
                                     "warehouse": "Main", "ref_sale_id": sale_id,
                                     "reason": why or "Reservation released"}, user)
+    await _sync_sold_by_orders(list(held), user, why=why or "Reservation released")
 
 
 def _invoice_issues(inv: dict) -> dict:
@@ -17795,7 +17842,7 @@ DEFAULT_ROLES = [
          "approve": True, "export": False, "scope": "team"}
         for m in ("leads", "customers", "quotes", "sales", "visitors", "architects",
                   "tasks", "meetplan", "calls", "record-contacts", "analytics", "projects")
-    ]},
+    ], "special": ["convert_quotes"]},       # closes a quotation into a sales order (Convert to sale)
     {"name": "Salesperson", "permissions": [
         {"module": m, "view": True, "create": True, "edit": True, "delete": False,
          "approve": False, "export": False, "scope": "own"}
@@ -17833,6 +17880,8 @@ async def list_roles(user: dict = Depends(get_current_user)):
     for r in DEFAULT_ROLES:
         doc = {"id": new_id(), "created_at": now_iso(), "name": r["name"],
                "permissions": r["permissions"], "active": True}
+        if r.get("special"):
+            doc["special"] = list(r["special"])
         tenancy.stamp(doc, "roles", user)
         await db.roles.insert_one(dict(doc))
         doc.pop("_id", None)
@@ -21234,17 +21283,26 @@ async def start_project(lead_id: str, user: dict = Depends(get_current_user)):
 
 
 @api.post("/convert/quote-to-sale/{quote_id}")
-async def quote_to_sale(quote_id: str, user: dict = Depends(require_admin)):
+async def quote_to_sale(quote_id: str, user: dict = Depends(get_current_user)):
     """
-    Manual conversion — admin-only, matching quote_approve: every quote, not
-    just ones with an over-threshold discount, now needs an admin to close.
-    Shares _generate_sales_order_and_project with the approve pipeline so the
-    two entry points can never mint two sale records for the same quote —
+    Manual conversion — an administrator, or someone whose Role / permission set
+    carries the "convert_quotes" special access (a Salesforce-style custom
+    permission; MADIO gives it to the Sales Manager Role). That person converts
+    only quotations their quotes grant lets them see (own / team / all scope and
+    the Role's divisions); a discount awaiting sign-off still needs an admin's
+    Approve. Shares _generate_sales_order_and_project with the approve pipeline
+    so the two entry points can never mint two sale records for the same quote —
     whichever one runs first wins, the other reuses its result.
     """
-    quote = await db.quotes.find_one(tenancy.scope({"id": quote_id}, "quotes", user), {"_id": 0})
-    if not quote:
-        raise HTTPException(status_code=404, detail="Quote not found")
+    if user.get("role") == "admin":
+        quote = await db.quotes.find_one(tenancy.scope({"id": quote_id}, "quotes", user), {"_id": 0})
+        if not quote:
+            raise HTTPException(status_code=404, detail="Quote not found")
+    else:
+        if not perm.has_special(user, "convert_quotes"):
+            raise HTTPException(status_code=403, detail="Converting a quotation to a sale needs the "
+                                "\"Convert quotations to sales\" access. Ask an admin.")
+        quote = await _quote_or_404(quote_id, user)
     # A discount past the threshold is closed by Approve (which converts it). Converting around the
     # approval would leave an order standing on a quote that still says "pending" or "rejected".
     if str(quote.get("approval") or "") == "pending":
@@ -25750,6 +25808,33 @@ async def go_live_starter_flows(user: dict = Depends(require_admin)):
     return await _install_starter_flows(user)
 
 
+SALES_MANAGER_CONVERT_RUN = "sales-manager-convert-quotes-1"
+
+
+async def grant_sales_manager_convert_quotes() -> dict:
+    """Once per company: the Role named "Sales Manager" gets the "Convert quotations to sales" special access
+    (docs/ROLE_ACCESS.md). Only that Role, never a permission set; an administrator who later unticks it on
+    Roles & Permissions keeps it unticked, because the run is remembered per company (`go_live_picture_runs`)."""
+    out = {}
+    tids = sorted({r.get("tenant_id") async for r in db.roles.find({}, {"_id": 0, "tenant_id": 1}) if r.get("tenant_id")})
+    for tid in tids:
+        if await db.go_live_picture_runs.find_one({"tenant_id": tid, "run_key": SALES_MANAGER_CONVERT_RUN}):
+            continue
+        granted = []
+        async for r in db.roles.find({"tenant_id": tid}, {"_id": 0, "id": 1, "name": 1, "kind": 1, "special": 1}):
+            if perm.kind_of(r) == perm.SET_KIND or not role_access.is_sales_manager_role(r.get("name")):
+                continue
+            if "convert_quotes" not in (r.get("special") or []):
+                await db.roles.update_one({"tenant_id": tid, "id": r["id"]},
+                                          {"$addToSet": {"special": "convert_quotes"}})
+                granted.append(r.get("name"))
+        await db.go_live_picture_runs.insert_one({"id": new_id(), "tenant_id": tid, "run_key": SALES_MANAGER_CONVERT_RUN,
+                                                  "at": now_iso(), "result": {"granted": granted}})
+        tenant_cache.drop(tid, "roles")
+        out[tid] = granted
+    return out
+
+
 async def go_live_auto_starter_flows():
     """Once per company at startup: a company with no flows at all gets
     MADIO's starter follow-up flows switched on. Records loaded from the
@@ -27490,6 +27575,13 @@ async def startup():
             db.quote_shares.create_index([("tenant_id", 1), ("quote_id", 1)]))
     except Exception as e:
         logger.warning(f"WhatsApp indexes not created: {e}")
+
+    try:
+        granted = await grant_sales_manager_convert_quotes()
+        if granted:
+            logger.info("Convert quotations to sales given to: %s", granted)
+    except Exception as e:  # never take the server down over this
+        logger.warning(f"Sales Manager convert access not given: {e}")
 
     if "pytest" not in sys.modules:
         asyncio.create_task(_warm_thumbnails())

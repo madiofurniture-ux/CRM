@@ -7,10 +7,10 @@ ticks on the person ("Can see landing price"). It now reads like Salesforce, in 
 
 | Layer | Salesforce name | Where | What it decides |
 |---|---|---|---|
-| Account type | System Administrator | Users → Account type | `admin` = everything, and the only one that runs Setup. `accountant` = its Role **plus** all special access (unchanged from before). `user` = only its Role and sets. |
+| Account type | System Administrator | Users → Account type | `admin` = everything, and the only one that runs Setup. `accountant` = its Role **plus** the five original special accesses (unchanged from before; not `convert_quotes`). `user` = only its Role and sets. |
 | Role | Profile | Roles & permission sets | One per person. Modules (view / create / edit / delete / approve / export), record scope per module (own / team / all), the divisions it works in, special access. |
 | Permission sets | Permission sets | Roles & permission sets | Given to individual people on top of their Role. Only add: an action any of them ticks is granted, the widest scope wins. Never carry divisions. Count only on top of a working Role. |
-| Special access | System / field permissions | On a Role or a permission set | `view_cost` (landing price, margin), `view_supplier_names`, `view_project_money` (project cost, margin, incentive, petty-cash budget), `run_payroll`, `manage_attendance`. |
+| Special access | System / field permissions | On a Role or a permission set | `view_cost` (landing price, margin), `view_supplier_names`, `view_project_money` (project cost, margin, incentive, petty-cash budget), `run_payroll`, `manage_attendance`, `convert_quotes` (Convert to sale on a quotation). |
 | Other pages | Tab settings | Users → Other pages | Only the pages no Role module covers (Dashboard, Reports, Daily Planner, …). With a Role, the module pages follow the Role and these ticks are hidden. |
 | Record visibility | Sharing | Role scope + Teams + divisions | Unchanged: own = owner name is theirs, team = their team's names, all = everyone's; leads also show unassigned ones; divisions limit visitors, leads, quotations, sales orders. |
 
@@ -28,6 +28,18 @@ ignored), which `_can_see_cost_prices`, `_can_see_vendor_names`, `_can_run_payro
 
 **Nobody's access narrows.** Every existing person keeps their Role, account type, page ticks and "Can see landing
 price"; the accountant keeps all five special accesses; sets and special access can only add. No data migration runs.
+
+## Convert quotations to sales (2026-11-29)
+
+"Convert to sale" (`POST /convert/quote-to-sale/{id}`) was administrator-only, so a Sales Manager saw the button greyed
+out with "Admin approval required". It is now a custom permission, special access `convert_quotes`, ticked on a Role or a
+permission set (Roles & permission sets → Special access → "Convert quotations to sales"). The person converts only
+quotations their quotes grant shows them (scope and divisions; others read as not found); a discount awaiting sign-off
+still needs an admin's Approve. Admins are unchanged. The Role named exactly "Sales Manager" (not "Manager", never a
+permission set) gets it once per company at start-up (`grant_sales_manager_convert_quotes`, run key
+`sales-manager-convert-quotes-1`), and `DEFAULT_ROLES` seeds it for new companies; untick it on the Role and it stays off.
+Screens: `QuotePage.jsx` / `QuoteWorkspace.jsx` show the button on `hasSpecial("convert_quotes")`. Tests:
+`tests/test_convert_quotes_access.py`.
 
 ## Opening up the sales team's Roles (2026-11-12)
 

@@ -61,7 +61,7 @@ export const quoteEditPath = (q) => ((q?.sections || []).length ? `/quotes/build
 export default function QuotePage() {
   const { id } = useParams();
   const nav = useNavigate();
-  const { user, canDo } = useAuth();
+  const { user, canDo, hasSpecial } = useAuth();
   const { divisionLabel } = useTenantConfig();
   const qw = useWorkflow("quote", DEFAULT_STAGES);
   const withWhyLost = useWhyLost();
@@ -74,6 +74,8 @@ export default function QuotePage() {
   const [sentKey, setSentKey] = useState(0);
   const canEdit = canDo("quotes", "edit");
   const isAdmin = user?.role === "admin";
+  // Convert to sale: an admin, or a Role / permission set with "Convert quotations to sales" (the Sales Manager).
+  const canConvert = isAdmin || !!hasSpecial?.("convert_quotes");
 
   const load = useCallback(() => {
     setError(null);
@@ -164,7 +166,7 @@ export default function QuotePage() {
       {canEdit && !(q.sections || []).length && <button type="button" className="lx-btn" disabled={busy} onClick={revise} data-testid="quote-page-revise"><GitBranch size={14} /> Revise</button>}
       {sale
         ? <Link to={`/sales?q=${encodeURIComponent(sale.sale_no || "")}`} className="lx-btn lx-btn-brand" data-testid="quote-page-sale"><ArrowRightCircle size={14} /> Sale {sale.sale_no}</Link>
-        : isAdmin && <button type="button" className="lx-btn lx-btn-brand" disabled={busy || pending} onClick={convert} data-testid="quote-page-convert"
+        : canConvert && <button type="button" className="lx-btn lx-btn-brand" disabled={busy || pending} onClick={convert} data-testid="quote-page-convert"
                              title={pending ? "Approve the discount first" : undefined}><ArrowRightCircle size={14} /> Convert to sale</button>}
     </>
   );
@@ -180,7 +182,7 @@ export default function QuotePage() {
           {" "}<Link to={quoteEditPath(q)} className="text-[var(--color-primary)] hover:underline">Open the lines</Link>
         </p>
       )}
-      {!sale && !isAdmin && !pending && (
+      {!sale && !canConvert && !pending && (
         <p className="text-xs text-[var(--color-text-muted)]" data-testid="quote-page-convert-note">Ask an admin to convert this quotation to a sale.</p>
       )}
       {q.lost_reason && (

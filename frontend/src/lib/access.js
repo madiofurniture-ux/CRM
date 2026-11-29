@@ -40,10 +40,13 @@ export const SPECIAL_ACCESS = [
   { id: "view_project_money", label: "See project money", hint: "Cost, margin, incentive and petty-cash budget" },
   { id: "run_payroll", label: "Run payroll", hint: "Everyone's salary" },
   { id: "manage_attendance", label: "Manage attendance", hint: "Everyone's board, muster and routes" },
+  { id: "convert_quotes", label: "Convert quotations to sales", hint: "Convert to sale on a quotation (admins always can)" },
 ];
 export const SPECIAL_LABELS = Object.fromEntries(SPECIAL_ACCESS.map((s) => [s.id, s.label]));
 // Account types that carry special access of their own (permissions.py ACCOUNT_TYPE_SPECIAL).
-export const ACCOUNT_TYPE_SPECIAL = { accountant: SPECIAL_ACCESS.map((s) => s.id) };
+export const ACCOUNT_TYPE_SPECIAL = {
+  accountant: ["view_cost", "view_supplier_names", "view_project_money", "run_payroll", "manage_attendance"],
+};
 
 export const isPermissionSet = (r) => r?.kind === "permission_set";
 export const rolesOnly = (roles) => (roles || []).filter((r) => !isPermissionSet(r));

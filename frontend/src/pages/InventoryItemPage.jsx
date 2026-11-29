@@ -124,7 +124,13 @@ export default function InventoryItemPage() {
                 {it.sold_out_reason ? ` — ${it.sold_out_reason}` : ""}.
               </div>
             )}
-            {!soldOutNow && days >= 90 && Number(it.qty) > 0 && (
+            {it.status === "Sold" && it.sold_by_orders && Number(it.qty) > 0 && (
+              <div className="rec-card px-3 py-2 text-sm flex items-center gap-2" data-testid="item-sold-by-orders-banner">
+                <PackageX size={15} /> Sold: every piece is held by {orders.filter((o) => o.so_no).map((o) => o.so_no).join(", ") || "a sales order"}.
+                {" "}The stock leaves when the invoice is issued, and the item goes back on sale if the order is cancelled.
+              </div>
+            )}
+            {!soldOutNow && !it.sold_by_orders && days >= 90 && Number(it.qty) > 0 && (
               <div className="rec-card px-3 py-2 text-sm flex items-center gap-2 bg-amber-50" data-testid="item-stale-banner">
                 <Clock size={15} /> Nobody has touched this item in {days} days. If it was sold, mark it sold out.
               </div>
