@@ -17192,6 +17192,9 @@ async def contact_context(contact_id: str, user: dict = Depends(get_current_user
                                         skip=tuple(k for k, *_ in _CONTEXT_SOURCES if k != "visitors"))
         seen = {r.get("id") for r in records.get("visitors", [])}
         records.setdefault("visitors", []).extend(r for r in visits.get("visitors", []) if r.get("id") not in seen)
+        for rows in records.values():           # same-phone records not linked yet are flagged, as on the customer page
+            for r in rows:
+                r["linked"] = r.get("customer_id") == customer["id"] or r.get("contact_id") == card["id"]
     else:
         ors: list = [{"contact_id": card["id"]}]
         phone = rel.norm_phone(card.get("phone"))

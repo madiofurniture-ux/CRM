@@ -171,7 +171,7 @@ export default function ContactPage() {
         <RelatedRecords kind={r.meets ? "meets" : "tasks"} title="Meetings & tasks" rows={r.meets || r.tasks} icon={ListChecks}
                         onViewAll={() => showTab("related")} testid="contact-side-activity" />
       )}
-      {links.customer && t.order_value ? (
+      {links.customer && (t.order_value || t.received || t.pending) ? (
         <RelatedCard title="Money" icon={ShoppingBag} testid="contact-side-money">
           <dl className="grid grid-cols-3 gap-2 text-center py-1">
             {[["Ordered", t.order_value], ["Received", t.received], ["Pending", t.pending]].map(([k, v]) => (
