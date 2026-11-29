@@ -148,3 +148,12 @@ def test_plan_skips_the_owner_and_bad_numbers():
                           "alt_phone": "12"}], [], [], {})
     plan = crel.plan(found, [], {})
     assert plan["links"] == [] and [x["why"] for x in plan["check"]] == ["'12' is not one phone number"]
+
+
+def test_a_number_from_another_country_is_left_to_add_by_hand():
+    assert crel.indian("9000000001") and crel.indian("+91 90000 00001") and crel.indian("09000000001")
+    assert not crel.indian("+1 415 555 0100") and not crel.indian("+44 20 7946 0958")
+    found = crel.people([{"id": "C1", "name": "A", "phone": "9000000001", "alt_contact_name": "Cousin",
+                          "alt_phone": "+1 415 555 0100"}], [], [], {})
+    plan = crel.plan(found, [], {})
+    assert plan["links"] == [] and "outside India" in plan["check"][0]["why"]

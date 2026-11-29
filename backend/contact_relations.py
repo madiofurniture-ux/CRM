@@ -17,6 +17,7 @@ run in ``contact_merges`` (kind "related") so it can be undone.
 """
 from __future__ import annotations
 
+import re
 from typing import Iterable, Optional
 
 from contacts import norm_phone
@@ -25,6 +26,16 @@ TYPES = ("customer", "architect")
 SOURCES = {"alt_contact": "Customer's alternate contact", "alternate_contacts": "Architect's other contacts",
            "record_contacts": "People on a record"}
 MAX_ROLE = 80
+
+
+def indian(phone) -> bool:
+    """True for a number written as an Indian one: 10 digits, or with 0 / 91 / +91 in front."""
+    raw = str(phone or "").strip()
+    digits = re.sub(r"\D", "", raw)
+    if raw.startswith("+") or raw.startswith("00"):
+        return digits.lstrip("0").startswith("91") and len(digits.lstrip("0")) == 12
+    return len(digits) == 10 or (len(digits) == 11 and digits.startswith("0")) or \
+        (len(digits) == 12 and digits.startswith("91"))
 
 
 def relation(type_: str, rec_id: str, role: str = "", source: str = "") -> dict:
@@ -86,6 +97,10 @@ def plan(found: Iterable[dict], contacts: Iterable[dict], owner_cards: dict) -> 
         key = norm_phone(p["phone"])
         if p["phone"] and not key:
             check.append({"name": label, "why": f"'{p['phone']}' is not one phone number"})
+            continue
+        if key and not indian(p["phone"]):
+            # Cards made here are +91; a number from another country is left to add by hand, never re-labelled.
+            check.append({"name": label, "why": f"'{p['phone']}' looks like a number outside India: add it by hand"})
             continue
         if key and key == norm_phone(p.get("owner_phone")):
             continue                                       # the customer's / architect's own number again

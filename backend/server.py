@@ -17242,7 +17242,12 @@ async def contact_context(contact_id: str, user: dict = Depends(get_current_user
 
 @api.post("/contacts")
 async def create_contact(payload: dict, user: dict = Depends(get_current_user)):
-    grants = await _contact_grant("create", user)
+    # A related contact (docs/CONTACTS.md "Related contacts") needs the edit grant of the record it joins (checked in
+    # _checked_relation), not a create grant.
+    if isinstance(payload.get("related_to"), dict) and not payload.get("roles"):
+        grants = await _contact_grant("view", user)
+    else:
+        grants = await _contact_grant("create", user)
     try:
         fields = contacts_mod.clean(payload)
     except contacts_mod.ContactError as e:

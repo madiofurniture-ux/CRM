@@ -247,6 +247,16 @@ export default function Customers() {
     setSearchParams(searchParams, { replace: true });
   }, [searchParams, rows]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // /customers?details=<id> (the customer page's "Detailed edit") opens the configurable form.
+  useEffect(() => {
+    const id = searchParams.get("details");
+    if (!id || !rows.length) return;
+    const c = rows.find((x) => x.id === id || x.public_id === id);
+    if (c) setDetailCustomer(c);
+    searchParams.delete("details");
+    setSearchParams(searchParams, { replace: true });
+  }, [searchParams, rows]); // eslint-disable-line react-hooks/exhaustive-deps
+
   return (
     <>
       <Topbar
