@@ -61,6 +61,17 @@ def test_a_reminder_waits_its_turn_and_stops_after_the_limit():
     assert pr.clean_settings({"every_days": 999, "before_days": -4})["every_days"] == 60
 
 
+def test_a_reminder_is_signed_with_its_division():
+    rows = pr.owed([{"id": "i1", "invoice_no": "INV/7", "customer": "ZZ Ravi", "balance": 500, "due_date": D(-3),
+                     "status": "Sent", "division": "D&W"},
+                    {"id": "i2", "invoice_no": "INV/8", "customer": "ZZ Anu", "balance": 500, "due_date": D(-3),
+                     "status": "Sent"}], [])
+    plan = {r["id"]: r for r in pr.plan(rows, [], TODAY, None, "ZZ Group", {"D&W": "ZZ Doors & Windows"})}
+    assert plan["i1"]["message"].endswith("- ZZ Doors & Windows") and "ZZ Group" not in plan["i1"]["message"]
+    assert plan["i2"]["message"].endswith("- ZZ Group")                   # no division: the company's name
+    assert "Doors & Windows project" in fbk.ask_message({"customer": "ZZ Ravi", "division": "D&W"}, "x", "ZZ")
+
+
 def test_feedback_rules():
     assert fbk.valid_token(fbk.new_token()) and not fbk.valid_token("fb_x") and not fbk.valid_token("../etc")
     with pytest.raises(fbk.FeedbackError):
@@ -96,6 +107,17 @@ def api(monkeypatch):
     asyncio.run(seed())
     with TestClient(server.app) as client:
         yield client, db
+
+
+def test_a_project_reminder_keeps_its_division(api):
+    client, db = api
+    asyncio.run(db.projects.update_one({"id": "pr1"}, {"$set": {"division": "D&W", "next_payment_due": D(-3)}}))
+    user = {"id": "a1", "tenant_id": T, "name": "boss", "role": "admin"}
+    rows = asyncio.run(server._reminder_plan(user, with_projects=True))
+    row = next(r for r in rows if r["id"] == "pr1")
+    assert row["division"] == "D&W"
+    if T == "madio":
+        assert row["message"].endswith("- Madio Doors & Windows")
 
 
 def test_reminder_list_marks_sent_and_stays_in_the_company(api):

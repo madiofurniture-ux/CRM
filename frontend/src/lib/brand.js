@@ -34,3 +34,11 @@ export function loginLogo(light = false) {
   if (/lucent/i.test(host)) return "";
   return light ? MADIO.logoLight : MADIO.logo;
 }
+
+/** The name a customer message is signed with (mirrors wa_compose.brand_name on the server): the record's
+ * division as named in Business Settings ("Madio Doors & Windows"), else the company's own name. */
+export function divisionBrandName(tenant, division, divisions = []) {
+  const d = String(division || "").trim();
+  const row = d && (divisions || []).find((x) => x?.slug === d && x?.name);
+  return row ? row.name : (tenant?.display_name || tenant?.name || "");
+}

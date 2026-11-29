@@ -11,7 +11,8 @@ export const feedbackLink = (token) => `${window.location.origin}/f/${token}`;
 /** The message staff send (same wording as feedback.ASK on the server). */
 export function askText(req, company) {
   const name = String(req.customer || "").trim().split(" ")[0] || "there";
-  const what = req.division ? `${req.division} project` : "project";
+  const division = req.division === "D&W" ? "Doors & Windows" : req.division;
+  const what = division ? `${division} project` : "project";
   return `Hi ${name}, thank you for choosing ${company || "us"}! Your ${what} is complete. We'd love to hear how we did - `
     + `it takes under a minute: ${feedbackLink(req.token)}`;
 }

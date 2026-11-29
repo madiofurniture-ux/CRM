@@ -55,7 +55,8 @@ def clean_answer(payload: dict) -> dict:
 
 def ask_message(request: dict, link: str, company: str = "") -> str:
     name = str(request.get("customer") or "").strip().split(" ")[0] or "there"
-    what = "project" if not request.get("division") else f"{request['division']} project"
+    division = {"D&W": "Doors & Windows"}.get(request.get("division") or "", request.get("division") or "")
+    what = f"{division} project" if division else "project"
     return ASK.format(customer=name, company=company or "us", what=what, link=link)
 
 

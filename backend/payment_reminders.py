@@ -73,13 +73,15 @@ def owed(invoices: Iterable[dict], projects: Iterable[dict]) -> list:
         if bal > 0 and due and i.get("status") not in ("Draft", "Cancelled"):
             rows.append({"kind": "invoice", "id": i.get("id", ""), "ref": i.get("invoice_no", "") or "your invoice",
                          "customer": i.get("customer", ""), "customer_id": i.get("customer_id", ""),
-                         "phone": i.get("phone", ""), "amount": bal, "due_date": due.isoformat()})
+                         "phone": i.get("phone", ""), "amount": bal, "due_date": due.isoformat(),
+                         "division": i.get("division", "")})
     for p in projects:
         bal, due = lc.money(p.get("amount_pending")), lc.parse_date(p.get("next_payment_due"))
         if bal > 0 and due:
             rows.append({"kind": "project", "id": p.get("id", ""), "ref": p.get("project_no", "") or "your project",
                          "customer": p.get("customer", ""), "customer_id": p.get("customer_id", ""),
-                         "phone": p.get("phone", ""), "amount": bal, "due_date": due.isoformat()})
+                         "phone": p.get("phone", ""), "amount": bal, "due_date": due.isoformat(),
+                         "division": p.get("division", "")})
     return rows
 
 
@@ -101,13 +103,14 @@ def message(row: dict, company: str = "") -> str:
 
 
 def plan(rows: Iterable[dict], sent: Iterable[dict], today: date, settings: Optional[dict] = None,
-         company: str = "") -> list:
+         company: str = "", brands: Optional[dict] = None) -> list:
     """Each owed row with where it stands and whether a reminder is due today.
 
     `sent` is the reminder log [{kind, ref_id, due_date, at}] (`at` an ISO timestamp or date). A row's reminders are
     counted for its current due date only, so a new due date (the next instalment) starts afresh. Adds `days_overdue`
     (negative = days until due), `stage`, `stage_label`, `sent_count`, `last_sent`, `due_now`, `why`, `message`.
-    Sorted with those due now first, then the most overdue."""
+    Sorted with those due now first, then the most overdue. `brands` {division: name} signs a row's message with
+    its division's name (Madio Doors & Windows) instead of the company's."""
     st = clean_settings(settings)
     log: dict = {}
     for s in sent:
@@ -135,7 +138,7 @@ def plan(rows: Iterable[dict], sent: Iterable[dict], today: date, settings: Opti
                    else f"{days} day{'s' if days != 1 else ''} overdue")
         row = {**r, "days_overdue": days, "stage": stage_of(days), "stage_label": STAGE_LABEL[stage_of(days)],
                "sent_count": len(times), "last_sent": times[-1] if times else "", "due_now": due_now, "why": why}
-        row["message"] = message(row, company)
+        row["message"] = message(row, (brands or {}).get(r.get("division") or "") or company)
         out.append(row)
     out.sort(key=lambda x: (not x["due_now"], -x["days_overdue"], str(x.get("customer") or "").lower()))
     return out

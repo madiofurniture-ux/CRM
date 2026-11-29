@@ -7,6 +7,8 @@ import { useAuth } from "@/context/AuthContext";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import SearchSelect from "@/components/SearchSelect";
 import { downloadFile } from "@/lib/pdf";
+import { divisionBrandName } from "@/lib/brand";
+import { useTenantConfig } from "@/context/TenantConfigContext";
 
 export const EXPIRY_OPTIONS = [[7, "7 days"], [30, "30 days"], [90, "90 days"], [365, "1 year"], [0, "No expiry"]];
 
@@ -53,7 +55,11 @@ export async function openCatalogueFile(cat, download = false) {
 
 const STATE_TONE = { active: "text-[var(--color-success)]", expired: "text-[var(--color-text-muted)]", revoked: "text-[var(--color-danger)]" };
 
-function ShareActions({ share, company }) {
+function ShareActions({ share, company: fallback }) {
+  // Signed with the catalogue's division (Madio Doors & Windows), else the company's name.
+  const { tenant } = useAuth();
+  const { divisions } = useTenantConfig();
+  const company = share.catalogue_division ? divisionBrandName(tenant, share.catalogue_division, divisions) : fallback;
   const copy = async () => {
     try { await navigator.clipboard.writeText(shareUrl(share.token)); toast.success("Link copied"); }
     catch { window.prompt("Copy this link", shareUrl(share.token)); }
