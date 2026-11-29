@@ -65,6 +65,7 @@ import price_tags
 import payment_reminders as pr
 import feedback as fbk
 import sales_dashboard as sdash
+import dashboard_charts as dash_charts
 import tenant_cache
 import po_reader
 import material_stock
@@ -17171,6 +17172,58 @@ async def get_contact(contact_id: str, user: dict = Depends(get_current_user)):
     return out
 
 
+@api.get("/contacts/{contact_id}/context")
+async def contact_context(contact_id: str, user: dict = Depends(get_current_user)):
+    """The Contact record page (docs/CONTACTS.md "Contact record page"): the card, the record behind each role the
+    person may see, and the related lists. A customer's lists are the customer page's own (`_customer_match`: linked to
+    the customer, or not linked yet and on the same number) with its money totals and history; a person who is not a
+    customer gets their walk-ins (`contact_id`) and the enquiries, quotations, calls, meetings and tasks on their number
+    that no customer holds yet. Every list only as the person's Role opens that module, as on the list beside it."""
+    card = await get_contact(contact_id, user)
+    grants = await _contact_grant("view", user)
+    links = card.get("links") or {}
+    customer = None
+    if links.get("customer"):
+        customer = await db.customers.find_one(tenancy.scope({"id": links["customer"]["id"]}, "customers", user),
+                                               {"_id": 0})
+    if customer:
+        match = _customer_match(customer)
+        records = await _context_records(match, user)
+        visits = await _context_records({"contact_id": card["id"]}, user,
+                                        skip=tuple(k for k, *_ in _CONTEXT_SOURCES if k != "visitors"))
+        seen = {r.get("id") for r in records.get("visitors", [])}
+        records.setdefault("visitors", []).extend(r for r in visits.get("visitors", []) if r.get("id") not in seen)
+        for rows in records.values():           # same-phone records not linked yet are flagged, as on the customer page
+            for r in rows:
+                r["linked"] = r.get("customer_id") == customer["id"] or r.get("contact_id") == card["id"]
+    else:
+        ors: list = [{"contact_id": card["id"]}]
+        phone = rel.norm_phone(card.get("phone"))
+        if phone:
+            ors.append({"customer_id": {"$in": [None, ""]}, "phone": {"$regex": re.escape(phone) + "$"}})
+        keep = ("visitors", "leads", "quotes", "meets", "tasks", "calls")
+        records = await _context_records({"$or": ors}, user,
+                                         skip=tuple(k for k, *_ in _CONTEXT_SOURCES if k not in keep))
+    records = {k: v for k, v in records.items() if v}
+    totals = {k: len(v) for k, v in records.items()}
+    timeline: list = []
+    if customer:
+        totals.update(_money_totals(records.get("sales", []), records.get("payments", []), records.get("projects", [])))
+        ids = [r["id"] for rows in records.values() for r in rows if r.get("id")]
+        timeline = await _timeline({"$or": [{"customer_id": customer["id"]}, {"entity_id": {"$in": ids[:2000]}}]}, user)
+    else:
+        ids = [r["id"] for rows in records.values() for r in rows if r.get("id")]
+        if ids:
+            timeline = await _timeline({"entity_id": {"$in": ids[:2000]}}, user)
+    if "architects" in grants and links.get("architect"):
+        a = await db.architects.find_one(tenancy.scope({"id": links["architect"]["id"]}, "architects", user),
+                                         {"_id": 0, "id": 1, "type": 1, "firm": 1, "assigned_to": 1,
+                                          "assigned_to_id": 1, "last_contact": 1, "visited": 1, "remarks": 1})
+        if a:
+            links["architect"] = a
+    return {"contact": card, "records": records, "totals": totals, "timeline": _with_record_events(timeline, records)}
+
+
 @api.post("/contacts")
 async def create_contact(payload: dict, user: dict = Depends(get_current_user)):
     grants = await _contact_grant("create", user)
@@ -27350,6 +27403,32 @@ _SALES_OWNER = {"visitor": ("attend_person", "attend_person_id"), "lead": ("assi
                 "quote": ("by_user", ""), "sale": ("by_user", "")}
 
 
+async def _sales_owner_filter(user: dict, who: str):
+    """`mine(kind, row)` for a "whose figures" choice: "me" (the person's own: walk-ins attended, leads assigned,
+    quotations / orders made), "team", a staff member's name, or None for "all"."""
+    if who == "all":
+        return None
+    if who == "me":
+        names = [user.get("name", ""), user.get("username", "")]
+    elif who == "team":
+        names = await _team_member_names(user)
+    else:
+        names = [who]
+    names = {n.strip().lower() for n in names if str(n or "").strip()}
+    ids = {user.get("id")} if who == "me" else set()
+
+    def mine(kind: str, row: dict) -> bool:
+        name_f, id_f = _SALES_OWNER[kind]
+        return (bool(id_f) and row.get(id_f) in ids) or str(row.get(name_f) or "").strip().lower() in names
+    return mine
+
+
+async def _sales_people(user: dict) -> list:
+    staff = await db.users.find({"tenant_id": tenancy.tenant_of(user) or "__no_tenant__", "active": {"$ne": False},
+                                 "shared_login": {"$ne": True}}, {"_id": 0, "name": 1}).sort("name", 1).to_list(500)
+    return [u["name"] for u in staff if u.get("name")]
+
+
 @api.get("/dashboard/sales")
 async def sales_dashboard(period: str = "month", who: str = "me", user: dict = Depends(get_current_user)):
     """Walk-ins, leads, quotations, follow-ups and sales for a period. `who`: "me" (records the person owns: walk-ins
@@ -27379,30 +27458,86 @@ async def sales_dashboard(period: str = "month", who: str = "me", user: dict = D
         _visible_rows(user, roles, "sales", "sales", "by_user",
                       {"_id": 0, "id": 1, "date": 1, "created_at": 1, "stage": 1, "by_user": 1, "value": 1, "paid": 1,
                        "balance": 1, "division": 1}, limit=50000))
-    if who == "all":
-        mine, names, ids = None, [], set()
-    else:
-        if who == "me":
-            names = [user.get("name", ""), user.get("username", "")]
-        elif who == "team":
-            names = await _team_member_names(user)
-        else:
-            names = [who]
-        names = {n.strip().lower() for n in names if str(n or "").strip()}
-        ids = {user.get("id")} if who == "me" else set()
-
-        def mine(kind: str, row: dict) -> bool:
-            name_f, id_f = _SALES_OWNER[kind]
-            return (bool(id_f) and row.get(id_f) in ids) or str(row.get(name_f) or "").strip().lower() in names
+    mine = await _sales_owner_filter(user, who)
     out = sdash.build(visitors=visitors, leads=leads, quotes=quotes, sales=sales, today=date.today(),
                       period=period, mine=mine)
     out["who"] = who
     out["can_pick"] = wide
     if wide:
-        staff = await db.users.find({"tenant_id": tenancy.tenant_of(user) or "__no_tenant__", "active": {"$ne": False},
-                                     "shared_login": {"$ne": True}}, {"_id": 0, "name": 1}).sort("name", 1).to_list(500)
-        out["people"] = [u["name"] for u in staff if u.get("name")]
+        out["people"] = await _sales_people(user)
     return out
+
+
+# Sales dashboards (docs/SALES_DASHBOARDS.md): donut charts of leads, walk-ins and quotations by division, person
+# and status, with a drill-down to the records. Rules: dashboard_charts.py.
+_CHART_SOURCES = {
+    "leads": ("leads", "leads", "assigned_to",
+              {"_id": 0, "id": 1, "name": 1, "phone": 1, "date": 1, "created_at": 1, "stage": 1, "status": 1,
+               "assigned_to": 1, "assigned_to_id": 1, "division": 1, "divisions": 1, "value": 1, "budget": 1}),
+    "visitors": ("visitors", "visitors", "",
+                 {"_id": 0, "id": 1, "name": 1, "phone": 1, "date": 1, "created_at": 1, "stage": 1, "status": 1,
+                  "attend_person": 1, "attend_person_id": 1, "division": 1, "divisions": 1, "visit_type": 1,
+                  "visit_kind": 1, "referred_by": 1, "reference": 1, "reference_id": 1, "architect_came": 1,
+                  "referrer_customer_id": 1, "ticket_value": 1}),
+    "quotes": ("quotes", "quotes", "by_user",
+               {"_id": 0, "id": 1, "quote_no": 1, "customer": 1, "phone": 1, "date": 1, "created_at": 1, "stage": 1,
+                "status": 1, "by_user": 1, "value": 1, "grand_total": 1, "division": 1, "stage_entered_at": 1,
+                "revised_at": 1}),
+}
+_CHART_KIND = {"leads": "lead", "visitors": "visitor", "quotes": "quote"}
+
+
+async def _chart_inputs(user: dict, who: str, objects: tuple):
+    roles = await _roles_if_needed(user)
+    open_to = [o for o in objects if perm.can(user, roles, _CHART_SOURCES[o][1], "view")]
+    if not open_to:
+        raise HTTPException(status_code=403, detail="Sales dashboards need leads, walk-ins or quotations")
+    wide = user.get("role") == "admin" or any(
+        perm.can(user, roles, m, "view") and perm.scope_for(user, roles, m) == "all" for m in ("leads", "quotes"))
+    who = str(who or "all").strip()[:80] or "all"
+    if who not in ("all", "me", "team") and not wide:      # "all" is only ever what the Role already shows
+        who = "all"
+    got = await asyncio.gather(*[_visible_rows(user, roles, *_CHART_SOURCES[o][:3], projection=_CHART_SOURCES[o][3],
+                                               limit=50000) for o in open_to])
+    rows = dict(zip(open_to, got))
+    base = await _sales_owner_filter(user, who)
+    mine = (lambda obj, row: base(_CHART_KIND[obj], row)) if base else None
+    phones = await _navaki_phones(user) if "visitors" in rows else set()
+    return rows, mine, who, wide, phones
+
+
+@api.get("/dashboard/charts")
+async def sales_charts(period: str = "month", date_from: str = "", date_to: str = "", division: str = "",
+                       state: str = "all", who: str = "all", user: dict = Depends(get_current_user)):
+    """Leads, walk-ins and quotations by division, person handling and status (walk-ins also by visitor type), for
+    the dashboard's filters. Only modules the Role opens, only records it may see; `who` as on /dashboard/sales,
+    except that the default is everything the Role shows ("all"; a Role limited to its own records still sees only
+    those)."""
+    from datetime import date
+    rows, mine, who, wide, phones = await _chart_inputs(user, who, tuple(_CHART_SOURCES))
+    out = dash_charts.build(rows=rows, today=date.today(), period=period, date_from=date_from, date_to=date_to,
+                            division=division[:80], state=state, mine=mine, navaki_phones=phones)
+    out["who"] = who
+    out["can_pick"] = wide
+    if wide:
+        out["people"] = await _sales_people(user)
+    return out
+
+
+@api.get("/dashboard/charts/records")
+async def sales_chart_records(object: str, group: str, value: str, period: str = "month", date_from: str = "",
+                              date_to: str = "", division: str = "", state: str = "all", who: str = "all",
+                              user: dict = Depends(get_current_user)):
+    """The records behind one slice of a dashboard chart (the click-through), with the same filters."""
+    from datetime import date
+    if object not in _CHART_SOURCES or group not in dash_charts.OBJECT_GROUPS.get(object, ()):
+        raise HTTPException(status_code=400, detail="Unknown chart")
+    rows, mine, _, _, phones = await _chart_inputs(user, who, (object,))
+    if object not in rows:
+        raise HTTPException(status_code=403, detail="Not permitted")
+    return dash_charts.records(obj=object, group=group, value=value[:200], rows=rows[object], today=date.today(),
+                               period=period, date_from=date_from, date_to=date_to, division=division[:80],
+                               state=state, mine=mine, navaki_phones=phones)
 
 
 app.include_router(api)

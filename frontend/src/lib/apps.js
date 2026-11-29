@@ -20,7 +20,7 @@ export const APPS = [
   { id: "people", label: "People", blurb: "Your day, attendance and payroll", color: "#C98A1B",
     tabs: ["daily-planner", "approvals", "attendance", "payroll", "discussions"] },
   { id: "insights", label: "Insights", blurb: "Analytics and reports", color: "#5867E8",
-    tabs: ["dashboard", "sales-dashboard", "analytics", "sales-tracker", "alerts", "reports", "executive", "record-chain"] },
+    tabs: ["dashboard", "sales-dashboard", "sales-charts", "analytics", "sales-tracker", "alerts", "reports", "executive", "record-chain"] },
   { id: "admin", label: "Setup", blurb: "Users, workflows and data", color: "#706E6B",
     tabs: ["roles", "workflows", "flows", "forms", "data-centre", "audit-trail", "go-live", "staff-import", "data-check", "recycle-bin"] },
 ];
@@ -28,7 +28,7 @@ export const APPS = [
 // Object icon tiles, as Lightning colours each object type.
 export const OBJECT_COLOR = {
   dashboard: "#5867E8", analytics: "#5867E8", "sales-tracker": "#5867E8", alerts: "#E4A201", reports: "#5867E8",
-  executive: "#5867E8", "record-chain": "#5867E8", "sales-dashboard": "#0B827C",
+  executive: "#5867E8", "record-chain": "#5867E8", "sales-dashboard": "#0B827C", "sales-charts": "#5867E8",
   leads: "#F88962", followups: "#E4A201", calls: "#4BC076", pipeline: "#FCB95B", quotes: "#FCB95B",
   "quote-builder": "#FCB95B", catalogues: "#9050E9", "virtual-catalogue": "#9050E9", "architect-studio": "#9050E9", "vendor-brochures": "#A86B32", "quote-followups": "#E4A201", "store-walk": "#FCB95B", sales: "#3BA755", "delivery-challans": "#3BA755", visitors: "#F88962",
   customers: "#7F8DE1", architects: "#7F8DE1", contacts: "#7F8DE1", meetplan: "#EB7092", tasks: "#4BC076", "daily-planner": "#4BC076", "work-schedule": "#4BC076",

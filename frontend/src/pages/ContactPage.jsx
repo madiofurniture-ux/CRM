@@ -1,0 +1,197 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import {
+  Phone, MessageCircle, Pencil, Sparkles, FileText, Footprints, FolderKanban, ShoppingBag, UserRound, ListChecks, Link2,
+} from "lucide-react";
+import RecordPage, { RelatedCard, RelatedRecords, DetailSection } from "@/components/record/RecordPage";
+import { RecordList, Timeline, GROUPS } from "@/components/ContextRecords";
+import PersonProfilePanel from "@/components/PersonProfilePanel";
+import { waNumber } from "@/components/products/productText";
+import { useAuth } from "@/context/AuthContext";
+import api from "@/lib/api";
+import { fmtDate, fmtDateTime, inrFull } from "@/lib/format";
+import { ContactForm, AddRole, ArchitectRole, RoleChips, ROLE_LABELS } from "./Contacts";
+
+// Which related lists the Related tab shows, in this order (only those with records).
+const RELATED = ["leads", "quotes", "visitors", "sales", "projects", "invoices", "payments", "calls", "meets", "tasks",
+                 "service_tickets"];
+
+/**
+ * One person as a Lightning record page (GET /contacts/{id}/context, docs/CONTACTS.md "Contact record page"):
+ * highlights, then Related (every lead, quotation, walk-in, order, project … on the person), Activity (history) and
+ * Details (the card's own fields, each role, birthdays and links). The card is the one place the person's name, phone,
+ * email and company are edited; their customer and architect records follow it.
+ */
+export default function ContactPage() {
+  const { id } = useParams();
+  const nav = useNavigate();
+  const { canDo } = useAuth();
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [editing, setEditing] = useState(false);
+
+  const load = useCallback(() => {
+    setError(null);
+    return api.get(`/contacts/${id}/context`, { skipCache: true })
+      .then(({ data }) => setData(data))
+      .catch((e) => setError(e?.response?.status === 404 ? "missing" : e?.response?.status === 403 ? "unauthorized" : "error"));
+  }, [id]);
+  useEffect(() => { setData(null); load(); }, [load]);
+
+  const c = data?.contact;
+  const links = c?.links || {};
+  const r = data?.records || {};
+  const t = data?.totals || {};
+  const showTab = (tab) => nav({ search: `?tab=${tab}` }, { replace: true });
+
+  const highlights = useMemo(() => {
+    if (!c) return [];
+    return [
+      { label: "Roles", value: <RoleChips roles={c.roles} />, testid: "contact-hl-roles" },
+      { label: "Phone", value: c.phone ? <a href={`tel:${c.phone_country_code || ""}${c.phone}`} className="text-[var(--color-primary)] hover:underline">{c.phone}</a> : "" },
+      { label: "Email", value: c.email ? <a href={`mailto:${c.email}`} className="text-[var(--color-primary)] hover:underline">{c.email}</a> : "" },
+      { label: "Company", value: c.company },
+      links.customer && { label: "Customer", value: [links.customer.code, links.customer.stage || "Prospect"].filter(Boolean).join(" · "), testid: "contact-hl-customer" },
+      links.customer && { label: "Lifetime value", value: inrFull(links.customer.lifetime_value) },
+      links.architect && { label: "Architect", value: [links.architect.type, links.architect.firm].filter(Boolean).join(" · ") },
+    ].filter(Boolean);
+  }, [c, links.customer, links.architect]);
+
+  if (error) {
+    const msg = error === "missing" ? "This contact doesn't exist (it may have been merged or deleted)"
+      : error === "unauthorized" ? "You don't have access to contacts" : "Couldn't load this contact";
+    return <RecordPage objectId="contacts" objectLabel="Contact" breadcrumb={{ label: "Contacts", to: "/contacts" }}
+                       error={msg} onRetry={error === "error" ? load : undefined} testid="contact-page" />;
+  }
+
+  const canEdit = canDo("customers", "edit") || canDo("architects", "edit");
+  const wa = c?.phone ? waNumber(c.phone, c.phone_country_code || "+91") : "";
+  const actions = c && (
+    <>
+      {c.phone && <a href={`tel:${c.phone_country_code || ""}${c.phone}`} className="lx-btn" data-testid="contact-call"><Phone size={14} /> Call</a>}
+      {wa && <a href={`https://wa.me/${wa}`} target="_blank" rel="noreferrer" className="lx-btn" data-testid="contact-whatsapp"><MessageCircle size={14} /> WhatsApp</a>}
+      {canEdit && <button type="button" className="lx-btn" onClick={() => setEditing(true)} data-testid="contact-edit"><Pencil size={14} /> Edit</button>}
+      {canDo("leads", "create") && links.customer && (
+        <button type="button" className="lx-btn" onClick={() => nav(`/leads?new=1&customer_id=${links.customer.id}`)} data-testid="contact-new-lead"><Sparkles size={14} /> New lead</button>
+      )}
+    </>
+  );
+
+  const related = RELATED.filter((k) => (r[k] || []).length);
+  const tabs = c ? [
+    {
+      id: "related", label: "Related", count: related.reduce((n, k) => n + r[k].length, 0),
+      content: related.length ? (
+        <div className="space-y-5" data-testid="contact-related">
+          {related.map((k) => (
+            <div key={k}>
+              <h3 className="rec-section-title">{GROUPS[k].label} ({r[k].length})</h3>
+              <RecordList kind={k} rows={r[k]} testid={`contact-${k}`} />
+            </div>
+          ))}
+        </div>
+      ) : <p className="text-sm text-[var(--color-text-muted)] py-6 text-center" data-testid="contact-related-empty">Nothing linked to this person yet.</p>,
+    },
+    { id: "activity", label: "Activity", content: <Timeline rows={data.timeline} testid="contact-timeline" /> },
+    {
+      id: "details", label: "Details",
+      content: (
+        <div data-testid="contact-details">
+          <DetailSection title="Contact information" fields={[
+            { label: "Name", value: c.name }, { label: "Company / firm", value: c.company },
+            { label: "Mobile", value: c.phone ? `${c.phone_country_code || "+91"} ${c.phone}` : "" }, { label: "Email", value: c.email },
+            { label: "Area / city", value: c.location }, { label: "Address", value: c.address },
+            { label: "Notes", value: c.notes, wide: true },
+          ]} />
+          <DetailSection title="Roles">
+            <div className="space-y-2">
+              {links.customer && (
+                <Link to={`/customers/${links.customer.public_id || links.customer.id}`} className="flex items-center justify-between rounded-lg border p-2.5 text-sm hover:bg-[var(--surface-hover)]" data-testid="contact-link-customer">
+                  <span><b>Customer</b> {links.customer.code} · {links.customer.stage || "Prospect"} · {links.customer.division}</span>
+                  <Link2 size={14} />
+                </Link>
+              )}
+              {links.architect && <ArchitectRole contact={c} architect={links.architect} onSaved={load} />}
+              {links.vendor && (
+                <div className="rounded-lg border p-2.5 text-sm"><b>Vendor contact</b> · {links.vendor.name || links.vendor.code}{c.vendor_title ? ` · ${c.vendor_title}` : ""}</div>
+              )}
+              {c.roles?.includes("referrer") && (
+                <div className="rounded-lg border p-2.5 text-sm"><b>Referrer</b>{c.referrer_note ? ` · ${c.referrer_note}` : ""}</div>
+              )}
+              <AddRole contact={c} onDone={load} />
+            </div>
+          </DetailSection>
+          {/* Birthdays, anniversaries, photo and family / partner links: kept on the customer (else architect) record. */}
+          {(links.customer || links.architect) && (
+            <DetailSection title="Personal">
+              <PersonProfilePanel kind={links.customer ? "customer" : "architect"} id={(links.customer || links.architect).id} name={c.name}
+                                  canEdit={canDo(links.customer ? "customers" : "architects", "edit")} testid="contact-profile" />
+            </DetailSection>
+          )}
+          <DetailSection title="System information" fields={[
+            { label: "Created", value: fmtDateTime(c.created_at) }, { label: "Created by", value: c.created_by },
+            { label: "Last changed", value: fmtDateTime(c.updated_at) },
+          ]} />
+        </div>
+      ),
+    },
+  ] : [];
+
+  const side = c && (
+    <>
+      <RelatedCard title="Roles" count={(c.roles || []).length} icon={UserRound} testid="contact-side-roles">
+        <div className="divide-y divide-[var(--color-border)]">
+          {links.customer && (
+            <Link to={`/customers/${links.customer.public_id || links.customer.id}`} className="block py-2 px-1 hover:underline" data-testid="contact-side-customer">
+              <div className="text-sm font-medium text-[var(--color-primary)]">Customer {links.customer.code}</div>
+              <div className="text-xs text-[var(--color-text-muted)]">{[links.customer.stage || "Prospect", links.customer.division, Number(links.customer.balance) > 0 && `balance ${inrFull(links.customer.balance)}`].filter(Boolean).join(" · ")}</div>
+            </Link>
+          )}
+          {links.architect && (
+            <Link to={`/architects/${links.architect.id}`} className="block py-2 px-1 hover:underline" data-testid="contact-side-architect">
+              <div className="text-sm font-medium text-[var(--color-primary)]">{links.architect.type || "Architect"}{links.architect.firm ? ` · ${links.architect.firm}` : ""}</div>
+              <div className="text-xs text-[var(--color-text-muted)]">{[links.architect.assigned_to && `Handled by ${links.architect.assigned_to}`, links.architect.last_contact && `last in touch ${fmtDate(links.architect.last_contact)}`].filter(Boolean).join(" · ") || "Architect 360"}</div>
+            </Link>
+          )}
+          {links.vendor && <div className="py-2 px-1 text-sm">{ROLE_LABELS.vendor} · {links.vendor.name || links.vendor.code}</div>}
+          {c.roles?.includes("referrer") && <div className="py-2 px-1 text-sm">{ROLE_LABELS.referrer}{c.referrer_note ? ` · ${c.referrer_note}` : ""}</div>}
+          {!(c.roles || []).length && (
+            <p className="text-sm text-[var(--color-text-muted)] py-3 text-center">
+              No role yet. <button type="button" className="text-[var(--color-primary)] hover:underline" onClick={() => showTab("details")}>Add one</button>
+            </p>
+          )}
+        </div>
+      </RelatedCard>
+      {r.leads && <RelatedRecords kind="leads" title="Leads" rows={r.leads} icon={Sparkles} onViewAll={() => showTab("related")} testid="contact-side-leads" />}
+      {r.quotes && <RelatedRecords kind="quotes" rows={r.quotes} icon={FileText} onViewAll={() => showTab("related")} testid="contact-side-quotes" />}
+      {r.visitors && <RelatedRecords kind="visitors" title="Walk-ins" rows={r.visitors} icon={Footprints} onViewAll={() => showTab("related")} testid="contact-side-walkins" />}
+      {r.sales && <RelatedRecords kind="sales" rows={r.sales} icon={ShoppingBag} onViewAll={() => showTab("related")} testid="contact-side-sales" />}
+      {r.projects && <RelatedRecords kind="projects" rows={r.projects} icon={FolderKanban} onViewAll={() => showTab("related")} testid="contact-side-projects" />}
+      {(r.tasks || r.meets) && (
+        <RelatedRecords kind={r.meets ? "meets" : "tasks"} title="Meetings & tasks" rows={r.meets || r.tasks} icon={ListChecks}
+                        onViewAll={() => showTab("related")} testid="contact-side-activity" />
+      )}
+      {links.customer && (t.order_value || t.received || t.pending) ? (
+        <RelatedCard title="Money" icon={ShoppingBag} testid="contact-side-money">
+          <dl className="grid grid-cols-3 gap-2 text-center py-1">
+            {[["Ordered", t.order_value], ["Received", t.received], ["Pending", t.pending]].map(([k, v]) => (
+              <div key={k}><dt className="text-[11px] text-[var(--color-text-muted)]">{k}</dt><dd className="text-sm font-mono font-semibold">{inrFull(v)}</dd></div>
+            ))}
+          </dl>
+        </RelatedCard>
+      ) : null}
+    </>
+  );
+
+  return (
+    <>
+      <RecordPage
+        objectId="contacts" objectLabel="Contact" breadcrumb={{ label: "Contacts", to: "/contacts" }}
+        title={c?.name || ""} loading={!c}
+        subtitle={c ? [c.company, c.location].filter(Boolean).join(" · ") : ""}
+        highlights={highlights} actions={actions} tabs={tabs} side={side} testid="contact-page"
+      />
+      {editing && c && <ContactForm initial={c} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); load(); }} />}
+    </>
+  );
+}

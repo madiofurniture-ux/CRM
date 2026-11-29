@@ -25,6 +25,7 @@ import { useShell } from "@/lib/menuLayout";
 import Login from "@/pages/Login";
 const CommandCentre = lazy(() => import("@/pages/CommandCentre"));
 const SalesDashboard = lazy(() => import("@/pages/SalesDashboard"));
+const SalesDashboards = lazy(() => import("@/pages/SalesDashboards"));
 const AccountsHome = lazy(() => import("@/pages/AccountsHome"));
 const Pipeline = lazy(() => import("@/pages/Pipeline"));
 const Quotes = lazy(() => import("@/pages/Quotes"));
@@ -108,6 +109,7 @@ const RolesPermissions = lazy(() => import("@/pages/RolesPermissions"));
 // Operational flow: Customer
 const Customers = lazy(() => import("@/pages/Customers"));
 const Contacts = lazy(() => import("@/pages/Contacts"));
+const ContactPage = lazy(() => import("@/pages/ContactPage"));
 const CustomerPage = lazy(() => import("@/pages/CustomerPage"));
 const ProjectPage = lazy(() => import("@/pages/ProjectPage"));
 const QuoteFollowups = lazy(() => import("@/pages/QuoteFollowups"));
@@ -220,6 +222,7 @@ function App() {
             }
           />
           <Route path="/sales-dashboard" element={<ProtectedRoute page={["leads", "quotes", "visitors"]}><Layout><SalesDashboard /></Layout></ProtectedRoute>} />
+          <Route path="/dashboards" element={<ProtectedRoute page={["leads", "quotes", "visitors"]}><Layout><SalesDashboards /></Layout></ProtectedRoute>} />
           <Route path="/accounts" element={<ProtectedRoute page={["invoice-gen", "cashbook"]}><Layout><AccountsHome /></Layout></ProtectedRoute>} />
           <Route
             path="/overview"
@@ -321,7 +324,7 @@ function App() {
           <Route path="/admin/teams" element={<ProtectedRoute page="teams"><Layout><Teams /></Layout></ProtectedRoute>} />
           <Route path="/admin/roles-permissions" element={<ProtectedRoute page="roles-permissions"><Layout><RolesPermissions /></Layout></ProtectedRoute>} />
           <Route path="/contacts" element={<ProtectedRoute page={["customers", "architects"]}><Layout><Contacts /></Layout></ProtectedRoute>} />
-          <Route path="/contacts/:id" element={<ProtectedRoute page={["customers", "architects"]}><Layout><Contacts /></Layout></ProtectedRoute>} />
+          <Route path="/contacts/:id" element={<ProtectedRoute page={["customers", "architects"]}><Layout><ContactPage /></Layout></ProtectedRoute>} />
           <Route path="/customers" element={<ProtectedRoute page="customers"><Layout><Customers /></Layout></ProtectedRoute>} />
           <Route path="/customers/:id" element={<ProtectedRoute page="customers"><Layout><CustomerPage /></Layout></ProtectedRoute>} />
           <Route path="/quotes/followups" element={<ProtectedRoute page="quote-followups"><Layout><QuoteFollowups /></Layout></ProtectedRoute>} />

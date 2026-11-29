@@ -497,8 +497,8 @@ export default function Customers() {
               </div>
               <CFld l="Address" v={form.address} oc={(v) => setForm({ ...form, address: v })} cls="col-span-2" />
               <CFld l="Google Maps Location URL" v={form.maps_url} oc={(v) => setForm({ ...form, maps_url: v })} cls="col-span-2" />
-              <CFld l="Latitude" t="number" v={form.lat} oc={(v) => setForm({ ...form, lat: v })} />
-              <CFld l="Longitude" t="number" v={form.lng} oc={(v) => setForm({ ...form, lng: v })} />
+              {/* Latitude / longitude are no longer typed: the Google Maps link gives the place. Values already saved are kept
+                  (they stay in the form and are sent back unchanged). */}
               {customFieldDefs.filter((d) => d.show_detail).map((d) => (
                 <CustomFieldInput
                   key={d.key}

@@ -295,7 +295,7 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`users.linked_user_ids`, mutual); `POST /auth/switch/{id}` signs in to the linked account (`OrgSwitcher`).
   Lucente quote preset: Kitchens/Wardrobes, 50/40/10 plan.
 
-- Contacts (`docs/CONTACTS.md`, Customers → Contacts, `/contacts`, `pages/Contacts.jsx`): one card per person (one per phone,
+- Contacts (`docs/CONTACTS.md`, Customers → Contacts, `/contacts` list view, record page `/contacts/:id` `pages/ContactPage.jsx` + `GET /contacts/{id}/context`): one card per person (one per phone,
   `phone_key`) with roles customer / architect / vendor / referrer (`customer_id`, `architect_id`, `vendor_id`, `referrer_note`).
   Step 1 of 2: customers and architects keep their records and carry `contact_id`; saving either runs `_contact_sync` (a new card
   takes the record's id); editing the card writes back to both; "Add a role" makes the record through the screen's own create
@@ -332,6 +332,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Sales dashboard (`docs/SALES_DASHBOARD.md`): sales logins land on `pages/SalesDashboard.jsx` (`GET /dashboard/sales?period=&who=`,
   `sales_dashboard.build`): walk-ins / leads / quotations / follow-ups / sales vs the period before, funnel, trend; `who` me / team,
   all or one person for admins and all-records Roles. Company view at `/overview`.
+- Sales dashboards (`docs/SALES_DASHBOARDS.md`, `/dashboards`, `pages/SalesDashboards.jsx`): Lightning donut components for leads / walk-ins /
+  quotations by division, person handling and status (walk-ins also visitor type); filters date / division / status / person, count or value;
+  a slice opens its records (`GET /dashboard/charts[/records]`, `dashboard_charts.py`), within the Role.
 - Quote versions (`docs/QUOTATIONS.md` "Versions and saved PDFs"): `?version=N` on the PDF / Excel routes; Revise keeps the outgoing
   version's PDF and conversion keeps the final one in Documents (`_keep_quote_pdf`, `quote_version` / `quote_pdf`); `POST /quotes/{id}/final-pdf`.
 - Payroll reads attendance like the muster (`docs/ATTENDANCE.md` "Attendance and salary", `api_hr._attendance_breakdown`): kiosk
