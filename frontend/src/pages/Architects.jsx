@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import Topbar from "@/components/Topbar";
 import SectionTabs from "@/components/SectionTabs";
 import SearchSelect from "@/components/SearchSelect";
@@ -18,6 +18,7 @@ import usePicklists from "@/hooks/usePicklists";
 export default function Architects() {
   const { canDo } = useAuth();
   const nav = useNavigate();
+  const [params, setParams] = useSearchParams();
   const { values: pick } = usePicklists();
   const [rows, setRows] = useState([]);
   const [staff, setStaff] = useState([]);
@@ -66,6 +67,16 @@ export default function Architects() {
 
   const openNew = () => { setEditing(null); setForm(empty); setShow(true); };
   const openEdit = (a) => { setEditing(a); setForm({ ...empty, ...a, alternate_contacts: a.alternate_contacts || [] }); setShow(true); };
+  // The architect page's Edit opens the form here (/architects?edit=<id>).
+  const editId = params.get("edit");
+  useEffect(() => {
+    if (!editId || !rows.length) return;
+    const a = rows.find((x) => x.id === editId);
+    if (a) openEdit(a);
+    const next = new URLSearchParams(params);
+    next.delete("edit");
+    setParams(next, { replace: true });
+  }, [editId, rows]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const save = async () => {
     if (saving) return;
@@ -126,7 +137,7 @@ export default function Architects() {
             <div key={a.id} className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-5 hover:shadow-md transition" data-testid={`arch-${a.id}`}>
               <div className="flex items-start justify-between mb-3">
                 <div>
-                  <div className="font-heading font-semibold text-[var(--ink)]">{a.name}</div>
+                  <Link to={`/architects/${a.id}`} className="font-heading font-semibold text-[var(--ink)] hover:text-[var(--brand)] hover:underline" data-testid={`arch-open-${a.id}`}>{a.name}</Link>
                   {a.firm && <div className="text-xs text-[var(--ink-2)] flex items-center gap-1 mt-0.5"><Building size={11} />{a.firm}</div>}
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">

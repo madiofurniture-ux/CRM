@@ -74,6 +74,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Leads first: `/leads/:id` (`pages/LeadPage.jsx`, `GET /leads/{id}/context`, list scope / divisions apply); `/leads?open=` redirects there.
   Quotations: `/quotes/:id` (`pages/QuotePage.jsx`, `GET /quotes/{id}/context`: lead, customer, order, project, invoices, POs, deal money; Edit lines → `/quotes/ws/:id`);
   version compare `GET /quotes/{id}/versions/compare` (`backend/quote_versions.py`; revise stamps `origin_line_id`).
+  Architects: `/architects/:id` (`pages/ArchitectPage.jsx`, architect 360, `docs/ARCHITECT_360.md`): `GET /architects/{id}/context`
+  (`backend/architect_360.py`): walk-ins by type, referred customers, leads, quotations, sales, OC payments (`commission_payouts`, `commissions` grant).
 - Lead assistant (`docs/LEAD_ASSISTANT.md`, Leads → Lead assistant, `/leads/assistant`, `pages/LeadAssistant.jsx`): a chat (typed or spoken; browser speech-to-text en / hi / te)
   that gathers a lead by asking for what is missing, confirms, and also does "find a lead" and "my follow-ups". Each turn is `POST /assistant/chat` (`backend/lead_chat.py`;
   stateless, draft re-checked; reading text via `backend/voice_lead.py`: rules always, Claude too when `ANTHROPIC_API_KEY` is set). It never saves: on yes the screen
