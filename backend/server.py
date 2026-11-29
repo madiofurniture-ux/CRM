@@ -16185,6 +16185,9 @@ async def architect_context(architect_id: str, user: dict = Depends(get_current_
     sale_ids = await ids("sales", a360.sale_match(lead_ids, quote_ids))
     project_ids = await ids("projects", a360.project_match(aid, lead_ids, quote_ids, sale_ids))
     may_payments = perm.can(user, roles, "sales", "view")
+    # Projects as the Projects list opens them: own / team / participant scope (the generic project source has no
+    # owner field), and no money fields without the project-money grant.
+    project_q = await _projects_scoped({"id": {"$in": project_ids}}, user, roles)
 
     def match(key):
         if key == "visitors":
@@ -16196,7 +16199,7 @@ async def architect_context(architect_id: str, user: dict = Depends(get_current_
         if key == "sales":
             return {"id": {"$in": sale_ids}}
         if key == "projects":
-            return {"id": {"$in": project_ids}}
+            return project_q
         if key == "invoices":
             clauses = [{"sale_id": {"$in": sale_ids}}] if sale_ids else []
             clauses += [{"lead_id": {"$in": lead_ids}}] if lead_ids else []
@@ -16208,6 +16211,9 @@ async def architect_context(architect_id: str, user: dict = Depends(get_current_
         return None                     # calls, service, vendor orders belong to the customer / project pages
 
     records = await _context_records(match, user)
+    if records.get("projects"):
+        may_fin = await _may_see_project_financials(user, roles)
+        records["projects"] = [_shape_project(p, user, may_fin) for p in records["projects"]]
 
     customer_ids = sorted({str(r.get("customer_id")) for k in ("visitors", "leads", "quotes", "sales")
                            for r in records.get(k) or [] if r.get("customer_id")})

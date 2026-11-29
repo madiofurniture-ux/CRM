@@ -17,7 +17,7 @@ Data: `GET /api/architects/{id}/context` (`server.architect_context`, sums in `b
 | Project | its own `architect_id`, or made from one of those leads / quotations / orders |
 | Invoice, customer payment | against one of those orders (`sale_id` / `against_sale_id`; invoices also by `lead_id`) |
 | Meeting, task | `architect_id` |
-| OC payment | `commission_payouts` with `payee_type: "architect"`, for this architect (`payee_id`, else the exact name, as deal-won rows are written) or for one of their projects |
+| OC payment | `commission_payouts` with `payee_type: "architect"`, for this architect (`payee_id`), for one of their projects, or, naming no project, the architect's exact name |
 | Referred customer | the customer (or, unlinked, the phone / name) on any of their walk-ins (not the architect's own visits), leads, quotations, orders |
 
 Walk-in type (for footfall): the walk-in's own `visit_type` when it has one (`architect` / `with_architect` /
@@ -29,6 +29,8 @@ Architect**, otherwise **Referred by Architect**.
 - The page needs Architects view. Each list appears only when the person's Role opens that module, with its own /
   team scope and divisions applied (`_context_records`), so every number counts exactly the records the person can open
   ("Counts cover the records you can open").
+- Projects follow the Projects list's own scope (`_projects_scoped`: own / team = projects the person takes part in plus
+  unassigned ones) and lose costing / incentive / petty-cash budget without the project-money grant (`_shape_project`).
 - Customer payments need Sales view. A referred customer links to the customer page only with Customers view (else it
   shows by name).
 - OC payments (numbers, tab, side card) need the Incentives (`commissions`) view grant; without it the response carries
