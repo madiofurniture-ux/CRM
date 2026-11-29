@@ -5,9 +5,9 @@ import SectionTabs from "@/components/SectionTabs";
 import SearchSelect from "@/components/SearchSelect";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
-import { validateIndianPhone, validatePhoneForCountry } from "@/lib/phone";
+import { validatePhoneForCountry } from "@/lib/phone";
 import PhoneField from "@/components/PhoneField";
-import { Phone, MapPin, Building, X, Pencil, Trash2, Plus, CalendarPlus } from "lucide-react";
+import { Phone, MapPin, Building, X, Pencil, Trash2, CalendarPlus } from "lucide-react";
 import { toast } from "sonner";
 import AttachmentPanel from "@/components/AttachmentPanel";
 import PersonProfilePanel from "@/components/PersonProfilePanel";
@@ -52,18 +52,9 @@ export default function Architects() {
   }, [rows, search, fType]);
 
   const phoneCheck = useMemo(() => validatePhoneForCountry(form.phone, form.phone_country_code), [form.phone, form.phone_country_code]);
+  // Other people on an architect are related contacts on their Contact card (docs/CONTACTS.md "Related contacts").
+  // The old alternate contacts are kept on the record as they were, not shown or edited here.
   const altContacts = useMemo(() => form.alternate_contacts || [], [form.alternate_contacts]);
-  const altChecks = useMemo(() => altContacts.map((c) => validateIndianPhone(c.phone)), [altContacts]);
-  const altAllValid = altChecks.every((c) => c.valid);
-
-  const setAltContact = (i, patch) => {
-    setForm((f) => ({
-      ...f,
-      alternate_contacts: (f.alternate_contacts || []).map((c, idx) => (idx === i ? { ...c, ...patch } : c)),
-    }));
-  };
-  const addAltContact = () => setForm((f) => ({ ...f, alternate_contacts: [...(f.alternate_contacts || []), { name: "", phone: "" }] }));
-  const removeAltContact = (i) => setForm((f) => ({ ...f, alternate_contacts: (f.alternate_contacts || []).filter((_, idx) => idx !== i) }));
 
   const openNew = () => { setEditing(null); setForm(empty); setShow(true); };
   const openEdit = (a) => { setEditing(a); setForm({ ...empty, ...a, alternate_contacts: a.alternate_contacts || [] }); setShow(true); };
@@ -82,14 +73,11 @@ export default function Architects() {
     if (saving) return;
     if (!form.name.trim()) { toast.error("Name is required"); return; }
     if (!phoneCheck.valid) { toast.error(phoneCheck.message); return; }
-    if (!altAllValid) { toast.error("Fix the invalid alternate phone number(s)"); return; }
     setSaving(true);
     const payload = {
       ...form,
       phone: phoneCheck.normalized,
-      alternate_contacts: altContacts
-        .map((c, i) => ({ name: (c.name || "").trim(), phone: altChecks[i].normalized }))
-        .filter((c) => c.name || c.phone),
+      alternate_contacts: altContacts,
     };
     try {
       if (editing) {
@@ -219,38 +207,9 @@ export default function Architects() {
                 )}
               </div>
 
-              <div className="col-span-2">
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Alternate Contacts (optional)</label>
-                <div className="space-y-2" data-testid="af-alt-list">
-                  {altContacts.map((c, i) => (
-                    <div key={i} className="flex gap-2 items-start">
-                      <div className="flex-1">
-                        <input
-                          value={c.name}
-                          onChange={(e) => setAltContact(i, { name: e.target.value })}
-                          placeholder="Name"
-                          className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)]"
-                          data-testid={`af-alt-name-${i}`}
-                        />
-                      </div>
-                      <div className="flex-1">
-                        <input
-                          value={c.phone}
-                          onChange={(e) => setAltContact(i, { phone: e.target.value })}
-                          placeholder="9876543210 or +919876543210"
-                          className={`w-full px-3 py-2 rounded-lg border bg-white text-sm outline-none ${altChecks[i]?.valid ? "border-[var(--border)] focus:border-[var(--brand)]" : "border-[var(--danger)] focus:border-[var(--danger)]"}`}
-                          data-testid={`af-alt-phone-${i}`}
-                        />
-                        {!altChecks[i]?.valid && <div className="text-[11px] text-[var(--danger)] mt-1">{altChecks[i]?.message}</div>}
-                      </div>
-                      <button type="button" onClick={() => removeAltContact(i)} className="p-2 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)] shrink-0" title="Remove" data-testid={`af-alt-remove-${i}`}><Trash2 size={14} /></button>
-                    </div>
-                  ))}
-                </div>
-                <button type="button" onClick={addAltContact} className="btn-ghost mt-2" data-testid="af-alt-add">
-                  <Plus size={14} /> Add Alternate Contact
-                </button>
-              </div>
+              <p className="col-span-2 text-xs text-[var(--ink-3)]" data-testid="af-related-hint">
+                Other people at this architect's office (site engineer, assistant …) are added as related contacts on their Contact card.
+              </p>
 
               <F l="Remarks" v={form.remarks} oc={(v) => setForm({ ...form, remarks: v })} cls="col-span-2" />
             </div>

@@ -103,9 +103,16 @@ export default function CustomerPage() {
                   {c.email && <a href={`mailto:${c.email}`} className="inline-flex items-center gap-1.5"><Mail size={13} /> {c.email}</a>}
                 </div>
                 {c.address && <div className="text-sm text-[var(--color-text-muted)]">{c.address}</div>}
-                {(data.contacts || []).length > 0 && (
-                  <div className="text-xs text-[var(--color-text-muted)]">
-                    Contacts: {data.contacts.map((x) => [x.contact_name, x.role, x.contact_phone].filter(Boolean).join(" · ")).join("; ")}
+                {/* Other people on this customer: their own Contact cards, related with a role (docs/CONTACTS.md
+                    "Related contacts"); added on the customer's Contact card. */}
+                {(data.related_contacts || []).length > 0 && (
+                  <div className="text-xs text-[var(--color-text-muted)] flex flex-wrap gap-x-2 gap-y-1" data-testid="customer-related-contacts">
+                    <span>Related contacts:</span>
+                    {data.related_contacts.map((x) => (
+                      <Link key={x.id} to={`/contacts/${x.id}`} className="text-[var(--color-primary)] hover:underline">
+                        {[x.name, x.role, x.phone].filter(Boolean).join(" · ")}
+                      </Link>
+                    ))}
                   </div>
                 )}
                 <div className="flex flex-wrap gap-2 pt-1">

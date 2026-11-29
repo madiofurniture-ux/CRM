@@ -144,6 +144,36 @@ Contacts now works the Salesforce way: a **list view**, then a **record page** p
 
 Tests: `tests/test_contacts.py` (record page), `pages/ContactPage.test.jsx`, `pages/Contacts.test.jsx`.
 
+## Related contacts (built 2026-11-29)
+
+Salesforce keeps one Contact per person and relates it to an Account with a role (Account Contact Relationship). The
+CRM had three stores of its own for "another person on this record": a customer's `alt_contact_name` / `alt_phone`, an
+architect's `alternate_contacts` [{name, phone}], and `record_contacts` rows (the "People" list in the Customer 360
+drawer). Each other person is now their own card, related to the customer or architect:
+
+- `contacts.relations` [{type: customer | architect, id, role, source, run_id?}]. `source` is `alt_contact`,
+  `alternate_contacts`, `record_contacts` (moved by the run) or `manual` (added on a page).
+- **Move them** (admin, Contacts → set-up tools, "Move alternate contacts and People"): `GET /contacts-related`
+  previews, `POST /contacts-related` runs, `POST /contacts-related/undo` takes the last run back. The card is found by
+  phone (one card per number), else made with no role; a person with no number is known by name on that record; the
+  customer's / architect's own number is never related to themselves; a "People" row whose record has no customer is
+  listed to look at. Planning is `backend/contact_relations.py` (pure); the run is kept in `contact_merges` with
+  `kind: "related"` (the step 2a align routes skip those). Undo takes the run's relations off and removes a card it
+  made only while that card still has no role, no relation and no walk-in. Running it again plans nothing.
+- **By hand**: the Contact page's "Add related contact" (`POST /contacts` with `related_to` {type, id, role}; a number
+  that already has a card relates that card, `POST /contacts/{id}/relations`), remove with
+  `DELETE /contacts/{id}/relations/{type}/{record id}` (the card stays). Needs the edit grant of that record's module.
+- Shown on the Contact page (Related contacts on the person's customer / architect, and "Related to" on the related
+  person's page; `GET /contacts/{id}/context` → `related_contacts`, `related_to`) and on the customer page
+  (`GET /customers/{id}/context` → `related_contacts`). A card's `relations` only show the record types the Role opens.
+- **Hidden, never deleted**: the customer form's Alternate Contact Name / Phone, the architect form's Alternate Contacts,
+  the "People" tab of the Customer 360 drawer, and the customer page's old "Contacts:" line. The values stay on the
+  records (customer search still matches `alt_phone`), and an architect save sends its alternate contacts back as they
+  were. The Customers list rows also lost Detailed edit, the projects / payments drawer and the Customer 360 drawer:
+  each is on the customer page (open the row).
+
+Tests: `tests/test_contact_relations.py`, `pages/ContactPage.test.jsx`.
+
 ## Later
 
 

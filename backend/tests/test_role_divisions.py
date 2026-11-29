@@ -111,7 +111,8 @@ def test_lists_show_only_the_roles_divisions():
         assert await _ids("quotes", MAP_REP) == ["quotes-MAP", "quotes-none"]
         assert await _ids("sales", MAP_REP) == ["sales-MAP", "sales-none"]
         assert await _ids("leads", MAP_REP) == ["leads-both", "leads-map", "leads-none"]
-        assert await _ids("visitors", MAP_REP) == ["visitors-both", "visitors-map", "visitors-none"]
+        # walk-ins are public read: every division's is listed (changing / converting one still isn't allowed)
+        assert len(await _ids("visitors", MAP_REP)) == len(await _ids("visitors", ADMIN))
         # a Role for two divisions sees both
         assert await _ids("quotes", FURN_MAP) == ["quotes-Furniture", "quotes-MAP", "quotes-none"]
         assert await _ids("leads", FURN_MAP) == ["leads-both", "leads-furn", "leads-map", "leads-none"]

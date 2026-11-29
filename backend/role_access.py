@@ -25,6 +25,7 @@ MANAGER_ROLES = ("Manager", "Sales Manager")
 OPEN_MODULES = ("leads", "customers", "quotes", "sales", "visitors", "architects", "calls", "record-contacts", "projects")
 # Added when missing, with only these actions.
 ADD_MODULES = {
+    "visitors": ("view", "create"),                   # Walk-ins: every walk-in in the showroom, and log new ones
     "inventory": ("view",),                           # Stock: pick products when quoting (cost stays hidden by can_view_cost)
     "documents": ("view", "create"),                  # Catalogues and price lists: view, and share a link
     "whatsapp": ("view", "create", "edit"),           # WhatsApp Inbox: read and reply

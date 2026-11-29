@@ -20,7 +20,7 @@ import useCustomFields from "@/hooks/useCustomFields";
 import api from "@/lib/api";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
-import { Compass, X, Pencil, Phone, MessageCircle, Contact, Download, Upload, FolderOpen, ListChecks, List, LayoutGrid } from "lucide-react";
+import { X, Pencil, Phone, MessageCircle, Contact, Download, Upload, List, LayoutGrid } from "lucide-react";
 import ListViewPicker from "@/components/ListViewPicker";
 import useListViews, { viewIsDirty, recentRows } from "@/hooks/useListViews";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
@@ -78,7 +78,6 @@ export default function Customers() {
   const [jny, setJny] = useState(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const overviewId = searchParams.get("open");
-  const openOverview = (id) => { searchParams.set("open", id); setSearchParams(searchParams); };
   const closeOverview = () => { searchParams.delete("open"); setSearchParams(searchParams, { replace: true }); };
   const [editing, setEditing] = useState(null);   // existing customer being edited, or null
   const [show, setShow] = useState(false);
@@ -424,26 +423,8 @@ export default function Customers() {
                           <Pencil size={14} />
                         </button>
                       )}
-                      {canEdit && (
-                        <button onClick={() => setDetailCustomer(c)} title="Detailed edit (configurable form)" aria-label={`Detailed edit for ${c.name || "customer"}`}
-                                className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`customer-detail-${c.id}`}><ListChecks size={14} /></button>
-                      )}
-                      <button
-                        onClick={() => openOverview(c.public_id || c.id)}
-                        title="Projects, payments & service"
-                        className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"
-                        data-testid={`customer-overview-${c.id}`}
-                      >
-                        <FolderOpen size={14} />
-                      </button>
-                      <button
-                        onClick={() => setJny({ phone: c.phone, name: c.name })}
-                        title="Customer 360"
-                        className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"
-                        data-testid={`customer-journey-${c.id}`}
-                      >
-                        <Compass size={14} />
-                      </button>
+                      {/* Detailed edit, the projects / payments drawer and the Customer 360 drawer are on the customer
+                          page (open the row), so the row keeps only call, WhatsApp and edit (docs/CONTACTS.md "Related contacts"). */}
                       </div>
                     </td>
                   </tr>
@@ -475,8 +456,11 @@ export default function Customers() {
             <div className="p-5 grid grid-cols-2 gap-4">
               <CFld l="Customer Name *" v={form.name} oc={(v) => setForm({ ...form, name: v })} />
               <CFld l="Primary Phone *" v={form.phone} oc={(v) => setForm({ ...form, phone: v })} />
-              <CFld l="Alternate Contact Name" v={form.alt_contact_name} oc={(v) => setForm({ ...form, alt_contact_name: v })} />
-              <CFld l="Alternate Phone" v={form.alt_phone} oc={(v) => setForm({ ...form, alt_phone: v })} />
+              {/* Other people (wife, site engineer …) are their own contacts related to the customer: added on the
+                  customer's Contact card. The old alternate contact fields are kept on the record, not shown. */}
+              <p className="col-span-2 text-xs text-[var(--color-text-muted)] -mt-1" data-testid="customer-related-hint">
+                Other people on this customer (family, site engineer …) are added as related contacts on their Contact card.
+              </p>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Gender</label>
                 <select aria-label="Gender" value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
