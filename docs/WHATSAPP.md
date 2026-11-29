@@ -243,9 +243,18 @@ each; the sent bubble links back to the quotation.
   +91 = an Indian mobile, other codes 6–14 digits).
 - **Ready messages** (`GET|PUT /whatsapp/templates`, settings key `whatsapp_templates`, admin edits them in
   Master Data → WhatsApp messages; an empty list goes back to `wa_compose.DEFAULT_TEMPLATES`). Fields:
-  `wa_compose.FIELDS` (`{first_name}`, `{name}`, `{staff}`, `{company}`, `{division}`, `{quote_no}`, `{amount}`,
-  `{valid_until}`, `{link}`); an unknown field is refused on save; a sentence whose field is empty is left out
-  (`wa_compose.fill`), so a customer never sees `{field}`.
+  `wa_compose.FIELDS` (`{first_name}`, `{name}`, `{staff}`, `{company}`, `{group}`, `{division}`, `{quote_no}`,
+  `{amount}`, `{valid_until}`, `{link}`); an unknown field is refused on save; a sentence whose field is empty is left
+  out (`wa_compose.fill`), so a customer never sees `{field}`.
+- **Signed with the record's division.** `{company}` is the record's division as the customer knows it: its name in
+  Business Settings → Divisions (Madio Doors & Windows, MAP Madio Architectural Plasters, Madio Furniture), else the
+  division's quotation preset name, else the company's own name (`wa_compose.brand_name`, `server._wa_brands`;
+  "MDW" / "Doors & Windows" read as D&W). A division the company hasn't named, or a record with none, is signed with
+  the company's name, never another division's. `{group}` is always the company's own name; `{division}` reads
+  "Doors & Windows" for D&W. A customer's messages take the division of their latest quotation, else latest lead,
+  else the customer's own (new customers default to Furniture, so it comes last). The same name signs the public
+  quotation page, catalogue links (`catalogue_shares.catalogue_division`), payment reminders (the invoice's /
+  project's division) and the feedback ask. Saved messages need no change: `{company}` now fills per division.
 - **Open WhatsApp** is a plain link (no popup blocker); pressing it also calls `POST /whatsapp/sent`, which writes
   the message on the lead / quotation `log` (kind `whatsapp`: shown as "WhatsApp sent" on the activity timeline and
   counted as follow-up by Going cold), in `notification_logs` (the customer journey, status "Opened in WhatsApp":

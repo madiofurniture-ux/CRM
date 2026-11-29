@@ -24,7 +24,9 @@ FIELDS = {
     "first_name": "Customer's first name",
     "name": "Customer's full name",
     "staff": "Your name",
-    "company": "Company name",
+    "company": "The record's division as the customer knows it (Madio Doors & Windows, MAP …); the company "
+               "name when the record has no division",
+    "group": "The company's own name, whatever the division",
     "division": "Division (Furniture, MAP, Doors & Windows)",
     "quote_no": "Quotation number",
     "amount": "Quotation total",
@@ -53,6 +55,31 @@ DEFAULT_TEMPLATES = [
      "text": "Hi {first_name}, a gentle reminder about the pending payment on your order with {company}. "
              "Please let us know once it's done, or if you have any questions.\n– {staff}"},
 ]
+
+
+# How a division reads inside a sentence ("your Doors & Windows requirement", not "your D&W requirement").
+DIVISION_WORDS = {"D&W": "Doors & Windows"}
+
+
+def division_word(division: Any) -> str:
+    d = _s(division)
+    return DIVISION_WORDS.get(d, d)
+
+
+def brand_name(division: Any, profile_divisions: Any = None, preset_names: dict | None = None,
+               company: Any = "") -> str:
+    """The name a message is signed with: the record's division as the company named it in Business Settings
+    (Madio Doors & Windows), else the division's quotation preset name, else the company's own name. A record
+    with no division, or one the company hasn't set up, is signed with the company's name: never another
+    division's."""
+    d = _s(division)
+    if d:
+        for row in profile_divisions or []:
+            if isinstance(row, dict) and _s(row.get("slug")) == d and _s(row.get("name")):
+                return _s(row.get("name"))
+        if _s((preset_names or {}).get(d)):
+            return _s(preset_names[d])
+    return _s(company)
 
 
 class ComposeError(ValueError):

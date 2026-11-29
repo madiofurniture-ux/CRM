@@ -36,6 +36,10 @@ def run(c):
 
 async def _company():
     await server.db.tenants.insert_one({"id": "acme", "name": "acme", "display_name": "ZZ Acme Interiors"})
+    # The company's own division names (Business Settings): messages are signed with these.
+    await server.db.business_profiles.insert_one(stamp({"divisions": [
+        {"id": "f", "name": "ZZ Acme Furniture", "slug": "Furniture"},
+        {"id": "m", "name": "ZZ Acme Plasters", "slug": "MAP"}]}, "business_profiles", ADMIN))
 
 
 async def _quote(qid="q1", user=ADMIN, **fields):
@@ -106,7 +110,7 @@ def test_a_quotation_message_carries_a_link_and_composing_again_reuses_it():
         link = out["share"]["url"]
         assert link.startswith(ORIGIN + "/q/qt_")
         first = next(t for t in out["templates"] if t["id"] == "quote")["filled"]
-        assert first.startswith("Hi ZZ, thank you for your time with ZZ Acme Interiors.") or "Hi " in first
+        assert first.startswith("Hi ZZ, thank you for your time with ZZ Acme Furniture.")
         assert "₹1,25,000" in first and link in first and "16 Nov 2026" in first and "{" not in first
         again = await server.whatsapp_compose(req, user=ADMIN)
         assert again["share"]["token"] == out["share"]["token"]
@@ -138,7 +142,7 @@ def test_a_lead_message_goes_on_the_lead_and_a_bad_number_is_refused():
         out = await server.whatsapp_compose(server.WhatsAppCompose(record_type="lead", record_id="l1"), user=ADMIN)
         assert out["share"] is None and all(t["for"] == [] or "lead" in t["for"] for t in out["templates"])
         follow = next(t for t in out["templates"] if t["id"] == "follow-up")["filled"]
-        assert follow.startswith("Hi ZZ, this is ZZ Admin from ZZ Acme Interiors.") and "MAP" in follow
+        assert follow.startswith("Hi ZZ, this is ZZ Admin from ZZ Acme Plasters.") and "MAP" in follow
         with pytest.raises(HTTPException) as e:
             await server.whatsapp_composer_sent(server.WhatsAppSent(
                 record_type="lead", record_id="l1", phone="123456", text="x"), user=ADMIN)
@@ -192,7 +196,7 @@ def test_the_link_opens_the_pdf_counts_views_and_logs_one_open_per_gap():
         out = await server.whatsapp_compose(server.WhatsAppCompose(record_type="quote", record_id="q1"), user=ADMIN)
         token = out["share"]["token"]
         info = await server.public_quote(token)
-        assert info["company"] == "ZZ Acme Interiors" and info["grand_total"] == 125000 and "tenant_id" not in info
+        assert info["company"] == "ZZ Acme Furniture" and info["grand_total"] == 125000 and "tenant_id" not in info
         resp = await server.public_quote_pdf(token)
         assert resp.body.startswith(b"%PDF") and resp.headers["cache-control"] == "no-store"
         await server.public_quote_pdf(token)
@@ -265,4 +269,54 @@ def test_a_link_to_a_revised_quotation_serves_the_copy_kept_when_it_was_revised(
         resp = await server.public_quote_pdf(out["share"]["token"])
         assert Path(resp.path).read_bytes() == sent
         assert (await server.db.quote_shares.find_one({"token": out["share"]["token"]}))["views"] == 1
+    run(go())
+
+
+# ── signed with the record's division (Madio Doors & Windows, not the company's Furniture name) ──────────────
+def test_brand_name_follows_the_division_and_never_borrows_another_one():
+    rows = [{"slug": "Furniture", "name": "Madio Furniture"}, {"slug": "D&W", "name": "Madio Doors & Windows"}]
+    assert wac.brand_name("D&W", rows, {}, "MADIO Furniture") == "Madio Doors & Windows"
+    assert wac.brand_name("MAP", rows, {"MAP": "MAP — Madio Architectural Plasters"}, "X") == \
+        "MAP — Madio Architectural Plasters"
+    assert wac.brand_name("Kitchens", rows, {}, "ZZ Co") == "ZZ Co"     # not set up: the company, never Furniture
+    assert wac.brand_name("", rows, {}, "ZZ Co") == "ZZ Co"
+    assert wac.division_word("D&W") == "Doors & Windows" and wac.division_word("MAP") == "MAP"
+
+
+def test_a_doors_and_windows_quotation_is_signed_doors_and_windows_for_madio():
+    madio = {"id": "m1", "tenant_id": "madio", "name": "ZZ Madio Admin", "role": "admin"}
+
+    async def go():
+        await server.db.tenants.insert_one({"id": "madio", "name": "MADIO Furniture", "display_name": "MADIO Furniture"})
+        await _quote("qd", user=madio, division="MDW", phone="9000000044")
+        out = await server.whatsapp_compose(server.WhatsAppCompose(record_type="quote", record_id="qd"), user=madio)
+        assert out["values"]["company"] == "Madio Doors & Windows" and out["values"]["group"] == "MADIO Furniture"
+        first = next(t for t in out["templates"] if t["id"] == "quote")["filled"]
+        assert "Madio Doors & Windows" in first and "Furniture" not in first
+        assert (await server.public_quote(out["share"]["token"]))["company"] == "Madio Doors & Windows"
+        await _lead("ld", user=madio, division="D&W")
+        lead = await server.whatsapp_compose(server.WhatsAppCompose(record_type="lead", record_id="ld"), user=madio)
+        follow = next(t for t in lead["templates"] if t["id"] == "follow-up")["filled"]
+        assert "from Madio Doors & Windows" in follow and "your Doors & Windows requirement" in follow
+    run(go())
+
+
+def test_a_division_the_company_has_not_named_is_signed_with_the_company_name():
+    async def go():
+        await _company()
+        await _quote("qk", division="D&W", phone="9000000011")
+        out = await server.whatsapp_compose(server.WhatsAppCompose(record_type="quote", record_id="qk"), user=ADMIN)
+        assert out["values"]["company"] == "ZZ Acme Interiors"
+    run(go())
+
+
+def test_a_customer_message_takes_the_division_of_their_latest_quotation():
+    async def go():
+        await _company()
+        cust = {"id": "c1", "name": "ZZ Ravi", "phone": "9000000055", "division": "Furniture",
+                "created_at": "2026-11-01T00:00:00"}
+        await server.db.customers.insert_one(stamp(dict(cust), "customers", ADMIN))
+        await _quote("qc", customer_id="c1", division="MAP")
+        out = await server.whatsapp_compose(server.WhatsAppCompose(record_type="customer", record_id="c1"), user=ADMIN)
+        assert out["values"]["company"] == "ZZ Acme Plasters" and out["values"]["division"] == "MAP"
     run(go())

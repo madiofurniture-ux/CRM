@@ -13222,7 +13222,7 @@ async def accounts_desk(mask_other: bool = True, user: dict = Depends(get_curren
                     tenancy.scope({"next_payment_due": {"$lte": horizon, "$nin": ["", None]}}, "projects", user),
                     {"_id": 0}).to_list(2000):
                 view = ops.payment_status(p.get("value"), await _project_received(p, user), p.get("next_payment_due"))
-                projects.append({**{k: p.get(k, "") for k in ("id", "project_no", "customer", "customer_id", "phone")}, **view})
+                projects.append({**{k: p.get(k, "") for k in ("id", "project_no", "customer", "customer_id", "phone", "division")}, **view})
         out["due"] = desk.due(invoices, projects, today)
     is_fin = await _is_finance(user)
     rows = await db.money_requests.find(
@@ -21867,7 +21867,7 @@ async def share_catalogue(cat_id: str, payload: dict, user: dict = Depends(get_c
             rec["recipient_phone"] = rec["recipient_phone"] or re.sub(r"[^\d+]", "", str(who.get("phone") or ""))
             rec["recipient_email"] = rec["recipient_email"] or str(who.get("email") or "").lower()
     share = {"id": new_id(), "token": catx.new_token(), "catalogue_id": c["id"], "family_id": c["family_id"],
-             "catalogue_title": c["title"], "follow_latest": (payload or {}).get("follow_latest", True) is not False,
+             "catalogue_title": c["title"], "catalogue_division": c.get("division", ""), "follow_latest": (payload or {}).get("follow_latest", True) is not False,
              **rec, "expires_at": expires_at, "revoked": False, "views": 0, "downloads": 0,
              "last_viewed_at": "", "created_by": user.get("name", ""), "created_by_id": user.get("id", ""),
              "created_at": now_iso()}
@@ -21946,7 +21946,10 @@ async def public_catalogue(token: str):
     tenant = await db.tenants.find_one({"id": share["tenant_id"]}, {"_id": 0}) or {}
     await db.catalogue_shares.update_one(tenancy.scope({"id": share["id"]}, "catalogue_shares", viewer),
                                          {"$inc": {"views": 1}, "$set": {"last_viewed_at": now_iso()}})
-    return catx.public_view(c, share, tenant.get("display_name") or tenant.get("name") or "")
+    company = tenant.get("display_name") or tenant.get("name") or ""
+    if c.get("division"):
+        company = await _wa_brand(viewer, c.get("division")) or company
+    return catx.public_view(c, share, company)
 
 
 @api.get("/public/catalogues/{token}/file")
@@ -24309,6 +24312,45 @@ async def _wa_company_name(user: dict) -> str:
     return tenant.get("display_name") or tenant.get("name") or ""
 
 
+def _wa_division(raw) -> str:
+    """A division in the spelling Business Settings and the presets use ("MDW" -> "D&W"); unknown ones as typed."""
+    try:
+        return ops.validate_division(raw)
+    except ValueError:
+        return str(raw or "").strip()
+
+
+async def _wa_brands(user: dict) -> tuple[str, dict]:
+    """(company name, {division: the name messages for that division are signed with}). Each division's own name
+    from Business Settings, else its quotation preset's (wa_compose.brand_name), so a Doors & Windows quotation
+    goes out as Madio Doors & Windows, never as the company's Furniture name."""
+    company, profile = await asyncio.gather(_wa_company_name(user), _get_business_profile(user))
+    presets = quotation_templates.COMPANY_PRESETS.get(str(tenancy.tenant_of(user) or ""), {})
+    preset_names = {k: v.get("name", "") for k, v in presets.items() if k != "_all" and isinstance(v, dict)}
+    rows = profile.get("divisions") or []
+    keys = {str(d.get("slug") or "") for d in rows if isinstance(d, dict)} | set(preset_names)
+    return company, {k: wac.brand_name(k, rows, preset_names, company) for k in keys if k}
+
+
+async def _wa_brand(user: dict, division) -> str:
+    company, brands = await _wa_brands(user)
+    return brands.get(_wa_division(division)) or company
+
+
+async def _wa_customer_division(customer: dict, user: dict) -> str:
+    """The division a message to a customer is about: their latest quotation's, else their latest lead's, else the
+    one on the customer (which new customers get as Furniture by default, so it comes last)."""
+    if not customer.get("id"):
+        return customer.get("division", "")
+    for coll in ("quotes", "leads"):
+        row = await db[coll].find_one(tenancy.scope({"customer_id": customer["id"], "division": {"$nin": ["", None]}},
+                                                    coll, user),
+                                      {"_id": 0, "division": 1}, sort=[("created_at", -1)])
+        if row and row.get("division"):
+            return row["division"]
+    return customer.get("division", "")
+
+
 async def _wa_record(record_type: str, record_id: str, user: dict) -> dict:
     """The lead / quotation / customer a message is about, opened with the caller's own rights and scope."""
     if record_type in ("lead", "quote"):
@@ -24375,8 +24417,13 @@ async def whatsapp_compose(payload: WhatsAppCompose, user: dict = Depends(get_cu
     record already filled in, and (for a quotation) the link that opens its PDF."""
     record = await _wa_record(payload.record_type, payload.record_id, user)
     name = record.get("name") or record.get("customer_name") or record.get("customer") or ""
+    division = record.get("division", "")
+    if payload.record_type == "customer":
+        division = await _wa_customer_division(record, user)
+    division = _wa_division(division)
+    group, brands = await _wa_brands(user)
     values = {"name": name, "first_name": wac.first_name(name), "staff": user.get("name", ""),
-              "company": await _wa_company_name(user), "division": record.get("division", "")}
+              "company": brands.get(division) or group, "group": group, "division": wac.division_word(division)}
     share = None
     if payload.record_type == "quote":
         share = await _quote_share_for(record, user, payload.origin)
@@ -24477,7 +24524,7 @@ async def public_quote(token: str):
     q = await db.quotes.find_one(tenancy.scope({"id": share["quote_id"]}, "quotes", viewer), {"_id": 0})
     if not q:
         raise HTTPException(status_code=404, detail="This quotation is no longer available. Ask us for a new one.")
-    return {"company": await _wa_company_name(viewer), "quote_no": share.get("quote_no") or _quote_display_no(q),
+    return {"company": await _wa_brand(viewer, q.get("division")), "quote_no": share.get("quote_no") or _quote_display_no(q),
             "version": int(share.get("version") or 1), "customer_name": q.get("customer_name") or q.get("customer", ""),
             "division": q.get("division", ""), "date": q.get("date", ""), "valid_until": wac.valid_until(q),
             "grand_total": lc.money(q.get("grand_total") or q.get("value")), "expires_at": share.get("expires_at", "")}
@@ -26975,8 +27022,9 @@ async def _reminder_plan(user: dict, *, with_projects: bool) -> list:
         db.invoices.find(tenancy.scope({"balance": {"$gt": 0}, "status": {"$nin": ["Draft", "Cancelled"]}},
                                        "invoices", user),
                          {"_id": 0, "id": 1, "invoice_no": 1, "customer": 1, "customer_id": 1, "phone": 1,
-                          "balance": 1, "date": 1, "due_date": 1, "status": 1}).to_list(20000),
+                          "balance": 1, "date": 1, "due_date": 1, "status": 1, "division": 1}).to_list(20000),
         _reminder_settings(user), _get_settings(user))
+    _, brands = await _wa_brands(user)
     projects = []
     if with_projects:
         for p in await db.projects.find(tenancy.scope({"next_payment_due": {"$nin": ["", None]}}, "projects", user),
@@ -26988,7 +27036,9 @@ async def _reminder_plan(user: dict, *, with_projects: bool) -> list:
     sent = await db.payment_reminder_log.find(
         tenancy.scope({"ref_id": {"$in": ids}}, "payment_reminder_log", user),
         {"_id": 0, "kind": 1, "ref_id": 1, "due_date": 1, "at": 1}).to_list(50000) if ids else []
-    return pr.plan(rows, sent, today, settings, office.get("name", ""))
+    for r in rows:
+        r["division"] = _wa_division(r.get("division"))
+    return pr.plan(rows, sent, today, settings, office.get("name", ""), brands)
 
 
 async def _reminder_access(user: dict) -> bool:
@@ -27153,7 +27203,9 @@ async def _feedback_on_close(before_stage: str, project: dict, user: dict) -> No
             office = await _get_settings(user)
             status = await notif.notify(db, user, "feedback_request", to=req["phone"], customer_name=req["customer"],
                                         ref_type="project", ref_id=req.get("project_no", ""),
-                                        text=fbk.ask_message(req, f"{base}/f/{req['token']}", office.get("name", "")))
+                                        text=fbk.ask_message(req, f"{base}/f/{req['token']}",
+                                                             (await _wa_brand(user, req.get("division"))
+                                                              if req.get("division") else "") or office.get("name", "")))
             if status == "Sent":
                 await db.feedback_requests.update_one(
                     tenancy.scope({"id": req["id"]}, "feedback_requests", user),
@@ -27176,7 +27228,8 @@ async def project_feedback(project_id: str, user: dict = Depends(get_current_use
     project = await _project_for_feedback(project_id, user, "view")
     req = await _feedback_request_for(project, user, create=False)
     office = await _get_settings(user)
-    return {"request": _feedback_out(req) if req else None, "company": office.get("name", ""),
+    company = (await _wa_brand(user, project.get("division"))) if project.get("division") else ""
+    return {"request": _feedback_out(req) if req else None, "company": company or office.get("name", ""),
             "google_review_url": (await _feedback_settings(user))["google_review_url"]}
 
 
