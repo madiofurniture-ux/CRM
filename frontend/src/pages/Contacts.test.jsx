@@ -48,17 +48,21 @@ test("lists people with their roles and searches as you type", async () => {
   expect(api.get).toHaveBeenLastCalledWith("/contacts?role=architect", { skipCache: true });
 });
 
-test("an open contact links to the customer record and adds a role through the contacts API", async () => {
-  mockParams = { id: "c1" };
-  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/contacts/c1" ? CARD : [CARD] }));
+test("a row opens the person's record page", async () => {
+  api.get.mockResolvedValue({ data: [CARD] });
   await mount();
-  expect($("[data-testid=contact-link-customer]").getAttribute("href")).toBe("/customers/p1");
-  expect($("[data-testid=add-role-customer]")).toBeNull();                      // already a customer
-  api.post.mockResolvedValue({ data: { ...CARD, roles: ["customer", "architect"] } });
-  await act(async () => { $("[data-testid=add-role-architect]").click(); });
-  await act(async () => { $("[data-testid=add-role-save]").click(); });
-  expect(api.post).toHaveBeenCalledWith("/contacts/c1/roles", expect.objectContaining({ role: "architect", type: "Architect" }));
-  expect($("[data-testid=role-architect]")).not.toBeNull();
+  expect($("[data-testid=contact-row-open]").getAttribute("href")).toBe("/contacts/c1");
+  await act(async () => { $("[data-testid=contact-row]").click(); });
+  expect(mockNav).toHaveBeenCalledWith("/contacts/c1");
+});
+
+test("role filters with nobody in them are left out", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/contacts-summary"
+    ? { all: 3, customer: 2, architect: 1, vendor: 0, referrer: 0 } : [] }));
+  await mount();
+  expect($("[data-testid=contacts-role-customer]")).not.toBeNull();
+  expect($("[data-testid=contacts-role-vendor]")).toBeNull();
+  expect($("[data-testid=contacts-role-referrer]")).toBeNull();
 });
 
 test("only an administrator sees the one-time link-up; a Role that can't create sees no New contact", async () => {
@@ -117,20 +121,4 @@ test("counts per role on the filters, role details on each row, and a new person
   await act(async () => { $("[data-testid=contact-save]").click(); });
   expect(api.post).toHaveBeenCalledWith("/contacts", expect.objectContaining({
     name: "ZZ New", roles: [{ role: "customer", division: "Furniture" }, { role: "architect", type: "Architect" }] }));
-});
-
-test("an architect's own details are edited on the card through the Architects record", async () => {
-  mockParams = { id: "a1" };
-  const card = { id: "a1", name: "ZZ Arch", roles: ["architect"], links: { architect: { id: "a1", type: "Architect", firm: "ZZ F" } } };
-  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/contacts/a1" ? card
-    : url === "/architects" ? [{ id: "a1", type: "Architect", assigned_to: "", last_contact: "", visited: false, remarks: "" }]
-    : url === "/contacts-summary" ? {} : [card] }));
-  await mount();
-  await act(async () => {});
-  expect($("[data-testid=profile-mock]").textContent).toBe("architect:a1");
-  api.put.mockResolvedValue({ data: {} });
-  const sel = $("[data-testid=contact-role-architect] select");
-  await act(async () => { sel.value = "Designer"; sel.dispatchEvent(new Event("change", { bubbles: true })); });
-  await act(async () => { $("[data-testid=contact-architect-save]").click(); });
-  expect(api.put).toHaveBeenCalledWith("/architects/a1", expect.objectContaining({ type: "Designer" }));
 });

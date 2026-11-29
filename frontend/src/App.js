@@ -109,6 +109,7 @@ const RolesPermissions = lazy(() => import("@/pages/RolesPermissions"));
 // Operational flow: Customer
 const Customers = lazy(() => import("@/pages/Customers"));
 const Contacts = lazy(() => import("@/pages/Contacts"));
+const ContactPage = lazy(() => import("@/pages/ContactPage"));
 const CustomerPage = lazy(() => import("@/pages/CustomerPage"));
 const ProjectPage = lazy(() => import("@/pages/ProjectPage"));
 const QuoteFollowups = lazy(() => import("@/pages/QuoteFollowups"));
@@ -323,7 +324,7 @@ function App() {
           <Route path="/admin/teams" element={<ProtectedRoute page="teams"><Layout><Teams /></Layout></ProtectedRoute>} />
           <Route path="/admin/roles-permissions" element={<ProtectedRoute page="roles-permissions"><Layout><RolesPermissions /></Layout></ProtectedRoute>} />
           <Route path="/contacts" element={<ProtectedRoute page={["customers", "architects"]}><Layout><Contacts /></Layout></ProtectedRoute>} />
-          <Route path="/contacts/:id" element={<ProtectedRoute page={["customers", "architects"]}><Layout><Contacts /></Layout></ProtectedRoute>} />
+          <Route path="/contacts/:id" element={<ProtectedRoute page={["customers", "architects"]}><Layout><ContactPage /></Layout></ProtectedRoute>} />
           <Route path="/customers" element={<ProtectedRoute page="customers"><Layout><Customers /></Layout></ProtectedRoute>} />
           <Route path="/customers/:id" element={<ProtectedRoute page="customers"><Layout><CustomerPage /></Layout></ProtectedRoute>} />
           <Route path="/quotes/followups" element={<ProtectedRoute page="quote-followups"><Layout><QuoteFollowups /></Layout></ProtectedRoute>} />

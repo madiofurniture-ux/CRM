@@ -121,6 +121,29 @@ Cleaning up what is there (admin, Contacts → Set-up and clean-up tools → Fin
 Every change is recorded in `dedupe_runs`: removed records, kept records as they were, and each moved link. **Undo
 last clean-up** puts all of it back exactly, apart from anything saved since. Take a backup first.
 
+## Contact record page (built 2026-11-29)
+
+Contacts now works the Salesforce way: a **list view**, then a **record page** per person.
+
+- **List view** (`/contacts`): a table (Name, Phone, Email, Company, Roles, Details) with search and role filters; a
+  role filter with nobody in it (usually Vendor contact / Referrer) is left out. A row opens the record page; the old
+  panel beside the list is gone.
+- **Record page** (`/contacts/:id`, `pages/ContactPage.jsx`, `GET /contacts/{id}/context`): highlights (roles, phone,
+  email, company, customer no. and value, architect type), actions Call / WhatsApp / Edit / New lead, and tabs
+  **Related** (every lead, quotation, walk-in, order, project, invoice, payment, call, meeting, task, service ticket),
+  **Activity** (history) and **Details** (the card's fields, each role with Add a role and the architect's own fields,
+  birthdays and links, system information). Side column: Roles (links to Customer 360 and Architect 360), Leads,
+  Quotations, Walk-ins, Orders, Projects, Meetings & tasks, Money.
+- **What it lists:** for a customer, the customer page's own lists (`_context_records(_customer_match)`) plus walk-ins
+  carrying the card's `contact_id`; for someone who is not a customer, their walk-ins and the leads, quotations,
+  calls, meetings and tasks on their number that no customer holds (never money). Each list only as the person's Role
+  opens that module.
+- The customer page has a **Contact card** button (`contact_id`); the walk-ins list's "Contact →" lands on the record
+  page.
+- Customer form: Latitude / Longitude are no longer typed (the Google Maps link gives the place); saved values stay.
+
+Tests: `tests/test_contacts.py` (record page), `pages/ContactPage.test.jsx`, `pages/Contacts.test.jsx`.
+
 ## Later
 
 

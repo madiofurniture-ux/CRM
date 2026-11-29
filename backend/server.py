@@ -17172,6 +17172,58 @@ async def get_contact(contact_id: str, user: dict = Depends(get_current_user)):
     return out
 
 
+@api.get("/contacts/{contact_id}/context")
+async def contact_context(contact_id: str, user: dict = Depends(get_current_user)):
+    """The Contact record page (docs/CONTACTS.md "Contact record page"): the card, the record behind each role the
+    person may see, and the related lists. A customer's lists are the customer page's own (`_customer_match`: linked to
+    the customer, or not linked yet and on the same number) with its money totals and history; a person who is not a
+    customer gets their walk-ins (`contact_id`) and the enquiries, quotations, calls, meetings and tasks on their number
+    that no customer holds yet. Every list only as the person's Role opens that module, as on the list beside it."""
+    card = await get_contact(contact_id, user)
+    grants = await _contact_grant("view", user)
+    links = card.get("links") or {}
+    customer = None
+    if links.get("customer"):
+        customer = await db.customers.find_one(tenancy.scope({"id": links["customer"]["id"]}, "customers", user),
+                                               {"_id": 0})
+    if customer:
+        match = _customer_match(customer)
+        records = await _context_records(match, user)
+        visits = await _context_records({"contact_id": card["id"]}, user,
+                                        skip=tuple(k for k, *_ in _CONTEXT_SOURCES if k != "visitors"))
+        seen = {r.get("id") for r in records.get("visitors", [])}
+        records.setdefault("visitors", []).extend(r for r in visits.get("visitors", []) if r.get("id") not in seen)
+        for rows in records.values():           # same-phone records not linked yet are flagged, as on the customer page
+            for r in rows:
+                r["linked"] = r.get("customer_id") == customer["id"] or r.get("contact_id") == card["id"]
+    else:
+        ors: list = [{"contact_id": card["id"]}]
+        phone = rel.norm_phone(card.get("phone"))
+        if phone:
+            ors.append({"customer_id": {"$in": [None, ""]}, "phone": {"$regex": re.escape(phone) + "$"}})
+        keep = ("visitors", "leads", "quotes", "meets", "tasks", "calls")
+        records = await _context_records({"$or": ors}, user,
+                                         skip=tuple(k for k, *_ in _CONTEXT_SOURCES if k not in keep))
+    records = {k: v for k, v in records.items() if v}
+    totals = {k: len(v) for k, v in records.items()}
+    timeline: list = []
+    if customer:
+        totals.update(_money_totals(records.get("sales", []), records.get("payments", []), records.get("projects", [])))
+        ids = [r["id"] for rows in records.values() for r in rows if r.get("id")]
+        timeline = await _timeline({"$or": [{"customer_id": customer["id"]}, {"entity_id": {"$in": ids[:2000]}}]}, user)
+    else:
+        ids = [r["id"] for rows in records.values() for r in rows if r.get("id")]
+        if ids:
+            timeline = await _timeline({"entity_id": {"$in": ids[:2000]}}, user)
+    if "architects" in grants and links.get("architect"):
+        a = await db.architects.find_one(tenancy.scope({"id": links["architect"]["id"]}, "architects", user),
+                                         {"_id": 0, "id": 1, "type": 1, "firm": 1, "assigned_to": 1,
+                                          "assigned_to_id": 1, "last_contact": 1, "visited": 1, "remarks": 1})
+        if a:
+            links["architect"] = a
+    return {"contact": card, "records": records, "totals": totals, "timeline": _with_record_events(timeline, records)}
+
+
 @api.post("/contacts")
 async def create_contact(payload: dict, user: dict = Depends(get_current_user)):
     grants = await _contact_grant("create", user)
