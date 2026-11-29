@@ -11,9 +11,10 @@ import ProtectedRoute from "./ProtectedRoute";
 let mockUser = { role: "user", role_id: "r1" };
 let mockAccess = () => false;
 let navigateTo = null;
+let mockState;
 jest.mock("react-router-dom", () => ({
   Navigate: ({ to }) => { navigateTo = to; return <div data-testid="navigate" data-to={to} />; },
-  useLocation: () => ({ pathname: "/" }),
+  useLocation: () => ({ pathname: "/", state: mockState }),
 }));
 jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ user: mockUser, loading: false, canAccess: (p) => mockAccess(p) }) }));
 
@@ -79,4 +80,13 @@ test("an explicit launch page no longer open to them is dropped, not a dead end"
   mockAccess = (p) => (Array.isArray(p) ? p : [p]).includes("quotes"); // dashboard still blocked too
   await mount({ page: "dashboard", landing: true });
   expect(navigateTo).toBe("/sales-dashboard"); // falls back to firstAccessiblePath, same as having no launch page set
+});
+
+test("a page opened from a tab (state.picked) is not sent on to the launch page", async () => {
+  mockUser = { role: "user", role_id: "r1", landing_page: "leads" };
+  mockAccess = () => true;
+  mockState = { picked: true };
+  await mount({ page: "dashboard", landing: true });
+  mockState = undefined;
+  expect(navigateTo).toBeNull();
 });

@@ -30,7 +30,7 @@ export default function DashboardTabs({ homeView, onPick }) {
                     onClick={() => onPick(t.id)}>{t.label}</button>
           );
         }
-        return <NavLink key={t.id} to={t.to} className={cls} data-testid={`dashboard-tab-${t.id}`}>{t.label}</NavLink>;
+        return <NavLink key={t.id} to={t.to} state={{ picked: true }} className={cls} data-testid={`dashboard-tab-${t.id}`}>{t.label}</NavLink>;
       })}
     </div>
   );

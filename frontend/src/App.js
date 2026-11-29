@@ -178,7 +178,7 @@ function Home() {
     }
   }
   const money = canAccess(["invoice-gen", "cashbook"]);
-  const accountsDesk = money && (!canAccess("dashboard") || (!canAccess("leads") && !canAccess("quotes")));
+  const accountsDesk = money && (!canAccess("dashboard") || !canAccess(SELLING));
   if (accountsDesk) return <AccountsHome />;
   // The company view stays at /overview (Company overview on the dashboards' strip).
   return canAccess(SELLING) ? <HomeDashboards /> : <CommandCentre />;
