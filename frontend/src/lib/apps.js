@@ -80,7 +80,7 @@ export function activeTabId(pageId, items) {
 
 // Routes that aren't nav items but belong to one (record pages and editors).
 const EXTRA_ROUTES = [
-  ["/customers/", "customers"], ["/contacts/", "contacts"], ["/architect-studio/", "architect-studio"], ["/projects/", "projects"], ["/quotes/ws/", "quotes"],
+  ["/customers/", "customers"], ["/architects/", "architects"], ["/contacts/", "contacts"], ["/architect-studio/", "architect-studio"], ["/projects/", "projects"], ["/quotes/ws/", "quotes"],
   ["/quotes/builder", "quote-builder"], ["/admin/master-data", "data-centre"], ["/admin/business", "data-centre"],
   ["/admin/custom-fields", "data-centre"], ["/admin/teams", "roles"], ["/admin/roles-permissions", "roles"],
   ["/admin/data-health", "data-centre"], ["/admin/financial-year", "data-centre"],

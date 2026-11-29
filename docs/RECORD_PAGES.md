@@ -34,5 +34,10 @@ only when the person's Role opens that module, plus the activity timeline.
 lead, customer, order, project, invoices and vendor POs connected to it, the deal's money and its versions. Tabs:
 Line items, Activity, Versions (with compare), Details, Related. Details in `docs/QUOTATIONS.md` "Record page".
 
+## Architects
+
+`/architects/:id` (`pages/ArchitectPage.jsx`) reads `GET /api/architects/{id}/context`: the architect 360 (walk-ins by
+type, referred customers, leads, quotations, sales, OC payments). Details in `docs/ARCHITECT_360.md`.
+
 To give another object a record page, build its page from `RecordPage` the same way and add a
 `/<object>/{id}/context`-style read that applies that module's own scope.

@@ -72,6 +72,7 @@ import dw_vendor_estimate as dwest
 import dw_price_list as dwpl
 import data_check
 import visitor_lead
+import architect_360 as a360
 import staff_import as si
 import attendance_rules as ar
 import work_schedule as ws
@@ -16103,6 +16104,81 @@ async def lead_context(lead_id: str, user: dict = Depends(get_current_user)):
     return {"lead": _lead_out(lead, user), "customer": customer, "records": records, "other_leads": other_leads,
             "totals": {k: len(v) for k, v in records.items()},
             "timeline": _with_record_events(timeline, {**records, "leads": [lead]})}
+
+
+@api.get("/architects/{architect_id}/context")
+async def architect_context(architect_id: str, user: dict = Depends(get_current_user)):
+    """The architect record page (architect 360, docs/ARCHITECT_360.md): the architect, every walk-in, lead,
+    quotation, order, project, invoice and payment they brought, the customers behind them, their OC (commission)
+    payments, meetings and tasks, the numbers on top and the history. Each list only as the person's Role opens that
+    module (own / team scope and divisions apply as on its list), so every count matches the list beside it."""
+    roles = await _require_permission("architects", "view", user)
+    architect = await db.architects.find_one(tenancy.scope({"id": architect_id}, "architects", user), {"_id": 0})
+    if not architect:
+        raise HTTPException(status_code=404, detail="Not found")
+    aid = architect["id"]
+
+    async def ids(coll: str, q: Optional[dict]) -> list:
+        if q is None:
+            return []
+        rows = await db[coll].find(tenancy.scope(q, coll, user), {"_id": 0, "id": 1}).to_list(5000)
+        return [r["id"] for r in rows if r.get("id")]
+
+    # Which records are this architect's (ids only, the company's own data); what the person sees is decided below.
+    lead_ids = await ids("leads", a360.lead_match(aid))
+    quote_ids = await ids("quotes", a360.quote_match(aid, lead_ids))
+    sale_ids = await ids("sales", a360.sale_match(lead_ids, quote_ids))
+    project_ids = await ids("projects", a360.project_match(aid, lead_ids, quote_ids, sale_ids))
+    may_payments = perm.can(user, roles, "sales", "view")
+
+    def match(key):
+        if key == "visitors":
+            return {"reference_id": aid}
+        if key == "leads":
+            return {"id": {"$in": lead_ids}}
+        if key == "quotes":
+            return {"id": {"$in": quote_ids}}
+        if key == "sales":
+            return {"id": {"$in": sale_ids}}
+        if key == "projects":
+            return {"id": {"$in": project_ids}}
+        if key == "invoices":
+            clauses = [{"sale_id": {"$in": sale_ids}}] if sale_ids else []
+            clauses += [{"lead_id": {"$in": lead_ids}}] if lead_ids else []
+            return {"$or": clauses} if clauses else None
+        if key == "payments":
+            return {"against_sale_id": {"$in": sale_ids}} if sale_ids and may_payments else None
+        if key in ("meets", "tasks"):
+            return {"architect_id": aid}
+        return None                     # calls, service, vendor orders belong to the customer / project pages
+
+    records = await _context_records(match, user)
+
+    customer_ids = sorted({str(r.get("customer_id")) for k in ("visitors", "leads", "quotes", "sales")
+                           for r in records.get(k) or [] if r.get("customer_id")})
+    customers: dict = {}
+    if customer_ids and perm.can(user, roles, "customers", "view"):
+        rows = await db.customers.find(
+            tenancy.scope({"id": {"$in": customer_ids[:2000]}}, "customers", user),
+            {"_id": 0, "id": 1, "code": 1, "public_id": 1, "name": 1, "phone": 1, "stage": 1}).to_list(2000)
+        customers = {c["id"]: c for c in rows}
+    referred = a360.referred_customers(records, customers)
+
+    payouts = None
+    if perm.can(user, roles, "commissions", "view"):
+        payouts = await db.commission_payouts.find(
+            tenancy.scope(a360.payout_match(architect, project_ids), "commission_payouts", user),
+            {"_id": 0}).sort("created_at", -1).to_list(500)
+
+    (lead_stages, _), (quote_stages, _) = await asyncio.gather(workflow_for("lead", user), workflow_for("quote", user))
+    summary = a360.summarize(records, lead_stages=lead_stages, quote_stages=quote_stages, payouts=payouts,
+                             customers=referred)
+    rec_ids = [r["id"] for rows in records.values() for r in rows if r.get("id")]
+    timeline = await _timeline({"entity_id": {"$in": [aid] + rec_ids[:2000]}}, user)
+    records["visitors"] = a360.shape_walkins(records.get("visitors") or [])
+    return {"architect": architect, "records": records, "customers": referred, "payouts": payouts,
+            "can_see_payouts": payouts is not None, "can_see_payments": may_payments,
+            **summary, "timeline": _with_record_events(timeline, records)}
 
 
 @api.get("/projects/search")
