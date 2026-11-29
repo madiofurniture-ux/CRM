@@ -56,11 +56,15 @@ SPECIAL_ACCESS = {
     "view_project_money": "See project cost, margin, incentive and petty-cash budget",
     "run_payroll": "Run payroll and see everyone's salary",
     "manage_attendance": "See and correct everyone's attendance (board, muster, routes)",
+    # Salesforce-style custom permission: closing a quotation into a sales order (POST /convert/quote-to-sale) was
+    # administrator-only; a Role or permission set can now carry it (MADIO: the Sales Manager Role).
+    "convert_quotes": "Convert quotations to sales orders",
 }
 # The account types that carry special access of their own, unchanged from before (never configurable away, so the
 # accounts login keeps exactly what it had). Everything else comes from a Role or a permission set.
 ACCOUNT_TYPE_SPECIAL = {
-    "accountant": frozenset(SPECIAL_ACCESS),
+    # What the accounts login had before convert_quotes existed; new special access is never added here by itself.
+    "accountant": frozenset({"view_cost", "view_supplier_names", "view_project_money", "run_payroll", "manage_attendance"}),
 }
 
 

@@ -17795,7 +17795,7 @@ DEFAULT_ROLES = [
          "approve": True, "export": False, "scope": "team"}
         for m in ("leads", "customers", "quotes", "sales", "visitors", "architects",
                   "tasks", "meetplan", "calls", "record-contacts", "analytics", "projects")
-    ]},
+    ], "special": ["convert_quotes"]},       # closes a quotation into a sales order (Convert to sale)
     {"name": "Salesperson", "permissions": [
         {"module": m, "view": True, "create": True, "edit": True, "delete": False,
          "approve": False, "export": False, "scope": "own"}
@@ -17833,6 +17833,8 @@ async def list_roles(user: dict = Depends(get_current_user)):
     for r in DEFAULT_ROLES:
         doc = {"id": new_id(), "created_at": now_iso(), "name": r["name"],
                "permissions": r["permissions"], "active": True}
+        if r.get("special"):
+            doc["special"] = list(r["special"])
         tenancy.stamp(doc, "roles", user)
         await db.roles.insert_one(dict(doc))
         doc.pop("_id", None)
@@ -21234,17 +21236,26 @@ async def start_project(lead_id: str, user: dict = Depends(get_current_user)):
 
 
 @api.post("/convert/quote-to-sale/{quote_id}")
-async def quote_to_sale(quote_id: str, user: dict = Depends(require_admin)):
+async def quote_to_sale(quote_id: str, user: dict = Depends(get_current_user)):
     """
-    Manual conversion — admin-only, matching quote_approve: every quote, not
-    just ones with an over-threshold discount, now needs an admin to close.
-    Shares _generate_sales_order_and_project with the approve pipeline so the
-    two entry points can never mint two sale records for the same quote —
+    Manual conversion — an administrator, or someone whose Role / permission set
+    carries the "convert_quotes" special access (a Salesforce-style custom
+    permission; MADIO gives it to the Sales Manager Role). That person converts
+    only quotations their quotes grant lets them see (own / team / all scope and
+    the Role's divisions); a discount awaiting sign-off still needs an admin's
+    Approve. Shares _generate_sales_order_and_project with the approve pipeline
+    so the two entry points can never mint two sale records for the same quote —
     whichever one runs first wins, the other reuses its result.
     """
-    quote = await db.quotes.find_one(tenancy.scope({"id": quote_id}, "quotes", user), {"_id": 0})
-    if not quote:
-        raise HTTPException(status_code=404, detail="Quote not found")
+    if user.get("role") == "admin":
+        quote = await db.quotes.find_one(tenancy.scope({"id": quote_id}, "quotes", user), {"_id": 0})
+        if not quote:
+            raise HTTPException(status_code=404, detail="Quote not found")
+    else:
+        if not perm.has_special(user, "convert_quotes"):
+            raise HTTPException(status_code=403, detail="Converting a quotation to a sale needs the "
+                                "\"Convert quotations to sales\" access. Ask an admin.")
+        quote = await _quote_or_404(quote_id, user)
     # A discount past the threshold is closed by Approve (which converts it). Converting around the
     # approval would leave an order standing on a quote that still says "pending" or "rejected".
     if str(quote.get("approval") or "") == "pending":
@@ -25750,6 +25761,33 @@ async def go_live_starter_flows(user: dict = Depends(require_admin)):
     return await _install_starter_flows(user)
 
 
+SALES_MANAGER_CONVERT_RUN = "sales-manager-convert-quotes-1"
+
+
+async def grant_sales_manager_convert_quotes() -> dict:
+    """Once per company: the Role named "Sales Manager" gets the "Convert quotations to sales" special access
+    (docs/ROLE_ACCESS.md). Only that Role, never a permission set; an administrator who later unticks it on
+    Roles & Permissions keeps it unticked, because the run is remembered per company (`go_live_picture_runs`)."""
+    out = {}
+    tids = sorted({r.get("tenant_id") async for r in db.roles.find({}, {"_id": 0, "tenant_id": 1}) if r.get("tenant_id")})
+    for tid in tids:
+        if await db.go_live_picture_runs.find_one({"tenant_id": tid, "run_key": SALES_MANAGER_CONVERT_RUN}):
+            continue
+        granted = []
+        async for r in db.roles.find({"tenant_id": tid}, {"_id": 0, "id": 1, "name": 1, "kind": 1, "special": 1}):
+            if perm.kind_of(r) == perm.SET_KIND or not role_access.is_sales_manager_role(r.get("name")):
+                continue
+            if "convert_quotes" not in (r.get("special") or []):
+                await db.roles.update_one({"tenant_id": tid, "id": r["id"]},
+                                          {"$addToSet": {"special": "convert_quotes"}})
+                granted.append(r.get("name"))
+        await db.go_live_picture_runs.insert_one({"id": new_id(), "tenant_id": tid, "run_key": SALES_MANAGER_CONVERT_RUN,
+                                                  "at": now_iso(), "result": {"granted": granted}})
+        tenant_cache.drop(tid, "roles")
+        out[tid] = granted
+    return out
+
+
 async def go_live_auto_starter_flows():
     """Once per company at startup: a company with no flows at all gets
     MADIO's starter follow-up flows switched on. Records loaded from the
@@ -27490,6 +27528,13 @@ async def startup():
             db.quote_shares.create_index([("tenant_id", 1), ("quote_id", 1)]))
     except Exception as e:
         logger.warning(f"WhatsApp indexes not created: {e}")
+
+    try:
+        granted = await grant_sales_manager_convert_quotes()
+        if granted:
+            logger.info("Convert quotations to sales given to: %s", granted)
+    except Exception as e:  # never take the server down over this
+        logger.warning(f"Sales Manager convert access not given: {e}")
 
     if "pytest" not in sys.modules:
         asyncio.create_task(_warm_thumbnails())
