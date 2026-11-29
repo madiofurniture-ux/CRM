@@ -183,6 +183,10 @@ class VisitorBase(BaseModel):
     visit_kind: Optional[str] = ""
     # A customer's walk-in where the linked architect (reference_id) came to the store with them.
     architect_came: Optional[bool] = False
+    # Visitor type (backend/visit_types.py, docs/FOOTFALL.md): regular / architect_referral / customer_referral /
+    # navaki / architect / with_architect. Shaped into the fields above by server._shape_visit_type.
+    visit_type: Optional[str] = ""
+    referrer_customer_id: Optional[str] = ""   # Customer.id of the customer who referred them (customer_referral)
     phone: Optional[str] = ""
     phone_country_code: Optional[str] = "+91"   # beside `phone` (lifecycle.normalize_phone_for_country)
     requirement: Optional[str] = ""

@@ -22,6 +22,9 @@ import { ArrowUp, ArrowDown, Table2, BarChart3 } from "lucide-react";
  * funnel, and a table view for every chart.
  */
 const SERIES = ["#2a78d6", "#eb6834", "#1baf7a"];          // categorical slots 1-3
+// Visitor types (footfall): six categorical slots in fixed order, one per type (validated on the white card surface;
+// contrast below 3:1 on 4-6, so the legend and table view always carry identity).
+const TYPE_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#f2a600", "#ee7fac", "#008a17"];
 const FUNNEL_RAMP = ["#86b6ef", "#6da7ec", "#5598e7", "#3987e5", "#2a78d6", "#256abf", "#1c5cab", "#184f95", "#104281"];
 const INK_MUTED = "#5c5c5c";
 const GRID = "#e5e5e5";
@@ -32,7 +35,7 @@ const TABS = [
   { key: "collections", label: "Collections", division: true },
   { key: "expenses", label: "Expenses", division: true, companyWide: ["cashbook", "invoice-gen"] },
   { key: "leads", label: "Leads", division: false },
-  { key: "walkins", label: "Walk-ins", division: true },
+  { key: "walkins", label: "Walk-ins & footfall", division: true },
   { key: "followups", label: "Follow-ups", division: true },
   { key: "calls", label: "Calls", division: true },
   { key: "projects", label: "Projects", division: true },
@@ -53,6 +56,11 @@ function presetRange(key) {
   const today = todayIST();
   const [y, m] = today.split("-").map(Number);
   switch (key) {
+    case "today": return [today, today];
+    case "week": {                                   // Monday to today
+      const dow = (new Date(`${today}T00:00:00`).getDay() + 6) % 7;
+      return [addDays(today, -dow), today];
+    }
     case "7": return [addDays(today, -6), today];
     case "30": return [addDays(today, -29), today];
     case "90": return [addDays(today, -89), today];
@@ -64,7 +72,7 @@ function presetRange(key) {
     default: return [addDays(today, -29), today];
   }
 }
-const PRESETS = [["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["month", "This month"], ["fy", "This FY"]];
+const PRESETS = [["today", "Today"], ["week", "This week"], ["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["month", "This month"], ["fy", "This FY"]];
 
 const fmtValue = (v, format) => {
   if (v === null || v === undefined) return "—";
@@ -83,7 +91,11 @@ export default function Analytics() {
   const isAdmin = user?.role === "admin";
   const tabs = TABS.filter((t) => (!t.adminOnly || isAdmin) && (!t.companyWide || canCompanyWide(t.companyWide)));
 
-  const [tab, setTab] = useState("overview");
+  // ?tab=walkins opens a tab directly (Visitors → Footfall report).
+  const [tab, setTab] = useState(() => {
+    const want = new URLSearchParams(window.location.search).get("tab");
+    return tabs.some((t) => t.key === want) ? want : "overview";
+  });
   const [preset, setPreset] = useState("30");
   const [[start, end], setRange] = useState(presetRange("30"));
   const [division, setDivision] = useState("");
@@ -226,7 +238,7 @@ function KpiRow({ kpis, span, showPrev }) {
 function ChartCard({ title, subtitle, table, children, className = "" }) {
   const [asTable, setAsTable] = useState(false);
   return (
-    <section className={`rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] p-4 ${className}`}>
+    <section className={`min-w-0 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] p-4 ${className}`}>
       <header className="flex items-start gap-2 mb-3">
         <div className="flex-1 min-w-0">
           <h3 className="font-heading font-semibold text-[var(--color-text)]">{title}</h3>
@@ -289,7 +301,7 @@ const axisProps = { tick: { fill: INK_MUTED, fontSize: 11 }, tickLine: false, ax
 const legendProps = { iconType: "square", iconSize: 10, wrapperStyle: { fontSize: 12, color: INK_MUTED } };
 
 /** Vertical bars over time. `series` = [{key, name}] stacked when > 1. */
-function TrendChart({ rows, series, format = "number", height = 240, stacked = true }) {
+function TrendChart({ rows, series, format = "number", height = 240, stacked = true, colors = SERIES }) {
   const empty = !rows?.some((r) => series.some((s) => r[s.key]));
   if (empty) return <p className="text-sm text-[var(--color-text-muted)] py-16 text-center">Nothing recorded in this range.</p>;
   return (
@@ -301,10 +313,10 @@ function TrendChart({ rows, series, format = "number", height = 240, stacked = t
           <YAxis {...axisProps} axisLine={false} width={format === "money" ? 56 : 32}
                  tickFormatter={(v) => (format === "money" ? inr(v) : v)} allowDecimals={false} />
           <Tooltip content={<ChartTooltip format={format} />} cursor={{ fill: "rgba(1,118,211,0.06)" }} />
-          {series.length > 1 && <Legend {...legendProps} />}
+          {series.length > 1 && <Legend {...legendProps} itemSorter={(item) => series.findIndex((x) => x.key === item.dataKey)} />}
           {series.map((s, i) => (
             <Bar key={s.key} dataKey={s.key} name={s.name} stackId={series.length > 1 && stacked ? "a" : undefined}
-                 fill={SERIES[i]} maxBarSize={stacked ? 24 : 14} stroke="#ffffff" strokeWidth={series.length > 1 && stacked ? 1 : 0}
+                 fill={colors[i]} maxBarSize={stacked ? 24 : 14} stroke="#ffffff" strokeWidth={series.length > 1 && stacked ? 1 : 0}
                  radius={!stacked || i === series.length - 1 ? [4, 4, 0, 0] : [0, 0, 0, 0]} isAnimationActive={false} />
           ))}
         </BarChart>
@@ -394,19 +406,41 @@ function LeadsTab({ d }) {
   );
 }
 
-// Walk-ins by where they came from, with Navaki referrals on their own (analytics.walkins_summary).
+// Footfall (docs/FOOTFALL.md, analytics.walkins_summary): everyone who came to the store by visitor type, the trend,
+// and how each type went on to leads / quotations / orders; the Reference breakdown and Navaki list below.
 function WalkinsTab({ d }) {
   const t = d.tables;
   const yes = (v) => (v ? "Yes" : "—");
+  const types = d.types || [];
+  const dash = (fmt) => (v) => (v === undefined || v === null ? "—" : fmt(v));
+  const typeCols = [
+    { key: "name", label: "Visitor type", render: (v, r) => (
+      <span className="inline-flex items-center gap-2 whitespace-nowrap">
+        <span className="w-2.5 h-2.5 rounded-sm shrink-0" aria-hidden
+              style={{ background: TYPE_COLORS[types.findIndex((x) => x.key === r.key)] }} />{v}
+      </span>) },
+    { key: "visits", label: "Visits", num: true },
+    { key: "prev", label: "Before", num: true },
+    { key: "share", label: "Share", num: true, render: pctCell },
+    { key: "leads", label: "Leads", num: true, render: dash((v) => v) },
+    { key: "lead_rate", label: "Lead rate", num: true, render: dash(pctCell) },
+    { key: "quoted", label: "Quoted", num: true, render: dash((v) => v) },
+    { key: "ordered", label: "Ordered", num: true, render: dash((v) => v) },
+    { key: "value", label: "Order value", num: true, render: dash((v) => (v ? inrFull(v) : "—")) },
+  ];
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
-      <ChartCard title="Walk-ins and Navaki walk-ins" subtitle={`By ${d.granularity}`} className="lg:col-span-2"
-                 table={{ columns: [{ key: "label", label: "Period" }, { key: "walkins", label: "Walk-ins", num: true }, { key: "navaki", label: "Through Navaki", num: true }], rows: d.series.trend }}>
-        <TrendChart rows={d.series.trend.map((r) => ({ ...r, other: r.walkins - r.navaki }))}
-                    series={[{ key: "navaki", name: "Through Navaki" }, { key: "other", name: "Other walk-ins" }]} />
+    <div className="grid gap-4 lg:grid-cols-2" data-testid="footfall">
+      <ChartCard title="Footfall by visitor type" subtitle={`Everyone who came to the store, by ${d.granularity}`} className="lg:col-span-2"
+                 table={{ columns: [{ key: "label", label: "Period" }, { key: "footfall", label: "Footfall", num: true },
+                   ...types.map((x) => ({ key: x.key, label: x.label, num: true }))], rows: d.series.trend }}>
+        <TrendChart rows={d.series.trend} colors={TYPE_COLORS} series={types.map((x) => ({ key: x.key, name: x.label }))} />
+      </ChartCard>
+      <ChartCard title="Visitor types" subtitle="Visits against the period before, and what they led to (architects on their own never become leads)"
+                 className="lg:col-span-2">
+        <DataTable rows={t.by_type || []} columns={typeCols} />
       </ChartCard>
       <ChartCard title="Where walk-ins came from" subtitle="Reference on the visitor book"
-                 table={{ columns: [{ key: "name", label: "Came through" }, { key: "walkins", label: "Walk-ins", num: true }, { key: "quoted", label: "Quoted", num: true }, { key: "ordered", label: "Ordered", num: true }, { key: "conversion", label: "Order rate", num: true, render: pctCell }, { key: "value", label: "Order value", num: true, render: (v) => inrFull(v) }], rows: t.by_source }}>
+                 table={{ columns: [{ key: "name", label: "Came through" }, { key: "walkins", label: "Walk-ins", num: true }, { key: "leads", label: "Leads", num: true }, { key: "quoted", label: "Quoted", num: true }, { key: "ordered", label: "Ordered", num: true }, { key: "conversion", label: "Order rate", num: true, render: pctCell }, { key: "value", label: "Order value", num: true, render: (v) => inrFull(v) }], rows: t.by_source }}>
         <RankChart rows={t.by_source} valueKey="walkins" name="Walk-ins" />
       </ChartCard>
       <ChartCard title={`Navaki walk-ins (${t.navaki.length})`} subtitle="Newest first; quoted / ordered on or after the visit">

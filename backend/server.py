@@ -73,6 +73,7 @@ import dw_price_list as dwpl
 import data_check
 import visitor_lead
 import architect_360 as a360
+import visit_types
 import staff_import as si
 import attendance_rules as ar
 import work_schedule as ws
@@ -3474,8 +3475,60 @@ async def _shape_architect_visit(doc: dict, existing: dict | None, user: dict) -
         doc["architect_came"] = bool(came) and bool(rid)
 
 
+_VISIT_TYPE_FIELDS = ("visit_type", "visit_kind", "architect_came", "reference_id", "reference", "referred_by",
+                      "referrer_customer_id", "phone")
+
+
+async def _shape_visit_type(doc: dict, existing: dict | None, user: dict) -> None:
+    """Visitor type (docs/FOOTFALL.md, backend/visit_types.py): the screen picks one of six; this sets the fields the
+    lead conversion and reports read so they agree with it (an architect visit → `visit_kind`, came with an architect →
+    `architect_came`, Navaki → `referred_by`, a referring customer → `referrer_customer_id` + their name as Reference)
+    and clears the ones that would say otherwise. A save without a type (an older screen, an import) keeps its fields
+    and gets the type worked out from them, so every walk-in carries one."""
+    try:
+        picked = visit_types.clean(doc.get("visit_type")) if "visit_type" in doc else None
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if picked:
+        if picked == "architect":
+            doc["visit_kind"] = "architect"
+        else:
+            doc["visit_kind"] = ""
+            doc["architect_came"] = picked == "with_architect"
+        if picked in visit_types.NEEDS_ARCHITECT:
+            rid = str(doc["reference_id"] if "reference_id" in doc else (existing or {}).get("reference_id") or "").strip()
+            if not rid:
+                raise HTTPException(status_code=400, detail="Pick the architect who came with them"
+                                    if picked == "with_architect" else "Pick the architect" + (
+                                        " who came in" if picked == "architect" else " who referred them"))
+            doc["referrer_customer_id"] = ""
+            if picked != "architect":
+                doc["referred_by"] = ""
+        elif picked == "customer_referral":
+            cid = str(doc["referrer_customer_id"] if "referrer_customer_id" in doc
+                      else (existing or {}).get("referrer_customer_id") or "").strip()
+            cust = cid and await db.customers.find_one(tenancy.scope({"id": cid}, "customers", user),
+                                                       {"_id": 0, "id": 1, "name": 1})
+            if not cust:
+                raise HTTPException(status_code=400, detail="Pick the customer who referred them")
+            doc.update({"referrer_customer_id": cust["id"], "reference": str(cust.get("name") or "").strip(),
+                        "reference_id": "", "referred_by": ""})
+        elif picked == "navaki":
+            doc.update({"referred_by": "Navaki", "reference": "Navaki", "reference_id": "", "referrer_customer_id": ""})
+        else:                                   # regular: nobody referred them
+            merged = {**(existing or {}), **doc}
+            linked = any(str(merged.get(k) or "").strip() for k in ("reference_id", "referrer_customer_id", "referred_by"))
+            doc.update({"reference_id": "", "referrer_customer_id": "", "referred_by": ""})
+            if linked:                          # the Reference named whoever was linked: it goes with the link
+                doc["reference"] = ""
+        doc["visit_type"] = picked
+    elif existing is None or any(k in doc for k in _VISIT_TYPE_FIELDS):
+        doc["visit_type"] = visit_types.derive({**(existing or {}), **doc})
+
+
 async def normalize_visitor(doc: dict, existing: dict | None, user: dict) -> None:
     doc.pop("shortlist", None)          # server-owned: /shortlist routes only
+    await _shape_visit_type(doc, existing, user)
     await _shape_architect_visit(doc, existing, user)
     architect_visit = visitor_lead.is_architect_visit({**(existing or {}), **doc})
     # First/Surname are the structured input; `name` stays composed from them whenever either
@@ -14668,7 +14721,9 @@ async def analytics_hub(tab: str, start: str = "", end: str = "", division: str 
             out = an.walkins_summary(
                 await fetch("visitors", query, {"_id": 0, "date": 1, "name": 1, "phone": 1, "reference": 1,
                                                 "reference_id": 1, "referred_by": 1, "customer_id": 1,
-                                                "division": 1, "requirement": 1, "visit_kind": 1, "architect_came": 1}),
+                                                "division": 1, "divisions": 1, "requirement": 1, "visit_kind": 1,
+                                                "architect_came": 1, "visit_type": 1, "referrer_customer_id": 1,
+                                                "converted_lead_id": 1}),
                 await fetch("quotes", None, {"_id": 0, "date": 1, "phone": 1, "customer_id": 1}),
                 await fetch("sales", None, {"_id": 0, "date": 1, "phone": 1, "customer_id": 1, "value": 1,
                                             "stage": 1, "status": 1}),
@@ -25050,15 +25105,18 @@ async def _go_live_tag_navaki(named_files: list, user: dict) -> dict:
         raise HTTPException(status_code=400, detail="No Navaki sheet with phone numbers in these files.")
     tagged = already = 0
     rows = await db.visitors.find(tenancy.scope({}, "visitors", user),
-                                  {"_id": 0, "id": 1, "phone": 1, "referred_by": 1}).to_list(100000)
+                                  {"_id": 0, "id": 1, "phone": 1, "referred_by": 1, "visit_type": 1,
+                                   "visit_kind": 1}).to_list(100000)
     for v in rows:
         if rel.norm_phone(v.get("phone")) not in phones:
             continue
         if v.get("referred_by"):
             already += 1
             continue
-        await db.visitors.update_one(tenancy.scope({"id": v["id"]}, "visitors", user),
-                                     {"$set": {"referred_by": "Navaki", "updated_at": now_iso()}})
+        tag = {"referred_by": "Navaki", "updated_at": now_iso()}
+        if str(v.get("visit_type") or "regular") == "regular" and v.get("visit_kind") != "architect":
+            tag["visit_type"] = "navaki"        # Visitor type follows (docs/FOOTFALL.md); a picked type is kept
+        await db.visitors.update_one(tenancy.scope({"id": v["id"]}, "visitors", user), {"$set": tag})
         tagged += 1
     await _audit("go_live_tag_navaki", user, f"Navaki walk-ins: {tagged} tagged, {already} already tagged")
     return {"navaki_phones": len(phones), "tagged": tagged, "already": already}

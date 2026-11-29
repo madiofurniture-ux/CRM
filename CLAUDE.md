@@ -422,6 +422,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Data check (`docs/DATA_CHECK.md`, Admin → Data check): `data_check.report` / `fix` tie leads and walk-ins to their
   customer (relations.backfill) and architect (reference text → leads `architect_id`, visitors `reference_id`,
   projects `architect_id`; unique matches only, empty links only); also run after every go-live load.
+- Visitor type + footfall (`docs/FOOTFALL.md`): every walk-in has `visit_type` (regular / architect_referral / customer_referral
+  (`referrer_customer_id`) / navaki / architect / with_architect; `backend/visit_types.py`, shaped by `server._shape_visit_type`,
+  old rows derived by `type_of`); Analytics → Walk-ins & footfall counts everyone by type (`frontend/src/lib/visitTypes.js`).
 - Navaki walk-ins: Analytics → Walk-ins (`analytics.walkins_summary`, tab `walkins`): visitor `referred_by`
   (set by the go-live load / Admin → Go-live Data → Tag Navaki walk-ins), Reference text, or phone on a Navaki lead.
 - Attendance (`docs/ATTENDANCE.md`): `attendance_rules.py` (shift / late / half day / overtime, muster codes, leave

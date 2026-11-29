@@ -72,8 +72,10 @@ def test_walkins_summary_counts_navaki_three_ways():
              {"date": "2026-04-11", "phone": "9876500012", "value": 80000, "stage": "Cancelled"}]
     out = an.walkins_summary(visitors, quotes, sales, {"9876500015"}, date(2026, 4, 1), date(2026, 4, 30))
     k = {x["key"]: x for x in out["kpis"]}
-    assert (k["walkins"]["value"], k["navaki"]["value"], k["navaki_share"]["value"]) == (5, 3, 60.0)
-    assert (k["navaki_quoted"]["value"], k["navaki_ordered"]["value"], k["navaki_value"]["value"]) == (1, 1, 150000)
+    assert (k["footfall"]["value"], k["navaki"]["value"], k["navaki"]["prev"]) == (5, 3, 1)
+    nav = {r["key"]: r for r in out["tables"]["by_type"]}["navaki"]
+    assert (nav["share"], nav["quoted"], nav["ordered"], nav["value"]) == (60.0, 1, 1, 150000)
+    assert k["architect_referral"]["value"] == 1 and k["regular"]["value"] == 1     # "Ar. Ramesh"; Gita
     src = {r["name"]: r for r in out["tables"]["by_source"]}
     assert src["Navaki"]["walkins"] == 3 and src["Architect"]["quoted"] == 1 and src["Direct walk-in"]["walkins"] == 1
     assert [r["name"] for r in out["tables"]["navaki"]] == ["Esha", "Bala", "Asha"]
