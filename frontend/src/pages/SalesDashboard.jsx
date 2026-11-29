@@ -80,6 +80,7 @@ export default function SalesDashboard() {
           subtitle="Walk-ins, leads, quotations, follow-ups and sales, compared with the period before."
           actions={(
             <div className="flex flex-wrap items-center gap-2">
+              <Link to="/dashboards" className="text-xs text-[var(--color-primary)] hover:underline" data-testid="sdash-charts">Pie-chart dashboards →</Link>
               <select value={period} onChange={(e) => setPeriod(e.target.value)} aria-label="Period" data-testid="sdash-period"
                       className="px-2 py-1.5 rounded-lg border border-[var(--color-border)] bg-white text-sm">
                 {PERIODS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}

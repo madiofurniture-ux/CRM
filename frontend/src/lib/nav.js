@@ -25,6 +25,8 @@ export const NAV = [
   { app: "overview", id: "dashboard", to: "/", label: "Dashboard", icon: LayoutDashboard, pinned: true },
   { app: "overview", id: "analytics", to: "/analytics", label: "Analytics", icon: BarChart3, pinned: true },
   { app: "overview", id: "sales-dashboard", perm: ["leads", "quotes", "visitors"], to: "/sales-dashboard", label: "Sales Dashboard", icon: TrendingUp },
+  // Lightning-style donut dashboards (docs/SALES_DASHBOARDS.md): rides the same grants as the sales dashboard.
+  { app: "overview", id: "sales-charts", perm: ["leads", "quotes", "visitors"], to: "/dashboards", label: "Dashboards", icon: PieChart },
   { app: "overview", id: "sales-tracker", perm: "analytics", to: "/sales-tracker", label: "Sales Tracker", icon: TrendingUp, pinned: true },
   { app: "overview", id: "alerts", to: "/alerts", label: "Follow-Up Alerts", icon: Bell, pinned: true },
   { app: "overview", id: "approvals", to: "/items-to-approve", label: "Items to Approve", icon: CheckCircle2, pinned: true },
