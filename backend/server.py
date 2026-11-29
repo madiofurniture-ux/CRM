@@ -8691,10 +8691,12 @@ async def _bump_item_qty(sku: str, delta: float, user: dict) -> None:
         item = await db.inventory.find_one_and_update(
             tenancy.scope({"sku": sku}, "inventory", user), {"$inc": {"qty": round(delta, 3)}},
             projection={"_id": 0, "id": 1, "qty": 1, "places": 1, "status": 1}, return_document=True)
-        # Stock came back to an item marked sold out (a receipt, a return, an undo): it is on sale again.
+        # Stock came back to an item marked sold (a receipt, a return, an undo): it is on sale again, unless every
+        # piece is still held by sales orders (an invoice issuing part of an order's pieces leaves it Sold).
         if item and lc.money(item.get("qty")) > 0 and item.get("status") == sso.SOLD:
-            await db.inventory.update_one(tenancy.scope({"id": item["id"], "status": sso.SOLD}, "inventory", user),
-                                          {"$set": {"status": "In Stock"}})
+            pos = (await _stock_positions(user, [sku])).get(sku) or {}
+            if lc.money(pos.get("available", item.get("qty"))) > 0:
+                await _unmark_sold_by_orders(item["id"], user, note="Stock back on sale")
         # Stock fell below what the other places hold: take it off the main location's rest, then the pieces.
         if item and item.get("places") and sum(lc.money(p.get("qty")) for p in item["places"]) > lc.money(item.get("qty")):
             await db.inventory.update_one(tenancy.scope({"id": item["id"]}, "inventory", user),
@@ -9182,6 +9184,50 @@ async def _reserve_for_sale(sale: dict, user: dict) -> None:
                                 "unit": line.get("unit") or "pcs", "warehouse": "Main",
                                 "source_doc": sale.get("sale_no", ""), "ref_sale_id": sale["id"],
                                 "reason": f"Reserved for {sale.get('sale_no', '')}"}, user)
+    await _sync_sold_by_orders([line.get("sku") for line in sale.get("line_items") or []], user,
+                               why=f"Sold on {sale.get('sale_no', '')}")
+
+
+# Sold on conversion (docs/STOCK_FLOW.md "Sold when the order holds every piece"): a stock item whose every piece on
+# hand is held by sales orders reads "Sold" on the item, with the status it had kept beside it; when pieces are free
+# again (order cancelled or changed, a return, new stock) it goes back. Pieces still free keep the item on sale.
+SOLD_BY_ORDER_FROM = ("In Stock", "Display", "Reserved", "")
+
+
+async def _unmark_sold_by_orders(item_id: str, user: dict, *, note: str) -> None:
+    item = await db.inventory.find_one(tenancy.scope({"id": item_id, "status": sso.SOLD}, "inventory", user),
+                                       {"_id": 0, "id": 1, "status_before_sold": 1, "sold_by_orders": 1})
+    if not item:
+        return
+    back = (item.get("status_before_sold") or "In Stock") if item.get("sold_by_orders") else "In Stock"
+    await db.inventory.update_one(tenancy.scope({"id": item_id, "status": sso.SOLD}, "inventory", user),
+                                  {"$set": {"status": back, "updated_at": now_iso()},
+                                   "$unset": {"sold_by_orders": "", "status_before_sold": "", "sold_by_orders_at": ""}})
+    await record_activity("inventory", item_id, "update", user, before={"status": sso.SOLD}, after={"status": back},
+                          note=note)
+
+
+async def _sync_sold_by_orders(skus, user: dict, *, why: str = "") -> None:
+    """Mark Sold the items whose every piece the sales orders now hold; put back on sale the ones marked that way
+    that have free pieces again. Items not in stock (virtual / made to order) are not in `inventory` and are skipped."""
+    skus = [s for s in dict.fromkeys(str(x or "") for x in skus) if s]
+    if not skus:
+        return
+    pos = await _stock_positions(user, skus)
+    items = await db.inventory.find(tenancy.scope({"sku": {"$in": skus}}, "inventory", user),
+                                    {"_id": 0, "id": 1, "sku": 1, "status": 1, "sold_by_orders": 1}).to_list(500)
+    for it in items:
+        p = pos.get(it["sku"]) or {}
+        on_hand, free, status = lc.money(p.get("on_hand")), lc.money(p.get("available")), str(it.get("status") or "")
+        if on_hand > 0 and free <= 0 and status in SOLD_BY_ORDER_FROM:
+            await db.inventory.update_one(
+                tenancy.scope({"id": it["id"], "status": it.get("status")}, "inventory", user),
+                {"$set": {"status": sso.SOLD, "sold_by_orders": True, "status_before_sold": status or "In Stock",
+                          "sold_by_orders_at": now_iso(), "updated_at": now_iso()}})
+            await record_activity("inventory", it["id"], "update", user, before={"status": status},
+                                  after={"status": sso.SOLD}, note=why or "Every piece held by sales orders")
+        elif status == sso.SOLD and it.get("sold_by_orders") and free > 0:
+            await _unmark_sold_by_orders(it["id"], user, note=why or "Pieces free again")
 
 
 async def _release_sale_reservation(sale_id: str, user: dict, *, only: dict | None = None, why: str = "") -> None:
@@ -9195,6 +9241,7 @@ async def _release_sale_reservation(sale_id: str, user: dict, *, only: dict | No
             await _post_stock_move({"type": "Reservation", "product_id": sku, "qty": -release,
                                     "warehouse": "Main", "ref_sale_id": sale_id,
                                     "reason": why or "Reservation released"}, user)
+    await _sync_sold_by_orders(list(held), user, why=why or "Reservation released")
 
 
 def _invoice_issues(inv: dict) -> dict:
