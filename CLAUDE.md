@@ -329,12 +329,14 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Customer feedback (`docs/FEEDBACK.md`): a project moving to Completed gets one `feedback_requests` row (`_feedback_on_close`);
   public `/f/:token` (`GET|POST /public/feedback/{token}`, 1–5 stars once, Google review link at 4+, settings `feedback`);
   project page card, Delivery → Customer Feedback (`/feedback`, projects grant).
-- Sales dashboard (`docs/SALES_DASHBOARD.md`): sales logins land on `pages/SalesDashboard.jsx` (`GET /dashboard/sales?period=&who=`,
+- Sales dashboard (`docs/SALES_DASHBOARD.md`): `pages/SalesDashboard.jsx` (Home's Sales figures tab, `/sales-dashboard`) (`GET /dashboard/sales?period=&who=`,
   `sales_dashboard.build`): walk-ins / leads / quotations / follow-ups / sales vs the period before, funnel, trend; `who` me / team,
   all or one person for admins and all-records Roles. Company view at `/overview`.
 - Sales dashboards (`docs/SALES_DASHBOARDS.md`, `/dashboards`, `pages/SalesDashboards.jsx`): Lightning donut components for leads / walk-ins /
   quotations by division, person handling and status (walk-ins also visitor type); filters date / division / status / person, count or value;
   a slice opens its records (`GET /dashboard/charts[/records]`, `dashboard_charts.py`), within the Role.
+  Home (`/`) opens on them for everyone with leads / walk-ins / quotations (`pages/HomeDashboards.jsx`, strip `components/home/DashboardTabs.jsx`:
+  Dashboards · Sales figures · Company overview); accounts desk and Role Manager launch pages unchanged.
 - Quote versions (`docs/QUOTATIONS.md` "Versions and saved PDFs"): `?version=N` on the PDF / Excel routes; Revise keeps the outgoing
   version's PDF and conversion keeps the final one in Documents (`_keep_quote_pdf`, `quote_version` / `quote_pdf`); `POST /quotes/{id}/final-pdf`.
 - Payroll reads attendance like the muster (`docs/ATTENDANCE.md` "Attendance and salary", `api_hr._attendance_breakdown`): kiosk
