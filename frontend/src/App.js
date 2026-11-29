@@ -25,6 +25,7 @@ import { useShell } from "@/lib/menuLayout";
 import Login from "@/pages/Login";
 const CommandCentre = lazy(() => import("@/pages/CommandCentre"));
 const SalesDashboard = lazy(() => import("@/pages/SalesDashboard"));
+const HomeDashboards = lazy(() => import("@/pages/HomeDashboards"));
 const SalesDashboards = lazy(() => import("@/pages/SalesDashboards"));
 const AccountsHome = lazy(() => import("@/pages/AccountsHome"));
 const Pipeline = lazy(() => import("@/pages/Pipeline"));
@@ -154,9 +155,12 @@ function PageLoader() {
   );
 }
 
-// Home: the company dashboard, or for the accounts desk (money grants, and no selling or no dashboard) the Accounts
-// Desk, so an accounts login opens on what it works on instead of sales numbers it cannot load.
-const HOME_PAGES = ["dashboard", "invoice-gen", "cashbook"];
+// Home: for everyone who can open leads, walk-ins or quotations, the Dashboards (donut charts) with Sales figures one
+// tab away, as Lightning Home opens on a dashboard (docs/SALES_DASHBOARDS.md "Home"). The accounts desk (money grants,
+// and no selling or no dashboard) gets the Accounts Desk; anyone else the company dashboard. A launch page picked per
+// person in Role Manager (users.landing_page) still wins (ProtectedRoute `landing`).
+const SELLING = ["leads", "quotes", "visitors"];
+const HOME_PAGES = ["dashboard", "invoice-gen", "cashbook", ...SELLING];
 const START_SHOWN = "madio:start-shown";
 function Home() {
   const { user, canAccess, rolesReady } = useAuth();
@@ -174,10 +178,10 @@ function Home() {
     }
   }
   const money = canAccess(["invoice-gen", "cashbook"]);
-  const accountsDesk = money && (!canAccess("dashboard") || (!canAccess("leads") && !canAccess("quotes")));
+  const accountsDesk = money && (!canAccess("dashboard") || !canAccess(SELLING));
   if (accountsDesk) return <AccountsHome />;
-  // Sales staff land on their own sales figures (docs/SALES_DASHBOARD.md); the company view stays at /overview.
-  return isSalesPerson(user, canAccess) ? <SalesDashboard /> : <CommandCentre />;
+  // The company view stays at /overview (Company overview on the dashboards' strip).
+  return canAccess(SELLING) ? <HomeDashboards /> : <CommandCentre />;
 }
 
 function App() {
@@ -221,8 +225,8 @@ function App() {
               </ProtectedRoute>
             }
           />
-          <Route path="/sales-dashboard" element={<ProtectedRoute page={["leads", "quotes", "visitors"]}><Layout><SalesDashboard /></Layout></ProtectedRoute>} />
-          <Route path="/dashboards" element={<ProtectedRoute page={["leads", "quotes", "visitors"]}><Layout><SalesDashboards /></Layout></ProtectedRoute>} />
+          <Route path="/sales-dashboard" element={<ProtectedRoute page={SELLING}><Layout><SalesDashboard /></Layout></ProtectedRoute>} />
+          <Route path="/dashboards" element={<ProtectedRoute page={SELLING}><Layout><SalesDashboards /></Layout></ProtectedRoute>} />
           <Route path="/accounts" element={<ProtectedRoute page={["invoice-gen", "cashbook"]}><Layout><AccountsHome /></Layout></ProtectedRoute>} />
           <Route
             path="/overview"

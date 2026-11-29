@@ -23,7 +23,8 @@ export default function ProtectedRoute({ children, page, landing }) {
   if (!user) return <Navigate to="/login" replace />;
   // Signed in with an old PIN or a temporary password: nothing opens until they choose their own password.
   if (user.must_set_password) return <ChoosePassword />;
-  if (landing && !user.needs_role) {
+  // A launch page applies to arriving, not to a tab the person clicked to open this page (state.picked).
+  if (landing && !user.needs_role && !location.state?.picked) {
     const chosen = landingPagePath(user.landing_page, canAccess);
     if (chosen && chosen !== location.pathname) return <Navigate to={chosen} replace />;
   }

@@ -27,3 +27,20 @@ Where: `backend/dashboard_charts.py` (`build`, `records`), `GET /dashboard/chart
 in `server.py` (Sales dashboard block, shares `_sales_owner_filter` with `/dashboard/sales`),
 `frontend/src/pages/SalesDashboards.jsx` (nav id `sales-charts`, rides the leads / quotes / visitors grants).
 Tests: `tests/test_dashboard_charts.py`, `SalesDashboards.test.jsx`.
+
+## Home
+
+Since 2026-11-29 Home (`/`) opens on these dashboards for everyone who can open leads, walk-ins or quotations
+(admins included), as Lightning Home opens on a dashboard (`pages/HomeDashboards.jsx`). A strip under the header
+(`components/home/DashboardTabs.jsx`) switches between **Dashboards** (the donut charts) and **Sales figures** (the
+sales dashboard, `docs/SALES_DASHBOARD.md`), plus **Company overview** (`/overview`) for those with the Dashboard grant.
+On Home the pick switches in place and is remembered per browser (`home.dashboard`); on `/dashboards` and
+`/sales-dashboard` the same strip is plain links.
+
+Who lands where (`App.js` `Home`):
+- a launch page set for the person in Role Manager (`users.landing_page`) still wins;
+- the accounts desk (money grants and no selling or no Dashboard grant) keeps the Accounts Desk;
+- anyone else who can open leads, walk-ins or quotations gets the dashboards;
+- the rest keep the company dashboard (`CommandCentre`).
+Sales logins still see Start here once per sign-in while their guide's "show on sign-in" is on; "My dashboard" there
+comes back to Home.

@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import SalesDashboards from "./SalesDashboards";
 import api from "@/lib/api";
 
+jest.mock("@/components/home/DashboardTabs", () => ({ __esModule: true, default: () => <nav data-testid="dashboard-tabs" /> }));
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn() } }));
 jest.mock("react-router-dom", () => ({ Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a> }), { virtual: true });
 jest.mock("@/components/PageHeader", () => ({ __esModule: true, default: ({ title, actions }) => <div><h1>{title}</h1>{actions}</div> }));

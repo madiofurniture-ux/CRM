@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import DashboardTabs from "@/components/home/DashboardTabs";
 import { Phone, RefreshCw, TrendingDown, TrendingUp } from "lucide-react";
 import api from "@/lib/api";
 import { inr } from "@/lib/format";
@@ -48,7 +49,7 @@ const dayWord = (d) => (d === 0 ? "today" : d < 0 ? `${-d} day${d === -1 ? "" : 
  * for a period, against the one before, with the funnel and six months of trend. Managers and administrators can
  * switch to the team, everyone, or one person.
  */
-export default function SalesDashboard() {
+export default function SalesDashboard({ tabs } = {}) {
   const { user } = useAuth();
   const [period, setPeriod] = useState("month");
   const [who, setWho] = useState("me");
@@ -80,7 +81,6 @@ export default function SalesDashboard() {
           subtitle="Walk-ins, leads, quotations, follow-ups and sales, compared with the period before."
           actions={(
             <div className="flex flex-wrap items-center gap-2">
-              <Link to="/dashboards" className="text-xs text-[var(--color-primary)] hover:underline" data-testid="sdash-charts">Pie-chart dashboards →</Link>
               <select value={period} onChange={(e) => setPeriod(e.target.value)} aria-label="Period" data-testid="sdash-period"
                       className="px-2 py-1.5 rounded-lg border border-[var(--color-border)] bg-white text-sm">
                 {PERIODS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
@@ -95,6 +95,7 @@ export default function SalesDashboard() {
               <SecondaryButton onClick={load} disabled={loading} aria-label="Refresh"><RefreshCw size={14} className={loading ? "animate-spin" : ""} /></SecondaryButton>
             </div>
           )} />
+        {tabs || <DashboardTabs />}
         {error ? <ErrorState title="Couldn't load the sales dashboard" onRetry={load} /> : (
           <>
             <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 md:gap-4" data-testid="sdash-tiles">

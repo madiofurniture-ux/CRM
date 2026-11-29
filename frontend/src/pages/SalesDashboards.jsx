@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import DashboardTabs from "@/components/home/DashboardTabs";
 import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from "recharts";
 import { ExternalLink, RefreshCw, X } from "lucide-react";
 import api from "@/lib/api";
@@ -155,7 +156,7 @@ function DrillPanel({ drill, section, onClose }) {
   );
 }
 
-export default function SalesDashboards() {
+export default function SalesDashboards({ tabs } = {}) {
   const [period, setPeriod] = usePersistedState("dashboards.period", "month");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -203,10 +204,10 @@ export default function SalesDashboards() {
           subtitle="Leads, walk-ins and quotations by division, person handling and status. Click any slice to see its records."
           actions={(
             <div className="flex items-center gap-2">
-              <Link to="/sales-dashboard" className="text-xs text-[var(--color-primary)] hover:underline">My sales figures →</Link>
               <SecondaryButton onClick={load} disabled={loading} aria-label="Refresh"><RefreshCw size={14} className={loading ? "animate-spin" : ""} /></SecondaryButton>
             </div>
           )} />
+        {tabs || <DashboardTabs />}
 
         <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-lg)] p-3 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 items-end"
              data-testid="dash-filters">
