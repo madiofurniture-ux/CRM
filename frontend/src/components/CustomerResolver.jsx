@@ -9,7 +9,7 @@ import { Search, UserCheck } from "lucide-react";
  *
  * Usage: <CustomerResolver onSelect={(c) => prefillFrom(c)} onCreateNew={(query) => ...} />
  */
-export default function CustomerResolver({ onSelect, onCreateNew, placeholder = "Search phone or name…" }) {
+export default function CustomerResolver({ onSelect, onCreateNew, placeholder = "Search phone or name…", allowCreate = true }) {
   const [q, setQ] = useState("");
   const [results, setResults] = useState([]);
   const [open, setOpen] = useState(false);
@@ -44,7 +44,7 @@ export default function CustomerResolver({ onSelect, onCreateNew, placeholder = 
       </div>
       {open && (
         <div className="absolute z-20 mt-1 w-full bg-white border border-[var(--border)] rounded-lg shadow-lg max-h-64 overflow-y-auto">
-          {results.length === 0 && <div className="p-3 text-xs text-[var(--ink-3)]">No matching customer — create new.</div>}
+          {results.length === 0 && <div className="p-3 text-xs text-[var(--ink-3)]">{allowCreate ? "No matching customer — create new." : "No matching customer."}</div>}
           {results.map((c) => (
             <button
               key={c.id} type="button"
@@ -62,14 +62,14 @@ export default function CustomerResolver({ onSelect, onCreateNew, placeholder = 
               </div>
             </button>
           ))}
-          <button
+          {allowCreate && <button
             type="button"
             onClick={() => { onCreateNew?.(q.trim()); setOpen(false); }}
             className="w-full text-left px-3 py-2 text-xs text-[var(--brand)] font-medium hover:bg-[var(--surface-hover)] flex items-center gap-1.5"
             data-testid="customer-resolver-create-new"
           >
             <UserCheck size={12} /> None of these — create new customer
-          </button>
+          </button>}
         </div>
       )}
     </div>

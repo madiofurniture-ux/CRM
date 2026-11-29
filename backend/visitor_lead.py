@@ -50,6 +50,9 @@ def reference(visitor: dict, source: str = "") -> dict:
                 "reference_type": "architect", "reference_id": _s(visitor["reference_id"])}
     if _s(visitor.get("referred_by")):
         return {"reference": _s(visitor["referred_by"]), "reference_type": "partner", "reference_id": ""}
+    if _s(visitor.get("referrer_customer_id")):     # Visitor type "Referred by customer" (docs/FOOTFALL.md)
+        return {"reference": _s(visitor.get("reference")) or "Customer", "reference_type": "customer",
+                "reference_id": _s(visitor["referrer_customer_id"])}
     if _s(visitor.get("reference")):
         return {"reference": _s(visitor["reference"]), "reference_type": "", "reference_id": ""}
     return {"reference": _s(source) or _s(visitor.get("source")) or "Walk-in", "reference_type": "", "reference_id": ""}
