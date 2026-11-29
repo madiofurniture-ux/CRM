@@ -295,7 +295,7 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`users.linked_user_ids`, mutual); `POST /auth/switch/{id}` signs in to the linked account (`OrgSwitcher`).
   Lucente quote preset: Kitchens/Wardrobes, 50/40/10 plan.
 
-- Contacts (`docs/CONTACTS.md`, Customers → Contacts, `/contacts`, `pages/Contacts.jsx`): one card per person (one per phone,
+- Contacts (`docs/CONTACTS.md`, Customers → Contacts, `/contacts` list view, record page `/contacts/:id` `pages/ContactPage.jsx` + `GET /contacts/{id}/context`): one card per person (one per phone,
   `phone_key`) with roles customer / architect / vendor / referrer (`customer_id`, `architect_id`, `vendor_id`, `referrer_note`).
   Step 1 of 2: customers and architects keep their records and carry `contact_id`; saving either runs `_contact_sync` (a new card
   takes the record's id); editing the card writes back to both; "Add a role" makes the record through the screen's own create

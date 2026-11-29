@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { BookOpen, ChevronRight, FilePlus2, Sparkles, FolderPlus, CalendarPlus, ListPlus, Pencil, Phone, MessageCircle, Mail } from "lucide-react";
+import { BookOpen, ChevronRight, FilePlus2, Sparkles, FolderPlus, CalendarPlus, ListPlus, Pencil, Phone, MessageCircle, Mail, Contact } from "lucide-react";
 import Topbar from "@/components/Topbar";
 import ErrorState from "@/components/ErrorState";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -89,9 +89,13 @@ export default function CustomerPage() {
                     <div className="text-lg font-semibold">{c.name} {c.code && <span className="ml-1 text-xs font-mono px-1.5 py-0.5 rounded bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]">{c.code}</span>}</div>
                     <div className="text-sm text-[var(--color-text-muted)]">{[c.company, c.division, c.stage].filter(Boolean).join(" · ")}</div>
                   </div>
-                  {canDo("customers", "edit") && (
-                    <Link to={`/customers?edit=${c.public_id || c.id}`} className={btn} data-testid="customer-edit"><Pencil size={14} /> Edit</Link>
-                  )}
+                  <div className="flex gap-2">
+                    {/* The person's one card (name, phone, email shared with their architect record, every role). */}
+                    {c.contact_id && <Link to={`/contacts/${c.contact_id}`} className={btn} data-testid="customer-contact-card"><Contact size={14} /> Contact card</Link>}
+                    {canDo("customers", "edit") && (
+                      <Link to={`/customers?edit=${c.public_id || c.id}`} className={btn} data-testid="customer-edit"><Pencil size={14} /> Edit</Link>
+                    )}
+                  </div>
                 </div>
                 <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
                   {c.phone && <a href={`tel:${c.phone}`} className="inline-flex items-center gap-1.5"><Phone size={13} /> {c.phone}</a>}

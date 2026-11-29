@@ -251,3 +251,35 @@ def test_a_new_person_and_their_roles_in_one_save(world):
     # a role that can't be added leaves the card made and says why
     out = c.post("/api/contacts", headers=hdr(), json={"name": "ZZ No Number", "roles": [{"role": "customer"}]}).json()
     assert out["roles"] == [] and out["problems"][0].startswith("Customer:")
+
+
+def test_contact_record_page_lists_the_customers_records_and_walk_ins(world):
+    db, c = world
+    cust = c.post("/api/customers", headers=hdr(), json={"name": "ZZ Page Person", "phone": "9000000201"}).json()
+    run(db.leads.insert_many([
+        {"id": "L1", "tenant_id": T, "name": "ZZ Page Person", "phone": "9000000201", "customer_id": cust["id"],
+         "date": "2026-11-01", "stage": "New"},
+        {"id": "L2", "tenant_id": "other", "name": "ZZ Page Person", "phone": "9000000201", "customer_id": cust["id"]}]))
+    run(db.visitors.insert_one({"id": "V1", "tenant_id": T, "name": "ZZ Page Person", "phone": "9000000201",
+                                "contact_id": cust["id"], "customer_id": "", "date": "2026-11-02"}))
+    r = c.get(f"/api/contacts/{cust['id']}/context", headers=hdr())
+    assert r.status_code == 200
+    out = r.json()
+    assert out["contact"]["links"]["customer"]["id"] == cust["id"]
+    assert [x["id"] for x in out["records"]["leads"]] == ["L1"]
+    assert [x["id"] for x in out["records"]["visitors"]] == ["V1"]
+    assert out["totals"]["leads"] == 1
+    # Another company's admin can't open it.
+    assert c.get(f"/api/contacts/{cust['id']}/context", headers=hdr("o1", "zzother")).status_code == 404
+
+
+def test_contact_record_page_for_someone_who_is_not_a_customer_yet(world):
+    db, c = world
+    ct = c.post("/api/contacts", headers=hdr(), json={"name": "ZZ No Role", "phone": "9000000202"}).json()
+    run(db.leads.insert_many([
+        {"id": "L3", "tenant_id": T, "name": "ZZ No Role", "phone": "9000000202", "customer_id": "", "date": "2026-11-03"},
+        {"id": "L4", "tenant_id": T, "name": "Someone else", "phone": "9000000202", "customer_id": "C-x"}]))
+    run(db.payments.insert_one({"id": "P1", "tenant_id": T, "phone": "9000000202", "customer_id": "", "amount": 5}))
+    out = c.get(f"/api/contacts/{ct['id']}/context", headers=hdr()).json()
+    assert [x["id"] for x in out["records"]["leads"]] == ["L3"]       # a lead another customer holds stays theirs
+    assert "payments" not in out["records"]                           # money only through a customer
