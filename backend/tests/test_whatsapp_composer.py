@@ -320,3 +320,12 @@ def test_a_customer_message_takes_the_division_of_their_latest_quotation():
         out = await server.whatsapp_compose(server.WhatsAppCompose(record_type="customer", record_id="c1"), user=ADMIN)
         assert out["values"]["company"] == "ZZ Acme Plasters" and out["values"]["division"] == "MAP"
     run(go())
+
+
+def test_another_company_on_the_starter_division_list_is_never_signed_with_madio_names():
+    async def go():
+        await server.db.tenants.insert_one({"id": "acme", "name": "acme", "display_name": "ZZ Acme Interiors"})
+        await _quote("qs", division="D&W", phone="9000000011")      # no business profile: the starter list
+        out = await server.whatsapp_compose(server.WhatsAppCompose(record_type="quote", record_id="qs"), user=ADMIN)
+        assert out["values"]["company"] == "ZZ Acme Interiors"
+    run(go())

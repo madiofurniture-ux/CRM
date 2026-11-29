@@ -13222,7 +13222,7 @@ async def accounts_desk(mask_other: bool = True, user: dict = Depends(get_curren
                     tenancy.scope({"next_payment_due": {"$lte": horizon, "$nin": ["", None]}}, "projects", user),
                     {"_id": 0}).to_list(2000):
                 view = ops.payment_status(p.get("value"), await _project_received(p, user), p.get("next_payment_due"))
-                projects.append({**{k: p.get(k, "") for k in ("id", "project_no", "customer", "customer_id", "phone", "division")}, **view})
+                projects.append({**{k: p.get(k, "") for k in ("id", "project_no", "customer", "customer_id", "phone")}, **view})
         out["due"] = desk.due(invoices, projects, today)
     is_fin = await _is_finance(user)
     rows = await db.money_requests.find(
@@ -21947,8 +21947,9 @@ async def public_catalogue(token: str):
     await db.catalogue_shares.update_one(tenancy.scope({"id": share["id"]}, "catalogue_shares", viewer),
                                          {"$inc": {"views": 1}, "$set": {"last_viewed_at": now_iso()}})
     company = tenant.get("display_name") or tenant.get("name") or ""
-    if c.get("division"):
-        company = await _wa_brand(viewer, c.get("division")) or company
+    division = share.get("catalogue_division") or c.get("division")     # the same name the share message used
+    if division:
+        company = await _wa_brand(viewer, division) or company
     return catx.public_view(c, share, company)
 
 
@@ -24312,6 +24313,10 @@ async def _wa_company_name(user: dict) -> str:
     return tenant.get("display_name") or tenant.get("name") or ""
 
 
+from models import DEFAULT_DIVISIONS as _STARTER_DIVISIONS  # noqa: E402
+MADIO_DIVISION_TENANT = "madio"     # the company whose names the starter division list (DEFAULT_DIVISIONS) carries
+
+
 def _wa_division(raw) -> str:
     """A division in the spelling Business Settings and the presets use ("MDW" -> "D&W"); unknown ones as typed."""
     try:
@@ -24328,6 +24333,10 @@ async def _wa_brands(user: dict) -> tuple[str, dict]:
     presets = quotation_templates.COMPANY_PRESETS.get(str(tenancy.tenant_of(user) or ""), {})
     preset_names = {k: v.get("name", "") for k, v in presets.items() if k != "_all" and isinstance(v, dict)}
     rows = profile.get("divisions") or []
+    if str(tenancy.tenant_of(user) or "") != MADIO_DIVISION_TENANT:
+        # Another company still on the starter list carries MADIO's division names: sign with its own name instead.
+        madio_names = {(d.slug, d.name) for d in _STARTER_DIVISIONS}
+        rows = [d for d in rows if isinstance(d, dict) and (d.get("slug"), d.get("name")) not in madio_names]
     keys = {str(d.get("slug") or "") for d in rows if isinstance(d, dict)} | set(preset_names)
     return company, {k: wac.brand_name(k, rows, preset_names, company) for k in keys if k}
 
@@ -27030,7 +27039,8 @@ async def _reminder_plan(user: dict, *, with_projects: bool) -> list:
         for p in await db.projects.find(tenancy.scope({"next_payment_due": {"$nin": ["", None]}}, "projects", user),
                                         {"_id": 0}).to_list(5000):
             view = ops.payment_status(p.get("value"), await _project_received(p, user), p.get("next_payment_due"))
-            projects.append({**{k: p.get(k, "") for k in ("id", "project_no", "customer", "customer_id", "phone")}, **view})
+            projects.append({**{k: p.get(k, "") for k in ("id", "project_no", "customer", "customer_id", "phone",
+                                                          "division")}, **view})
     rows = pr.owed(invoices, projects)
     ids = [r["id"] for r in rows]
     sent = await db.payment_reminder_log.find(

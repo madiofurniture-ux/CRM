@@ -109,6 +109,17 @@ def api(monkeypatch):
         yield client, db
 
 
+def test_a_project_reminder_keeps_its_division(api):
+    client, db = api
+    asyncio.run(db.projects.update_one({"id": "pr1"}, {"$set": {"division": "D&W", "next_payment_due": D(-3)}}))
+    user = {"id": "a1", "tenant_id": T, "name": "boss", "role": "admin"}
+    rows = asyncio.run(server._reminder_plan(user, with_projects=True))
+    row = next(r for r in rows if r["id"] == "pr1")
+    assert row["division"] == "D&W"
+    if T == "madio":
+        assert row["message"].endswith("- Madio Doors & Windows")
+
+
 def test_reminder_list_marks_sent_and_stays_in_the_company(api):
     client, db = api
     resp = client.get("/api/payment-reminders", headers=ADMIN)
