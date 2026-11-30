@@ -435,3 +435,38 @@ def test_window_schedule_lines_keep_rooms_spec_and_the_piece_price_times_markup(
         kept = costing["estimates"][0]
         assert kept["specification"].startswith("25 MM") and kept["rows"][1]["piece_rate"] == 5000
     run(go())
+
+
+def floor_schedule() -> bytes:
+    """MADIO's own floor-wise schedule: the type of opening sits under "Window / Door" (or "Window Without
+    Glass"), sizes in mm and inches, a total block under the table with "GST 18% (₹)" and the GST amount."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append([])
+    ws.append(["Floor", "S.No.", "Width (mm)", "Height (mm)", "Width (inch)", "Height (inch)", "Window Without Glass",
+               "Series", "Qty", "Area / Pc (sq.ft.)", "Total Area (sq.ft.)", "Rate / sq.ft. (₹)", "Amount (₹)"])
+    ws.append(["1st Floor", 2, 864, 1957, 34.02, 77.05, "bottom fix top openable ", "25 mm Slim Series", 1,
+               18.2, 18.2, 2366.86, 43077.25])
+    ws.append(["Open Room", 7, 2396, 2800, 94.33, 110.24, "top fix with double Openable door", "25 mm Slim Series", 1,
+               72.21, 72.21, 1188.24, 85806.1])
+    ws.append(["Total Quantity", 2])
+    ws.append(["Basic Amount (₹)", 128883.35])
+    ws.append(["GST 18% (₹)", 23199.0])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("heading", ["Window Without Glass", "Window / Door"])
+def test_reads_a_floor_wise_schedule_whose_type_column_says_window(heading):
+    wb = openpyxl.load_workbook(io.BytesIO(floor_schedule()))
+    wb.active["G2"] = heading
+    buf = io.BytesIO()
+    wb.save(buf)
+    est = dwest.read_estimate(buf.getvalue())
+    first, last = est["rows"]
+    assert (first["description"], first["location"], first["w"], first["h"], first["rate"]) == \
+        ("bottom fix top openable", "1st Floor", 864, 1957, 2366.86)
+    assert (last["location"], last["w"], last["h"], last["qty"]) == ("Open Room", 2396, 2800, 1)
+    # "GST 18% (₹) | 23,199" is the rate in the label, not ₹23,199 read as a percentage.
+    assert est["gst_pct"] == 18

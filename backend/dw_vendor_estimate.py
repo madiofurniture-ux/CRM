@@ -134,7 +134,7 @@ _HEAD = {
     "qty": re.compile(r"\s*(qty|quantity|nos\.?|no\.? of units)\b.*", re.I),
     "width": re.compile(r"\s*(w|width)\b.*", re.I),
     "height": re.compile(r"\s*(h|height)\b.*", re.I),
-    "description": re.compile(r".*(description|product|item|typology|particulars).*", re.I),
+    "description": re.compile(r".*(description|product|item|typology|particulars|window|door|opening).*", re.I),
 }
 _UNIT_IN_HEAD = re.compile(r"\(\s*(mm|cm|m|in|inch|inches|ft|feet)\s*\)|\b(mm|cm|in|inch|inches|ft|feet)\b", re.I)
 _FEET_INCHES = re.compile(r"(\d+(?:\.\d+)?)\s*['’′]\s*(?:(\d+(?:\.\d+)?)\s*(?:\"|”|″|''|in)?)?")
@@ -268,10 +268,16 @@ def read_estimate(data: bytes, file_name: str = "") -> dict:
     for row in rows:
         cells = [c for c in row if c is not None]
         if cells and isinstance(cells[0], str) and re.fullmatch(r"gst.*", _text(cells[0]), re.I):
+            # "GST 18% (₹) | 4,76,009": the rate is in the label and the cell beside it is the GST amount.
+            in_label = re.search(r"(\d+(?:\.\d+)?)\s*%", _text(cells[0]))
+            if in_label:
+                gst = float(in_label.group(1))
+                break
             for c in cells[1:]:
                 n = _num(c)
                 if n is not None:
-                    gst = n * 100 if 0 < n < 1 else n
+                    n = n * 100 if 0 < n < 1 else n
+                    gst = n if 0 <= n <= 28 else None      # a GST amount, not a rate
                     break
             if gst is not None:
                 break
