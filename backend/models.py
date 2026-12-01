@@ -244,6 +244,7 @@ class LeadBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
     # Who / which project this record is for (relations.py keeps these right).
     customer_id: Optional[str] = ""
+    contact_id: Optional[str] = ""        # Contact lookup: the person's card (server-owned, server._fill_contact_lookup)
     project_id: Optional[str] = ""
     date: str
     # `name` stays the canonical display/search field — every existing reader
@@ -464,6 +465,7 @@ class QuoteBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
     # Who / which project this record is for (relations.py keeps these right).
     customer_id: Optional[str] = ""
+    contact_id: Optional[str] = ""        # Contact lookup: the person's card (server-owned, server._fill_contact_lookup)
     project_id: Optional[str] = ""
     quote_no: str
     date: str
@@ -559,6 +561,7 @@ class SaleBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
     # Who / which project this record is for (relations.py keeps these right).
     customer_id: Optional[str] = ""
+    contact_id: Optional[str] = ""        # Contact lookup: the person's card (server-owned, server._fill_contact_lookup)
     project_id: Optional[str] = ""
     sale_no: str
     date: str
@@ -567,6 +570,9 @@ class SaleBase(BaseModel):
     quote_ref: Optional[str] = ""
     quote_id: Optional[str] = ""          # links back to the source quote, for idempotent auto-conversion
     lead_id: Optional[str] = ""           # lineage back to the originating lead
+    # The architect / interior designer on the deal (from the quotation, else its lead): the order's Architect lookup.
+    architect_id: Optional[str] = ""
+    architect_name: Optional[str] = ""
     by_user: Optional[str] = ""
     value: float = 0
     paid: float = 0
@@ -1883,6 +1889,7 @@ class ProjectBase(BaseModel):
     project_name: Optional[str] = ""
     project_type: Optional[str] = ""          # e.g. Villa / Apartment / Office / Showroom
     customer_id: Optional[str] = ""           # Customer.id — one customer, many projects
+    contact_id: Optional[str] = ""        # Contact lookup: the person's card (server-owned, server._fill_contact_lookup)
     project_manager: Optional[str] = ""
     architect_name: Optional[str] = ""
     estimated_value: Optional[float] = 0

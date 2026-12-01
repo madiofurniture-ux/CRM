@@ -11,6 +11,7 @@ import api from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import ProjectFeedback from "@/components/projects/ProjectFeedback";
 import ProjectMaterialsCard from "@/components/materials/ProjectMaterialsCard";
+import ContactRolesCard from "@/components/record/ContactRolesCard";
 
 const TABS = ["timeline", "quotes", "sales", "payments", "invoices", "meets", "tasks", "purchase_orders",
               "manufacturer_orders", "service_tickets", "leads", "calls"];
@@ -88,6 +89,19 @@ export default function ProjectPage() {
                 <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm" data-testid="project-people">
                   {p.assigned_engineer && <span><span className="text-[var(--color-text-muted)]">Engineer:</span> {p.assigned_engineer}</span>}
                   {p.project_manager && <span><span className="text-[var(--color-text-muted)]">Manager:</span> {p.project_manager}</span>}
+                  {p.architect_id && (
+                    <span><span className="text-[var(--color-text-muted)]">Architect:</span>{" "}
+                      <Link to={`/architects/${p.architect_id}`} className="text-[var(--color-primary)] hover:underline" data-testid="project-architect">{p.architect_name || "Open"}</Link></span>
+                  )}
+                  {p.quote_id && (
+                    <span><span className="text-[var(--color-text-muted)]">Quotation:</span>{" "}
+                      <Link to={`/quotes/${p.quote_id}`} className="text-[var(--color-primary)] hover:underline" data-testid="project-quote">{p.quote_ref || "Open"}</Link></span>
+                  )}
+                  {p.sale_id && (
+                    <span><span className="text-[var(--color-text-muted)]">Sales order:</span>{" "}
+                      <Link to={`/sales?q=${encodeURIComponent((r.sales || []).find((s) => s.id === p.sale_id)?.sale_no || "")}`} className="text-[var(--color-primary)] hover:underline" data-testid="project-sale">
+                        {(r.sales || []).find((s) => s.id === p.sale_id)?.sale_no || "Open"}</Link></span>
+                  )}
                   <span><span className="text-[var(--color-text-muted)]">{p.partner_role || (String(p.division).toUpperCase() === "MAP" ? "Applicator" : "Supplier")}:</span>{" "}
                     {p.partner_name || p.partner_code || <span className="text-[var(--color-warning)]">not set</span>}</span>
                 </div>
@@ -133,6 +147,10 @@ export default function ProjectPage() {
                   </div>
                 ))}
               </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              <ContactRolesCard entity="project" id={p.id} testid="project-contacts" />
             </div>
 
             <ProjectFeedback projectId={p.id} stage={p.stage} />

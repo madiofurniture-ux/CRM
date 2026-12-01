@@ -312,6 +312,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   [{type customer|architect, id, role, source}]; alternate contacts / architect alternate_contacts / record_contacts moved onto
   cards by the admin run `GET|POST /contacts-related` (+ `/undo`, `contact_relations.py`, `contact_merges` kind "related");
   the old fields and the People list are hidden, never deleted. Walk-ins read open to every division (`DIVISION_READ_OPEN`).
+- Contacts on every record (`docs/CONTACTS.md` "Contacts on every record"): leads / quotations / sales / projects carry a server-owned
+  `contact_id` (`_fill_contact_lookup` in `_link`; customer's card, else the number's); Contacts related list (`ContactRolesCard`,
+  `/records/{entity}/{id}/contact-roles`, extra people = card `relations` of type lead|quote|sale|project|visitor); orders and
+  projects carry the deal's architect (`_deal_architect`); a typed-in sale gets its project (`_project_for_sale`); backfill run key
+  `contact-lookups-1` (admin `POST /contacts-record-links`).
 - People extras (`docs/PEOPLE_DATES.md`): birthday / anniversary / special dates on customers and architects
   (`birth_date`, `anniversary`, `special_dates`, deliberately outside the models so form saves never touch them),
   photos (`profile_photos`), links between people (`people_links`), dashboard calendar

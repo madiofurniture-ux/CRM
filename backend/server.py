@@ -1418,11 +1418,52 @@ def _merge_visibility(query: dict, fragment: dict) -> dict:
 
 
 async def _link(collection: str, doc: dict, user: dict, existing: dict | None = None) -> dict:
-    """relations.link with its refusal turned into a 400 the screen can show."""
+    """relations.link with its refusal turned into a 400 the screen can show; then the record's Contact lookup."""
     try:
-        return await rel.link(db, collection, doc, user, existing)
+        out = await rel.link(db, collection, doc, user, existing)
     except rel.RelationError as e:
         raise HTTPException(status_code=400, detail=str(e) or "These records don't belong together")
+    if collection in CONTACT_LOOKUP:
+        await _fill_contact_lookup(doc, user, existing)
+    return out
+
+
+# Records that carry a Contact lookup (`contact_id`, docs/CONTACTS.md "Contacts on every record"): the card of the
+# person the record is for. Walk-ins carry it too, kept by _visitor_contact. Server-owned: worked out from the record's
+# customer (whose card is made if it has none), else the card with the record's phone number.
+CONTACT_LOOKUP = {"leads", "quotes", "sales", "projects"}
+
+
+async def _contact_for(customer_id: str, phone, user: dict) -> str:
+    """The card of this customer (made through _contact_sync when the customer has none), else the card on `phone`."""
+    if customer_id:
+        cust = await db.customers.find_one(tenancy.scope({"id": customer_id}, "customers", user), {"_id": 0})
+        if cust:
+            if not cust.get("contact_id"):
+                await _contact_sync("customers", cust, user)
+                cust = await db.customers.find_one(tenancy.scope({"id": customer_id}, "customers", user),
+                                                   {"_id": 0, "contact_id": 1}) or {}
+            if cust.get("contact_id"):
+                return str(cust["contact_id"])
+    card = await _contact_by_phone(phone, user) if phone else None
+    return card["id"] if card else ""
+
+
+async def _fill_contact_lookup(doc: dict, user: dict, existing: dict | None = None) -> None:
+    """Fill `contact_id` on a lead / quotation / order / project about to be saved. Kept as it is on an edit that
+    changes neither the customer nor the number; a record whose customer changes follows the new customer's card."""
+    doc.pop("contact_id", None)                      # never typed: always the customer's (or the number's) card
+    prev = existing or {}
+    cid = doc.get("customer_id") if doc.get("customer_id") not in (None, "") else prev.get("customer_id")
+    phone = doc.get("phone") if doc.get("phone") not in (None, "") else prev.get("phone")
+    moved = existing is not None and (
+        (doc.get("customer_id") not in (None, "") and doc["customer_id"] != prev.get("customer_id"))
+        or (not cid and doc.get("phone") not in (None, "") and doc["phone"] != prev.get("phone")))
+    if existing is not None and prev.get("contact_id") and not moved:
+        return
+    card = await _contact_for(str(cid or ""), phone, user)
+    if card or moved:
+        doc["contact_id"] = card
 
 
 # ── Memory (docs/PERFORMANCE.md "Memory"): the API server has 512 MB. Pictures are decoded at a reduced scale
@@ -5369,8 +5410,22 @@ async def normalize_sale(doc: dict, existing: dict | None, user: dict) -> None:
         doc["balance"], doc["status"] = lc.sale_payment_state(value, new_paid)
 
 
+async def _sale_created(doc: dict, user: dict) -> None:
+    """A sales order typed in (not converted from a quotation) gets its delivery project too, as conversion does:
+    every order is tracked through a project linked to the order, quotation, customer and architect."""
+    await _notify_order_confirmed(doc, user)
+    if doc.get("project_id") or str(doc.get("stage") or "").lower() == "cancelled":
+        return
+    if await db.projects.find_one(tenancy.scope({"sale_id": doc["id"]}, "projects", user), {"_id": 1}):
+        return
+    numbers = await db.projects.find(tenancy.scope({}, "projects", user),
+                                     {"_id": 0, "project_no": 1}).to_list(20000)
+    project = await _project_for_sale(doc, user, numbers, "Review" if doc.get("stage") == "Delivered" else "Survey")
+    await run_stage_automation("projects", None, project, user, created=True)
+
+
 make_crud(api, "sales", "sales", SaleCreate, Sale, module="sales", owner_field="by_user",
-          on_create=_notify_order_confirmed, entity="sale", after_write=_sale_after_write,
+          on_create=_sale_created, entity="sale", after_write=_sale_after_write,
           normalize=normalize_sale,
           delete_guard=_sale_delete_guard, after_delete=_sale_after_delete)
 async def _fill_thumbs(items: list, user: dict) -> None:
@@ -15992,7 +16047,8 @@ _CONTEXT_SOURCES = (
 _CONTEXT_FIELDS = {
     "quotes": {"_id": 0, "id": 1, "quote_no": 1, "version": 1, "stage": 1, "status": 1, "division": 1,
                "grand_total": 1, "value": 1, "date": 1, "customer": 1, "phone": 1, "customer_id": 1,
-               "project_id": 1, "by_user": 1, "lead_id": 1},
+               "project_id": 1, "by_user": 1, "lead_id": 1, "contact_id": 1, "architect_id": 1, "architect_name": 1,
+               "reference_type": 1, "reference_id": 1},
 }
 
 
@@ -17047,7 +17103,7 @@ def _contact_out(c: dict, grants: set, user: dict) -> dict:
     if not _can_see_vendor_names(user):
         out.pop("vendor_id", None)
     out["roles"] = contacts_mod.roles_of(c)
-    open_types = {_CONTACT_KIND[m] for m in grants if m in _CONTACT_KIND}
+    open_types = {_CONTACT_KIND[m] for m in grants if m in _CONTACT_KIND} | set(_RECORD_REL)
     out["relations"] = [r for r in (c.get("relations") or []) if r.get("type") in open_types]
     return out
 
@@ -17197,6 +17253,7 @@ async def contact_context(contact_id: str, user: dict = Depends(get_current_user
                                                {"_id": 0})
     if customer:
         match = _customer_match(customer)
+        match = {"$or": match["$or"] + [{"contact_id": card["id"]}]}
         records = await _context_records(match, user)
         visits = await _context_records({"contact_id": card["id"]}, user,
                                         skip=tuple(k for k, *_ in _CONTEXT_SOURCES if k != "visitors"))
@@ -17210,9 +17267,22 @@ async def contact_context(contact_id: str, user: dict = Depends(get_current_user
         phone = rel.norm_phone(card.get("phone"))
         if phone:
             ors.append({"customer_id": {"$in": [None, ""]}, "phone": {"$regex": re.escape(phone) + "$"}})
-        keep = ("visitors", "leads", "quotes", "meets", "tasks", "calls")
+        keep = ("visitors", "leads", "quotes", "sales", "meets", "tasks", "calls")
         records = await _context_records({"$or": ors}, user,
                                          skip=tuple(k for k, *_ in _CONTEXT_SOURCES if k not in keep))
+    # The deals the person is on in another role: added to a record, or its architect (docs/CONTACTS.md "Contacts
+    # on every record").
+    for key, rows in (await _contact_role_records(card, links, user)).items():
+        have = {r.get("id"): r for r in records.get(key, [])}
+        for r in rows:
+            if r.get("id") in have:
+                if r.get("contact_role"):
+                    have[r["id"]]["contact_role"] = r["contact_role"]
+            else:
+                records.setdefault(key, []).append(r)
+    if records.get("projects"):
+        may_fin = await _may_see_project_financials(user, await _roles_for(user))
+        records["projects"] = [_shape_project(p, user, may_fin) for p in records["projects"]]
     records = {k: v for k, v in records.items() if v}
     totals = {k: len(v) for k, v in records.items()}
     timeline: list = []
@@ -17238,6 +17308,43 @@ async def contact_context(contact_id: str, user: dict = Depends(get_current_user
                     if r["id"] not in {x["id"] for x in related}]
     return {"contact": card, "records": records, "totals": totals, "timeline": _with_record_events(timeline, records),
             "related_contacts": related, "related_to": await _related_to(card, grants, user)}
+
+
+_ROLE_RECORD_KEYS = {"visitors": "visitor", "leads": "lead", "quotes": "quote", "sales": "sale", "projects": "project"}
+
+
+async def _contact_role_records(card: dict, links: dict, user: dict) -> dict:
+    """Walk-ins, leads, quotations, orders and projects this person is on: as the record's Contact (`contact_id`),
+    added to it with a role (a card relation of that record's type), or as its architect (the card's architect role).
+    Each list only as the person's Role opens it; rows carry `contact_role` when it is not the customer's own."""
+    roles = await _roles_for(user)
+    by_type: dict = {}
+    for r in card.get("relations") or []:
+        if r.get("type") in _RECORD_REL and r.get("id"):
+            by_type.setdefault(r["type"], {})[r["id"]] = r.get("role") or "Contact"
+    aid = str((links.get("architect") or {}).get("id") or "")
+
+    def clause(key: str) -> dict:
+        ors: list = [{"contact_id": card["id"]}]
+        ids = list(by_type.get(_ROLE_RECORD_KEYS[key], {}))
+        if ids:
+            ors.append({"id": {"$in": ids}})
+        if aid:
+            ors += [{"reference_id": aid}] if key == "visitors" else \
+                [{"architect_id": aid}, {"reference_type": "architect", "reference_id": aid}]
+        return {"$or": ors}
+
+    projects_q = await _projects_scoped(clause("projects"), user, roles)
+    recs = await _context_records(lambda k: (projects_q if k == "projects" else clause(k))
+                                  if k in _ROLE_RECORD_KEYS else None, user)
+    for key, rows in recs.items():
+        mine = by_type.get(_ROLE_RECORD_KEYS[key], {})
+        for row in rows:
+            if row.get("id") in mine:
+                row["contact_role"] = mine[row["id"]]
+            elif aid and (_architect_of(row) == aid or (key == "visitors" and row.get("reference_id") == aid)):
+                row["contact_role"] = "Architect"
+    return recs
 
 
 @api.post("/contacts")
@@ -17675,7 +17782,21 @@ async def _related_contacts(type_: str, rec_id: str, user: dict) -> list:
 async def _related_to(card: dict, grants: set, user: dict) -> list:
     """Who this person is related to (their card's relations), named, for the record types the Role opens."""
     out = []
+    roles = None
     for r in card.get("relations") or []:
+        if r.get("type") in _RECORD_REL:
+            # Added to a walk-in / lead / quotation / order / project: named as that record's list would show it.
+            coll = _RECORD_REL[r["type"]][0]
+            roles = roles if roles is not None else await _roles_for(user)
+            if not perm.can(user, roles, coll, "view"):
+                continue
+            rec = await db[coll].find_one(tenancy.scope({"id": r.get("id")}, coll, user), {"_id": 0})
+            if rec:
+                label = " · ".join(str(rec.get(f)) for f in _RECORD_LABEL[coll] if rec.get(f))
+                out.append({"type": r["type"], "id": rec["id"], "name": label, "code": "", "public_id": "",
+                            "contact_id": rec.get("contact_id", ""), "firm": "", "role": r.get("role", ""),
+                            "stage": rec.get("stage", ""), "division": rec.get("division", "")})
+            continue
         coll = _REL_COLL.get(r.get("type"))
         if not coll or coll not in grants:
             continue
@@ -17738,6 +17859,183 @@ async def remove_contact_relation(contact_id: str, type_: str, rec_id: str, user
                                      {"$set": {"relations": rels, "updated_at": now_iso()}})
     await _audit("contact.unrelated", user, f"{c.get('name', '')} ✕ {type_} {rec_id}")
     return await get_contact(contact_id, user)
+
+
+# ── Contact roles on a record (docs/CONTACTS.md "Contacts on every record"; Salesforce's Opportunity Contact Roles).
+# Each walk-in, lead, quotation, order and project lists the people on it: its own Contact (`contact_id`, the
+# customer's card), the architect's card, people added to that very record (a card relation of the record's type,
+# e.g. {type: "quote", id, role: "Site engineer"}), and the people related to its customer. Read with the record's
+# own view rights plus Contacts (Customers or Architects view); adding / removing someone needs the record's edit. ──
+# entity -> (collection = module, owner field for own / team scope)
+_RECORD_REL = {"visitor": ("visitors", ""), "lead": ("leads", "assigned_to"), "quote": ("quotes", "by_user"),
+               "sale": ("sales", "by_user"), "project": ("projects", "")}
+_RECORD_LABEL = {"visitors": ("name",), "leads": ("lead_id", "name"), "quotes": ("quote_no", "customer"),
+                 "sales": ("sale_no", "customer"), "projects": ("project_no", "project_name", "customer")}
+_ARCHITECT_VISIT_TYPES = {"architect_referral", "architect", "with_architect"}
+
+
+async def _contacts_record(entity: str, rec_id: str, user: dict, action: str = "view") -> dict:
+    """The walk-in / lead / quotation / order / project, opened as its own list opens it (rights, own / team scope,
+    divisions, project participants); 404 outside them."""
+    spec = _RECORD_REL.get(entity)
+    if not spec:
+        raise HTTPException(status_code=404, detail="Unknown record type")
+    coll, owner = spec
+    roles = await _require_permission(coll, action, user)
+    owned = tenancy.scope({"id": rec_id}, coll, user)
+    rec = await db[coll].find_one(owned, {"_id": 0})
+    if not rec:
+        raise HTTPException(status_code=404, detail="Not found")
+    if coll == "projects":
+        if not await db.projects.find_one(await _projects_scoped(owned, user, roles), {"_id": 1}):
+            raise HTTPException(status_code=404, detail="Not found")
+    else:
+        owners = await _scope_owners(user, roles, coll)
+        if (owner and owners is not None and rec.get(owner) not in owners) or not _division_ok(rec, user, roles, coll):
+            raise HTTPException(status_code=404, detail="Not found")
+    return rec
+
+
+def _record_architect_id(entity: str, rec: dict) -> str:
+    if entity == "visitor":
+        if str(rec.get("visit_type") or "") in _ARCHITECT_VISIT_TYPES or str(rec.get("visit_kind") or "") == "architect":
+            return str(rec.get("reference_id") or "")
+        return ""
+    return _architect_of(rec)
+
+
+def _architect_of(rec: dict) -> str:
+    """A lead's / quotation's / order's / project's architect: `architect_id`, else a Reference linked to an architect
+    (a lead whose Source isn't "Architect" keeps the architect only there)."""
+    if rec.get("architect_id"):
+        return str(rec["architect_id"])
+    return str(rec.get("reference_id") or "") if rec.get("reference_type") == "architect" else ""
+
+
+def _role_row(c: dict, role: str, kind: str, **extra) -> dict:
+    return {"id": c["id"], "name": c.get("name", ""), "phone": c.get("phone", ""),
+            "phone_country_code": c.get("phone_country_code", ""), "email": c.get("email", ""),
+            "roles": contacts_mod.roles_of(c), "role": role, "kind": kind, **extra}
+
+
+async def _record_contact_roles(entity: str, rec: dict, user: dict) -> list:
+    """The people on one record, the record's own Contact first, then its architect, people added to this record and
+    people related to its customer. One row per person (the first reason wins)."""
+    out: list = []
+    seen: set = set()
+
+    def add(c, role, kind, **extra):
+        if c and c.get("id") and c["id"] not in seen:
+            seen.add(c["id"])
+            out.append(_role_row(c, role, kind, **extra))
+
+    contact_id = str(rec.get("contact_id") or "")
+    if entity in ("lead", "quote", "sale", "project") and not contact_id and (rec.get("customer_id") or rec.get("phone")):
+        contact_id = await _contact_for(str(rec.get("customer_id") or ""), rec.get("phone"), user)
+        if contact_id:                                   # a record saved before the lookup existed: filled on first read
+            await db[_RECORD_REL[entity][0]].update_one(
+                tenancy.scope({"id": rec["id"]}, _RECORD_REL[entity][0], user), {"$set": {"contact_id": contact_id}})
+    if contact_id:
+        c = await db.contacts.find_one(tenancy.scope({"id": contact_id}, "contacts", user), {"_id": 0})
+        if c:
+            is_customer = bool(c.get("customer_id")) and c.get("customer_id") == rec.get("customer_id")
+            is_arch = entity == "visitor" and bool(c.get("architect_id")) and \
+                c.get("architect_id") == _record_architect_id(entity, rec)
+            add(c, "Customer" if is_customer else ("Architect" if is_arch else "Contact"), "primary")
+    aid = _record_architect_id(entity, rec)
+    if aid:
+        arch = await db.architects.find_one(tenancy.scope({"id": aid}, "architects", user), {"_id": 0})
+        if arch:
+            if not arch.get("contact_id"):
+                await _contact_sync("architects", arch, user)
+                arch = await db.architects.find_one(tenancy.scope({"id": aid}, "architects", user), {"_id": 0}) or arch
+            if arch.get("contact_id"):
+                c = await db.contacts.find_one(tenancy.scope({"id": arch["contact_id"]}, "contacts", user), {"_id": 0})
+                add(c, str(arch.get("type") or "Architect"), "architect", architect_id=aid)
+    rows = await db.contacts.find(tenancy.scope({"relations": {"$elemMatch": {"type": entity, "id": rec["id"]}}},
+                                                "contacts", user), {"_id": 0}).sort("name", 1).to_list(200)
+    for c in rows:
+        r = next((x for x in c.get("relations") or [] if x.get("type") == entity and x.get("id") == rec["id"]), {})
+        add(c, r.get("role") or "Contact", "record", removable=True)
+    if rec.get("customer_id"):
+        for r in await _related_contacts("customer", rec["customer_id"], user):
+            c = await db.contacts.find_one(tenancy.scope({"id": r["id"]}, "contacts", user), {"_id": 0})
+            add(c, r.get("role") or "Related contact", "account")
+    return out
+
+
+@api.get("/records/{entity}/{rec_id}/contact-roles")
+async def record_contact_roles(entity: str, rec_id: str, user: dict = Depends(get_current_user)):
+    """The Contacts related list of a walk-in, lead, quotation, order or project."""
+    rec = await _contacts_record(entity, rec_id, user)
+    try:
+        await _contact_grant("view", user)
+    except HTTPException:
+        return {"contacts": [], "can_view": False, "can_add": False}
+    roles = await _roles_for(user)
+    return {"contacts": await _record_contact_roles(entity, rec, user), "can_view": True,
+            "can_add": perm.can(user, roles, _RECORD_REL[entity][0], "edit")}
+
+
+@api.post("/records/{entity}/{rec_id}/contact-roles")
+async def add_record_contact_role(entity: str, rec_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Add a person to this record with a role: an existing card (`contact_id`), or a new person (name, phone),
+    who gets a card of their own (an existing card with that number is used instead)."""
+    rec = await _contacts_record(entity, rec_id, user, "edit")
+    await _contact_grant("view", user)
+    role = str(payload.get("role") or "").strip()[:crel.MAX_ROLE]
+    async with _tenant_turn(_CONTACT_LOCKS, user):
+        card = None
+        if payload.get("contact_id"):
+            card = await db.contacts.find_one(tenancy.scope({"id": str(payload["contact_id"])}, "contacts", user),
+                                              {"_id": 0})
+            if not card:
+                raise HTTPException(status_code=404, detail="That contact wasn't found")
+        else:
+            try:
+                fields = contacts_mod.clean({k: payload.get(k) for k in ("name", "phone", "phone_country_code", "email")
+                                             if payload.get(k) not in (None, "")})
+            except contacts_mod.ContactError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+            if not fields.get("name"):
+                raise HTTPException(status_code=400, detail="Pick a contact, or type the new person's name")
+            if fields.get("phone"):
+                fields["phone"] = _phone_for_country_or_400(fields["phone"], fields, None)
+                card = await _contact_by_phone(fields["phone"], user)
+            if card is None:
+                card = tenancy.stamp({"id": new_id(), "division": "", "roles": [], "relations": [],
+                                      "created_at": now_iso(), "updated_at": now_iso(),
+                                      "created_by": user.get("name", ""), **fields}, "contacts", user)
+                card["phone_key"] = contacts_mod.norm_phone(card.get("phone"))
+                await db.contacts.insert_one(dict(card))
+                card.pop("_id", None)
+        if card["id"] == rec.get("contact_id"):
+            raise HTTPException(status_code=400, detail="That person is already this record's contact")
+        r = crel.relation(entity, rec["id"], role, "manual")
+        rels = [x for x in card.get("relations") or [] if not (x.get("type") == entity and x.get("id") == rec["id"])]
+        await db.contacts.update_one(tenancy.scope({"id": card["id"]}, "contacts", user),
+                                     {"$set": {"relations": rels + [r], "updated_at": now_iso()}})
+    await _audit("contact.related", user, f"{card.get('name', '')} → {entity} {rec['id']}")
+    await record_activity(entity, rec["id"], "update", user, note=f"Contact added: {card.get('name', '')}"
+                          + (f" ({role})" if role else ""))
+    return await record_contact_roles(entity, rec_id, user)
+
+
+@api.delete("/records/{entity}/{rec_id}/contact-roles/{contact_id}")
+async def remove_record_contact_role(entity: str, rec_id: str, contact_id: str, user: dict = Depends(get_current_user)):
+    """Take a person off this record. Their card stays; only the link to this record goes."""
+    rec = await _contacts_record(entity, rec_id, user, "edit")
+    await _contact_grant("view", user)
+    async with _tenant_turn(_CONTACT_LOCKS, user):
+        c = await db.contacts.find_one(tenancy.scope({"id": contact_id}, "contacts", user), {"_id": 0})
+        if not c or not crel.has_relation(c, entity, rec["id"]):
+            raise HTTPException(status_code=404, detail="That person isn't on this record")
+        rels = [x for x in c.get("relations") or [] if not (x.get("type") == entity and x.get("id") == rec["id"])]
+        await db.contacts.update_one(tenancy.scope({"id": contact_id}, "contacts", user),
+                                     {"$set": {"relations": rels, "updated_at": now_iso()}})
+    await _audit("contact.unrelated", user, f"{c.get('name', '')} ✕ {entity} {rec['id']}")
+    await record_activity(entity, rec["id"], "update", user, note=f"Contact removed: {c.get('name', '')}")
+    return await record_contact_roles(entity, rec_id, user)
 
 
 async def _related_plan(user: dict) -> tuple:
@@ -17828,6 +18126,9 @@ async def contacts_related_apply(user: dict = Depends(require_admin)):
                 "id": run_id, "kind": "related", "created_at": now_iso(), "created_by": user.get("name", ""),
                 "count": len(links), "made": list(made.values()), "links": links, "undone": False},
                 "contact_merges", user))
+    if links or made:
+        # The "People" moved onto cards join their records too (part of this run: undo takes them off with it).
+        await _contact_lookups_backfill(user, projects=False, run_id=run_id)
     await _audit("contacts.related", user, f"{len(links)} people related, {len(made)} cards made")
     return {"related": len(links), "made": len(made), "run_id": run_id if (links or made) else "",
             "check": plan["check"][:200]}
@@ -19846,9 +20147,10 @@ async def _provision_project_wallet_and_incentives(project: dict, quote: dict, u
     _generate_sales_order_and_project, including retries after a partial
     failure, without ever double-provisioning."""
     value = project.get("value", 0) or 0
-    architect_id = ""
+    # The project's architect (the quotation's, set at conversion), else the originating lead's.
+    architect_id = project.get("architect_id") or (await _deal_architect(quote, user)).get("architect_id", "")
     lead_id = project.get("lead_id", "")
-    if lead_id:
+    if not architect_id and lead_id:
         lead = await db.leads.find_one(tenancy.scope({"id": lead_id}, "leads", user), {"_id": 0})
         if lead:
             architect_id = lead.get("architect_id", "")
@@ -20001,6 +20303,7 @@ async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict
     existing_sales = await db.sales.find(
         tenancy.scope({}, "sales", user), {"sale_no": 1, "_id": 0}).to_list(5000)
     value = lc.money(quote.get("grand_total") or quote.get("value"))
+    architect = await _deal_architect(quote, user)
     sale = {
         "id": new_id(), "created_at": now_iso(),
         "sale_no": lc.next_sale_no(existing_sales), "date": lc.today_iso(),
@@ -20009,6 +20312,7 @@ async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict
         "quote_ref": quote.get("quote_no", ""), "quote_id": quote_id,
         "lead_id": quote.get("lead_id", ""),
         "customer_id": quote.get("customer_id", ""), "project_id": quote.get("project_id", ""),
+        **architect,
         "by_user": user.get("name", ""), "value": value, "paid": 0, "balance": value,
         # GST inside `value` (what the customer pays): P&L counts value − tax.
         "tax_total": _gst_in(quote, value),
@@ -20048,6 +20352,8 @@ async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict
         owned = tenancy.scope({"id": adopted["id"]}, "projects", user)
         patch = {"sale_id": sale["id"], "quote_ref": quote.get("quote_no", ""), "quote_id": quote_id,
                  "value": value}
+        if architect.get("architect_id") and not adopted.get("architect_id"):
+            patch.update(architect)
         patch["tax_total"] = sale["tax_total"]
         if not adopted.get("milestones"):
             patch["milestones"] = ops.division_milestones(adopted.get("division") or quote.get("division"))
@@ -20068,7 +20374,7 @@ async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict
         "stage": "Survey", "site_address": "", "assigned_engineer": "",
         "start_date": lc.today_iso(), "target_date": "", "remarks": "",
         "quote_ref": quote.get("quote_no", ""), "quote_id": quote_id, "sale_id": sale["id"],
-        "lead_id": lead_id, "customer_id": quote.get("customer_id", ""),
+        "lead_id": lead_id, "customer_id": quote.get("customer_id", ""), **architect,
         "milestones": ops.division_milestones(quote.get("division")),
     }
     await _link("projects", project, user)
@@ -20082,6 +20388,21 @@ async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict
     project = await _provision_project_wallet_and_incentives(project, quote, user)
 
     return sale, project
+
+
+async def _deal_architect(quote: dict, user: dict) -> dict:
+    """The architect / interior designer on a deal: the quotation's own (`architect_id`), else its lead's. Carried onto
+    the order and the project made from it, so the deal shows on the architect's page and in their Contact roles."""
+    aid, name = _architect_of(quote), str(quote.get("architect_name") or "")
+    if not aid and quote.get("lead_id"):
+        lead = await db.leads.find_one(tenancy.scope({"id": quote["lead_id"]}, "leads", user),
+                                       {"_id": 0, "architect_id": 1, "architect_name": 1, "reference_type": 1,
+                                        "reference_id": 1})
+        aid, name = _architect_of(lead or {}), str((lead or {}).get("architect_name") or "")
+    if aid and not name:
+        arch = await db.architects.find_one(tenancy.scope({"id": aid}, "architects", user), {"_id": 0, "name": 1})
+        name = str((arch or {}).get("name") or "")
+    return {"architect_id": aid, "architect_name": name} if aid else {}
 
 
 async def _link_sale_project(sale: dict, quote_id: str, project_id: str, user: dict) -> None:
@@ -25566,6 +25887,37 @@ async def go_live_sharepoint_pictures(payload: dict = None, user: dict = Depends
 OPEN_SALE_STAGES = ("Confirmed", "In Progress", "Delivered")
 
 
+async def _project_for_sale(sale: dict, user: dict, numbers: list, stage: str) -> dict:
+    """A delivery project for one order (what converting a quote creates), linked to the order, its quotation, lead,
+    customer and architect. `numbers` holds the company's project numbers (appended to)."""
+    value = lc.money(sale.get("value"))
+    project = {
+        "id": new_id(), "created_at": now_iso(), "project_no": lc.next_project_no(numbers),
+        "customer": sale.get("customer", ""), "phone": sale.get("phone", ""),
+        "division": sale.get("division") or "Furniture", "value": value, "paid": lc.money(sale.get("paid")),
+        "tax_total": lc.money(sale.get("tax_total")),
+        "stage": stage, "site_address": "", "assigned_engineer": "", "start_date": str(sale.get("date") or "")[:10],
+        "target_date": "", "remarks": "", "quote_ref": sale.get("quote_ref", ""),
+        "quote_id": sale.get("quote_id", ""), "sale_id": sale.get("id", ""), "lead_id": sale.get("lead_id", ""),
+        "customer_id": sale.get("customer_id", ""), "milestones": ops.division_milestones(sale.get("division")),
+    }
+    architect = await _deal_architect(sale, user)
+    if not architect and sale.get("quote_id"):
+        q = await db.quotes.find_one(tenancy.scope({"id": sale["quote_id"]}, "quotes", user),
+                                     {"_id": 0, "architect_id": 1, "architect_name": 1, "lead_id": 1})
+        architect = await _deal_architect(q or {}, user)
+    project.update(architect)
+    await _link("projects", project, user)
+    stamp_fy(project, "projects")
+    tenancy.stamp(project, "projects", user)
+    await db.projects.insert_one(dict(project))
+    project.pop("_id", None)
+    await _link_sale_project(sale, sale.get("quote_id", ""), project["id"], user)
+    numbers.append({"project_no": project["project_no"], "sale_id": project["sale_id"]})
+    await _ensure_project_artifacts(project, user)
+    return project
+
+
 async def _projects_for_open_sales(user: dict) -> int:
     """A delivery project for every open order that has none — what
     converting a quote creates — so loaded orders can be tracked through
@@ -25580,27 +25932,9 @@ async def _projects_for_open_sales(user: dict) -> int:
     have = {p.get("sale_id") for p in projects if p.get("sale_id")}
     made = 0
     for sale in sorted(sales, key=lambda x: str(x.get("date") or "")):
-        if sale.get("id") in have:
+        if sale.get("id") in have or sale.get("project_id"):
             continue
-        value = lc.money(sale.get("value"))
-        project = {
-            "id": new_id(), "created_at": now_iso(), "project_no": lc.next_project_no(projects),
-            "customer": sale.get("customer", ""), "phone": sale.get("phone", ""),
-            "division": sale.get("division") or "Furniture", "value": value, "paid": lc.money(sale.get("paid")),
-            "stage": "Review" if sale.get("stage") == "Delivered" else "Execution",
-            "site_address": "", "assigned_engineer": "", "start_date": str(sale.get("date") or "")[:10],
-            "target_date": "", "remarks": "", "quote_ref": sale.get("quote_ref", ""),
-            "quote_id": sale.get("quote_id", ""), "sale_id": sale.get("id", ""), "lead_id": sale.get("lead_id", ""),
-            "customer_id": sale.get("customer_id", ""), "milestones": ops.division_milestones(sale.get("division")),
-        }
-        await _link("projects", project, user)
-        stamp_fy(project, "projects")
-        tenancy.stamp(project, "projects", user)
-        await db.projects.insert_one(dict(project))
-        project.pop("_id", None)
-        await _link_sale_project(sale, sale.get("quote_id", ""), project["id"], user)
-        projects.append({"project_no": project["project_no"], "sale_id": project["sale_id"]})
-        await _ensure_project_artifacts(project, user)
+        await _project_for_sale(sale, user, projects, "Review" if sale.get("stage") == "Delivered" else "Execution")
         made += 1
     if made:
         await _audit("go_live_projects", user, f"Created {made} delivery projects for open orders")
@@ -26166,6 +26500,102 @@ async def go_live_restore_stock(reset_id: str, payload: dict = None, user: dict 
 async def go_live_starter_flows(user: dict = Depends(require_admin)):
     """Add MADIO's follow-up flows (any already present by name are left alone)."""
     return await _install_starter_flows(user)
+
+
+CONTACT_LOOKUPS_RUN = "contact-lookups-1"
+
+
+async def _contact_lookups_backfill(user: dict, *, projects: bool = True, run_id: str = "") -> dict:
+    """Existing data gets what new saves now do (docs/CONTACTS.md "Contacts on every record"): every customer, architect
+    and walk-in has its card; every lead, quotation, order and project without a Contact gets its customer's card (else
+    the card on its number); orders and projects made from a quotation get its architect; the "People" rows on a lead /
+    quotation / order / project whose person has a card are added to that record; and an open order with no project gets
+    one (as conversion makes). Only empty fields are filled, so running it again changes nothing."""
+    await _contacts_link_existing(user)
+    out: dict = {}
+    custs = {c["id"]: c.get("contact_id") async for c in db.customers.find(
+        tenancy.scope({"contact_id": {"$nin": [None, ""]}}, "customers", user), {"_id": 0, "id": 1, "contact_id": 1})}
+    by_phone = {c["phone_key"]: c["id"] async for c in db.contacts.find(
+        tenancy.scope({"phone_key": {"$nin": [None, ""]}}, "contacts", user), {"_id": 0, "id": 1, "phone_key": 1})}
+    for coll in sorted(CONTACT_LOOKUP):
+        n = 0
+        async for r in db[coll].find(tenancy.scope(dict(_UNLINKED), coll, user),
+                                     {"_id": 0, "id": 1, "customer_id": 1, "phone": 1}):
+            cid = custs.get(r.get("customer_id") or "") if r.get("customer_id") else \
+                by_phone.get(contacts_mod.norm_phone(r.get("phone")))
+            if cid:
+                await db[coll].update_one(tenancy.scope({"id": r["id"]}, coll, user), {"$set": {"contact_id": cid}})
+                n += 1
+        out[coll] = n
+    # The architect on orders and projects made from a quotation / lead that names one.
+    archs = 0
+    for coll in ("sales", "projects"):
+        async for r in db[coll].find(tenancy.scope({"architect_id": {"$in": [None, ""]}, "$or": [
+                {"quote_id": {"$nin": [None, ""]}}, {"lead_id": {"$nin": [None, ""]}}]}, coll, user),
+                {"_id": 0, "id": 1, "quote_id": 1, "lead_id": 1}):
+            src = r
+            if r.get("quote_id"):
+                src = await db.quotes.find_one(tenancy.scope({"id": r["quote_id"]}, "quotes", user),
+                                               {"_id": 0, "architect_id": 1, "architect_name": 1, "lead_id": 1}) or r
+            arch = await _deal_architect(src, user)
+            if arch:
+                await db[coll].update_one(tenancy.scope({"id": r["id"]}, coll, user), {"$set": arch})
+                archs += 1
+    out["architects"] = archs
+    # "People" rows (record_contacts) on a lead / quotation / order / project: the person's card joins that record.
+    added = 0
+    async with _tenant_turn(_CONTACT_LOCKS, user):
+        async for r in db.record_contacts.find(tenancy.scope({"subject_type": {"$in": list(_SUBJECT_COLL)}},
+                                                             "record_contacts", user), {"_id": 0}):
+            card_id = by_phone.get(contacts_mod.norm_phone(r.get("contact_phone")))
+            if not card_id or not r.get("subject_id"):
+                continue
+            card = await db.contacts.find_one(tenancy.scope({"id": card_id}, "contacts", user),
+                                              {"_id": 0, "id": 1, "relations": 1})
+            if not card or crel.has_relation(card, r["subject_type"], r["subject_id"]):
+                continue
+            if not await db[_SUBJECT_COLL[r["subject_type"]]].find_one(
+                    tenancy.scope({"id": r["subject_id"], "contact_id": {"$ne": card_id}},
+                                  _SUBJECT_COLL[r["subject_type"]], user), {"_id": 1}):
+                continue                         # the record is gone, or this person is already its own Contact
+            await db.contacts.update_one(tenancy.scope({"id": card_id}, "contacts", user), {"$push": {
+                "relations": {**crel.relation(r["subject_type"], r["subject_id"], r.get("role") or "", "record_contacts"),
+                              **({"run_id": run_id} if run_id else {})}}})
+            added += 1
+    out["people_added"] = added
+    if projects:
+        out["projects_made"] = await _projects_for_open_sales(user)
+    return out
+
+
+@api.post("/contacts-record-links")
+async def contacts_record_links(user: dict = Depends(require_admin)):
+    """Run the Contacts link-up for existing records now (it also runs once by itself at start-up)."""
+    out = await _contact_lookups_backfill(user)
+    await _audit("contacts.record_links", user, json.dumps(out)[:500])
+    return out
+
+
+async def contact_lookups_startup() -> dict:
+    """Once per company at start-up: _contact_lookups_backfill, remembered in `go_live_picture_runs`."""
+    out = {}
+    tids = sorted({r.get("tenant_id") async for r in db.roles.find({}, {"_id": 0, "tenant_id": 1}) if r.get("tenant_id")})
+    for tid in tids:
+        if await db.go_live_picture_runs.find_one({"tenant_id": tid, "run_key": CONTACT_LOOKUPS_RUN}):
+            continue
+        system_user = {"id": "system-contacts", "name": "Contacts link-up", "role": "admin", "tenant_id": tid}
+        await db.go_live_picture_runs.insert_one({"id": new_id(), "tenant_id": tid, "run_key": CONTACT_LOOKUPS_RUN,
+                                                  "at": now_iso()})
+        try:
+            res = await _contact_lookups_backfill(system_user)
+        except Exception as e:                    # tried again at the next start
+            logger.exception("Contacts link-up failed for %s: %s", tid, e)
+            await db.go_live_picture_runs.delete_many({"tenant_id": tid, "run_key": CONTACT_LOOKUPS_RUN})
+            continue
+        await db.go_live_picture_runs.update_one({"tenant_id": tid, "run_key": CONTACT_LOOKUPS_RUN},
+                                                 {"$set": {"result": res}})
+        out[tid] = res
+    return out
 
 
 SALES_MANAGER_CONVERT_RUN = "sales-manager-convert-quotes-1"
@@ -28033,6 +28463,8 @@ async def startup():
         logger.warning(f"Sales Manager convert access not given: {e}")
 
     if "pytest" not in sys.modules:
+        # Contacts on every record: existing leads / quotations / orders / projects linked once (in the background).
+        asyncio.create_task(contact_lookups_startup())
         asyncio.create_task(_warm_thumbnails())
         # In the background: on a database that has them already this is a quick check, and the first time (when
         # they are really built) nobody's first page waits for it.

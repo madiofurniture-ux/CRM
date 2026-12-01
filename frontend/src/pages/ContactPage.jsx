@@ -13,6 +13,12 @@ import { useAuth } from "@/context/AuthContext";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, fmtDateTime, inrFull } from "@/lib/format";
 import { ContactForm, AddRole, ArchitectRole, RoleChips, ROLE_LABELS } from "./Contacts";
+import { RECORD_HREF, RECORD_LABEL } from "@/components/record/ContactRolesCard";
+
+// A "Related to" row: a customer / architect (their card, else their page) or a record the person was added to.
+const relatedHref = (x) => (RECORD_HREF[x.type] ? RECORD_HREF[x.type](x.id)
+  : x.contact_id ? `/contacts/${x.contact_id}` : x.type === "customer" ? `/customers/${x.public_id || x.id}` : `/architects/${x.id}`);
+const MODULE_OF = { customer: "customers", architect: "architects", lead: "leads", quote: "quotes", sale: "sales", project: "projects", visitor: "visitors" };
 
 // Which related lists the Related tab shows, in this order (only those with records).
 const RELATED = ["leads", "quotes", "visitors", "sales", "projects", "invoices", "payments", "calls", "meets", "tasks",
@@ -54,7 +60,8 @@ export default function ContactPage() {
     ? { type: "customer", id: links.customer.id, name: c?.name }
     : links.architect && canDo("architects", "edit") ? { type: "architect", id: links.architect.id, name: c?.name } : null;
   const unrelate = async (contactId, type, recId) => {
-    try { await api.delete(`/contacts/${contactId}/relations/${type}/${recId}`); toast.success("Relation removed"); load(); }
+    const url = RECORD_HREF[type] ? `/records/${type}/${recId}/contact-roles/${contactId}` : `/contacts/${contactId}/relations/${type}/${recId}`;
+    try { await api.delete(url); toast.success("Relation removed"); load(); }
     catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't remove it"); }
   };
 
@@ -159,10 +166,10 @@ export default function ContactPage() {
               <div className="space-y-2" data-testid="contact-related-to">
                 {relatedTo.map((r) => (
                   <div key={`${r.type}-${r.id}`} className="flex items-center justify-between rounded-lg border p-2.5 text-sm">
-                    <Link to={r.contact_id ? `/contacts/${r.contact_id}` : r.type === "customer" ? `/customers/${r.public_id || r.id}` : `/architects/${r.id}`} className="hover:underline">
-                      <b>{r.name}</b> · {r.type === "customer" ? `Customer ${r.code || ""}` : `Architect${r.firm ? ` · ${r.firm}` : ""}`}{r.role ? ` · ${r.role}` : ""}
+                    <Link to={relatedHref(r)} className="hover:underline">
+                      <b>{r.name}</b> · {RECORD_LABEL[r.type] || (r.type === "customer" ? `Customer ${r.code || ""}` : `Architect${r.firm ? ` · ${r.firm}` : ""}`)}{r.role ? ` · ${r.role}` : ""}
                     </Link>
-                    {canDo(r.type === "customer" ? "customers" : "architects", "edit") && (
+                    {canDo(MODULE_OF[r.type] || "architects", "edit") && (
                       <button type="button" className="p-1 text-[var(--color-text-muted)] hover:text-[var(--color-danger)]" title="Remove relation"
                               aria-label={`Remove relation to ${r.name}`} onClick={() => unrelate(c.id, r.type, r.id)}><X size={14} /></button>
                     )}
@@ -223,9 +230,9 @@ export default function ContactPage() {
               </Link>
             ))}
             {relatedTo.map((x) => (
-              <Link key={`rt-${x.type}-${x.id}`} to={x.contact_id ? `/contacts/${x.contact_id}` : x.type === "customer" ? `/customers/${x.public_id || x.id}` : `/architects/${x.id}`} className="block py-2 px-1 hover:underline">
+              <Link key={`rt-${x.type}-${x.id}`} to={relatedHref(x)} className="block py-2 px-1 hover:underline">
                 <div className="text-sm font-medium text-[var(--color-primary)]">{x.name}</div>
-                <div className="text-xs text-[var(--color-text-muted)]">{[x.role, x.type === "customer" ? "Customer" : "Architect"].filter(Boolean).join(" · ")}</div>
+                <div className="text-xs text-[var(--color-text-muted)]">{[x.role, RECORD_LABEL[x.type] || (x.type === "customer" ? "Customer" : "Architect")].filter(Boolean).join(" · ")}</div>
               </Link>
             ))}
             {!relatedContacts.length && !relatedTo.length && <p className="text-sm text-[var(--color-text-muted)] py-3 text-center">No related contacts yet.</p>}

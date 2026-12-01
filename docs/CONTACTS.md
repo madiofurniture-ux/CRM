@@ -175,6 +175,43 @@ drawer). Each other person is now their own card, related to the customer or arc
 
 Tests: `tests/test_contact_relations.py`, `pages/ContactPage.test.jsx`.
 
+## Contacts on every record (built 2026-12-01)
+
+jags: contacts were not added to or linked from quotations, walk-ins, sales or leads. Salesforce puts a Contact lookup on
+the deal and lists the people on it as **Contact Roles**; the CRM now does the same.
+
+- **Contact lookup** `contact_id` on leads, quotations, sales orders and projects (walk-ins already had it). Server-owned
+  (`server._fill_contact_lookup`, run by `_link` on every save and conversion; `CONTACT_LOOKUP`): the customer's card,
+  else the card on the record's number. A customer made by a new lead / quotation (a Prospect) gets its card at once,
+  not only when Contacts is next opened. A record whose customer changes follows the new customer's card.
+- **Contacts related list** on the lead, quotation and project pages (`components/record/ContactRolesCard.jsx`,
+  `GET /records/{visitor|lead|quote|sale|project}/{id}/contact-roles`): the record's own Contact (Customer), its
+  architect's card (lead / quotation Reference or `architect_id`; a walk-in's referring architect), people added to
+  this record with a role, and people related to its customer. **Add** picks a card (search) or types a new person
+  (one card per number) with their role on this record (`POST …/contact-roles`); × takes them off
+  (`DELETE …/contact-roles/{contact}`; the card stays). Stored as a card relation of the record's type
+  (`contacts.relations` {type: lead | quote | sale | project | visitor, id, role, source}). Reading needs the record's
+  own view (scope, divisions, project participants) plus Contacts (Customers or Architects view); adding needs the
+  record's edit. Each add / remove is on the record's history.
+- **Contact page**: Related lists also hold the records where the card is the Contact, was added with a role, or is
+  their architect (`_contact_role_records`), each row tagged with the person's role there (`contact_role`); "Related
+  to" names those records. The Sales register shows Quotation, Contact and Architect links per order.
+- **Existing data** (`_contact_lookups_backfill`, once per company at start-up, run key `contact-lookups-1`; admin
+  `POST /contacts-record-links` runs it again): cards for customers / architects / walk-ins without one, the lookup on
+  every lead / quotation / order / project without one, the architect on orders and projects from their quotation /
+  lead, the "People" rows on a lead / quotation / order / project whose person has a card added to that record (also at
+  the end of "Move alternate contacts and People", as part of that run, so its undo takes them off), and a project for
+  every open order without one. Only empty fields are filled; running it again changes nothing.
+
+### A sale always has its project
+
+Converting a quotation already made the order and a delivery project; now the project (and the order) also carry the
+deal's architect (`server._deal_architect`: the quotation's, else its lead's), so the project shows on the Architect
+page and in Contacts, and the project page links its quotation, sales order and architect. A sales order typed in on
+the Sales screen gets its project too (`_sale_created` → `_project_for_sale`, the same routine the go-live load uses).
+
+Tests: `tests/test_contact_lookups.py`, `components/record/ContactRolesCard.test.jsx`.
+
 ## Later
 
 

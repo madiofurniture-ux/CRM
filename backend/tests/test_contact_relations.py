@@ -75,7 +75,9 @@ def test_preview_then_apply_relates_each_person_once_and_keeps_the_old_fields(wo
     assert out["related"] == 4 and out["made"] == 3
     sita = run(db.contacts.find_one({"phone_key": "9000000202"}, {"_id": 0}))
     assert sita["roles"] == [] and sita["tenant_id"] == T
-    assert [(r["type"], r["id"], r["role"]) for r in sita["relations"]] == [("customer", cust["id"], "Alternate contact")]
+    # Her "People" row on the lead also puts her card on that lead (docs/CONTACTS.md "Contacts on every record").
+    assert [(r["type"], r["id"], r["role"]) for r in sita["relations"]] == [("customer", cust["id"], "Alternate contact"),
+                                                                           ("lead", "L1", "Decision maker")]
     ravi = run(db.contacts.find_one({"id": cust["id"]}, {"_id": 0}))
     assert [(r["type"], r["id"]) for r in ravi["relations"]] == [("architect", arch["id"])]
     # Nothing on the old records is cleared.

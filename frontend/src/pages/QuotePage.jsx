@@ -18,6 +18,7 @@ import { useWhyLost } from "@/components/LostReasonDialog";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
+import ContactRolesCard from "@/components/record/ContactRolesCard";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, fmtDateTime, inrFull } from "@/lib/format";
 import { toast } from "sonner";
@@ -334,6 +335,7 @@ export default function QuotePage() {
           </Link>
         </RelatedCard>
       )}
+      <ContactRolesCard entity="quote" id={q.id} testid="quote-side-contacts" />
       {data?.reference_link && (
         <RelatedCard title={data.reference_link.type === "architect" ? "Architect" : "Referred by"} icon={DraftingCompass} testid="quote-side-reference">
           <div className="px-1 py-1.5">
