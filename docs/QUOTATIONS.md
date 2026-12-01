@@ -278,6 +278,27 @@ Before 2026-10-23, a quotation at the Won stage with no stored status read as "S
 by hand, and ones the go-live load wrote as "Won". The Sales Tracker counted them as open pipeline, and a won offer
 past its validity read as expired. Tests: `backend/tests/test_quote_status.py`.
 
+## Quotation numbers (auto-number, 2026-12-01)
+
+Like a Salesforce Auto Number field, the quotation number is given by the server when a new quotation is saved and
+nobody types or changes it:
+
+- Format `AF-YYMM-NNN` (IST month), restarting at 001 each month; revisions read `AF-2612-004 /1` (`_quote_display_no`).
+- Every way a quotation is made (Quotations form, Pipeline, Quote Builder, Store Walk, lead / survey conversion,
+  Architect Studio, the API) goes through `normalize_quote_template`, which numbers it last, after every check, with
+  `server._next_quote_no`. A number sent with a new quotation is ignored.
+- Concurrency: a per-company counter in `record_counters` (key `quote_no:AF-2612-`, unique on tenant + key) moved on
+  with one atomic `$inc`, so two quotations saved at the same moment never share a number. Before each step the
+  counter is raised (`$max`) to the highest number the month already has, so quotations loaded from history or
+  numbered by older code are never repeated. A save refused after numbering can leave a gap, as in Salesforce.
+- On an edit the saved number stands: sending the same number (forms send the whole record) or a blank is fine; a
+  different one is refused with 400. Existing numbers are never renumbered.
+- Screens show the field read-only with a lock ("Given on save" on a new quotation).
+- Data Center CSV import of quotations only updates quotations it names; it can't make one under its own number.
+  History keeps its sheet numbers through Admin → Go-live Data and `tools/import_af_sheet_log.py` (which sets the
+  server-side `IMPORTED_QUOTE_NO`; nothing a request carries can).
+- Tests: `tests/test_quote_auto_number.py`.
+
 ## Revisions
 
 "Revise" copies the lines into a new version. The quotation number then reads `AF-2610-182 /1` on the screen and the PDF (`_quote_display_no`).

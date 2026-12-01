@@ -255,10 +255,26 @@ def _max_suffix(items: Iterable[dict], field: str, prefix: str) -> int:
     return top
 
 
-def next_quote_no(quotes: Iterable[dict]) -> str:
-    """AF-YYMM-NNN, restarting each month — matches the sheet's existing convention."""
-    prefix = f"AF-{yymm()}-"
-    return f"{prefix}{_max_suffix(quotes, 'quote_no', prefix) + 1:03d}"
+def quote_no_prefix(when: Optional[date] = None) -> str:
+    """"AF-YYMM-": the quotation series of the month (IST), restarting each month — the sheet's own convention."""
+    return f"AF-{yymm(when)}-"
+
+
+def quote_no_top(quotes: Iterable[dict], prefix: str) -> int:
+    """Highest running number already used in one month's series ("AF-2612-" -> 7 for AF-2612-007)."""
+    return _max_suffix(quotes, "quote_no", prefix)
+
+
+def format_quote_no(prefix: str, seq: int) -> str:
+    return f"{prefix}{int(seq):03d}"
+
+
+def next_quote_no(quotes: Iterable[dict], when: Optional[date] = None) -> str:
+    """AF-YYMM-NNN, restarting each month. A pure helper: saves get their number from server._next_quote_no,
+    which hands each one out once even when two people save at the same moment (docs/QUOTATIONS.md
+    "Quotation numbers")."""
+    prefix = quote_no_prefix(when)
+    return format_quote_no(prefix, quote_no_top(quotes, prefix) + 1)
 
 
 def sale_payment_state(value: Any, paid: Any) -> tuple[float, str]:
@@ -520,8 +536,8 @@ def in_place(item: dict, wanted: str) -> bool:
     return key == _place_key(item.get("location")) or any(_place_key(p.get("location")) == key for p in item.get("places") or [])
 
 
-def _next_dated_id(items: Iterable[dict], field: str, tag: str) -> str:
-    prefix = f"{tag}-{yymm()}-"
+def _next_dated_id(items: Iterable[dict], field: str, tag: str, when: Optional[date] = None) -> str:
+    prefix = f"{tag}-{yymm(when)}-"
     return f"{prefix}{_max_suffix(items, field, prefix) + 1:03d}"
 
 
@@ -558,7 +574,7 @@ def next_po_no(pos, when: Optional[date] = None):
     if series:
         prefix, top = series
         return f"{prefix}/{fin_year_short(when)}/{top + 1:03d}"
-    return _next_dated_id(pos, "po_no", "PO")
+    return _next_dated_id(pos, "po_no", "PO", when)
 def next_lead_id(leads):     return _next_dated_id(leads, "lead_id", "LD")
 def next_payment_id(pays):   return _next_dated_id(pays, "payment_id", "PY")
 def next_project_id(projs):  return _next_dated_id(projs, "id", "PM")

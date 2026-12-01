@@ -324,13 +324,15 @@ def test_quote_numbers_are_assigned_and_unique():
         a = await _quote(customer="A", phone="9000000011")
         b = await _quote(customer="B", phone="9000000012")
         assert a["quote_no"] and b["quote_no"] and a["quote_no"] != b["quote_no"]
-        with pytest.raises(HTTPException) as e:
-            await _quote(customer="C", phone="9000000013", quote_no=a["quote_no"])
-        assert e.value.status_code == 409
-        # Editing a quotation that keeps its number is fine; taking another's is not.
+        # A typed number is never used: the quotation gets the next one (auto-number).
+        c = await _quote(customer="C", phone="9000000013", quote_no=a["quote_no"])
+        assert c["quote_no"] not in (a["quote_no"], b["quote_no"])
+        # Editing a quotation that keeps its number is fine; changing it is not.
         await update_quote(a["id"], {"quote_no": a["quote_no"], "remarks": "x"}, user=ADMIN)
-        with pytest.raises(HTTPException):
-            await update_quote(a["id"], {"quote_no": b["quote_no"]}, user=ADMIN)
+        for other in (b["quote_no"], "MY-OWN-1"):
+            with pytest.raises(HTTPException) as e:
+                await update_quote(a["id"], {"quote_no": other}, user=ADMIN)
+            assert e.value.status_code == 400
     run(go())
 
 

@@ -346,6 +346,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   a slice opens its records (`GET /dashboard/charts[/records]`, `dashboard_charts.py`), within the Role.
   Home (`/`) opens on them for everyone with leads / walk-ins / quotations (`pages/HomeDashboards.jsx`, strip `components/home/DashboardTabs.jsx`:
   Dashboards · Sales figures · Company overview); accounts desk and Role Manager launch pages unchanged.
+- Quotation numbers are auto-numbers (`docs/QUOTATIONS.md` "Quotation numbers"): `AF-YYMM-NNN` given on save by
+  `server._next_quote_no` (per-company atomic counter `record_counters`, raised to the month's highest used number);
+  never typed (a sent number is ignored on create, a changed one refused on edit); history loads keep theirs.
 - Quote versions (`docs/QUOTATIONS.md` "Versions and saved PDFs"): `?version=N` on the PDF / Excel routes; Revise keeps the outgoing
   version's PDF and conversion keeps the final one in Documents (`_keep_quote_pdf`, `quote_version` / `quote_pdf`); `POST /quotes/{id}/final-pdf`.
 - Payroll reads attendance like the muster (`docs/ATTENDANCE.md` "Attendance and salary", `api_hr._attendance_breakdown`): kiosk
