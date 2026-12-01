@@ -26579,7 +26579,7 @@ async def contacts_record_links(user: dict = Depends(require_admin)):
 async def contact_lookups_startup() -> dict:
     """Once per company at start-up: _contact_lookups_backfill, remembered in `go_live_picture_runs`."""
     out = {}
-    tids = sorted({r.get("tenant_id") async for r in db.roles.find({}, {"_id": 0, "tenant_id": 1}) if r.get("tenant_id")})
+    tids = sorted({r.get("tenant_id") async for r in db.roles.find({}, {"_id": 0, "tenant_id": 1}) if r.get("tenant_id")})  # tenant-safe: ids only
     for tid in tids:
         if await db.go_live_picture_runs.find_one({"tenant_id": tid, "run_key": CONTACT_LOOKUPS_RUN}):
             continue
@@ -26606,7 +26606,7 @@ async def grant_sales_manager_convert_quotes() -> dict:
     (docs/ROLE_ACCESS.md). Only that Role, never a permission set; an administrator who later unticks it on
     Roles & Permissions keeps it unticked, because the run is remembered per company (`go_live_picture_runs`)."""
     out = {}
-    tids = sorted({r.get("tenant_id") async for r in db.roles.find({}, {"_id": 0, "tenant_id": 1}) if r.get("tenant_id")})
+    tids = sorted({r.get("tenant_id") async for r in db.roles.find({}, {"_id": 0, "tenant_id": 1}) if r.get("tenant_id")})  # tenant-safe: ids only
     for tid in tids:
         if await db.go_live_picture_runs.find_one({"tenant_id": tid, "run_key": SALES_MANAGER_CONVERT_RUN}):
             continue
