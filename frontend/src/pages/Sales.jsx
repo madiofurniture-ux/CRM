@@ -135,6 +135,9 @@ export default function Sales() {
                     <td className="px-4 py-3 font-medium">
                       {s.customer_id ? <Link to={`/customers/${s.customer_id}`} className="hover:text-[var(--brand)] hover:underline">{s.customer}</Link> : s.customer}
                       {s.project_id && <Link to={`/projects/${s.project_id}`} className="ml-2 text-[11px] font-normal text-[var(--brand)] hover:underline">Project</Link>}
+                      {s.quote_id && <Link to={`/quotes/${s.quote_id}`} className="ml-2 text-[11px] font-normal text-[var(--brand)] hover:underline" data-testid={`sale-quote-${s.id}`}>Quotation</Link>}
+                      {s.contact_id && <Link to={`/contacts/${s.contact_id}`} className="ml-2 text-[11px] font-normal text-[var(--brand)] hover:underline" data-testid={`sale-contact-${s.id}`}>Contact</Link>}
+                      {s.architect_id && <Link to={`/architects/${s.architect_id}`} className="block text-[11px] font-normal text-[var(--ink-3)] hover:underline" data-testid={`sale-architect-${s.id}`}>Architect: {s.architect_name || "open"}</Link>}
                     </td>
                     <td className="px-4 py-3 text-[var(--ink-2)]">{s.division}</td>
                     <td className="px-4 py-3 text-[var(--ink-2)]">{s.by_user}</td>

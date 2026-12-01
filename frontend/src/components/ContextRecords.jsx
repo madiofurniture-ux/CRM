@@ -87,6 +87,9 @@ export function RecordList({ kind, rows, empty, testid }) {
             <div className="min-w-0">
               <div className="text-sm font-medium text-[var(--color-text)] truncate">
                 {g.title(r)}
+                {r.contact_role && (
+                  <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" title="This person's role on it">{r.contact_role}</span>
+                )}
                 {r.linked === false && (
                   <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-warning)]/15 text-[var(--color-warning)]" title="Same phone number, not linked to this customer yet">same phone</span>
                 )}

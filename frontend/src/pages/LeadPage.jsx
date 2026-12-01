@@ -15,6 +15,7 @@ import ShortlistPanel from "@/components/products/ShortlistPanel";
 import { RecordList, Timeline, GROUPS } from "@/components/ContextRecords";
 import StageBadge from "@/components/StageBadge";
 import VendorQuotesCard from "@/components/procurement/VendorQuotesCard";
+import ContactRolesCard from "@/components/record/ContactRolesCard";
 import { divisionsOf } from "@/components/DivisionPicker";
 import { useWhyLost } from "@/components/LostReasonDialog";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
@@ -286,6 +287,7 @@ export default function LeadPage() {
           </Link>
         </RelatedCard>
       )}
+      <ContactRolesCard entity="lead" id={lead.id} testid="lead-side-contacts" />
       {customer && (
         <RelatedRecords kind="leads" rows={data?.other_leads || []} icon={Sparkles} title="Customer's other leads"
           testid="lead-side-other-leads"
