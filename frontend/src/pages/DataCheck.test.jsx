@@ -69,3 +69,20 @@ test("lists walk-ins left without a contact card or lead, and what Link everythi
   expect($("[data-testid=data-check-done]").textContent).toContain("1 walk-ins matched to a lead by phone · 5 walk-ins given a contact card");
   expect($("[data-testid=data-check-done]").textContent).not.toContain("contact cards made");
 });
+
+test("quotations with no lead: check shows what the run will do, then runs it", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/admin/quote-leads"
+    ? { quotes: 5, join_existing: 1, new_leads: 3, new_quotes: 4, by_outcome: { open: 2, won: 1, lost: 0 },
+        new: [{ name: "ZZ Meera", division: "Furniture", quotes: 2 }], last_run: null }
+    : REPORT }));
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<DataCheck />); });
+  await act(async () => { $("[data-testid=quote-leads-preview]").click(); });
+  expect($("[data-testid=quote-leads-summary]").textContent).toContain("5 quotations with no lead");
+  expect(document.body.textContent).toContain("ZZ Meera · Furniture (2 quotations)");
+  api.post.mockResolvedValue({ data: { quotes: 5, made: 3 } });
+  await act(async () => { $("[data-testid=quote-leads-apply]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/admin/quote-leads", {}, { timeout: 300000 });
+});
