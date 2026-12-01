@@ -4658,6 +4658,26 @@ async def _next_quote_no(user: dict, when=None) -> str:
     raise RuntimeError("unreachable")
 
 
+async def _reserve_quote_no(no: str, user: dict) -> bool:
+    """A history load keeping a number of an auto-numbered month's series (AF-YYMM-NNN) claims it in that month's
+    counter with one atomic write, so a save running alongside can't be given the same number. False when the
+    counter had already reached it (it may have been handed out). Numbers outside the series need no claim."""
+    m = re.fullmatch(r"(AF-\d{4}-)(\d+)", no)
+    if not m:
+        return True
+    seq = int(m.group(2))
+    key = tenancy.scope({"key": "quote_no:" + m.group(1)}, "record_counters", user)
+    for attempt in range(3):
+        try:
+            before = await db.record_counters.find_one_and_update(key, {"$max": {"seq": seq}}, upsert=True,
+                                                                  return_document=ReturnDocument.BEFORE)
+            return int((before or {}).get("seq") or 0) < seq
+        except DuplicateKeyError:
+            if attempt == 2:
+                raise
+    return False
+
+
 _QUOTE_LEAD_LOCKS: dict = {}
 _LEAD_MATCH_FIELDS = {"_id": 0, "id": 1, "customer_id": 1, "phone": 1, "division": 1, "divisions": 1, "stage": 1,
                       "created_at": 1, "date": 1, "name": 1}
@@ -4871,7 +4891,8 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
     if existing is None:
         # Numbered after every check above, so a refused save doesn't use up a number.
         kept = IMPORTED_QUOTE_NO.get().strip()
-        if kept and await db.quotes.find_one(tenancy.scope({"quote_no": kept}, "quotes", user), {"_id": 1}):
+        if kept and (await db.quotes.find_one(tenancy.scope({"quote_no": kept}, "quotes", user), {"_id": 1})
+                     or not await _reserve_quote_no(kept, user)):
             raise HTTPException(status_code=409, detail=f"Quotation number {kept} is already used")
         doc["quote_no"] = kept or await _next_quote_no(user)
 

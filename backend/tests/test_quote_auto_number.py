@@ -138,3 +138,21 @@ def test_a_history_load_keeps_the_sheet_number_and_nothing_else_can():
             server.IMPORTED_QUOTE_NO.reset(token)
         assert (await _quote(n=2))["quote_no"] == f"{PREFIX}001"
     run(go())
+
+
+def test_a_history_number_in_this_months_series_is_claimed_so_saves_skip_it():
+    async def go():
+        token = server.IMPORTED_QUOTE_NO.set(f"{PREFIX}005")
+        try:
+            assert (await _quote())["quote_no"] == f"{PREFIX}005"
+        finally:
+            server.IMPORTED_QUOTE_NO.reset(token)
+        assert (await _quote(n=1))["quote_no"] == f"{PREFIX}006"
+        token = server.IMPORTED_QUOTE_NO.set(f"{PREFIX}003")      # below what the counter has handed out
+        try:
+            with pytest.raises(HTTPException) as e:
+                await _quote(n=2)
+            assert e.value.status_code == 409
+        finally:
+            server.IMPORTED_QUOTE_NO.reset(token)
+    run(go())
