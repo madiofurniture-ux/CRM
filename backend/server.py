@@ -74,6 +74,7 @@ import dw_vendor_estimate as dwest
 import dw_price_list as dwpl
 import data_check
 import visitor_lead
+import quote_lead
 import architect_360 as a360
 import visit_types
 import staff_import as si
@@ -1423,6 +1424,8 @@ async def _link(collection: str, doc: dict, user: dict, existing: dict | None = 
         out = await rel.link(db, collection, doc, user, existing)
     except rel.RelationError as e:
         raise HTTPException(status_code=400, detail=str(e) or "These records don't belong together")
+    if collection == "quotes" and existing is None:
+        await _quote_parent_lead(doc, user)           # every quotation sits on a lead (docs/QUOTE_LEADS.md)
     if collection in CONTACT_LOOKUP:
         await _fill_contact_lookup(doc, user, existing)
     return out
@@ -4619,6 +4622,95 @@ async def _shape_quote_reference(doc: dict, existing: dict | None, user: dict) -
         doc["architect_id"], doc["architect_name"] = "", ""
 
 
+# ── Every quotation belongs to a lead (docs/QUOTE_LEADS.md; Salesforce: a Quote sits on an Opportunity) ──
+# A quotation saved without a lead (New Quotation, Store Walk, Quote Builder, Architect Studio, a survey) joins the
+# lead it belongs to: its project's lead, else the customer's open lead in its division (same customer card, else the
+# same number). With none, a lead is made from the quotation's own details, owned by whoever prepared it. Runs inside
+# _link on create, after the customer is resolved. Finding or making the lead takes turns per company, so two quotes
+# saved together for a new customer share one lead.
+_QUOTE_LEAD_LOCKS: dict = {}
+_LEAD_MATCH_FIELDS = {"_id": 0, "id": 1, "customer_id": 1, "phone": 1, "division": 1, "divisions": 1, "stage": 1,
+                      "created_at": 1, "date": 1, "name": 1}
+
+
+async def _leads_for_quote(quote: dict, user: dict) -> list:
+    """The leads that may own this quotation: on its customer card or its number."""
+    ors = []
+    if quote.get("customer_id"):
+        ors.append({"customer_id": quote["customer_id"]})
+    p = rel.single_phone(quote.get("phone"))
+    if p and len(re.sub(r"\D", "", p)) >= 10:
+        ors.append({"phone": {"$regex": re.escape(re.sub(r"\D", "", p)[-10:]) + "$"}})
+    if not ors:
+        return []
+    return await db.leads.find(tenancy.scope({"$or": ors}, "leads", user), _LEAD_MATCH_FIELDS).to_list(500)
+
+
+async def _lead_stages(user: dict) -> tuple:
+    stages, _enforced = await workflow_for("lead", user)
+    return stages, quote_lead.stage_labels(stages)
+
+
+async def _new_lead_for_quote(quote: dict, user: dict, *, stage: str, note: str = "", extra: dict | None = None,
+                              automate: bool = True) -> dict:
+    """Insert the lead made for a quotation (quote_lead.lead_from_quote), linked to its customer and Contact card."""
+    sources = list(((await _picklists(user)).get("lead_sources") or {}).get("values") or [])
+    lead = quote_lead.lead_from_quote(quote, stage=stage, source=quote_lead.source_for(quote, sources), note=note)
+    lead.update(extra or {})
+    lead.update(id=new_id(), created_at=now_iso(), updated_at=now_iso())
+    if lead.get("phone"):
+        try:
+            lead["phone"] = lc.normalize_phone_for_country(lead["phone"], lead.get("phone_country_code") or "+91")
+        except ValueError:
+            pass                                        # kept as the quotation had it
+    try:
+        await _shape_divisions(lead, None, user)
+    except HTTPException:
+        pass                                            # an old free-text division stays as it was
+    await _link("leads", lead, user)
+    stamp_fy(lead, "leads")
+    stamp_closure(lead, "leads")
+    tenancy.stamp(lead, "leads", user)
+    await db.leads.insert_one(dict(lead))
+    lead.pop("_id", None)
+    await record_activity("lead", lead["id"], "create", user, after=lead,
+                          note=f"Made from quotation {quote.get('quote_no') or ''}".strip())
+    if automate:
+        try:
+            await run_stage_automation("leads", None, lead, user, created=True)
+        except Exception:                               # a flow's failure never stops the quotation being saved
+            logging.getLogger(__name__).exception("lead automation after quotation lead")
+    return lead
+
+
+async def _quote_parent_lead(doc: dict, user: dict) -> None:
+    """Set `lead_id` on a new quotation (see the block comment above). A lead named by the screen must exist."""
+    lid = str(doc.get("lead_id") or "").strip()
+    if lid:
+        if not await db.leads.find_one(tenancy.scope({"id": lid}, "leads", user), {"_id": 1}):
+            raise HTTPException(status_code=400, detail="The selected lead doesn't exist")
+        return
+    async with _tenant_turn(_QUOTE_LEAD_LOCKS, user):
+        if doc.get("project_id"):
+            proj = await db.projects.find_one(tenancy.scope({"id": doc["project_id"]}, "projects", user),
+                                              {"_id": 0, "lead_id": 1})
+            if proj and proj.get("lead_id") and await db.leads.find_one(
+                    tenancy.scope({"id": proj["lead_id"]}, "leads", user), {"_id": 1}):
+                doc["lead_id"] = proj["lead_id"]
+                return
+        stages, labels = await _lead_stages(user)
+        hit = quote_lead.pick_lead(doc, await _leads_for_quote(doc, user),
+                                   lambda l: _lead_stage_open(l.get("stage") or "New", stages), open_only=True)
+        if hit:
+            doc["lead_id"] = hit["id"]
+            return
+        lead = await _new_lead_for_quote(doc, user, stage=labels["quoted"])
+        doc["lead_id"] = lead["id"]
+        doc["log"] = [*(doc.get("log") or []),
+                      {"at": now_iso(), "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "note",
+                       "text": "Started without a lead: a lead was made for it from this quotation's details."}]
+
+
 async def normalize_quote_template(doc: dict, existing: dict | None, user: dict) -> None:
     """Instantiates a pre-built template's sections onto a brand-new quote
     (create only — never overwrites sections a user is actively editing),
@@ -4639,6 +4731,13 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
         # line failed with "Quote not found" even though the quote had just been created by that same
         # person. See docs/QUOTATIONS.md "A new quote is prepared by its creator unless given".
         doc["by_user"] = user.get("name", "")
+    if existing is not None and "lead_id" in doc:
+        lid = str(doc.get("lead_id") or "").strip()
+        if not lid:
+            doc.pop("lead_id", None)                    # a blank lead from an edit form never takes the quotation off its lead
+        elif lid != existing.get("lead_id") and not await db.leads.find_one(
+                tenancy.scope({"id": lid}, "leads", user), {"_id": 1}):
+            raise HTTPException(status_code=400, detail="The selected lead doesn't exist")
     _guard_quote_approval(doc, existing)
     await _shape_quote_reference(doc, existing, user)
     if "lost_note" in doc and doc["lost_note"] is not None:
@@ -25505,6 +25604,127 @@ async def admin_data_check_fix(payload: DataCheckFix, user: dict = Depends(requi
          + done["leads_filled_from_walk_ins"] + sum(done["walk_in_links"].values()) + sum(done["contacts"].values()))
     await _audit("data_check_fix", user, f"Data check: {n} change(s) — {done}")
     return {"done": done, "report": await data_check.report(db, user, lead_open)}
+
+
+# ── Quotations with no lead (docs/QUOTE_LEADS.md "Quotations saved before"): admin run, preview first, undo. Each joins
+# its project's / order's / customer's lead, or one lead is made per customer and division (quote_lead.plan). Orders
+# and projects made from those quotations, still without a lead, get it too. Recorded in `quote_lead_runs`. ──
+async def _quote_lead_plan(user: dict) -> tuple:
+    quotes, leads, projects, sales, (stages, labels), (qstages, _qe) = await asyncio.gather(
+        db.quotes.find(tenancy.scope({"lead_id": {"$in": [None, ""]}}, "quotes", user),
+                       {"_id": 0, "id": 1, "quote_no": 1, "customer": 1, "phone": 1, "phone_country_code": 1,
+                        "email": 1, "customer_id": 1, "project_id": 1, "division": 1, "by_user": 1, "date": 1,
+                        "created_at": 1, "stage": 1, "status": 1, "lost_reason": 1, "lost_note": 1, "reference": 1,
+                        "reference_type": 1, "reference_id": 1, "architect_id": 1, "architect_name": 1,
+                        "lead_id": 1}).to_list(100000),
+        db.leads.find(tenancy.scope({}, "leads", user), _LEAD_MATCH_FIELDS).to_list(200000),
+        db.projects.find(tenancy.scope({}, "projects", user), {"_id": 0, "id": 1, "lead_id": 1}).to_list(100000),
+        db.sales.find(tenancy.scope({"quote_id": {"$nin": [None, ""]}}, "sales", user),
+                      {"_id": 0, "id": 1, "quote_id": 1, "lead_id": 1, "project_id": 1}).to_list(100000),
+        _lead_stages(user), workflow_for("quote", user))
+    plan = quote_lead.plan(
+        quotes, leads, projects, sales, is_open=lambda l: _lead_stage_open(l.get("stage") or "New", stages),
+        quote_won=lambda q: lc.quote_status(q, qstages) == "Won",
+        quote_lost=lambda q: lc.quote_status(q, qstages) == "Lost")
+    return plan, {l["id"]: l for l in leads}, labels, sales
+
+
+@api.get("/admin/quote-leads")
+async def quote_leads_preview(user: dict = Depends(require_admin)):
+    """How many quotations have no lead and what the run would do (nothing is written)."""
+    plan, leads, _labels, _sales = await _quote_lead_plan(user)
+    last = await db.quote_lead_runs.find_one(tenancy.scope({"undone": {"$ne": True}}, "quote_lead_runs", user),
+                                             {"_id": 0, "id": 1, "created_at": 1, "count": 1, "made": 1},
+                                             sort=[("created_at", -1)])
+    if last:
+        last["made"] = len(last.get("made") or [])
+    sample = [{"quote_id": l["quote_id"], "lead": (leads.get(l["lead_id"]) or {}).get("name", ""), "why": l["why"]}
+              for l in plan["links"][:100]]
+    return {"quotes": plan["quotes"], "join_existing": len(plan["links"]), "new_leads": len(plan["new"]),
+            "new_quotes": sum(len(n["quote_ids"]) for n in plan["new"]),
+            "by_outcome": {k: sum(1 for n in plan["new"] if n["outcome"] == k) for k in ("open", "won", "lost")},
+            "new": [{"name": n["from_quote"].get("customer") or "", "phone": n["from_quote"].get("phone") or "",
+                     "division": n["from_quote"].get("division") or "", "quotes": len(n["quote_ids"]),
+                     "outcome": n["outcome"]} for n in plan["new"][:100]],
+            "joins": sample, "last_run": last}
+
+
+@api.post("/admin/quote-leads")
+async def quote_leads_apply(user: dict = Depends(require_admin)):
+    """Put every quotation with no lead on one (see the block comment above). Recorded for undo."""
+    run_id = new_id()
+    async with _tenant_turn(_QUOTE_LEAD_LOCKS, user):
+        plan, _leads, labels, sales = await _quote_lead_plan(user)
+        target = {l["quote_id"]: l["lead_id"] for l in plan["links"]}
+        made = []
+        for n in plan["new"]:
+            stage = labels.get(n["outcome"] if n["outcome"] in ("won", "lost") else "quoted") or labels["quoted"]
+            extra = {"made_by_run": run_id, "date": n["date"] or n["from_quote"].get("date", "")}
+            if n["outcome"] == "lost" and n["lost_reason"]:
+                extra.update(lost_reason=n["lost_reason"], lost_note=n["lost_note"])
+            q, more = n["from_quote"], len(n["quote_ids"]) - 1
+            what = f"quotation {q['quote_no']}" if q.get("quote_no") else "a quotation"
+            note = f"Made from {what}{f' and {more} more' if more else ''}, saved before every quotation had a lead."
+            lead = await _new_lead_for_quote(q, user, stage=stage, extra=extra, automate=False, note=note)
+            made.append(lead["id"])
+            target.update({qid: lead["id"] for qid in n["quote_ids"]})
+        for qid, lid in target.items():
+            await db.quotes.update_one(tenancy.scope({"id": qid, "lead_id": {"$in": [None, ""]}}, "quotes", user),
+                                       {"$set": {"lead_id": lid, "lead_by_run": run_id}})
+        sales_set, projects_set = [], []
+        for s in sales:
+            lid = target.get(s.get("quote_id"))
+            if not lid or s.get("lead_id"):
+                continue
+            res = await db.sales.update_one(tenancy.scope({"id": s["id"], "lead_id": {"$in": [None, ""]}}, "sales", user),
+                                            {"$set": {"lead_id": lid}})
+            if res.modified_count:
+                sales_set.append(s["id"])
+            if s.get("project_id"):
+                res = await db.projects.update_one(
+                    tenancy.scope({"id": s["project_id"], "lead_id": {"$in": [None, ""]}}, "projects", user),
+                    {"$set": {"lead_id": lid}})
+                if res.modified_count:
+                    projects_set.append(s["project_id"])
+        await db.quote_lead_runs.insert_one(tenancy.stamp(
+            {"id": run_id, "created_at": now_iso(), "by": user.get("name", ""), "count": len(target), "made": made,
+             "quotes": list(target), "sales": sales_set, "projects": projects_set, "undone": False},
+            "quote_lead_runs", user))
+    await _audit("quote_leads", user, f"Quotations put on a lead: {len(target)} ({len(made)} lead(s) made)")
+    return {"quotes": len(target), "made": len(made), "joined": len(plan["links"]), "sales": len(sales_set),
+            "projects": len(projects_set), "run_id": run_id}
+
+
+@api.post("/admin/quote-leads/undo")
+async def quote_leads_undo(user: dict = Depends(require_admin)):
+    """Take back the last run: its quotations, orders and projects come off the lead it gave them, and the leads it
+    made are removed unless something else has been put on them since."""
+    async with _tenant_turn(_QUOTE_LEAD_LOCKS, user):
+        run = await db.quote_lead_runs.find_one(tenancy.scope({"undone": {"$ne": True}}, "quote_lead_runs", user),
+                                                {"_id": 0}, sort=[("created_at", -1)])
+        if not run:
+            raise HTTPException(status_code=404, detail="No run to undo")
+        qs = await db.quotes.update_many(tenancy.scope({"id": {"$in": run.get("quotes") or []}, "lead_by_run": run["id"]},
+                                                       "quotes", user),
+                                         {"$set": {"lead_id": ""}, "$unset": {"lead_by_run": ""}})
+        made = run.get("made") or []
+        await db.sales.update_many(tenancy.scope({"id": {"$in": run.get("sales") or []}, "lead_id": {"$in": made}},
+                                                 "sales", user), {"$set": {"lead_id": ""}})
+        await db.projects.update_many(tenancy.scope({"id": {"$in": run.get("projects") or []}, "lead_id": {"$in": made}},
+                                                    "projects", user), {"$set": {"lead_id": ""}})
+        kept = []
+        for lid in made:
+            used = await db.quotes.find_one(tenancy.scope({"lead_id": lid}, "quotes", user), {"_id": 1})
+            used = used or await db.sales.find_one(tenancy.scope({"lead_id": lid}, "sales", user), {"_id": 1})
+            used = used or await db.projects.find_one(tenancy.scope({"lead_id": lid}, "projects", user), {"_id": 1})
+            if used:
+                kept.append(lid)
+                continue
+            await db.leads.delete_one(tenancy.scope({"id": lid, "made_by_run": run["id"]}, "leads", user))
+        await db.quote_lead_runs.update_one(tenancy.scope({"id": run["id"]}, "quote_lead_runs", user),
+                                            {"$set": {"undone": True, "undone_at": now_iso(), "kept": kept}})
+    await _audit("quote_leads_undo", user, f"Undid quotation-lead run {run['id']}")
+    return {"restored": qs.modified_count, "removed": len(made) - len(kept), "kept": len(kept)}
 
 
 # ── Staff import: the Employee Data sheet -> staff profiles and Roles (staff_import.py, docs/STAFF_IMPORT.md) ──

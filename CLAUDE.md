@@ -479,6 +479,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   block on leads: an OPEN lead on the same number sharing a division answers 409 `open_lead_exists` until sent with
   `confirm_new_lead` (`_alert_open_lead`, `_open_leads_by_phone`; screens `OpenLeadDialog`). Walk-in / call / WhatsApp
   conversions join only an open lead. Customer page "New lead" (`/leads?new=1&customer_id=`), lead page "Customer's other leads".
+- Every quotation belongs to a lead (`docs/QUOTE_LEADS.md`, Salesforce Quote → Opportunity): a quotation saved without `lead_id` joins its
+  project's lead or the customer's open lead in its division, else one is made from it (`_quote_parent_lead` in `_link` on create,
+  `quote_lead.py`; origin `quotation`); older ones by the admin run Data check → Quotations with no lead (`/admin/quote-leads`, undo, `quote_lead_runs`).
 - Walk-ins wanting several divisions (`docs/VISITOR_DIVISIONS.md`): visitors and leads carry `divisions` (all wanted,
   in order) + `division` (= the first, main), kept together by `_shape_divisions`; `DivisionPicker` on both forms;
   conversion makes one lead with all of them (an existing lead gains new ones); filters/analytics match any of them.

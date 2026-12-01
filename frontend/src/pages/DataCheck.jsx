@@ -65,6 +65,7 @@ export default function DataCheck() {
                 ) : null}
               </div>
             )}
+            <QuoteLeadsTool />
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               <Stat label="Leads with a customer card" value={`${s.leads.with_customer} / ${s.leads.total}`}
                 sub={[s.leads.linkable_now ? `${s.leads.linkable_now} can be linked now` : "all linkable ones are linked",
@@ -174,6 +175,63 @@ export default function DataCheck() {
         )}
       </div>
     </>
+  );
+}
+
+/** Quotations saved without a lead (docs/QUOTE_LEADS.md): each joins its project's / order's / customer's lead, or a
+ * lead is made per customer and division. New quotations get theirs on save; this ties up the older ones. Preview,
+ * run, undo. */
+function QuoteLeadsTool() {
+  const [preview, setPreview] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const call = async (fn) => {
+    setBusy(true);
+    try { await fn(); }
+    catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't do that"); }
+    finally { setBusy(false); }
+  };
+  const look = () => call(async () => setPreview((await api.get("/admin/quote-leads", { skipCache: true })).data));
+  const apply = () => call(async () => {
+    const { data } = await api.post("/admin/quote-leads", {}, { timeout: 300000 });
+    toast.success(`${data.quotes} quotation${data.quotes === 1 ? "" : "s"} put on a lead, ${data.made} lead${data.made === 1 ? "" : "s"} made`);
+    setPreview((await api.get("/admin/quote-leads", { skipCache: true })).data);
+  });
+  const undo = () => call(async () => {
+    const { data } = await api.post("/admin/quote-leads/undo");
+    toast.success(`Took back ${data.restored} quotation${data.restored === 1 ? "" : "s"}, removed ${data.removed} lead${data.removed === 1 ? "" : "s"}`);
+    setPreview((await api.get("/admin/quote-leads", { skipCache: true })).data);
+  });
+  const o = preview?.by_outcome || {};
+  return (
+    <section className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-4 text-sm space-y-2" data-testid="quote-leads-tool">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="font-heading font-semibold text-sm">Quotations with no lead</h2>
+          <p className="text-xs text-[var(--ink-3)]">Every quotation now sits on a lead (the enquiry), as a Salesforce quote sits on its opportunity. New ones get it when saved; this ties up the ones saved before.</p>
+        </div>
+        {!preview && <button type="button" className="btn-ghost text-sm" onClick={look} disabled={busy} data-testid="quote-leads-preview">{busy ? "Checking…" : "Check"}</button>}
+      </div>
+      {preview && (
+        <>
+          <p data-testid="quote-leads-summary">
+            {preview.quotes ? <><b>{preview.quotes}</b> quotation{preview.quotes === 1 ? "" : "s"} with no lead: <b>{preview.join_existing}</b> join
+              the lead they belong to (their project's, order's or customer's), <b>{preview.new_quotes}</b> get <b>{preview.new_leads}</b> new
+              lead{preview.new_leads === 1 ? "" : "s"}, one per customer and division ({o.open || 0} open at Quoted, {o.won || 0} won, {o.lost || 0} lost).
+              Orders and projects made from them get the lead too.</> : "Every quotation is on a lead."}
+          </p>
+          {preview.new?.length > 0 && (
+            <p className="text-xs text-[var(--ink-3)]">
+              New leads: {preview.new.slice(0, 12).map((n) => `${n.name || "(no name)"}${n.division ? ` · ${n.division}` : ""}${n.quotes > 1 ? ` (${n.quotes} quotations)` : ""}`).join("; ")}{preview.new.length > 12 ? "…" : ""}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn-primary text-sm disabled:opacity-50" onClick={apply} disabled={busy || !preview.quotes} data-testid="quote-leads-apply">{busy ? "Working…" : "Put them on leads"}</button>
+            {preview.last_run && <button type="button" className="btn-ghost text-sm" onClick={undo} disabled={busy} data-testid="quote-leads-undo">Undo last run ({preview.last_run.count})</button>}
+            <button type="button" className="btn-ghost text-sm" onClick={() => setPreview(null)}>Close</button>
+          </div>
+        </>
+      )}
+    </section>
   );
 }
 
