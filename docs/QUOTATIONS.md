@@ -289,7 +289,7 @@ nobody types or changes it:
 - Every way a quotation is made (Quotations form, Pipeline, Quote Builder, Store Walk, lead / survey conversion,
   Architect Studio, the API) goes through `normalize_quote_template`, which numbers it last, after every check, with
   `server._next_quote_no`. A number sent with a new quotation is ignored.
-- Concurrency: a per-company counter in `record_counters` (key `quote_no:AF`, unique on tenant + key) moved on
+- Concurrency: a per-company counter in `record_counters` (key `quote_no:<PREFIX>`, e.g. `quote_no:AF`, unique on tenant + key) moved on
   with one atomic `$inc`, so two quotations saved at the same moment never share a number. Before each step the
   counter is raised (`$max`) to the running number already reached (`lc.quote_no_top`: the highest NNN of the latest
   month that has AF-YYMM-NNN quotations; older months / years are history), so quotations loaded from history or
@@ -301,6 +301,12 @@ nobody types or changes it:
   History keeps its sheet numbers through Admin → Go-live Data and `tools/import_af_sheet_log.py` (which sets the
   server-side `IMPORTED_QUOTE_NO`; nothing a request carries can). A kept number of the current month claims its
   place in the counter (`_reserve_quote_no`), and one the counter already passed is refused.
+- Each company has its own prefix (2026-12-02, jags): MADIO `AF`, Lucente Kitchens `LK`
+  (`lc.QUOTE_NO_PREFIX_DEFAULTS`), any other company the first two letters of its tenant id. An admin can change it in
+  Master Data → Quotations (`quote_settings.quote_no_prefix`, 1-6 letters / digits starting with a letter;
+  `server._quote_series`), like a Salesforce Auto Number display format. Each prefix keeps its own running number
+  (counter key `quote_no:<PREFIX>`, scan of that prefix's numbers only); saved quotations keep the numbers they have,
+  so Lucente's older AF quotations stay as they are and its LK series starts at 001.
 - Tests: `tests/test_quote_auto_number.py`.
 
 ## Revisions

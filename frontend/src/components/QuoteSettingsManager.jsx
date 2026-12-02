@@ -8,6 +8,7 @@ import { useAuth } from "@/context/AuthContext";
 /** Master Data → Quotations: the markup that turns a manufacturer's rate
  * into the customer rate and the one vendor catalogue prices are imported at
  * (only people who can see landing prices see them),
+ * the quotation number prefix (each company its own, e.g. AF / LK),
  * the aluminium rate new Doors & Windows quotations print, and the D&W
  * typology library (name, pattern, diagram) every line picks from. */
 export default function QuoteSettingsManager() {
@@ -89,6 +90,17 @@ export default function QuoteSettingsManager() {
                    className={`${field} w-28 text-right`} data-testid="quote-aluminium-rate" />
             {isAdmin && <button type="button" className="btn-ghost text-sm" disabled={saving === "Aluminium rate"}
                                 onClick={() => save({ aluminium_rate: document.getElementById("alu-rate")?.value || "" }, "Aluminium rate")}>Save</button>}
+          </div>
+        </div>
+        <div className="space-y-2">
+          <div className="text-sm font-medium">Quotation number prefix</div>
+          <p className="text-xs text-[var(--ink-3)]">New quotations are numbered {st.quote_no_prefix || "AF"}-YYMM-NNN when saved. Each prefix keeps its own running number; saved quotations keep theirs.</p>
+          <div className="flex gap-2">
+            <input defaultValue={st.quote_no_prefix} disabled={!isAdmin} id="quote-no-prefix" maxLength={6} placeholder="e.g. AF"
+                   className={`${field} w-28 uppercase`} data-testid="quote-no-prefix" />
+            {isAdmin && <button type="button" className="btn-ghost text-sm" disabled={saving === "Quotation number prefix"}
+                                data-testid="quote-no-prefix-save"
+                                onClick={() => save({ quote_no_prefix: document.getElementById("quote-no-prefix")?.value || "" }, "Quotation number prefix")}>Save</button>}
           </div>
         </div>
         <div className="space-y-2">
