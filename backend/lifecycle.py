@@ -326,28 +326,50 @@ def _max_suffix(items: Iterable[dict], field: str, prefix: str) -> int:
     return top
 
 
-def quote_no_prefix(when: Optional[date] = None) -> str:
+# Each company numbers its quotations in its own series: MADIO "AF" (AF-2612-232), Lucente Kitchens "LK". An admin
+# can change it (Master Data → Quotations, settings quote_settings.quote_no_prefix); each prefix keeps its own
+# running number. A company with no saved prefix and none below takes the first two letters of its tenant id.
+QUOTE_NO_PREFIX_DEFAULTS = {"madio": "AF", "lucente": "LK"}
+_QUOTE_SERIES = re.compile(r"^[A-Z][A-Z0-9]{0,5}$")
+
+
+def clean_quote_series(text: Any) -> Optional[str]:
+    """"LK" for " lk "; None for anything that can't head a quotation number (1-6 letters / digits, a letter first)."""
+    s = re.sub(r"[\s-]+", "", str(text or "")).upper()
+    return s if _QUOTE_SERIES.match(s) else None
+
+
+def default_quote_series(tenant_id: Any) -> str:
+    tid = str(tenant_id or "").strip().lower()
+    if tid in QUOTE_NO_PREFIX_DEFAULTS:
+        return QUOTE_NO_PREFIX_DEFAULTS[tid]
+    return re.sub(r"[^A-Za-z]", "", tid)[:2].upper() or "Q"
+
+
+def quote_no_prefix(when: Optional[date] = None, series: str = "AF") -> str:
     """"AF-YYMM-": the month a quotation is numbered in (IST). The running number after it does not restart."""
-    return f"AF-{yymm(when)}-"
+    return f"{series}-{yymm(when)}-"
 
 
-_QUOTE_NO = re.compile(r"^\s*AF-(\d{4})-0*(\d{1,6})\s*$")
+def _quote_no_re(series: str):
+    return re.compile(r"^\s*" + re.escape(series) + r"-(\d{4})-0*(\d{1,6})\s*$")
 
 
-def parse_quote_no(no: Any) -> Optional[tuple[str, int]]:
-    """("2611", 231) for "AF-2611-231"; None for anything outside the AF-YYMM-NNN series (sheet numbers like AF-ZZ-001)."""
-    m = _QUOTE_NO.match(str(no or ""))
+def parse_quote_no(no: Any, series: str = "AF") -> Optional[tuple[str, int]]:
+    """("2611", 231) for "AF-2611-231"; None for anything outside the series' PREFIX-YYMM-NNN numbers (sheet numbers
+    like AF-ZZ-001, another prefix's numbers)."""
+    m = _quote_no_re(series).match(str(no or ""))
     return (m.group(1), int(m.group(2))) if m else None
 
 
-def quote_no_top(quotes: Iterable[dict], when: Optional[date] = None) -> int:
+def quote_no_top(quotes: Iterable[dict], when: Optional[date] = None, series: str = "AF") -> int:
     """The running number the series has reached: the highest NNN in the latest month (up to `when`) that has
-    AF-YYMM-NNN quotations. One sequence that carries on across months (AF-2611-231 is followed by AF-2612-232);
-    numbers from older months / years are history and don't count."""
+    PREFIX-YYMM-NNN quotations. One sequence that carries on across months (AF-2611-231 is followed by AF-2612-232);
+    numbers from older months / years, and other prefixes' numbers, don't count."""
     now = yymm(when)
     best_month, top = "", 0
     for q in quotes:
-        p = parse_quote_no(q.get("quote_no"))
+        p = parse_quote_no(q.get("quote_no"), series)
         if not p or p[0] > now:
             continue
         if p[0] > best_month:
@@ -361,11 +383,11 @@ def format_quote_no(prefix: str, seq: int) -> str:
     return f"{prefix}{int(seq):03d}"
 
 
-def next_quote_no(quotes: Iterable[dict], when: Optional[date] = None) -> str:
-    """AF-YYMM-NNN: this month's YYMM and the next running number (AF-2611-231 -> AF-2612-232). A pure helper:
+def next_quote_no(quotes: Iterable[dict], when: Optional[date] = None, series: str = "AF") -> str:
+    """PREFIX-YYMM-NNN: this month's YYMM and the next running number (AF-2611-231 -> AF-2612-232). A pure helper:
     saves get their number from server._next_quote_no, which hands each one out once even when two people save at
     the same moment (docs/QUOTATIONS.md "Quotation numbers")."""
-    return format_quote_no(quote_no_prefix(when), quote_no_top(quotes, when) + 1)
+    return format_quote_no(quote_no_prefix(when, series), quote_no_top(quotes, when, series) + 1)
 
 
 def sale_payment_state(value: Any, paid: Any) -> tuple[float, str]:

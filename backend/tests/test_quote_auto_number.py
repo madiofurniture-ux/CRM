@@ -2,7 +2,8 @@
 
 The server gives every new quotation the next number of the month's series (AF-YYMM-NNN, IST) on save, whatever
 the form or an API call sends; a saved number can't be changed; two saves at the same moment never share a number;
-the running number carries on across months from the latest one already used (AF-2611-231 -> AF-2612-232). docs/QUOTATIONS.md
+the running number carries on across months from the latest one already used (AF-2611-231 -> AF-2612-232);
+each company has its own prefix (MADIO AF, Lucente LK, set in Master Data → Quotations) with its own running number. docs/QUOTATIONS.md
 "Quotation numbers".
 """
 import asyncio
@@ -20,8 +21,8 @@ import lifecycle as lc  # noqa: E402
 import server  # noqa: E402
 from models import LeadCreate, QuoteCreate  # noqa: E402
 
-ADMIN = {"id": "u1", "tenant_id": "acme", "name": "Admin", "role": "admin", "username": "admin"}
-OTHER = {"id": "u9", "tenant_id": "globex", "name": "Globex", "role": "admin", "username": "g"}
+ADMIN = {"id": "u1", "tenant_id": "madio", "name": "Admin", "role": "admin", "username": "admin"}
+OTHER = {"id": "u9", "tenant_id": "lucente", "name": "Lucente", "role": "admin", "username": "g"}
 TODAY = date.today().isoformat()
 PREFIX = lc.quote_no_prefix()
 
@@ -95,12 +96,12 @@ def test_the_series_carries_on_from_the_latest_number_across_months():
     async def go():
         # Numbers already in the book: last month's running number is 231; older years are history.
         for i, no in enumerate(("AF-2611-229", "AF-2611-231", "AF-2610-182", "AF-2501-950", "AF-ZZ-001")):
-            await server.db.quotes.insert_one({"id": f"old{i}", "tenant_id": "acme", "quote_no": no,
+            await server.db.quotes.insert_one({"id": f"old{i}", "tenant_id": "madio", "quote_no": no,
                                                "customer": "History", "date": TODAY})
         assert await server._next_quote_no(ADMIN, date(2026, 12, 2)) == "AF-2612-232"
         assert await server._next_quote_no(ADMIN, date(2026, 12, 2)) == "AF-2612-233"
         assert await server._next_quote_no(ADMIN, date(2027, 1, 1)) == "AF-2701-234"     # a new month: no restart
-        assert await server._next_quote_no(OTHER, date(2026, 12, 2)) == "AF-2612-001"    # another company: its own
+        assert await server._next_quote_no(OTHER, date(2026, 12, 2)) == "LK-2612-001"    # Lucente: its own series
     run(go())
     book = [{"quote_no": "AF-2611-231"}, {"quote_no": "AF-2611-230"}, {"quote_no": "AF-2501-950"}]
     assert lc.next_quote_no(book, date(2026, 12, 2)) == "AF-2612-232"
@@ -110,7 +111,7 @@ def test_the_series_carries_on_from_the_latest_number_across_months():
 
 def test_a_saved_quotation_continues_the_running_number():
     async def go():
-        await server.db.quotes.insert_one({"id": "old", "tenant_id": "acme", "quote_no": "AF-2611-231",
+        await server.db.quotes.insert_one({"id": "old", "tenant_id": "madio", "quote_no": "AF-2611-231",
                                            "customer": "History", "date": TODAY})
         a = await _quote()
         assert a["quote_no"] == f"{PREFIX}232"
@@ -165,3 +166,50 @@ def test_a_history_number_in_this_months_series_is_claimed_so_saves_skip_it():
             server.IMPORTED_QUOTE_NO.reset(token)
         assert (await _quote(n=4))["quote_no"] == f"{PREFIX}007"
     run(go())
+
+
+get_settings = _route("/api/quote-settings", "GET")
+put_settings = _route("/api/quote-settings", "PUT")
+
+
+def test_each_company_numbers_in_its_own_prefix():
+    async def go():
+        await server.db.quotes.insert_one({"id": "old", "tenant_id": "madio", "quote_no": "AF-2611-231",
+                                           "customer": "History", "date": TODAY})
+        await server.db.quotes.insert_one({"id": "lk-af", "tenant_id": "lucente", "quote_no": "AF-2611-040",
+                                           "customer": "Lucente history", "date": TODAY})
+        assert (await _quote())["quote_no"] == f"{PREFIX}232"
+        assert (await _quote(user=OTHER))["quote_no"] == f"LK-{lc.yymm()}-001"      # its AF quote stays history
+        assert (await _quote(user=OTHER, n=1))["quote_no"] == f"LK-{lc.yymm()}-002"
+        assert (await _quote(n=2))["quote_no"] == f"{PREFIX}233"
+        acme = {"id": "u5", "tenant_id": "acme", "name": "A", "role": "admin", "username": "a"}
+        assert (await _quote(user=acme))["quote_no"] == f"AC-{lc.yymm()}-001"         # a new company: its initials
+        assert (await get_settings(user=OTHER))["quote_no_prefix"] == "LK"
+    run(go())
+
+
+def test_an_admin_can_change_the_prefix_and_each_prefix_keeps_its_count():
+    async def go():
+        a = await _quote()
+        out = await put_settings({"quote_no_prefix": " mq "}, user=ADMIN)
+        assert out["quote_no_prefix"] == "MQ"
+        assert (await _quote(n=1))["quote_no"] == f"MQ-{lc.yymm()}-001"
+        assert (await _quote(n=2))["quote_no"] == f"MQ-{lc.yymm()}-002"
+        await put_settings({"quote_no_prefix": "AF"}, user=ADMIN)
+        assert (await _quote(n=3))["quote_no"] == f"{PREFIX}002" and a["quote_no"] == f"{PREFIX}001"
+        for bad in ("", "1AB", "TOOLONGX", "A/B"):
+            with pytest.raises(HTTPException) as e:
+                await put_settings({"quote_no_prefix": bad}, user=ADMIN)
+            assert e.value.status_code == 400
+        assert (await get_settings(user=OTHER))["quote_no_prefix"] == "LK"      # one company's change is its own
+    run(go())
+
+
+def test_prefix_helpers():
+    assert lc.clean_quote_series(" lk ") == "LK" and lc.clean_quote_series("a-f") == "AF"
+    assert lc.clean_quote_series("9X") is None and lc.clean_quote_series("") is None
+    assert lc.default_quote_series("madio") == "AF" and lc.default_quote_series("lucente") == "LK"
+    assert lc.default_quote_series("t1") == "T" and lc.default_quote_series("") == "Q"
+    book = [{"quote_no": "LK-2611-007"}, {"quote_no": "AF-2611-231"}]
+    assert lc.next_quote_no(book, date(2026, 12, 2), "LK") == "LK-2612-008"
+    assert lc.next_quote_no(book, date(2026, 12, 2)) == "AF-2612-232"

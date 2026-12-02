@@ -4649,11 +4649,16 @@ IMPORTED_QUOTE_NO: contextvars.ContextVar = contextvars.ContextVar("imported_quo
 QUOTE_NO_READ_ONLY = "The quotation number is given by the system when the quotation is saved and can't be changed"
 
 
-_QUOTE_NO_KEY = "quote_no:AF"       # record_counters key of the company's running quotation number
+async def _quote_series(user: dict) -> str:
+    """The company's quotation prefix: the one saved in Master Data → Quotations, else its default (MADIO "AF",
+    Lucente Kitchens "LK"; lc.default_quote_series)."""
+    saved = await db.settings.find_one(tenancy.scope({"key": "quote_settings"}, "settings", user),
+                                       {"_id": 0, "quote_no_prefix": 1}) or {}
+    return lc.clean_quote_series(saved.get("quote_no_prefix")) or lc.default_quote_series(tenancy.tenant_of(user))
 
 
-async def _quote_counter_step(user: dict, update: dict, document) -> dict | None:
-    key = tenancy.scope({"key": _QUOTE_NO_KEY}, "record_counters", user)
+async def _quote_counter_step(user: dict, series: str, update: dict, document) -> dict | None:
+    key = tenancy.scope({"key": f"quote_no:{series}"}, "record_counters", user)
     for attempt in range(3):
         try:
             return await db.record_counters.find_one_and_update(key, update, upsert=True, return_document=document)
@@ -4664,30 +4669,35 @@ async def _quote_counter_step(user: dict, update: dict, document) -> dict | None
 
 
 async def _next_quote_no(user: dict, when=None) -> str:
-    """The next quotation number, AF-YYMM-NNN: this month (IST) and the company's running number, which carries on
-    across months (AF-2611-231 -> AF-2612-232) and is handed out once.
+    """The next quotation number, PREFIX-YYMM-NNN: the company's prefix (MADIO AF, Lucente LK; `_quote_series`),
+    this month (IST) and the prefix's running number, which carries on across months (AF-2611-231 -> AF-2612-232)
+    and is handed out once.
 
-    Salesforce Auto Number: a per-company counter (`record_counters`, key "quote_no:AF") moved on with one atomic
-    $inc, so two quotations saved at the same moment — even by two server processes — never share a number. Before
-    moving it on, the counter is raised to the running number the quotations already reached (the latest month's
-    highest, `lc.quote_no_top`), so numbers loaded by the go-live import or given by older code are never repeated.
-    A save refused later may leave a gap, as in Salesforce. docs/QUOTATIONS.md "Quotation numbers"."""
-    used = await db.quotes.find(tenancy.scope({"quote_no": {"$regex": r"^\s*AF-\d{4}-"}}, "quotes", user),
-                                {"_id": 0, "quote_no": 1}).to_list(None)
-    await _quote_counter_step(user, {"$max": {"seq": lc.quote_no_top(used, when)}}, ReturnDocument.AFTER)
-    row = await _quote_counter_step(user, {"$inc": {"seq": 1}}, ReturnDocument.AFTER)
-    return lc.format_quote_no(lc.quote_no_prefix(when), row["seq"])
+    Salesforce Auto Number: a per-company, per-prefix counter (`record_counters`, key "quote_no:<PREFIX>") moved on
+    with one atomic $inc, so two quotations saved at the same moment — even by two server processes — never share a
+    number. Before moving it on, the counter is raised to the running number the company's quotations already reached
+    in that prefix (the latest month's highest, `lc.quote_no_top`), so numbers loaded by the go-live import or given
+    by older code are never repeated. A save refused later may leave a gap, as in Salesforce. docs/QUOTATIONS.md
+    "Quotation numbers"."""
+    series = await _quote_series(user)
+    used = await db.quotes.find(tenancy.scope({"quote_no": {"$regex": r"^\s*" + re.escape(series) + r"-\d{4}-"}},
+                                              "quotes", user), {"_id": 0, "quote_no": 1}).to_list(None)
+    await _quote_counter_step(user, series, {"$max": {"seq": lc.quote_no_top(used, when, series)}},
+                              ReturnDocument.AFTER)
+    row = await _quote_counter_step(user, series, {"$inc": {"seq": 1}}, ReturnDocument.AFTER)
+    return lc.format_quote_no(lc.quote_no_prefix(when, series), row["seq"])
 
 
 async def _reserve_quote_no(no: str, user: dict) -> bool:
-    """A history load keeping a number of this month's series (AF-YYMM-NNN, YYMM = now) claims it in the running
+    """A history load keeping a number of this month's series (PREFIX-YYMM-NNN, YYMM = now) claims it in the running
     counter with one atomic write, so a save running alongside can't be given the same number. False when the
     counter had already reached it (it may have been handed out). Older months and other numbers need no claim:
     saves only ever make this month's."""
-    p = lc.parse_quote_no(no)
+    series = await _quote_series(user)
+    p = lc.parse_quote_no(no, series)
     if not p or p[0] != lc.yymm():
         return True
-    before = await _quote_counter_step(user, {"$max": {"seq": p[1]}}, ReturnDocument.BEFORE)
+    before = await _quote_counter_step(user, series, {"$max": {"seq": p[1]}}, ReturnDocument.BEFORE)
     return int((before or {}).get("seq") or 0) < p[1]
 
 
@@ -16909,7 +16919,8 @@ async def _quote_settings(user: dict) -> dict:
     limit = saved.get("line_discount_limit")
     return {"markup": dict(saved.get("markup") or {}), "catalogue_markup": dict(saved.get("catalogue_markup") or {}),
             "typologies": list(typologies), "aluminium_rate": str(saved.get("aluminium_rate") or ""),
-            "line_discount_limit": lc.money(limit) if limit is not None else DEFAULT_LINE_DISCOUNT_LIMIT}
+            "line_discount_limit": lc.money(limit) if limit is not None else DEFAULT_LINE_DISCOUNT_LIMIT,
+            "quote_no_prefix": lc.clean_quote_series(saved.get("quote_no_prefix")) or lc.default_quote_series(tid)}
 
 
 # A quotation line discounted by more than this % of its list price needs an admin's sign-off (Master Data →
@@ -20308,7 +20319,7 @@ async def get_quote_settings(user: dict = Depends(get_current_user)):
     markup only for people who can see landing prices."""
     st = await _quote_settings(user)
     out = {"typologies": st["typologies"], "aluminium_rate": st["aluminium_rate"],
-           "line_discount_limit": st["line_discount_limit"]}
+           "line_discount_limit": st["line_discount_limit"], "quote_no_prefix": st["quote_no_prefix"]}
     if _can_see_cost_prices(user):
         for field in ("markup", "catalogue_markup"):
             out[field] = {div: quotation_templates.division_preset(tenancy.tenant_of(user), div, st).get(field) or 0
@@ -20370,6 +20381,14 @@ async def put_quote_settings(payload: dict, user: dict = Depends(require_admin))
         if not 0 <= limit <= 100:
             raise HTTPException(status_code=400, detail="The line discount limit is a % between 0 and 100")
         upd["line_discount_limit"] = round(limit, 2)
+    if "quote_no_prefix" in (payload or {}):
+        # Salesforce Auto Number display format: new quotations are numbered in the new prefix (its own running
+        # number); saved quotations keep theirs.
+        series = lc.clean_quote_series(payload.get("quote_no_prefix"))
+        if not series:
+            raise HTTPException(status_code=400, detail="The quotation number prefix is 1 to 6 letters or digits, "
+                                                        "starting with a letter (e.g. AF)")
+        upd["quote_no_prefix"] = series
     if "typologies" in (payload or {}):
         rows, seen = [], set()
         for t in (payload.get("typologies") or [])[:MAX_TYPOLOGIES + 1]:

@@ -353,6 +353,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `server._next_quote_no`: YYMM = this month, NNN one running number across months (AF-2611-231 -> AF-2612-232;
   per-company atomic counter `record_counters` key `quote_no:AF`, raised to the latest month's highest used number);
   never typed (a sent number is ignored on create, a changed one refused on edit); history loads keep theirs.
+  Prefix per company (MADIO AF, Lucente LK, else tenant initials; admin edits `quote_settings.quote_no_prefix` in
+  Master Data → Quotations), one counter per prefix (`quote_no:<PREFIX>`).
 - Quote versions (`docs/QUOTATIONS.md` "Versions and saved PDFs"): `?version=N` on the PDF / Excel routes; Revise keeps the outgoing
   version's PDF and conversion keeps the final one in Documents (`_keep_quote_pdf`, `quote_version` / `quote_pdf`); `POST /quotes/{id}/final-pdf`.
 - Payroll reads attendance like the muster (`docs/ATTENDANCE.md` "Attendance and salary", `api_hr._attendance_breakdown`): kiosk
