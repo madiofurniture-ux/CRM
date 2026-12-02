@@ -30,6 +30,7 @@ import useStockCheck, { toOrderNames } from "@/lib/useStockCheck";
 import ProductGallery from "@/components/ProductGallery";
 import useColumnFilters from "@/hooks/useColumnFilters";
 import { useWhyLost } from "@/components/LostReasonDialog";
+import StaffPicker from "@/components/StaffPicker";
 
 // Fallback only: the live list is the tenant's quotation workflow (Admin → Workflows).
 const DEFAULT_STAGES = ["New", "Qualified", "Quoted", "Negotiation", "Won", "Lost"];
@@ -560,6 +561,12 @@ export default function Quotes() {
                   <ReferencePicker id="quote-form-reference" testId="quote-form-reference"
                                    value={{ reference: form.reference || "", reference_type: form.reference_type || "", reference_id: form.reference_id || "" }}
                                    onChange={(r) => setForm((f) => ({ ...f, ...r }))} />
+                </div>
+                <div>
+                  {/* Owner (Salesforce: a lookup to a User). Blank on a new quotation = the person saving it. */}
+                  <label className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">Prepared by</label>
+                  <StaffPicker value={form.by_user || ""} onChange={(name) => setForm((f) => ({ ...f, by_user: name }))}
+                               placeholder={editing ? "Pick a team member…" : "You (pick to change)"} testId="quote-form-by-user" />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">GST %</label>

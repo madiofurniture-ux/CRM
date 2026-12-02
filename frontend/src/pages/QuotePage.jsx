@@ -19,6 +19,7 @@ import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import ContactRolesCard from "@/components/record/ContactRolesCard";
+import ChangeOwnerDialog from "@/components/quotes/ChangeOwnerDialog";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, fmtDateTime, inrFull } from "@/lib/format";
 import { toast } from "sonner";
@@ -74,6 +75,7 @@ export default function QuotePage() {
   const [filesKey, setFilesKey] = useState(0);
   const [composing, setComposing] = useState(false);
   const [sentKey, setSentKey] = useState(0);
+  const [changingOwner, setChangingOwner] = useState(false);
   const canEdit = canDo("quotes", "edit");
   const isAdmin = user?.role === "admin";
   // Convert to sale: an admin, or a Role / permission set with "Convert quotations to sales" (the Sales Manager).
@@ -146,7 +148,7 @@ export default function QuotePage() {
       { label: "Valid until", value: q.valid_until
         ? <span className={q.expired ? "text-[var(--color-danger)] font-semibold" : ""}>{fmtDate(q.valid_until)}{q.expired ? " (expired)" : ""}</span> : "",
         testid: "quote-hl-valid" },
-      { label: "Owner", value: q.by_user },
+      { label: "Prepared by", value: q.by_user, testid: "quote-hl-owner" },
       { label: "Version", value: `v${q.version || 1}` },
       q.next_follow_up && { label: "Next follow-up", value: fmtDate(q.next_follow_up) },
     ];
@@ -164,6 +166,7 @@ export default function QuotePage() {
     <>
       <button type="button" className="lx-btn" onClick={() => setComposing(true)} data-testid="quote-whatsapp"><MessageCircle size={14} /> WhatsApp</button>
       <button type="button" className="lx-btn" onClick={() => setExporting(q.version || 1)} data-testid="quote-page-pdf"><FileDown size={14} /> Preview / Export</button>
+      {canEdit && <button type="button" className="lx-btn" onClick={() => setChangingOwner(true)} data-testid="quote-page-change-owner"><UserRound size={14} /> Change owner</button>}
       {canEdit && <Link to={quoteEditPath(q)} className="lx-btn" data-testid="quote-page-edit"><Pencil size={14} /> Edit lines</Link>}
       {canEdit && !(q.sections || []).length && <button type="button" className="lx-btn" disabled={busy} onClick={revise} data-testid="quote-page-revise"><GitBranch size={14} /> Revise</button>}
       {sale
@@ -235,7 +238,12 @@ export default function QuotePage() {
             { label: "Stage", value: q.stage },
             { label: "Status", value: q.derived_status },
             { label: divisionLabel || "Division", value: q.division },
-            { label: "Owner", value: q.by_user },
+            { label: "Prepared by", value: (
+              <span data-testid="quote-details-owner">
+                {q.by_user || "—"}
+                {canEdit && <> · <button type="button" className="text-[var(--color-primary)] hover:underline" onClick={() => setChangingOwner(true)}
+                                         data-testid="quote-details-change-owner">Change</button></>}
+              </span>) },
             { label: "Valid until", value: fmtDate(q.valid_until) },
             { label: "Confidence", value: q.confidence_level },
             { label: "Next follow-up", value: fmtDate(q.next_follow_up) },
@@ -368,6 +376,10 @@ export default function QuotePage() {
                          filename={`Quotation ${q.display_no || q.quote_no || q.id}${exporting !== current ? ` v${exporting}` : ""}`}
                          saveTo={{ entity_type: "quote", entity_id: q.id, category: "Quotation" }}
                          onSaved={() => setFilesKey((n) => n + 1)} onClose={() => setExporting(0)} />
+      )}
+      {changingOwner && q && (
+        <ChangeOwnerDialog quote={q} onClose={() => setChangingOwner(false)}
+                           onSaved={(saved) => { patchQuote({ by_user: saved?.by_user ?? "" }); load(); }} />
       )}
       {composing && q && (
         <WhatsAppComposer recordType="quote" recordId={q.id} onClose={() => setComposing(false)}

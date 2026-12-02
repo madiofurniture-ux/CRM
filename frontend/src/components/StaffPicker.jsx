@@ -6,7 +6,7 @@ import api from "@/lib/api";
 let _staff = null;
 const loadStaff = () => {
   if (!_staff) {
-    _staff = api.get("/users/directory").then(({ data }) => data || []).catch(() => {
+    _staff = api.get("/users/directory").then(({ data }) => (Array.isArray(data) ? data : [])).catch(() => {
       _staff = null;
       return [];
     });
