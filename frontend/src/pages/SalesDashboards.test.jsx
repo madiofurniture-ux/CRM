@@ -114,3 +114,23 @@ test("scorecard: metrics, scorecard cells and the visitor type filter open recor
   await act(async () => { [...document.querySelectorAll("[data-testid=dash-chips] button")].find((b) => b.textContent === "Clear all").click(); });
   expect(api.get).toHaveBeenLastCalledWith("/dashboard/charts?period=month&state=all&who=all", { skipCache: true });
 });
+
+test("partner view: sales tiles, the division breakdown and its click-through", async () => {
+  const PARTNER = { ...SCORE, partner: true, scorecard: { ...SCORE.scorecard,
+    metrics: [...SCORE.scorecard.metrics, { key: "sales", label: "Sales booked", object: "sales", count: 3, value: 900000, collected: 400000, dated: true, before: 2, change: 50 }],
+    divisions: [{ division: "MAP", walkins: 5, converted: 2, leads: 2, quotes: 1, quote_value: 100, won_value: 0, sales: 1, sales_value: 900000, collected: 400000, balance: 500000 }] } };
+  const SALES = { metric: "sales_balance", object: "sales", count: 1, total: 500000, rows: [{ id: "s1", kind: "sale", number: "SO-1", name: "ZZ Buyer", stage: "Open", value: 500000 }] };
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.startsWith("/dashboard/charts/metric") ? SALES : PARTNER }));
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<SalesDashboards />); });
+  expect($("[data-testid=partner-badge]")).not.toBeNull();
+  expect($("[data-testid=metric-sales]").textContent).toContain("collected");
+  const row = $("[data-testid=score-division]");
+  const balance = [...row.querySelectorAll("td button")].pop();
+  await act(async () => { balance.click(); });
+  expect(api.get).toHaveBeenLastCalledWith("/dashboard/charts/metric?period=month&state=all&who=all&metric=sales_balance&division=MAP", { skipCache: true });
+  expect($("[data-testid=chart-drill]").textContent).toContain("SO-1");
+  expect($("[data-testid=chart-drill] a[href='/sales']")).not.toBeNull();
+});

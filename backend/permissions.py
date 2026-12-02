@@ -59,6 +59,9 @@ SPECIAL_ACCESS = {
     # Salesforce-style custom permission: closing a quotation into a sales order (POST /convert/quote-to-sale) was
     # administrator-only; a Role or permission set can now carry it (MADIO: the Sales Manager Role).
     "convert_quotes": "Convert quotations to sales orders",
+    # The promoters / partners (docs/SALES_DASHBOARDS.md "Partner analytics"): the dashboards read the whole company,
+    # every division and person, with sales and collections, read-only. Never opens a record or a list by itself.
+    "view_company_analytics": "Partner analytics: company-wide dashboards with sales and collections (read-only)",
 }
 # The account types that carry special access of their own, unchanged from before (never configurable away, so the
 # accounts login keeps exactly what it had). Everything else comes from a Role or a permission set.

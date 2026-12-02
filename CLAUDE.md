@@ -346,6 +346,7 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   a slice opens its records (`GET /dashboard/charts[/records]`, `dashboard_charts.py`), within the Role.
   Scorecard on top (`dashboard_scorecard.py`, `components/dashboards/Scorecard.jsx`): metric tiles vs before, walk-in funnel, trend, per-person scorecard,
   every number → `GET /dashboard/charts/metric`; visitor type filter follows lineage (walk-ins → their leads → quotations).
+  Partner analytics (special access `view_company_analytics`, admins + starter permission set "Partner analytics"): whole-company figures, sales / collections / balance tiles, By division table; read-only.
   Home (`/`) opens on them for everyone with leads / walk-ins / quotations (`pages/HomeDashboards.jsx`, strip `components/home/DashboardTabs.jsx`:
   Dashboards · Sales figures · Company overview); accounts desk and Role Manager launch pages unchanged.
 - Quote versions (`docs/QUOTATIONS.md` "Versions and saved PDFs"): `?version=N` on the PDF / Excel routes; Revise keeps the outgoing

@@ -57,6 +57,25 @@ Where: `backend/dashboard_scorecard.py` (`build`, `metric_records`, `narrow_by_v
 `GET /dashboard/charts`, `GET /dashboard/charts/metric`; `frontend/src/components/dashboards/Scorecard.jsx`. Same
 Role rules as the donuts: rows come from `_visible_rows`, `person` only narrows.
 
+## Partner analytics (promoters)
+
+Partners / promoters need an elevated, detailed view of the whole business. As in Salesforce (a permission set with
+"View All Data" for reports, without edit rights), this is special access, not a Role:
+
+- **Permission**: `view_company_analytics` ("Partner analytics", `permissions.SPECIAL_ACCESS`). Administrators have it
+  automatically; anyone else gets it from a permission set (Users → the person → Permission sets). The accountant's fixed
+  special access does not include it.
+- **Starter permission set**: "Partner analytics" is made once per company at start-up (`seed_partner_analytics_set`, run
+  key `partner-analytics-set-1`) with only this permission and no module rows. Deleting it keeps it deleted.
+- **What it adds on `/dashboards`** (`_partner_analytics`, `_company_rows` in `server.py`): every figure reads the whole
+  company (still tenant-scoped, never the Role's own / team / division limits); a "Partner view · whole company" badge;
+  **Sales Booked** (value, collected, vs before) and **Balance Due** tiles; a **By division** table (walk-ins, leads,
+  quotations, quoted ₹, sales ₹, collected ₹, balance due ₹, Total row; a cell opens its records, a division name filters
+  the page); Sales ₹ and Collected ₹ columns in the person scorecard. Visitor type lineage carries on to sales
+  (`sales.lead_id` / `quote_id`).
+- **Read-only**: it opens no list, record or edit right. Drill lists show the rows; opening a record still follows the
+  person's Role.
+
 ## Home
 
 Since 2026-11-29 Home (`/`) opens on these dashboards for everyone who can open leads, walk-ins or quotations

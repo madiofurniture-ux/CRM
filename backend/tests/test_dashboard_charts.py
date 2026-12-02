@@ -218,3 +218,64 @@ def test_scorecard_routes_follow_the_role(api):
     assert api.get("/api/dashboard/charts?visit_type=bogus", headers=ADMIN).status_code == 400
     navaki = api.get("/api/dashboard/charts?period=month&visit_type=navaki", headers=ADMIN).json()
     assert navaki["objects"]["visitors"]["count"] == 0 and navaki["objects"]["leads"]["count"] == 0
+
+
+# ── Partner analytics (view_company_analytics): company-wide, with sales and collections ──
+PARTNER = {"Authorization": "Bearer " + auth.create_token("p1", "kiran", "user")}
+
+
+def test_partner_rows_add_sales_divisions_and_balance():
+    rows = _score_rows()
+    rows["sales"] = [{"id": "s1", "date": D(0), "by_user": "Sita", "division": "MAP", "value": 1180, "paid": 500,
+                      "balance": 680, "lead_id": "l1"},
+                     {"id": "s2", "date": D(-400), "by_user": "Ravi", "division": "MAP", "value": 300, "paid": 100},
+                     {"id": "s3", "date": D(0), "by_user": "Ravi", "stage": "Cancelled", "value": 9999}]
+    out = ds.build(rows=rows, today=TODAY, period="month")
+    m = {x["key"]: x for x in out["metrics"]}
+    assert (m["sales"]["count"], m["sales"]["value"], m["sales"]["collected"]) == (1, 1180, 500)   # cancelled left out
+    assert (m["sales_balance"]["count"], m["sales_balance"]["value"]) == (2, 880)                  # every open order today
+    mapd = next(x for x in out["divisions"] if x["division"] == "MAP")
+    assert (mapd["walkins"], mapd["sales_value"], mapd["collected"], mapd["balance"]) == (3, 1180, 500, 880)
+    assert next(p for p in out["people"] if p["name"] == "Sita")["sales_value"] == 1180
+    bal = ds.metric_records(metric="sales_balance", rows=rows, today=TODAY)
+    assert {r["id"]: r["value"] for r in bal["rows"]} == {"s1": 680, "s2": 200} and bal["rows"][0]["kind"] == "sale"
+    assert [s["id"] for s in ds.narrow_by_visit_type(rows, "navaki")["sales"]] == ["s1"]   # lineage reaches the order
+    assert "divisions" not in ds.build(rows=_score_rows(), today=TODAY)                    # not a partner: no money view
+
+
+def test_partner_analytics_reads_the_whole_company_read_only(api):
+    async def seed():
+        db = server.db
+        await db.users.insert_one({"id": "p1", "tenant_id": T, "username": "kiran", "name": "Kiran", "role": "user",
+                                   "role_id": "r-own", "permission_set_ids": ["ps-partner"]})
+        await db.roles.insert_one({"id": "ps-partner", "tenant_id": T, "name": "Partner analytics",
+                                   "kind": "permission_set", "permissions": [], "special": ["view_company_analytics"]})
+        await db.sales.insert_one({"id": "s1", "tenant_id": T, "sale_no": "SO-1", "customer": "ZZ", "date": D(0),
+                                   "by_user": "Someone", "value": 9000, "paid": 4000, "division": "MAP"})
+        await db.sales.insert_one({"id": "sx", "tenant_id": "othercorp", "date": D(0), "by_user": "X", "value": 1})
+    asyncio.run(seed())
+    d = api.get("/api/dashboard/charts?period=month", headers=PARTNER).json()
+    assert d["partner"] and d["can_pick"]
+    assert d["objects"]["leads"]["count"] == 2 and d["objects"]["quotes"]["count"] == 1   # beyond their own-leads Role
+    m = {x["key"]: x for x in d["scorecard"]["metrics"]}
+    assert m["sales"]["value"] == 9000 and m["sales_balance"]["value"] == 5000              # their tenant only
+    assert d["scorecard"]["divisions"][0]["division"] == "MAP"
+    rec = api.get("/api/dashboard/charts/metric?metric=sales&period=month", headers=PARTNER).json()
+    assert [r["number"] for r in rec["rows"]] == ["SO-1"]
+    # The same Role without the set: no sales, own leads only, no picking.
+    rep = api.get("/api/dashboard/charts?period=month", headers=RAVI).json()
+    assert not rep["partner"] and "sales" not in {x["key"] for x in rep["scorecard"]["metrics"]}
+    assert api.get("/api/dashboard/charts/metric?metric=sales", headers=RAVI).status_code == 403
+    # Read-only: the set opens no module, so the leads list stays as the Role has it.
+    assert api.get("/api/leads", headers=PARTNER).status_code in (200, 403)
+    mine = api.get("/api/leads", headers=PARTNER).json()
+    assert isinstance(mine, list) and {x["id"] for x in mine} <= {"l1"}
+
+
+def test_start_up_makes_the_partner_analytics_set_once(api):
+    asyncio.run(server.seed_partner_analytics_set())
+    sets = asyncio.run(server.db.roles.find({"tenant_id": T, "name": "Partner analytics"}, {"_id": 0}).to_list(5))
+    assert len(sets) == 1 and sets[0]["kind"] == "permission_set" and sets[0]["special"] == ["view_company_analytics"]
+    asyncio.run(server.db.roles.delete_many({"tenant_id": T, "name": "Partner analytics"}))
+    asyncio.run(server.seed_partner_analytics_set())                        # deleted by an admin: stays deleted
+    assert not asyncio.run(server.db.roles.find_one({"tenant_id": T, "name": "Partner analytics"}))

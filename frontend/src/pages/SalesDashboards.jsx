@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import DashboardTabs from "@/components/home/DashboardTabs";
 import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from "recharts";
 import { ExternalLink, Filter, RefreshCw, X } from "lucide-react";
-import { MetricTiles, Funnel, Trend, PeopleScorecard } from "@/components/dashboards/Scorecard";
+import { MetricTiles, Funnel, Trend, PeopleScorecard, DivisionBreakdown } from "@/components/dashboards/Scorecard";
 import api from "@/lib/api";
 import { inr, inrFull, fmtDate } from "@/lib/format";
 import PageHeader from "@/components/PageHeader";
@@ -37,9 +37,9 @@ const SECTIONS = [
 ];
 
 const SECTION_OF = Object.fromEntries(SECTIONS.map((s) => [s.key, s]));
-const KIND_SECTION = { lead: "leads", visitor: "visitors", quote: "quotes" };
-const LIST_OF = { visitors: "/visitors", leads: "/leads", quotes: "/quotes", followups: "/follow-ups" };
-const LIST_LABEL = { visitors: "walk-ins", leads: "leads", quotes: "quotations", followups: "follow-ups" };
+const KIND_SECTION = { lead: "leads", visitor: "visitors", quote: "quotes", sale: "sales" };
+const LIST_OF = { visitors: "/visitors", leads: "/leads", quotes: "/quotes", followups: "/follow-ups", sales: "/sales" };
+const LIST_LABEL = { visitors: "walk-ins", leads: "leads", quotes: "quotations", followups: "follow-ups", sales: "sales orders" };
 
 /** Where a drill-down row opens: its record page; a walk-in opens the lead it became, if any. */
 const recordLink = (r, fallbackKey) => {
@@ -147,7 +147,7 @@ function DrillPanel({ drill, onClose }) {
             <ul className="divide-y divide-[var(--color-border)]">
               {data.rows.map((r) => {
                 const to = recordLink(r, objectKey);
-                const showMoney = SECTION_OF[KIND_SECTION[r.kind] || objectKey]?.money;
+                const showMoney = (KIND_SECTION[r.kind] || objectKey) === "sales" || SECTION_OF[KIND_SECTION[r.kind] || objectKey]?.money;
                 const body = (
                   <>
                     <div className="flex items-center gap-2">
@@ -258,17 +258,18 @@ export default function SalesDashboards({ tabs } = {}) {
     open({ url, title: chart.title, heading: slice.label, money: section.money, objectKey: section.key,
       filter: sliceFilter(chart, slice) }, url);
   };
-  const pickMetric = ({ metric, person, from: a, to: b, title }) => {
+  const pickMetric = ({ metric, person, division: div, from: a, to: b, title }) => {
     const p = new URLSearchParams(query);
     p.set("metric", metric);
+    if (div) p.set("division", div);
     if (person) p.set("person", person);
     if (a) p.set("day_from", a);
     if (b) p.set("day_to", b);
     const m = (d?.scorecard?.metrics || []).find((x) => x.key === metric);
     const url = `/dashboard/charts/metric?${p.toString()}`;
-    const objectKey = m?.object || (metric.startsWith("walkins") ? "visitors" : "leads");
+    const objectKey = m?.object || (metric.startsWith("walkins") ? "visitors" : metric.startsWith("sales") ? "sales" : "leads");
     open({ url, title: person ? "Scorecard by person" : "Scorecard", heading: title || m?.label || metric,
-      money: objectKey === "quotes", objectKey,
+      money: objectKey === "quotes" || objectKey === "sales", objectKey,
       filter: person && d?.can_pick && person !== "Unassigned" ? { label: `Show only ${person}`, apply: () => { setWho(person); setDrill(null); } } : null }, url);
   };
 
@@ -352,12 +353,14 @@ export default function SalesDashboards({ tabs } = {}) {
             <section className="space-y-3" data-testid="dash-scorecard">
               <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                 <h2 className="font-heading font-semibold text-lg text-[var(--color-navy)]">Scorecard</h2>
+                {d.partner && <span className="text-[11px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-full bg-[var(--color-primary)] text-white" data-testid="partner-badge" title="Partner analytics: the whole company, read-only">Partner view · whole company</span>}
                 <span className="text-xs text-[var(--color-text-muted)]">{periodLabel}{visitType ? ` · ${typeLabel} and the leads and quotations made from them` : ""}{state !== "all" ? " · the status filter applies to the charts below" : ""}</span>
               </div>
               <MetricTiles metrics={sc.metrics} onPick={pickMetric} />
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                 <Funnel steps={sc.funnel} onPick={pickMetric} />
                 <Trend trend={sc.trend} onPick={pickMetric} />
+                {sc.divisions && <DivisionBreakdown rows={sc.divisions} onPick={pickMetric} onFilterDivision={(v) => setDivision(v === "No division" ? "" : v)} />}
                 <PeopleScorecard people={sc.people} canPick={d.can_pick} onPick={pickMetric} onFilterPerson={setWho} />
               </div>
             </section>

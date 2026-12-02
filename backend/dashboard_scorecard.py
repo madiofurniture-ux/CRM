@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from typing import Callable, Iterable, Optional
 
 import dashboard_charts as dc
+import lifecycle as lc
 import sales_dashboard as sdash
 import visit_types as vt
 
@@ -30,15 +31,19 @@ METRICS = {
     "leads_won": {"label": "Leads won", "obj": "leads", "dated": True},
     "quotes": {"label": "Quotations", "obj": "quotes", "dated": True},
     "quotes_won": {"label": "Quotations won", "obj": "quotes", "dated": True},
+    # Partner analytics only (rows["sales"] is present only for them): orders booked in the period, and what is
+    # still owed on every open order today.
+    "sales": {"label": "Sales booked", "obj": "sales", "dated": True},
+    "sales_balance": {"label": "Balance due", "obj": "sales", "dated": False},
     "followups_overdue": {"label": "Follow-ups overdue", "obj": "followups", "dated": False},
     "followups_today": {"label": "Follow-ups due today", "obj": "followups", "dated": False},
 }
 FUNNEL = ("walkins_customers", "walkins_converted", "walkins_quoted", "walkins_won")
 FUNNEL_LABELS = {"walkins_customers": "Customer walk-ins", "walkins_converted": "Became leads", "walkins_quoted": "Got a quotation",
                  "walkins_won": "Won"}
-OWNER_OF = {"visitors": "attend_person", "leads": "assigned_to", "quotes": "by_user"}
+OWNER_OF = {"visitors": "attend_person", "leads": "assigned_to", "quotes": "by_user", "sales": "by_user"}
 FOLLOW_UP_FIELD = {"leads": "follow_up_date", "quotes": "next_follow_up"}
-KIND = {"visitors": "visitor", "leads": "lead", "quotes": "quote"}
+KIND = {"visitors": "visitor", "leads": "lead", "quotes": "quote", "sales": "sale"}
 
 
 def _s(v) -> str:
@@ -55,6 +60,41 @@ def _date(v) -> Optional[date]:
 def lead_of(visitor: dict) -> str:
     """The lead a walk-in became: the conversion stamps `converted_lead_id` (older imports carry `lead_id`)."""
     return _s(visitor.get("converted_lead_id")) or _s(visitor.get("lead_id"))
+
+
+def sale_live(row: dict) -> bool:
+    return _s(row.get("stage") or row.get("status")).lower() != "cancelled"
+
+
+def sale_value(row: dict) -> float:
+    return lc.money(row.get("value"))
+
+
+def sale_paid(row: dict) -> float:
+    return lc.money(row.get("paid"))
+
+
+def sale_balance(row: dict) -> float:
+    if row.get("balance") is not None and _s(row.get("balance")) != "":
+        return max(0.0, lc.money(row.get("balance")))
+    return max(0.0, sale_value(row) - sale_paid(row))
+
+
+def _keep_sales(rows: list, lo, hi, division: str, mine) -> list:
+    """Live (not cancelled) orders the filters leave; `mine` counts them as the sales dashboard does ("sale")."""
+    division = _s(division).lower()
+    out = []
+    for r in rows or []:
+        if not sale_live(r) or (mine and not mine("sales", r)):
+            continue
+        d = _date(r.get("date")) or _date(r.get("created_at"))
+        if (lo or hi) and (not d or (lo and d < lo) or (hi and d > hi)):
+            continue
+        if division and (_s(r.get("division")).lower() != division if division != dc.NO_DIVISION.lower()
+                         else bool(_s(r.get("division")))):
+            continue
+        out.append(r)
+    return out
 
 
 def converted(visitor: dict) -> bool:
@@ -89,6 +129,9 @@ def narrow_by_visit_type(rows: dict, visit_type: str, navaki_phones: Iterable[st
         lead_ids |= {_s(l.get("id")) for l in out["leads"]}
     if rows.get("quotes") is not None:
         out["quotes"] = [q for q in rows["quotes"] if _s(q.get("lead_id")) in lead_ids]
+    if rows.get("sales") is not None:
+        quote_ids = {_s(q.get("id")) for q in out.get("quotes") or []}
+        out["sales"] = [x for x in rows["sales"] if _s(x.get("lead_id")) in lead_ids or _s(x.get("quote_id")) in quote_ids]
     return out
 
 
@@ -126,6 +169,10 @@ def _metric_rows(metric: str, rows: dict, lo, hi, *, division: str, mine, today:
         return out
     if rows.get(obj) is None:
         return []
+    if obj == "sales":
+        if metric == "sales_balance":
+            return [("sales", r) for r in _keep_sales(rows["sales"], None, None, division, mine) if sale_balance(r) > 0]
+        return [("sales", r) for r in _keep_sales(rows["sales"], lo, hi, division, mine)]
     kept = _in_range(obj, rows[obj], lo, hi, division, mine)
     if metric == "walkins_customers":
         kept = [v for v in kept if customer_walkin(v)]
@@ -145,6 +192,8 @@ def _metric_rows(metric: str, rows: dict, lo, hi, *, division: str, mine, today:
 
 
 def _worth(obj: str, row: dict) -> float:
+    if obj == "sales":
+        return sale_value(row)
     return dc.OBJECTS[obj]["value"](row) if obj in dc.OBJECTS else 0.0
 
 
@@ -213,10 +262,15 @@ def build(*, rows: dict, today: date, period: str = "month", date_from: str = ""
             cohort[key] = {"count": len(now)}
             continue
         now = _metric_rows(key, rows, lo, hi, **args)
-        value = round(sum(_worth(o, r) for o, r in now), 2)
+        value = round(sum(sale_balance(r) if key == "sales_balance" else _worth(o, r) for o, r in now), 2)
         before = len(_metric_rows(key, rows, *prev, **args)) if spec["dated"] and prev else None
         m = {"key": key, "label": spec["label"], "object": spec["obj"], "count": len(now), "value": value,
              "dated": spec["dated"], "before": before, "change": _change(len(now), before)}
+        if key == "sales":
+            m["collected"] = round(sum(sale_paid(r) for _, r in now), 2)
+            m["value_before"] = (round(sum(_worth(o, r) for o, r in _metric_rows(key, rows, *prev, **args)), 2)
+                                 if prev else None)
+            m["value_change"] = _change(m["value"], m["value_before"])
         if key == "walkins_converted":
             base = [r for o, r in _metric_rows("walkins", rows, lo, hi, **args) if customer_walkin(r)]
             m["rate"] = round(len(now) / len(base) * 100, 1) if base else None
@@ -241,8 +295,52 @@ def build(*, rows: dict, today: date, period: str = "month", date_from: str = ""
             point[o] = sum(1 for r in kept[o] if a <= (_day_of(r) or date.min) <= b)
         trend.append(point)
 
-    return {"metrics": metrics, "funnel": funnel, "trend": {"series": series, "points": trend},
-            "people": people(rows, lo, hi, **args)}
+    out = {"metrics": metrics, "funnel": funnel, "trend": {"series": series, "points": trend},
+           "people": people(rows, lo, hi, **args)}
+    if rows.get("sales") is not None:
+        out["divisions"] = divisions(rows, lo, hi, mine=mine, today=today, division=division)
+    return out
+
+
+def divisions(rows: dict, lo, hi, *, mine, today: date, division: str = "") -> list:
+    """Partner analytics: one row per division (a walk-in or lead counts under its main division): walk-ins, made
+    leads, leads, quotations and their value, won value, sales booked, collected on them, balance due today."""
+    acc: dict = {}
+
+    def row_for(name) -> dict:
+        n = _s(name) or dc.NO_DIVISION
+        return acc.setdefault(n.lower(), {"division": n, "walkins": 0, "converted": 0, "leads": 0, "quotes": 0,
+                                          "quote_value": 0.0, "won_value": 0.0, "sales": 0, "sales_value": 0.0,
+                                          "collected": 0.0, "balance": 0.0})
+    if rows.get("visitors") is not None:
+        for v in _in_range("visitors", rows["visitors"], lo, hi, division, mine):
+            x = row_for(v.get("division"))
+            x["walkins"] += 1
+            x["converted"] += 1 if converted(v) else 0
+    if rows.get("leads") is not None:
+        for l in _in_range("leads", rows["leads"], lo, hi, division, mine):
+            row_for(l.get("division"))["leads"] += 1
+    if rows.get("quotes") is not None:
+        for q in _in_range("quotes", rows["quotes"], lo, hi, division, mine):
+            x = row_for(q.get("division"))
+            x["quotes"] += 1
+            x["quote_value"] += _worth("quotes", q)
+            if dc.record_state("quotes", q) == "won":
+                x["won_value"] += _worth("quotes", q)
+    for s_ in _keep_sales(rows["sales"], lo, hi, division, mine):
+        x = row_for(s_.get("division"))
+        x["sales"] += 1
+        x["sales_value"] += sale_value(s_)
+        x["collected"] += sale_paid(s_)
+    for s_ in _keep_sales(rows["sales"], None, None, division, mine):
+        row_for(s_.get("division"))["balance"] += sale_balance(s_)
+    out = []
+    for x in acc.values():
+        for k in ("quote_value", "won_value", "sales_value", "collected", "balance"):
+            x[k] = round(x[k], 2)
+        out.append(x)
+    out.sort(key=lambda x: (x["division"] == dc.NO_DIVISION, -x["sales_value"], -x["walkins"], x["division"].lower()))
+    return out
 
 
 def people(rows: dict, lo, hi, *, division: str, mine, today: date) -> list:
@@ -254,7 +352,8 @@ def people(rows: dict, lo, hi, *, division: str, mine, today: date) -> list:
         n = _s(name) or dc.UNASSIGNED
         return acc.setdefault(n.lower(), {"name": n, "walkins": 0, "customer_walkins": 0, "converted": 0, "leads": 0,
                                           "leads_won": 0, "quotes": 0, "quote_value": 0.0, "won_value": 0.0,
-                                          "overdue": 0})
+                                          "overdue": 0, **({"sales_value": 0.0, "collected": 0.0}
+                                                           if rows.get("sales") is not None else {})})
 
     if rows.get("visitors") is not None:
         for v in _in_range("visitors", rows["visitors"], lo, hi, division, mine):
@@ -277,6 +376,11 @@ def people(rows: dict, lo, hi, *, division: str, mine, today: date) -> list:
             x["quote_value"] += _worth("quotes", q)
             if dc.record_state("quotes", q) == "won":
                 x["won_value"] += _worth("quotes", q)
+    if rows.get("sales") is not None:
+        for s_ in _keep_sales(rows["sales"], lo, hi, division, mine):
+            x = row_for(s_.get("by_user"))
+            x["sales_value"] += sale_value(s_)
+            x["collected"] += sale_paid(s_)
     for o, r in _metric_rows("followups_overdue", rows, None, None, division=division, mine=mine, today=today):
         row_for(r.get(OWNER_OF[o]))["overdue"] += 1
     out = []
@@ -285,6 +389,9 @@ def people(rows: dict, lo, hi, *, division: str, mine, today: date) -> list:
         x["rate"] = round(x["converted"] / base * 100, 1) if base else None
         x["quote_value"] = round(x["quote_value"], 2)
         x["won_value"] = round(x["won_value"], 2)
+        for k in ("sales_value", "collected"):
+            if k in x:
+                x[k] = round(x[k], 2)
         out.append(x)
     out.sort(key=lambda x: (x["name"] == dc.UNASSIGNED, -x["walkins"], -x["leads"], -x["quotes"], x["name"].lower()))
     return out
@@ -322,12 +429,16 @@ def metric_records(*, metric: str, rows: dict, today: date, period: str = "month
         d = _date(r.get(FOLLOW_UP_FIELD.get(o, ""))) if metric.startswith("followups") else _day_of(r)
         out.append({
             "id": r.get("id", ""), "kind": KIND[o], "date": d.isoformat() if d else "",
-            "name": _s(r.get("name") or r.get("customer")), "number": _s(r.get("quote_no")),
+            "name": _s(r.get("name") or r.get("customer") or r.get("customer_name")),
+            "number": _s(r.get("quote_no") or r.get("sale_no") or r.get("so_no")),
             "phone": _s(r.get("phone")), "division": _s(r.get("division")), "owner": _s(r.get(OWNER_OF[o])),
-            "stage": dc.stage_of(o, r), "value": _worth(o, r),
+            "stage": (_s(r.get("stage") or r.get("status")) or "Open") if o == "sales" else dc.stage_of(o, r),
+            "value": sale_balance(r) if metric == "sales_balance" else _worth(o, r),
             "type": vt.label(vt.type_of(r, phones)) if o == "visitors" else "",
             "lead_id": lead_of(r) if o == "visitors" else "",
         })
     return {"metric": metric, "label": METRICS[metric]["label"], "object": METRICS[metric]["obj"],
-            "count": len(hits), "total": round(sum(_worth(o, r) for o, r in hits), 2), "rows": out,
+            "count": len(hits),
+            "total": round(sum(sale_balance(r) if metric == "sales_balance" else _worth(o, r) for o, r in hits), 2),
+            "rows": out,
             "more": len(hits) > limit}

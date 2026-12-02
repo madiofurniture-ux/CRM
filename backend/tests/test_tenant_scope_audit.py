@@ -30,6 +30,7 @@ SEEDING = {"seed.py"}        # first-run demo data for the default company: ther
 REVIEWED = {
     # Start-up, no route: lists which companies have Roles, then reads and writes each company's own Roles by tenant_id.
     ("server.py", "grant_sales_manager_convert_quotes", "roles", "find"): "start-up job: tenant ids only, then per company",
+    ("server.py", "seed_partner_analytics_set", "roles", "find"): "start-up job: tenant ids only, then per company",
     ("server.py", "contact_lookups_startup", "roles", "find"): "start-up job: tenant ids only, then per company",
     # The queue has one worker for every company by design; each claimed task carries its tenant_id and the
     # handlers scope by it (see _handle_lead_followup_reminder).

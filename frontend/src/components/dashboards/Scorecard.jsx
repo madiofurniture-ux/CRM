@@ -14,7 +14,7 @@ export const SERIES = [
   { key: "leads", label: "Leads", metric: "leads", color: "#eb6834" },
   { key: "quotes", label: "Quotations", metric: "quotes", color: "#1baf7a" },
 ];
-const MONEY_METRICS = new Set(["quotes", "quotes_won"]);
+const MONEY_METRICS = new Set(["quotes", "quotes_won", "sales", "sales_balance"]);
 const GOOD_WHEN_DOWN = new Set(["followups_overdue"]);
 
 const Card = ({ title, hint, children, testid, className = "" }) => (
@@ -59,6 +59,7 @@ export function MetricTiles({ metrics, onPick }) {
             <div className={`text-2xl font-semibold tabular-nums leading-tight ${alert ? "text-red-700" : "text-[var(--color-text)]"}`}>{m.count}</div>
             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-h-[16px]">
               {money && <span className="text-xs tabular-nums text-[var(--color-text)]">{inr(m.value)}</span>}
+              {m.collected !== undefined && <span className="text-xs tabular-nums text-[var(--color-text-muted)]">{inr(m.collected)} collected</span>}
               {m.rate !== undefined && m.rate !== null && <span className="text-xs tabular-nums text-[var(--color-text)]">{m.rate}% of walk-ins</span>}
               <Change m={m} />
             </div>
@@ -142,6 +143,11 @@ const COLUMNS = [
   { key: "won_value", label: "Won ₹", metric: "quotes_won", money: true },
   { key: "overdue", label: "Overdue follow-ups", metric: "followups_overdue", alert: true },
 ];
+// Partner analytics adds the money columns (present only when the server sends them).
+const PARTNER_COLUMNS = [
+  { key: "sales_value", label: "Sales ₹", metric: "sales", money: true },
+  { key: "collected", label: "Collected ₹", metric: "sales", money: true },
+];
 
 /**
  * One row per person handling walk-ins, leads and quotations (the promoters' scorecard). Headings sort; a number
@@ -149,6 +155,7 @@ const COLUMNS = [
  */
 export function PeopleScorecard({ people, canPick, onPick, onFilterPerson }) {
   const [sort, setSort] = useState({ key: "walkins", dir: -1 });
+  const columns = (people || []).some((p) => p.sales_value !== undefined) ? [...COLUMNS, ...PARTNER_COLUMNS] : COLUMNS;
   const rows = useMemo(() => {
     const out = [...(people || [])];
     out.sort((a, b) => {
@@ -163,11 +170,11 @@ export function PeopleScorecard({ people, canPick, onPick, onFilterPerson }) {
           testid="score-people" className="lg:col-span-3">
       {!rows.length ? <p className="text-sm text-[var(--color-text-muted)] py-6 text-center">No records for these filters.</p> : (
         <div className="overflow-x-auto -mx-4 px-4">
-          <table className="w-full text-sm min-w-[760px]">
+          <table className="w-full text-sm min-w-[860px]">
             <thead>
               <tr className="text-[11px] uppercase tracking-wide text-[var(--color-text-muted)] border-b border-[var(--color-border)]">
                 <th className="text-left font-medium py-2 pr-2">Person</th>
-                {COLUMNS.map((c) => (
+                {columns.map((c) => (
                   <th key={c.key} className="text-right font-medium py-2 px-2 whitespace-nowrap" aria-sort={sort.key === c.key ? (sort.dir > 0 ? "ascending" : "descending") : "none"}>
                     <button type="button" onClick={() => setKey(c.key)} className="hover:underline">
                       {c.label}{sort.key === c.key ? (sort.dir > 0 ? " ▲" : " ▼") : ""}
@@ -187,7 +194,7 @@ export function PeopleScorecard({ people, canPick, onPick, onFilterPerson }) {
                       </button>
                     ) : <span className="truncate block">{p.name}</span>}
                   </td>
-                  {COLUMNS.map((c) => {
+                  {columns.map((c) => {
                     const v = p[c.key];
                     if (c.rate) return <td key={c.key} className="text-right tabular-nums px-2 text-[var(--color-text-muted)]">{v === null || v === undefined ? "—" : `${v}%`}</td>;
                     const shown = c.money ? (v ? inr(v) : "—") : v;
@@ -206,6 +213,69 @@ export function PeopleScorecard({ people, canPick, onPick, onFilterPerson }) {
           </table>
         </div>
       )}
+    </Card>
+  );
+}
+
+const DIVISION_COLUMNS = [
+  { key: "walkins", label: "Walk-ins", metric: "walkins" },
+  { key: "converted", label: "Made leads", metric: "walkins_converted" },
+  { key: "leads", label: "Leads", metric: "leads" },
+  { key: "quotes", label: "Quotations", metric: "quotes" },
+  { key: "quote_value", label: "Quoted ₹", metric: "quotes", money: true },
+  { key: "won_value", label: "Won ₹", metric: "quotes_won", money: true },
+  { key: "sales", label: "Orders", metric: "sales" },
+  { key: "sales_value", label: "Sales ₹", metric: "sales", money: true },
+  { key: "collected", label: "Collected ₹", metric: "sales", money: true },
+  { key: "balance", label: "Balance due ₹", metric: "sales_balance", money: true, alert: true },
+];
+
+/**
+ * Partner analytics (docs/SALES_DASHBOARDS.md "Partner analytics"): the whole company by division, from walk-ins to
+ * money collected, with a total row. A number opens its records for that division; the name filters the dashboard.
+ */
+export function DivisionBreakdown({ rows, onPick, onFilterDivision }) {
+  if (!rows?.length) return null;
+  const total = Object.fromEntries(DIVISION_COLUMNS.map((c) => [c.key, rows.reduce((a, r) => a + (r[c.key] || 0), 0)]));
+  const cell = (c, v, division) => {
+    const shown = c.money ? (v ? inr(v) : "—") : v;
+    if (!v) return <span className="text-[var(--color-text-muted)]">{c.money ? "—" : 0}</span>;
+    return (
+      <button type="button" onClick={() => onPick({ metric: c.metric, division, title: `${division || "All divisions"} · ${c.label}` })}
+              className={`hover:underline ${c.alert ? "text-red-700 font-semibold" : "text-[var(--color-primary)]"}`}>{shown}</button>
+    );
+  };
+  return (
+    <Card title="By division" hint="Partner analytics: every division from walk-ins to money collected. Balance due is what open orders still owe today."
+          testid="score-divisions" className="lg:col-span-3">
+      <div className="overflow-x-auto -mx-4 px-4">
+        <table className="w-full text-sm min-w-[900px]">
+          <thead>
+            <tr className="text-[11px] uppercase tracking-wide text-[var(--color-text-muted)] border-b border-[var(--color-border)]">
+              <th className="text-left font-medium py-2 pr-2">Division</th>
+              {DIVISION_COLUMNS.map((c) => <th key={c.key} className="text-right font-medium py-2 px-2 whitespace-nowrap">{c.label}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.division} className="border-b border-[var(--color-border)] hover:bg-[var(--color-surface-muted)]" data-testid="score-division">
+                <td className="py-1.5 pr-2 font-medium">
+                  <button type="button" onClick={() => onFilterDivision(r.division)} className="inline-flex items-center gap-1 hover:underline" title={`Show the dashboard for ${r.division}`}>
+                    {r.division}<Filter size={11} className="text-[var(--color-text-muted)]" aria-hidden />
+                  </button>
+                </td>
+                {DIVISION_COLUMNS.map((c) => <td key={c.key} className="text-right tabular-nums px-2">{cell(c, r[c.key], r.division)}</td>)}
+              </tr>
+            ))}
+            {rows.length > 1 && (
+              <tr className="font-semibold">
+                <td className="py-1.5 pr-2">Total</td>
+                {DIVISION_COLUMNS.map((c) => <td key={c.key} className="text-right tabular-nums px-2">{c.money ? (total[c.key] ? inr(total[c.key]) : "—") : total[c.key]}</td>)}
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
     </Card>
   );
 }
