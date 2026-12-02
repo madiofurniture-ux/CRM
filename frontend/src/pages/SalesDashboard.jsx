@@ -10,6 +10,7 @@ import MetricCard from "@/components/MetricCard";
 import SectionCard from "@/components/SectionCard";
 import SecondaryButton from "@/components/SecondaryButton";
 import ErrorState from "@/components/ErrorState";
+import { telHref } from "@/lib/phone";
 
 const PERIODS = [["today", "Today"], ["week", "This week"], ["month", "This month"], ["quarter", "This quarter"], ["year", "This year"]];
 const PREV = { today: "yesterday", week: "last week", month: "last month", quarter: "last quarter", year: "last year" };
@@ -117,7 +118,7 @@ export default function SalesDashboard({ tabs } = {}) {
                                 {f.kind === "quote" ? "Quotation" : "Lead"}{f.what ? ` · ${f.what}` : ""}{f.division ? ` · ${f.division}` : ""}</div>
                             </Link>
                             <span className={`text-xs font-semibold shrink-0 ${f.days < 0 ? "text-red-600" : f.days === 0 ? "text-amber-600" : "text-[var(--color-text-muted)]"}`}>{dayWord(f.days)}</span>
-                            {f.phone && <a href={`tel:${f.phone}`} aria-label={`Call ${f.name}`} className="w-8 h-8 grid place-items-center rounded-lg border border-[var(--color-border)] shrink-0"><Phone size={14} /></a>}
+                            {f.phone && <a href={telHref(f.phone, f.phone_country_code)} aria-label={`Call ${f.name}`} className="w-8 h-8 grid place-items-center rounded-lg border border-[var(--color-border)] shrink-0"><Phone size={14} /></a>}
                           </li>
                         ))}
                       </ul>

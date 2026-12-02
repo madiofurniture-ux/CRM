@@ -109,24 +109,95 @@ def normalize_indian_phone(raw: Any) -> str:
 
 
 _PHONE_LOOSE_DIGITS = re.compile(r"^\d{6,14}$")
+_PHONE_TYPED = re.compile(r"^(\+|00)?[0-9(][0-9\s().-]*$")
+
+# Country codes the screens offer (frontend lib/phone.js COUNTRY_CODES): a number typed or pasted with its own
+# "+<code>" in front is split on these, longest first, so "+971 50 123 4567" is +971 / 501234567.
+KNOWN_COUNTRY_CODES = ("+91", "+971", "+966", "+974", "+968", "+965", "+973", "+1", "+44", "+61", "+64", "+65",
+                       "+60", "+49", "+33", "+31", "+353", "+977", "+94", "+880")
+_CODES_LONGEST_FIRST = sorted(KNOWN_COUNTRY_CODES, key=len, reverse=True)
+
+
+def clean_country_code(code: Any) -> str:
+    """"+91" from "+91", "91", " +91 " or nothing; "" when it can't be a calling code."""
+    digits = re.sub(r"[\s+]", "", str(code or ""))
+    if not digits:
+        return "+91"
+    return f"+{digits}" if re.fullmatch(r"[1-9]\d{0,3}", digits) else ""
+
+
+def split_phone(raw: Any, country_code: Any = "+91") -> tuple:
+    """A typed phone number as (country code, national number) — the Salesforce-style pair every person record keeps
+    (`phone_country_code` + `phone`; together the E.164 number, `phone_e164`).
+
+    * Spaces, dashes, dots and brackets are dropped; '' passes through as (code, '').
+    * A number typed with its own "+<code>" / "00<code>" in front keeps that code when it is one we know (so a pasted
+      "+971 50 123 4567" is (+971, 501234567) whatever the picker said); the picker's own code in front is dropped.
+    * +91 (India): "919876543210" and "09876543210" are 9876543210, and it must be a real mobile (10 digits, 6-9 first).
+    * Any other code: a leading trunk 0 is dropped; 6-14 digits.
+
+    Raises ValueError with a message for the person typing it."""
+    code = clean_country_code(country_code)
+    if not code:
+        raise ValueError("The country code must look like +91")
+    s = str(raw or "").strip()
+    if not s:
+        return code, ""
+    if not _PHONE_TYPED.match(s) or re.search(r"\d\s*[/,;]\s*\d", s):
+        raise ValueError("Enter one phone number, digits only (spaces, - and a leading + are fine), "
+                         "e.g. 9876543210 or +919876543210.")
+    international = s.startswith("+") or s.startswith("00")
+    digits = re.sub(r"\D", "", s)
+    if s.startswith("00"):
+        digits = digits[2:]
+    if international:
+        own = code[1:]
+        if not (digits.startswith(own) and len(digits) - len(own) >= 6):
+            for c in _CODES_LONGEST_FIRST:
+                if digits.startswith(c[1:]) and len(digits) - len(c) + 1 >= 6:
+                    code = c
+                    break
+        if digits.startswith(code[1:]) and len(digits) - len(code) + 1 >= 6:
+            digits = digits[len(code) - 1:]
+    if code == "+91":
+        if len(digits) == 12 and digits.startswith("91"):
+            digits = digits[2:]
+        elif len(digits) == 11 and digits.startswith("0"):
+            digits = digits[1:]
+        if not _PHONE_VALID.match(digits):
+            raise ValueError(
+                "Enter a valid 10-digit Indian mobile number starting with 6, 7, 8 or 9 "
+                "(e.g. 9876543210 or +919876543210).")
+        return code, digits
+    own = code[1:]
+    if not international and digits.startswith(own) and len(digits) > 10 and len(digits) - len(own) >= 6:
+        digits = digits[len(own):]                  # "971501234567" typed under +971
+    if digits.startswith("0") and len(digits) > 6:
+        digits = digits.lstrip("0")                 # the trunk 0 is not dialled from abroad
+    if not _PHONE_LOOSE_DIGITS.match(digits):
+        raise ValueError(f"Enter a valid phone number for {code} (6-14 digits).")
+    return code, digits
 
 
 def normalize_phone_for_country(raw: Any, country_code: str) -> str:
-    """Same contract as normalize_indian_phone (bare digits out, '' passes
-    through, ValueError with a caller-facing message on anything invalid),
-    but for a Lead's phone_country_code: "+91" gets the real Indian-mobile
-    rule above; any other code gets a loose "digits only, 6-14 long" check —
-    this app has no per-country validation rules beyond India."""
-    code = str(country_code or "+91").strip() or "+91"
-    if code == "+91":
-        return normalize_indian_phone(raw)
-    s = str(raw or "").strip()
-    if not s:
-        return ""
-    digits = re.sub(r"[\s-]", "", s).lstrip("+")
-    if not _PHONE_LOOSE_DIGITS.match(digits):
-        raise ValueError(f"Enter a valid phone number for {code} (6-14 digits).")
+    """The national number of `raw` under `country_code` (split_phone's second half; '' passes through, ValueError
+    otherwise). A number typed with ANOTHER country's code in front is refused here, because this caller keeps the
+    code it was given: callers that can store a new code use split_phone."""
+    code = clean_country_code(country_code) or "+91"
+    got_code, digits = split_phone(raw, code)
+    if digits and got_code != code:
+        raise ValueError(f"This number starts with {got_code}: choose {got_code} as its country code.")
     return digits
+
+
+def phone_e164(phone: Any, country_code: Any = "+91") -> str:
+    """"+919876543210": the number as one international string (tel: links, WhatsApp, integrations), or '' when the
+    stored number can't be read."""
+    try:
+        code, digits = split_phone(phone, country_code or "+91")
+    except ValueError:
+        return ""
+    return f"{code}{digits}" if digits else ""
 
 
 def latest_remark_text(remarks: Any) -> str:

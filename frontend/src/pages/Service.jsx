@@ -24,6 +24,7 @@ const COLUMNS = [
 import { LifeBuoy, Phone, MessageCircle, X, ShieldCheck } from "lucide-react";
 import StaffPicker from "@/components/StaffPicker";
 import PicklistSelect from "@/components/PicklistSelect";
+import { telHref } from "@/lib/phone";
 
 const STATUSES = ["OPEN", "ASSIGNED", "VISIT SCHEDULED", "IN PROGRESS", "WAITING", "RESOLVED", "CLOSED"];
 const OPEN = new Set(STATUSES.slice(0, 5));
@@ -272,7 +273,7 @@ function TicketDetail({ ticket, onClose, onSaved }) {
       </div>
       <div className="text-sm bg-[var(--surface-2)] rounded-lg p-3">{ticket.complaint}</div>
       <div className="flex gap-2">
-        {ticket.phone && <a href={`tel:${ticket.phone}`} className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-[var(--border)] text-sm font-semibold"><Phone size={14} /> Call</a>}
+        {ticket.phone && <a href={telHref(ticket.phone, ticket.phone_country_code)} className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-[var(--border)] text-sm font-semibold"><Phone size={14} /> Call</a>}
         {ticket.phone && <a href={wa(ticket.phone)} target="_blank" rel="noreferrer" className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-emerald-200 text-emerald-700 text-sm font-semibold"><MessageCircle size={14} /> WhatsApp</a>}
         <Link to={`/projects?open=${ticket.project_id}`} className="flex-1 inline-flex items-center justify-center py-2 rounded-lg border border-[var(--border)] text-sm font-semibold">Project</Link>
       </div>

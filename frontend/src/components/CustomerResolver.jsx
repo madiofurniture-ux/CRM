@@ -1,6 +1,7 @@
 import { useState, useRef } from "react";
 import api from "@/lib/api";
 import { Search, UserCheck } from "lucide-react";
+import { displayPhone } from "@/lib/phone";
 
 /**
  * Shared "does this customer already exist" lookup — Walk-in, Lead, and
@@ -54,7 +55,7 @@ export default function CustomerResolver({ onSelect, onCreateNew, placeholder = 
             >
               <div>
                 <div className="text-sm font-medium text-[var(--ink)]">{c.name}</div>
-                <div className="text-xs font-mono text-[var(--ink-3)]">{c.phone}</div>
+                <div className="text-xs font-mono text-[var(--ink-3)]">{displayPhone(c.phone, c.phone_country_code)}</div>
               </div>
               <div className="text-[10px] text-[var(--ink-3)] text-right shrink-0">
                 <div>{c.project_count || 0} Projects</div>

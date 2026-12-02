@@ -1,0 +1,60 @@
+# Phone numbers
+
+Every person record (walk-ins, leads, customers, architects, contacts) keeps its number the way Salesforce's phone
+fields do with a country picklist: two fields that together are the international (E.164) number.
+
+| Field | Holds | Example |
+|---|---|---|
+| `phone_country_code` | the calling code | `+91`, `+971` |
+| `phone` | the national number, digits only | `9876543210`, `501234567` |
+
+`+91` + `9876543210` = `+919876543210`.
+
+## The one rule (`lifecycle.split_phone`)
+
+Every save goes through `server._phone_for_country_or_400` → `lc.split_phone(raw, code)`; the screens mirror it in
+`frontend/src/lib/phone.js` (`splitPhone`, `validatePhoneForCountry`) for instant feedback, the server decides.
+
+- Spaces, dashes, dots and brackets are dropped.
+- A number typed or pasted with its own `+<code>` / `00<code>` keeps that code when it is one we offer
+  (`lc.KNOWN_COUNTRY_CODES` = `COUNTRY_CODES` in `lib/phone.js`): `+971 50 123 4567` saves as `+971` / `501234567`
+  whatever the picker said. The picker's own code typed in front is dropped.
+- `+91`: `919876543210` and `09876543210` are `9876543210`; it must be a real mobile (10 digits, 6-9 first).
+- Any other code: a leading trunk `0` is dropped; 6-14 digits.
+- Two numbers in one field are refused ("Enter one phone number"): the second person / number goes on a related contact.
+- A saved number always carries its code, so an older record gains `+91` on its next save. An edit that leaves both
+  the number and the code alone is never re-checked (`_phone_untouched`); changing only the code is (`_code_changed`).
+- `lc.phone_e164(phone, code)` gives `+919876543210` (or `""`), `lc.normalize_phone_for_country` stays for callers
+  that can't store a new code (it refuses a number carrying another country's code).
+
+## On screen
+
+- `components/PhoneField.jsx`: country code picker (+91 India first) beside the number, on every person form: walk-in,
+  lead, customer (New / Edit Customer), architect, contact, the configurable forms, the quick "New customer" in
+  `CustomerProjectPicker`, the showroom walk-in in `ClientPicker` and Store Walk, and "Add a contact" on records.
+  Pasting `+971 …` moves `+971` into the picker (on paste or when leaving the box).
+- Shown one way everywhere: `displayPhone(phone, code)` → `+91 98765 43210` / `+971 501234567` (lists, record
+  highlights, related lists, pickers); a number that can't be read shows as stored.
+- Click to call: `telHref(phone, code)` → `tel:+919876543210`, or `components/PhoneLink.jsx`.
+- WhatsApp: `waNumber(phone, code)` (frontend) / `wa_compose.wa_number` (server) → `919876543210` for wa.me.
+
+## Duplicates
+
+Matching stays on the normalised number: the last ten digits (`lc.phone_key`, `contacts.norm_phone`,
+`relations.norm_phone`), so `+91 98765 43210`, `09876543210` and `9876543210` are one person, as before. Numbers
+shorter than ten digits (some Gulf numbers) are not matched automatically. Customers sharing a number are merged by
+Contacts → set-up tools → duplicates (`docs/CONTACTS.md` "Duplicates").
+
+## Fixing older numbers
+
+Admin → Data check → Phone numbers (`GET|POST /admin/phone-numbers`, `/admin/phone-numbers/undo`,
+`backend/phone_cleanup.py`, runs in `phone_fix_runs`):
+
+1. **Check** lists, per record type, how many numbers would change (with examples, before → after) and the numbers
+   that need a person, each with the reason (two numbers in one field, too few digits, a landline, looks like a
+   `+971` number saved under `+91`). Those are never changed by the run.
+2. **Fix phone numbers** writes `phone` + `phone_country_code` (contacts also their `phone_key`) on every readable one.
+   A record changed between Check and the run is skipped (the write matches the number it read).
+3. **Undo last run** puts the numbers back as they were; a number edited since is left alone.
+
+Quotations, orders and invoices keep the snapshot they were made with.

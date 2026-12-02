@@ -25,6 +25,7 @@ import { useTenantConfig } from "@/context/TenantConfigContext";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, fmtDateTime, inrFull, todayIST } from "@/lib/format";
 import { toast } from "sonner";
+import { telHref, displayPhone } from "@/lib/phone";
 
 const DEFAULT_STAGES = ["New", "Contacted", "Qualified", "Quoted", "Negotiation", "Won", "Lost"];
 // Linked records the Related tab lists, in this order (each only when there are some).
@@ -135,7 +136,7 @@ export default function LeadPage() {
     const overdue = lead.follow_up_date && lead.follow_up_date < todayIST() && !lw.stageOf(lead.stage)?.terminal;
     return [
       { label: "Stage", value: <StageBadge stage={lead.stage || "New"} wf={lw} />, testid: "lead-hl-stage" },
-      { label: "Phone", value: lead.phone ? <a href={`tel:${lead.phone_country_code || ""}${lead.phone}`} className="text-[var(--color-primary)] hover:underline">{lead.phone}</a> : "", testid: "lead-hl-phone" },
+      { label: "Phone", value: lead.phone ? <a href={telHref(lead.phone, lead.phone_country_code)} className="text-[var(--color-primary)] hover:underline">{displayPhone(lead.phone, lead.phone_country_code)}</a> : "", testid: "lead-hl-phone" },
       { label: divisionLabel || "Division", value: divisionsOf(lead).join(", ") },
       { label: "Owner", value: lead.assigned_to },
       { label: "Value", value: lead.value ? inrFull(lead.value) : "" },
@@ -156,7 +157,7 @@ export default function LeadPage() {
 
   const actions = lead && (
     <>
-      {lead.phone && <a href={`tel:${lead.phone_country_code || ""}${lead.phone}`} className="lx-btn" data-testid="lead-call"><Phone size={14} /> Call</a>}
+      {lead.phone && <a href={telHref(lead.phone, lead.phone_country_code)} className="lx-btn" data-testid="lead-call"><Phone size={14} /> Call</a>}
       <button type="button" className="lx-btn" onClick={() => setComposing(true)} data-testid="lead-whatsapp"><MessageCircle size={14} /> WhatsApp</button>
       {canEdit && <Link to={`/leads?edit=${lead.id}&back=1`} className="lx-btn" data-testid="lead-edit"><Pencil size={14} /> Edit</Link>}
       {canQuote && <button type="button" className="lx-btn" disabled={!!converting} onClick={() => convert("quote")} data-testid="lead-to-quote">
@@ -223,7 +224,7 @@ export default function LeadPage() {
             { label: "Check with manager", value: lead.check_with_manager ? "Yes" : "" },
           ]} />
           <DetailSection title="Contact" testid="lead-details-contact" fields={[
-            { label: "Phone", value: lead.phone ? `${lead.phone_country_code || "+91"} ${lead.phone}` : "" },
+            { label: "Phone", value: displayPhone(lead.phone, lead.phone_country_code) },
             { label: "WhatsApp", value: lead.whatsapp },
             { label: "Email", value: lead.email },
             { label: "Location", value: lead.location },
@@ -283,7 +284,7 @@ export default function LeadPage() {
         <RelatedCard title="Customer" icon={UserRound} testid="lead-side-customer">
           <Link to={`/customers/${customer.public_id || customer.id}`} className="block rounded px-1 py-1.5 hover:bg-[var(--color-surface-muted)]">
             <div className="text-sm font-medium text-[var(--color-primary)]">{customer.name}{customer.code ? ` · ${customer.code}` : ""}</div>
-            <div className="text-xs text-[var(--color-text-muted)]">{[customer.phone, customer.stage].filter(Boolean).join(" · ")}</div>
+            <div className="text-xs text-[var(--color-text-muted)]">{[displayPhone(customer.phone, customer.phone_country_code), customer.stage].filter(Boolean).join(" · ")}</div>
           </Link>
         </RelatedCard>
       )}

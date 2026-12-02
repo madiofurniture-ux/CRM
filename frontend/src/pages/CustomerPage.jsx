@@ -13,6 +13,7 @@ import JourneyDrawer from "@/components/JourneyDrawer";
 import { useAuth } from "@/context/AuthContext";
 import api from "@/lib/api";
 import { inrFull } from "@/lib/format";
+import { telHref, displayPhone } from "@/lib/phone";
 
 const TABS = ["timeline", "projects", "quotes", "sales", "payments", "invoices", "meets", "tasks", "leads", "calls",
               "visitors", "service_tickets", "purchase_orders", "manufacturer_orders"];
@@ -104,7 +105,7 @@ export default function CustomerPage() {
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
-                  {c.phone && <a href={`tel:${c.phone}`} className="inline-flex items-center gap-1.5"><Phone size={13} /> {c.phone}</a>}
+                  {c.phone && <a href={telHref(c.phone, c.phone_country_code)} className="inline-flex items-center gap-1.5"><Phone size={13} /> {displayPhone(c.phone, c.phone_country_code)}</a>}
                   <button type="button" onClick={() => setComposing(true)} className="inline-flex items-center gap-1.5 text-[var(--color-success)]" data-testid="customer-whatsapp"><MessageCircle size={13} /> WhatsApp</button>
                   {c.email && <a href={`mailto:${c.email}`} className="inline-flex items-center gap-1.5"><Mail size={13} /> {c.email}</a>}
                 </div>

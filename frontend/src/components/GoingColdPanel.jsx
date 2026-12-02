@@ -8,6 +8,7 @@ import { useAuth } from "@/context/AuthContext";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, inrFull, isoDateIST } from "@/lib/format";
+import { telHref } from "@/lib/phone";
 
 /**
  * Going Cold (GET /followups/going-cold, docs/FOLLOWUPS.md): open leads and quotations without meaningful activity
@@ -275,7 +276,7 @@ function ColdCard({ r, labels, stages, canDo, onDone }) {
           <div className="text-xs mt-1 text-[var(--ink-2)]" data-testid={`cold-next-${r.id}`}>Next: {r.next_action}</div>
         </div>
         <div className="flex gap-1.5 shrink-0">
-          {r.phone && <a href={`tel:${r.phone}`} className="p-2.5 rounded-lg border border-[var(--border)]" aria-label={`Call ${r.name}`}><Phone size={15} /></a>}
+          {r.phone && <a href={telHref(r.phone, r.phone_country_code)} className="p-2.5 rounded-lg border border-[var(--border)]" aria-label={`Call ${r.name}`}><Phone size={15} /></a>}
           {r.phone && <a href={waLink(r.phone)} target="_blank" rel="noreferrer" className="p-2.5 rounded-lg border border-emerald-200 text-emerald-700" aria-label={`WhatsApp ${r.name}`}><MessageCircle size={15} /></a>}
         </div>
       </div>

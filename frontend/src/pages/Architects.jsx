@@ -5,7 +5,7 @@ import SectionTabs from "@/components/SectionTabs";
 import SearchSelect from "@/components/SearchSelect";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
-import { validatePhoneForCountry } from "@/lib/phone";
+import { validatePhoneForCountry, displayPhone } from "@/lib/phone";
 import PhoneField from "@/components/PhoneField";
 import { Phone, MapPin, Building, X, Pencil, Trash2, CalendarPlus } from "lucide-react";
 import { toast } from "sonner";
@@ -158,7 +158,7 @@ export default function Architects() {
               </div>
               <div className="space-y-1.5 text-xs text-[var(--ink-2)]">
                 {a.location && <div className="flex items-center gap-1.5"><MapPin size={12} className="text-[var(--ink-3)]" />{a.location}</div>}
-                {a.phone && <div className="flex items-center gap-1.5 font-mono"><Phone size={12} className="text-[var(--ink-3)]" />{a.phone}</div>}
+                {a.phone && <div className="flex items-center gap-1.5 font-mono"><Phone size={12} className="text-[var(--ink-3)]" />{displayPhone(a.phone, a.phone_country_code)}</div>}
               </div>
               <div className="mt-3 pt-3 border-t border-[var(--border-light)] flex items-center justify-between text-[11px] text-[var(--ink-3)]">
                 <span>Last: {fmtDate(a.last_contact)}</span>

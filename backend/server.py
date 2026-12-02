@@ -60,6 +60,7 @@ import role_access
 import contacts as contacts_mod
 import contact_relations as crel
 import contact_dedupe as dedupe
+import phone_cleanup
 import access_review
 import stock_categories
 import price_tags
@@ -3302,8 +3303,8 @@ def _phone_or_400(raw: str) -> str:
 
 def _country_code(doc: dict, existing: dict | None) -> str:
     """The phone's country code from this write, else the record's own, else +91; a malformed one is refused."""
-    code = str(doc.get("phone_country_code") or (existing or {}).get("phone_country_code") or "+91").strip() or "+91"
-    if not re.fullmatch(r"\+\d{1,4}", code):
+    code = lc.clean_country_code(doc.get("phone_country_code") or (existing or {}).get("phone_country_code") or "+91")
+    if not code:
         raise HTTPException(status_code=400, detail="The country code must look like +91")
     if "phone_country_code" in doc:
         doc["phone_country_code"] = code
@@ -3311,11 +3312,28 @@ def _country_code(doc: dict, existing: dict | None) -> str:
 
 
 def _phone_for_country_or_400(raw, doc: dict, existing: dict | None) -> str:
-    """A phone number checked against the record's country code (+91: an Indian mobile; else 6-14 digits)."""
+    """A phone number checked against the record's country code (+91: an Indian mobile; else 6-14 digits) and kept as
+    the pair `phone_country_code` + national `phone` (docs/PHONE_NUMBERS.md). A number typed with its own "+<code>"
+    takes that code; a saved number always carries its code, so older records gain "+91" on their next save."""
     try:
-        return lc.normalize_phone_for_country(raw, _country_code(doc, existing))
+        code, digits = lc.split_phone(raw, _country_code(doc, existing))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    if digits:
+        doc["phone_country_code"] = code
+    return digits
+
+
+def _code_changed(doc: dict, existing: dict | None) -> bool:
+    """This write picks a different country code than the record has."""
+    return (existing is not None and "phone_country_code" in doc
+            and lc.clean_country_code(doc.get("phone_country_code")) != lc.clean_country_code(existing.get("phone_country_code")))
+
+
+def _phone_untouched(doc: dict, existing: dict | None) -> bool:
+    """An edit that leaves both the number and its country code as they were (an old row's number is never re-checked
+    by, say, a stage-only save)."""
+    return existing is not None and doc.get("phone") == existing.get("phone") and not _code_changed(doc, existing)
 
 
 # ── One customer, many leads (docs/MULTIPLE_LEADS.md) ──
@@ -3597,7 +3615,7 @@ async def normalize_visitor(doc: dict, existing: dict | None, user: dict) -> Non
         # An untouched legacy value (edit didn't change the phone field) is left
         # as-is even if it predates this validation — e.g. a stage-only update
         # on an old row with a blank/junk phone must keep working.
-        if existing is not None and raw == existing.get("phone"):
+        if _phone_untouched(doc, existing):
             pass
         elif architect_visit:
             pass                        # the architect's own record's number, as it stands there
@@ -3689,14 +3707,10 @@ async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
             doc["name"] = composed
     if "phone" in doc:
         raw = doc.get("phone")
-        if existing is not None and raw == existing.get("phone"):
+        if _phone_untouched(doc, existing):
             pass
         else:
-            country_code = doc.get("phone_country_code") or (existing or {}).get("phone_country_code") or "+91"
-            try:
-                doc["phone"] = lc.normalize_phone_for_country(raw, country_code)
-            except ValueError as e:
-                raise HTTPException(status_code=400, detail=str(e))
+            doc["phone"] = _phone_for_country_or_400(raw, doc, existing)
             phone_changed = True
     # Source moved from free text to a fixed dropdown on the frontend. Only act
     # when source is actually part of this write (PUT payloads are partial) —
@@ -3741,7 +3755,7 @@ async def normalize_lead_configured(doc: dict, existing: dict | None, user: dict
 async def normalize_architect(doc: dict, existing: dict | None, user: dict) -> None:
     if "phone" in doc:
         raw = doc.get("phone")
-        if existing is not None and raw == existing.get("phone"):
+        if _phone_untouched(doc, existing):
             pass
         else:
             doc["phone"] = _phone_for_country_or_400(raw, doc, existing)
@@ -17009,7 +17023,8 @@ async def normalize_customer(doc: dict, existing: dict | None, user: dict) -> No
     else:
         doc.pop("code", None)                 # a customer number never changes
         doc.pop("public_id", None)             # ...and neither does its public id
-    if "phone" in doc and (existing is None or rel.norm_phone(doc.get("phone")) != rel.norm_phone(existing.get("phone"))):
+    if "phone" in doc and (existing is None or rel.norm_phone(doc.get("phone")) != rel.norm_phone(existing.get("phone"))
+                           or _code_changed(doc, existing)):
         doc["phone"] = _phone_for_country_or_400(doc.get("phone"), doc, existing)
         same = await rel.customer_by_phone(db, doc["phone"], user)
         if same and same["id"] != (existing or {}).get("id"):
@@ -17505,7 +17520,7 @@ async def update_contact(contact_id: str, payload: dict, user: dict = Depends(ge
         fields = contacts_mod.clean(payload)
     except contacts_mod.ContactError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    if "phone" in fields and contacts_mod.norm_phone(fields["phone"]) != c.get("phone_key"):
+    if "phone" in fields and (contacts_mod.norm_phone(fields["phone"]) != c.get("phone_key") or _code_changed(fields, c)):
         if fields["phone"]:
             fields["phone"] = _phone_for_country_or_400(fields["phone"], fields, c)
             same = await _contact_by_phone(fields["phone"], user, not_id=contact_id)
@@ -18451,6 +18466,79 @@ async def contacts_dedupe_undo(user: dict = Depends(require_admin)):
         await db.dedupe_runs.update_one(tenancy.scope({"_id": run["_id"]}, "dedupe_runs", user), {"$set": {"undone": True, "undone_at": now_iso()}})
     await _audit("contacts.dedupe_undo", user, run.get("id", ""))
     return {"restored": run.get("summary", {})}
+
+
+# ── Phone numbers in standard form (docs/PHONE_NUMBERS.md "Fixing older numbers"): admin run, preview first, undo.
+# Customers, contacts, architects, leads and walk-ins get `phone_country_code` + the bare national `phone`
+# (phone_cleanup.plan, the rule every save uses); numbers that can't be read are listed, never changed. ──
+async def _phone_plan(user: dict) -> dict:
+    colls = list(phone_cleanup.COLLECTIONS)
+    rows = await asyncio.gather(*[
+        db[c].find(tenancy.scope({"phone": {"$nin": [None, ""]}}, c, user), phone_cleanup.FIELDS).to_list(200000)
+        for c in colls])
+    return phone_cleanup.plan(dict(zip(colls, rows)))
+
+
+@api.get("/admin/phone-numbers")
+async def phone_numbers_preview(user: dict = Depends(require_admin)):
+    """What putting every phone number in standard form would change, and which numbers need a person. Writes nothing."""
+    out = phone_cleanup.preview(await _phone_plan(user))
+    out["last_run"] = await db.phone_fix_runs.find_one(
+        tenancy.scope({"undone": {"$ne": True}}, "phone_fix_runs", user),
+        {"_id": 0, "id": 1, "created_at": 1, "created_by": 1, "summary": 1}, sort=[("created_at", -1)])
+    return out
+
+
+@api.post("/admin/phone-numbers")
+async def phone_numbers_apply(user: dict = Depends(require_admin)):
+    """Put every readable number in standard form (country code + national number). Recorded for undo."""
+    async with _tenant_turn(_CONTACT_LOCKS, user):
+        full = await _phone_plan(user)
+        run = {"id": new_id(), "created_at": now_iso(), "created_by": user.get("name", ""), "undone": False,
+               "before": [], "summary": {}}
+        for coll, rec_id, new, old in phone_cleanup.changes(full):
+            upd = dict(new)
+            if coll == "contacts":
+                upd["phone_key"] = contacts_mod.norm_phone(new["phone"])
+            res = await db[coll].update_one(tenancy.scope({"id": rec_id, "phone": old["phone"]}, coll, user),
+                                            {"$set": upd})
+            if res.modified_count:
+                run["before"].append({"coll": coll, "id": rec_id, **old, "after": new["phone"]})
+                run["summary"][coll] = run["summary"].get(coll, 0) + 1
+        if run["before"]:
+            await db.phone_fix_runs.insert_one(tenancy.stamp(dict(run), "phone_fix_runs", user))
+    n = len(run["before"])
+    await _audit("phone_numbers.fix", user, f"{n} phone number(s) put in standard form — {run['summary']}")
+    out = phone_cleanup.preview(await _phone_plan(user))
+    return {"fixed": n, "by_collection": run["summary"], "run_id": run["id"] if n else "", **out}
+
+
+@api.post("/admin/phone-numbers/undo")
+async def phone_numbers_undo(user: dict = Depends(require_admin)):
+    """Put the numbers of the last run back as they were (a number edited since is left alone)."""
+    async with _tenant_turn(_CONTACT_LOCKS, user):
+        run = await db.phone_fix_runs.find_one(tenancy.scope({"undone": {"$ne": True}}, "phone_fix_runs", user),
+                                               sort=[("created_at", -1)])
+        if not run:
+            raise HTTPException(status_code=400, detail="Nothing to undo")
+        restored = 0
+        for b in run.get("before") or []:
+            coll = b["coll"]
+            if coll not in phone_cleanup.COLLECTIONS:
+                continue
+            upd = {"$set": {"phone": b["phone"]}}
+            if b.get("phone_country_code") is None:
+                upd["$unset"] = {"phone_country_code": ""}
+            else:
+                upd["$set"]["phone_country_code"] = b["phone_country_code"]
+            if coll == "contacts":
+                upd["$set"]["phone_key"] = contacts_mod.norm_phone(b["phone"])
+            res = await db[coll].update_one(tenancy.scope({"id": b["id"], "phone": b.get("after")}, coll, user), upd)
+            restored += res.modified_count
+        await db.phone_fix_runs.update_one(tenancy.scope({"_id": run["_id"]}, "phone_fix_runs", user),
+                                           {"$set": {"undone": True, "undone_at": now_iso()}})
+    await _audit("phone_numbers.undo", user, f"{restored} phone number(s) put back ({run.get('id', '')})")
+    return {"restored": restored}
 
 
 async def _contacts_plan(user: dict) -> dict:

@@ -31,6 +31,7 @@ import PicklistSelect from "@/components/PicklistSelect";
 import ArchitectPicker from "@/components/ArchitectPicker";
 import { waNumber } from "@/components/products/productText";
 import CurrencyInput from "@/components/CurrencyInput";
+import { telHref, displayPhone } from "@/lib/phone";
 
 const COLUMNS = [
   { key: "project_no", label: "Project #", type: "text" },
@@ -427,7 +428,7 @@ export default function Projects() {
                       {p.division}
                     </span>
                     <span>·</span>
-                    <span>{p.phone || "No contact"}</span>
+                    <span>{p.phone ? displayPhone(p.phone, p.phone_country_code) : "No contact"}</span>
                   </div>
 
                   <div className="text-xs text-[var(--ink-2)] mb-4 bg-[var(--surface-2)] p-2.5 rounded-xl border border-[var(--border-light)] space-y-1">
@@ -467,7 +468,7 @@ export default function Projects() {
                   </button>
                   {p.phone && (
                     <div className="flex gap-2 mb-3">
-                      <a href={`tel:${p.phone}`} className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-[var(--border)] text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-2)]">
+                      <a href={telHref(p.phone, p.phone_country_code)} className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-[var(--border)] text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-2)]">
                         <Phone size={13} /> Call
                       </a>
                       <a href={`https://wa.me/${waNumber(p.phone, p.phone_country_code)}`} target="_blank" rel="noreferrer"

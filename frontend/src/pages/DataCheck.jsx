@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import Topbar from "@/components/Topbar";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate } from "@/lib/format";
+import { displayPhone } from "@/lib/phone";
 
 /**
  * Admin → Data check: are the loaded leads and walk-ins tied to their customer card and to the architect who
@@ -65,6 +66,7 @@ export default function DataCheck() {
                 ) : null}
               </div>
             )}
+            <PhoneNumbersTool />
             <QuoteLeadsTool />
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               <Stat label="Leads with a customer card" value={`${s.leads.with_customer} / ${s.leads.total}`}
@@ -175,6 +177,77 @@ export default function DataCheck() {
         )}
       </div>
     </>
+  );
+}
+
+/** Phone numbers in standard form (docs/PHONE_NUMBERS.md "Fixing older numbers"): every customer, contact, architect,
+ * lead and walk-in gets its country code (+91 unless the number says otherwise) and the number as bare digits, the
+ * way every save now keeps it. Numbers that can't be read are listed for a person to fix on the record. Preview, run,
+ * undo. */
+function PhoneNumbersTool() {
+  const [preview, setPreview] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const call = async (fn) => {
+    setBusy(true);
+    try { await fn(); }
+    catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't do that"); }
+    finally { setBusy(false); }
+  };
+  const look = () => call(async () => setPreview((await api.get("/admin/phone-numbers", { skipCache: true })).data));
+  const apply = () => call(async () => {
+    const { data } = await api.post("/admin/phone-numbers", {}, { timeout: 300000 });
+    toast.success(`${data.fixed} phone number${data.fixed === 1 ? "" : "s"} put in standard form`);
+    setPreview((await api.get("/admin/phone-numbers", { skipCache: true })).data);
+  });
+  const undo = () => call(async () => {
+    const { data } = await api.post("/admin/phone-numbers/undo");
+    toast.success(`Put back ${data.restored} phone number${data.restored === 1 ? "" : "s"}`);
+    setPreview((await api.get("/admin/phone-numbers", { skipCache: true })).data);
+  });
+  const cols = Object.entries(preview?.collections || {});
+  const review = cols.flatMap(([coll, c]) => c.review.map((r) => ({ ...r, coll, label: c.label })));
+  const sample = cols.flatMap(([coll, c]) => c.fix.slice(0, 4).map((r) => ({ ...r, coll, label: c.label }))).slice(0, 12);
+  return (
+    <section className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-4 text-sm space-y-2" data-testid="phone-numbers-tool">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="font-heading font-semibold text-sm">Phone numbers</h2>
+          <p className="text-xs text-[var(--ink-3)]">Each number is kept as its country code plus the number (+91 98765 43210), so calls, WhatsApp and duplicate checks work the same everywhere. New saves do this already; this puts the older and imported numbers right.</p>
+        </div>
+        {!preview && <button type="button" className="btn-ghost text-sm" onClick={look} disabled={busy} data-testid="phone-numbers-preview">{busy ? "Checking…" : "Check"}</button>}
+      </div>
+      {preview && (
+        <>
+          <p data-testid="phone-numbers-summary">
+            <b>{preview.fix}</b> number{preview.fix === 1 ? "" : "s"} to put in standard form, <b>{preview.ok}</b> already right
+            {preview.review ? <>, <b>{preview.review}</b> that need a person (never changed here)</> : null}.
+            {" "}{cols.filter(([, c]) => c.fix_count).map(([, c]) => `${c.label} ${c.fix_count}`).join(" · ")}
+          </p>
+          {sample.length > 0 && (
+            <div className="rounded-lg border border-[var(--border)] divide-y divide-[var(--border)]" data-testid="phone-numbers-sample">
+              {sample.map((r) => (
+                <Row key={`${r.coll}-${r.id}`} left={<>{r.name || "(no name)"} <span className="text-xs text-[var(--ink-3)]">{r.label}</span></>}
+                     right={<span className="font-mono">{String(r.before ?? "")} → {displayPhone(r.phone, r.phone_country_code)}</span>} />
+              ))}
+            </div>
+          )}
+          {review.length > 0 && (
+            <Section title={`Numbers to fix by hand (${preview.review})`} empty=""
+                     note="Open the record and correct the number: two numbers in one field go one in Phone, the other as a related contact.">
+              {review.slice(0, 200).map((r) => (
+                <Row key={`${r.coll}-${r.id}`} left={<>{r.name || "(no name)"} <span className="text-xs text-[var(--ink-3)]">{r.label}</span> <span className="font-mono">{r.phone}</span></>}
+                     right={<span className="text-[var(--ink-3)]">{r.why}</span>} />
+              ))}
+            </Section>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn-primary text-sm disabled:opacity-50" onClick={apply} disabled={busy || !preview.fix} data-testid="phone-numbers-apply">{busy ? "Working…" : "Fix phone numbers"}</button>
+            {preview.last_run && <button type="button" className="btn-ghost text-sm" onClick={undo} disabled={busy} data-testid="phone-numbers-undo">Undo last run</button>}
+            <button type="button" className="btn-ghost text-sm" onClick={() => setPreview(null)}>Close</button>
+          </div>
+        </>
+      )}
+    </section>
   );
 }
 

@@ -26,6 +26,8 @@ import useListViews, { viewIsDirty, recentRows } from "@/hooks/useListViews";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import FormDialog from "@/components/forms/FormDialog";
 import { waNumber } from "@/components/products/productText";
+import { telHref, displayPhone, validatePhoneForCountry } from "@/lib/phone";
+import PhoneField from "@/components/PhoneField";
 
 const waLink = (phone, text = "", code = "+91") => {
   const ph = waNumber(phone, code);
@@ -33,7 +35,7 @@ const waLink = (phone, text = "", code = "+91") => {
 };
 
 const emptyForm = {
-  name: "", phone: "", email: "", address: "", gstin: "", division: "Furniture",
+  name: "", phone: "", phone_country_code: "+91", email: "", address: "", gstin: "", division: "Furniture",
   gender: "", confidence_level: "", maps_url: "", lat: "", lng: "",
   alt_contact_name: "", alt_phone: "", team_id: "", custom_fields: {},
 };
@@ -136,14 +138,18 @@ export default function Customers() {
   }, []);
 
   const openNew = () => { setEditing(null); setForm(emptyForm); setShow(true); };
-  const openEdit = (c) => { setEditing(c); setForm({ ...emptyForm, ...c, custom_fields: c.custom_fields || {} }); setShow(true); };
+  const openEdit = (c) => { setEditing(c); setForm({ ...emptyForm, ...c, phone_country_code: c.phone_country_code || "+91", custom_fields: c.custom_fields || {} }); setShow(true); };
+  const phoneCheck = useMemo(() => validatePhoneForCountry(form.phone, form.phone_country_code), [form.phone, form.phone_country_code]);
 
   const save = async () => {
     if (saving) return;
     if (!form.name.trim()) return toast.error("Name is required");
     if (!form.phone.trim()) return toast.error("Phone number is required");
+    // An old number left as it was is sent as stored (the server re-checks only a changed number or country code).
+    const phoneSame = editing && form.phone === editing.phone && form.phone_country_code === (editing.phone_country_code || "+91");
+    if (!phoneSame && !phoneCheck.valid) return toast.error(phoneCheck.message);
     setSaving(true);
-    const payload = { ...form,
+    const payload = { ...form, phone: phoneSame ? form.phone : phoneCheck.normalized,
       // StarRating hands back a number or null (never ""), so this must not
       // parseFloat(null) into a NaN the JSON encoder can't represent.
       confidence_level: form.confidence_level === "" || form.confidence_level == null
@@ -339,7 +345,7 @@ export default function Customers() {
                            data-testid={`customer-board-card-${c.id}`}>
                         <Link to={`/customers/${c.public_id || c.id}`} className="font-medium text-sm hover:text-[var(--color-primary)] hover:underline">{c.name}</Link>
                         {(c.code || c.company) && <div className="text-[11px] text-[var(--color-text-muted)]">{[c.code, c.company].filter(Boolean).join(" · ")}</div>}
-                        <div className="text-xs font-mono text-[var(--color-text-muted)] mt-1">{c.phone}</div>
+                        <div className="text-xs font-mono text-[var(--color-text-muted)] mt-1">{displayPhone(c.phone, c.phone_country_code)}</div>
                         <div className="flex justify-between text-xs mt-2">
                           <span title="Lifetime value" className="font-mono">{inrFull(c.lifetime_value)}</span>
                           {(Number(c.balance) || 0) > 0 && <span title="Balance" className="font-mono text-amber-700">Due {inrFull(c.balance)}</span>}
@@ -399,7 +405,7 @@ export default function Customers() {
                       <Link to={`/customers/${c.public_id || c.id}`} className="font-medium text-[var(--color-text)] hover:text-[var(--color-primary)] hover:underline" data-testid={`customer-open-${c.id}`}>{c.name}</Link>
                       {(c.code || c.company) && <div className="text-[11px] text-[var(--color-text-muted)]">{[c.code, c.company].filter(Boolean).join(" · ")}</div>}
                     </td>
-                    <td className="hidden md:table-cell px-4 py-3 font-mono text-[var(--color-text-muted)]">{c.phone}</td>
+                    <td className="hidden md:table-cell px-4 py-3 font-mono text-[var(--color-text-muted)] whitespace-nowrap">{displayPhone(c.phone, c.phone_country_code)}</td>
                     <td className="px-4 py-3">
                       <select aria-label={`Stage of ${c.name || "customer"}`} value={c.stage || ""} onChange={(e) => updateStage(c, e.target.value)} disabled={!canEdit} className="px-2 py-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-xs disabled:opacity-60 disabled:cursor-not-allowed" data-testid={`customer-stage-${c.id}`}>
                         {c.stage && !stages.includes(c.stage) && <option value={c.stage}>{c.stage}</option>}
@@ -418,7 +424,7 @@ export default function Customers() {
                     <td className="px-4 py-3 text-right">
                       <div className="flex items-center justify-end gap-1">
                       {c.phone && (
-                        <a href={`tel:${c.phone}`} title="Call" className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`customer-call-${c.id}`}><Phone size={14} /></a>
+                        <a href={telHref(c.phone, c.phone_country_code)} title="Call" className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`customer-call-${c.id}`}><Phone size={14} /></a>
                       )}
                       {waLink(c.phone, "", c.phone_country_code) && (
                         <a href={waLink(c.phone, "", c.phone_country_code)} target="_blank" rel="noreferrer" title="WhatsApp" className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`customer-wa-${c.id}`}><MessageCircle size={14} /></a>
@@ -465,7 +471,14 @@ export default function Customers() {
             </div>
             <div className="p-5 grid grid-cols-2 gap-4">
               <CFld l="Customer Name *" v={form.name} oc={(v) => setForm({ ...form, name: v })} />
-              <CFld l="Primary Phone *" v={form.phone} oc={(v) => setForm({ ...form, phone: v })} />
+              <div>
+                <label htmlFor="cf-phone" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Primary Phone *</label>
+                <PhoneField id="cf-phone" value={form.phone} code={form.phone_country_code} testId="cf-phone"
+                            invalid={!!form.phone.trim() && !phoneCheck.valid}
+                            onChange={(phone) => setForm((f) => ({ ...f, phone }))}
+                            onCodeChange={(c) => setForm((f) => ({ ...f, phone_country_code: c }))} />
+                {!!form.phone.trim() && !phoneCheck.valid && <div className="text-[11px] text-[var(--color-danger,#dc2626)] mt-1" data-testid="cf-phone-error">{phoneCheck.message}</div>}
+              </div>
               {/* Other people (wife, site engineer …) are their own contacts related to the customer: added on the
                   customer's Contact card. The old alternate contact fields are kept on the record, not shown. */}
               <p className="col-span-2 text-xs text-[var(--color-text-muted)] -mt-1" data-testid="customer-related-hint">

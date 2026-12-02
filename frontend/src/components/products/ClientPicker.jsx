@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { Loader2, Search, UserPlus } from "lucide-react";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
+import PhoneField from "@/components/PhoneField";
 
 const field = "w-full px-2.5 py-2 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-sm";
 
@@ -14,7 +15,7 @@ export default function ClientPicker({ onPick }) {
   const [rows, setRows] = useState(null);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({ name: "", phone: "" });
+  const [form, setForm] = useState({ name: "", phone: "", phone_country_code: "+91" });
 
   useEffect(() => {
     let live = true;
@@ -32,7 +33,7 @@ export default function ClientPicker({ onPick }) {
     setBusy(true);
     try {
       const { data } = await api.post("/visitors", {
-        date: todayIST(), name: form.name.trim(), phone: form.phone.trim(), stage: "New",
+        date: todayIST(), name: form.name.trim(), phone: form.phone.trim(), phone_country_code: form.phone_country_code, stage: "New",
         requirement: "Showroom visit — products shortlisted from the catalogue",
       });
       toast.success(`${data.name} added to today's visitors`);
@@ -49,9 +50,10 @@ export default function ClientPicker({ onPick }) {
           <label className="text-sm space-y-1"><span className="font-medium">Visitor's name</span>
             <input className={field} value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} autoFocus
                    data-testid="client-walkin-name" /></label>
-          <label className="text-sm space-y-1"><span className="font-medium">Mobile <span className="font-normal text-[var(--color-text-muted)]">(for WhatsApp)</span></span>
-            <input className={field} value={form.phone} onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} inputMode="tel"
-                   placeholder="98765 43210" data-testid="client-walkin-phone" /></label>
+          <div className="text-sm space-y-1"><span className="font-medium">Mobile <span className="font-normal text-[var(--color-text-muted)]">(for WhatsApp)</span></span>
+            <PhoneField value={form.phone} code={form.phone_country_code} placeholder="98765 43210" ariaLabel="Visitor's mobile"
+                        testId="client-walkin-phone" onChange={(phone) => setForm((f) => ({ ...f, phone }))}
+                        onCodeChange={(c) => setForm((f) => ({ ...f, phone_country_code: c }))} /></div>
         </div>
         <div className="flex justify-end gap-2">
           <button type="button" className="lx-btn" onClick={() => setAdding(false)}>Back</button>

@@ -12,6 +12,8 @@ import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import { StockBadge, StockSplit, rateFromMrp } from "@/components/ProductPicker";
 import useStockCheck, { toOrderNames } from "@/lib/useStockCheck";
 import { waHref } from "@/components/products/productText";
+import PhoneField from "@/components/PhoneField";
+import { displayPhone, validatePhoneForCountry } from "@/lib/phone";
 
 const PAGE = 30;
 const ROOMS = ["Living Room", "Dining", "Master Bedroom", "Bedroom 2", "Kids Room", "Study", "Outdoor"];
@@ -219,7 +221,7 @@ export default function StoreWalk() {
                   ? "bg-white border-[var(--color-border,#e5e7eb)]" : "bg-amber-50 border-amber-200"}`}>
           <User size={16} className="shrink-0" />
           {cust.customer ? (
-            <span className="min-w-0 flex-1 text-sm truncate"><b>{cust.customer}</b>{cust.phone ? ` · ${cust.phone}` : ""}
+            <span className="min-w-0 flex-1 text-sm truncate"><b>{cust.customer}</b>{cust.phone ? ` · ${displayPhone(cust.phone)}` : ""}
               {!cust.customer_id && <span className="text-xs text-[var(--color-text-muted,#6b7280)]"> · new walk-in</span>}</span>
           ) : <span className="flex-1 text-sm font-medium">Link the customer</span>}
           <span className="text-xs text-[var(--color-primary,#2563eb)] shrink-0">{cust.customer ? "Change" : "Pick or add"}</span>
@@ -391,7 +393,7 @@ function Basket({ lines, split = [], setQty, patch, rooms, lineMrp, approx, cust
       <div className="p-4 space-y-3 border-b">
         <button type="button" onClick={onCustomer} className="w-full flex items-center gap-2 text-left" data-testid="walk-basket-customer">
           <User size={16} />
-          <span className="flex-1 min-w-0 text-sm truncate">{cust.customer ? <><b>{cust.customer}</b>{cust.phone ? ` · ${cust.phone}` : ""}</>
+          <span className="flex-1 min-w-0 text-sm truncate">{cust.customer ? <><b>{cust.customer}</b>{cust.phone ? ` · ${displayPhone(cust.phone)}` : ""}</>
             : <span className="text-[var(--color-danger,#dc2626)] font-medium">No customer linked yet</span>}</span>
           <span className="text-xs text-[var(--color-primary,#2563eb)]">{cust.customer ? "Change" : "Link"}</span>
         </button>
@@ -467,7 +469,13 @@ function CustomerSheet({ cust, division, onSave, onClose }) {
   return (
     <Sheet title="Customer" onClose={onClose} testid="walk-customer-sheet" footer={typed && (
       <div className="border-t p-3">
-        <button type="button" disabled={!walkIn.customer.trim()} onClick={() => onSave({ ...walkIn, customer_id: "" })}
+        <button type="button" disabled={!walkIn.customer.trim()} onClick={() => {
+                  const ph = validatePhoneForCountry(walkIn.phone, walkIn.phone_country_code || "+91");
+                  if (!ph.valid) { toast.error(ph.message); return; }
+                  // An Indian number as its 10 digits; another country's with its +code (the quotation keeps one text).
+                  const n = ph.normalized;
+                  onSave({ ...walkIn, phone: ph.code === "+91" || !n || n.startsWith("+") ? n : `${ph.code}${n}`, customer_id: "" });
+                }}
                 className="w-full py-3 rounded-xl bg-[var(--color-primary,#2563eb)] text-white font-semibold disabled:opacity-60" data-testid="walk-cust-save">Use this customer</button>
       </div>
     )}>
@@ -482,8 +490,9 @@ function CustomerSheet({ cust, division, onSave, onClose }) {
           <>
             <input className={field} placeholder="Name" aria-label="Customer name" value={walkIn.customer} autoComplete="off"
                    onChange={(e) => setWalkIn({ ...walkIn, customer: e.target.value })} data-testid="walk-cust-name" />
-            <input className={field} placeholder="Phone (optional)" aria-label="Customer phone" inputMode="tel" value={walkIn.phone}
-                   onChange={(e) => setWalkIn({ ...walkIn, phone: e.target.value })} data-testid="walk-cust-phone" />
+            <PhoneField value={walkIn.phone} code={walkIn.phone_country_code || "+91"} placeholder="Phone (optional)" ariaLabel="Customer phone"
+                        testId="walk-cust-phone" onChange={(phone) => setWalkIn((w) => ({ ...w, phone }))}
+                        onCodeChange={(c) => setWalkIn((w) => ({ ...w, phone_country_code: c }))} />
             <p className="text-xs text-[var(--color-text-muted,#6b7280)]">Phone is optional: some customers only give their name. With a phone, they are saved as a customer with the quotation (or the quotation goes to the customer already on file with that number).</p>
           </>
         ) : (
@@ -630,7 +639,7 @@ function Made({ quote, onNew }) {
       <div className="text-center space-y-1">
         <div className="mx-auto w-12 h-12 rounded-full bg-emerald-100 text-emerald-700 grid place-items-center"><Check size={24} /></div>
         <h1 className="text-lg font-semibold">Quotation {quote.quote_no} made</h1>
-        <p className="text-sm text-[var(--color-text-muted,#6b7280)]">{quote.customer}{quote.phone ? ` · ${quote.phone}` : ""}</p>
+        <p className="text-sm text-[var(--color-text-muted,#6b7280)]">{quote.customer}{quote.phone ? ` · ${displayPhone(quote.phone)}` : ""}</p>
         <p className="text-2xl font-mono font-semibold" data-testid="walk-made-total">{inrFull(quote.grand_total || 0)}</p>
         <p className="text-xs text-[var(--color-text-muted,#6b7280)]">incl. GST</p>
       </div>
