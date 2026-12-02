@@ -5,7 +5,7 @@ walk-in funnel, a trend chart and a scorecard per person, every number clickable
 Pure functions over rows the route has already read within the caller's Role (server.py `GET /dashboard/charts`,
 `GET /dashboard/charts/metric`), filtered the same way as the donut charts (`dashboard_charts.keep`). The visitor
 type filter follows the records' lineage, as a Salesforce report on a related object: the walk-ins of that type,
-the leads made from them (`visitors.lead_id`) and the quotations on those leads (`quotes.lead_id`).
+the leads made from them (`visitors.converted_lead_id`, or the lead's `visitor_id`) and the quotations on those leads (`quotes.lead_id`).
 """
 from __future__ import annotations
 
@@ -52,9 +52,14 @@ def _date(v) -> Optional[date]:
         return None
 
 
+def lead_of(visitor: dict) -> str:
+    """The lead a walk-in became: the conversion stamps `converted_lead_id` (older imports carry `lead_id`)."""
+    return _s(visitor.get("converted_lead_id")) or _s(visitor.get("lead_id"))
+
+
 def converted(visitor: dict) -> bool:
-    """A walk-in that became a lead (the lead conversion stamps `lead_id`)."""
-    return bool(_s(visitor.get("lead_id"))) or _s(visitor.get("stage") or visitor.get("status")).lower() == "converted"
+    """A walk-in that became a lead."""
+    return bool(lead_of(visitor)) or _s(visitor.get("stage") or visitor.get("status")).lower() == "converted"
 
 
 def customer_walkin(visitor: dict) -> bool:
@@ -75,11 +80,13 @@ def narrow_by_visit_type(rows: dict, visit_type: str, navaki_phones: Iterable[st
     phones = set(navaki_phones or ())
     out = dict(rows)
     walkins = [v for v in rows.get("visitors") or [] if vt.type_of(v, phones) == want]
-    lead_ids = {_s(v.get("lead_id")) for v in walkins if _s(v.get("lead_id"))}
+    lead_ids = {lead_of(v) for v in walkins if lead_of(v)}
+    walkin_ids = {_s(v.get("id")) for v in walkins if _s(v.get("id"))}
     if rows.get("visitors") is not None:
         out["visitors"] = walkins
     if rows.get("leads") is not None:
-        out["leads"] = [l for l in rows["leads"] if _s(l.get("id")) in lead_ids]
+        out["leads"] = [l for l in rows["leads"] if _s(l.get("id")) in lead_ids or _s(l.get("visitor_id")) in walkin_ids]
+        lead_ids |= {_s(l.get("id")) for l in out["leads"]}
     if rows.get("quotes") is not None:
         out["quotes"] = [q for q in rows["quotes"] if _s(q.get("lead_id")) in lead_ids]
     return out
@@ -130,8 +137,8 @@ def _metric_rows(metric: str, rows: dict, lo, hi, *, division: str, mine, today:
             lid = _s(q.get("lead_id"))
             if lid:
                 quoted[lid] = quoted.get(lid, False) or dc.record_state("quotes", q) == "won"
-        kept = [v for v in kept if _s(v.get("lead_id")) in quoted
-                and (metric == "walkins_quoted" or quoted[_s(v.get("lead_id"))])]
+        kept = [v for v in kept if lead_of(v) in quoted
+                and (metric == "walkins_quoted" or quoted[lead_of(v)])]
     elif metric in ("leads_won", "quotes_won"):
         kept = [r for r in kept if dc.record_state(obj, r) == "won"]
     return [(obj, r) for r in kept]
@@ -319,7 +326,7 @@ def metric_records(*, metric: str, rows: dict, today: date, period: str = "month
             "phone": _s(r.get("phone")), "division": _s(r.get("division")), "owner": _s(r.get(OWNER_OF[o])),
             "stage": dc.stage_of(o, r), "value": _worth(o, r),
             "type": vt.label(vt.type_of(r, phones)) if o == "visitors" else "",
-            "lead_id": _s(r.get("lead_id")) if o == "visitors" else "",
+            "lead_id": lead_of(r) if o == "visitors" else "",
         })
     return {"metric": metric, "label": METRICS[metric]["label"], "object": METRICS[metric]["obj"],
             "count": len(hits), "total": round(sum(_worth(o, r) for o, r in hits), 2), "rows": out,

@@ -138,7 +138,7 @@ import dashboard_scorecard as ds  # noqa: E402
 
 
 def _score_rows():
-    visitors = [{"id": "v1", "date": D(0), "attend_person": "Sita", "lead_id": "l1", "division": "MAP",
+    visitors = [{"id": "v1", "date": D(0), "attend_person": "Sita", "converted_lead_id": "l1", "division": "MAP",
                  "visit_type": "navaki"},
                 {"id": "v2", "date": D(0), "attend_person": "Sita", "division": "MAP"},
                 {"id": "v3", "date": D(0), "attend_person": "", "visit_kind": "architect", "division": "MAP"},
@@ -196,6 +196,12 @@ def test_visitor_type_follows_the_lineage():
     assert [v["id"] for v in narrowed["visitors"]] == ["v1"]
     assert [l["id"] for l in narrowed["leads"]] == ["l1"] and [q["id"] for q in narrowed["quotes"]] == ["q1"]
     assert ds.narrow_by_visit_type(_score_rows(), "") == _score_rows()
+    # A lead that names its walk-in (`visitor_id`) follows too, with its quotations.
+    rows = _score_rows()
+    rows["visitors"][1]["visit_type"] = "customer_referral"
+    rows["leads"][1]["visitor_id"] = "v2"
+    picked = ds.narrow_by_visit_type(rows, "customer_referral")
+    assert [l["id"] for l in picked["leads"]] == ["l2"] and [q["id"] for q in picked["quotes"]] == ["q2"]
 
 
 def test_scorecard_routes_follow_the_role(api):
