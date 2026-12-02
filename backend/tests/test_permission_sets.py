@@ -70,7 +70,7 @@ def test_a_permission_set_is_never_anyones_role():
 
 def test_special_access_keeps_what_accounts_had_and_adds_from_roles_and_sets():
     assert perm.special_access({"role": "admin"}) == frozenset(perm.SPECIAL_ACCESS)
-    assert perm.special_access({"role": "accountant"}) == frozenset(perm.SPECIAL_ACCESS) - {"convert_quotes"}
+    assert perm.special_access({"role": "accountant"}) == frozenset(perm.SPECIAL_ACCESS) - {"convert_quotes", "view_company_analytics"}
     assert perm.special_access({"role": "user", "can_view_cost": True}) == {"view_cost"}
     assert perm.special_access({"role": "user"}) == frozenset()
     u = {"role": "user", "role_id": "r1", "permission_set_ids": ["p1"]}
@@ -142,7 +142,7 @@ def test_giving_a_set_opens_stock_and_landing_price_and_taking_it_away_closes_th
 def test_the_accountant_keeps_everything_it_had(api):
     client, _ = api
     # Everything it had; "Convert quotations to sales" came later and is given by a Role, not the account type.
-    assert set(client.get("/api/auth/me", headers=ACCTS).json()["special_access"]) == set(perm.SPECIAL_ACCESS) - {"convert_quotes"}
+    assert set(client.get("/api/auth/me", headers=ACCTS).json()["special_access"]) == set(perm.SPECIAL_ACCESS) - {"convert_quotes", "view_company_analytics"}
 
 
 def test_a_stored_special_access_on_the_account_counts_for_nothing(api):

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import DashboardTabs from "@/components/home/DashboardTabs";
 import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from "recharts";
-import { ExternalLink, RefreshCw, X } from "lucide-react";
+import { ExternalLink, Filter, RefreshCw, X } from "lucide-react";
+import { MetricTiles, Funnel, Trend, PeopleScorecard, DivisionBreakdown } from "@/components/dashboards/Scorecard";
 import api from "@/lib/api";
 import { inr, inrFull, fmtDate } from "@/lib/format";
 import PageHeader from "@/components/PageHeader";
@@ -16,6 +17,9 @@ import usePersistedState from "@/hooks/usePersistedState";
  * quotations, each by division, by the person handling it and by its current status (walk-ins also by visitor
  * type). One filter bar scopes every component; clicking a wedge or a legend row opens the records behind it, as a
  * Salesforce dashboard opens its source report. Figures come from GET /dashboard/charts, within the person's Role.
+ * Above the donuts sits the scorecard (components/dashboards/Scorecard.jsx): metrics, funnel, trend and a row per
+ * person, each number opening its records (GET /dashboard/charts/metric). A drill panel can also filter the whole
+ * dashboard by what was clicked (division, visitor type, person), as a Lightning dashboard filter does.
  *
  * Chart rules (dataviz skill, as Analytics.jsx): categorical slots in a fixed order, "Others" always grey, a 2px
  * surface-coloured gap between wedges, the total in the hole, and every slice also written out in the legend (count,
@@ -31,6 +35,18 @@ const SECTIONS = [
   { key: "visitors", color: "#F88962", list: "/visitors", record: null, money: false },
   { key: "quotes", color: "#FCB95B", list: "/quotes", record: (r) => `/quotes/${r.id}`, money: true },
 ];
+
+const SECTION_OF = Object.fromEntries(SECTIONS.map((s) => [s.key, s]));
+const KIND_SECTION = { lead: "leads", visitor: "visitors", quote: "quotes", sale: "sales" };
+const LIST_OF = { visitors: "/visitors", leads: "/leads", quotes: "/quotes", followups: "/follow-ups", sales: "/sales" };
+const LIST_LABEL = { visitors: "walk-ins", leads: "leads", quotes: "quotations", followups: "follow-ups", sales: "sales orders" };
+
+/** Where a drill-down row opens: its record page; a walk-in opens the lead it became, if any. */
+const recordLink = (r, fallbackKey) => {
+  const key = KIND_SECTION[r.kind] || fallbackKey;
+  if (key === "visitors") return r.lead_id ? `/leads/${r.lead_id}` : null;
+  return SECTION_OF[key]?.record ? SECTION_OF[key].record(r) : null;
+};
 
 const colorOf = (s, i) => (s.label === "Others" ? OTHERS_COLOR : SLOTS[i % SLOTS.length]);
 const pct = (n, total) => (total ? `${Math.round((n / total) * 100)}%` : "0%");
@@ -101,19 +117,25 @@ function Donut({ chart, measure, money, onPick }) {
   );
 }
 
-/** The records behind a wedge, in a side panel (the dashboard's "view report"). */
-function DrillPanel({ drill, section, onClose }) {
+/** The records behind a wedge, metric, bar or scorecard cell, in a side panel (the dashboard's "view report"). */
+function DrillPanel({ drill, onClose }) {
   if (!drill) return null;
-  const { chart, slice, data, loading, error } = drill;
+  const { title, heading, money, objectKey, data, loading, error, filter } = drill;
   return (
-    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={`${slice.label} records`}>
+    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={`${heading} records`}>
       <button type="button" className="absolute inset-0 bg-black/30" aria-label="Close" onClick={onClose} />
       <div className="relative w-full sm:max-w-lg h-full bg-[var(--color-surface)] shadow-xl flex flex-col" data-testid="chart-drill">
         <div className="p-4 border-b border-[var(--color-border)] flex items-start gap-3">
           <div className="min-w-0 flex-1">
-            <div className="text-[11px] uppercase tracking-wide text-[var(--color-text-muted)]">{chart.title}</div>
-            <h2 className="font-heading font-semibold text-[var(--color-navy)] truncate">{slice.label}</h2>
-            {data && <div className="text-xs text-[var(--color-text-muted)]">{data.count} record{data.count === 1 ? "" : "s"}{section.money ? ` · ${inrFull(data.total)}` : ""}</div>}
+            <div className="text-[11px] uppercase tracking-wide text-[var(--color-text-muted)]">{title}</div>
+            <h2 className="font-heading font-semibold text-[var(--color-navy)] truncate">{heading}</h2>
+            {data && <div className="text-xs text-[var(--color-text-muted)]">{data.count} record{data.count === 1 ? "" : "s"}{money ? ` · ${inrFull(data.total)}` : ""}</div>}
+            {filter && (
+              <button type="button" onClick={filter.apply} data-testid="drill-filter"
+                      className="mt-2 inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded-md border border-[var(--color-border)] hover:bg-[var(--color-surface-muted)]">
+                <Filter size={12} aria-hidden /> {filter.label}
+              </button>
+            )}
           </div>
           <button type="button" onClick={onClose} aria-label="Close" className="w-8 h-8 grid place-items-center rounded-lg border border-[var(--color-border)]"><X size={16} /></button>
         </div>
@@ -124,6 +146,8 @@ function DrillPanel({ drill, section, onClose }) {
           {data && data.rows.length > 0 && (
             <ul className="divide-y divide-[var(--color-border)]">
               {data.rows.map((r) => {
+                const to = recordLink(r, objectKey);
+                const showMoney = (KIND_SECTION[r.kind] || objectKey) === "sales" || SECTION_OF[KIND_SECTION[r.kind] || objectKey]?.money;
                 const body = (
                   <>
                     <div className="flex items-center gap-2">
@@ -131,13 +155,13 @@ function DrillPanel({ drill, section, onClose }) {
                       <StageBadge stage={r.stage} />
                     </div>
                     <div className="text-xs text-[var(--color-text-muted)] truncate mt-0.5">
-                      {[r.date && fmtDate(r.date), r.division, r.owner, r.type, section.money && r.value ? inr(r.value) : ""].filter(Boolean).join(" · ")}
+                      {[r.date && fmtDate(r.date), r.division, r.owner, r.type, showMoney && r.value ? inr(r.value) : ""].filter(Boolean).join(" · ")}
                     </div>
                   </>
                 );
                 return (
-                  <li key={r.id}>
-                    {section.record ? <Link to={section.record(r)} className="block px-4 py-2.5 hover:bg-[var(--color-surface-muted)]">{body}</Link>
+                  <li key={`${r.kind || objectKey}-${r.id}`}>
+                    {to ? <Link to={to} className="block px-4 py-2.5 hover:bg-[var(--color-surface-muted)]">{body}</Link>
                       : <div className="px-4 py-2.5">{body}</div>}
                   </li>
                 );
@@ -146,12 +170,30 @@ function DrillPanel({ drill, section, onClose }) {
           )}
           {data?.more && <p className="p-4 text-xs text-[var(--color-text-muted)]">Showing the newest {data.rows.length}. Narrow the filters to see the rest.</p>}
         </div>
-        <div className="p-3 border-t border-[var(--color-border)]">
-          <Link to={section.list} className="inline-flex items-center gap-1 text-sm text-[var(--color-primary)] hover:underline">
-            Open the {data?.object === "visitors" ? "walk-ins" : data?.object || ""} list <ExternalLink size={13} />
-          </Link>
-        </div>
+        {LIST_OF[objectKey] && (
+          <div className="p-3 border-t border-[var(--color-border)]">
+            <Link to={LIST_OF[objectKey]} className="inline-flex items-center gap-1 text-sm text-[var(--color-primary)] hover:underline">
+              Open the {LIST_LABEL[objectKey]} list <ExternalLink size={13} />
+            </Link>
+          </div>
+        )}
       </div>
+    </div>
+  );
+}
+
+/** The filters in force, as removable chips (a Lightning dashboard's filter pills). */
+function ActiveFilters({ chips, onClearAll }) {
+  if (!chips.length) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2" data-testid="dash-chips">
+      {chips.map((c) => (
+        <span key={c.key} className="inline-flex items-center gap-1 pl-2.5 pr-1 py-0.5 rounded-full bg-[var(--color-surface)] border border-[var(--color-border)] text-xs">
+          <span className="text-[var(--color-text-muted)]">{c.label}:</span> <b className="font-medium">{c.value}</b>
+          <button type="button" onClick={c.clear} aria-label={`Remove ${c.label} filter`} className="w-5 h-5 grid place-items-center rounded-full hover:bg-[var(--color-surface-muted)]"><X size={12} /></button>
+        </span>
+      ))}
+      {chips.length > 1 && <button type="button" onClick={onClearAll} className="text-xs text-[var(--color-primary)] hover:underline">Clear all</button>}
     </div>
   );
 }
@@ -164,6 +206,7 @@ export default function SalesDashboards({ tabs } = {}) {
   const [state, setState] = usePersistedState("dashboards.state", "all");
   const [who, setWho] = usePersistedState("dashboards.who", "all");
   const [measure, setMeasure] = usePersistedState("dashboards.measure", "count");
+  const [visitType, setVisitType] = usePersistedState("dashboards.visitType", "");
   const [d, setD] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -172,9 +215,10 @@ export default function SalesDashboards({ tabs } = {}) {
   const query = useMemo(() => {
     const p = new URLSearchParams({ period, state, who });
     if (division) p.set("division", division);
+    if (visitType) p.set("visit_type", visitType);
     if (period === "custom") { if (from) p.set("date_from", from); if (to) p.set("date_to", to); }
     return p.toString();
-  }, [period, state, who, division, from, to]);
+  }, [period, state, who, division, visitType, from, to]);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -184,24 +228,68 @@ export default function SalesDashboards({ tabs } = {}) {
   }, [query]);
   useEffect(() => { load(); }, [load]);
 
+  const open = (base, url) => {
+    setDrill({ ...base, loading: true });
+    api.get(url, { skipCache: true })
+      .then(({ data }) => setDrill((x) => (x && x.url === url ? { ...x, data, loading: false } : x)))
+      .catch(() => setDrill((x) => (x && x.url === url ? { ...x, error: true, loading: false } : x)));
+  };
+  const typeKeyOf = (label) => (d?.visit_types || []).find((t) => t.label === label)?.key;
+  // "Filter the dashboard by this" for a slice: division, visitor type, or a person where the Role may pick one.
+  const sliceFilter = (chart, slice) => {
+    const close = () => setDrill(null);
+    if (slice.label === "Others") return null;
+    if (chart.group === "division" && slice.label !== "No division") {
+      return { label: `Show only ${slice.label}`, apply: () => { setDivision(slice.label); close(); } };
+    }
+    if (chart.group === "type" && typeKeyOf(slice.label)) {
+      return { label: `Show only ${slice.label}`, apply: () => { setVisitType(typeKeyOf(slice.label)); close(); } };
+    }
+    if (chart.group === "owner" && d?.can_pick && slice.label !== "Unassigned") {
+      return { label: `Show only ${slice.label}`, apply: () => { setWho(slice.label); close(); } };
+    }
+    return null;
+  };
   const pick = (section) => (chart, slice) => {
     if (!slice?.label) return;
     const p = new URLSearchParams(query);
     p.set("object", section.key); p.set("group", chart.group); p.set("value", slice.label);
-    setDrill({ section, chart, slice, loading: true });
-    api.get(`/dashboard/charts/records?${p.toString()}`, { skipCache: true })
-      .then(({ data }) => setDrill((x) => (x && x.slice === slice ? { ...x, data, loading: false } : x)))
-      .catch(() => setDrill((x) => (x && x.slice === slice ? { ...x, error: true, loading: false } : x)));
+    const url = `/dashboard/charts/records?${p.toString()}`;
+    open({ url, title: chart.title, heading: slice.label, money: section.money, objectKey: section.key,
+      filter: sliceFilter(chart, slice) }, url);
+  };
+  const pickMetric = ({ metric, person, division: div, from: a, to: b, title }) => {
+    const p = new URLSearchParams(query);
+    p.set("metric", metric);
+    if (div) p.set("division", div);
+    if (person) p.set("person", person);
+    if (a) p.set("day_from", a);
+    if (b) p.set("day_to", b);
+    const m = (d?.scorecard?.metrics || []).find((x) => x.key === metric);
+    const url = `/dashboard/charts/metric?${p.toString()}`;
+    const objectKey = m?.object || (metric.startsWith("walkins") ? "visitors" : metric.startsWith("sales") ? "sales" : "leads");
+    open({ url, title: person ? "Scorecard by person" : "Scorecard", heading: title || m?.label || metric,
+      money: objectKey === "quotes" || objectKey === "sales", objectKey,
+      filter: person && d?.can_pick && person !== "Unassigned" ? { label: `Show only ${person}`, apply: () => { setWho(person); setDrill(null); } } : null }, url);
   };
 
   const divisions = d?.divisions || [];
   const periodLabel = PERIODS.find(([k]) => k === period)?.[1] || "";
+  const typeLabel = (d?.visit_types || []).find((t) => t.key === visitType)?.label || visitType;
+  const chips = [
+    division && { key: "division", label: "Division", value: division, clear: () => setDivision("") },
+    visitType && { key: "type", label: "Visitor type", value: typeLabel, clear: () => setVisitType("") },
+    state !== "all" && { key: "state", label: "Status", value: STATES.find(([k]) => k === state)?.[1] || state, clear: () => setState("all") },
+    who !== "all" && { key: "who", label: "Person handling", value: who === "me" ? "Mine" : who === "team" ? "My team" : who, clear: () => setWho("all") },
+  ].filter(Boolean);
+  const clearAll = () => { setDivision(""); setVisitType(""); setState("all"); setWho("all"); };
+  const sc = d?.scorecard;
 
   return (
     <div className="min-h-screen bg-[var(--color-bg)]" data-testid="sales-dashboards">
       <div className="p-4 md:p-6 max-w-[1440px] mx-auto space-y-5">
         <PageHeader eyebrow="DASHBOARD" title="Sales dashboards"
-          subtitle="Leads, walk-ins and quotations by division, person handling and status. Click any slice to see its records."
+          subtitle="Walk-ins, leads, quotations and follow-ups. Click any number, bar or slice to see its records."
           actions={(
             <div className="flex items-center gap-2">
               <SecondaryButton onClick={load} disabled={loading} aria-label="Refresh"><RefreshCw size={14} className={loading ? "animate-spin" : ""} /></SecondaryButton>
@@ -209,7 +297,7 @@ export default function SalesDashboards({ tabs } = {}) {
           )} />
         {tabs || <DashboardTabs />}
 
-        <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-lg)] p-3 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 items-end"
+        <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-lg)] p-3 grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3 items-end"
              data-testid="dash-filters">
           <Select label="Date" value={period} onChange={setPeriod} testid="dash-period">
             {PERIODS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
@@ -228,6 +316,11 @@ export default function SalesDashboards({ tabs } = {}) {
             <option value="">All divisions</option>
             {divisions.map((v) => <option key={v} value={v}>{v}</option>)}
             {division && !divisions.includes(division) && <option value={division}>{division}</option>}
+          </Select>
+          <Select label="Visitor type" value={visitType} onChange={setVisitType} testid="dash-type">
+            <option value="">All visitor types</option>
+            {(d?.visit_types || []).map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
+            {visitType && !(d?.visit_types || []).some((t) => t.key === visitType) && <option value={visitType}>{visitType}</option>}
           </Select>
           <Select label="Status" value={state} onChange={setState} testid="dash-state">
             {STATES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
@@ -250,10 +343,29 @@ export default function SalesDashboards({ tabs } = {}) {
           </div>
         </div>
 
+        <ActiveFilters chips={chips} onClearAll={clearAll} />
+
         {error ? <ErrorState title="Couldn't load the dashboards" onRetry={load} /> : !d ? (
           <p className="text-sm text-[var(--color-text-muted)]">Loading…</p>
         ) : (
-          SECTIONS.filter((s) => d.objects[s.key]).map((s) => {
+          <>
+          {sc && (
+            <section className="space-y-3" data-testid="dash-scorecard">
+              <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                <h2 className="font-heading font-semibold text-lg text-[var(--color-navy)]">Scorecard</h2>
+                {d.partner && <span className="text-[11px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-full bg-[var(--color-primary)] text-white" data-testid="partner-badge" title="Partner analytics: the whole company, read-only">Partner view · whole company</span>}
+                <span className="text-xs text-[var(--color-text-muted)]">{periodLabel}{visitType ? ` · ${typeLabel} and the leads and quotations made from them` : ""}{state !== "all" ? " · the status filter applies to the charts below" : ""}</span>
+              </div>
+              <MetricTiles metrics={sc.metrics} onPick={pickMetric} />
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                <Funnel steps={sc.funnel} onPick={pickMetric} />
+                <Trend trend={sc.trend} onPick={pickMetric} />
+                {sc.divisions && <DivisionBreakdown rows={sc.divisions} onPick={pickMetric} onFilterDivision={(v) => setDivision(v === "No division" ? "" : v)} />}
+                <PeopleScorecard people={sc.people} canPick={d.can_pick} onPick={pickMetric} onFilterPerson={setWho} />
+              </div>
+            </section>
+          )}
+          {SECTIONS.filter((s) => d.objects[s.key]).map((s) => {
             const o = d.objects[s.key];
             return (
               <section key={s.key} className="space-y-3" data-testid={`dash-${s.key}`}>
@@ -271,10 +383,11 @@ export default function SalesDashboards({ tabs } = {}) {
                 </div>
               </section>
             );
-          })
+          })}
+          </>
         )}
       </div>
-      <DrillPanel drill={drill} section={drill?.section} onClose={() => setDrill(null)} />
+      <DrillPanel drill={drill} onClose={() => setDrill(null)} />
     </div>
   );
 }

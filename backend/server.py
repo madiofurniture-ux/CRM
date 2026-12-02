@@ -67,6 +67,7 @@ import payment_reminders as pr
 import feedback as fbk
 import sales_dashboard as sdash
 import dashboard_charts as dash_charts
+import dashboard_scorecard as dash_score
 import tenant_cache
 import po_reader
 import material_stock
@@ -26845,6 +26846,33 @@ async def grant_sales_manager_convert_quotes() -> dict:
     return out
 
 
+PARTNER_SET_RUN = "partner-analytics-set-1"
+PARTNER_SET_NAME = "Partner analytics"
+
+
+async def seed_partner_analytics_set() -> dict:
+    """Once per company: a permission set "Partner analytics" carrying the view_company_analytics special access and
+    no module rows, for the promoters / partners (docs/SALES_DASHBOARDS.md "Partner analytics"). Nobody is given it:
+    an administrator adds it to a partner on Users. Remembered per company, so a deleted set stays deleted."""
+    out = {}
+    tids = sorted({r.get("tenant_id") async for r in db.roles.find({}, {"_id": 0, "tenant_id": 1}) if r.get("tenant_id")})  # tenant-safe: ids only
+    for tid in tids:
+        if await db.go_live_picture_runs.find_one({"tenant_id": tid, "run_key": PARTNER_SET_RUN}):
+            continue
+        made = False
+        if not await db.roles.find_one({"tenant_id": tid, "name": PARTNER_SET_NAME}, {"_id": 1}):
+            await db.roles.insert_one({"id": new_id(), "tenant_id": tid, "name": PARTNER_SET_NAME,
+                                       "kind": perm.SET_KIND, "permissions": [], "special": [PARTNER_ANALYTICS],
+                                       "description": "Promoters / partners: company-wide dashboards with sales and "
+                                                      "collections, read-only.", "created_at": now_iso()})
+            made = True
+        await db.go_live_picture_runs.insert_one({"id": new_id(), "tenant_id": tid, "run_key": PARTNER_SET_RUN,
+                                                  "at": now_iso(), "result": {"made": made}})
+        tenant_cache.drop(tid, "roles")
+        out[tid] = made
+    return out
+
+
 async def go_live_auto_starter_flows():
     """Once per company at startup: a company with no flows at all gets
     MADIO's starter follow-up flows switched on. Records loaded from the
@@ -28368,50 +28396,93 @@ async def sales_dashboard(period: str = "month", who: str = "me", user: dict = D
 _CHART_SOURCES = {
     "leads": ("leads", "leads", "assigned_to",
               {"_id": 0, "id": 1, "name": 1, "phone": 1, "date": 1, "created_at": 1, "stage": 1, "status": 1,
-               "assigned_to": 1, "assigned_to_id": 1, "division": 1, "divisions": 1, "value": 1, "budget": 1}),
+               "assigned_to": 1, "assigned_to_id": 1, "division": 1, "divisions": 1, "value": 1, "budget": 1,
+               "follow_up_date": 1, "visitor_id": 1}),
     "visitors": ("visitors", "visitors", "",
                  {"_id": 0, "id": 1, "name": 1, "phone": 1, "date": 1, "created_at": 1, "stage": 1, "status": 1,
                   "attend_person": 1, "attend_person_id": 1, "division": 1, "divisions": 1, "visit_type": 1,
                   "visit_kind": 1, "referred_by": 1, "reference": 1, "reference_id": 1, "architect_came": 1,
-                  "referrer_customer_id": 1, "ticket_value": 1}),
+                  "referrer_customer_id": 1, "ticket_value": 1, "lead_id": 1,
+                  "converted_lead_id": 1}),
     "quotes": ("quotes", "quotes", "by_user",
                {"_id": 0, "id": 1, "quote_no": 1, "customer": 1, "phone": 1, "date": 1, "created_at": 1, "stage": 1,
                 "status": 1, "by_user": 1, "value": 1, "grand_total": 1, "division": 1, "stage_entered_at": 1,
-                "revised_at": 1}),
+                "revised_at": 1, "next_follow_up": 1, "lead_id": 1}),
 }
-_CHART_KIND = {"leads": "lead", "visitors": "visitor", "quotes": "quote"}
+_CHART_SOURCES["sales"] = ("sales", "sales", "by_user",
+                            {"_id": 0, "id": 1, "sale_no": 1, "customer": 1, "customer_name": 1, "phone": 1, "date": 1,
+                             "created_at": 1, "stage": 1, "status": 1, "by_user": 1, "value": 1, "paid": 1,
+                             "balance": 1, "division": 1, "lead_id": 1, "quote_id": 1})
+_CHART_KIND = {"leads": "lead", "visitors": "visitor", "quotes": "quote", "sales": "sale"}
+PARTNER_ANALYTICS = "view_company_analytics"
 
 
-async def _chart_inputs(user: dict, who: str, objects: tuple):
+def _partner_analytics(user: dict) -> bool:
+    """Partner analytics (docs/SALES_DASHBOARDS.md): administrators, and anyone whose Role or a permission set ticks
+    "Partner analytics". Their dashboards read the whole company, read-only, with sales and collections."""
+    return user.get("role") == "admin" or perm.has_special(user, PARTNER_ANALYTICS)
+
+
+async def _company_rows(user: dict, coll: str, projection: dict) -> list:
+    """Every row of the company for the partners' dashboards: tenant-scoped, no Role scope or division limit."""
+    return await db[coll].find(tenancy.scope({}, coll, user), projection).to_list(50000)
+
+
+async def _chart_inputs(user: dict, who: str, objects: tuple, visit_type: str = ""):
+    """The rows the dashboards count, within the Role; a visitor type narrows walk-ins and, by lineage, the leads
+    made from them and those leads' quotations (dashboard_scorecard.narrow_by_visit_type)."""
     roles = await _roles_if_needed(user)
-    open_to = [o for o in objects if perm.can(user, roles, _CHART_SOURCES[o][1], "view")]
+    partner = _partner_analytics(user)
+    if not partner:
+        objects = tuple(o for o in objects if o != "sales")        # sales and collections: partner analytics only
+    open_to = list(objects) if partner else [o for o in objects if perm.can(user, roles, _CHART_SOURCES[o][1], "view")]
     if not open_to:
         raise HTTPException(status_code=403, detail="Sales dashboards need leads, walk-ins or quotations")
-    wide = user.get("role") == "admin" or any(
+    wide = partner or any(
         perm.can(user, roles, m, "view") and perm.scope_for(user, roles, m) == "all" for m in ("leads", "quotes"))
     who = str(who or "all").strip()[:80] or "all"
     if who not in ("all", "me", "team") and not wide:      # "all" is only ever what the Role already shows
         who = "all"
-    got = await asyncio.gather(*[_visible_rows(user, roles, *_CHART_SOURCES[o][:3], projection=_CHART_SOURCES[o][3],
-                                               limit=50000) for o in open_to])
+    if partner:
+        got = await asyncio.gather(*[_company_rows(user, _CHART_SOURCES[o][0], _CHART_SOURCES[o][3]) for o in open_to])
+    else:
+        got = await asyncio.gather(*[_visible_rows(user, roles, *_CHART_SOURCES[o][:3],
+                                                   projection=_CHART_SOURCES[o][3], limit=50000) for o in open_to])
     rows = dict(zip(open_to, got))
     base = await _sales_owner_filter(user, who)
     mine = (lambda obj, row: base(_CHART_KIND[obj], row)) if base else None
     phones = await _navaki_phones(user) if "visitors" in rows else set()
+    if visit_type:
+        if "visitors" not in rows:                      # the lineage starts at the walk-ins
+            visitors = (await _company_rows(user, "visitors", _CHART_SOURCES["visitors"][3]) if partner else
+                        await _visible_rows(user, roles, *_CHART_SOURCES["visitors"][:3],
+                                            projection=_CHART_SOURCES["visitors"][3], limit=50000))
+            phones = await _navaki_phones(user)
+            rows = dash_score.narrow_by_visit_type({**rows, "visitors": visitors}, visit_type, phones)
+            rows.pop("visitors")
+        else:
+            rows = dash_score.narrow_by_visit_type(rows, visit_type, phones)
     return rows, mine, who, wide, phones
 
 
 @api.get("/dashboard/charts")
 async def sales_charts(period: str = "month", date_from: str = "", date_to: str = "", division: str = "",
-                       state: str = "all", who: str = "all", user: dict = Depends(get_current_user)):
+                       state: str = "all", who: str = "all", visit_type: str = "",
+                       user: dict = Depends(get_current_user)):
     """Leads, walk-ins and quotations by division, person handling and status (walk-ins also by visitor type), for
     the dashboard's filters. Only modules the Role opens, only records it may see; `who` as on /dashboard/sales,
     except that the default is everything the Role shows ("all"; a Role limited to its own records still sees only
-    those)."""
+    those). `scorecard`: the metrics, funnel, trend and per-person scorecard (dashboard_scorecard.py)."""
     from datetime import date
-    rows, mine, who, wide, phones = await _chart_inputs(user, who, tuple(_CHART_SOURCES))
+    visit_type = _chart_visit_type(visit_type)
+    rows, mine, who, wide, phones = await _chart_inputs(user, who, tuple(_CHART_SOURCES), visit_type)
     out = dash_charts.build(rows=rows, today=date.today(), period=period, date_from=date_from, date_to=date_to,
                             division=division[:80], state=state, mine=mine, navaki_phones=phones)
+    out["scorecard"] = dash_score.build(rows=rows, today=date.today(), period=period, date_from=date_from,
+                                        date_to=date_to, division=division[:80], mine=mine)
+    out["visit_type"] = visit_type
+    out["partner"] = _partner_analytics(user)
+    out["visit_types"] = [{"key": k, "label": visit_types.label(k)} for k in visit_types.VISIT_TYPES]
     out["who"] = who
     out["can_pick"] = wide
     if wide:
@@ -28422,17 +28493,45 @@ async def sales_charts(period: str = "month", date_from: str = "", date_to: str 
 @api.get("/dashboard/charts/records")
 async def sales_chart_records(object: str, group: str, value: str, period: str = "month", date_from: str = "",
                               date_to: str = "", division: str = "", state: str = "all", who: str = "all",
-                              user: dict = Depends(get_current_user)):
+                              visit_type: str = "", user: dict = Depends(get_current_user)):
     """The records behind one slice of a dashboard chart (the click-through), with the same filters."""
     from datetime import date
     if object not in _CHART_SOURCES or group not in dash_charts.OBJECT_GROUPS.get(object, ()):
         raise HTTPException(status_code=400, detail="Unknown chart")
-    rows, mine, _, _, phones = await _chart_inputs(user, who, (object,))
+    rows, mine, _, _, phones = await _chart_inputs(user, who, (object,), _chart_visit_type(visit_type))
     if object not in rows:
         raise HTTPException(status_code=403, detail="Not permitted")
     return dash_charts.records(obj=object, group=group, value=value[:200], rows=rows[object], today=date.today(),
                                period=period, date_from=date_from, date_to=date_to, division=division[:80],
                                state=state, mine=mine, navaki_phones=phones)
+
+
+def _chart_visit_type(value: str) -> str:
+    try:
+        return visit_types.clean(value) or ""
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Unknown visitor type")
+
+
+@api.get("/dashboard/charts/metric")
+async def sales_chart_metric(metric: str, period: str = "month", date_from: str = "", date_to: str = "",
+                             division: str = "", who: str = "all", visit_type: str = "", person: str = "",
+                             day_from: str = "", day_to: str = "", user: dict = Depends(get_current_user)):
+    """The records behind a metric, funnel step, trend bar (`day_from` / `day_to`) or scorecard cell (`person`),
+    with the dashboard's filters; only within what the Role shows (`person` narrows, never widens)."""
+    from datetime import date
+    if metric not in dash_score.METRICS:
+        raise HTTPException(status_code=400, detail="Unknown metric")
+    obj = dash_score.METRICS[metric]["obj"]
+    need = dash_score.METRICS[metric].get("needs")
+    wanted = ("leads", "quotes") if obj == "followups" else (obj, need) if need else (obj,)
+    rows, mine, _, _, phones = await _chart_inputs(user, who, wanted, _chart_visit_type(visit_type))
+    if not any(o in rows for o in wanted):
+        raise HTTPException(status_code=403, detail="Not permitted")
+    return dash_score.metric_records(metric=metric, rows=rows, today=date.today(), period=period,
+                                     date_from=date_from, date_to=date_to, division=division[:80], mine=mine,
+                                     navaki_phones=phones, person=person[:120], day_from=day_from[:10],
+                                     day_to=day_to[:10])
 
 
 app.include_router(api)
@@ -28681,6 +28780,10 @@ async def startup():
             logger.info("Convert quotations to sales given to: %s", granted)
     except Exception as e:  # never take the server down over this
         logger.warning(f"Sales Manager convert access not given: {e}")
+    try:
+        await seed_partner_analytics_set()
+    except Exception as e:  # never take the server down over this
+        logger.warning(f"Partner analytics permission set not made: {e}")
 
     if "pytest" not in sys.modules:
         # Contacts on every record: existing leads / quotations / orders / projects linked once (in the background).
