@@ -93,6 +93,8 @@ TENANT_COLLECTIONS = {
     "settings", "workflows", "attendance", "vendors", "floors",
     # Flows (flows.py): definitions and their run log.
     "flows", "flow_runs", "rr_cursors",
+    # Auto-number counters (server._next_quote_no): one row per company and series, e.g. "quote_no:AF" (the running quotation number).
+    "record_counters",
     # Approval processes (approvals.py, docs/APPROVALS.md): definitions and the requests sent through them.
     "approval_processes", "approval_requests",
     # Goods receipts (docs/STOCK_FLOW.md): one per issued purchase order, Expected -> Received.

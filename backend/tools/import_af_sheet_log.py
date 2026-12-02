@@ -216,7 +216,12 @@ async def import_quotes(db, user: dict, rows: list[dict], commit: bool) -> dict:
             counts["created"] += 1
             continue
         try:
-            saved = await create_quote(QuoteCreate(**payload), user=user)
+            # The sheet's own number is kept: new quotations are auto-numbered, history keeps what it was issued as.
+            token = server.IMPORTED_QUOTE_NO.set(qno)
+            try:
+                saved = await create_quote(QuoteCreate(**payload), user=user)
+            finally:
+                server.IMPORTED_QUOTE_NO.reset(token)
             qid = saved["id"] if isinstance(saved, dict) else saved.id
             if ticket_value:
                 await create_line(QuoteLineCreate(

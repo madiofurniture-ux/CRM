@@ -367,7 +367,8 @@ async def _quote(qid="q1", user=ADMIN, **fields):
     doc = {"quote_no": f"ZZ-{qid}", "date": "2026-11-01", "customer": "ZZ Customer", "division": "Furniture",
            "by_user": user["name"], **fields}
     await server.normalize_quote_template(doc, None, user)
-    doc.update(id=qid, version=1, created_at=f"2026-11-01T00:00:0{len(qid)}")
+    # A fixed number to assert on (a real save auto-numbers it).
+    doc.update(quote_no=f"ZZ-{qid}", id=qid, version=1, created_at=f"2026-11-01T00:00:0{len(qid)}")
     stamp(doc, "quotes", user)
     await server.db.quotes.insert_one(dict(doc))
     await server.db.quote_lines.insert_one({"id": f"l-{qid}", "tenant_id": user["tenant_id"], "quote_id": qid,

@@ -4643,6 +4643,54 @@ async def _shape_quote_reference(doc: dict, existing: dict | None, user: dict) -
 # same number). With none, a lead is made from the quotation's own details, owned by whoever prepared it. Runs inside
 # _link on create, after the customer is resolved. Finding or making the lead takes turns per company, so two quotes
 # saved together for a new customer share one lead.
+# Set only by a server-side history load (tools/import_af_sheet_log.py) to keep the sheet's own number on a
+# quotation it brings in; nothing a request carries can set it.
+IMPORTED_QUOTE_NO: contextvars.ContextVar = contextvars.ContextVar("imported_quote_no", default="")
+QUOTE_NO_READ_ONLY = "The quotation number is given by the system when the quotation is saved and can't be changed"
+
+
+_QUOTE_NO_KEY = "quote_no:AF"       # record_counters key of the company's running quotation number
+
+
+async def _quote_counter_step(user: dict, update: dict, document) -> dict | None:
+    key = tenancy.scope({"key": _QUOTE_NO_KEY}, "record_counters", user)
+    for attempt in range(3):
+        try:
+            return await db.record_counters.find_one_and_update(key, update, upsert=True, return_document=document)
+        except DuplicateKeyError:                       # two first saves made the counter together: go again
+            if attempt == 2:
+                raise
+    return None
+
+
+async def _next_quote_no(user: dict, when=None) -> str:
+    """The next quotation number, AF-YYMM-NNN: this month (IST) and the company's running number, which carries on
+    across months (AF-2611-231 -> AF-2612-232) and is handed out once.
+
+    Salesforce Auto Number: a per-company counter (`record_counters`, key "quote_no:AF") moved on with one atomic
+    $inc, so two quotations saved at the same moment — even by two server processes — never share a number. Before
+    moving it on, the counter is raised to the running number the quotations already reached (the latest month's
+    highest, `lc.quote_no_top`), so numbers loaded by the go-live import or given by older code are never repeated.
+    A save refused later may leave a gap, as in Salesforce. docs/QUOTATIONS.md "Quotation numbers"."""
+    used = await db.quotes.find(tenancy.scope({"quote_no": {"$regex": r"^\s*AF-\d{4}-"}}, "quotes", user),
+                                {"_id": 0, "quote_no": 1}).to_list(None)
+    await _quote_counter_step(user, {"$max": {"seq": lc.quote_no_top(used, when)}}, ReturnDocument.AFTER)
+    row = await _quote_counter_step(user, {"$inc": {"seq": 1}}, ReturnDocument.AFTER)
+    return lc.format_quote_no(lc.quote_no_prefix(when), row["seq"])
+
+
+async def _reserve_quote_no(no: str, user: dict) -> bool:
+    """A history load keeping a number of this month's series (AF-YYMM-NNN, YYMM = now) claims it in the running
+    counter with one atomic write, so a save running alongside can't be given the same number. False when the
+    counter had already reached it (it may have been handed out). Older months and other numbers need no claim:
+    saves only ever make this month's."""
+    p = lc.parse_quote_no(no)
+    if not p or p[0] != lc.yymm():
+        return True
+    before = await _quote_counter_step(user, {"$max": {"seq": p[1]}}, ReturnDocument.BEFORE)
+    return int((before or {}).get("seq") or 0) < p[1]
+
+
 _QUOTE_LEAD_LOCKS: dict = {}
 _LEAD_MATCH_FIELDS = {"_id": 0, "id": 1, "customer_id": 1, "phone": 1, "division": 1, "divisions": 1, "stage": 1,
                       "created_at": 1, "date": 1, "name": 1}
@@ -4769,20 +4817,14 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
     # A percentage discount is set through /save-total only, which re-checks
     # the approval; a plain edit can't slip a bigger one past a sign-off.
     doc.pop("discount_pct", None)
-    # One number per quotation: blank on a new one -> the next in the series;
-    # a typed number already in use is refused (edits that keep it are fine).
-    if existing is None or ("quote_no" in doc and str(doc.get("quote_no") or "").strip() != existing.get("quote_no")):
-        no = str(doc.get("quote_no") or "").strip()
-        if not no and existing is None:
-            rows = await db.quotes.find(tenancy.scope({}, "quotes", user), {"quote_no": 1, "_id": 0}).to_list(50000)
-            doc["quote_no"] = lc.next_quote_no(rows)
-        elif not no:
-            doc.pop("quote_no", None)
-        else:
-            doc["quote_no"] = no
-            clash = {"quote_no": no, **({"id": {"$ne": existing["id"]}} if existing else {})}
-            if await db.quotes.find_one(tenancy.scope(clash, "quotes", user), {"_id": 1}):
-                raise HTTPException(status_code=409, detail=f"Quotation number {no} is already used — leave it blank to get the next one")
+    # The quotation number is an auto-number (Salesforce Auto Number): nobody types or changes it. A new quotation
+    # is numbered last thing below; on an edit the saved number stands, and a different one is refused.
+    if existing is not None and "quote_no" in doc:
+        typed = str(doc.pop("quote_no") or "").strip()
+        if typed and typed != str(existing.get("quote_no") or "").strip():
+            raise HTTPException(status_code=400, detail=QUOTE_NO_READ_ONLY)
+    elif existing is None:
+        doc.pop("quote_no", None)                       # whatever a form or API call sent is not used
     if "terms" in doc or "remarks" in doc:
         doc["terms"], doc["remarks"] = lc.quote_terms(
             doc["terms"] if doc.get("terms") or "remarks" not in doc else None, doc.get("remarks"))
@@ -4868,6 +4910,13 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
             "subtotal": doc.get("subtotal", 0), "total_discount": doc.get("discount", 0),
             "total_tax": doc.get("tax_total", 0), "grand_total": doc.get("grand_total", 0),
         }
+    if existing is None:
+        # Numbered after every check above, so a refused save doesn't use up a number.
+        kept = IMPORTED_QUOTE_NO.get().strip()
+        if kept and (await db.quotes.find_one(tenancy.scope({"quote_no": kept}, "quotes", user), {"_id": 1})
+                     or not await _reserve_quote_no(kept, user)):
+            raise HTTPException(status_code=409, detail=f"Quotation number {kept} is already used")
+        doc["quote_no"] = kept or await _next_quote_no(user)
 
 
 @api.get("/quotation-templates")
@@ -21396,6 +21445,10 @@ async def dc_import(name: str, request: Request, user: dict = Depends(require_ad
         if existing:
             await db[coll].update_one(owned, {"$set": rec})
             updated += 1
+        elif coll == "quotes":
+            # Quotation numbers are auto-numbers: a sheet can update a quotation it names, never make one under a
+            # number of its own (new quotations are made on screen, or by Admin → Go-live Data for history).
+            skipped += 1
         else:
             rec["id"] = new_id()
             rec["created_at"] = now_iso()
@@ -22040,11 +22093,9 @@ async def lead_to_quote(lead_id: str, user: dict = Depends(get_current_user)):
     async for q in db.quotes.find(tenancy.scope({"lead_id": lead_id}, "quotes", user), {"_id": 0}):
         if not _quote_closed(q):
             return q
-    existing = await db.quotes.find(
-        tenancy.scope({}, "quotes", user), {"quote_no": 1, "_id": 0}).to_list(5000)
     quote = {
         "id": new_id(), "created_at": now_iso(),
-        "quote_no": lc.next_quote_no(existing), "date": lc.today_iso(),
+        "date": lc.today_iso(),            # quote_no: given by normalize_quote_template (_next_quote_no)
         "customer": lead.get("name", ""), "phone": lead.get("phone", ""),
         # The lead's Reference (who referred them) when it has one, else its source; the link itself (architect /
         # referral) is taken from the lead by _shape_quote_reference.
@@ -22164,11 +22215,9 @@ async def survey_to_quote(survey_id: str, user: dict = Depends(get_current_user)
     openings = await db.dw_openings.find(
         tenancy.scope({"survey_id": survey_id}, "dw_openings", user), {"_id": 0}).to_list(500)
     total_area = round(sum(lc.money(lc.calc_opening(dict(o))["area"]) for o in openings), 2)
-    existing = await db.quotes.find(
-        tenancy.scope({}, "quotes", user), {"quote_no": 1, "_id": 0}).to_list(5000)
     quote = {
         "id": new_id(), "created_at": now_iso(),
-        "quote_no": lc.next_quote_no(existing), "date": lc.today_iso(),
+        "date": lc.today_iso(),            # quote_no: given by normalize_quote_template (_next_quote_no)
         "customer": survey.get("customer", ""), "phone": survey.get("phone", ""),
         "division": "D&W", "by_user": user.get("name", ""),
         "stage": "Quoted", "status": "Sent", "value": 0, "version": 1,
@@ -28837,6 +28886,11 @@ async def startup():
             db.inventory.create_index([("tenant_id", 1), ("vendor_code", 1)]))
     except Exception as e:
         logger.warning(f"Search indexes not created: {e}")
+    try:
+        # One counter per company and series: two first saves can't make two (server._next_quote_no).
+        await db.record_counters.create_index([("tenant_id", 1), ("key", 1)], unique=True)
+    except Exception as e:
+        logger.warning(f"Auto-number counter index not created: {e}")
     # Virtual Catalogue: one MADIO code per company (two imports committing
     # at once can't hand out the same MV- code), and a vendor's items found
     # quickly when their next catalogue is imported.

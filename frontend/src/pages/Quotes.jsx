@@ -530,13 +530,15 @@ export default function Quotes() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">Quote #</label>
-                  <input
-                    type="text"
-                    placeholder="Assigned on save"
-                    value={form.quote_no}
-                    onChange={(e) => setForm({ ...form, quote_no: e.target.value })}
-                    className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--color-border)] font-mono outline-none focus:border-[var(--color-primary)]"
-                  />
+                  <div
+                    className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] font-mono flex items-center gap-2 text-[var(--color-text-muted)]"
+                    title="Given by the system when the quotation is saved; it can't be typed or changed"
+                    aria-readonly="true"
+                    data-testid="quote-no-readonly"
+                  >
+                    <Lock size={12} aria-hidden="true" className="shrink-0" />
+                    <span className={form.quote_no ? "text-[var(--color-text)]" : "italic font-sans"}>{form.quote_no || "Given on save"}</span>
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">Division</label>

@@ -326,10 +326,46 @@ def _max_suffix(items: Iterable[dict], field: str, prefix: str) -> int:
     return top
 
 
-def next_quote_no(quotes: Iterable[dict]) -> str:
-    """AF-YYMM-NNN, restarting each month — matches the sheet's existing convention."""
-    prefix = f"AF-{yymm()}-"
-    return f"{prefix}{_max_suffix(quotes, 'quote_no', prefix) + 1:03d}"
+def quote_no_prefix(when: Optional[date] = None) -> str:
+    """"AF-YYMM-": the month a quotation is numbered in (IST). The running number after it does not restart."""
+    return f"AF-{yymm(when)}-"
+
+
+_QUOTE_NO = re.compile(r"^\s*AF-(\d{4})-0*(\d{1,6})\s*$")
+
+
+def parse_quote_no(no: Any) -> Optional[tuple[str, int]]:
+    """("2611", 231) for "AF-2611-231"; None for anything outside the AF-YYMM-NNN series (sheet numbers like AF-ZZ-001)."""
+    m = _QUOTE_NO.match(str(no or ""))
+    return (m.group(1), int(m.group(2))) if m else None
+
+
+def quote_no_top(quotes: Iterable[dict], when: Optional[date] = None) -> int:
+    """The running number the series has reached: the highest NNN in the latest month (up to `when`) that has
+    AF-YYMM-NNN quotations. One sequence that carries on across months (AF-2611-231 is followed by AF-2612-232);
+    numbers from older months / years are history and don't count."""
+    now = yymm(when)
+    best_month, top = "", 0
+    for q in quotes:
+        p = parse_quote_no(q.get("quote_no"))
+        if not p or p[0] > now:
+            continue
+        if p[0] > best_month:
+            best_month, top = p[0], p[1]
+        elif p[0] == best_month:
+            top = max(top, p[1])
+    return top
+
+
+def format_quote_no(prefix: str, seq: int) -> str:
+    return f"{prefix}{int(seq):03d}"
+
+
+def next_quote_no(quotes: Iterable[dict], when: Optional[date] = None) -> str:
+    """AF-YYMM-NNN: this month's YYMM and the next running number (AF-2611-231 -> AF-2612-232). A pure helper:
+    saves get their number from server._next_quote_no, which hands each one out once even when two people save at
+    the same moment (docs/QUOTATIONS.md "Quotation numbers")."""
+    return format_quote_no(quote_no_prefix(when), quote_no_top(quotes, when) + 1)
 
 
 def sale_payment_state(value: Any, paid: Any) -> tuple[float, str]:
@@ -591,8 +627,8 @@ def in_place(item: dict, wanted: str) -> bool:
     return key == _place_key(item.get("location")) or any(_place_key(p.get("location")) == key for p in item.get("places") or [])
 
 
-def _next_dated_id(items: Iterable[dict], field: str, tag: str) -> str:
-    prefix = f"{tag}-{yymm()}-"
+def _next_dated_id(items: Iterable[dict], field: str, tag: str, when: Optional[date] = None) -> str:
+    prefix = f"{tag}-{yymm(when)}-"
     return f"{prefix}{_max_suffix(items, field, prefix) + 1:03d}"
 
 
@@ -629,7 +665,7 @@ def next_po_no(pos, when: Optional[date] = None):
     if series:
         prefix, top = series
         return f"{prefix}/{fin_year_short(when)}/{top + 1:03d}"
-    return _next_dated_id(pos, "po_no", "PO")
+    return _next_dated_id(pos, "po_no", "PO", when)
 def next_lead_id(leads):     return _next_dated_id(leads, "lead_id", "LD")
 def next_payment_id(pays):   return _next_dated_id(pays, "payment_id", "PY")
 def next_project_id(projs):  return _next_dated_id(projs, "id", "PM")

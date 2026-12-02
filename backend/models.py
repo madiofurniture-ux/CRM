@@ -467,7 +467,8 @@ class QuoteBase(BaseModel):
     customer_id: Optional[str] = ""
     contact_id: Optional[str] = ""        # Contact lookup: the person's card (server-owned, server._fill_contact_lookup)
     project_id: Optional[str] = ""
-    quote_no: str
+    # Auto-number, given by the server on save (server._next_quote_no); never typed, never changed.
+    quote_no: Optional[str] = ""
     date: str
     customer: str
     reference: Optional[str] = ""
