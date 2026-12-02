@@ -14,6 +14,7 @@ import api, { formatApiError } from "@/lib/api";
 import { fmtDate, fmtDateTime, inrFull } from "@/lib/format";
 import { ContactForm, AddRole, ArchitectRole, RoleChips, ROLE_LABELS } from "./Contacts";
 import { RECORD_HREF, RECORD_LABEL } from "@/components/record/ContactRolesCard";
+import { telHref, displayPhone } from "@/lib/phone";
 
 // A "Related to" row: a customer / architect (their card, else their page) or a record the person was added to.
 const relatedHref = (x) => (RECORD_HREF[x.type] ? RECORD_HREF[x.type](x.id)
@@ -69,7 +70,7 @@ export default function ContactPage() {
     if (!c) return [];
     return [
       { label: "Roles", value: <RoleChips roles={c.roles} />, testid: "contact-hl-roles" },
-      { label: "Phone", value: c.phone ? <a href={`tel:${c.phone_country_code || ""}${c.phone}`} className="text-[var(--color-primary)] hover:underline">{c.phone}</a> : "" },
+      { label: "Phone", value: c.phone ? <a href={telHref(c.phone, c.phone_country_code)} className="text-[var(--color-primary)] hover:underline">{displayPhone(c.phone, c.phone_country_code)}</a> : "" },
       { label: "Email", value: c.email ? <a href={`mailto:${c.email}`} className="text-[var(--color-primary)] hover:underline">{c.email}</a> : "" },
       { label: "Company", value: c.company },
       links.customer && { label: "Customer", value: [links.customer.code, links.customer.stage || "Prospect"].filter(Boolean).join(" · "), testid: "contact-hl-customer" },
@@ -89,7 +90,7 @@ export default function ContactPage() {
   const wa = c?.phone ? waNumber(c.phone, c.phone_country_code || "+91") : "";
   const actions = c && (
     <>
-      {c.phone && <a href={`tel:${c.phone_country_code || ""}${c.phone}`} className="lx-btn" data-testid="contact-call"><Phone size={14} /> Call</a>}
+      {c.phone && <a href={telHref(c.phone, c.phone_country_code)} className="lx-btn" data-testid="contact-call"><Phone size={14} /> Call</a>}
       {wa && <a href={`https://wa.me/${wa}`} target="_blank" rel="noreferrer" className="lx-btn" data-testid="contact-whatsapp"><MessageCircle size={14} /> WhatsApp</a>}
       {canEdit && <button type="button" className="lx-btn" onClick={() => setEditing(true)} data-testid="contact-edit"><Pencil size={14} /> Edit</button>}
       {canDo("leads", "create") && links.customer && (
@@ -120,7 +121,7 @@ export default function ContactPage() {
         <div data-testid="contact-details">
           <DetailSection title="Contact information" fields={[
             { label: "Name", value: c.name }, { label: "Company / firm", value: c.company },
-            { label: "Mobile", value: c.phone ? `${c.phone_country_code || "+91"} ${c.phone}` : "" }, { label: "Email", value: c.email },
+            { label: "Mobile", value: displayPhone(c.phone, c.phone_country_code) }, { label: "Email", value: c.email },
             { label: "Area / city", value: c.location }, { label: "Address", value: c.address },
             { label: "Notes", value: c.notes, wide: true },
           ]} />
@@ -147,7 +148,7 @@ export default function ContactPage() {
               {relatedContacts.map((p) => (
                 <div key={`${p.type}-${p.id}`} className="flex items-center justify-between rounded-lg border p-2.5 text-sm">
                   <Link to={`/contacts/${p.id}`} className="hover:underline min-w-0">
-                    <b>{p.name}</b>{p.role ? ` · ${p.role}` : ""}{p.phone ? ` · ${p.phone}` : ""}
+                    <b>{p.name}</b>{p.role ? ` · ${p.role}` : ""}{p.phone ? ` · ${displayPhone(p.phone, p.phone_country_code)}` : ""}
                   </Link>
                   {canDo(p.type === "customer" ? "customers" : "architects", "edit") && (
                     <button type="button" className="p-1 text-[var(--color-text-muted)] hover:text-[var(--color-danger)]" title="Remove relation"

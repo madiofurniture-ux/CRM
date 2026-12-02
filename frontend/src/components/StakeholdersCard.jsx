@@ -3,6 +3,7 @@ import api from "@/lib/api";
 import StakeholderLinkModal from "@/components/StakeholderLinkModal";
 import { Phone, MessageCircle, UserPlus, Building2, HardHat, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
+import { telHref } from "@/lib/phone";
 
 const SLOTS = [
   { key: "client_poc", label: "Client POC", icon: UserPlus },
@@ -66,7 +67,7 @@ export default function StakeholdersCard({ project, onUpdated }) {
                   )}
                   {person.phone && (
                     <div className="flex items-center gap-2 mt-1.5">
-                      <a href={`tel:${person.phone}`} className="p-1 rounded hover:bg-[var(--surface-2)] text-[var(--ink-2)]" title="Call">
+                      <a href={telHref(person.phone, person.phone_country_code)} className="p-1 rounded hover:bg-[var(--surface-2)] text-[var(--ink-2)]" title="Call">
                         <Phone size={13} />
                       </a>
                       {waLink(person.phone) && (

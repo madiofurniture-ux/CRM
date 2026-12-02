@@ -22,6 +22,7 @@ import ContactRolesCard from "@/components/record/ContactRolesCard";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, fmtDateTime, inrFull } from "@/lib/format";
 import { toast } from "sonner";
+import { displayPhone } from "@/lib/phone";
 
 const DEFAULT_STAGES = ["New", "Qualified", "Quoted", "Negotiation", "Won", "Lost"];
 // Linked records the Related tab lists, in this order (each only when there are some).
@@ -331,7 +332,7 @@ export default function QuotePage() {
         <RelatedCard title="Customer" icon={UserRound} testid="quote-side-customer">
           <Link to={`/customers/${customer.public_id || customer.id}`} className="block rounded px-1 py-1.5 hover:bg-[var(--color-surface-muted)]">
             <div className="text-sm font-medium text-[var(--color-primary)]">{customer.name}{customer.code ? ` · ${customer.code}` : ""}</div>
-            <div className="text-xs text-[var(--color-text-muted)]">{[customer.phone, customer.stage].filter(Boolean).join(" · ")}</div>
+            <div className="text-xs text-[var(--color-text-muted)]">{[displayPhone(customer.phone, customer.phone_country_code), customer.stage].filter(Boolean).join(" · ")}</div>
           </Link>
         </RelatedCard>
       )}

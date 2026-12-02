@@ -12,6 +12,7 @@ import { inrFull, fmtDate } from "@/lib/format";
 import ProjectFeedback from "@/components/projects/ProjectFeedback";
 import ProjectMaterialsCard from "@/components/materials/ProjectMaterialsCard";
 import ContactRolesCard from "@/components/record/ContactRolesCard";
+import { telHref, displayPhone } from "@/lib/phone";
 
 const TABS = ["timeline", "quotes", "sales", "payments", "invoices", "meets", "tasks", "purchase_orders",
               "manufacturer_orders", "service_tickets", "leads", "calls"];
@@ -114,7 +115,7 @@ export default function ProjectPage() {
                         {c.code && <span className="ml-1.5 text-[11px] font-mono text-[var(--color-text-muted)]">{c.code}</span>}
                         <div className="text-xs text-[var(--color-text-muted)]">{[c.company, c.email].filter(Boolean).join(" · ")}</div>
                       </div>
-                      {c.phone && <a href={`tel:${c.phone}`} className="inline-flex items-center gap-1.5"><Phone size={13} /> {c.phone}</a>}
+                      {c.phone && <a href={telHref(c.phone, c.phone_country_code)} className="inline-flex items-center gap-1.5"><Phone size={13} /> {displayPhone(c.phone, c.phone_country_code)}</a>}
                     </div>
                   ) : (
                     <div className="text-[var(--color-warning)] inline-flex items-center gap-1.5">

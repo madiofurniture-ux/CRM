@@ -27,6 +27,7 @@ import { fmtDate, todayIST, isoDateIST } from "@/lib/format";
 import { toast } from "sonner";
 import { PhoneOutgoing, UserPlus, Trash2, ArrowUpRight } from "lucide-react";
 import { useTenantConfig } from "@/context/TenantConfigContext";
+import { telHref, displayPhone } from "@/lib/phone";
 
 /**
  * Call log: reps record every cold call (and follow-up / inbound call) as they
@@ -292,7 +293,7 @@ export default function Calls() {
                     <td className="px-4 py-2.5">
                       <div className="font-medium text-[var(--color-text)]">{r.name || "Unknown"}</div>
                       <div className="text-xs text-[var(--color-text-muted)]">
-                        <a href={`tel:${r.phone}`} className="hover:underline">{r.phone}</a>
+                        <a href={telHref(r.phone, r.phone_country_code)} className="hover:underline">{displayPhone(r.phone, r.phone_country_code)}</a>
                         {r.company ? ` · ${r.company}` : ""}{r.division ? ` · ${r.division}` : ""}
                       </div>
                     </td>

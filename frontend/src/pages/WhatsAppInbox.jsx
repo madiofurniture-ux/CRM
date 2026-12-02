@@ -10,6 +10,7 @@ import { fmtDate, fmtRelativeDateTime, inrFull, todayIST } from "@/lib/format";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import { toast } from "sonner";
+import { displayPhone } from "@/lib/phone";
 import {
   Send, Link2, Unlink, Search, X, ExternalLink, ChevronLeft, UserPlus, ListTodo, Paperclip, FileText, Mic, Download,
 } from "lucide-react";
@@ -256,7 +257,7 @@ export default function WhatsAppInbox() {
                 <div className="min-w-0">
                   <div className="font-semibold text-sm text-[var(--ink)] truncate">{conv.contact_name || conv.phone}</div>
                   <div className="text-xs text-[var(--ink-3)] flex items-center gap-1.5">
-                    {conv.phone}
+                    {displayPhone(`+${String(conv.phone || "").replace(/^\+/, "")}`)}
                     <span className="text-[var(--ink-3)]">·</span>
                     <span>{linkLabel(conv)}</span>
                     {(conv.customer_id || conv.lead_id || conv.project_id) && (

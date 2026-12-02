@@ -21,7 +21,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import useCustomFields from "@/hooks/useCustomFields";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, inr, inrFull, todayIST } from "@/lib/format";
-import { validateIndianPhone, validatePhoneForCountry, COUNTRY_CODES } from "@/lib/phone";
+import { validateIndianPhone, validatePhoneForCountry, COUNTRY_CODES, telHref, displayPhone } from "@/lib/phone";
 import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
 import { Phone, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks, LayoutGrid, List, GripVertical, Mic, FilePlus2 } from "lucide-react";
@@ -792,7 +792,7 @@ export default function Leads() {
                             </div>
                           </div>
                           <div className="mt-2 pt-2 border-t border-[var(--color-border)] flex items-center justify-between text-[10px] text-[var(--color-text-muted)]">
-                            <span className="font-mono">{l.phone}</span>
+                            <span className="font-mono">{displayPhone(l.phone, l.phone_country_code)}</span>
                             <span>{fmtDate(l.date)} · {userName(l.attended_by) || l.assigned_to}</span>
                           </div>
                         </div>
@@ -835,7 +835,7 @@ export default function Leads() {
                           <span className="font-mono text-xs font-semibold text-[var(--color-text)]">{inr(l.value)}</span>
                         </div>
                         <div className="flex items-center justify-between gap-2 mt-1 text-[10px] text-[var(--color-text-muted)]">
-                          <span className="font-mono">{l.phone}</span>
+                          <span className="font-mono">{displayPhone(l.phone, l.phone_country_code)}</span>
                           <span>{fmtDate(l.follow_up_date)}</span>
                         </div>
                       </button>
@@ -905,7 +905,7 @@ export default function Leads() {
                         </div>
                       </td>
                       <td className="hidden md:table-cell px-4 py-3 font-mono text-xs text-[var(--color-text-muted)]">
-                        {l.phone && <span className="inline-flex items-center gap-1"><Phone size={11} className="text-[var(--color-text-muted)]" />{l.phone}</span>}
+                        {l.phone && <span className="inline-flex items-center gap-1"><Phone size={11} className="text-[var(--color-text-muted)]" />{displayPhone(l.phone, l.phone_country_code)}</span>}
                       </td>
                       <td className="hidden lg:table-cell px-4 py-3 text-[var(--color-text-muted)]">{l.reference}</td>
                       <td className="px-4 py-3">
@@ -934,7 +934,7 @@ export default function Leads() {
                       <td className="px-2 py-3">
                         <div className="flex items-center gap-1">
                         {l.phone && (
-                          <a href={`tel:${l.phone}`} title="Call" className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`lead-call-${l.id}`}><Phone size={13} /></a>
+                          <a href={telHref(l.phone, l.phone_country_code)} title="Call" className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" data-testid={`lead-call-${l.id}`}><Phone size={13} /></a>
                         )}
                         <WhatsAppButton phone={l.phone} context="follow-up" customerName={l.name}
                                         refType="lead" refId={l.id} testId={`lead-wa-${l.id}`} />
@@ -1000,7 +1000,7 @@ export default function Leads() {
                         className="w-full text-left px-3 py-2 hover:bg-[var(--color-surface-muted)] border-b border-[var(--color-border)] last:border-0"
                         data-testid={`lf-name-match-${c.id}`}>
                         <div className="text-sm font-medium">{c.name}</div>
-                        <div className="text-xs font-mono text-[var(--color-text-muted)]">{c.phone}</div>
+                        <div className="text-xs font-mono text-[var(--color-text-muted)]">{displayPhone(c.phone, c.phone_country_code)}</div>
                       </button>
                     ))}
                     <button type="button" onClick={() => setShowNameMatches(false)}

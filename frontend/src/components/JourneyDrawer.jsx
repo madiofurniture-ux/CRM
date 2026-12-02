@@ -4,6 +4,7 @@ import { inrFull, fmtDate } from "@/lib/format";
 import { X, Phone } from "lucide-react";
 import StageProgressBar from "@/components/StageProgressBar";
 import WhatsAppButton from "@/components/WhatsAppButton";
+import { telHref } from "@/lib/phone";
 
 /**
  * Customer-360 slide-over. Give it a phone number and it pulls the whole journey
@@ -21,7 +22,7 @@ function notifTone(status) {
   return "bg-[var(--danger-soft,#fee)] text-[var(--danger)]";
 }
 
-export default function JourneyDrawer({ phone, name, onClose }) {
+export default function JourneyDrawer({ phone, code, name, onClose }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState("timeline");
@@ -80,7 +81,7 @@ export default function JourneyDrawer({ phone, name, onClose }) {
           <div className="flex gap-2">
             <WhatsAppButton phone={phone} context="follow-up" customerName={displayName} label="WhatsApp"
                             className="btn-ghost flex-1 justify-center flex items-center gap-1.5" />
-            <a href={`tel:${phone}`} className="btn-ghost flex-1 justify-center"><Phone size={14} /> Call</a>
+            <a href={telHref(phone, code)} className="btn-ghost flex-1 justify-center"><Phone size={14} /> Call</a>
           </div>
 
           <div>

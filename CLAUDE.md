@@ -354,10 +354,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Payroll reads attendance like the muster (`docs/ATTENDANCE.md` "Attendance and salary", `api_hr._attendance_breakdown`): kiosk
   correction, else Attendance check-in vs shift, else leave (LOP unpaid), holiday / weekly off paid, else LOP; monthly = payable days,
   daily = worked days.
-- Phone country codes: walk-ins, leads, customers, architects and contacts keep `phone_country_code` (default +91) beside
-  `phone` (bare digits); `server._phone_for_country_or_400` / `lc.normalize_phone_for_country` (+91 = Indian mobile, else 6-14
-  digits). Screens: `components/PhoneField.jsx` (also the configurable forms' `phone` field, `lib/forms.js` `hasCountryCode`);
-  WhatsApp links `waNumber(phone, code)`.
+- Phone numbers (`docs/PHONE_NUMBERS.md`): walk-ins, leads, customers, architects and contacts keep `phone_country_code` (default +91) beside
+  `phone` (bare national digits) = E.164; every save goes through `server._phone_for_country_or_400` → `lc.split_phone` (+91 = Indian mobile,
+  else 6-14 digits; a typed "+971 …" takes +971). Screens: `components/PhoneField.jsx` on every person form (also the configurable forms'
+  `phone` field, `lib/forms.js` `hasCountryCode`); shown with `displayPhone`, dialled with `telHref` / `PhoneLink` (tel:+91…); WhatsApp
+  links `waNumber(phone, code)`. Older numbers: Admin → Data check → Phone numbers (`/admin/phone-numbers`, `phone_cleanup.py`, undo).
 - Accounts Desk (`docs/ACCOUNTS_HOME.md`): `GET /accounts/desk` (`accounts_desk.py`), `pages/AccountsHome.jsx`; `/`
   opens it for money-only logins. Menu items also need the Role grant for the module their data uses
   (`PAGE_MODULES` in `AuthContext`); `canCompanyWide` mirrors the server's `company_wide`.

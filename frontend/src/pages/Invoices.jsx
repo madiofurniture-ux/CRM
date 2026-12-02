@@ -26,6 +26,7 @@ const COLUMNS = [
 import { Trash2, Edit2, Printer, X, Plus, IndianRupee, Undo2 } from "lucide-react";
 import ProductPicker, { StockBadge, rateFromMrp } from "@/components/ProductPicker";
 import StaffPicker from "@/components/StaffPicker";
+import { displayPhone } from "@/lib/phone";
 
 const HSN_OPTIONS = ["9403", "3208", "4418", "9401", "6304", "9405"];
 // Furniture/interiors line items are priced per piece, per square foot
@@ -493,7 +494,7 @@ function InvoicePrint({ invoice, office, onClose, credit = false }) {
             <div className="text-[10px] uppercase tracking-widest text-[var(--ink-3)] font-semibold mb-1">Bill to</div>
             <div className="font-semibold text-[var(--ink)]">{invoice.customer}</div>
             <div className="text-sm text-[var(--ink-2)]">{invoice.billing_address}</div>
-            {invoice.phone && <div className="text-sm text-[var(--ink-2)] font-mono">📞 {invoice.phone}</div>}
+            {invoice.phone && <div className="text-sm text-[var(--ink-2)] font-mono">📞 {displayPhone(invoice.phone, invoice.phone_country_code)}</div>}
             {invoice.gstin && <div className="text-xs font-mono text-[var(--ink-2)] mt-1">GSTIN: {invoice.gstin}</div>}
           </div>
           <div>

@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { AlarmClock, Phone, MessageCircle, CheckCircle2 } from "lucide-react";
 import { waNumber } from "@/components/products/productText";
 import GoingColdPanel from "@/components/GoingColdPanel";
+import { telHref } from "@/lib/phone";
 
 const BUCKETS = [
   { id: "overdue", label: "Overdue", tone: "text-red-700 bg-red-50 border-red-200" },
@@ -117,7 +118,7 @@ export default function FollowUps() {
                         <div className="text-xs text-[var(--ink-3)]">{p.project_no} · due {fmtDate(p.next_payment_due)}</div>
                       </div>
                       <div className="font-mono text-sm text-[var(--danger)] font-bold">{inrFull(p.amount_pending)}</div>
-                      {p.phone && <a href={`tel:${p.phone}`} className="p-2 rounded-lg border border-[var(--border)]" aria-label="Call"><Phone size={15} /></a>}
+                      {p.phone && <a href={telHref(p.phone, p.phone_country_code)} className="p-2 rounded-lg border border-[var(--border)]" aria-label="Call"><Phone size={15} /></a>}
                     </div>
                   ))}
                 </div>
@@ -141,7 +142,7 @@ export default function FollowUps() {
                         </div>
                       </div>
                       <div className="flex gap-1.5 shrink-0">
-                        {l.phone && <a href={`tel:${l.phone}`} className="p-2.5 rounded-lg border border-[var(--border)]" aria-label={`Call ${l.name}`}><Phone size={15} /></a>}
+                        {l.phone && <a href={telHref(l.phone, l.phone_country_code)} className="p-2.5 rounded-lg border border-[var(--border)]" aria-label={`Call ${l.name}`}><Phone size={15} /></a>}
                         {(l.whatsapp || l.phone) && <a href={wa(l)} target="_blank" rel="noreferrer" className="p-2.5 rounded-lg border border-emerald-200 text-emerald-700" aria-label={`WhatsApp ${l.name}`}><MessageCircle size={15} /></a>}
                       </div>
                     </div>

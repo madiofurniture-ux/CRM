@@ -8,7 +8,7 @@ import api, { formatApiError } from "@/lib/api";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import { fmtDate, inrFull, todayIST } from "@/lib/format";
 import { toneOf } from "@/lib/statusColors";
-import { validatePhoneForCountry } from "@/lib/phone";
+import { validatePhoneForCountry, displayPhone } from "@/lib/phone";
 import PhoneField from "@/components/PhoneField";
 import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
@@ -402,7 +402,7 @@ export default function Visitors() {
                     <td className="px-4 py-3 font-mono text-xs text-[var(--ink-2)]">
                       {v.phone && (
                         <span className="inline-flex items-center gap-1">
-                          <Phone size={11} className="text-[var(--ink-3)]" /> {v.phone}
+                          <Phone size={11} className="text-[var(--ink-3)]" /> {displayPhone(v.phone, v.phone_country_code)}
                         </span>
                       )}
                     </td>

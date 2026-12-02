@@ -3,7 +3,8 @@ import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { AlertTriangle, Building2, ExternalLink, FolderKanban, Plus, Search, UserPlus, X } from "lucide-react";
 import api from "@/lib/api";
-import { validateIndianPhone } from "@/lib/phone";
+import { validatePhoneForCountry, displayPhone } from "@/lib/phone";
+import PhoneField from "@/components/PhoneField";
 
 /**
  * Pick who a record is for: a customer and (optionally) one of their
@@ -129,7 +130,7 @@ export default function CustomerProjectPicker({
               {customer.stage && <span className="ml-1.5 text-[11px] text-[var(--color-text-muted)]">{customer.stage}</span>}
             </div>
             <div className="text-xs text-[var(--color-text-muted)] truncate">
-              {[customer.phone, customer.email, customer.company].filter(Boolean).join(" · ")}
+              {[displayPhone(customer.phone, customer.phone_country_code), customer.email, customer.company].filter(Boolean).join(" · ")}
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -181,7 +182,7 @@ export default function CustomerProjectPicker({
                         data-testid={`${testid}-customer-${c.id}`}>
                   <span className="min-w-0">
                     <span className="block text-sm truncate">{c.name} {c.code && <span className="text-[11px] font-mono text-[var(--color-text-muted)]">{c.code}</span>}</span>
-                    <span className="block text-xs text-[var(--color-text-muted)] truncate">{[c.phone, c.company, c.email].filter(Boolean).join(" · ")}</span>
+                    <span className="block text-xs text-[var(--color-text-muted)] truncate">{[displayPhone(c.phone, c.phone_country_code), c.company, c.email].filter(Boolean).join(" · ")}</span>
                   </span>
                   <span className="text-[10px] text-[var(--color-text-muted)] text-right shrink-0">{c.project_count || 0} projects<br />{c.quote_count || 0} quotes</span>
                 </button>
@@ -251,7 +252,7 @@ export default function CustomerProjectPicker({
 
 function NewCustomerForm({ initial = "", division, onCancel, onPicked, testid }) {
   const looksLikePhone = /^[+\d\s-]{6,}$/.test(initial.trim());
-  const [f, setF] = useState({ name: looksLikePhone ? "" : initial.trim(), phone: looksLikePhone ? initial.trim() : "", email: "", company: "" });
+  const [f, setF] = useState({ name: looksLikePhone ? "" : initial.trim(), phone: looksLikePhone ? initial.trim() : "", phone_country_code: "+91", email: "", company: "" });
   const [dupes, setDupes] = useState([]);
   const [saving, setSaving] = useState(false);
   const set = (k) => (e) => setF((p) => ({ ...p, [k]: e.target.value }));
@@ -259,18 +260,18 @@ function NewCustomerForm({ initial = "", division, onCancel, onPicked, testid })
   // Warn (don't block) when someone with this phone / email / name exists.
   useEffect(() => {
     const t = setTimeout(() => {
-      const ph = validateIndianPhone(f.phone);
+      const ph = validatePhoneForCountry(f.phone, f.phone_country_code);
       if (!(ph.valid && ph.normalized) && !f.email.includes("@") && f.name.trim().length < 3) { setDupes([]); return; }
       const qs = new URLSearchParams({ phone: ph.normalized || "", email: f.email.trim(), name: f.name.trim() }).toString();
       api.get(`/customers/duplicates?${qs}`, { skipCache: true }).then(({ data }) => setDupes(data || [])).catch(() => setDupes([]));
     }, 350);
     return () => clearTimeout(t);
-  }, [f.phone, f.email, f.name]);
+  }, [f.phone, f.phone_country_code, f.email, f.name]);
 
   const save = async () => {
-    const ph = validateIndianPhone(f.phone);
+    const ph = validatePhoneForCountry(f.phone, f.phone_country_code);
     if (!f.name.trim()) return toast.error("Customer name is required");
-    if (!ph.valid || !ph.normalized) return toast.error(ph.message || "A 10-digit mobile number is required");
+    if (!ph.valid || !ph.normalized) return toast.error(ph.message || "A mobile number is required");
     setSaving(true);
     try {
       const { data } = await api.post("/customers", { ...f, name: f.name.trim(), phone: ph.normalized, division, stage: "Prospect" });
@@ -295,7 +296,8 @@ function NewCustomerForm({ initial = "", division, onCancel, onPicked, testid })
       <div className="text-xs font-semibold text-[var(--color-text)]">New customer</div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <input className={input} placeholder="Name *" value={f.name} onChange={set("name")} aria-label="Customer name" data-testid={`${testid}-name`} />
-        <input className={input} placeholder="Mobile *" inputMode="tel" value={f.phone} onChange={set("phone")} aria-label="Customer mobile" data-testid={`${testid}-phone`} />
+        <PhoneField value={f.phone} code={f.phone_country_code} placeholder="Mobile *" ariaLabel="Customer mobile" testId={`${testid}-phone`}
+                    onChange={(phone) => setF((p) => ({ ...p, phone }))} onCodeChange={(c) => setF((p) => ({ ...p, phone_country_code: c }))} />
         <input className={input} placeholder="Email" type="email" value={f.email} onChange={set("email")} aria-label="Customer email" />
         <input className={input} placeholder="Company" value={f.company} onChange={set("company")} aria-label="Company" />
       </div>

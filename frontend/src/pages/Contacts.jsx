@@ -3,7 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import Topbar from "@/components/Topbar";
 import SectionTabs from "@/components/SectionTabs";
 import api, { formatApiError } from "@/lib/api";
-import { validatePhoneForCountry } from "@/lib/phone";
+import { validatePhoneForCountry, displayPhone } from "@/lib/phone";
 import PhoneField from "@/components/PhoneField";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
@@ -639,10 +639,10 @@ export default function Contacts() {
                   <td className="px-3 py-2.5 min-w-0">
                     <Link to={`/contacts/${r.id}`} onClick={(e) => e.stopPropagation()} className="font-medium text-[var(--color-primary)] hover:underline" data-testid="contact-row-open">{r.name}</Link>
                     {/* On a phone the hidden columns fold under the name. */}
-                    <span className="block text-xs text-[var(--ink-3)] truncate md:hidden">{[r.phone, r.company].filter(Boolean).join(" · ")}</span>
+                    <span className="block text-xs text-[var(--ink-3)] truncate md:hidden">{[displayPhone(r.phone, r.phone_country_code), r.company].filter(Boolean).join(" · ")}</span>
                     {detail(r) && <span className="block text-xs text-[var(--ink-2)] truncate xl:hidden" data-testid={r.customer && (role === "customer" || !role) ? "contact-row-customer" : "contact-row-architect"}>{detail(r)}</span>}
                   </td>
-                  <td className="px-3 py-2.5 font-mono text-[var(--ink-2)] hidden md:table-cell whitespace-nowrap">{r.phone}</td>
+                  <td className="px-3 py-2.5 font-mono text-[var(--ink-2)] hidden md:table-cell whitespace-nowrap">{displayPhone(r.phone, r.phone_country_code)}</td>
                   <td className="px-3 py-2.5 text-[var(--ink-2)] hidden lg:table-cell">{r.email}</td>
                   <td className="px-3 py-2.5 text-[var(--ink-2)] hidden lg:table-cell">{r.company}</td>
                   <td className="px-3 py-2.5"><RoleChips roles={r.roles} /></td>

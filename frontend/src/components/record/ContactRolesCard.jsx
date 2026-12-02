@@ -4,6 +4,8 @@ import { Contact, X } from "lucide-react";
 import { toast } from "sonner";
 import { RelatedCard } from "@/components/record/RecordPage";
 import api, { formatApiError } from "@/lib/api";
+import { displayPhone } from "@/lib/phone";
+import PhoneField from "@/components/PhoneField";
 
 // Where a record type opens (docs/CONTACTS.md "Contacts on every record").
 export const RECORD_HREF = {
@@ -49,7 +51,7 @@ export default function ContactRolesCard({ entity, id, testid = "contact-roles" 
             <Link to={`/contacts/${p.id}`} className="min-w-0 hover:underline" data-testid={`${testid}-row`}>
               <div className="text-sm font-medium text-[var(--color-primary)] truncate">{p.name || p.phone}</div>
               <div className="text-xs text-[var(--color-text-muted)] truncate">
-                {[p.role, KIND_NOTE[p.kind] && KIND_NOTE[p.kind] !== p.role ? KIND_NOTE[p.kind] : "", p.phone].filter(Boolean).join(" · ")}
+                {[p.role, KIND_NOTE[p.kind] && KIND_NOTE[p.kind] !== p.role ? KIND_NOTE[p.kind] : "", displayPhone(p.phone, p.phone_country_code)].filter(Boolean).join(" · ")}
               </div>
             </Link>
             {p.removable && data.can_add && (
@@ -71,6 +73,7 @@ function AddContactRole({ entity, id, onDone, testid }) {
   const [picked, setPicked] = useState(null);
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
+  const [code, setCode] = useState("+91");
   const [role, setRole] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -86,7 +89,7 @@ function AddContactRole({ entity, id, onDone, testid }) {
 
   const save = async (e) => {
     e.preventDefault();
-    const body = picked ? { contact_id: picked.id, role } : { name: name || q, phone, role };
+    const body = picked ? { contact_id: picked.id, role } : { name: name || q, phone, phone_country_code: code, role };
     setSaving(true);
     try {
       const { data } = await api.post(`/records/${entity}/${id}/contact-roles`, body);
@@ -100,7 +103,7 @@ function AddContactRole({ entity, id, onDone, testid }) {
     <form onSubmit={save} className="space-y-2 py-2 border-b border-[var(--color-border)] mb-1" data-testid={`${testid}-form`}>
       {picked ? (
         <div className="flex items-center justify-between text-sm rounded-md bg-[var(--color-surface-muted)] px-2 py-1.5">
-          <span><b>{picked.name}</b>{picked.phone ? ` · ${picked.phone}` : ""}</span>
+          <span><b>{picked.name}</b>{picked.phone ? ` · ${displayPhone(picked.phone, picked.phone_country_code)}` : ""}</span>
           <button type="button" className="text-xs text-[var(--color-primary)]" onClick={() => setPicked(null)}>Change</button>
         </div>
       ) : (
@@ -112,15 +115,16 @@ function AddContactRole({ entity, id, onDone, testid }) {
               {found.map((c) => (
                 <button key={c.id} type="button" className="block w-full text-left px-2 py-1.5 text-sm hover:bg-[var(--color-surface-muted)]"
                         onClick={() => setPicked(c)} data-testid={`${testid}-option`}>
-                  {c.name}<span className="text-xs text-[var(--color-text-muted)]">{c.phone ? ` · ${c.phone}` : ""}</span>
+                  {c.name}<span className="text-xs text-[var(--color-text-muted)]">{c.phone ? ` · ${displayPhone(c.phone, c.phone_country_code)}` : ""}</span>
                 </button>
               ))}
             </div>
           )}
           {q.trim().length >= 2 && !found.length && (
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <input className={input} placeholder="New person's name" value={name || q} onChange={(e) => setName(e.target.value)} aria-label="Name" />
-              <input className={input} placeholder="Phone (optional)" value={phone} onChange={(e) => setPhone(e.target.value)} aria-label="Phone" inputMode="tel" />
+              <PhoneField value={phone} code={code} onChange={setPhone} onCodeChange={setCode} placeholder="Phone (optional)" ariaLabel="Phone"
+                          testId={`${testid}-phone`} />
             </div>
           )}
         </>

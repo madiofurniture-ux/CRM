@@ -48,7 +48,9 @@ def test_india_stays_strict_and_a_bad_code_is_refused(c):
     client, _ = c
     bad = client.post("/api/customers", headers=H, json={"name": "ZZ Short", "phone": "501234567"})          # +91 by default
     assert bad.status_code == 400 and "Indian mobile" in bad.text
-    odd = client.post("/api/customers", headers=H, json={"name": "ZZ Odd", "phone": "501234567", "phone_country_code": "971"})
+    odd = client.post("/api/customers", headers=H, json={"name": "ZZ Odd", "phone": "501234567", "phone_country_code": "UAE"})
     assert odd.status_code == 400 and "+91" in odd.text
+    bare = client.post("/api/customers", headers=H, json={"name": "ZZ Bare", "phone": "501234567", "phone_country_code": "971"})
+    assert bare.status_code == 200 and bare.json()["phone_country_code"] == "+971"        # "971" read as +971
     ok = client.post("/api/customers", headers=H, json={"name": "ZZ Hyd", "phone": "+91 98765 43210"})
     assert ok.status_code == 200 and ok.json()["phone"] == "9876543210" and ok.json()["phone_country_code"] == "+91"

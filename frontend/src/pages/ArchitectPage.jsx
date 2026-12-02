@@ -13,6 +13,7 @@ import { waNumber } from "@/components/products/productText";
 import { useAuth } from "@/context/AuthContext";
 import api from "@/lib/api";
 import { fmtDate, fmtDateTime, inrFull } from "@/lib/format";
+import { telHref, displayPhone } from "@/lib/phone";
 
 const pct = (v) => (v === null || v === undefined ? "—" : `${v}%`);
 
@@ -80,7 +81,7 @@ export default function ArchitectPage() {
     return [
       { label: "Type", value: a.type },
       { label: "Firm", value: a.firm },
-      { label: "Phone", value: a.phone ? <a href={`tel:${a.phone_country_code || ""}${a.phone}`} className="text-[var(--color-primary)] hover:underline">{a.phone}</a> : "" },
+      { label: "Phone", value: a.phone ? <a href={telHref(a.phone, a.phone_country_code)} className="text-[var(--color-primary)] hover:underline">{displayPhone(a.phone, a.phone_country_code)}</a> : "" },
       { label: "Relationship owner", value: a.assigned_to },
       { label: "Walk-ins", value: t.walkins ?? 0, testid: "arch-hl-walkins" },
       { label: "Leads", value: t.leads ?? 0, testid: "arch-hl-leads" },
@@ -100,7 +101,7 @@ export default function ArchitectPage() {
   const wa = a?.phone ? waNumber(a.phone, a.phone_country_code || "+91") : "";
   const actions = a && (
     <>
-      {a.phone && <a href={`tel:${a.phone_country_code || ""}${a.phone}`} className="lx-btn" data-testid="arch-call"><Phone size={14} /> Call</a>}
+      {a.phone && <a href={telHref(a.phone, a.phone_country_code)} className="lx-btn" data-testid="arch-call"><Phone size={14} /> Call</a>}
       {wa && <a href={`https://wa.me/${wa}`} target="_blank" rel="noreferrer" className="lx-btn" data-testid="arch-whatsapp"><MessageCircle size={14} /> WhatsApp</a>}
       {canDo("architects", "edit") && <Link to={`/architects?edit=${a.id}`} className="lx-btn" data-testid="arch-page-edit"><Pencil size={14} /> Edit</Link>}
       {canDo("meetplan", "create") && <button type="button" className="lx-btn" onClick={() => nav(`/meets?new=1&architect_id=${a.id}`)} data-testid="arch-page-meet"><CalendarPlus size={14} /> New meeting</button>}
@@ -217,7 +218,7 @@ export default function ArchitectPage() {
             { label: "Visited the store", value: a.visited ? "Yes" : "" }, { label: "Last contact", value: fmtDate(a.last_contact) },
           ]} />
           <DetailSection title="Contact" fields={[
-            { label: "Phone", value: a.phone ? `${a.phone_country_code || "+91"} ${a.phone}` : "" },
+            { label: "Phone", value: displayPhone(a.phone, a.phone_country_code) },
             { label: "Email", value: a.email },
             { label: "Other contacts", wide: true, value: (a.alternate_contacts || []).map((c) => [c.name, c.phone].filter(Boolean).join(" · ")).join("; ") },
             { label: "Remarks", wide: true, value: a.remarks },
@@ -253,7 +254,7 @@ export default function ArchitectPage() {
                 <div className="min-w-0">
                   {c.id ? <Link to={`/customers/${c.public_id || c.id}`} className="text-sm font-medium text-[var(--color-primary)] hover:underline truncate block">{c.name}</Link>
                     : <span className="text-sm font-medium truncate block">{c.name}</span>}
-                  <div className="text-xs text-[var(--color-text-muted)] truncate">{[c.phone, c.first_date && `since ${fmtDate(c.first_date)}`].filter(Boolean).join(" · ")}</div>
+                  <div className="text-xs text-[var(--color-text-muted)] truncate">{[displayPhone(c.phone, c.phone_country_code), c.first_date && `since ${fmtDate(c.first_date)}`].filter(Boolean).join(" · ")}</div>
                 </div>
                 {c.sales_value ? <span className="text-sm font-mono shrink-0">{inrFull(c.sales_value)}</span> : null}
               </div>

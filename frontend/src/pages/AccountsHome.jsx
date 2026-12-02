@@ -12,6 +12,7 @@ import SecondaryButton from "@/components/SecondaryButton";
 import ErrorState from "@/components/ErrorState";
 import EmptyState from "@/components/EmptyState";
 import PaymentReminders from "@/components/finance/PaymentReminders";
+import { telHref } from "@/lib/phone";
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const dayWord = (days) => {
@@ -34,7 +35,7 @@ function DueList({ rows, empty, tone }) {
             </div>
           </Link>
           {r.phone && (
-            <a href={`tel:${r.phone}`} aria-label={`Call ${r.customer}`}
+            <a href={telHref(r.phone, r.phone_country_code)} aria-label={`Call ${r.customer}`}
                className="w-9 h-9 grid place-items-center rounded-lg border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-primary)] shrink-0">
               <Phone size={15} />
             </a>

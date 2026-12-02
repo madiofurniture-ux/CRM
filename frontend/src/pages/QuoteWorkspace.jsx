@@ -22,6 +22,7 @@ import usePicklists from "@/hooks/usePicklists";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
 import { ChevronLeft, ChevronDown, Plus, Trash2, ArrowRightCircle, GitBranch, FileDown, SlidersHorizontal, FolderPlus, ImagePlus, X, LayoutGrid, Paperclip, Eye, EyeOff, Package } from "lucide-react";
+import { displayPhone } from "@/lib/phone";
 
 // Landing prices and margins are shown only when the person asks (they can be on screen in front of a customer);
 // remembered per browser. The server still sends them only to people allowed to see them.
@@ -320,7 +321,7 @@ export default function QuoteWorkspace() {
               ? <Link to={`/customers/${q.customer_id}`} className="text-[var(--brand)] hover:underline" title="Open the customer">{q.customer || "customer"}</Link>
               : <span title="Not linked to a customer record">{q.customer || "—"} <span className="text-[var(--warn)]">(not linked)</span></span>}
             {q.project_id && <> · <Link to={`/projects/${q.project_id}`} className="text-[var(--brand)] hover:underline">Project</Link></>}
-            {q.phone && <span> · {q.phone}</span>}
+            {q.phone && <span> · {displayPhone(q.phone, q.phone_country_code)}</span>}
             <span className="ml-1 text-[11px]" title="Name and phone as issued on this quotation; the customer record holds the current details">(as issued)</span>
           </span>
         </div>
