@@ -28,6 +28,35 @@ in `server.py` (Sales dashboard block, shares `_sales_owner_filter` with `/dashb
 `frontend/src/pages/SalesDashboards.jsx` (nav id `sales-charts`, rides the leads / quotes / visitors grants).
 Tests: `tests/test_dashboard_charts.py`, `SalesDashboards.test.jsx`.
 
+## Scorecard (interactive top of the page)
+
+Added 2026-12-02 for the promoters and everyone who attends walk-ins. Above the donuts, the same filters drive:
+
+- **Metric components** (Lightning metric tiles): Walk-ins (footfall, every type), Walk-ins made leads (with the rate
+  over customer walk-ins: an architect on their own is footfall but never a lead), Leads created, Leads won,
+  Quotations (count + value), Quotations won, each against the period before (as Sales figures: the previous period,
+  or for a custom range the same number of days just before); Follow-ups overdue and due today (open leads by
+  `follow_up_date`, open quotations by `next_follow_up`) are "as of today" and ignore the date filter.
+- **Walk-in funnel**, one cohort: the period's customer walk-ins → became leads (`lead_id`) → their lead got a
+  quotation (any date) → a won quotation. Each step shows its rate of the step before.
+- **Trend**: walk-ins, leads and quotations per day (≤ 31 days), week (≤ 6 months) or month (all time: last 12).
+- **Scorecard by person**: walk-ins attended, made leads, conversion, leads, leads won, quotations, quoted ₹, won ₹,
+  overdue follow-ups; headings sort.
+
+**Every number clicks through** to its records in the side panel (`GET /dashboard/charts/metric?metric=` with the
+filters, plus `person` for a scorecard cell and `day_from` / `day_to` for a trend bar). A walk-in row opens the lead it
+became. **Filters from a click**: the drill panel for a division / visitor-type / person slice or a person's cell offers
+"Show only …", which sets that dashboard filter (a person only where the Role may pick one); filters in force show as
+removable chips.
+
+**Visitor type filter**: narrows walk-ins to that type and, by lineage, leads to those made from them
+(`visitors.lead_id`) and quotations to those on those leads (`quotes.lead_id`), so "Referred by architect" shows what
+architect referrals turned into. The status filter applies to the donuts only.
+
+Where: `backend/dashboard_scorecard.py` (`build`, `metric_records`, `narrow_by_visit_type`), `scorecard` in
+`GET /dashboard/charts`, `GET /dashboard/charts/metric`; `frontend/src/components/dashboards/Scorecard.jsx`. Same
+Role rules as the donuts: rows come from `_visible_rows`, `person` only narrows.
+
 ## Home
 
 Since 2026-11-29 Home (`/`) opens on these dashboards for everyone who can open leads, walk-ins or quotations

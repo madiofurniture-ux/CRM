@@ -67,6 +67,7 @@ import payment_reminders as pr
 import feedback as fbk
 import sales_dashboard as sdash
 import dashboard_charts as dash_charts
+import dashboard_scorecard as dash_score
 import tenant_cache
 import po_reader
 import material_stock
@@ -28368,21 +28369,24 @@ async def sales_dashboard(period: str = "month", who: str = "me", user: dict = D
 _CHART_SOURCES = {
     "leads": ("leads", "leads", "assigned_to",
               {"_id": 0, "id": 1, "name": 1, "phone": 1, "date": 1, "created_at": 1, "stage": 1, "status": 1,
-               "assigned_to": 1, "assigned_to_id": 1, "division": 1, "divisions": 1, "value": 1, "budget": 1}),
+               "assigned_to": 1, "assigned_to_id": 1, "division": 1, "divisions": 1, "value": 1, "budget": 1,
+               "follow_up_date": 1}),
     "visitors": ("visitors", "visitors", "",
                  {"_id": 0, "id": 1, "name": 1, "phone": 1, "date": 1, "created_at": 1, "stage": 1, "status": 1,
                   "attend_person": 1, "attend_person_id": 1, "division": 1, "divisions": 1, "visit_type": 1,
                   "visit_kind": 1, "referred_by": 1, "reference": 1, "reference_id": 1, "architect_came": 1,
-                  "referrer_customer_id": 1, "ticket_value": 1}),
+                  "referrer_customer_id": 1, "ticket_value": 1, "lead_id": 1}),
     "quotes": ("quotes", "quotes", "by_user",
                {"_id": 0, "id": 1, "quote_no": 1, "customer": 1, "phone": 1, "date": 1, "created_at": 1, "stage": 1,
                 "status": 1, "by_user": 1, "value": 1, "grand_total": 1, "division": 1, "stage_entered_at": 1,
-                "revised_at": 1}),
+                "revised_at": 1, "next_follow_up": 1, "lead_id": 1}),
 }
 _CHART_KIND = {"leads": "lead", "visitors": "visitor", "quotes": "quote"}
 
 
-async def _chart_inputs(user: dict, who: str, objects: tuple):
+async def _chart_inputs(user: dict, who: str, objects: tuple, visit_type: str = ""):
+    """The rows the dashboards count, within the Role; a visitor type narrows walk-ins and, by lineage, the leads
+    made from them and those leads' quotations (dashboard_scorecard.narrow_by_visit_type)."""
     roles = await _roles_if_needed(user)
     open_to = [o for o in objects if perm.can(user, roles, _CHART_SOURCES[o][1], "view")]
     if not open_to:
@@ -28398,20 +28402,35 @@ async def _chart_inputs(user: dict, who: str, objects: tuple):
     base = await _sales_owner_filter(user, who)
     mine = (lambda obj, row: base(_CHART_KIND[obj], row)) if base else None
     phones = await _navaki_phones(user) if "visitors" in rows else set()
+    if visit_type:
+        if "visitors" not in rows:                      # the lineage starts at the walk-ins
+            visitors = await _visible_rows(user, roles, *_CHART_SOURCES["visitors"][:3],
+                                           projection=_CHART_SOURCES["visitors"][3], limit=50000)
+            phones = await _navaki_phones(user)
+            rows = dash_score.narrow_by_visit_type({**rows, "visitors": visitors}, visit_type, phones)
+            rows.pop("visitors")
+        else:
+            rows = dash_score.narrow_by_visit_type(rows, visit_type, phones)
     return rows, mine, who, wide, phones
 
 
 @api.get("/dashboard/charts")
 async def sales_charts(period: str = "month", date_from: str = "", date_to: str = "", division: str = "",
-                       state: str = "all", who: str = "all", user: dict = Depends(get_current_user)):
+                       state: str = "all", who: str = "all", visit_type: str = "",
+                       user: dict = Depends(get_current_user)):
     """Leads, walk-ins and quotations by division, person handling and status (walk-ins also by visitor type), for
     the dashboard's filters. Only modules the Role opens, only records it may see; `who` as on /dashboard/sales,
     except that the default is everything the Role shows ("all"; a Role limited to its own records still sees only
-    those)."""
+    those). `scorecard`: the metrics, funnel, trend and per-person scorecard (dashboard_scorecard.py)."""
     from datetime import date
-    rows, mine, who, wide, phones = await _chart_inputs(user, who, tuple(_CHART_SOURCES))
+    visit_type = _chart_visit_type(visit_type)
+    rows, mine, who, wide, phones = await _chart_inputs(user, who, tuple(_CHART_SOURCES), visit_type)
     out = dash_charts.build(rows=rows, today=date.today(), period=period, date_from=date_from, date_to=date_to,
                             division=division[:80], state=state, mine=mine, navaki_phones=phones)
+    out["scorecard"] = dash_score.build(rows=rows, today=date.today(), period=period, date_from=date_from,
+                                        date_to=date_to, division=division[:80], mine=mine)
+    out["visit_type"] = visit_type
+    out["visit_types"] = [{"key": k, "label": visit_types.label(k)} for k in visit_types.VISIT_TYPES]
     out["who"] = who
     out["can_pick"] = wide
     if wide:
@@ -28422,17 +28441,45 @@ async def sales_charts(period: str = "month", date_from: str = "", date_to: str 
 @api.get("/dashboard/charts/records")
 async def sales_chart_records(object: str, group: str, value: str, period: str = "month", date_from: str = "",
                               date_to: str = "", division: str = "", state: str = "all", who: str = "all",
-                              user: dict = Depends(get_current_user)):
+                              visit_type: str = "", user: dict = Depends(get_current_user)):
     """The records behind one slice of a dashboard chart (the click-through), with the same filters."""
     from datetime import date
     if object not in _CHART_SOURCES or group not in dash_charts.OBJECT_GROUPS.get(object, ()):
         raise HTTPException(status_code=400, detail="Unknown chart")
-    rows, mine, _, _, phones = await _chart_inputs(user, who, (object,))
+    rows, mine, _, _, phones = await _chart_inputs(user, who, (object,), _chart_visit_type(visit_type))
     if object not in rows:
         raise HTTPException(status_code=403, detail="Not permitted")
     return dash_charts.records(obj=object, group=group, value=value[:200], rows=rows[object], today=date.today(),
                                period=period, date_from=date_from, date_to=date_to, division=division[:80],
                                state=state, mine=mine, navaki_phones=phones)
+
+
+def _chart_visit_type(value: str) -> str:
+    try:
+        return visit_types.clean(value) or ""
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Unknown visitor type")
+
+
+@api.get("/dashboard/charts/metric")
+async def sales_chart_metric(metric: str, period: str = "month", date_from: str = "", date_to: str = "",
+                             division: str = "", who: str = "all", visit_type: str = "", person: str = "",
+                             day_from: str = "", day_to: str = "", user: dict = Depends(get_current_user)):
+    """The records behind a metric, funnel step, trend bar (`day_from` / `day_to`) or scorecard cell (`person`),
+    with the dashboard's filters; only within what the Role shows (`person` narrows, never widens)."""
+    from datetime import date
+    if metric not in dash_score.METRICS:
+        raise HTTPException(status_code=400, detail="Unknown metric")
+    obj = dash_score.METRICS[metric]["obj"]
+    need = dash_score.METRICS[metric].get("needs")
+    wanted = ("leads", "quotes") if obj == "followups" else (obj, need) if need else (obj,)
+    rows, mine, _, _, phones = await _chart_inputs(user, who, wanted, _chart_visit_type(visit_type))
+    if not any(o in rows for o in wanted):
+        raise HTTPException(status_code=403, detail="Not permitted")
+    return dash_score.metric_records(metric=metric, rows=rows, today=date.today(), period=period,
+                                     date_from=date_from, date_to=date_to, division=division[:80], mine=mine,
+                                     navaki_phones=phones, person=person[:120], day_from=day_from[:10],
+                                     day_to=day_to[:10])
 
 
 app.include_router(api)
