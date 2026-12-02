@@ -5271,6 +5271,12 @@ def _form_line_picture(src) -> str:
     return src
 
 
+# The quotation whose form lines are being turned into quote_lines by the save that just passed the quote's own edit
+# check. normalize_quote_line lets that one quote through its owner scope, so handing a quotation to someone else
+# (Prepared by) in the same save doesn't drop its lines (docs/QUOTATIONS.md "Changing Prepared by").
+_FORM_LINES_QUOTE: contextvars.ContextVar = contextvars.ContextVar("form_lines_quote", default="")
+
+
 async def _form_lines_to_quote_lines(doc: dict, user: dict) -> None:
     """The Quotations form sends its products as `line_items` (name, unit_price, qty, discount_pct). They become
     real quotation lines here, priced by the same engine as the Quote Workspace: a product picked from stock and not
@@ -5285,6 +5291,16 @@ async def _form_lines_to_quote_lines(doc: dict, user: dict) -> None:
         {"quote_id": doc["id"], "version": version, "from_form": True}, "quote_lines", user))
     create_line = next(r.endpoint for r in api.routes
                        if getattr(r, "path", "") == "/api/quote-lines" and "POST" in getattr(r, "methods", ()))
+    token = _FORM_LINES_QUOTE.set(doc["id"])
+    try:
+        await _form_lines_create(doc, items, version, create_line, user)
+    finally:
+        _FORM_LINES_QUOTE.reset(token)
+    await db.quotes.update_one(tenancy.scope({"id": doc["id"]}, "quotes", user),
+                               {"$set": {"line_items": [], "priced_by_lines": True}})
+
+
+async def _form_lines_create(doc: dict, items: list, version: int, create_line, user: dict) -> None:
     for i in items:
         if not _is_form_line(i):
             continue
@@ -5306,8 +5322,6 @@ async def _form_lines_to_quote_lines(doc: dict, user: dict) -> None:
                                  user=user)
         await db.quote_lines.update_one(tenancy.scope({"id": line["id"]}, "quote_lines", user),
                                         {"$set": {"from_form": True}})
-    await db.quotes.update_one(tenancy.scope({"id": doc["id"]}, "quotes", user),
-                               {"$set": {"line_items": [], "priced_by_lines": True}})
 
 
 async def _quote_after_write(doc: dict, user: dict) -> None:
@@ -16935,7 +16949,9 @@ async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> 
         # cannot add to or re-price someone else's.
         line_roles = await _roles_for(user)
         owners = await _scope_owners(user, line_roles, "quotes")
-        if (owners is not None and quote.get("by_user") not in owners) or not _division_ok(quote, user, line_roles, "quotes"):
+        own_save = bool(merged.get("quote_id")) and _FORM_LINES_QUOTE.get() == merged.get("quote_id")
+        if (owners is not None and quote.get("by_user") not in owners and not own_save) \
+                or not _division_ok(quote, user, line_roles, "quotes"):
             raise HTTPException(status_code=404, detail="Quote not found")
     settings = await _quote_settings(user)
     preset = await _quote_preset_for(quote, user, settings)

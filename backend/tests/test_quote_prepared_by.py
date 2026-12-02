@@ -128,3 +128,18 @@ def test_an_unchanged_older_prepared_by_name_is_kept(admin_world):
     r = client.put(f"/api/quotes/{created['id']}", json={**created, "remarks": "edited"}, headers=_admin_headers())
     assert r.status_code == 200, r.text
     assert r.json()["by_user"] == "Old Staff"
+
+
+def test_a_rep_handing_a_quote_to_someone_else_keeps_its_form_lines(world):
+    """Own-scope rep edits on the Quotations form, changes Prepared by and saves the lines in the same save: the lines
+    are rebuilt after the owner moved, and must not be refused for being on someone else's quote (Codex P1, PR #71)."""
+    client, db = world
+    created = client.post("/api/quotes", json=FORM_PAYLOAD, headers=_headers()).json()
+    item = {"name": "Sofa", "unit_price": 50000, "qty": 2, "discount_pct": 0, "total_amount": 100000}
+    r = client.put(f"/api/quotes/{created['id']}", json={**created, "by_user": "Asha", "line_items": [item]},
+                   headers=_headers())
+    assert r.status_code == 200, r.text
+    stored = asyncio.run(db.quotes.find_one({"id": created["id"]}))
+    assert stored["by_user"] == "Asha"
+    lines = asyncio.run(db.quote_lines.find({"quote_id": created["id"]}).to_list(10))
+    assert len(lines) == 1 and lines[0]["qty"] == 2 and lines[0]["description"] == "Sofa"

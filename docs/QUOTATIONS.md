@@ -350,7 +350,7 @@ record page showed it read-only. Now it is changed from:
 All three pick from the team list (`StaffPicker`) and save with `PUT /quotes/{id}`, so the quotes edit grant applies.
 On an edit `normalize_quote_template` accepts a new name only when it is an active user of the company (400
 otherwise); an unchanged older name (someone who has left) is kept as it is. The change is in the quotation's history
-like any other edit. A person on own scope who hands a quotation to someone else no longer sees it, as in Salesforce.
+like any other edit. When the same form save also carries the form's lines, they are rebuilt after the owner moved; `_FORM_LINES_QUOTE` lets that one quotation through `normalize_quote_line`'s owner scope so the lines aren't dropped. A person on own scope who hands a quotation to someone else no longer sees it, as in Salesforce.
 Tests: `backend/tests/test_quote_prepared_by.py`.
 
 ## Payment Schedule was missing from the PDF whenever a quote had only one stage (2026-11-04)
