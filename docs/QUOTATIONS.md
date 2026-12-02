@@ -336,6 +336,23 @@ had just created themselves. `normalize_quote_template` now defaults `by_user` t
 when left blank (never on an edit), the same way a new Task defaults `assigned_to`. Tests:
 `backend/tests/test_quote_prepared_by.py`.
 
+## Changing Prepared by (2026-12-02)
+
+"Prepared by" (`by_user`) is the quotation's owner, Salesforce-style: printed on the PDF / Excel, used by dashboards,
+and the field own / team scope reads. It couldn't be changed anywhere: the Quotations form had no field for it and the
+record page showed it read-only. Now it is changed from:
+
+- the quotation record page: **Change owner** in the header, or **Change** beside Prepared by on the Details tab
+  (`components/quotes/ChangeOwnerDialog.jsx`);
+- the quote workspace: the **Prepared by** picker beside "Offer valid until";
+- the Quotations form (new or edit): the **Prepared by** picker (blank on a new one = the person saving it).
+
+All three pick from the team list (`StaffPicker`) and save with `PUT /quotes/{id}`, so the quotes edit grant applies.
+On an edit `normalize_quote_template` accepts a new name only when it is an active user of the company (400
+otherwise); an unchanged older name (someone who has left) is kept as it is. The change is in the quotation's history
+like any other edit. A person on own scope who hands a quotation to someone else no longer sees it, as in Salesforce.
+Tests: `backend/tests/test_quote_prepared_by.py`.
+
 ## Payment Schedule was missing from the PDF whenever a quote had only one stage (2026-11-04)
 
 MADIO's own payment plans have a single "100% advance" stage for quotes up to ₹1,00,000 (D&W, Furniture) or

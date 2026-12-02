@@ -20,6 +20,7 @@ import { shrinkImage } from "@/lib/image";
 import CurrencyInput from "@/components/CurrencyInput";
 import usePicklists from "@/hooks/usePicklists";
 import { useAuth } from "@/context/AuthContext";
+import StaffPicker from "@/components/StaffPicker";
 import { toast } from "sonner";
 import { ChevronLeft, ChevronDown, Plus, Trash2, ArrowRightCircle, GitBranch, FileDown, SlidersHorizontal, FolderPlus, ImagePlus, X, LayoutGrid, Paperclip, Eye, EyeOff, Package } from "lucide-react";
 
@@ -276,6 +277,15 @@ export default function QuoteWorkspace() {
     finally { setBusy(false); }
   };
 
+  // Prepared by (owner): printed on the PDF; the server checks it is an active team member.
+  const setOwner = async (name) => {
+    if (busy || !name || name === q.by_user) return;
+    setBusy(true);
+    try { await api.put(`/quotes/${id}`, { by_user: name }); toast.success(`Prepared by is now ${name}`); await load(); }
+    catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't change Prepared by"); }
+    finally { setBusy(false); }
+  };
+
   const setValidity = async (value) => {
     if (busy || !value) return;
     setBusy(true);
@@ -352,6 +362,10 @@ export default function QuoteWorkspace() {
               Expired {fmtDate(q.valid_until)}. Extend the date or revise the quote before the customer accepts.
             </span>
           )}
+          <span className="inline-flex items-center gap-1.5 text-[var(--ink-2)] ml-2" data-testid="quote-ws-owner">
+            Prepared by
+            <span className="w-48"><StaffPicker value={q.by_user || ""} onChange={setOwner} testId="quote-ws-owner-picker" /></span>
+          </span>
           {/* Per-quotation facts the division prints as terms (D&W: aluminium rate). */}
           {(preset.quote_fields || []).map((f) => (
             <label key={f.key} className="inline-flex items-center gap-1.5 text-[var(--ink-2)] ml-2" title={f.term ? `Printed: ${f.term}` : undefined}>

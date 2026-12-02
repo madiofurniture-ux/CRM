@@ -4732,6 +4732,15 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
         # line failed with "Quote not found" even though the quote had just been created by that same
         # person. See docs/QUOTATIONS.md "A new quote is prepared by its creator unless given".
         doc["by_user"] = user.get("name", "")
+    if existing is not None and "by_user" in doc:
+        # Change owner (Salesforce: Owner is a lookup to a User). A new "Prepared by" on an edit has to be one of the
+        # company's active staff, so the PDF, dashboards and own / team scope all point at a real person; an unchanged
+        # older name (not a current user) is kept as it is. docs/QUOTATIONS.md "Changing Prepared by".
+        new_owner = str(doc.get("by_user") or "").strip()
+        doc["by_user"] = new_owner
+        if new_owner and new_owner != str(existing.get("by_user") or "").strip() \
+                and not await _users_named([new_owner], tenancy.tenant_of(user) or "__no_tenant__"):
+            raise HTTPException(status_code=400, detail=f"Prepared by: “{new_owner}” isn't an active team member. Pick someone from the list.")
     if existing is not None and "lead_id" in doc:
         lid = str(doc.get("lead_id") or "").strip()
         if not lid:

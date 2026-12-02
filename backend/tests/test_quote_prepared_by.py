@@ -35,7 +35,10 @@ async def _seed(db):
             "role_id": "role-rep-own", "pin_hash": "x", "icon": "RE", "color": "#333333", "pages": None,
             "created_at": NOW}
     await db.roles.insert_one(role)
+    others = [{**user, "id": "u-asha", "username": "asha", "name": "Asha", "role_id": ""},
+              {**user, "id": "u-gone", "username": "gone", "name": "Gone", "active": False}]
     await db.users.insert_one(user)
+    await db.users.insert_many(others)
 
 
 @pytest.fixture()
@@ -86,3 +89,42 @@ def test_prepared_by_is_never_forced_on_an_edit(world):
     r = client.put(f"/api/quotes/{created['id']}", json={**created, "by_user": ""}, headers=_headers())
     assert r.status_code == 200, r.text
     assert r.json()["by_user"] == ""                               # an edit can still clear it; only create defaults it
+
+
+def _admin_headers():
+    return {"Authorization": "Bearer " + auth.create_token("u-admin", "admin", "admin")}
+
+
+@pytest.fixture()
+def admin_world(world):
+    client, db = world
+    asyncio.run(db.users.insert_one({"id": "u-admin", "tenant_id": TENANT, "username": "admin", "name": "Admin",
+                                     "role": "admin", "pin_hash": "x", "created_at": NOW}))
+    return client, db
+
+
+def test_prepared_by_can_be_changed_to_another_team_member(admin_world):
+    client, db = admin_world
+    created = client.post("/api/quotes", json={**FORM_PAYLOAD, "line_items": []}, headers=_headers()).json()
+    r = client.put(f"/api/quotes/{created['id']}", json={"by_user": "Asha"}, headers=_admin_headers())
+    assert r.status_code == 200, r.text
+    assert r.json()["by_user"] == "Asha"
+    assert asyncio.run(db.quotes.find_one({"id": created["id"]}))["by_user"] == "Asha"
+
+
+def test_prepared_by_must_be_an_active_team_member(admin_world):
+    client, _db = admin_world
+    created = client.post("/api/quotes", json={**FORM_PAYLOAD, "line_items": []}, headers=_headers()).json()
+    for name in ("Nobody Here", "Gone"):
+        r = client.put(f"/api/quotes/{created['id']}", json={"by_user": name}, headers=_admin_headers())
+        assert r.status_code == 400, r.text
+        assert "active team member" in r.text
+
+
+def test_an_unchanged_older_prepared_by_name_is_kept(admin_world):
+    client, db = admin_world
+    created = client.post("/api/quotes", json={**FORM_PAYLOAD, "by_user": "Old Staff", "line_items": []},
+                          headers=_admin_headers()).json()
+    r = client.put(f"/api/quotes/{created['id']}", json={**created, "remarks": "edited"}, headers=_admin_headers())
+    assert r.status_code == 200, r.text
+    assert r.json()["by_user"] == "Old Staff"
