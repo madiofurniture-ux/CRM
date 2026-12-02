@@ -283,20 +283,24 @@ past its validity read as expired. Tests: `backend/tests/test_quote_status.py`.
 Like a Salesforce Auto Number field, the quotation number is given by the server when a new quotation is saved and
 nobody types or changes it:
 
-- Format `AF-YYMM-NNN` (IST month), restarting at 001 each month; revisions read `AF-2612-004 /1` (`_quote_display_no`).
+- Format `AF-YYMM-NNN`: YYMM is the month it is saved in (IST) and NNN one running number that carries on across
+  months, continuing from the latest number already used (`AF-2611-231` is followed by `AF-2612-232`; jags,
+  2026-12-02). Revisions read `AF-2612-232 /1` (`_quote_display_no`).
 - Every way a quotation is made (Quotations form, Pipeline, Quote Builder, Store Walk, lead / survey conversion,
   Architect Studio, the API) goes through `normalize_quote_template`, which numbers it last, after every check, with
   `server._next_quote_no`. A number sent with a new quotation is ignored.
-- Concurrency: a per-company counter in `record_counters` (key `quote_no:AF-2612-`, unique on tenant + key) moved on
+- Concurrency: a per-company counter in `record_counters` (key `quote_no:AF`, unique on tenant + key) moved on
   with one atomic `$inc`, so two quotations saved at the same moment never share a number. Before each step the
-  counter is raised (`$max`) to the highest number the month already has, so quotations loaded from history or
+  counter is raised (`$max`) to the running number already reached (`lc.quote_no_top`: the highest NNN of the latest
+  month that has AF-YYMM-NNN quotations; older months / years are history), so quotations loaded from history or
   numbered by older code are never repeated. A save refused after numbering can leave a gap, as in Salesforce.
 - On an edit the saved number stands: sending the same number (forms send the whole record) or a blank is fine; a
   different one is refused with 400. Existing numbers are never renumbered.
 - Screens show the field read-only with a lock ("Given on save" on a new quotation).
 - Data Center CSV import of quotations only updates quotations it names; it can't make one under its own number.
   History keeps its sheet numbers through Admin → Go-live Data and `tools/import_af_sheet_log.py` (which sets the
-  server-side `IMPORTED_QUOTE_NO`; nothing a request carries can).
+  server-side `IMPORTED_QUOTE_NO`; nothing a request carries can). A kept number of the current month claims its
+  place in the counter (`_reserve_quote_no`), and one the counter already passed is refused.
 - Tests: `tests/test_quote_auto_number.py`.
 
 ## Revisions

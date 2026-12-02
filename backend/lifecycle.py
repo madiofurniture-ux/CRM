@@ -256,13 +256,34 @@ def _max_suffix(items: Iterable[dict], field: str, prefix: str) -> int:
 
 
 def quote_no_prefix(when: Optional[date] = None) -> str:
-    """"AF-YYMM-": the quotation series of the month (IST), restarting each month — the sheet's own convention."""
+    """"AF-YYMM-": the month a quotation is numbered in (IST). The running number after it does not restart."""
     return f"AF-{yymm(when)}-"
 
 
-def quote_no_top(quotes: Iterable[dict], prefix: str) -> int:
-    """Highest running number already used in one month's series ("AF-2612-" -> 7 for AF-2612-007)."""
-    return _max_suffix(quotes, "quote_no", prefix)
+_QUOTE_NO = re.compile(r"^\s*AF-(\d{4})-0*(\d{1,6})\s*$")
+
+
+def parse_quote_no(no: Any) -> Optional[tuple[str, int]]:
+    """("2611", 231) for "AF-2611-231"; None for anything outside the AF-YYMM-NNN series (sheet numbers like AF-ZZ-001)."""
+    m = _QUOTE_NO.match(str(no or ""))
+    return (m.group(1), int(m.group(2))) if m else None
+
+
+def quote_no_top(quotes: Iterable[dict], when: Optional[date] = None) -> int:
+    """The running number the series has reached: the highest NNN in the latest month (up to `when`) that has
+    AF-YYMM-NNN quotations. One sequence that carries on across months (AF-2611-231 is followed by AF-2612-232);
+    numbers from older months / years are history and don't count."""
+    now = yymm(when)
+    best_month, top = "", 0
+    for q in quotes:
+        p = parse_quote_no(q.get("quote_no"))
+        if not p or p[0] > now:
+            continue
+        if p[0] > best_month:
+            best_month, top = p[0], p[1]
+        elif p[0] == best_month:
+            top = max(top, p[1])
+    return top
 
 
 def format_quote_no(prefix: str, seq: int) -> str:
@@ -270,11 +291,10 @@ def format_quote_no(prefix: str, seq: int) -> str:
 
 
 def next_quote_no(quotes: Iterable[dict], when: Optional[date] = None) -> str:
-    """AF-YYMM-NNN, restarting each month. A pure helper: saves get their number from server._next_quote_no,
-    which hands each one out once even when two people save at the same moment (docs/QUOTATIONS.md
-    "Quotation numbers")."""
-    prefix = quote_no_prefix(when)
-    return format_quote_no(prefix, quote_no_top(quotes, prefix) + 1)
+    """AF-YYMM-NNN: this month's YYMM and the next running number (AF-2611-231 -> AF-2612-232). A pure helper:
+    saves get their number from server._next_quote_no, which hands each one out once even when two people save at
+    the same moment (docs/QUOTATIONS.md "Quotation numbers")."""
+    return format_quote_no(quote_no_prefix(when), quote_no_top(quotes, when) + 1)
 
 
 def sale_payment_state(value: Any, paid: Any) -> tuple[float, str]:

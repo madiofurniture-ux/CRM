@@ -2,7 +2,7 @@
 
 The server gives every new quotation the next number of the month's series (AF-YYMM-NNN, IST) on save, whatever
 the form or an API call sends; a saved number can't be changed; two saves at the same moment never share a number;
-the series restarts each month and carries on after numbers loaded from history. docs/QUOTATIONS.md
+the running number carries on across months from the latest one already used (AF-2611-231 -> AF-2612-232). docs/QUOTATIONS.md
 "Quotation numbers".
 """
 import asyncio
@@ -91,27 +91,30 @@ def test_quotations_saved_at_the_same_moment_get_different_numbers():
     run(go())
 
 
-def test_the_series_carries_on_after_numbers_already_used():
+def test_the_series_carries_on_from_the_latest_number_across_months():
     async def go():
-        # A quotation loaded from history (go-live sheet) or numbered by older code.
-        await server.db.quotes.insert_one({"id": "old", "tenant_id": "acme", "quote_no": f"{PREFIX}041",
+        # Numbers already in the book: last month's running number is 231; older years are history.
+        for i, no in enumerate(("AF-2611-229", "AF-2611-231", "AF-2610-182", "AF-2501-950", "AF-ZZ-001")):
+            await server.db.quotes.insert_one({"id": f"old{i}", "tenant_id": "acme", "quote_no": no,
+                                               "customer": "History", "date": TODAY})
+        assert await server._next_quote_no(ADMIN, date(2026, 12, 2)) == "AF-2612-232"
+        assert await server._next_quote_no(ADMIN, date(2026, 12, 2)) == "AF-2612-233"
+        assert await server._next_quote_no(ADMIN, date(2027, 1, 1)) == "AF-2701-234"     # a new month: no restart
+        assert await server._next_quote_no(OTHER, date(2026, 12, 2)) == "AF-2612-001"    # another company: its own
+    run(go())
+    book = [{"quote_no": "AF-2611-231"}, {"quote_no": "AF-2611-230"}, {"quote_no": "AF-2501-950"}]
+    assert lc.next_quote_no(book, date(2026, 12, 2)) == "AF-2612-232"
+    assert lc.next_quote_no(book, date(2026, 11, 30)) == "AF-2611-232"
+    assert lc.next_quote_no([], date(2026, 12, 2)) == "AF-2612-001"
+
+
+def test_a_saved_quotation_continues_the_running_number():
+    async def go():
+        await server.db.quotes.insert_one({"id": "old", "tenant_id": "acme", "quote_no": "AF-2611-231",
                                            "customer": "History", "date": TODAY})
-        await server.db.quotes.insert_one({"id": "last-month", "tenant_id": "acme", "quote_no": "AF-0001-900",
-                                           "customer": "Long ago", "date": TODAY})
         a = await _quote()
-        assert a["quote_no"] == f"{PREFIX}042"
+        assert a["quote_no"] == f"{PREFIX}232"
     run(go())
-
-
-def test_the_series_restarts_each_month_and_each_company_has_its_own():
-    async def go():
-        assert await server._next_quote_no(ADMIN, date(2026, 12, 31)) == "AF-2612-001"
-        assert await server._next_quote_no(ADMIN, date(2026, 12, 31)) == "AF-2612-002"
-        assert await server._next_quote_no(ADMIN, date(2027, 1, 1)) == "AF-2701-001"     # a new month: back to 001
-        assert await server._next_quote_no(OTHER, date(2026, 12, 31)) == "AF-2612-001"   # another company
-    run(go())
-    assert lc.next_quote_no([{"quote_no": "AF-2611-238"}], date(2026, 11, 30)) == "AF-2611-239"
-    assert lc.next_quote_no([{"quote_no": "AF-2611-238"}], date(2026, 12, 1)) == "AF-2612-001"
 
 
 def test_a_quotation_made_from_a_lead_is_numbered_too():
@@ -155,4 +158,10 @@ def test_a_history_number_in_this_months_series_is_claimed_so_saves_skip_it():
             assert e.value.status_code == 409
         finally:
             server.IMPORTED_QUOTE_NO.reset(token)
+        token = server.IMPORTED_QUOTE_NO.set("AF-2501-002")        # an older month: history, no claim needed
+        try:
+            assert (await _quote(n=3))["quote_no"] == "AF-2501-002"
+        finally:
+            server.IMPORTED_QUOTE_NO.reset(token)
+        assert (await _quote(n=4))["quote_no"] == f"{PREFIX}007"
     run(go())

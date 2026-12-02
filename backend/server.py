@@ -4634,48 +4634,46 @@ IMPORTED_QUOTE_NO: contextvars.ContextVar = contextvars.ContextVar("imported_quo
 QUOTE_NO_READ_ONLY = "The quotation number is given by the system when the quotation is saved and can't be changed"
 
 
-async def _next_quote_no(user: dict, when=None) -> str:
-    """The next quotation number, AF-YYMM-NNN (restarting each month, IST), handed out once.
+_QUOTE_NO_KEY = "quote_no:AF"       # record_counters key of the company's running quotation number
 
-    Salesforce Auto Number: a per-company counter (`record_counters`, key "quote_no:AF-2612-") moved on with one
-    atomic $inc, so two quotations saved at the same moment — even by two server processes — never share a number.
-    Before moving it on, the counter is raised to the highest number the month already has, so quotations loaded
-    by the go-live import or numbered by older code are never repeated. A save refused later may leave a gap,
-    as in Salesforce; a number is never used twice. docs/QUOTATIONS.md "Quotation numbers"."""
-    prefix = lc.quote_no_prefix(when)
-    used = await db.quotes.find(tenancy.scope({"quote_no": {"$regex": "^" + re.escape(prefix)}}, "quotes", user),
-                                {"_id": 0, "quote_no": 1}).to_list(None)
-    key = tenancy.scope({"key": "quote_no:" + prefix}, "record_counters", user)
+
+async def _quote_counter_step(user: dict, update: dict, document) -> dict | None:
+    key = tenancy.scope({"key": _QUOTE_NO_KEY}, "record_counters", user)
     for attempt in range(3):
         try:
-            await db.record_counters.update_one(key, {"$max": {"seq": lc.quote_no_top(used, prefix)}}, upsert=True)
-            row = await db.record_counters.find_one_and_update(key, {"$inc": {"seq": 1}},
-                                                               return_document=ReturnDocument.AFTER)
-            return lc.format_quote_no(prefix, row["seq"])
-        except DuplicateKeyError:                       # two first saves of the month made the counter together
+            return await db.record_counters.find_one_and_update(key, update, upsert=True, return_document=document)
+        except DuplicateKeyError:                       # two first saves made the counter together: go again
             if attempt == 2:
                 raise
-    raise RuntimeError("unreachable")
+    return None
+
+
+async def _next_quote_no(user: dict, when=None) -> str:
+    """The next quotation number, AF-YYMM-NNN: this month (IST) and the company's running number, which carries on
+    across months (AF-2611-231 -> AF-2612-232) and is handed out once.
+
+    Salesforce Auto Number: a per-company counter (`record_counters`, key "quote_no:AF") moved on with one atomic
+    $inc, so two quotations saved at the same moment — even by two server processes — never share a number. Before
+    moving it on, the counter is raised to the running number the quotations already reached (the latest month's
+    highest, `lc.quote_no_top`), so numbers loaded by the go-live import or given by older code are never repeated.
+    A save refused later may leave a gap, as in Salesforce. docs/QUOTATIONS.md "Quotation numbers"."""
+    used = await db.quotes.find(tenancy.scope({"quote_no": {"$regex": r"^\s*AF-\d{4}-"}}, "quotes", user),
+                                {"_id": 0, "quote_no": 1}).to_list(None)
+    await _quote_counter_step(user, {"$max": {"seq": lc.quote_no_top(used, when)}}, ReturnDocument.AFTER)
+    row = await _quote_counter_step(user, {"$inc": {"seq": 1}}, ReturnDocument.AFTER)
+    return lc.format_quote_no(lc.quote_no_prefix(when), row["seq"])
 
 
 async def _reserve_quote_no(no: str, user: dict) -> bool:
-    """A history load keeping a number of an auto-numbered month's series (AF-YYMM-NNN) claims it in that month's
+    """A history load keeping a number of this month's series (AF-YYMM-NNN, YYMM = now) claims it in the running
     counter with one atomic write, so a save running alongside can't be given the same number. False when the
-    counter had already reached it (it may have been handed out). Numbers outside the series need no claim."""
-    m = re.fullmatch(r"(AF-\d{4}-)(\d+)", no)
-    if not m:
+    counter had already reached it (it may have been handed out). Older months and other numbers need no claim:
+    saves only ever make this month's."""
+    p = lc.parse_quote_no(no)
+    if not p or p[0] != lc.yymm():
         return True
-    seq = int(m.group(2))
-    key = tenancy.scope({"key": "quote_no:" + m.group(1)}, "record_counters", user)
-    for attempt in range(3):
-        try:
-            before = await db.record_counters.find_one_and_update(key, {"$max": {"seq": seq}}, upsert=True,
-                                                                  return_document=ReturnDocument.BEFORE)
-            return int((before or {}).get("seq") or 0) < seq
-        except DuplicateKeyError:
-            if attempt == 2:
-                raise
-    return False
+    before = await _quote_counter_step(user, {"$max": {"seq": p[1]}}, ReturnDocument.BEFORE)
+    return int((before or {}).get("seq") or 0) < p[1]
 
 
 _QUOTE_LEAD_LOCKS: dict = {}
@@ -28677,7 +28675,7 @@ async def startup():
     except Exception as e:
         logger.warning(f"Search indexes not created: {e}")
     try:
-        # One counter per company and series: two first saves of a month can't make two (server._next_quote_no).
+        # One counter per company and series: two first saves can't make two (server._next_quote_no).
         await db.record_counters.create_index([("tenant_id", 1), ("key", 1)], unique=True)
     except Exception as e:
         logger.warning(f"Auto-number counter index not created: {e}")
