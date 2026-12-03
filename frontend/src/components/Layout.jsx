@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { useLocation } from "react-router-dom";
 import Header from "@/components/Header";
 import ErrorBoundary from "@/components/ErrorBoundary";
@@ -9,6 +10,15 @@ import { useShell } from "@/lib/menuLayout";
 
 const IS_STAGING = process.env.REACT_APP_ENV === "staging";
 
+function PageAreaLoader() {
+  return (
+    <div className="flex items-center justify-center py-24" role="status" aria-live="polite" data-testid="page-area-loader">
+      <span className="h-8 w-8 rounded-full border-4 border-[var(--line,#d8dde6)] border-t-[#0176d3] animate-spin" aria-hidden="true" />
+      <span className="sr-only">Loading…</span>
+    </div>
+  );
+}
+
 export default function Layout({ children }) {
   // Every authenticated route renders through here, so one boundary around
   // the page slot covers all of them. Keyed on pathname so navigating to a
@@ -16,7 +26,13 @@ export default function Layout({ children }) {
   // the fallback panel.
   const { pathname } = useLocation();
   const shell = useShell();
-  const page = <ErrorBoundary key={pathname}>{children}</ErrorBoundary>;
+  // The page's own code downloads the first time it is opened. Waiting for it inside the page area keeps the menu,
+  // tabs and header on screen (the app-wide loader in App.js blanked the whole window on every first visit).
+  const page = (
+    <ErrorBoundary key={pathname}>
+      <Suspense fallback={<PageAreaLoader />}>{children}</Suspense>
+    </ErrorBoundary>
+  );
   const stagingBanner = IS_STAGING && (
     <div className="bg-amber-500 text-white text-center text-xs font-bold py-1 tracking-wider" data-testid="staging-banner">
       STAGING / TEST — not production data

@@ -166,3 +166,43 @@ Fixed in code:
 
 Still the owner's call: the free plan's 512 MB leaves little room. Render's Starter plan (also 512 MB) removes the
 idle sleep; Standard (2 GB) removes this ceiling. PNG pictures (rare; no reduced decoding) still peak at ~95 MB.
+
+
+# Memory, again (3 Dec)
+
+Render's own events for `madio-crm-api` (now the paid Starter plan: 0.5 CPU, 512 MB, Oregon) show the server **killed
+for running out of memory three times in two days**: 2 Dec 12:25 UTC, 3 Dec 07:13 and 14:55 UTC (5:55 pm, 12:43 pm and
+8:25 pm IST). Each restart is about 25 seconds with no server: those are the 109 "502" errors in Render's metrics for
+2–3 Dec, and every screen open at that moment fails or hangs. Each time, the requests just before were the Stock
+screens: the Stock list, an item's history, its pictures and an edit, the stock movements summary.
+
+The cause was pictures read where nothing shows them. A stock item holds up to 8 pictures (~100 KB each), and:
+
+1. **Every edit wrote the whole item, pictures and all, into the activity trail twice** (`before` and `after`). Opening
+   an item's history (`GET /activities?entity=inventory`) read every one of those back, and the Audit Trail read up
+   to 2,000 such rows at once. Now `record_activity` keeps pictures out (`_slim_for_log`: `images` becomes
+   `picture_count`, a stored picture "(picture)", a web link is kept), and the trail is read without them
+   (`ACTIVITY_LEAN`, also the customer / project timeline), so rows logged before this change are light too.
+2. **The stock movements summary read every item's full record** to show its name. It now reads only `sku` and
+   `name` (and the movements only `product_id`, `type`, `qty`).
+3. **The product lookup** (Store Walk, quotation lines; up to 60 items a page) and **global search** read each item's
+   pictures and threw them away. They no longer read them.
+
+Also in this release:
+
+- **Fewer permission checks by the browser.** The website calls the API at another address, so before a call the
+  browser first asks the API whether it may (an extra `OPTIONS` trip to Oregon; they are a good share of the request
+  log). The answer is now remembered for a day (browsers keep it at most 2 hours) instead of 10 minutes.
+- **The menu stays on screen while a page loads for the first time.** The page's code downloads inside the page area
+  (`Layout.jsx`) instead of the whole window turning into the loader.
+
+What only the owner can do, still in order:
+
+1. **API and database near Hyderabad** (Render Singapore + Atlas Mumbai / Singapore): every call now crosses to
+   Oregon and back, and every database read inside it too if Atlas is elsewhere. Atlas's region can't be seen from
+   here (Atlas has AI access switched off for the organisation).
+2. **Calls through the website's own address.** If the Cloudflare Pages project for crm.madio.in has
+   `REACT_APP_BACKEND_URL` set, removing it sends every call through `/api` (the `functions/api` forwarder), and the
+   browser's `OPTIONS` permission trips go away entirely. Try it on staging first.
+3. The Vercel project "madio" is an older Vite build on vercel.app addresses only; it does not serve crm.madio.in, so
+   the paid Vercel plan doesn't change the CRM's speed.
