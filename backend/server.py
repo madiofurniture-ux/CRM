@@ -9294,7 +9294,7 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
     cap = max(1, min(int(limit or 20), 60 if thumbs else 50))
     skip = max(0, int(offset or 0)) if not exact else 0
     items = [] if source == "virtual" and not exact else \
-        await db.inventory.find(tenancy.scope(query, "inventory", user), {"_id": 0, "image_url": 0}) \
+        await db.inventory.find(tenancy.scope(query, "inventory", user), {"_id": 0, "image_url": 0, "images": 0}) \
         .sort("name", 1).skip(skip).to_list(cap)
     if thumbs:
         # Pictures saved before thumbnails existed get theirs now, once: their pictures in one read, the thumbnails
@@ -16289,7 +16289,8 @@ async def _timeline(match: dict, user: dict, limit: int = 200) -> list:
     """What happened, newest first, from the activity trail (every create,
     edit, conversion and payment is logged with its customer and project)."""
     rows = await db.activities.find(tenancy.scope(match, "activities", user),
-                                    {"_id": 0, "before": 0}).sort("at", -1).to_list(limit)
+                                    {"_id": 0, "before": 0, **{f"after.{f}": 0 for f in LOG_PICTURE_FIELDS}}) \
+        .sort("at", -1).to_list(limit)
     for r in rows:
         after = r.pop("after", None) or {}
         r["changed"] = sorted(k for k in after if k not in ("updated_at", "fy", "id", "created_at"))[:8]
@@ -18653,6 +18654,29 @@ async def _audit(action: str, user: dict, detail: str = ""):
         logger.warning(f"Audit log write failed ({action}): {e}")
 
 
+# Pictures never go into the activity trail: a stock item carries up to 8 (~100 KB each), so every edit logged its
+# whole gallery twice (before and after), and opening an item's history or the Audit Trail read megabytes of them into
+# the 512 MB server, which Render then restarted (out of memory, 2 and 3 Dec; docs/PERFORMANCE.md "Memory, again").
+LOG_PICTURE_FIELDS = ("images", "image_url", "thumb")
+# The same fields left out when the trail is read, for rows written before this rule.
+ACTIVITY_LEAN = {"_id": 0, **{f"{side}.{f}": 0 for side in ("before", "after") for f in LOG_PICTURE_FIELDS}}
+
+
+def _slim_for_log(doc):
+    """A copy of a record for the activity trail without its pictures: `images` becomes how many there were, a
+    picture held in the record (a data: URL) becomes "(picture)"; a picture given as a web link is kept."""
+    if not isinstance(doc, dict) or not any(k in doc for k in LOG_PICTURE_FIELDS):
+        return doc
+    out = dict(doc)
+    if "images" in out:
+        imgs = out.pop("images")
+        out["picture_count"] = len(imgs) if isinstance(imgs, list) else 0
+    out.pop("thumb", None)
+    if isinstance(out.get("image_url"), str) and out["image_url"].startswith("data:"):
+        out["image_url"] = "(picture)"
+    return out
+
+
 async def record_activity(entity: str, entity_id: str, action: str, user: dict,
                           before: dict = None, after: dict = None, note: str = ""):
     """Insert-only trail — business-record create/update/delete/approve/convert
@@ -18660,6 +18684,7 @@ async def record_activity(entity: str, entity_id: str, action: str, user: dict,
     events above, which have no single record to key against). Never raises:
     a logging failure must not block the action it's logging."""
     try:
+        before, after = _slim_for_log(before), _slim_for_log(after)
         doc = {"id": new_id(), "entity": entity, "entity_id": entity_id, "action": action,
                "before": before or {}, "after": after or {}, "note": note,
                "by_user": user.get("name", ""), "by_id": user.get("id", ""), "at": now_iso()}
@@ -18680,7 +18705,7 @@ async def list_activities(entity: str = None, entity_id: str = None, user: dict 
         q["entity"] = entity
     if entity_id:
         q["entity_id"] = entity_id
-    return await db.activities.find(tenancy.scope(q, "activities", user), {"_id": 0}) \
+    return await db.activities.find(tenancy.scope(q, "activities", user), ACTIVITY_LEAN) \
         .sort("at", -1).to_list(2000)
 
 
@@ -21381,13 +21406,17 @@ async def delete_stock_movement(item_id: str, user: dict = Depends(get_current_u
     return {"ok": True}
 
 
+STOCK_SUMMARY_MOVE_FIELDS = {"_id": 0, "product_id": 1, "type": 1, "qty": 1}
+
+
 @api.get("/stock-movements/summary")
 async def stock_summary(user: dict = Depends(get_current_user)):
     await _require_permission("inventory", "view", user)
-    moves = await db.stock_movements.find(
-        tenancy.scope({}, "stock_movements", user), {"_id": 0}).to_list(5000)
-    inventory = await db.inventory.find(
-        tenancy.scope({}, "inventory", user), {"_id": 0}).to_list(5000)
+    # Only the fields the summary uses: an item's full record carries up to 8 pictures (~100 KB each), and reading
+    # every item's pictures here filled the 512 MB server and got it restarted (Render OOM, 3 Dec, docs/PERFORMANCE.md).
+    moves, inventory = await asyncio.gather(
+        db.stock_movements.find(tenancy.scope({}, "stock_movements", user), STOCK_SUMMARY_MOVE_FIELDS).to_list(5000),
+        db.inventory.find(tenancy.scope({}, "inventory", user), {"_id": 0, "sku": 1, "name": 1}).to_list(5000))
     return lc.stock_summary(moves, inventory)
 
 
@@ -21534,7 +21563,7 @@ async def global_search(q: str = "", user: dict = Depends(get_current_user)):
                                                                   {"project_no": rx}]}, "service_tickets", user), {"_id": 0}),
                   "service_ticket", "ticket_no", lambda r: f"{r.get('customer', '')} · {r.get('status', '')}")
     if may("inventory"):
-        await add(db.inventory.find(tenancy.scope({"$or": [{"sku": rx}, {"vendor_code": rx}, {"name": rx}]}, "inventory", user), {"_id": 0}),
+        await add(db.inventory.find(tenancy.scope({"$or": [{"sku": rx}, {"vendor_code": rx}, {"name": rx}]}, "inventory", user), NO_PICTURES),
                   "inventory", "name", lambda r: f"SKU {r.get('sku', '')} · Vendor {r.get('vendor_code') or '—'}")
     if may("quotes", "visitors", "leads"):          # the showroom catalogue's own audience
         await add(db.virtual_items.find(tenancy.scope({"$or": [{"sku": rx}, {"name": rx}], "status": {"$ne": "Archived"}},
@@ -28745,6 +28774,10 @@ app.add_middleware(
     allow_origin_regex=_cors_origin_regex,
     allow_methods=["*"],
     allow_headers=["*"],
+    # The website calls the API on another address, so the browser asks permission (an OPTIONS request, one more trip
+    # to the server) before each call it hasn't asked about recently. Remember the answer for a day (browsers cap it,
+    # Chrome at 2 hours) instead of Starlette's 10 minutes.
+    max_age=86400,
 )
 # Dashboard/list responses are JSON arrays of full documents — compressing them
 # shrinks the initial-load payload substantially over the wire.
