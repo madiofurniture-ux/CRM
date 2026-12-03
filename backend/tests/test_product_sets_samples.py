@@ -200,3 +200,37 @@ def test_map_finish_sample_made_for_a_lead(api):
     assert u["approval"] == "Approved" and u["approval_by"] == "Boss"
     rel = client.get("/api/sample-checkouts?ref_type=lead&ref_id=l1", headers=ADMIN).json()
     assert [m["id"] for m in rel["made_for"]] == [s["id"]]
+
+
+# ---------------------------------------------------------------- stock tied to invoices and purchases
+def test_invoice_taking_last_piece_marks_sold_and_item_shows_lineage(api):
+    client, db = api
+
+    async def run():
+        await db.inventory.insert_one({"id": "i9", "tenant_id": T, "sku": "LONE-1", "name": "Lone chair", "qty": 1,
+                                       "status": "Display"})
+        await db.purchase_orders.insert_one({"id": "po1", "tenant_id": T, "po_no": "AF/26-27/1", "status": "Received",
+                                             "grand_total": 1000, "cash_part": 0})
+        await server._post_stock_move({"type": "Receipt", "product_id": "LONE-1", "qty": 1, "purchase_order_id": "po1",
+                                       "source_doc": "AF/26-27/1"}, BOSS, apply_qty=False)
+        await db.cashbook_entries.insert_one({"id": "c1", "tenant_id": T, "purchase_order_id": "po1", "type": "CASH_OUT",
+                                              "status": "Approved", "amount": 400})
+        inv = {"id": "in9", "tenant_id": T, "invoice_no": "INV-9", "status": "Sent", "customer_name": "Asha",
+               "line_items": [{"sku": "LONE-1", "qty": 1}]}
+        await db.invoices.insert_one(dict(inv))
+        await server._sync_invoice_stock(inv, BOSS)
+        item = await db.inventory.find_one({"id": "i9"})
+        assert item["qty"] == 0 and item["status"] == "Sold" and item["status_before_sold"] == "Display"
+        # a cancelled invoice brings the piece back and the item goes back on display
+        inv["status"] = "Cancelled"
+        inv["stock_posted"] = True
+        await server._sync_invoice_stock(inv, BOSS)
+        item = await db.inventory.find_one({"id": "i9"})
+        assert item["qty"] == 1 and item["status"] == "Display"
+        inv.update(status="Sent", stock_posted=False)
+        await server._sync_invoice_stock(inv, BOSS)
+    asyncio.run(run())
+    ctx = client.get("/api/inventory/i9/context", headers=ADMIN).json()
+    assert ctx["purchases"][0]["po_no"] == "AF/26-27/1" and ctx["purchases"][0]["payment"] == "Part paid"
+    assert ctx["purchases"][0]["balance"] == 600
+    assert ctx["sales"][0]["invoice_no"] == "INV-9" and ctx["sales"][0]["qty"] == 1

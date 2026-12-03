@@ -8951,6 +8951,16 @@ async def _bump_item_qty(sku: str, delta: float, user: dict) -> None:
         item = await db.inventory.find_one_and_update(
             tenancy.scope({"sku": sku}, "inventory", user), {"$inc": {"qty": round(delta, 3)}},
             projection={"_id": 0, "id": 1, "qty": 1, "places": 1, "status": 1}, return_document=True)
+        # The last piece went out (an issued sales invoice, a project issue): the item reads Sold, with the status it
+        # had kept beside it so stock coming back puts it back on sale (docs/PRODUCT_SETS_AND_SAMPLES.md).
+        if item and delta < 0 and lc.money(item.get("qty")) <= 0 and item.get("status") in SOLD_BY_ORDER_FROM:
+            await db.inventory.update_one(
+                tenancy.scope({"id": item["id"], "status": item.get("status")}, "inventory", user),
+                {"$set": {"status": sso.SOLD, "sold_by_orders": True,
+                          "status_before_sold": item.get("status") or "In Stock",
+                          "sold_by_orders_at": now_iso(), "updated_at": now_iso()}})
+            await record_activity("inventory", item["id"], "update", user, before={"status": item.get("status")},
+                                  after={"status": sso.SOLD}, note="Last piece went out")
         # Stock came back to an item marked sold (a receipt, a return, an undo): it is on sale again, unless every
         # piece is still held by sales orders (an invoice issuing part of an order's pieces leaves it Sold).
         if item and lc.money(item.get("qty")) > 0 and item.get("status") == sso.SOLD:
@@ -9786,9 +9796,72 @@ async def inventory_item_context(item_id: str, user: dict = Depends(get_current_
                 m.pop(k, None)
     shaped = redact_inventory(item, user)
     shaped.pop("image_url", None) if str(shaped.get("image_url") or "").startswith("data:") else None
+    purchases = await _item_purchases(sku, user)
     return {"item": shaped, "position": lc.stock_position(item.get("qty"), reserved), "orders": orders,
+            "purchases": purchases, "sales": await _item_invoices(sku, user),
             "movements": moves, "movement_count": total, "last_touched": touched,
             "days_untouched": sso.days_since(touched, sso.today()), "reasons": list(sso.REASONS)}
+
+
+async def _item_purchases(sku: str, user: dict) -> list:
+    """The purchase orders this item was received on (Receipt movements that name a PO): PO number, date, pieces
+    received and, for those who may see supplier money (cost viewers with the Cashbook grant), whether the vendor is
+    paid (Cashbook payments naming the PO, as GET /purchase-orders/{id}/payments)."""
+    moves = await db.stock_movements.find(tenancy.scope(
+        {"product_id": sku, "type": "Receipt", "purchase_order_id": {"$nin": ["", None]}}, "stock_movements", user),
+        {"_id": 0, "purchase_order_id": 1, "qty": 1, "date": 1}).to_list(500)
+    got: dict = {}
+    for m in moves:
+        r = got.setdefault(m["purchase_order_id"], {"qty": 0.0, "date": ""})
+        r["qty"] = round(r["qty"] + abs(lc.money(m.get("qty"))), 3)
+        r["date"] = max(r["date"], str(m.get("date") or ""))
+    if not got:
+        return []
+    pos = {p["id"]: p for p in await db.purchase_orders.find(tenancy.scope({"id": {"$in": list(got)}}, "purchase_orders", user), {
+        "_id": 0, "id": 1, "po_no": 1, "status": 1, "date": 1, "grand_total": 1, "cash_part": 1}).to_list(len(got))}
+    money_ok = _can_see_cost_prices(user) and await _may_view_module("cashbook", user)
+    paid: dict = {}
+    if money_ok:
+        for e in await db.cashbook_entries.find(tenancy.scope(
+                {"purchase_order_id": {"$in": list(got)}, "type": "CASH_OUT", "status": "Approved"},
+                "cashbook_entries", user), {"_id": 0, "purchase_order_id": 1, "amount": 1}).to_list(5000):
+            paid[e["purchase_order_id"]] = paid.get(e["purchase_order_id"], 0.0) + lc.money(e.get("amount"))
+    out = []
+    for pid, r in got.items():
+        po = pos.get(pid) or {}
+        row = {"id": pid, "po_no": po.get("po_no", ""), "status": po.get("status", ""), "received": r["qty"],
+               "received_on": r["date"]}
+        if money_ok and po:
+            value, p = lc.po_payable(po), round(paid.get(pid, 0.0), 2)
+            row.update(value=value, paid=p, balance=round(value - p, 2),
+                       payment="Paid" if value > 0 and p >= value - 0.5 else "Part paid" if p > 0 else "Unpaid")
+        out.append(row)
+    return sorted(out, key=lambda x: x["received_on"], reverse=True)
+
+
+async def _item_invoices(sku: str, user: dict) -> list:
+    """The sales invoices that took this item out of stock (Issue movements naming an invoice), with the invoice
+    number and customer only for those who may open invoices."""
+    moves = await db.stock_movements.find(tenancy.scope(
+        {"product_id": sku, "type": {"$in": ["Issue", "Return"]}, "invoice_id": {"$nin": ["", None]}},
+        "stock_movements", user), {"_id": 0, "invoice_id": 1, "qty": 1, "type": 1, "date": 1}).to_list(1000)
+    got: dict = {}
+    for m in moves:
+        r = got.setdefault(m["invoice_id"], {"qty": 0.0, "date": ""})
+        q = abs(lc.money(m.get("qty")))
+        r["qty"] = round(r["qty"] + (q if m["type"] == "Issue" else -q), 3)
+        r["date"] = max(r["date"], str(m.get("date") or ""))
+    if not got:
+        return []
+    invs = {}
+    if await _may_view_module("invoice-gen", user):
+        invs = {i["id"]: i for i in await db.invoices.find(tenancy.scope({"id": {"$in": list(got)}}, "invoices", user), {
+            "_id": 0, "id": 1, "invoice_no": 1, "customer_name": 1, "status": 1}).to_list(len(got))}
+    rows = [{"qty": r["qty"], "date": r["date"],
+             **({"id": k, "invoice_no": invs[k].get("invoice_no", ""), "customer_name": invs[k].get("customer_name", ""),
+                 "status": invs[k].get("status", "")} if k in invs else {"invoice_no": "", "customer_name": ""})}
+            for k, r in got.items()]
+    return sorted(rows, key=lambda x: x["date"], reverse=True)
 
 
 async def _require_product_lookup(user: dict) -> None:

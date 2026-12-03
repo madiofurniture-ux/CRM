@@ -58,6 +58,16 @@ Salesforce models bundles and record types.
   `POST|DELETE /samples/{id}/picture`, `POST /samples/{id}/checkouts`, `POST /sample-checkouts/{id}/return`,
   `GET /sample-checkouts?ref_type=&ref_id=`.
 
+## Stock tied to sales and purchases
+
+- Sales: an issued invoice (Sent / Paid) takes its pieces out of stock (`_sync_invoice_stock`); an order holds them
+  first. When the last piece goes out the item reads **Sold** (`_bump_item_qty`, status kept in
+  `status_before_sold`); stock coming back (a cancelled invoice, a credit note, a receipt) puts it back on sale.
+- Purchases: stock goes up when goods are received against the PO (Receive goods), whether or not the vendor is
+  paid yet (jags, 2026-12-04). The item's record page lists **Bought on** (the POs it was received on) with the
+  vendor's Paid / Part paid / Unpaid and balance, for landing-price holders with the Cashbook grant
+  (`_item_purchases`), and **Sold on invoices** (`_item_invoices`; invoice number and customer with the invoice grant).
+
 ## Not built yet
 
 - Which covers (swatches) a sofa can be ordered in, and picking the cover on a quotation line.

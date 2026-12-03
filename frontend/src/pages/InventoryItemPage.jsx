@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Pencil, PackageX, Tag, ShoppingBag, MapPin, Clock, Package } from "lucide-react";
+import { Pencil, PackageX, Tag, ShoppingBag, MapPin, Clock, Package, Truck, Receipt } from "lucide-react";
 import { toast } from "sonner";
 import RecordPage, { RelatedCard, DetailSection } from "@/components/record/RecordPage";
 import StageBadge from "@/components/StageBadge";
@@ -191,6 +191,38 @@ export default function InventoryItemPage() {
                   ))}
                 </ul>
               ) : <div className="text-sm text-[var(--color-text-muted)]">No open order holds this item.</div>}
+            </RelatedCard>
+            <RelatedCard title="Bought on" count={(ctx?.purchases || []).length} icon={Truck} testid="item-purchases">
+              {(ctx?.purchases || []).length ? (
+                <ul className="divide-y text-sm">
+                  {ctx.purchases.map((p) => (
+                    <li key={p.id} className="py-1.5">
+                      <div className="flex justify-between gap-2">
+                        <span className="truncate">{p.po_no || "A purchase order"} · received {fmtDate(p.received_on)}</span>
+                        <span className="font-mono shrink-0">+{num(p.received)}</span>
+                      </div>
+                      {p.payment && (
+                        <div className="text-xs flex items-center gap-2 mt-0.5" data-testid={`item-po-paid-${p.id}`}>
+                          <StageBadge stage={p.payment} />
+                          {p.balance > 0 && <span className="text-[var(--color-text-muted)]">{inrFull(p.balance)} still to pay the vendor</span>}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : <div className="text-sm text-[var(--color-text-muted)]">Not received on a purchase order in the CRM.</div>}
+            </RelatedCard>
+            <RelatedCard title="Sold on invoices" count={(ctx?.sales || []).length} icon={Receipt} testid="item-invoices">
+              {(ctx?.sales || []).length ? (
+                <ul className="divide-y text-sm">
+                  {ctx.sales.map((v, i) => (
+                    <li key={v.id || `inv-${i}`} className="py-1.5 flex justify-between gap-2">
+                      <span className="truncate">{v.invoice_no || "An invoice"}{v.customer_name ? ` · ${v.customer_name}` : ""} · {fmtDate(v.date)}</span>
+                      <span className="font-mono shrink-0">−{num(v.qty)}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : <div className="text-sm text-[var(--color-text-muted)]">No issued invoice has taken it out yet.</div>}
             </RelatedCard>
             <RelatedCard title="Where it is" count={places.length || undefined} icon={MapPin} testid="item-places-card">
               {places.length ? (
