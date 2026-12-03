@@ -59,10 +59,10 @@ test("someone who can't open a group's first page gets its other pages as tabs i
   const noPlanner = (id) => id !== "daily-planner";
   expect(tabsFor(app("people"), noPlanner)).toEqual(["tasks", "meetplan", "work-schedule", "approvals", "attendance", "payroll", "discussions"]);
   expect(tabsFor(app("people"), (id) => id === "tasks" || id === "attendance")).toEqual(["tasks", "attendance"]);
-  // No Catalogues grant, but the Virtual Catalogue opens with the leads grant: it keeps a tab.
+  // No Catalogues grant, but the Virtual Catalogue opens with the leads grant and the Sample Library with Stock: they keep a tab.
   const noCatalogues = (id) => id !== "catalogues" && id !== "vendor-brochures";
   expect(tabsFor(app("sales"), noCatalogues)).toEqual(["dashboard", "visitors", "leads", "store-walk", "quotes", "sales",
-    "contacts", "virtual-catalogue", "architect-studio", "daily-planner", "start-here"]);
+    "contacts", "virtual-catalogue", "architect-studio", "samples", "daily-planner", "start-here"]);
 });
 
 test("a tab is lit on the pages reached from its strip", () => {

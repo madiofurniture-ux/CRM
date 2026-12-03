@@ -295,6 +295,7 @@ export default function StoreWalk() {
                     </span>
                   )}
                   {r.virtual && <span className="absolute bottom-1.5 left-1.5 text-[10px] px-1.5 py-0.5 rounded bg-black/60 text-white">Made to order</span>}
+                  {r.set && <span className="absolute top-1.5 left-1.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--color-primary,#2563eb)] text-white" data-testid={`walk-set-${r.sku}`}>Set{r.configuration ? ` ${r.configuration}` : ""}</span>}
                 </div>
                 <div className="p-2">
                   <div className="text-sm font-medium leading-snug line-clamp-2">{r.name}</div>

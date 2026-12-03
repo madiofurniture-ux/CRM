@@ -12,6 +12,7 @@ import { inrFull, fmtDate } from "@/lib/format";
 import ProjectFeedback from "@/components/projects/ProjectFeedback";
 import ProjectMaterialsCard from "@/components/materials/ProjectMaterialsCard";
 import ContactRolesCard from "@/components/record/ContactRolesCard";
+import { SamplesCard } from "@/components/samples/sampleKit";
 import { telHref, displayPhone } from "@/lib/phone";
 
 const TABS = ["timeline", "quotes", "sales", "payments", "invoices", "meets", "tasks", "purchase_orders",
@@ -152,6 +153,7 @@ export default function ProjectPage() {
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
               <ContactRolesCard entity="project" id={p.id} testid="project-contacts" />
+              <SamplesCard refType="project" refId={p.id} name={p.customer_name} testid="project-samples" />
             </div>
 
             <ProjectFeedback projectId={p.id} stage={p.stage} />

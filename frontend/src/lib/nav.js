@@ -8,7 +8,7 @@ import {
   Layers, Database, Contact, PhoneCall, TrendingUp, Wallet, LineChart, CalendarCheck2, HandCoins,
   LayoutTemplate, CalendarClock, PackageCheck, Footprints, Landmark, ShoppingCart, Factory, ClipboardSignature, MessageSquare, PhoneOutgoing,
   AlarmClock, ClipboardList, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette, Truck, Link2, Compass,
-  PartyPopper, MessageCircle, CheckCircle2, Star, RefreshCw, Trash2, PaintBucket,
+  PartyPopper, MessageCircle, CheckCircle2, Star, RefreshCw, Trash2, PaintBucket, Sofa, SwatchBook,
 } from "lucide-react";
 
 // app: the switcher group · id: unique key · to: route · label/icon: display
@@ -68,6 +68,10 @@ export const NAV = [
   { app: "stock", id: "stock-counts", perm: "inventory", to: "/stock-counts", label: "Stock Counts", icon: ClipboardList },
   // MAP Materials (docs/MATERIAL_STOCK.md): partner invoices loaded into stock, material used on projects; rides the inventory grant.
   { app: "stock", id: "map-materials", perm: "inventory", to: "/materials", label: "MAP Materials", icon: PaintBucket },
+  // Product sets (docs/PRODUCT_SETS_AND_SAMPLES.md): a sofa 3+1+1 sold as one line, stocked as its pieces; rides the inventory grant.
+  { app: "stock", id: "product-sets", perm: "inventory", to: "/product-sets", label: "Product Sets", icon: Sofa },
+  // Sample Library: fabric / leather swatches and MAP finish samples, lent out and taken back. Stock or Quotations grant.
+  { app: "stock", id: "samples", perm: ["inventory", "quotes"], to: "/samples", label: "Sample Library", icon: SwatchBook },
   // Procurement (docs/VENDOR_RFQ.md): ask vendors to quote, compare, choose one; rides the Vendor Orders grant.
   { app: "stock", id: "procurement", perm: "manufacturer-orders", to: "/procurement", label: "Procurement", icon: ClipboardSignature },
   { app: "stock", id: "manufacturer-orders", to: "/manufacturer-orders", label: "Vendor Orders", icon: Factory },
