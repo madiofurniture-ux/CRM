@@ -51,7 +51,7 @@ Salesforce models bundles and record types.
   due today, overdue), list views All / Available / Lent out / Overdue, type filter, search, Lend on each row.
   Record page `/samples/:id` (Details by type, Lending, History; approval bar for a MAP sample). A **Samples**
   related list on lead, architect and project pages shows what they have (with Returned) and what was made for
-  them, and lends a sample to them.
+  them, lends a sample to them, and (lead / customer / project) makes a MAP sample for them.
 - Access: seeing the library and lending / taking back needs the Stock **or** Quotations view grant (the showroom
   team hands swatches out); adding, editing and deleting samples needs Stock create / edit / delete.
 - Routes: `GET /samples`, `GET /samples/summary`, `GET /samples/{id}/context`, `POST|PUT|DELETE /samples[/{id}]`,

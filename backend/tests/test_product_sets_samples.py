@@ -202,6 +202,23 @@ def test_map_finish_sample_made_for_a_lead(api):
     assert [m["id"] for m in rel["made_for"]] == [s["id"]]
 
 
+def test_project_related_list_makes_and_lends_samples(api):
+    """The project page's Samples list: a MAP sample made for the project (as the form sends it) and a lend to it."""
+    client, db = api
+    asyncio.run(db.projects.insert_one({"id": "p1", "tenant_id": T, "name": "Villa 12", "customer_id": "c1"}))
+    r = client.post("/api/samples", headers=ADMIN, json={
+        "record_type": "finish", "division": "map", "finish": "Marmorino", "approval": "Pending",
+        "project_id": "p1", "made_for_name": "Villa 12", "copies": 1})
+    assert r.status_code == 200, r.text
+    s = r.json()
+    assert s["project_id"] == "p1" and s["customer_id"] == "c1" and s["made_for_name"] == "Villa 12"
+    co = client.post(f"/api/samples/{s['id']}/checkouts", headers=SALES,
+                     json={"to_type": "project", "to_id": "p1", "to_name": "Villa 12"})
+    assert co.status_code == 200, co.text
+    rel = client.get("/api/sample-checkouts?ref_type=project&ref_id=p1", headers=SALES).json()
+    assert len(rel["checkouts"]) == 1 and [m["id"] for m in rel["made_for"]] == [s["id"]]
+
+
 # ---------------------------------------------------------------- stock tied to invoices and purchases
 def test_invoice_taking_last_piece_marks_sold_and_item_shows_lineage(api):
     client, db = api

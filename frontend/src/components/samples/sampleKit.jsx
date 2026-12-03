@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
-import { SwatchBook, Undo2, Send } from "lucide-react";
+import { SwatchBook, Undo2, Send, Plus } from "lucide-react";
 import Dialog from "@/components/ui/Dialog";
 import ReferencePicker from "@/components/ReferencePicker";
 import DueDate from "@/components/DueDate";
 import StageBadge from "@/components/StageBadge";
 import { RelatedCard } from "@/components/record/RecordPage";
+import { useAuth } from "@/context/AuthContext";
 import api from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
 
@@ -101,6 +102,9 @@ export function SampleForm({ initial, preset, onClose, onSaved }) {
             ))}
           </div>
         </div>
+        {f.made_for_name && (
+          <div className="sm:col-span-2 text-sm" data-testid="smp-made-for">Made for <b>{f.made_for_name}</b></div>
+        )}
         <label className="sm:col-span-2"><span className={lbl}>Name</span>
           <input className={input} value={f.name} onChange={set("name")} data-testid="smp-f-name"
             placeholder="Leave blank to name it from its collection / finish and colour" /></label>
@@ -207,8 +211,12 @@ export function ReturnButtons({ checkout, onDone, compact = false }) {
 
 /** Related list on a lead / customer / architect / project page: the samples they have now, and (customer, lead,
  * project) the MAP samples made for them with their approval. */
+const MADE_FOR_FIELD = { lead: "lead_id", customer: "customer_id", project: "project_id" };
+
 export function SamplesCard({ refType, refId, name = "", testid = "samples-card" }) {
+  const { canDo } = useAuth();
   const [data, setData] = useState(null);
+  const [making, setMaking] = useState(false);
   const [picking, setPicking] = useState(false);
   const [chosen, setChosen] = useState(null);
   const load = () => api.get(`/sample-checkouts?ref_type=${refType}&ref_id=${encodeURIComponent(refId)}`, { skipCache: true })
@@ -220,9 +228,17 @@ export function SamplesCard({ refType, refId, name = "", testid = "samples-card"
   const made = data.made_for || [];
   return (
     <RelatedCard title="Samples" count={rows.length + made.length} icon={SwatchBook} testid={testid}
-      action={refType !== "project" ? <button type="button" className="btn-ghost text-xs" onClick={() => setPicking(true)} data-testid={`${testid}-lend`}>
-        <Send size={12} /> Lend</button> : null}
+      action={<span className="inline-flex gap-1">
+        {MADE_FOR_FIELD[refType] && canDo("inventory", "create") && (
+          <button type="button" className="btn-ghost text-xs" onClick={() => setMaking(true)} data-testid={`${testid}-new`}>
+            <Plus size={12} /> MAP sample</button>
+        )}
+        <button type="button" className="btn-ghost text-xs" onClick={() => setPicking(true)} data-testid={`${testid}-lend`}>
+          <Send size={12} /> Lend</button>
+      </span>}
       viewAll={<Link to="/samples" className="text-xs hover:underline">Sample Library</Link>}>
+      {making && <SampleForm onClose={() => setMaking(false)} onSaved={() => { setMaking(false); load(); }}
+        preset={{ record_type: "finish", division: "map", approval: "Pending", [MADE_FOR_FIELD[refType]]: refId, made_for_name: name }} />}
       {picking && <PickSample onClose={() => setPicking(false)} onPick={(smp) => { setPicking(false); setChosen(smp); }} />}
       {chosen && <LendDialog sample={chosen} to={{ to_type: refType, to_id: refId, to_name: name }}
         onClose={() => setChosen(null)} onDone={() => { setChosen(null); load(); }} />}
