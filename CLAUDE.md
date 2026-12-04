@@ -89,6 +89,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`backend/petty_cash.py`); CRM-only wallets go to Tally as Payment / Contra vouchers through the outbox
   (`tally_connections.petty_mapping`, `POST /finance/tally/petty/queue`, REMOTEID `petty-expense|petty-topup`, not
   re-imported by `_ingest_money_vouchers`).
+  Petty cash made easy (`docs/PETTY_CASH.md` "Logging a spend", "The wallet as a cash book", "Expenses on a record"): one spend sheet
+  (`QuickExpenseSheet`, lookup `RecordLookup` → `GET /finance/link-lookup`), wallet cash book `GET /cashbooks/{id}/book` (opening /
+  running / closing), pending spends editable `PUT /cashbook-entries/{id}`, no self-approval, Expenses related list
+  (`ExpensesCard`, `GET /records/{project|quote|sale|lead}/{id}/expenses`) on project / quote / lead pages and the Sales Register.
 - Flows (tenant-built automations: triggers incl. scheduled, conditions,
   multi-step actions, waits, run log): `backend/flows.py`, "Flows" section of
   `server.py`, `frontend/src/pages/Flows.jsx`. See `docs/FLOWS.md`.

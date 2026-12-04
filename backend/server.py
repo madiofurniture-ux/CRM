@@ -11747,9 +11747,14 @@ async def delete_cashbook_entry(entry_id: str, user: dict = Depends(get_current_
         await db.payments.update_one(
             tenancy.scope({"id": entry["customer_payment_id"], "cashbook_entry_id": entry_id}, "payments", user),
             {"$set": {"cashbook_entry_id": ""}})
-    delta = -entry["amount"] if entry["type"] == "CASH_IN" else entry["amount"]
-    book_owned = tenancy.scope({"id": entry["cashbook_id"]}, "cashbooks", user)
-    await db.cashbooks.update_one(book_owned, {"$inc": {"current_balance": delta}})
+    # Only an approved entry ever moved the balance: a pending or rejected spend was never taken out of the wallet,
+    # so deleting it must not put money back (it used to, inflating the wallet by the spend).
+    if entry.get("status", "Approved") == "Approved":
+        delta = -entry["amount"] if entry["type"] == "CASH_IN" else entry["amount"]
+        book_owned = tenancy.scope({"id": entry["cashbook_id"]}, "cashbooks", user)
+        await db.cashbooks.update_one(book_owned, {"$inc": {"current_balance": delta}})
+    await record_activity("cashbook_entries", entry_id, "delete", user,
+                          before={"amount": entry.get("amount"), "status": entry.get("status", "")})
     if in_tally:
         return {"ok": True, "tally_warning": "This entry is already in Tally: delete its voucher in Tally too."}
     return {"ok": True}
@@ -11805,7 +11810,7 @@ async def cashbook_expense(cashbook_id: str, payload: CashbookExpense, user: dic
 
     doc = payload.model_dump()
     doc.update(cashbook_id=cashbook_id, type="CASH_OUT", status="Pending",
-                id=new_id(), created_at=now_iso())
+                id=new_id(), created_at=now_iso(), created_by_id=user.get("id", ""))
     doc["date"] = _petty_day(doc.get("date"))
     doc["entry_person"] = doc.get("entry_person") or user.get("name", "")
     doc["category"] = str(doc.get("category") or "").strip()[:60]
@@ -11822,6 +11827,15 @@ async def cashbook_expense(cashbook_id: str, payload: CashbookExpense, user: dic
     tenancy.stamp(doc, "cashbook_entries", user)
     await db.cashbook_entries.insert_one(dict(doc))
     doc.pop("_id", None)
+    await record_activity("cashbook_entries", doc["id"], "create", user,
+                          after={"amount": doc["amount"], "category": doc["category"], "wallet": book.get("book_name", "")})
+    for f, ent in (("project_id", "projects"), ("quote_id", "quotes"), ("sale_id", "sales")):
+        if doc.get(f):          # the spend shows on the record's own timeline too (Salesforce activity on the parent)
+            await record_activity(ent, doc[f], "expense", user,
+                                  after={"amount": doc["amount"], "category": doc["category"], "project_id": doc.get("project_id", "")},
+                                  note=f"Expense logged: ₹{lc.money(doc['amount']):,.0f} {doc['category']}"
+                                       + (f" — {doc['remark']}" if doc.get("remark") else "") + f" ({book.get('book_name', '')})")
+            break
     return doc  # no balance change yet — see cashbook_entry_approve
 
 
@@ -11834,6 +11848,10 @@ async def cashbook_entry_approve(entry_id: str, payload: CashbookEntryApproval, 
         raise HTTPException(status_code=404, detail="Entry not found")
     if entry.get("status") != "Pending":
         raise HTTPException(status_code=400, detail="Entry is not pending approval")
+    # Nobody but an admin signs off their own spend (the same rule as money requests).
+    if payload.approved and user.get("role") != "admin" and entry.get("created_by_id") \
+            and entry["created_by_id"] == user.get("id"):
+        raise HTTPException(status_code=403, detail="Someone else has to approve your own spend")
 
     book_owned = tenancy.scope({"id": entry["cashbook_id"]}, "cashbooks", user)
     book = await db.cashbooks.find_one(book_owned, {"_id": 0})
@@ -11867,7 +11885,183 @@ async def cashbook_entry_approve(entry_id: str, payload: CashbookEntryApproval, 
             await db.cashbook_entries.update_one(owned, {"$set": {"status": "Pending", "approved_by": "",
                                                                    "approved_at": "", "payout_utr": entry.get("payout_utr", "")}})
             raise HTTPException(status_code=400, detail="Approving this would overdraw the cashbook")
+    await record_activity("cashbook_entries", entry_id, "approve" if payload.approved else "reject", user,
+                          before={"status": "Pending"}, after={"status": updates["status"], "amount": entry.get("amount")})
     return await db.cashbook_entries.find_one(owned, {"_id": 0})
+
+
+@api.put("/cashbook-entries/{entry_id}")
+async def cashbook_entry_edit(entry_id: str, payload: CashbookExpense, user: dict = Depends(get_current_user)):
+    """Correct a spend while it still waits for approval (wrong amount, category, day, project or a missing receipt
+    photo). Only the person who logged it, or someone who approves wallet spends. Once decided it is locked: an
+    approved spend has moved the balance and may be in Tally already."""
+    roles = await _require_permission("cashbook", "create", user)
+    owned = tenancy.scope({"id": entry_id}, "cashbook_entries", user)
+    entry = await db.cashbook_entries.find_one(owned, {"_id": 0})
+    if not entry or entry.get("type") != "CASH_OUT":
+        raise HTTPException(status_code=404, detail="Entry not found")
+    if entry.get("status") != "Pending":
+        raise HTTPException(status_code=409, detail="Only a spend waiting for approval can be changed")
+    approver = user.get("role") == "admin" or perm.can(user, roles, "cashbook", "approve")
+    if not approver and entry.get("created_by_id") != user.get("id"):
+        raise HTTPException(status_code=403, detail="Only the person who logged this spend, or an approver, can change it")
+    doc = payload.model_dump()
+    upd = {"amount": doc["amount"], "category": str(doc.get("category") or "").strip()[:60],
+           "payment_mode": doc.get("payment_mode") or entry.get("payment_mode", "OTHER"),
+           "remark": doc.get("remark") or "", "receipt_url": doc.get("receipt_url") or "",
+           "custodian_upi_id": doc.get("custodian_upi_id") or entry.get("custodian_upi_id", ""),
+           "date": _petty_day(doc.get("date") or entry.get("date")),
+           "entry_person": doc.get("entry_person") or entry.get("entry_person", "")}
+    try:
+        ex.validate_receipt(upd["receipt_url"], lc.money(upd["amount"]), await _expense_policy(user))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e).replace("requests of", "spends of"))
+    links = {f: doc.get(f) or "" for f in petty_cash.LINK_FIELDS}
+    if any(links.values()):
+        await resolve_money_links(links, user)
+        links.pop("cost_type", None)
+    else:
+        book = await db.cashbooks.find_one(tenancy.scope({"id": entry["cashbook_id"]}, "cashbooks", user), {"_id": 0})
+        links.update(project_id=(book or {}).get("project_id") or "", link_label="", division=entry.get("division", ""))
+    upd.update({k: v for k, v in links.items() if k in petty_cash.LINK_FIELDS + ("link_label", "division")})
+    upd["updated_at"] = now_iso()
+    res = await db.cashbook_entries.update_one(
+        tenancy.scope({"id": entry_id, "status": "Pending"}, "cashbook_entries", user), {"$set": upd})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=409, detail="Someone has just decided this spend")
+    await record_activity("cashbook_entries", entry_id, "update", user,
+                          before={k: entry.get(k) for k in ("amount", "category", "date", "project_id")},
+                          after={k: upd.get(k) for k in ("amount", "category", "date", "project_id")})
+    return await db.cashbook_entries.find_one(owned, {"_id": 0})
+
+
+@api.get("/cashbooks/{cashbook_id}/book")
+async def cashbook_day_book(cashbook_id: str, start: str = "", end: str = "", mask_other: bool = True,
+                            user: dict = Depends(get_current_user)):
+    """One wallet as a cash book: opening balance, every entry in date order with the running balance, closing
+    balance (petty_cash.day_book). Pictures stay out: a receipt opens on its own."""
+    await _require_permission("cashbook", "view", user)
+    start, end = _canon_date(start, "start"), _canon_date(end, "end")
+    if start and end and start > end:
+        raise HTTPException(status_code=400, detail="The start date is after the end date")
+    book = await db.cashbooks.find_one(tenancy.scope({"id": cashbook_id}, "cashbooks", user), {"_id": 0})
+    if not book:
+        raise HTTPException(status_code=404, detail="Cashbook not found")
+    entries = await db.cashbook_entries.find(
+        tenancy.scope({"cashbook_id": cashbook_id}, "cashbook_entries", user), {"_id": 0, "receipt_url": 0}).to_list(20000)
+    with_receipt = {e["id"] for e in await db.cashbook_entries.find(
+        tenancy.scope({"cashbook_id": cashbook_id, "receipt_url": {"$nin": [None, ""]}}, "cashbook_entries", user),
+        {"_id": 0, "id": 1}).to_list(20000)}
+    for e in entries:
+        e["has_receipt"] = e.get("id") in with_receipt
+    out = petty_cash.day_book(book, entries, start, end)
+    return petty_cash.mask_day_book(out) if mask_other else out
+
+
+@api.get("/cashbook-entries/{entry_id}/receipt")
+async def cashbook_entry_receipt(entry_id: str, user: dict = Depends(get_current_user)):
+    """The receipt photo of one wallet entry (kept off the lists so they stay light on a phone)."""
+    await _require_permission("cashbook", "view", user)
+    e = await db.cashbook_entries.find_one(tenancy.scope({"id": entry_id}, "cashbook_entries", user),
+                                           {"_id": 0, "receipt_url": 1})
+    if not e or not e.get("receipt_url"):
+        raise HTTPException(status_code=404, detail="No receipt on this entry")
+    return {"receipt_url": e["receipt_url"]}
+
+
+@api.get("/cashbooks-pending")
+async def cashbooks_pending(mask_other: bool = True, user: dict = Depends(get_current_user)):
+    """Spends waiting for approval, per wallet and in all: one read instead of opening every wallet."""
+    await _require_permission("cashbook", "view", user)
+    rows = await db.cashbook_entries.find(
+        tenancy.scope({"type": "CASH_OUT", "status": "Pending"}, "cashbook_entries", user),
+        {"_id": 0, "cashbook_id": 1, "amount": 1}).to_list(20000)
+    per: dict = {}
+    for r in rows:
+        b = per.setdefault(r.get("cashbook_id", ""), {"count": 0, "amount": 0.0})
+        b["count"] += 1
+        b["amount"] += lc.money(r.get("amount"))
+    total = round(sum(b["amount"] for b in per.values()), 2)
+    if mask_other:
+        return {"count": len(rows), "amount": None, "by_wallet": {k: {"count": v["count"], "amount": None} for k, v in per.items()}}
+    return {"count": len(rows), "amount": total,
+            "by_wallet": {k: {"count": v["count"], "amount": round(v["amount"], 2)} for k, v in per.items()}}
+
+
+_LOOKUP = {   # type → (collection, module for division limits, number field, extra label fields)
+    "project": ("projects", "projects", "project_no", ("project_name", "stage")),
+    "quote": ("quotes", "quotes", "quote_no", ("stage",)),
+    "sale": ("sales", "sales", "sale_no", ("stage", "status")),
+}
+
+
+@api.get("/finance/link-lookup")
+async def finance_link_lookup(type: str = "project", q: str = "", user: dict = Depends(get_current_user)):
+    """The lookup field on a spend or money request: find a Project, Quotation or Sales order by its number or the
+    customer's name (Salesforce lookup search). Labels only (number, customer, stage), at most 20, newest first;
+    division-limited Roles see only their divisions. Anyone who logs spends can tag them, like money requests."""
+    if type not in _LOOKUP:
+        raise HTTPException(status_code=400, detail="type is project, quote or sale")
+    coll, module, no_field, extra = _LOOKUP[type]
+    roles = await _roles_for(user)
+    query: dict = {}
+    text = re.escape(str(q or "").strip()[:60])
+    if text:
+        query = {"$or": [{no_field: {"$regex": text, "$options": "i"}}, {"customer": {"$regex": text, "$options": "i"}},
+                         {"customer_name": {"$regex": text, "$options": "i"}}]
+                 + ([{"project_name": {"$regex": text, "$options": "i"}}] if type == "project" else [])}
+    query = _merge_visibility(query, _division_clause(user, roles, module))
+    proj = {"_id": 0, "id": 1, no_field: 1, "customer": 1, "customer_name": 1, "division": 1, "date": 1,
+            "start_date": 1, **{f: 1 for f in extra}}
+    rows = await db[coll].find(tenancy.scope(query, coll, user), proj).sort(lc.list_order(coll)).to_list(20)
+    out = []
+    for r in rows:
+        who = r.get("customer") or r.get("customer_name") or ""
+        bits = [r.get("project_name") if type == "project" else "", r.get("stage") or r.get("status") or "", r.get("division") or ""]
+        out.append({"id": r["id"], "label": " · ".join(b for b in (r.get(no_field) or "", who) if b) or r["id"],
+                    "sub": " · ".join(b for b in bits if b)})
+    return out
+
+
+_SPEND_RECORDS = {"project": "projects", "quote": "quotes", "sale": "sales", "lead": "leads"}
+
+
+@api.get("/records/{entity}/{record_id}/expenses")
+async def record_expenses(entity: str, record_id: str, mask_other: bool = True, user: dict = Depends(get_current_user)):
+    """The Expenses related list on a Project, Quotation, Sales order or Lead page: wallet spends and open money
+    requests tagged to the deal (any record of its quote → sale → project chain), with totals. Same grant as the
+    wallets and the P&L (Cashbook view); amounts hidden in privacy mode."""
+    if entity not in _SPEND_RECORDS:
+        raise HTTPException(status_code=404, detail="Not found")
+    await _require_permission("cashbook", "view", user)
+    coll = _SPEND_RECORDS[entity]
+    rec = await db[coll].find_one(tenancy.scope({"id": record_id}, coll, user),
+                                  {"_id": 0, "id": 1, "project_id": 1, "sale_id": 1, "quote_id": 1, "lead_id": 1})
+    if not rec:
+        raise HTTPException(status_code=404, detail="Not found")
+    link_proj = {"_id": 0, "id": 1, "sale_id": 1, "quote_id": 1, "lead_id": 1}
+    near = {"$or": [{"id": {"$in": [v for v in (rec.get("project_id"), rec.get("sale_id"), rec.get("quote_id"), record_id) if v]}},
+                    {"sale_id": record_id}, {"quote_id": record_id}, {"lead_id": record_id},
+                    *([{"sale_id": rec["sale_id"]}] if rec.get("sale_id") else []),
+                    *([{"quote_id": rec["quote_id"]}] if rec.get("quote_id") else [])]}
+    projects, sales, quotes = await asyncio.gather(
+        db.projects.find(tenancy.scope(near, "projects", user), link_proj).to_list(200),
+        db.sales.find(tenancy.scope(near, "sales", user), link_proj).to_list(200),
+        db.quotes.find(tenancy.scope(near, "quotes", user), link_proj).to_list(200))
+    ids = petty_cash.deal_ids(entity, rec, projects=projects, sales=sales, quotes=quotes)
+    q = petty_cash.spend_query(ids)
+    entries, requests, books = await asyncio.gather(
+        db.cashbook_entries.find(tenancy.scope(q, "cashbook_entries", user), {"_id": 0, "receipt_url": 0}).to_list(5000),
+        db.money_requests.find(tenancy.scope(q, "money_requests", user), {"_id": 0, "receipt_url": 0}).to_list(2000),
+        db.cashbooks.find(tenancy.scope({}, "cashbooks", user), {"_id": 0, "id": 1, "book_name": 1}).to_list(500))
+    with_receipt = {e["id"] for e in await db.cashbook_entries.find(
+        tenancy.scope({"$and": [q, {"receipt_url": {"$nin": [None, ""]}}]}, "cashbook_entries", user),
+        {"_id": 0, "id": 1}).to_list(5000)}
+    for e in entries:
+        e["receipt_url"] = "1" if e.get("id") in with_receipt else ""
+    out = petty_cash.record_spends(entries, requests, {b["id"]: b.get("book_name", "") for b in books})
+    out["links"] = {f: sorted(v) for f, v in ids.items()}
+    return petty_cash.mask_spends(out) if mask_other else out
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -12425,16 +12619,21 @@ async def project_petty_cash_summary(project_id: str, user: dict = Depends(get_c
     book_ids = [b["id"] for b in books]
     balance_total = sum(b.get("current_balance", 0) for b in books)
 
-    burn_total = pending_total = 0.0
-    if book_ids:
-        entries = await db.cashbook_entries.find(
-            tenancy.scope({"cashbook_id": {"$in": book_ids}, "type": "CASH_OUT"}, "cashbook_entries", user),
-            {"_id": 0}).to_list(5000)
-        burn_total = sum(e["amount"] for e in entries if e.get("status") == "Approved")
-        pending_total = sum(e["amount"] for e in entries if e.get("status") == "Pending")
+    # Spend counts for the project when it is tagged to it from any wallet, or sits untagged in the project's own
+    # wallet (the same rule as Deal P&L's spend_hit); a vendor payment is its PO's cost, not petty cash.
+    entries = await db.cashbook_entries.find(
+        tenancy.scope({"type": "CASH_OUT", "$or": [{"project_id": project_id},
+                                                   {"cashbook_id": {"$in": book_ids}, "project_id": {"$in": [None, ""]}}]},
+                      "cashbook_entries", user),
+        {"_id": 0, "amount": 1, "status": 1, "purchase_order_id": 1, "manufacturer_order_id": 1,
+         "material_receipt_id": 1, "pnl_exclude": 1, "customer_payment_id": 1}).to_list(5000)
+    entries = [e for e in entries if not (e.get("purchase_order_id") or e.get("manufacturer_order_id")
+                                          or e.get("material_receipt_id") or e.get("pnl_exclude") or e.get("customer_payment_id"))]
+    burn_total = round(sum(lc.money(e.get("amount")) for e in entries if e.get("status") == "Approved"), 2)
+    pending_total = round(sum(lc.money(e.get("amount")) for e in entries if e.get("status") == "Pending"), 2)
 
     return {
-        "project_id": project_id, "wallet_count": len(books),
+        "project_id": project_id, "wallet_count": len(books), "spend_count": len(entries),
         "balance_total": balance_total, "burn_total": burn_total, "pending_total": pending_total,
     }
 

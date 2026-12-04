@@ -14,6 +14,7 @@ import PdfPreviewModal from "@/components/PdfPreviewModal";
 import { RecordList, Timeline, GROUPS } from "@/components/ContextRecords";
 import StageBadge from "@/components/StageBadge";
 import VendorQuotesCard from "@/components/procurement/VendorQuotesCard";
+import ExpensesCard from "@/components/finance/ExpensesCard";
 import { useWhyLost } from "@/components/LostReasonDialog";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import { useAuth } from "@/context/AuthContext";
@@ -361,6 +362,7 @@ export default function QuotePage() {
       {(records.invoices || []).length > 0 && <RelatedRecords kind="invoices" rows={records.invoices} icon={Receipt} onViewAll={() => showTab("related")} testid="quote-side-invoices" />}
       {(records.purchase_orders || []).length > 0 && <RelatedRecords kind="purchase_orders" rows={records.purchase_orders} icon={Truck} onViewAll={() => showTab("related")} testid="quote-side-pos" />}
       <VendorQuotesCard field="quote_id" id={q.id} testid="quote-side-vendor-quotes" />
+      <ExpensesCard entity="quote" id={q.id} label={[q.quote_no, q.customer].filter(Boolean).join(" · ")} testid="quote-side-expenses" />
       <RelatedCard title="Files" icon={Paperclip} testid="quote-side-files">
         <AttachmentPanel key={filesKey} entity="quote" itemId={q.id} />
       </RelatedCard>
