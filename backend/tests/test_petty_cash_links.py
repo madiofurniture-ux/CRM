@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 import petty_cash  # noqa: E402
 import server  # noqa: E402
-from models import CashbookEntryApproval, CashbookExpense, CashbookTopUp  # noqa: E402
+from models import CashbookEntryApproval, CashbookEntryCreate, CashbookExpense, CashbookTopUp  # noqa: E402
 
 STRICT_ROLES = True
 ADMIN = {"id": "u1", "tenant_id": "madio", "name": "Admin", "role": "admin", "username": "admin"}
@@ -99,6 +99,26 @@ def test_deleting_a_pending_or_rejected_spend_leaves_the_balance_alone():
     assert balance() == 1850
     run(server.delete_cashbook_entry(done["id"], user=ADMIN))
     assert balance() == 2000                    # an approved spend still comes back
+
+
+def test_an_entry_from_the_generic_route_moved_the_balance_so_delete_reverses_it_whatever_its_status():
+    top_up(1000, "2026-11-01")
+    e = run(server.create_cashbook_entry("w1", CashbookEntryCreate(cashbook_id="w1", type="CASH_OUT", amount=200,
+                                                                   status="Pending"), user=ADMIN))
+    assert balance() == 800
+    approve(e["id"])
+    assert balance() == 800                     # not taken out a second time
+    run(server.delete_cashbook_entry(e["id"], user=ADMIN))
+    assert balance() == 1000
+
+
+def test_an_approver_without_create_can_correct_someone_elses_pending_spend():
+    run(server.db.roles.insert_one({"id": "r-appr", "tenant_id": "madio", "name": "Mgmt",
+                                    "permissions": [_perm(create=False, approve=True)]}))
+    mgr = {**FINANCE, "id": "u8", "role_id": "r-appr"}
+    e = spend(user=FIELD, amount=200)
+    out = run(server.cashbook_entry_edit(e["id"], CashbookExpense(amount=250, category="Fuel"), user=mgr))
+    assert out["amount"] == 250
 
 
 def test_nobody_but_an_admin_approves_their_own_spend():

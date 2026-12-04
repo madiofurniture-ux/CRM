@@ -11708,6 +11708,7 @@ async def create_cashbook_entry(cashbook_id: str, payload: CashbookEntryCreate, 
     doc["money_request_id"] = ""          # only a money-request transfer sets this
     doc["finance_payment_id"] = ""        # only a split payment's wallet credit sets this
     doc["entry_person"] = doc.get("entry_person") or user.get("name", "")
+    doc["balance_applied"] = True         # this route moves the balance whatever the status (delete reverses it)
     # Vendor payout → the PO / vendor order it settles (and their vendor, project, order).
     await resolve_vendor_links(doc, user)
     if doc.get("purchase_order_id") or doc.get("manufacturer_order_id"):
@@ -11747,9 +11748,10 @@ async def delete_cashbook_entry(entry_id: str, user: dict = Depends(get_current_
         await db.payments.update_one(
             tenancy.scope({"id": entry["customer_payment_id"], "cashbook_entry_id": entry_id}, "payments", user),
             {"$set": {"cashbook_entry_id": ""}})
-    # Only an approved entry ever moved the balance: a pending or rejected spend was never taken out of the wallet,
-    # so deleting it must not put money back (it used to, inflating the wallet by the spend).
-    if entry.get("status", "Approved") == "Approved":
+    # Only an approved entry moved the balance (or one made through the generic route above, which moves it at once,
+    # `balance_applied`): a pending or rejected spend was never taken out of the wallet, so deleting it must not put
+    # money back (it used to, inflating the wallet by the spend).
+    if entry.get("status", "Approved") == "Approved" or entry.get("balance_applied"):
         delta = -entry["amount"] if entry["type"] == "CASH_IN" else entry["amount"]
         book_owned = tenancy.scope({"id": entry["cashbook_id"]}, "cashbooks", user)
         await db.cashbooks.update_one(book_owned, {"$inc": {"current_balance": delta}})
@@ -11873,8 +11875,8 @@ async def cashbook_entry_approve(entry_id: str, payload: CashbookEntryApproval, 
         tenancy.scope({"id": entry_id, "status": "Pending"}, "cashbook_entries", user), {"$set": updates})
     if claim.modified_count == 0:
         raise HTTPException(status_code=409, detail="Someone else has just decided this entry")
-    if payload.approved:
-        # The debit lands only now. With strict overdraft, only while the balance still covers it (checked in the
+    if payload.approved and not entry.get("balance_applied"):
+        # The debit lands only now (an entry from the generic route already moved the balance when it was made). With strict overdraft, only while the balance still covers it (checked in the
         # same write); otherwise the claim is handed back.
         cond = {"id": entry["cashbook_id"]}
         if book.get("strict_overdraft"):
@@ -11895,14 +11897,16 @@ async def cashbook_entry_edit(entry_id: str, payload: CashbookExpense, user: dic
     """Correct a spend while it still waits for approval (wrong amount, category, day, project or a missing receipt
     photo). Only the person who logged it, or someone who approves wallet spends. Once decided it is locked: an
     approved spend has moved the balance and may be in Tally already."""
-    roles = await _require_permission("cashbook", "create", user)
+    roles = await _roles_for(user)
+    approver = user.get("role") == "admin" or perm.can(user, roles, "cashbook", "approve")
+    if not approver and not perm.can(user, roles, "cashbook", "create"):
+        raise HTTPException(status_code=403, detail="Not permitted: create cashbook")
     owned = tenancy.scope({"id": entry_id}, "cashbook_entries", user)
     entry = await db.cashbook_entries.find_one(owned, {"_id": 0})
     if not entry or entry.get("type") != "CASH_OUT":
         raise HTTPException(status_code=404, detail="Entry not found")
     if entry.get("status") != "Pending":
         raise HTTPException(status_code=409, detail="Only a spend waiting for approval can be changed")
-    approver = user.get("role") == "admin" or perm.can(user, roles, "cashbook", "approve")
     if not approver and entry.get("created_by_id") != user.get("id"):
         raise HTTPException(status_code=403, detail="Only the person who logged this spend, or an approver, can change it")
     doc = payload.model_dump()
