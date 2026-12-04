@@ -5,7 +5,7 @@ import QuickExpenseSheet from "./QuickExpenseSheet";
 import { periodRange } from "@/pages/Cashbook";
 import api from "@/lib/api";
 
-jest.mock("react-router-dom", () => ({ Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a>, useSearchParams: () => [new URLSearchParams()] }));
+jest.mock("react-router-dom", () => ({ Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a>, useSearchParams: () => [new URLSearchParams()] }), { virtual: true });
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), put: jest.fn(), post: jest.fn() }, formatApiError: (d) => (typeof d === "string" ? d : "") }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("@/lib/image", () => ({ shrinkImage: jest.fn(async () => "data:image/jpeg;base64,AA") }));
