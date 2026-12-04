@@ -394,7 +394,13 @@ def _option_estimate(rows: list[list], file_name: str, width_mm: float, height_m
     if not blocks:
         return None
     panels = _panels(rows)
-    if panels:
+    # Panels of one opening read like "Left Fixed", "Right Door", "Centre Shutter"; rooms or opening codes don't.
+    looks_like_panels = panels and all(
+        re.search(r"\b(left|right|centre|center|middle|top|bottom|fixed|door|shutter|panel|sash|openable|sliding|"
+                  r"vent|transom)\b", p["description"] or "panel", re.I) for p in panels)
+    if panels and not looks_like_panels:
+        openings = panels
+    elif panels:
         heights = [p["h"] for p in panels]
         widths = [p["w"] for p in panels]
         if max(heights) - min(heights) <= _SAME_MM:          # side by side: widths add up

@@ -564,3 +564,9 @@ def test_madio_vendor_template_reads_and_spots_options_of_one_opening():
     # One option per opening: not alternatives, so every row is ticked.
     single = dwest.read_estimate(estimate_workbook(alternatives=False, rates=(2150,)))
     assert single["alternatives"] is False
+
+
+def test_equal_height_rooms_stay_separate_openings():
+    est = dwest.read_estimate(options_workbook(panels=(("Bedroom", 1200, 1500), ("Kitchen", 900, 1500))))
+    assert [(r["option"], r["w"], r["h"]) for r in est["rows"]] == [
+        ("1", 1200, 1500), ("1", 900, 1500), ("2", 1200, 1500), ("2", 900, 1500)]
