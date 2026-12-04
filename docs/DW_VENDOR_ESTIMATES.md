@@ -41,6 +41,9 @@ Quote workspace → **Vendor pricing** bar (D&W, people who can see landing pric
    is read by `_option_estimate`: panels of one height side by side (or one width stacked) make one opening, priced
    once per option at that option's rate (the block's total area as the vendor's sft, else W × H ÷ 92,903.04);
    panels of different sizes stay separate openings, each priced per option. Two or more options are alternatives.
+   One opening (same location and size) priced under two option numbers also marks the options as alternatives
+   (`_same_opening_twice`). MADIO's template for vendors (one row per opening per option: Ref, Option, Location,
+   Description, Width (mm), Height (mm), Qty, Glass, Profile, Colour, Rate before GST) reads through the normal table.
 2. The dialog shows each option with W, H, qty and the vendor's rate (all editable), a markup for all and per row,
    MADIO's sft (÷ 90,000), the customer rate and amount, the cost at MFG and the margin, and the vendor's own amount
    (they bill ÷ 92,903.04, about 3% less area than MADIO quotes).

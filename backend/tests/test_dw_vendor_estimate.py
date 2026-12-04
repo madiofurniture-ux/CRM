@@ -540,3 +540,27 @@ def test_both_options_load_as_alternative_groups():
             ("Option 1", 2650, 3975), ("Option 2", 1675, 2512.5)]
         assert all((l["w"], l["h"]) == (2438, 2438) for l in lines)
     run(go())
+
+
+def test_madio_vendor_template_reads_and_spots_options_of_one_opening():
+    """The template MADIO sends vendors (one row per opening per option) reads through the normal price table."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws["A1"] = "ALDOOR"
+    ws.append([])
+    ws.append(["Ref", "Option", "Location / Floor", "Description", "Width (mm)", "Height (mm)", "Qty", "Glass",
+               "Rate (₹/sft, before GST)", "Area (sft)", "Basic Amount (₹)"])
+    ws.append(["W1", 1, "Ground", "ALDOOR 2 side fixed + centre double door", 2438, 2438, 1, "5 mm", 2650,
+               "=E4*F4/92903.04", "=J4*I4"])
+    ws.append(["W1", 2, "Ground", "Two track sliding window", 2438, 2438, 1, "5 mm", 1675, "=E5*F5/92903.04", "=J5*I5"])
+    ws.append(["W2", 1, "First", "Casement", 1200, 1500, 2, "", 2400, "", ""])
+    out = io.BytesIO()
+    wb.save(out)
+    est = dwest.read_estimate(out.getvalue())
+    assert est["alternatives"] is True and est["vendor_name"] == "ALDOOR"
+    assert [(r["option"], r["w"], r["rate"], r["location"]) for r in est["rows"]] == [
+        ("1", 2438, 2650, "Ground"), ("2", 2438, 1675, "Ground"), ("1", 1200, 2400, "First")]
+    assert est["rows"][2]["vendor_sft"] == round(1200 * 1500 / 92903.04 * 2, 2)
+    # One option per opening: not alternatives, so every row is ticked.
+    single = dwest.read_estimate(estimate_workbook(alternatives=False, rates=(2150,)))
+    assert single["alternatives"] is False

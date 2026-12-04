@@ -185,6 +185,15 @@ def _header(rows: list[list]) -> tuple[int, dict]:
     raise ValueError("No price table found: the sheet needs a heading row with a description and a rate column")
 
 
+def _same_opening_twice(rows: list[dict]) -> bool:
+    """True when one opening (same place and size) is priced under two option numbers: the options are alternatives."""
+    seen: dict = {}
+    for r in rows:
+        key = (r.get("location", ""), r.get("w"), r.get("h"))
+        seen.setdefault(key, set()).add(r.get("option"))
+    return any(len(v) > 1 for v in seen.values())
+
+
 def read_estimate(data: bytes, file_name: str = "") -> dict:
     """The vendor's estimate workbook (AlDoor's "Estimate Quotation" layout, or any sheet with a description and a
     rate per sq. ft. column) as rows MADIO can quote from.
@@ -308,7 +317,7 @@ def read_estimate(data: bytes, file_name: str = "") -> dict:
         "vendor_name": vendor, "file_name": str(file_name or "")[:200],
         "width_mm": width_mm, "height_mm": height_mm,
         "gst_pct": round(gst, 2) if gst is not None else 18.0,
-        "alternatives": any(_ALTERNATIVE.search(t) for t in texts),
+        "alternatives": any(_ALTERNATIVE.search(t) for t in texts) or _same_opening_twice(out_rows),
         "rows": out_rows, "notes": notes[:30], "specification": spec,
     }
 
