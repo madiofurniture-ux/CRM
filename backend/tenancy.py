@@ -103,6 +103,8 @@ TENANT_COLLECTIONS = {
     "stock_counts",
     # Sold-out batches (stock_sold_out.py): what each "Mark sold out" changed, so it can be undone.
     "stock_sold_out_runs",
+    # Product sets and the Sample Library (product_sets.py, samples.py, docs/PRODUCT_SETS_AND_SAMPLES.md).
+    "product_sets", "samples", "sample_checkouts",
     # Architect Studio moodboards (server.py "ARCHITECT STUDIO"); items refer to products by code.
     "moodboards",
     "commission_rules", "commission_payouts",

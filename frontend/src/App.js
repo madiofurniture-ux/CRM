@@ -56,6 +56,10 @@ const DailyPlanner = lazy(() => import("@/pages/DailyPlanner"));
 const WorkScheduler = lazy(() => import("@/pages/WorkScheduler"));
 const GoodsReceipts = lazy(() => import("@/pages/GoodsReceipts"));
 const StockCounts = lazy(() => import("@/pages/StockCounts"));
+const ProductSets = lazy(() => import("@/pages/ProductSets"));
+const ProductSetPage = lazy(() => import("@/pages/ProductSetPage"));
+const Samples = lazy(() => import("@/pages/Samples"));
+const SamplePage = lazy(() => import("@/pages/SamplePage"));
 const MapMaterials = lazy(() => import("@/pages/MapMaterials"));
 const Projects = lazy(() => import("@/pages/Projects"));
 const Attendance = lazy(() => import("@/pages/Attendance"));
@@ -267,6 +271,11 @@ function App() {
           <Route path="/goods-receipts" element={<ProtectedRoute page="inventory"><Layout><GoodsReceipts /></Layout></ProtectedRoute>} />
           <Route path="/stock-counts" element={<ProtectedRoute page="inventory"><Layout><StockCounts /></Layout></ProtectedRoute>} />
           <Route path="/materials" element={<ProtectedRoute page="inventory"><Layout><MapMaterials /></Layout></ProtectedRoute>} />
+          {/* Product sets and the Sample Library (docs/PRODUCT_SETS_AND_SAMPLES.md). */}
+          <Route path="/product-sets" element={<ProtectedRoute page="inventory"><Layout><ProductSets /></Layout></ProtectedRoute>} />
+          <Route path="/product-sets/:id" element={<ProtectedRoute page="inventory"><Layout><ProductSetPage /></Layout></ProtectedRoute>} />
+          <Route path="/samples" element={<ProtectedRoute page={["inventory", "quotes"]}><Layout><Samples /></Layout></ProtectedRoute>} />
+          <Route path="/samples/:id" element={<ProtectedRoute page={["inventory", "quotes"]}><Layout><SamplePage /></Layout></ProtectedRoute>} />
           <Route path="/projects" element={<ProtectedRoute page="projects"><Layout><Projects /></Layout></ProtectedRoute>} />
           <Route path="/projects/:id" element={<ProtectedRoute page="projects"><Layout><ProjectPage /></Layout></ProtectedRoute>} />
           <Route path="/catalogues" element={<ProtectedRoute page="quotes"><Layout><Catalogues /></Layout></ProtectedRoute>} />

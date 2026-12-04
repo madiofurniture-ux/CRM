@@ -46,12 +46,12 @@ test("Quotes carries the board, the follow-ups and the builder", async () => {
 
 test("vendor brochures show only to people who may see landing prices", async () => {
   await mount("catalogues");
-  expect(labels()).toEqual(["Catalogues", "Virtual Catalogue", "Architect Studio"]);
+  expect(labels()).toEqual(["Catalogues", "Virtual Catalogue", "Architect Studio", "Sample Library"]);
   act(() => root.unmount());
   host.remove();
   mockAuth = { ...mockAuth, canSeeCost: true };
   await mount("catalogues");
-  expect(labels()).toEqual(["Catalogues", "Virtual Catalogue", "Architect Studio", "Vendor Brochures"]);
+  expect(labels()).toEqual(["Catalogues", "Virtual Catalogue", "Architect Studio", "Vendor Brochures", "Sample Library"]);
 });
 
 test("a screen the person has no grant for is left out, and one screen alone draws no strip", async () => {

@@ -14,6 +14,7 @@ import { useAuth } from "@/context/AuthContext";
 import api from "@/lib/api";
 import { fmtDate, fmtDateTime, inrFull } from "@/lib/format";
 import { telHref, displayPhone } from "@/lib/phone";
+import { SamplesCard } from "@/components/samples/sampleKit";
 
 const pct = (v) => (v === null || v === undefined ? "—" : `${v}%`);
 
@@ -266,6 +267,7 @@ export default function ArchitectPage() {
       {r.quotes && <RelatedRecords kind="quotes" rows={r.quotes} icon={FileText} onViewAll={() => showTab("pipeline")} testid="arch-side-quotes" />}
       {(r.sales || []).length > 0 && <RelatedRecords kind="sales" rows={r.sales} icon={ShoppingBag} onViewAll={() => showTab("sales")} testid="arch-side-sales" />}
       {(r.projects || []).length > 0 && <RelatedRecords kind="projects" rows={r.projects} icon={FolderKanban} onViewAll={() => showTab("sales")} testid="arch-side-projects" />}
+      {a?.id && <SamplesCard refType="architect" refId={a.id} name={a.name} testid="arch-side-samples" />}
       {seePayouts && (
         <RelatedCard title="OC payments" count={payouts.length} icon={Wallet} testid="arch-side-oc"
                      viewAll={payouts.length ? <button type="button" className="text-xs text-[var(--color-primary)] hover:underline" onClick={() => showTab("oc")}>View all</button> : null}>

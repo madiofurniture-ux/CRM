@@ -167,11 +167,12 @@ export function StockBadge({ item, qty = 0 }) {
   const avail = Number(item.available ?? item.on_hand ?? 0);
   const short = qty > 0 ? avail < qty : avail <= 0;
   return (
-    <span title={`On hand ${item.on_hand ?? "?"} · reserved ${item.reserved ?? 0}`}
+    <span title={item.set ? `A set: ${(item.components || []).map((c) => `${c.qty} × ${c.label || c.sku}`).join(" + ")}. Counted from its pieces.`
+      : `On hand ${item.on_hand ?? "?"} · reserved ${item.reserved ?? 0}`}
           className={`shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded ${short
             ? "bg-[var(--danger-soft,#fee2e2)] text-[var(--danger,#b91c1c)]"
             : "bg-[var(--surface-2)] text-[var(--ink-2)]"}`}>
-      {avail} avail.
+      {avail} {item.set ? `set${avail === 1 ? "" : "s"} ` : ""}avail.
     </span>
   );
 }

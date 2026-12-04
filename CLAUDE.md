@@ -425,6 +425,13 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (+ Return to bring back), at average cost; its net cost (`material_stock.used_cost`) is in project costing (`stock_material`),
   Deal P&L (`material_cost`) and the Project P&L report; the Company P&L counts an invoice loaded without a CRM PO as a purchase (`material_purchases`, before GST; a Tally payment naming it is `material_receipt_id`, not counted again). `po_reader` reads Tally PDFs with stray NUL bytes
   (`_scrub_pdf`), batch lines, CONT units, letterhead names. Rides `inventory` (use also with Projects edit).
+- Product sets + Sample Library (`docs/PRODUCT_SETS_AND_SAMPLES.md`): a set (`product_sets`, `backend/product_sets.py`, `/product-sets[/:id]`)
+  is a kit of stock pieces (sofa 3+1+1 = 3-seater ×1 + 1-seater ×2), never stock itself; sets free = fewest whole sets the free pieces make;
+  orders hold / invoices issue / credit notes return the pieces (`_expand_sets`, `_reserve_for_sale`); picker + stock-check + `_products_by_sku`
+  know sets; pieces locked once an order carries it. Samples (`samples` + `sample_checkouts`, `backend/samples.py`, `/samples[/:id]`): record
+  types fabric / leather / finish (MAP: size, finish, colour, substrate, approval for a lead / customer / project), copies, lend / Returned /
+  Kept / Lost; Samples related list on lead / architect / project pages (`components/samples/sampleKit.jsx`). View + lend: Stock or Quotations
+  view grant; add / edit / delete: Stock grant.
 - Reorder levels (`docs/STOCK_REORDER.md`): items carry `reorder_level` / `reorder_qty` (None = not watched); low = on hand −
   order reservations ≤ level (`lc.low_stock`, `GET /inventory/low-stock`); Inventory "Low stock" filter + "Reorder N".
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a

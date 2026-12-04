@@ -85,6 +85,8 @@ import work_schedule as ws
 import stock_flow as stockflow
 import stock_counts as scx
 import stock_sold_out as sso
+import product_sets as psets
+import samples as smp
 import safe_fetch
 import relations as rel
 import activity
@@ -8949,6 +8951,16 @@ async def _bump_item_qty(sku: str, delta: float, user: dict) -> None:
         item = await db.inventory.find_one_and_update(
             tenancy.scope({"sku": sku}, "inventory", user), {"$inc": {"qty": round(delta, 3)}},
             projection={"_id": 0, "id": 1, "qty": 1, "places": 1, "status": 1}, return_document=True)
+        # The last piece went out (an issued sales invoice, a project issue): the item reads Sold, with the status it
+        # had kept beside it so stock coming back puts it back on sale (docs/PRODUCT_SETS_AND_SAMPLES.md).
+        if item and delta < 0 and lc.money(item.get("qty")) <= 0 and item.get("status") in SOLD_BY_ORDER_FROM:
+            await db.inventory.update_one(
+                tenancy.scope({"id": item["id"], "status": item.get("status")}, "inventory", user),
+                {"$set": {"status": sso.SOLD, "sold_by_orders": True,
+                          "status_before_sold": item.get("status") or "In Stock",
+                          "sold_by_orders_at": now_iso(), "updated_at": now_iso()}})
+            await record_activity("inventory", item["id"], "update", user, before={"status": item.get("status")},
+                                  after={"status": sso.SOLD}, note="Last piece went out")
         # Stock came back to an item marked sold (a receipt, a return, an undo): it is on sale again, unless every
         # piece is still held by sales orders (an invoice issuing part of an order's pieces leaves it Sold).
         if item and lc.money(item.get("qty")) > 0 and item.get("status") == sso.SOLD:
@@ -9026,6 +9038,562 @@ async def inventory_low_stock(user: dict = Depends(get_current_user)):
         _stock_positions(user))
     rows = lc.low_stock(items, positions)
     return {"rows": rows, "count": len(rows), "out": sum(1 for r in rows if r["out"])}
+
+
+# ---------- Product sets (product_sets.py, docs/PRODUCT_SETS_AND_SAMPLES.md "Sets") ----------
+# A sofa 3+1+1 is sold as one line but stocked as its pieces: the set names its pieces (stock items) and how many of
+# each; it is never stock itself. An order for a set holds its pieces, an invoice issues them, a credit note returns
+# them (_expand_sets wherever stock moves by sku). Rides the Stock ("inventory") grant; the product picker offers sets.
+_SET_FIELDS = ("name", "category", "division", "description", "material_finish", "dimensions", "status")
+
+
+async def _sets_by_sku(skus, user: dict) -> dict:
+    """{set sku: components} for the skus that are sets."""
+    skus = [s for s in dict.fromkeys(str(x or "") for x in skus or []) if s]
+    if not skus:
+        return {}
+    return {s["sku"]: s.get("components") or [] async for s in db.product_sets.find(
+        tenancy.scope({"sku": {"$in": skus}}, "product_sets", user), {"_id": 0, "sku": 1, "components": 1})}
+
+
+async def _expand_sets(qtys: dict, user: dict) -> dict:
+    """{sku: qty} with every set replaced by its pieces (product_sets.expand)."""
+    sets = await _sets_by_sku(list(qtys or {}), user)
+    return psets.expand(qtys, sets) if sets else dict(qtys or {})
+
+
+async def _set_positions(sets: list, user: dict) -> dict:
+    """set sku -> {on_hand, reserved, available, short}: how many whole sets the pieces make now."""
+    pieces = sorted({c["sku"] for s in sets for c in s.get("components") or []})
+    pos = await _stock_positions(user, pieces) if pieces else {}
+    return {s["sku"]: psets.available(s.get("components") or [], pos) for s in sets if s.get("sku")}
+
+
+async def _shape_set(doc: dict, existing: dict | None, user: dict) -> dict:
+    """Check a set before it is saved: its own code, pieces that are stock items (not sets, not made to order)."""
+    out = {k: str(doc.get(k) or "").strip()[:200] for k in _SET_FIELDS if k in doc}
+    if "status" in out and out["status"] not in psets.STATUSES:
+        raise HTTPException(status_code=400, detail="Status must be Active or Inactive")
+    if existing is None or "name" in doc:
+        if not out.get("name") and not (existing or {}).get("name"):
+            raise HTTPException(status_code=400, detail="Give the set a name, e.g. Aria sofa 3+1+1")
+    if "mrp" in doc:
+        out["mrp"] = lc.money(doc.get("mrp"))
+        if out["mrp"] < 0:
+            raise HTTPException(status_code=400, detail="The set price can't be below zero")
+    if "image_url" in doc:
+        out["image_url"] = str(doc.get("image_url") or "")[:2000] if not str(doc.get("image_url") or "").startswith("data:") else ""
+    if existing is None or "components" in doc:
+        try:
+            comps = psets.clean_components(doc.get("components"))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        skus = [c["sku"] for c in comps]
+        items = {i["sku"]: i async for i in db.inventory.find(
+            tenancy.scope({"sku": {"$in": skus}}, "inventory", user), {"_id": 0, "sku": 1, "name": 1})}
+        missing = [s for s in skus if s not in items]
+        if missing:
+            raise HTTPException(status_code=400, detail=(
+                f"{', '.join(missing)}: not a stock item. A set is made of stock items; add each piece to Stock first."))
+        if existing and [(c["sku"], c["qty"]) for c in comps] != \
+                [(c.get("sku"), c.get("qty")) for c in existing.get("components") or []]:
+            used = await db.sales.count_documents(tenancy.scope({"line_items.sku": existing.get("sku")}, "sales", user))
+            if used:
+                raise HTTPException(status_code=409, detail=(
+                    "Orders already hold this set's pieces, so its pieces can't change. Make a new set (and switch "
+                    "this one to Inactive) instead."))
+        for c in comps:
+            c["label"] = c["label"] or items[c["sku"]].get("name", "")
+        out["components"] = comps
+        out["configuration"] = str(doc.get("configuration") or "").strip()[:30] or psets.configuration(comps)
+    elif "configuration" in doc:
+        out["configuration"] = str(doc.get("configuration") or "").strip()[:30]
+    if existing is None:
+        sku = str(doc.get("sku") or "").strip()[:60]
+        if not sku:
+            codes = [s.get("sku") async for s in db.product_sets.find(
+                tenancy.scope({}, "product_sets", user), {"_id": 0, "sku": 1})]
+            sku = psets.next_code(codes)
+        taken = (await db.inventory.find_one(tenancy.scope({"sku": sku}, "inventory", user), {"_id": 1})
+                 or await db.virtual_items.find_one(tenancy.scope({"sku": sku}, "virtual_items", user), {"_id": 1})
+                 or await db.product_sets.find_one(tenancy.scope({"sku": sku}, "product_sets", user), {"_id": 1}))
+        if taken:
+            raise HTTPException(status_code=409, detail=f"{sku} is already a product code. Pick another code for the set.")
+        out["sku"] = sku
+        out.setdefault("status", "Active")
+    return out
+
+
+def _set_row(s: dict, items: dict, positions: dict, see_cost: bool) -> dict:
+    comps = [{**c, "name": (items.get(c["sku"]) or {}).get("name", c.get("label", "")),
+              "thumb": (items.get(c["sku"]) or {}).get("thumb", ""),
+              "item_id": (items.get(c["sku"]) or {}).get("id", ""),
+              **{k: v for k, v in (positions.get(c["sku"]) or {}).items()
+                 if k in ("on_hand", "reserved", "available")}} for c in s.get("components") or []]
+    pieces_mrp = psets.pieces_value(s.get("components"), items)
+    mrp = lc.money(s.get("mrp")) or pieces_mrp
+    row = {k: v for k, v in s.items() if k not in ("image_url",)}
+    row.update({"components": comps, "pieces_mrp": pieces_mrp, "mrp": mrp,
+                "saving": round(max(0.0, pieces_mrp - mrp), 2),
+                "thumb": s.get("thumb") or next((c["thumb"] for c in comps if c.get("thumb")), ""),
+                **psets.available(s.get("components") or [], positions)})
+    if see_cost:
+        row["pieces_cost"] = psets.pieces_value(s.get("components"), items, "cost")
+    return row
+
+
+async def _set_rows(sets: list, user: dict) -> list:
+    pieces = sorted({c["sku"] for s in sets for c in s.get("components") or []})
+    items_list, positions = await asyncio.gather(
+        db.inventory.find(tenancy.scope({"sku": {"$in": pieces}}, "inventory", user),
+                          {"_id": 0, "id": 1, "sku": 1, "name": 1, "mrp": 1, "cost": 1, "thumb": 1, "hsn": 1,
+                           "gst_pct": 1, "material_finish": 1}).to_list(2000) if pieces else asyncio.sleep(0, []),
+        _stock_positions(user, pieces) if pieces else asyncio.sleep(0, {}))
+    items = {i["sku"]: i for i in items_list}
+    see_cost = _can_see_cost_prices(user)
+    return [_set_row(s, items, positions, see_cost) for s in sets]
+
+
+@api.get("/product-sets")
+async def product_sets_list(q: str = "", division: str = "", status: str = "Active",
+                            user: dict = Depends(get_current_user)):
+    await _require_permission("inventory", "view", user)
+    clauses = [{"$or": [{f: {"$regex": re.escape(w), "$options": "i"}} for f in
+                        ("name", "sku", "category", "configuration", "components.sku", "components.label")]}
+               for w in str(q or "").split()[:6]]
+    if division:
+        clauses.append({"division": division})
+    if status in psets.STATUSES:
+        clauses.append({"status": status})
+    sets = await db.product_sets.find(tenancy.scope({"$and": clauses} if clauses else {}, "product_sets", user),
+                                      {"_id": 0}).sort(lc.list_order("product_sets")).to_list(1000)
+    return await _set_rows(sets, user)
+
+
+async def _set_or_404(set_id: str, user: dict) -> dict:
+    s = await db.product_sets.find_one(tenancy.scope({"id": set_id}, "product_sets", user), {"_id": 0})
+    if not s:
+        raise HTTPException(status_code=404, detail="Not found")
+    return s
+
+
+@api.get("/product-sets/{set_id}/context")
+async def product_set_context(set_id: str, user: dict = Depends(get_current_user)):
+    """The set's record page: the set, its pieces with their stock, how many sets are free, and the orders it is on
+    (order number and customer only for those who may open sales)."""
+    await _require_permission("inventory", "view", user)
+    s = await _set_or_404(set_id, user)
+    row = (await _set_rows([s], user))[0]
+    orders = []
+    try:
+        sroles = await _require_permission("sales", "view", user)
+    except HTTPException:
+        sroles = None
+    if sroles is not None:
+        sq = _merge_visibility({"line_items.sku": s["sku"]}, _division_clause(user, sroles, "sales"))
+        owners = await _scope_owners(user, sroles, "sales")
+        if owners is not None:
+            sq["by_user"] = {"$in": owners}
+        for o in await db.sales.find(tenancy.scope(sq, "sales", user), {
+                "_id": 0, "id": 1, "so_no": 1, "sale_no": 1, "customer_name": 1, "status": 1, "date": 1,
+                "line_items": 1}).sort("date", -1).to_list(100):
+            qty = sum(lc.money(ln.get("qty")) for ln in o.get("line_items") or [] if ln.get("sku") == s["sku"])
+            orders.append({"id": o["id"], "no": o.get("so_no") or o.get("sale_no", ""), "date": o.get("date", ""),
+                           "customer_name": o.get("customer_name", ""), "status": o.get("status", ""), "qty": qty})
+    history = await db.activities.find(tenancy.scope({"entity": "product_set", "entity_id": set_id}, "activities", user),
+                                       {"_id": 0, "before": 0, "after": 0}).sort("at", -1).to_list(100)
+    return {"set": row, "orders": orders, "history": history}
+
+
+@api.post("/product-sets")
+async def product_set_create(payload: dict, user: dict = Depends(get_current_user)):
+    await _require_permission("inventory", "create", user)
+    doc = await _shape_set(payload or {}, None, user)
+    doc.update({"id": new_id(), "created_at": now_iso(), "updated_at": now_iso(), "by_user": user.get("name", "")})
+    tenancy.stamp(doc, "product_sets", user)
+    await db.product_sets.insert_one(dict(doc))
+    await record_activity("product_set", doc["id"], "create", user, note=f"Set {doc['sku']} made")
+    return (await _set_rows([doc], user))[0]
+
+
+@api.put("/product-sets/{set_id}")
+async def product_set_update(set_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    await _require_permission("inventory", "edit", user)
+    existing = await _set_or_404(set_id, user)
+    patch = await _shape_set({k: v for k, v in (payload or {}).items() if k != "sku"}, existing, user)
+    patch["updated_at"] = now_iso()
+    await db.product_sets.update_one(tenancy.scope({"id": set_id}, "product_sets", user), {"$set": patch})
+    changed = sorted(k for k in patch if k != "updated_at" and patch[k] != existing.get(k))
+    await record_activity("product_set", set_id, "update", user,
+                          note=f"Changed {', '.join(changed)}" if changed else "Saved")
+    return (await _set_rows([{**existing, **patch}], user))[0]
+
+
+@api.delete("/product-sets/{set_id}")
+async def product_set_delete(set_id: str, user: dict = Depends(get_current_user)):
+    await _require_permission("inventory", "delete", user)
+    s = await _set_or_404(set_id, user)
+    if await db.sales.count_documents(tenancy.scope({"line_items.sku": s["sku"]}, "sales", user)):
+        raise HTTPException(status_code=409, detail="Orders carry this set, so it can't be deleted. Switch it to Inactive.")
+    await db.product_sets.delete_one(tenancy.scope({"id": set_id}, "product_sets", user))
+    await record_activity("product_set", set_id, "delete", user, before={"sku": s["sku"], "name": s.get("name")})
+    return {"ok": True}
+
+
+async def _lookup_sets(words: list, exact: list, category: str, division: str, cap: int, skip: int,
+                       user: dict) -> list:
+    """Sets for the product picker, shaped like a stock row (`set: true`, its pieces, how many whole sets are free)."""
+    if exact:
+        q = {"sku": {"$in": exact}}
+    else:
+        clauses = [{"status": "Active"}] + [{"$or": [{f: {"$regex": w, "$options": "i"}} for f in
+                                                      ("name", "sku", "category", "configuration")]} for w in words]
+        if category:
+            clauses.append({"category": {"$regex": f"^{re.escape(category)}$", "$options": "i"}})
+        if division:
+            clauses.append({"$or": [{"division": {"$regex": f"^{re.escape(division)}$", "$options": "i"}},
+                                    {"division": {"$in": ["", None]}}]})
+        q = {"$and": clauses}
+    sets = await db.product_sets.find(tenancy.scope(q, "product_sets", user), {"_id": 0}) \
+        .sort("name", 1).skip(skip).to_list(cap)
+    if not sets:
+        return []
+    rows = await _set_rows(sets, user)
+    out = []
+    for r in rows:
+        first = (r.get("components") or [{}])[0]
+        out.append({
+            "sku": r["sku"], "name": r.get("name", ""), "model_no": r.get("configuration", ""),
+            "category": r.get("category", ""), "division": r.get("division", ""), "mrp": r["mrp"],
+            "hsn": "", "unit": "set", "gst_pct": None, "material_finish": r.get("material_finish", ""),
+            "price_tiers": [], "on_hand": r["on_hand"], "reserved": 0, "available": r["available"],
+            "tally_qty": None, "vendor_code": "", "location": "", "thumb": r.get("thumb", ""), "set": True,
+            "configuration": r.get("configuration", ""), "first_piece": first.get("sku", ""),
+            "components": [{"sku": c["sku"], "qty": c["qty"], "label": c.get("label") or c.get("name", "")}
+                           for c in r.get("components") or []],
+            **({"cost": r.get("pieces_cost", 0)} if "pieces_cost" in r else {}),
+        })
+    return out
+
+
+# ---------- Sample Library (samples.py, docs/PRODUCT_SETS_AND_SAMPLES.md "Samples") ----------
+# Fabric and leather swatches and MAP finish boards, each with its copies, and who has which copy until when. Seeing
+# the library and lending / taking back a sample needs the Stock or Quotations view grant (the showroom team hands
+# swatches to customers); adding, editing and deleting samples needs the Stock grant for that action.
+_SAMPLE_LOCKS: dict = {}
+SAMPLE_PREFIX = "SMP"
+
+
+async def _require_samples(user: dict, action: str = "view") -> None:
+    if action == "view":
+        for module in ("inventory", "quotes"):
+            try:
+                await _require_permission(module, "view", user)
+                return
+            except HTTPException:
+                continue
+        raise HTTPException(status_code=403, detail="Not permitted: view samples")
+    await _require_permission("inventory", action, user)
+
+
+async def _sample_or_404(sample_id: str, user: dict) -> dict:
+    s = await db.samples.find_one(tenancy.scope({"id": sample_id}, "samples", user), {"_id": 0})
+    if not s:
+        raise HTTPException(status_code=404, detail="Not found")
+    return s
+
+
+async def _open_checkouts(user: dict, sample_ids: list | None = None) -> list:
+    q = {"status": smp.OPEN, **({"sample_id": {"$in": sample_ids}} if sample_ids is not None else {})}
+    return await db.sample_checkouts.find(tenancy.scope(q, "sample_checkouts", user), {"_id": 0}).to_list(5000)
+
+
+def _sample_row(s: dict, outs: list) -> dict:
+    row = {k: v for k, v in s.items() if k != "image_url"}
+    row.update(smp.state(s, outs))
+    row["has_picture"] = bool(s.get("image_url"))
+    return row
+
+
+async def _sample_links(doc: dict, user: dict) -> None:
+    """The customer / lead / project a MAP sample was made for: checked to be this company's, name kept beside it."""
+    given = {f: doc.get(f) for f in ("customer_id", "lead_id", "project_id")}
+    for field, coll, label in (("customer_id", "customers", "name"), ("lead_id", "leads", "name"),
+                               ("project_id", "projects", "name")):
+        rid = given.get(field)
+        if not rid:
+            continue
+        rec = await db[coll].find_one(tenancy.scope({"id": rid}, coll, user),
+                                      {"_id": 0, "id": 1, "name": 1, "customer_name": 1, "customer_id": 1})
+        if not rec:
+            raise HTTPException(status_code=400, detail=f"That {coll[:-1]} isn't in your company")
+        if not doc.get("made_for_name"):
+            doc["made_for_name"] = rec.get("name") or rec.get("customer_name") or ""
+        if field != "customer_id" and rec.get("customer_id") and not doc.get("customer_id"):
+            doc["customer_id"] = rec["customer_id"]
+
+
+@api.get("/samples")
+async def samples_list(record_type: str = "", division: str = "", status: str = "", q: str = "", view: str = "all",
+                       user: dict = Depends(get_current_user)):
+    """The library as a list view: all / available (a copy free) / out (a copy lent) / overdue."""
+    await _require_samples(user)
+    clauses = [{"$or": [{f: {"$regex": re.escape(w), "$options": "i"}} for f in
+                        ("name", "sample_no", "code", "collection", "colour_name", "colour_code", "finish",
+                         "material", "location", "made_for_name")]} for w in str(q or "").split()[:6]]
+    if record_type in smp.RECORD_TYPES:
+        clauses.append({"record_type": record_type})
+    if division:
+        clauses.append({"division": division})
+    if status in smp.STATUSES:
+        clauses.append({"status": status})
+    rows, outs = await asyncio.gather(
+        db.samples.find(tenancy.scope({"$and": clauses} if clauses else {}, "samples", user),
+                        {"_id": 0, "image_url": 0}).sort(lc.list_order("samples")).to_list(3000),
+        _open_checkouts(user))
+    by: dict = {}
+    for c in outs:
+        by.setdefault(c["sample_id"], []).append(c)
+    today = lc.today_iso()
+    shaped = []
+    for s in rows:
+        mine = by.get(s["id"], [])
+        row = _sample_row(s, mine)
+        row["overdue"] = sum(1 for c in mine if smp.due_state(c, today) == "overdue")
+        row["next_due"] = min((c["due_date"] for c in mine if c.get("due_date")), default="")
+        row["with"] = [c.get("to_name", "") for c in mine][:3]
+        shaped.append(row)
+    if view == "available":
+        shaped = [r for r in shaped if r["free"] > 0 and r.get("status") == "Available"]
+    elif view == "out":
+        shaped = [r for r in shaped if r["out"] > 0]
+    elif view == "overdue":
+        shaped = [r for r in shaped if r["overdue"] > 0]
+    return shaped
+
+
+@api.get("/samples/summary")
+async def samples_summary(user: dict = Depends(get_current_user)):
+    await _require_samples(user)
+    rows, outs = await asyncio.gather(
+        db.samples.find(tenancy.scope({}, "samples", user),
+                        {"_id": 0, "id": 1, "record_type": 1, "copies": 1, "status": 1}).to_list(5000),
+        _open_checkouts(user))
+    return {**smp.summary(rows, outs, lc.today_iso()), "record_types": smp.RECORD_TYPES,
+            "type_fields": smp.TYPE_FIELDS, "to_types": smp.TO_TYPES, "statuses": list(smp.STATUSES),
+            "approvals": [a for a in smp.APPROVALS if a]}
+
+
+@api.get("/samples/{sample_id}/context")
+async def sample_context(sample_id: str, user: dict = Depends(get_current_user)):
+    """The sample's record page: the sample, every check-out (open ones first) and its history."""
+    await _require_samples(user)
+    s = await _sample_or_404(sample_id, user)
+    checkouts, history = await asyncio.gather(
+        db.sample_checkouts.find(tenancy.scope({"sample_id": sample_id}, "sample_checkouts", user), {"_id": 0})
+        .sort(lc.list_order("sample_checkouts")).to_list(500),
+        db.activities.find(tenancy.scope({"entity": "sample", "entity_id": sample_id}, "activities", user),
+                           {"_id": 0, "before": 0, "after": 0}).sort("at", -1).to_list(200))
+    today = lc.today_iso()
+    for c in checkouts:
+        c["due_state"] = smp.due_state(c, today)
+    checkouts.sort(key=lambda c: (c.get("status") != smp.OPEN,))
+    row = _sample_row(s, [c for c in checkouts if c.get("status") == smp.OPEN])
+    row["image_url"] = s.get("image_url", "")
+    return {"sample": row, "checkouts": checkouts, "history": history,
+            "type_fields": smp.TYPE_FIELDS.get(s.get("record_type") or "other", [])}
+
+
+@api.post("/samples")
+async def sample_create(payload: dict, user: dict = Depends(get_current_user)):
+    await _require_samples(user, "create")
+    try:
+        doc = smp.clean(payload or {})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await _sample_links(doc, user)
+    async with _tenant_turn(_SAMPLE_LOCKS, user):
+        nos = [r.get("sample_no") async for r in db.samples.find(tenancy.scope({}, "samples", user),
+                                                                  {"_id": 0, "sample_no": 1})]
+        doc.update({"id": new_id(), "sample_no": smp.next_no(nos, SAMPLE_PREFIX), "created_at": now_iso(),
+                    "updated_at": now_iso(), "by_user": user.get("name", "")})
+        tenancy.stamp(doc, "samples", user)
+        await db.samples.insert_one(dict(doc))
+    doc.pop("_id", None)
+    await record_activity("sample", doc["id"], "create", user, note=f"{doc['sample_no']} added",
+                          after={"customer_id": doc.get("customer_id", ""), "project_id": doc.get("project_id", "")})
+    return _sample_row(doc, [])
+
+
+@api.put("/samples/{sample_id}")
+async def sample_update(sample_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    await _require_samples(user, "edit")
+    existing = await _sample_or_404(sample_id, user)
+    body = {k: v for k, v in (payload or {}).items() if k not in ("id", "sample_no", "tenant_id", "image_url")}
+    try:
+        patch = smp.clean(body, existing)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not body.get("name") and existing.get("name"):
+        patch["name"] = existing["name"]
+    await _sample_links(patch, user)
+    outs = await _open_checkouts(user, [sample_id])
+    if "copies" in patch and patch["copies"] < smp.out_qty(outs):
+        raise HTTPException(status_code=409, detail=f"{smp.out_qty(outs)} copies are out; take them back first.")
+    if existing.get("approval") != patch.get("approval", existing.get("approval")) and patch.get("approval"):
+        patch["approval_at"], patch["approval_by"] = now_iso(), user.get("name", "")
+    patch["updated_at"] = now_iso()
+    await db.samples.update_one(tenancy.scope({"id": sample_id}, "samples", user), {"$set": patch})
+    changed = sorted(k for k in patch if k not in ("updated_at", "approval_at", "approval_by")
+                     and patch[k] != existing.get(k))
+    await record_activity("sample", sample_id, "update", user,
+                          note=(f"Approval: {patch['approval']}" if "approval" in changed else
+                                f"Changed {', '.join(changed)}" if changed else "Saved"),
+                          after={"customer_id": patch.get("customer_id") or existing.get("customer_id", ""),
+                                 "project_id": patch.get("project_id") or existing.get("project_id", "")})
+    return _sample_row({**existing, **patch}, outs)
+
+
+@api.delete("/samples/{sample_id}")
+async def sample_delete(sample_id: str, user: dict = Depends(get_current_user)):
+    await _require_samples(user, "delete")
+    s = await _sample_or_404(sample_id, user)
+    if await _open_checkouts(user, [sample_id]):
+        raise HTTPException(status_code=409, detail="Copies of this sample are out. Take them back first.")
+    await db.samples.delete_one(tenancy.scope({"id": sample_id}, "samples", user))
+    await db.sample_checkouts.delete_many(tenancy.scope({"sample_id": sample_id}, "sample_checkouts", user))
+    await record_activity("sample", sample_id, "delete", user, before={"sample_no": s.get("sample_no"),
+                                                                       "name": s.get("name")})
+    return {"ok": True}
+
+
+@api.post("/samples/{sample_id}/picture")
+async def sample_picture(sample_id: str, file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    await _require_samples(user, "edit")
+    await _sample_or_404(sample_id, user)
+    raw = await file.read(picmod.MAX_BYTES + 1)
+    try:
+        pic = await _prepare_picture(raw, clean=False, max_px=800)
+    except picmod.PictureError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    thumb = await asyncio.to_thread(_inventory_thumb, pic["url"])
+    await db.samples.update_one(tenancy.scope({"id": sample_id}, "samples", user),
+                                {"$set": {"image_url": pic["url"], "thumb": thumb, "updated_at": now_iso()}})
+    await record_activity("sample", sample_id, "update", user, note="Picture added")
+    return {"image_url": pic["url"], "thumb": thumb}
+
+
+@api.delete("/samples/{sample_id}/picture")
+async def sample_picture_delete(sample_id: str, user: dict = Depends(get_current_user)):
+    await _require_samples(user, "edit")
+    await _sample_or_404(sample_id, user)
+    await db.samples.update_one(tenancy.scope({"id": sample_id}, "samples", user),
+                                {"$set": {"image_url": "", "thumb": "", "updated_at": now_iso()}})
+    return {"ok": True}
+
+
+_CHECKOUT_TARGETS = {"customer": ("customers", "customer_id"), "lead": ("leads", "lead_id"),
+                     "architect": ("architects", "architect_id"), "project": ("projects", "project_id")}
+
+
+@api.post("/samples/{sample_id}/checkouts")
+async def sample_checkout(sample_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Lend copies of a sample to a customer, lead, architect, project or staff member until a due date."""
+    await _require_samples(user)
+    try:
+        co = smp.clean_checkout(payload or {}, lc.today_iso())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    target = _CHECKOUT_TARGETS.get(co["to_type"])
+    if target and co["to_id"]:
+        coll, field = target
+        rec = await db[coll].find_one(tenancy.scope({"id": co["to_id"]}, coll, user),
+                                      {"_id": 0, "id": 1, "name": 1, "customer_name": 1, "customer_id": 1,
+                                       "phone": 1})
+        if not rec:
+            raise HTTPException(status_code=400, detail=f"That {co['to_type']} isn't in your company")
+        co[field] = rec["id"]
+        co["to_name"] = co["to_name"] or rec.get("name") or rec.get("customer_name") or ""
+        co["phone"] = co["phone"] or str(rec.get("phone") or "")
+        if rec.get("customer_id") and field != "customer_id":
+            co["customer_id"] = rec["customer_id"]
+    async with _tenant_turn(_SAMPLE_LOCKS, user):
+        s = await _sample_or_404(sample_id, user)
+        if s.get("status") != "Available":
+            raise HTTPException(status_code=409, detail=f"This sample is {s.get('status')}; it can't go out.")
+        free = smp.state(s, await _open_checkouts(user, [sample_id]))["free"]
+        if co["qty"] > free:
+            raise HTTPException(status_code=409, detail=(
+                f"Only {free} cop{'y' if free == 1 else 'ies'} free." if free else "Every copy is out right now."))
+        doc = {**co, "id": new_id(), "sample_id": sample_id, "sample_no": s.get("sample_no", ""),
+               "sample_name": s.get("name", ""), "record_type": s.get("record_type", ""),
+               "division": s.get("division", ""), "status": smp.OPEN, "by_user": user.get("name", ""),
+               "created_at": now_iso()}
+        tenancy.stamp(doc, "sample_checkouts", user)
+        await db.sample_checkouts.insert_one(dict(doc))
+    doc.pop("_id", None)
+    await record_activity("sample", sample_id, "checkout", user,
+                          note=f"{co['qty']} out to {co['to_name'] or co['to_type']} until {co['due_date']}",
+                          after={"customer_id": doc.get("customer_id", ""), "project_id": doc.get("project_id", "")})
+    return doc
+
+
+@api.post("/sample-checkouts/{checkout_id}/return")
+async def sample_checkout_return(checkout_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """End a check-out: Returned (back on the shelf), Kept (the customer keeps it) or Lost. Kept and Lost take the
+    copies off the sample."""
+    await _require_samples(user)
+    outcome = str((payload or {}).get("outcome") or "returned").lower()
+    if outcome not in smp.OUTCOMES:
+        raise HTTPException(status_code=400, detail="Outcome must be returned, kept or lost")
+    note = str((payload or {}).get("note") or "").strip()[:200]
+    async with _tenant_turn(_SAMPLE_LOCKS, user):
+        co = await db.sample_checkouts.find_one(tenancy.scope({"id": checkout_id}, "sample_checkouts", user), {"_id": 0})
+        if not co:
+            raise HTTPException(status_code=404, detail="Not found")
+        if co.get("status") != smp.OPEN:
+            raise HTTPException(status_code=409, detail=f"Already {co.get('status', '').lower()}.")
+        patch = {"status": smp.OUTCOMES[outcome], "returned_date": lc.today_iso(), "returned_by": user.get("name", ""),
+                 "return_note": note, "updated_at": now_iso()}
+        res = await db.sample_checkouts.update_one(
+            tenancy.scope({"id": checkout_id, "status": smp.OPEN}, "sample_checkouts", user), {"$set": patch})
+        if not res.modified_count:
+            raise HTTPException(status_code=409, detail="Someone else closed it meanwhile.")
+        if outcome != "returned":
+            await db.samples.update_one(tenancy.scope({"id": co["sample_id"]}, "samples", user),
+                                        {"$inc": {"copies": -int(co.get("qty") or 0)}, "$set": {"updated_at": now_iso()}})
+            await db.samples.update_one(tenancy.scope({"id": co["sample_id"], "copies": {"$lt": 0}}, "samples", user),
+                                        {"$set": {"copies": 0}})
+    await record_activity("sample", co["sample_id"], "return", user,
+                          note=f"{co.get('qty')} {smp.OUTCOMES[outcome].lower()} from {co.get('to_name') or co.get('to_type')}"
+                               + (f": {note}" if note else ""),
+                          after={"customer_id": co.get("customer_id", ""), "project_id": co.get("project_id", "")})
+    return {**co, **patch}
+
+
+@api.get("/sample-checkouts")
+async def sample_checkouts_list(ref_type: str = "", ref_id: str = "", status: str = "open",
+                                user: dict = Depends(get_current_user)):
+    """Check-outs for a related list (a lead's / customer's / architect's / project's samples), or every open one."""
+    await _require_samples(user)
+    q: dict = {}
+    if ref_type:
+        target = _CHECKOUT_TARGETS.get(ref_type)
+        if not target or not ref_id:
+            raise HTTPException(status_code=400, detail="ref_type must be customer, lead, architect or project, with ref_id")
+        q[target[1]] = ref_id
+    if status == "open":
+        q["status"] = smp.OPEN
+    rows = await db.sample_checkouts.find(tenancy.scope(q, "sample_checkouts", user), {"_id": 0}) \
+        .sort(lc.list_order("sample_checkouts")).to_list(500)
+    today = lc.today_iso()
+    for c in rows:
+        c["due_state"] = smp.due_state(c, today)
+    made = []
+    if ref_type in ("customer", "lead", "project"):
+        made = await db.samples.find(tenancy.scope({_CHECKOUT_TARGETS[ref_type][1]: ref_id}, "samples", user),
+                                     {"_id": 0, "image_url": 0}).to_list(100)
+    return {"checkouts": rows, "made_for": made}
 
 
 # ---------- Stock: sold out (stock_sold_out.py, docs/STOCK_SOLD_OUT.md) ----------
@@ -9228,9 +9796,72 @@ async def inventory_item_context(item_id: str, user: dict = Depends(get_current_
                 m.pop(k, None)
     shaped = redact_inventory(item, user)
     shaped.pop("image_url", None) if str(shaped.get("image_url") or "").startswith("data:") else None
+    purchases = await _item_purchases(sku, user)
     return {"item": shaped, "position": lc.stock_position(item.get("qty"), reserved), "orders": orders,
+            "purchases": purchases, "sales": await _item_invoices(sku, user),
             "movements": moves, "movement_count": total, "last_touched": touched,
             "days_untouched": sso.days_since(touched, sso.today()), "reasons": list(sso.REASONS)}
+
+
+async def _item_purchases(sku: str, user: dict) -> list:
+    """The purchase orders this item was received on (Receipt movements that name a PO): PO number, date, pieces
+    received and, for those who may see supplier money (cost viewers with the Cashbook grant), whether the vendor is
+    paid (Cashbook payments naming the PO, as GET /purchase-orders/{id}/payments)."""
+    moves = await db.stock_movements.find(tenancy.scope(
+        {"product_id": sku, "type": "Receipt", "purchase_order_id": {"$nin": ["", None]}}, "stock_movements", user),
+        {"_id": 0, "purchase_order_id": 1, "qty": 1, "date": 1}).to_list(500)
+    got: dict = {}
+    for m in moves:
+        r = got.setdefault(m["purchase_order_id"], {"qty": 0.0, "date": ""})
+        r["qty"] = round(r["qty"] + abs(lc.money(m.get("qty"))), 3)
+        r["date"] = max(r["date"], str(m.get("date") or ""))
+    if not got:
+        return []
+    pos = {p["id"]: p for p in await db.purchase_orders.find(tenancy.scope({"id": {"$in": list(got)}}, "purchase_orders", user), {
+        "_id": 0, "id": 1, "po_no": 1, "status": 1, "date": 1, "grand_total": 1, "cash_part": 1}).to_list(len(got))}
+    money_ok = _can_see_cost_prices(user) and await _may_view_module("cashbook", user)
+    paid: dict = {}
+    if money_ok:
+        for e in await db.cashbook_entries.find(tenancy.scope(
+                {"purchase_order_id": {"$in": list(got)}, "type": "CASH_OUT", "status": "Approved"},
+                "cashbook_entries", user), {"_id": 0, "purchase_order_id": 1, "amount": 1}).to_list(5000):
+            paid[e["purchase_order_id"]] = paid.get(e["purchase_order_id"], 0.0) + lc.money(e.get("amount"))
+    out = []
+    for pid, r in got.items():
+        po = pos.get(pid) or {}
+        row = {"id": pid, "po_no": po.get("po_no", ""), "status": po.get("status", ""), "received": r["qty"],
+               "received_on": r["date"]}
+        if money_ok and po:
+            value, p = lc.po_payable(po), round(paid.get(pid, 0.0), 2)
+            row.update(value=value, paid=p, balance=round(value - p, 2),
+                       payment="Paid" if value > 0 and p >= value - 0.5 else "Part paid" if p > 0 else "Unpaid")
+        out.append(row)
+    return sorted(out, key=lambda x: x["received_on"], reverse=True)
+
+
+async def _item_invoices(sku: str, user: dict) -> list:
+    """The sales invoices that took this item out of stock (Issue movements naming an invoice), with the invoice
+    number and customer only for those who may open invoices."""
+    moves = await db.stock_movements.find(tenancy.scope(
+        {"product_id": sku, "type": {"$in": ["Issue", "Return"]}, "invoice_id": {"$nin": ["", None]}},
+        "stock_movements", user), {"_id": 0, "invoice_id": 1, "qty": 1, "type": 1, "date": 1}).to_list(1000)
+    got: dict = {}
+    for m in moves:
+        r = got.setdefault(m["invoice_id"], {"qty": 0.0, "date": ""})
+        q = abs(lc.money(m.get("qty")))
+        r["qty"] = round(r["qty"] + (q if m["type"] == "Issue" else -q), 3)
+        r["date"] = max(r["date"], str(m.get("date") or ""))
+    if not got:
+        return []
+    invs = {}
+    if await _may_view_module("invoice-gen", user):
+        invs = {i["id"]: i for i in await db.invoices.find(tenancy.scope({"id": {"$in": list(got)}}, "invoices", user), {
+            "_id": 0, "id": 1, "invoice_no": 1, "customer_name": 1, "status": 1}).to_list(len(got))}
+    rows = [{"qty": r["qty"], "date": r["date"],
+             **({"id": k, "invoice_no": invs[k].get("invoice_no", ""), "customer_name": invs[k].get("customer_name", ""),
+                 "status": invs[k].get("status", "")} if k in invs else {"invoice_no": "", "customer_name": ""})}
+            for k, r in got.items()]
+    return sorted(rows, key=lambda x: x["date"], reverse=True)
 
 
 async def _require_product_lookup(user: dict) -> None:
@@ -9348,7 +9979,18 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
         # anyone granted "Can see landing price").
         **({"cost": lc.money(i.get("cost"))} if see_cost else {}),
     } for i in items]
-    out = stock + made_to_order
+    # Sets (product_sets.py) are offered beside their pieces; a line already on a document finds its set by code.
+    known = {r["sku"] for r in stock + made_to_order}
+    leftover = [x for x in exact if x not in known]
+    if exact:
+        sets = await _lookup_sets([], leftover, "", "", len(leftover), 0, user) if leftover else []
+    elif source == "virtual" or vendor or floor:
+        sets = []
+    else:
+        sets = await _lookup_sets(words, [], category, division, cap, skip, user)
+    if in_stock:
+        sets = [r for r in sets if r["available"] > 0]
+    out = stock + sets + made_to_order
     if not exact:
         out = sorted(out, key=lambda r: str(r.get("name") or "").lower())[:cap]
     return out
@@ -9366,6 +10008,11 @@ async def quotes_stock_check(payload: StockCheckIn, user: dict = Depends(get_cur
     await _require_product_lookup(user)
     skus = sorted({str(ln.get("sku") or "").strip() for ln in payload.lines if isinstance(ln, dict) and ln.get("sku")})
     positions = await _stock_positions(user, skus) if skus else {}
+    missing = [x for x in skus if x not in positions]
+    if missing:                                  # a set: how many whole sets its free pieces make
+        sets = await db.product_sets.find(tenancy.scope({"sku": {"$in": missing}}, "product_sets", user),
+                                          {"_id": 0, "sku": 1, "components": 1}).to_list(len(missing))
+        positions.update(await _set_positions(sets, user))
     split = lc.stock_split([ln if isinstance(ln, dict) else {} for ln in payload.lines], positions)
     return {"lines": split, "to_order": sum(1 for x in split if x and x["to_order"] > 0)}
 
@@ -9432,18 +10079,25 @@ def _floor_order(name: str):
 
 async def _reserve_for_sale(sale: dict, user: dict) -> None:
     """Hold stock for every inventory-linked line of a new sales order."""
+    # A set (product_sets.py) holds its pieces: a sofa 3+1+1 line holds the 3-seater and two 1-seaters.
+    sets = await _sets_by_sku([line.get("sku") for line in sale.get("line_items") or []], user)
+    touched = []
     for line in sale.get("line_items") or []:
         sku, qty = str(line.get("sku") or ""), lc.money(line.get("qty"))
         if not sku or qty <= 0:
             continue
-        if not await db.inventory.find_one(tenancy.scope({"sku": sku}, "inventory", user), {"_id": 1}):
-            continue
-        await _post_stock_move({"type": "Reservation", "product_id": sku, "qty": qty,
-                                "unit": line.get("unit") or "pcs", "warehouse": "Main",
-                                "source_doc": sale.get("sale_no", ""), "ref_sale_id": sale["id"],
-                                "reason": f"Reserved for {sale.get('sale_no', '')}"}, user)
-    await _sync_sold_by_orders([line.get("sku") for line in sale.get("line_items") or []], user,
-                               why=f"Sold on {sale.get('sale_no', '')}")
+        parts = [(c["sku"], qty * int(c.get("qty") or 1), f" (set {sku})") for c in sets[sku]] if sku in sets \
+            else [(sku, qty, "")]
+        for psku, pqty, why in parts:
+            if not await db.inventory.find_one(tenancy.scope({"sku": psku}, "inventory", user), {"_id": 1}):
+                continue
+            await _post_stock_move({"type": "Reservation", "product_id": psku, "qty": pqty,
+                                    "unit": line.get("unit") if not why else "pcs", "warehouse": "Main",
+                                    "source_doc": sale.get("sale_no", ""), "ref_sale_id": sale["id"],
+                                    **({"ref_set_sku": sku} if why else {}),
+                                    "reason": f"Reserved for {sale.get('sale_no', '')}{why}"}, user)
+            touched.append(psku)
+    await _sync_sold_by_orders(touched, user, why=f"Sold on {sale.get('sale_no', '')}")
 
 
 # Sold on conversion (docs/STOCK_FLOW.md "Sold when the order holds every piece"): a stock item whose every piece on
@@ -9521,7 +10175,7 @@ async def _sync_invoice_stock(inv: dict, user: dict) -> None:
     owned = tenancy.scope({"id": inv["id"]}, "invoices", user)
     issued = inv.get("status") in ("Sent", "Paid")
     if issued and not inv.get("stock_posted"):
-        issues = _invoice_issues(inv)
+        issues = await _expand_sets(_invoice_issues(inv), user)
         known = {i["sku"] for i in await db.inventory.find(
             tenancy.scope({"sku": {"$in": list(issues)}}, "inventory", user), {"_id": 0, "sku": 1}).to_list(500)}
         for sku, qty in issues.items():
@@ -9545,7 +10199,7 @@ async def _sync_invoice_stock(inv: dict, user: dict) -> None:
 
 
 async def _invoice_stock_warnings(lines: list, user: dict) -> list:
-    issues = _invoice_issues({"line_items": lines})
+    issues = await _expand_sets(_invoice_issues({"line_items": lines}), user)
     if not issues:
         return []
     pos = await _stock_positions(user, list(issues))
@@ -10205,7 +10859,7 @@ async def _credit_stock(inv: dict, note: dict, sign: int, user: dict) -> bool:
                                     "ref_invoice_id": inv["id"], "ref_credit_note_id": note["id"],
                                     "reason": f"Credit note {label} cancelled"}, user)
         return bool(moves)
-    back = credit_notes.restock(note)
+    back = await _expand_sets(credit_notes.restock(note), user)
     if not back or not inv.get("stock_posted"):
         return False
     out_now: dict = {}                        # sku -> pieces this invoice still has out (issued − returned)
@@ -23006,6 +23660,23 @@ async def _products_by_sku(skus, user: dict, fields: tuple) -> dict:
                 v["image_url"] = (v.pop("images", None) or [""])[0]
             v.update(model_no="", price_tiers=[], virtual=True)
             out[v["sku"]] = v
+    rest = [s for s in skus if s not in out]
+    if rest:                                      # a set (product_sets.py): priced and pictured from its pieces
+        sets = await db.product_sets.find(tenancy.scope({"sku": {"$in": rest}}, "product_sets", user),
+                                          {"_id": 0}).to_list(len(rest))
+        pieces = sorted({c["sku"] for st in sets for c in st.get("components") or []})
+        items = {i["sku"]: i async for i in db.inventory.find(
+            tenancy.scope({"sku": {"$in": pieces}}, "inventory", user),
+            {"_id": 0, "sku": 1, "mrp": 1, "cost": 1, **({"image_url": 1} if "image_url" in fields else {})})} \
+            if pieces else {}
+        for st in sets:
+            comps = st.get("components") or []
+            first = items.get((comps[0] if comps else {}).get("sku"), {})
+            out[st["sku"]] = {"sku": st["sku"], "name": st.get("name", ""), "division": st.get("division", ""),
+                              "mrp": lc.money(st.get("mrp")) or psets.pieces_value(comps, items),
+                              "cost": psets.pieces_value(comps, items, "cost"),
+                              "image_url": st.get("image_url") or first.get("image_url", ""),
+                              "model_no": st.get("configuration", ""), "price_tiers": [], "set": True}
     return out
 
 
