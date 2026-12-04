@@ -458,7 +458,7 @@ def _walk(writer, page_index: int, page, owners: dict, runs: list, images: list,
                 if sub == "/Image":
                     images.append({"owner": owner.key, "op": i, "page": page_index, "obj": obj,
                                    "idnum": getattr(ref, "idnum", None), "bbox": [round(v, 2) for v in _box_of(ctm, 0, 0, 1, 1)],
-                                   "name": str(operands[0])})
+                                   "ctm": [float(v) for v in ctm][:6], "name": str(operands[0])})
                 elif sub == "/Form" and depth < 4:
                     key = f"f{getattr(ref, 'idnum', None) or id(obj)}"
                     m = [_num(v) for v in (obj.get("/Matrix") or IDENTITY)]

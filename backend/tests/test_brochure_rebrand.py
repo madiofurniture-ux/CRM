@@ -411,3 +411,16 @@ def test_logos_inside_photos_found_by_the_reader_are_covered(monkeypatch):
     monkeypatch.setattr(bf, "find", broken)
     job = run(server.rebrand_read(division="MAP", terms=TERMS, replacement="MAP", file=_upload(), user=ADMIN))
     assert job["finder"]["error"] == "busy" and job["pages"]
+
+
+def test_a_found_mark_follows_a_turned_photo_and_every_copy_of_it():
+    import brochure_finder as bf
+    shot = {"id": "i1", "page": 0, "bbox": [0, 0, 100, 200], "w": 10, "h": 10, "jpeg": b"",
+            "places": [{"id": "i1", "page": 0, "bbox": [0, 0, 100, 200], "ctm": [100, 0, 0, 200, 0, 0]},
+                       # the same photo on page 3, turned a quarter (its top along the page's right side)
+                       {"id": "i7", "page": 2, "bbox": [0, 0, 200, 100], "ctm": [0, -100, 200, 0, 0, 100]}]}
+    out = bf.boxes([{"picture": "i1", "kind": "qr", "text": "", "box": [0, 0, 100, 100]}], [shot])
+    assert [b["page"] for b in out] == [0, 2] and [b["picture"] for b in out] == ["i1", "i7"]
+    first, turned = out[0]["box"], out[1]["box"]
+    assert first[0] == 0 and first[3] == 200 and first[1] > 170          # top-left of the upright photo
+    assert turned[2] == 200 and turned[3] == 100 and turned[0] > 170     # top-right corner, as the photo is turned

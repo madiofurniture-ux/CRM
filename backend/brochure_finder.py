@@ -55,6 +55,11 @@ def photos(images: list, sizes: list, photo, skip=()) -> list:
             continue
         out.append((area, im))
     out.sort(key=lambda t: -t[0])
+    # One look per photo; every place it is printed (the same photo on several pages) gets the covers.
+    places: dict = {}
+    for _, im in out:
+        places.setdefault(im.get("hash") or im["id"], []).append(
+            {"id": im["id"], "page": im["page"], "bbox": list(im["bbox"]), "ctm": list(im.get("ctm") or [])})
     found, seen = [], set()
     for _, im in out:
         if len(found) >= MAX_PHOTOS or im.get("hash") in seen:
@@ -68,7 +73,7 @@ def photos(images: list, sizes: list, photo, skip=()) -> list:
         buf = io.BytesIO()
         img.save(buf, "JPEG", quality=80)
         found.append({"id": im["id"], "page": im["page"], "bbox": list(im["bbox"]), "jpeg": buf.getvalue(),
-                      "w": img.size[0], "h": img.size[1]})
+                      "w": img.size[0], "h": img.size[1], "places": places.get(im.get("hash") or im["id"], [])})
         seen.add(im.get("hash"))
     return found
 
@@ -146,19 +151,35 @@ def boxes(marks: list, shots: list, brightness=None) -> list:
         pw, ph = x1 - x0, y1 - y0
         x0, x1 = max(0.0, x0 - pw * PAD), min(1.0, x1 + pw * PAD)
         y0, y1 = max(0.0, y0 - ph * PAD), min(1.0, y1 + ph * PAD)
-        f = s["bbox"]
-        fw, fh = f[2] - f[0], f[3] - f[1]
-        box = [round(f[0] + x0 * fw, 2), round(f[3] - y1 * fh, 2), round(f[0] + x1 * fw, 2), round(f[3] - y0 * fh, 2)]
-        if box[2] - box[0] < 3 or box[3] - box[1] < 3:
-            continue
         kind = m.get("kind") if m.get("kind") in ("logo", "name", "qr", "contact") else "logo"
-        logo = ""
-        if kind in ("logo", "name") and min(box[2] - box[0], box[3] - box[1]) >= 8:
-            light = brightness(s, (int(x0 * s["w"]), int(y0 * s["h"]), int(x1 * s["w"]) + 1, int(y1 * s["h"]) + 1))
-            logo = "light" if light < 0.45 else "dark"
-        out.append({"page": s["page"], "box": box, "mode": "heal", "fill": "", "patch": "", "picture": s["id"],
-                    "logo": logo, "angle": 0, "opacity": 1.0, "found": kind, "text": str(m.get("text") or "")[:80]})
+        tone = None
+        for place in s.get("places") or [{"id": s["id"], "page": s["page"], "bbox": s["bbox"], "ctm": []}]:
+            box = _on_page(place, x0, y0, x1, y1)
+            if box[2] - box[0] < 3 or box[3] - box[1] < 3:
+                continue
+            logo = ""
+            if kind in ("logo", "name") and min(box[2] - box[0], box[3] - box[1]) >= 8:
+                if tone is None:
+                    tone = brightness(s, (int(x0 * s["w"]), int(y0 * s["h"]), int(x1 * s["w"]) + 1, int(y1 * s["h"]) + 1))
+                logo = "light" if tone < 0.45 else "dark"
+            out.append({"page": place["page"], "box": box, "mode": "heal", "fill": "", "patch": "",
+                        "picture": place["id"], "logo": logo, "angle": 0, "opacity": 1.0, "found": kind,
+                        "text": str(m.get("text") or "")[:80]})
     return out
+
+
+def _on_page(place: dict, x0: float, y0: float, x1: float, y1: float) -> list:
+    """A box on the photo (0–1 from its top-left) on the page: through the photo's own placement (turned or
+    flipped photos too), else its frame."""
+    ctm = place.get("ctm") or []
+    if len(ctm) == 6:
+        a, b, c, d, e, f = ctm
+        pts = [(a * u + c * v + e, b * u + d * v + f) for u, v in ((x0, 1 - y0), (x1, 1 - y0), (x0, 1 - y1), (x1, 1 - y1))]
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        return [round(min(xs), 2), round(min(ys), 2), round(max(xs), 2), round(max(ys), 2)]
+    fr = place["bbox"]
+    fw, fh = fr[2] - fr[0], fr[3] - fr[1]
+    return [round(fr[0] + x0 * fw, 2), round(fr[3] - y1 * fh, 2), round(fr[0] + x1 * fw, 2), round(fr[3] - y0 * fh, 2)]
 
 
 def _brightness(shot: dict, box) -> float:
