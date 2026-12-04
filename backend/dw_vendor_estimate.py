@@ -185,6 +185,15 @@ def _header(rows: list[list]) -> tuple[int, dict]:
     raise ValueError("No price table found: the sheet needs a heading row with a description and a rate column")
 
 
+def _same_opening_twice(rows: list[dict]) -> bool:
+    """True when one opening (same place and size) is priced under two option numbers: the options are alternatives."""
+    seen: dict = {}
+    for r in rows:
+        key = (r.get("location", ""), r.get("w"), r.get("h"))
+        seen.setdefault(key, set()).add(r.get("option"))
+    return any(len(v) > 1 for v in seen.values())
+
+
 def read_estimate(data: bytes, file_name: str = "") -> dict:
     """The vendor's estimate workbook (AlDoor's "Estimate Quotation" layout, or any sheet with a description and a
     rate per sq. ft. column) as rows MADIO can quote from.
@@ -202,7 +211,14 @@ def read_estimate(data: bytes, file_name: str = "") -> dict:
     height, hu = _label_value(rows, re.compile(r"(overall\s+)?height", re.I))
     width_mm = round(width * MM_PER_UNIT[wu], 1) if width else 0.0
     height_mm = round(height * MM_PER_UNIT[hu], 1) if height else 0.0
-    head, cols = _header(rows)
+    try:
+        head, cols = _header(rows)
+    except ValueError:
+        # No price table: perhaps one sizes table priced by option blocks ("OPTION 1 – … | Rate (₹/sq.ft.) | 2650").
+        blocks = _option_estimate(rows, file_name, width_mm, height_mm)
+        if blocks:
+            return blocks
+        raise
     if "description" not in cols or "rate" not in cols:
         raise ValueError("No price table found: the sheet needs a description and a rate column")
 
@@ -301,9 +317,123 @@ def read_estimate(data: bytes, file_name: str = "") -> dict:
         "vendor_name": vendor, "file_name": str(file_name or "")[:200],
         "width_mm": width_mm, "height_mm": height_mm,
         "gst_pct": round(gst, 2) if gst is not None else 18.0,
-        "alternatives": any(_ALTERNATIVE.search(t) for t in texts),
+        "alternatives": any(_ALTERNATIVE.search(t) for t in texts) or _same_opening_twice(out_rows),
         "rows": out_rows, "notes": notes[:30], "specification": spec,
     }
+
+
+# ── "sizes table + option blocks" layout ───────────────────────────────────
+# A window / door estimate that lists the opening's panels once (Description | Width (mm) | Height (mm) | … | Qty) and
+# then prices the same opening in several ways, each in a block of its own:
+#     OPTION 1 – 5 MM CLEAR TOUGHENED GLASS | 2 SIDE FIXED + CENTRE DOUBLE OPENABLE DOOR
+#     Total Area (sq.ft.) | 63.98 | Rate (₹/sq.ft.) | 2650 | Basic Amount (₹) | … | GST 18% (₹) | …
+# Each option becomes one row (the whole opening at that option's rate) and the options are alternatives.
+_OPTION_HEAD = re.compile(r"\s*option\s*[-#:.]?\s*(\w{1,4})\b\s*[–—\-:.|)]*\s*(.*)", re.I)
+_SAME_MM = 3.0
+
+
+def _labelled_number(row: list, label: re.Pattern) -> Optional[float]:
+    """The number in the next filled cell after a cell whose text fits `label` ("Rate (₹/sq.ft.) | 2650")."""
+    for i, cell in enumerate(row):
+        if isinstance(cell, str) and not cell.startswith("=") and label.fullmatch(_text(cell)):
+            for nxt in row[i + 1:]:
+                if nxt not in (None, ""):
+                    return _num(nxt)
+    return None
+
+
+def _panels(rows: list[list]) -> list[dict]:
+    """The sizes table's rows (description, w / h in mm, qty) up to its TOTAL or first empty row."""
+    for r, row in enumerate(rows):
+        texts = [_text(c) if isinstance(c, str) else "" for c in row]
+        w = next((c for c, t in enumerate(texts) if t and _HEAD["width"].fullmatch(t)), None)
+        h = next((c for c, t in enumerate(texts) if t and _HEAD["height"].fullmatch(t)), None)
+        d = next((c for c, t in enumerate(texts) if t and re.search(r"description|particulars|panel|item", t, re.I)),
+                 None)
+        if w is None or h is None:
+            continue
+        q = next((c for c, t in enumerate(texts) if t and _HEAD["qty"].fullmatch(t)), None)
+        wu, hu = _head_unit(texts[w]), _head_unit(texts[h])
+        out = []
+        for body in rows[r + 1:]:
+            cells = list(body) + [None] * (len(row) - len(body))
+            first = _text(next((c for c in cells if c not in (None, "")), ""))
+            if not first or re.fullmatch(r"(grand\s+)?total.*", first, re.I) or _OPTION_HEAD.fullmatch(first):
+                break
+            bw, bh = _num(cells[w]), _num(cells[h])
+            if not bw or not bh:
+                continue
+            out.append({"description": _text(cells[d]) if d is not None else "",
+                        "w": round(bw * MM_PER_UNIT[wu], 1), "h": round(bh * MM_PER_UNIT[hu], 1),
+                        "qty": (_num(cells[q]) if q is not None else None) or 1.0})
+        if out:
+            return out
+    return []
+
+
+def _option_estimate(rows: list[list], file_name: str, width_mm: float, height_mm: float) -> Optional[dict]:
+    """The estimate read as option blocks over one sizes table, or None when the sheet isn't laid out that way."""
+    rate_label = re.compile(r".*\brate\b.*", re.I)
+    area_label = re.compile(r".*\b(area|sft|sq\.?\s*ft).*", re.I)
+    blocks = []
+    for r, row in enumerate(rows):
+        first = next((c for c in row if c not in (None, "")), None)
+        m = _OPTION_HEAD.fullmatch(_text(first)) if isinstance(first, str) else None
+        if not m:
+            continue
+        rate = area = None
+        for body in rows[r + 1:r + 6]:
+            lead = next((c for c in body if c not in (None, "")), None)
+            if isinstance(lead, str) and _OPTION_HEAD.fullmatch(_text(lead)):
+                break
+            rate = rate if rate is not None else _labelled_number(list(body), rate_label)
+            area = area if area is not None else _labelled_number(list(body), area_label)
+        if rate and rate > 0:
+            blocks.append({"option": m.group(1), "text": _text(m.group(2)).strip(" -–|:"), "rate": rate,
+                           "area": area if area and area > 0 else None})
+    if not blocks:
+        return None
+    panels = _panels(rows)
+    # Panels of one opening read like "Left Fixed", "Right Door", "Centre Shutter"; rooms or opening codes don't.
+    looks_like_panels = panels and all(
+        re.search(r"\b(left|right|centre|center|middle|top|bottom|fixed|door|shutter|panel|sash|openable|sliding|"
+                  r"vent|transom)\b", p["description"] or "panel", re.I) for p in panels)
+    if panels and not looks_like_panels:
+        openings = panels
+    elif panels:
+        heights = [p["h"] for p in panels]
+        widths = [p["w"] for p in panels]
+        if max(heights) - min(heights) <= _SAME_MM:          # side by side: widths add up
+            openings = [{"w": round(sum(p["w"] * p["qty"] for p in panels), 1), "h": max(heights), "qty": 1.0}]
+        elif max(widths) - min(widths) <= _SAME_MM:          # one above the other: heights add up
+            openings = [{"w": max(widths), "h": round(sum(p["h"] * p["qty"] for p in panels), 1), "qty": 1.0}]
+        else:                                                # separate openings: one row each per option
+            openings = panels
+    elif width_mm and height_mm:
+        openings = [{"w": width_mm, "h": height_mm, "qty": 1.0}]
+    else:
+        raise ValueError("The estimate's options have rates but no sizes: it needs a table with Width and Height")
+    out_rows = []
+    for b in blocks:
+        for o in openings:
+            desc = b["text"] or f"Option {b['option']}"
+            if len(openings) > 1 and o.get("description"):
+                desc = f"{o['description']} — {desc}"
+            sft = round(o["w"] * o["h"] / VENDOR_MM2_PER_SFT * o["qty"], 2)
+            if len(openings) == 1 and b["area"]:
+                sft = round(b["area"], 2)                    # the vendor's own figure, as it bills it
+            out_rows.append({"id": uuid.uuid4().hex[:10], "option": str(b["option"])[:20], "description": desc[:600],
+                             "w": round(o["w"], 1), "h": round(o["h"], 1), "qty": round(o["qty"], 3),
+                             "rate": round(b["rate"], 2), "vendor_sft": sft, "basic": round(sft * b["rate"], 2)})
+    texts = [_text(c) for row in rows for c in row if isinstance(c, str) and not str(c).startswith("=")]
+    gst = next((float(m.group(1)) for t in texts for m in [re.search(r"\bgst\D{0,6}?(\d+(?:\.\d+)?)\s*%", t, re.I)]
+                if m and 0 <= float(m.group(1)) <= 28), 18.0)
+    notes = [t for t in texts if re.match(r"^\d+\s*[.)]\s+\S", t)]
+    return {"vendor_name": "", "file_name": str(file_name or "")[:200],
+            "width_mm": openings[0]["w"] if len(openings) == 1 else width_mm,
+            "height_mm": openings[0]["h"] if len(openings) == 1 else height_mm,
+            "gst_pct": gst, "alternatives": len(blocks) > 1, "rows": out_rows[:MAX_ROWS], "notes": notes[:30],
+            "specification": ""}
 
 
 # ── the customer quotation's lines ─────────────────────────────────────────

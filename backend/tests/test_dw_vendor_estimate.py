@@ -470,3 +470,103 @@ def test_reads_a_floor_wise_schedule_whose_type_column_says_window(heading):
     assert (last["location"], last["w"], last["h"], last["qty"]) == ("Open Room", 2396, 2800, 1)
     # "GST 18% (₹) | 23,199" is the rate in the label, not ₹23,199 read as a percentage.
     assert est["gst_pct"] == 18
+
+
+# ── one sizes table priced by option blocks ("OPTION 1 – … | Rate (₹/sq.ft.) | 2650") ──────────────────────────
+def options_workbook(panels=(("Left Fixed", 305, 2438), ("Left Door", 914, 2438), ("Right Door", 914, 2438),
+                             ("Right Fixed", 305, 2438)), rates=(2650, 1675), saved_values=True) -> bytes:
+    """A window quotation laid out like the one jags sent for AF-2611-239: the opening's panels once, then one
+    block per option with its total area and rate per sq. ft."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws["A1"], ws["A3"] = "WINDOW QUOTATION", "OVERALL SIZE"
+    for c, t in zip("ABCDEFGH", ["Description", "Width (mm)", "Height (mm)", "Width (in)", "Height (in)",
+                                 "Area (sq.ft.)", "Qty.", "Total Area (sq.ft.)"]):
+        ws[f"{c}4"] = t
+    total = 0.0
+    for i, (name, w, h) in enumerate(panels):
+        r = 5 + i
+        area = w * h / 92903.04
+        total += area
+        ws[f"A{r}"], ws[f"B{r}"], ws[f"C{r}"] = name, w, h
+        ws[f"D{r}"], ws[f"E{r}"], ws[f"F{r}"], ws[f"G{r}"] = f"=B{r}/25.4", f"=C{r}/25.4", f"=B{r}*C{r}/92903.04", 1
+        ws[f"H{r}"] = f"=F{r}*G{r}"
+    t = 5 + len(panels)
+    ws[f"A{t}"], ws[f"H{t}"] = "TOTAL", f"=SUM(H5:H{t - 1})"
+    titles = ["OPTION 1 – 5 MM CLEAR TOUGHENED GLASS | 2 SIDE FIXED + CENTRE DOUBLE OPENABLE DOOR",
+              "OPTION 2 – TWO TRACK SLIDING WINDOW"]
+    r = t + 2
+    for i, rate in enumerate(rates):
+        ws[f"A{r}"] = titles[i]
+        ws[f"A{r + 1}"], ws[f"B{r + 1}"] = "Total Area (sq.ft.)", round(total, 6) if saved_values else f"=H{t}"
+        ws[f"C{r + 1}"], ws[f"D{r + 1}"] = "Rate (₹/sq.ft.)", rate
+        ws[f"E{r + 1}"], ws[f"F{r + 1}"] = "Basic Amount (₹)", f"=B{r + 1}*D{r + 1}"
+        ws[f"G{r + 1}"], ws[f"H{r + 1}"] = "GST 18% (₹)", f"=F{r + 1}*18%"
+        ws[f"A{r + 2}"], ws[f"B{r + 2}"] = "Grand Total (₹)", f"=F{r + 1}+H{r + 1}"
+        r += 4
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("saved_values", [True, False])
+def test_reads_options_priced_in_blocks_under_one_sizes_table(saved_values):
+    est = dwest.read_estimate(options_workbook(saved_values=saved_values), "Window_Quotation_Options.xlsx")
+    one, two = est["rows"]
+    assert est["alternatives"] is True and est["gst_pct"] == 18 and est["vendor_name"] == ""
+    # Four panels side by side make one 2438 × 2438 opening, priced once per option.
+    assert (one["w"], one["h"], one["qty"]) == (2438, 2438, 1) and (two["w"], two["h"]) == (2438, 2438)
+    assert (one["option"], one["rate"], two["option"], two["rate"]) == ("1", 2650, "2", 1675)
+    assert one["description"].startswith("5 MM CLEAR TOUGHENED GLASS") and two["description"] == "TWO TRACK SLIDING WINDOW"
+    assert one["vendor_sft"] == 63.98 and one["basic"] == round(63.98 * 2650, 2)
+
+
+def test_option_blocks_over_separate_openings_price_each_opening_per_option():
+    est = dwest.read_estimate(options_workbook(panels=(("Bedroom", 1200, 1500), ("Kitchen", 900, 1200))))
+    assert [(r["option"], r["w"], r["h"]) for r in est["rows"]] == [
+        ("1", 1200, 1500), ("1", 900, 1200), ("2", 1200, 1500), ("2", 900, 1200)]
+    assert est["rows"][0]["description"].startswith("Bedroom — 5 MM")
+
+
+def test_both_options_load_as_alternative_groups():
+    async def go():
+        await _quote()
+        est = await server.quote_vendor_estimate_read("q1", file=_Upload(options_workbook()), user=MANAGER)
+        res = await server.quote_vendor_estimate_apply(
+            "q1", {"estimate": est, "row_ids": [r["id"] for r in est["rows"]], "markup": 1.5}, user=MANAGER)
+        assert "alternatives" in res["warning"]
+        lines = await _lines()
+        assert [(l["group"], l["cost_rate"], l["rate"]) for l in lines] == [
+            ("Option 1", 2650, 3975), ("Option 2", 1675, 2512.5)]
+        assert all((l["w"], l["h"]) == (2438, 2438) for l in lines)
+    run(go())
+
+
+def test_madio_vendor_template_reads_and_spots_options_of_one_opening():
+    """The template MADIO sends vendors (one row per opening per option) reads through the normal price table."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws["A1"] = "ALDOOR"
+    ws.append([])
+    ws.append(["Ref", "Option", "Location / Floor", "Description", "Width (mm)", "Height (mm)", "Qty", "Glass",
+               "Rate (₹/sft, before GST)", "Area (sft)", "Basic Amount (₹)"])
+    ws.append(["W1", 1, "Ground", "ALDOOR 2 side fixed + centre double door", 2438, 2438, 1, "5 mm", 2650,
+               "=E4*F4/92903.04", "=J4*I4"])
+    ws.append(["W1", 2, "Ground", "Two track sliding window", 2438, 2438, 1, "5 mm", 1675, "=E5*F5/92903.04", "=J5*I5"])
+    ws.append(["W2", 1, "First", "Casement", 1200, 1500, 2, "", 2400, "", ""])
+    out = io.BytesIO()
+    wb.save(out)
+    est = dwest.read_estimate(out.getvalue())
+    assert est["alternatives"] is True and est["vendor_name"] == "ALDOOR"
+    assert [(r["option"], r["w"], r["rate"], r["location"]) for r in est["rows"]] == [
+        ("1", 2438, 2650, "Ground"), ("2", 2438, 1675, "Ground"), ("1", 1200, 2400, "First")]
+    assert est["rows"][2]["vendor_sft"] == round(1200 * 1500 / 92903.04 * 2, 2)
+    # One option per opening: not alternatives, so every row is ticked.
+    single = dwest.read_estimate(estimate_workbook(alternatives=False, rates=(2150,)))
+    assert single["alternatives"] is False
+
+
+def test_equal_height_rooms_stay_separate_openings():
+    est = dwest.read_estimate(options_workbook(panels=(("Bedroom", 1200, 1500), ("Kitchen", 900, 1500))))
+    assert [(r["option"], r["w"], r["h"]) for r in est["rows"]] == [
+        ("1", 1200, 1500), ("1", 900, 1500), ("2", 1200, 1500), ("2", 900, 1500)]
