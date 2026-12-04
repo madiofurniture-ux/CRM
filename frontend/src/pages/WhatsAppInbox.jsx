@@ -882,12 +882,12 @@ function TemplatePanel({ conv, onClose, onSent }) {
   useEffect(() => {
     api.get("/whatsapp/wa-templates").then(({ data: d }) => {
       setData(d);
-      const first = (d.templates || []).find((t) => t.status === "APPROVED" && (!conv.opted_out || t.category !== "MARKETING"));
+      const first = (d.templates || []).find((t) => t.usable && (!conv.opted_out || t.category !== "MARKETING"));
       if (first) setTemplateId(first.id);
     }).catch(() => setData({ templates: [] }));
   }, [conv.opted_out]);
 
-  const usable = (data?.templates || []).filter((t) => t.status === "APPROVED");
+  const usable = (data?.templates || []).filter((t) => t.usable);
   const tpl = usable.find((t) => t.id === templateId);
   useEffect(() => {
     const who = knownName(conv);

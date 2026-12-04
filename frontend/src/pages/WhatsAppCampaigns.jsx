@@ -174,7 +174,7 @@ function NewBroadcast({ templates, sources, preset, onClose, onDone }) {
   const { divisions } = useTenantConfig();
   const { stages } = useWorkflow("lead");
   const { values } = usePicklists();
-  const usable = templates.filter((t) => t.status === "APPROVED");
+  const usable = templates.filter((t) => t.usable);
   const [name, setName] = useState(preset.name || "");
   const [templateId, setTemplateId] = useState(preset.template_id || usable[0]?.id || "");
   const [audience, setAudience] = useState({ source: "leads", division: "", stages: [], lead_source: "", assigned_to: "", tag: "", status: "", date_from: "", date_to: "", numbers: "", ...(preset.audience || {}) });
@@ -436,6 +436,7 @@ function Templates({ data, reload, setData, isAdmin }) {
                 {t.footer && <div className="text-xs text-[var(--color-text-muted)] mt-1">{t.footer}</div>}
               </div>
               {t.rejected_reason && <p className="text-xs text-[var(--color-danger)]">Meta: {t.rejected_reason}</p>}
+              {t.status === "APPROVED" && t.unsupported && <p className="text-xs text-[var(--color-text-muted)]">Not offered for sending: {t.unsupported}</p>}
             </div>
           ))}
         </div>

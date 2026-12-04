@@ -369,3 +369,59 @@ def test_tags_on_a_conversation_and_list_filter(_env):
         assert [r["id"] for r in rows] == [conv["id"]] and rows[0]["window_open"]
         assert await server.list_whatsapp_conversations(tag="Other", user=ADMIN) == []
     asyncio.run(run())
+
+
+# ---------- review follow-ups ----------
+
+def test_a_foreign_number_that_said_stop_stays_left_out():
+    people = [{"name": "Omar", "phone": "501234567", "phone_country_code": "+971"},
+              {"name": "Asha", "phone": "9848012345", "phone_country_code": "+91"}]
+    out = wab.recipients(people, opted_out=["971501234567", "919848012345"])
+    assert out["send"] == [] and out["skipped"]["opted_out"] == 2
+
+
+def test_overnight_hours_belong_to_the_day_they_open():
+    ist = timezone(timedelta(hours=5, minutes=30))
+    hours = {"days": [0], "start": "22:00", "end": "03:00"}                        # Monday 22:00 – Tuesday 03:00
+    at = lambda d, h: datetime(2026, 12, d, h, 0, tzinfo=ist)                     # 7 Dec 2026 is a Monday
+    assert wab.within_hours(hours, at(7, 23)) and wab.within_hours(hours, at(8, 1))
+    assert not wab.within_hours(hours, at(7, 1))                                  # Sunday night isn't open
+    assert not wab.within_hours(hours, at(8, 23)) and not wab.within_hours(hours, at(8, 12))
+    assert wab.within_hours({"days": [0], "start": "10:00", "end": "20:00"}, at(7, 12))
+
+
+def test_templates_needing_parts_the_crm_does_not_fill_are_not_offered():
+    assert wab.usable(APPROVED)
+    assert not wab.usable({**APPROVED, "header_format": "IMAGE"})
+    assert not wab.usable({**APPROVED, "header_params": 1})
+    assert not wab.usable({**APPROVED, "buttons": [{"type": "URL", "text": "Open", "url": "https://x.in/{{1}}"}]})
+    assert "picture" in wab.unsupported({**APPROVED, "header_format": "IMAGE"})
+
+
+def test_a_sync_cut_short_by_meta_deletes_nothing(monkeypatch):
+    pages = [SimpleNamespace(status_code=200, text="", json=lambda: {
+                 "data": [{"id": "m1", "name": "order_update", "language": "en", "category": "UTILITY",
+                           "status": "APPROVED", "components": [{"type": "BODY", "text": "Hi {{1}}, ready."}]}],
+                 "paging": {"next": "https://graph/next"}}),
+             SimpleNamespace(status_code=500, text="boom", json=lambda: {"error": {"message": "Try later"}})]
+    monkeypatch.setattr(notif.requests, "get", lambda url, headers=None, timeout=None: pages.pop(0))
+
+    async def run():
+        await _template(id="keep", name="still_there", status="APPROVED")
+        out = await server.whatsapp_wa_templates_sync(user=ADMIN)
+        names = {t["name"]: t for t in out["templates"]}
+        assert names["still_there"]["status"] == "APPROVED" and out["warning"]
+        assert names["order_update"]["usable"] is True
+    asyncio.run(run())
+
+
+def test_marketing_template_refused_to_a_foreign_number_that_said_stop(_env):
+    async def run():
+        await _template()
+        await server.whatsapp_webhook_receive(_inbound("971501234567", "STOP", "wamid.f1"))
+        conv = await _conv("971501234567")
+        with pytest.raises(HTTPException) as e:
+            await server.whatsapp_conversation_template(
+                conv["id"], server.WhatsAppTemplateSend(template_id="t1", values=["Omar", "Madio"]), user=ADMIN)
+        assert "STOP" in e.value.detail
+    asyncio.run(run())

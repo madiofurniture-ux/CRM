@@ -26307,6 +26307,7 @@ async def whatsapp_wa_templates(user: dict = Depends(get_current_user)):
     await _require_permission("whatsapp", "view", user)
     rows = await db.whatsapp_wa_templates.find(tenancy.scope({}, "whatsapp_wa_templates", user), {"_id": 0}) \
         .sort("name", 1).to_list(1000)
+    rows = [{**r, "usable": wab.usable(r), "unsupported": wab.unsupported(r)} for r in rows]
     return {"templates": rows, "connected": notif.whatsapp_connected(), "can_manage": bool(notif.waba_id()),
             "languages": wab.LANGUAGES, "categories": list(wab.CATEGORIES), "sources": wab.PARAM_SOURCES}
 
@@ -26328,7 +26329,8 @@ async def whatsapp_wa_templates_sync(user: dict = Depends(require_admin)):
         await db.whatsapp_wa_templates.update_one(
             owned, {"$set": tenancy.stamp({**t, "synced_at": now_iso()}, "whatsapp_wa_templates", user),
                     "$setOnInsert": {"id": new_id(), "created_at": now_iso()}}, upsert=True)
-    for old in await db.whatsapp_wa_templates.find(tenancy.scope({}, "whatsapp_wa_templates", user),
+    # Only a complete listing says a template is gone: after a page failed, the ones not read yet are kept as they are.
+    for old in [] if error else await db.whatsapp_wa_templates.find(tenancy.scope({}, "whatsapp_wa_templates", user),
                                                    {"_id": 0, "id": 1, "name": 1, "language": 1, "status": 1}).to_list(1000):
         if (old["name"], old.get("language")) not in seen and old.get("status") not in ("PENDING",):
             await db.whatsapp_wa_templates.update_one(
@@ -26393,8 +26395,8 @@ async def whatsapp_conversation_template(conv_id: str, payload: WhatsAppTemplate
     conv = await _whatsapp_conversation_or_404(conv_id, user)
     tpl = await _wa_template_or_404(payload.template_id, user)
     if not wab.usable(tpl):
-        raise HTTPException(status_code=400, detail="Meta hasn't approved this template yet.")
-    if tpl.get("category") == "MARKETING" and await _wa_opted_out(conv["phone"], user):
+        raise HTTPException(status_code=400, detail=wab.unsupported(tpl) or "Meta hasn't approved this template yet.")
+    if tpl.get("category") == "MARKETING" and await _wa_opted_out(conv["phone"], user, code=""):
         raise HTTPException(status_code=400, detail="They asked not to get offers (STOP). Only a Utility template can go to them.")
     try:
         values = wab.fill_params(tpl, payload.values)
@@ -26681,7 +26683,7 @@ async def whatsapp_broadcast_create(payload: WhatsAppBroadcastCreate, user: dict
     await _require_permission("whatsapp", "edit", user)
     tpl = await _wa_template_or_404(payload.template_id, user)
     if not wab.usable(tpl):
-        raise HTTPException(status_code=400, detail="Meta hasn't approved this template yet.")
+        raise HTTPException(status_code=400, detail=wab.unsupported(tpl) or "Meta hasn't approved this template yet.")
     try:
         mapping = wab.check_mapping(tpl, payload.mapping)
     except wab.WaError as e:
@@ -26793,7 +26795,6 @@ async def _wa_run_broadcast(tenant_id: str, broadcast_id: str) -> dict:
                 {"_id": 0}).to_list(50)
             if not batch:
                 break
-            blocked = set(await _wa_optout_keys(sys_user))
             for r in batch:
                 owned = tenancy.scope({"id": r["id"]}, "whatsapp_broadcast_recipients", sys_user)
                 if not tpl or not wab.usable(tpl):
@@ -26801,7 +26802,8 @@ async def _wa_run_broadcast(tenant_id: str, broadcast_id: str) -> dict:
                         owned, {"$set": {"status": "failed", "error": "The template is no longer approved"}})
                     failed += 1
                     continue
-                if r["wa"] in blocked and tpl.get("category") == "MARKETING":
+                if tpl.get("category") == "MARKETING" and await db.whatsapp_optouts.find_one(
+                        tenancy.scope({"phone": r["wa"]}, "whatsapp_optouts", sys_user), {"_id": 1}):
                     await db.whatsapp_broadcast_recipients.update_one(
                         owned, {"$set": {"status": "skipped", "error": "Opted out"}})
                     continue

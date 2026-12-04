@@ -239,8 +239,22 @@ def template_text(tpl: dict, values: list) -> str:
     return "\n\n".join(parts)
 
 
+def unsupported(tpl: dict) -> str:
+    """Why the CRM can't send this template, "" when it can. The CRM fills body fields only: a template whose
+    heading is a picture / document / video or carries a field, or whose link button takes a field, is left out
+    (Meta would refuse it without those parts)."""
+    if _s(tpl.get("header_format")).upper() not in ("", "TEXT"):
+        return "It has a picture, video or document heading, which the CRM doesn't send yet."
+    if int(tpl.get("header_params") or 0):
+        return "Its heading has a field, which the CRM doesn't fill yet."
+    if any(_s(b.get("type")).upper() == "URL" and body_params(b.get("url")) for b in tpl.get("buttons") or []
+           if isinstance(b, dict)):
+        return "Its link button takes a field, which the CRM doesn't fill yet."
+    return ""
+
+
 def usable(tpl: dict) -> bool:
-    return _s(tpl.get("status")).upper() == "APPROVED"
+    return _s(tpl.get("status")).upper() == "APPROVED" and not unsupported(tpl)
 
 
 # ---------- broadcasts ----------
@@ -283,7 +297,9 @@ def recipients(people: Iterable[dict], opted_out: Iterable[str] = ()) -> dict:
     """Who a broadcast goes to. Each person: {name, phone, phone_country_code, ...}. Numbers are checked the way the
     composer checks them; a number met twice goes once (the first person keeps it); opted-out numbers are left out.
     Returns {send: [...], skipped: {invalid, repeated, opted_out}}."""
-    blocked = {phone_key(p) for p in opted_out if phone_key(p)}
+    # Opt-out rows already hold the full WhatsApp number (country code + digits), so read them without a default
+    # code: a +971 number kept as 9715… must still match.
+    blocked = {phone_key(p, "") for p in opted_out if phone_key(p, "")}
     seen, send = set(), []
     skipped = {"invalid": 0, "repeated": 0, "opted_out": 0}
     for p in people:
@@ -389,12 +405,14 @@ def within_hours(hours: dict, now: datetime | None = None) -> bool:
     """True during business hours (India time)."""
     h = clean_hours(hours)
     t = (now or now_utc()).astimezone(IST)
-    if t.weekday() not in h["days"]:
-        return False
     hm = t.strftime("%H:%M")
     if h["start"] <= h["end"]:
-        return h["start"] <= hm < h["end"]
-    return hm >= h["start"] or hm < h["end"]           # open past midnight
+        return t.weekday() in h["days"] and h["start"] <= hm < h["end"]
+    # Open past midnight (22:00 – 03:00): the hours belong to the day they open on, so 01:00 on Tuesday is
+    # Monday's evening still running.
+    if hm >= h["start"]:
+        return t.weekday() in h["days"]
+    return hm < h["end"] and (t.weekday() - 1) % 7 in h["days"]
 
 
 def clean_rules(rows: Any) -> list:
