@@ -81,6 +81,9 @@ export default function BrochureRebrand() {
       setSave((s) => ({ ...s, title: s.title || form.file.name.replace(/\.pdf$/i, "").replace(/[_-]+/g, " ") }));
       const s = data.summary;
       toast.success(`${s.text_changes} text changes and ${s.pictures_out} pictures found across ${s.pages} pages`);
+      const f = data.finder || {};
+      if (f.error) toast.error(f.error);
+      else if (f.on && f.found) toast.success(`Their logo or name found ${f.found} times inside the photos: covered with ours (check each one)`);
     } catch (e) {
       toast.error(formatApiError(e, "Couldn't read the brochure"));
     } finally {
@@ -462,6 +465,7 @@ function PageEditor({ job, page, runs, setRuns, images, setImages, blocks, boxes
                 </>
               )}
               {b.remembered && <span className="text-[10px] uppercase tracking-wide text-[var(--color-text-muted)]">Seen before</span>}
+              {b.found && <span className="text-[10px] uppercase tracking-wide text-[var(--color-text-muted)]" title={b.text || ""}>Found in the photo</span>}
               <button type="button" className="ml-auto text-[var(--color-danger)]" aria-label="Remove cover"
                       onClick={() => setBoxes((list) => list.filter((x) => x.id !== b.id))}><Trash2 size={14} /></button>
             </div>
@@ -669,7 +673,13 @@ function LookPanel({ look, setLook, pictures, palette, page, last }) {
       <div className="space-y-1">
         <label className="flex items-center gap-2 font-medium">
           <input type="checkbox" checked={!!marks.on} onChange={(e) => set("marks", { on: e.target.checked })} />
-          Our small logo at the top of the pages</label>
+          Our logo at the top of the pages</label>
+        {marks.on && (
+          <label className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={marks.tab !== false} onChange={(e) => set("marks", { tab: e.target.checked })}
+                   data-testid="rebrand-look-tab" />
+            Gold page tab at the bottom (as our catalogues)</label>
+        )}
         {marks.on && mark && page !== 0 && page !== last && (
           <label className="flex items-center gap-2 text-xs">
             <input type="checkbox" checked={!!mark.on}
@@ -683,6 +693,25 @@ function LookPanel({ look, setLook, pictures, palette, page, last }) {
           </label>
         )}
       </div>
+      {(look.codes?.pairs || []).length > 0 && (
+        <div className="space-y-1" data-testid="rebrand-look-codes">
+          <label className="flex items-center gap-2 font-medium">
+            <input type="checkbox" checked={!!look.codes.on} onChange={(e) => set("codes", { on: e.target.checked })} />
+            Their codes become ours</label>
+          <p className="text-xs text-[var(--color-text-muted)]">Shade and product codes built on their initials.</p>
+          {look.codes.on && look.codes.pairs.map((c, i) => (
+            <div key={c.from} className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={c.on !== false} aria-label={`Change ${c.from}`}
+                     onChange={(e) => set("codes", { pairs: look.codes.pairs.map((x, k) => (k === i ? { ...x, on: e.target.checked } : x)) })} />
+              <span className="w-12 font-mono">{c.from}</span>→
+              <input className="w-20 px-1 py-0.5 rounded border border-[var(--color-border)] font-mono" value={c.to} maxLength={12}
+                     aria-label={`Our code for ${c.from}`}
+                     onChange={(e) => set("codes", { pairs: look.codes.pairs.map((x, k) => (k === i ? { ...x, to: e.target.value.replace(/[^A-Za-z0-9-]/g, "") } : x)) })} />
+              <span className="text-[var(--color-text-muted)]">{c.count}×</span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

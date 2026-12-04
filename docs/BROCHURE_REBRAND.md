@@ -47,6 +47,15 @@ catalogue.
    the photo they sit on: when the same photo comes in the partner's next
    brochure, the same cover is there already ("Seen before"; its fill is
    made again from that page).
+   **Found for you:** when the server has `ANTHROPIC_API_KEY` (as for reading
+   vendor documents, `docs/PO_READER.md`), the brochure's photos (up to 20,
+   ≥ 2 % of a page, those without a remembered cover) are shown to Claude at
+   upload, which marks their logo, their name (in any script, printed,
+   embossed or faint), QR codes and contacts inside them. Each becomes a cover
+   ("Found in the photo", healed, our logo on a logo or name, dark or white
+   by the photo under it) to check like any other. Without the key, nothing
+   leaves the server and covers are drawn by hand. A failing search never
+   stops the upload (`finder.error` is shown). `backend/brochure_finder.py`.
 4. **Our look** (beside every page): the brochure is given the look of the
    division's own catalogues (for MAP: Cimento, Marmarino, Oyester):
    - *Our cover* in place of theirs: one of the brochure's own photos, full
@@ -57,8 +66,15 @@ catalogue.
      cocoa, umber, charcoal, olive, taupe), a photo framed on it, and along
      the bottom our logo | a QR code to the website | the phone numbers (in a
      light tint of the colour), address and website (editable lines).
-   - *Our small logo at the top of the pages*: grey on light pages, white on
-     dark photos, only where nothing else is printed (per page on/off).
+   - *Our logo at the top of the pages*: grey on light pages, white on
+     dark photos, only where nothing else is printed (per page on/off), and
+     the *gold page tab* MAP's pages carry at the bottom outer edge (left on
+     left-hand pages).
+   - *Their codes become ours*: shade / product codes built on the partner's
+     initials ("ASL 01 + APC": Aarka SiLcol, Aarka Protective Coat) found
+     (2–4 capitals starting with a partner initial, before a number, "+" or
+     ":", at least twice) and given our first letter ("MSL 01 + MPC"); each
+     code can be turned off or renamed.
    Every logo of theirs gets ours, small ones too: a sideways icon on a spine
    gets a sideways logo, as long as room allows without touching text.
 5. **Make rebranded PDF**, then flip to *Rebranded* to check every page. The
@@ -91,6 +107,12 @@ the "Brochure rebrand" block in `server.py`:
   the same face from `backend/assets/fonts/brochure/` (Poppins, SIL OFL, the
   face Aarka uses), else Helvetica. A run taken out leaves its width behind,
   so the rest of the line doesn't move. Colour and opacity follow the run.
+- **Names in Hindi or Telugu** (`backend/brochure_scripts.py`): each word in
+  Devanagari or Telugu is read into its sound (आरका → vowel r k) and compared
+  with the partner's names read the same way (Aarka → vowel r k); a match is
+  replaced by our name and a "Paints" / "Formulations" written after it goes
+  with it. Text drawn without proper Unicode (some Indian-script fonts) can't
+  be read this way; the photo search and *Show all text* cover it.
 - **Logos** suggested: see-through pictures under 5 % of the page on the first
   and last page, small icons beside the partner's contacts, and anything
   remembered from their earlier brochures. Where a logo cluster is removed

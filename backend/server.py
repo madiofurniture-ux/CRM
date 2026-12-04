@@ -24683,16 +24683,32 @@ async def rebrand_read(division: str = Form("MAP"), terms: str = Form(""), repla
     await _purge_stale_rebrands(user)
     details, logos = await _rebrand_brand(division, user)
     settings = await _rebrand_settings(user)
+    import brochure_finder
+    shots = [] if brochure_finder.available() else None
     async with _REBRAND_TURN:
         try:
             plan = await asyncio.to_thread(brochure_rebrand.analyse, data, terms, replacement, details,
                                            settings.get("marks") or [], settings.get("covers") or [],
-                                           _logo_aspect(logos))
+                                           _logo_aspect(logos), True, shots)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         except Exception as e:
             logger.warning(f"Brochure read failed: {e}")
             raise HTTPException(status_code=400, detail="Couldn't read that PDF. Is it a finished, unlocked brochure?")
+    # Logos and names printed inside the photos (a bucket's label, a trowel), found by Claude when it is set up.
+    plan["finder"] = {"on": shots is not None, "found": 0, "photos": len(shots or [])}
+    if shots:
+        try:
+            marks = await brochure_finder.find(shots, plan["terms"], plan["replacement"])
+            found = brochure_finder.boxes(marks, shots)
+            plan["boxes"] = (plan.get("boxes") or []) + found[:max(0, brochure_rebrand.MAX_BOXES - len(plan.get("boxes") or []))]
+            plan["finder"]["found"] = len(found)
+        except po_reader.ReadError as e:
+            plan["finder"]["error"] = str(e)
+        except Exception as e:
+            logger.warning(f"Brochure photo search failed: {e}")
+            plan["finder"]["error"] = "The photo search didn't work this time; mark any logo in a photo by hand."
+    shots = None
     tid = tenancy.tenant_of(user) or "__no_tenant__"
     try:
         file_url = await asyncio.to_thread(storage.save, tid, "catalogue-rebrand",

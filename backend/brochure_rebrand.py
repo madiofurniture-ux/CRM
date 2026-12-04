@@ -45,6 +45,7 @@ import re
 from pathlib import Path
 from typing import Iterable, Optional
 
+import brochure_scripts
 from vendor_catalogue import (CITY_RE, EMAIL_RE, GSTIN_RE, PHONE_RE, URL_RE,
                               _is_contact_line, remove_terms)
 
@@ -541,8 +542,10 @@ def rewrite(text: str, terms: list, replacement: str) -> tuple[str, bool]:
     if replacement:
         # "MAP MAP" when both the brand and its maker were named side by side.
         text = re.sub(rf"\b({re.escape(replacement)})(\s+\1\b)+", r"\1", text)
+    # The same name in Hindi or Telugu ("आरका पेंट्स").
+    text = brochure_scripts.rewrite(text, terms, replacement)
     text = re.sub(r"[ \t]{2,}", " ", text)
-    return text, bool(original.strip()) and not re.search(r"[A-Za-z0-9]", text)
+    return text, bool(original.strip()) and not re.search(r"[^\W_]", text)
 
 
 def _city(address: str) -> str:
@@ -564,7 +567,7 @@ def _contact_run(text: str) -> bool:
 
 def analyse(data: bytes, terms, replacement: str = "", company: Optional[dict] = None,
             known_marks: Iterable[str] = (), covers: Iterable[dict] = (), logo_aspect: float = 3.0,
-            look: bool = True) -> dict:
+            look: bool = True, photo_sink: Optional[list] = None) -> dict:
     """What the brochure says and shows, with the suggested change for each
     part. Nothing is changed. `company` = {name, address, phone, email,
     website} for the contact block; `known_marks` = hashes of pictures taken
@@ -588,6 +591,10 @@ def analyse(data: bytes, terms, replacement: str = "", company: Optional[dict] =
     if look:
         import brochure_look
         plan["look"] = brochure_look.suggest(runs, images, sizes, plan, company or {}, _photo)
+    if photo_sink is not None:
+        # The photos to search for logos printed inside them (brochure_finder), less those already covered.
+        import brochure_finder
+        photo_sink.extend(brochure_finder.photos(images, sizes, _photo, {b["picture"] for b in plan["boxes"]}))
     return plan
 
 
@@ -898,9 +905,24 @@ def build(data: bytes, decisions: dict, logos: dict, title: str = "", known_term
     run_by = {f"{r['owner']}:{r['op']}": r for r in runs}
     for k, im in enumerate(images):
         im["id"] = f"i{k}"
-    want_runs = (decisions or {}).get("runs") or {}
+    want_runs = dict((decisions or {}).get("runs") or {})
     want_imgs = (decisions or {}).get("images") or {}
     report = {"replaced": 0, "removed": 0, "redrawn": 0, "pictures_out": 0, "links_out": 0, "boxes": 0}
+    look = (decisions or {}).get("look") if isinstance((decisions or {}).get("look"), dict) else {}
+    # The partner's codes (ASL 01 + APC) take ours, in whatever each line now says.
+    code_set = look.get("codes") if isinstance(look.get("codes"), dict) else {}
+    if code_set.get("on") and code_set.get("pairs"):
+        import brochure_look
+        pairs = [p for p in code_set["pairs"][:20] if isinstance(p, dict) and p.get("on", True)]
+        for rid, r in run_by.items():
+            want = want_runs.get(rid) if isinstance(want_runs.get(rid), dict) else {"action": "keep"}
+            if want.get("action") == "remove":
+                continue
+            base = str(want.get("text") or "") if want.get("action") == "replace" else r["text"]
+            new = brochure_look.apply_codes(base, pairs)
+            if new != base:
+                want_runs[rid] = {"action": "replace", "text": new}
+                report["codes"] = report.get("codes", 0) + 1
     edits: dict = {}            # owner key -> {op index: [new (operands, op) ...]}
     fallback: list = []         # text to draw in Helvetica: {page, x, y, size, text, color}
     for rid, want in want_runs.items():
@@ -1010,8 +1032,7 @@ def build(data: bytes, decisions: dict, logos: dict, title: str = "", known_term
             owner.obj.replace_contents(cs)
         else:
             owner.obj.set_data(cs.get_data())
-    # Our look: the small logo at the top of the inside pages.
-    look = (decisions or {}).get("look") if isinstance((decisions or {}).get("look"), dict) else {}
+    # Our look: the logo at the top of the inside pages.
     mk = look.get("marks") or {}
     if mk.get("on") and logos:
         if "grey" not in logos and logos.get("dark"):
@@ -1025,6 +1046,12 @@ def build(data: bytes, decisions: dict, logos: dict, title: str = "", known_term
     # Drawn on top: logos, cover boxes, text the font couldn't hold.
     for n, items in overlays.items():
         _overlay(writer.pages[n], sizes[n], items, logos)
+    # MAP's gold tab on every inside page.
+    if mk.get("on") and mk.get("tab", True) and len(sizes) > 2:
+        import brochure_look
+        for n in range(1, len(sizes) - 1):
+            brochure_look.page_tab(writer.pages[n], sizes[n], n)
+        report["page_tabs"] = len(sizes) - 2
     # Links to the partner's site / e-mail.
     if (decisions or {}).get("links", True):
         for page in writer.pages:
@@ -1535,7 +1562,7 @@ def still_mentions(pdf: bytes, terms: Iterable[str], own: Iterable[str] = ()) ->
             continue
         for line in text.splitlines():
             low = line.lower()
-            if any(w in low for w in words):
+            if any(w in low for w in words) or brochure_scripts.rewrite(line, terms, "\x00") != line:
                 out.append({"page": n, "text": line.strip()[:160]})
                 continue
             if mine and any(m in low for m in mine):
