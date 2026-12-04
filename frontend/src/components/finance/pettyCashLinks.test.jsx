@@ -4,8 +4,8 @@ import ExpensesCard from "./ExpensesCard";
 import QuickExpenseSheet from "./QuickExpenseSheet";
 import { periodRange } from "@/pages/Cashbook";
 import api from "@/lib/api";
+import { MemoryRouter } from "react-router-dom";
 
-jest.mock("react-router-dom", () => ({ Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a>, useSearchParams: () => [new URLSearchParams()] }), { virtual: true });
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), put: jest.fn(), post: jest.fn() }, formatApiError: (d) => (typeof d === "string" ? d : "") }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("@/lib/image", () => ({ shrinkImage: jest.fn(async () => "data:image/jpeg;base64,AA") }));
@@ -35,7 +35,7 @@ test("Expenses related list shows the deal's spends with totals and a link to th
   api.get.mockResolvedValue({ data: { count: 2, approved: 600, waiting: 250, rows: [
     { id: "e1", kind: "wallet", date: "2026-11-21", category: "Transport", note: "Lorry to site", amount: 600, status: "Approved", wallet_id: "w1", wallet: "Ravi float", by: "Ravi", has_receipt: true },
     { id: "MR1", kind: "request", date: "2026-11-22", category: "Labour", note: "Cleaning", amount: 250, status: "Pending review", request_no: "MR-1" }] } });
-  await mount(<ExpensesCard entity="project" id="P1" label="PM-101 · Anita" testid="x" />);
+  await mount(<MemoryRouter><ExpensesCard entity="project" id="P1" label="PM-101 · Anita" testid="x" /></MemoryRouter>);
   expect(api.get.mock.calls[0][0]).toBe("/records/project/P1/expenses?mask_other=false");
   const totals = document.querySelector("[data-testid=x-totals]").textContent;
   expect(totals).toContain("600");
@@ -48,7 +48,7 @@ test("Expenses related list shows the deal's spends with totals and a link to th
 
 test("without the wallets grant the card asks nothing of the server but still lets a spend be logged", async () => {
   mockView = false;
-  await mount(<ExpensesCard entity="quote" id="Q1" label="AF-2611-231" testid="x" />);
+  await mount(<MemoryRouter><ExpensesCard entity="quote" id="Q1" label="AF-2611-231" testid="x" /></MemoryRouter>);
   expect(api.get).not.toHaveBeenCalled();
   expect(document.querySelector("[data-testid=x-new]")).not.toBeNull();
 });
