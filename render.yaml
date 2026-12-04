@@ -65,6 +65,8 @@ services:
         sync: false
       - key: WHATSAPP_TENANT_ID      # this deployment's default tenant (Admin → WhatsApp Numbers adds others)
         sync: false
+      - key: WHATSAPP_WABA_ID        # WhatsApp Business Account ID: read / add template messages (docs/WHATSAPP.md)
+        sync: false
 
   # Separate service, separate database — server.py refuses to boot if
   # APP_ENV=staging but DB_NAME doesn't contain "staging", so this can never
@@ -105,4 +107,6 @@ services:
       - key: WHATSAPP_APP_SECRET
         sync: false
       - key: WHATSAPP_TENANT_ID
+        sync: false
+      - key: WHATSAPP_WABA_ID
         sync: false

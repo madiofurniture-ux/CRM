@@ -26,7 +26,7 @@ export const ITEM_FLAG = {
 // `ids` fixes the order inside a section (most used first). Every page is in exactly one section.
 export const SECTIONS = [
   { id: "today", label: "My Day", ids: ["dashboard", "daily-planner", "start-here", "approvals"] },
-  { id: "sell", label: "Sales", ids: ["leads", "store-walk", "quotes", "quote-followups", "visitors", "calls", "whatsapp",
+  { id: "sell", label: "Sales", ids: ["leads", "store-walk", "quotes", "quote-followups", "visitors", "calls", "whatsapp", "whatsapp-campaigns",
     "contacts", "customers", "architects", "pipeline", "quote-builder"] },
   { id: "orders", label: "Orders & Delivery", ids: ["sales", "delivery-challans", "projects", "dwsurvey", "service",
     "procurement", "manufacturer-orders"] },

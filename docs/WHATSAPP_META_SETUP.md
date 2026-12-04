@@ -51,6 +51,7 @@ On the production service (`madio-crm-api`) → Environment, add:
 | `WHATSAPP_APP_SECRET` | the App Secret from step 2 |
 | `WHATSAPP_VERIFY_TOKEN` | any phrase you make up, e.g. `madio-wa-2026` |
 | `WHATSAPP_TENANT_ID` | MADIO's company id (Admin → Business Settings shows it) |
+| `WHATSAPP_WABA_ID` | the WhatsApp Business Account ID (WhatsApp Manager → Account tools, or the app's API Setup page) |
 
 Save; Render restarts the service. Try it on staging (`madio-crm-api-staging`) first with Meta's test number.
 
@@ -80,8 +81,11 @@ Messages the business starts (a template message: a reminder, an offer) are char
 most, utility (order and payment updates) much less. Rates change; check Meta's current rate card for India in
 WhatsApp Manager before turning on anything automatic.
 
-## What comes next in the CRM
+## Templates and broadcasts
 
-Approved **template messages** are what let the CRM write first, or after 24 hours of silence (payment reminders,
-quotation follow-ups sent automatically). They need the steps above done first, because each template is approved by
-Meta on this account. That is the next piece to build once the Inbox is live.
+With `WHATSAPP_WABA_ID` set, an administrator opens **WhatsApp Campaigns → Templates**, presses **Read from Meta** to
+bring in templates already made in WhatsApp Manager, or **New template** to send one for approval (usually minutes).
+Press Read from Meta again to see Meta's answer. Approved templates can then be sent from the Inbox (Template button)
+and in broadcasts. Start broadcasts small: Meta limits how many new people a number can message a day (it rises as
+the number keeps a good quality rating), and many STOP replies or blocks lower it. Only message people who agreed to
+hear from MADIO.

@@ -25392,18 +25392,34 @@ async def whatsapp_webhook_receive(request: Request):
                 except DuplicateKeyError:
                     continue      # a redelivery of a message already on file — not an error, and not a second unread
                 summary = text or (f"📎 {doc['media_type']}" if doc["media_type"] else "")
+                conv_set = {"last_message_at": doc["created_at"], "last_message_text": summary,
+                            "last_inbound_at": doc["created_at"]}
+                ad = wab.ad_source(msg)
+                if ad:
+                    # A click-to-WhatsApp ad (or a post's WhatsApp button): kept on the message, and on the
+                    # conversation and its walk-in the first time, so the lead made from it says where it came from.
+                    await db.whatsapp_messages.update_one({"id": doc["id"], "tenant_id": tenant_id}, {"$set": {"referral": ad}})
+                    if not conversation.get("ad_source"):
+                        conv_set["ad_source"] = ad
+                        if conversation.get("visitor_id"):
+                            await db.visitors.update_one(
+                                tenancy.scope({"id": conversation["visitor_id"]}, "visitors", _whatsapp_system_user(tenant_id)),
+                                {"$set": {"ad_source": ad, "remarks": wab.ad_label(ad)}})
                 await db.whatsapp_conversations.update_one(
                     {"id": conversation["id"], "tenant_id": tenant_id},
-                    {"$set": {"last_message_at": doc["created_at"], "last_message_text": summary},
-                     "$inc": {"unread_count": 1}})
+                    {"$set": conv_set, "$inc": {"unread_count": 1}})
                 if doc["media_id"]:
                     _whatsapp_keep_media_later(tenant_id, doc["id"])
+                inbound_count = await db.whatsapp_messages.count_documents(
+                    {"tenant_id": tenant_id, "conversation_id": conversation["id"], "direction": "inbound"})
+                await _wa_after_inbound(tenant_id, conversation, doc, inbound_count == 1)
             for st in value.get("statuses", []):
                 wa_id = st.get("id", "")
                 new_status = st.get("status", "")
                 if wa_id and new_status:
                     await db.whatsapp_messages.update_one(
                         {"tenant_id": tenant_id, "wa_message_id": wa_id}, {"$set": {"status": new_status}})
+                    await _wa_apply_status(tenant_id, st)
     return {"ok": True}
 
 
@@ -25447,9 +25463,11 @@ async def _whatsapp_conversation_or_404(conv_id: str, user: dict) -> dict:
 
 @api.get("/whatsapp/conversations")
 async def list_whatsapp_conversations(status: str = "", assigned_to: str = "", division: str = "",
-                                      search: str = "", user: dict = Depends(get_current_user)):
+                                      search: str = "", tag: str = "", user: dict = Depends(get_current_user)):
     await _require_permission("whatsapp", "view", user)
     q: dict = {}
+    if tag:
+        q["tags"] = tag
     if status:
         q["status"] = status
     if assigned_to:
@@ -25461,7 +25479,7 @@ async def list_whatsapp_conversations(status: str = "", assigned_to: str = "", d
                     {"phone": {"$regex": re.escape(search)}}]
     rows = await db.whatsapp_conversations.find(tenancy.scope(q, "whatsapp_conversations", user), {"_id": 0}) \
         .sort("last_message_at", -1).to_list(500)
-    return rows
+    return [{**r, "window_open": wab.window_open(r.get("last_inbound_at"))} for r in rows]
 
 
 @api.get("/whatsapp/conversations/{conv_id}")
@@ -25477,6 +25495,8 @@ async def get_whatsapp_conversation(conv_id: str, user: dict = Depends(get_curre
         await db.whatsapp_conversations.update_one(
             tenancy.scope({"id": conv_id}, "whatsapp_conversations", user), {"$set": {"unread_count": 0}})
         conv["unread_count"] = 0
+    conv = {**conv, **_wa_conv_window(conv, messages),
+            "opted_out": await _wa_opted_out(conv["phone"], user, code=""), "ad_label": wab.ad_label(conv.get("ad_source") or {})}
     return {"conversation": conv, "messages": [_whatsapp_message_view(m) for m in messages]}
 
 
@@ -25486,6 +25506,8 @@ async def update_whatsapp_conversation(conv_id: str, payload: WhatsAppConversati
     await _require_permission("whatsapp", "edit", user)
     await _whatsapp_conversation_or_404(conv_id, user)
     patch = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    if "tags" in patch:
+        patch["tags"] = wab.clean_tags(patch["tags"])
     if "status" in patch and patch["status"] not in WHATSAPP_CONVERSATION_STATUSES:
         raise HTTPException(status_code=400, detail="status must be open, pending or resolved")
     if patch:
@@ -25808,6 +25830,9 @@ async def _lead_from_whatsapp(conv: dict, name: str, user: dict) -> dict:
         "divisions": [conv["division"]] if conv.get("division") else [],
         "division": conv.get("division", ""),
     }
+    if conv.get("ad_source"):
+        lead["ad_source"] = conv["ad_source"]
+        lead["remarks"] = wab.ad_label(conv["ad_source"])
     await _link("leads", lead, user)
     stamp_fy(lead, "leads")
     tenancy.stamp(lead, "leads", user)
@@ -25843,6 +25868,11 @@ async def whatsapp_conversation_to_lead(conv_id: str, payload: WhatsAppConvertTo
                 # The webhook could only call them "WhatsApp 1234": the name a person types is the real one.
                 await db.visitors.update_one(visitor_q, {"$set": {"name": name, "updated_at": now_iso()}})
             lead = await visitor_to_lead(visitor["id"], user)
+            if conv.get("ad_source") and not lead.get("ad_source"):
+                # The walk-in carries its ad as a remark (lead_fields copies it); the lead also keeps the ad itself.
+                await db.leads.update_one(tenancy.scope({"id": lead["id"]}, "leads", user),
+                                          {"$set": {"ad_source": conv["ad_source"]}})
+                lead["ad_source"] = conv["ad_source"]
         else:
             lead = await _lead_from_whatsapp(conv, name, user)
         await record_activity("whatsapp_conversation", conv_id, "convert", user,
@@ -26178,6 +26208,654 @@ async def public_quote_pdf(token: str, download: bool = False):
         await db.quotes.update_one(tenancy.scope({"id": quote["id"]}, "quotes", viewer), {"$push": {"log": entry}})
     await db.quote_shares.update_one(owned, update)
     return resp
+
+
+# ═════════════ WhatsApp campaigns: templates, broadcasts, auto-replies, opt-out (wa_business.py) ═════════════
+# docs/WHATSAPP.md "Templates, broadcasts and auto-replies". Everything here goes out over Meta's Cloud API (the
+# deployment's WHATSAPP_TOKEN / WHATSAPP_PHONE_ID; templates also need WHATSAPP_WABA_ID). Grants: seeing it is the
+# whatsapp view grant; sending a template in a conversation is whatsapp create; broadcasts and opt-out changes are
+# whatsapp edit; submitting / syncing templates and the auto-replies are admin.
+import wa_business as wab
+
+_WA_BROADCAST_RUNS: set = set()          # broadcast ids being sent by this server right now
+_WA_BROADCAST_TASKS: set = set()         # their tasks (kept so they aren't garbage-collected)
+WA_BROADCAST_REPLY_DAYS = 7              # a reply within this many days of a broadcast counts as a reply to it
+
+
+async def _wa_setting(key: str, user: dict) -> dict:
+    return await db.settings.find_one(tenancy.scope({"key": key}, "settings", user), {"_id": 0}) or {}
+
+
+async def _wa_save_setting(key: str, doc: dict, user: dict) -> None:
+    await db.settings.update_one(tenancy.scope({"key": key}, "settings", user),
+                                 {"$set": tenancy.stamp({"key": key, **doc, "updated_at": now_iso(),
+                                                         "updated_by": user.get("name", "")}, "settings", user)},
+                                 upsert=True)
+
+
+async def _wa_opted_out(phone: str, user: dict, code: str = "+91") -> bool:
+    key = wab.phone_key(phone, code)
+    return bool(key) and bool(await db.whatsapp_optouts.find_one(
+        tenancy.scope({"phone": key}, "whatsapp_optouts", user), {"_id": 1}))
+
+
+async def _wa_set_optout(phone: str, user: dict, *, out: bool, source: str, reason: str = "", code: str = "+91") -> str:
+    """Opt a number out (or back in). Returns its key, "" when the number isn't usable."""
+    key = wab.phone_key(phone, code)
+    if not key:
+        return ""
+    owned = tenancy.scope({"phone": key}, "whatsapp_optouts", user)
+    if out:
+        doc = tenancy.stamp({"phone": key, "source": source, "reason": reason[:200], "created_at": now_iso(),
+                             "by_user": user.get("name", "")}, "whatsapp_optouts", user)
+        existing = await db.whatsapp_optouts.find_one(owned, {"_id": 0, "id": 1})
+        await db.whatsapp_optouts.update_one(owned, {"$set": doc, "$setOnInsert": {"id": new_id()}}, upsert=True)
+        if not existing:
+            await record_activity("whatsapp_optout", key, "opt_out", user, note=f"{source}: {reason}"[:300])
+    else:
+        if (await db.whatsapp_optouts.delete_one(owned)).deleted_count:
+            await record_activity("whatsapp_optout", key, "opt_in", user, note=source)
+    await db.whatsapp_conversations.update_many(
+        tenancy.scope({"phone": {"$in": list({key, key[2:] if key.startswith("91") else key})}},
+                      "whatsapp_conversations", user), {"$set": {"opted_out": bool(out)}})
+    return key
+
+
+def _wa_conv_window(conv: dict, messages: Optional[list] = None) -> dict:
+    last = conv.get("last_inbound_at") or ""
+    if not last and messages is not None:
+        last = next((m.get("created_at", "") for m in reversed(messages) if m.get("direction") == "inbound"), "")
+    return {"window_open": wab.window_open(last), "window_closes_at": wab.window_closes_at(last),
+            "last_inbound_at": last}
+
+
+async def _wa_record_outbound(phone: str, text: str, meta: dict, user: dict, *, conv_id: str = "", by: str = "",
+                              extra: Optional[dict] = None) -> dict:
+    """The CRM's copy of a message that left (a template, a broadcast, an auto-reply), on its conversation when
+    there is one. Never opens a conversation: a broadcast to someone who never wrote isn't one."""
+    if not conv_id:
+        conv = await db.whatsapp_conversations.find_one(
+            tenancy.scope({"phone": {"$in": list({phone, phone[2:] if len(phone) == 12 and phone.startswith("91") else phone})}},
+                          "whatsapp_conversations", user), {"_id": 0, "id": 1})
+        conv_id = (conv or {}).get("id", "")
+    doc = {"id": new_id(), "phone": phone, "direction": "outbound", "conversation_id": conv_id, "text": text,
+           "wa_message_id": meta.get("wa_message_id", ""), "status": "sent", "created_at": now_iso(),
+           "by_user": by or user.get("name", ""), **(extra or {})}
+    tenancy.stamp(doc, "whatsapp_messages", user)
+    await db.whatsapp_messages.insert_one(dict(doc))
+    if conv_id:
+        await db.whatsapp_conversations.update_one(
+            tenancy.scope({"id": conv_id}, "whatsapp_conversations", user),
+            {"$set": {"last_message_at": doc["created_at"], "last_message_text": text[:200]}})
+    doc.pop("_id", None)
+    return doc
+
+
+# ---------- Meta template messages ----------
+
+async def _wa_template_or_404(template_id: str, user: dict) -> dict:
+    row = await db.whatsapp_wa_templates.find_one(tenancy.scope({"id": template_id}, "whatsapp_wa_templates", user),
+                                                  {"_id": 0})
+    if not row:
+        raise HTTPException(status_code=404, detail="Template not found")
+    return row
+
+
+@api.get("/whatsapp/wa-templates")
+async def whatsapp_wa_templates(user: dict = Depends(get_current_user)):
+    """The company's WhatsApp template messages (as last read from Meta, plus any submitted from here)."""
+    await _require_permission("whatsapp", "view", user)
+    rows = await db.whatsapp_wa_templates.find(tenancy.scope({}, "whatsapp_wa_templates", user), {"_id": 0}) \
+        .sort("name", 1).to_list(1000)
+    return {"templates": rows, "connected": notif.whatsapp_connected(), "can_manage": bool(notif.waba_id()),
+            "languages": wab.LANGUAGES, "categories": list(wab.CATEGORIES), "sources": wab.PARAM_SOURCES}
+
+
+@api.post("/whatsapp/wa-templates/sync")
+async def whatsapp_wa_templates_sync(user: dict = Depends(require_admin)):
+    """Read every template from Meta: new ones added, statuses (approved / rejected / paused) brought up to date.
+    One Meta no longer has stays listed as Deleted, so a broadcast that used it still shows what it sent."""
+    rows, error = await asyncio.to_thread(notif.list_templates)
+    if error and not rows:
+        raise HTTPException(status_code=502, detail=error)
+    seen = set()
+    for raw in rows:
+        t = wab.from_meta(raw)
+        if not t["name"]:
+            continue
+        seen.add((t["name"], t["language"]))
+        owned = tenancy.scope({"name": t["name"], "language": t["language"]}, "whatsapp_wa_templates", user)
+        await db.whatsapp_wa_templates.update_one(
+            owned, {"$set": tenancy.stamp({**t, "synced_at": now_iso()}, "whatsapp_wa_templates", user),
+                    "$setOnInsert": {"id": new_id(), "created_at": now_iso()}}, upsert=True)
+    for old in await db.whatsapp_wa_templates.find(tenancy.scope({}, "whatsapp_wa_templates", user),
+                                                   {"_id": 0, "id": 1, "name": 1, "language": 1, "status": 1}).to_list(1000):
+        if (old["name"], old.get("language")) not in seen and old.get("status") not in ("PENDING",):
+            await db.whatsapp_wa_templates.update_one(
+                tenancy.scope({"id": old["id"]}, "whatsapp_wa_templates", user), {"$set": {"status": "DELETED"}})
+    await record_activity("whatsapp_template", "all", "sync", user, note=f"{len(seen)} templates read from Meta")
+    return {**(await whatsapp_wa_templates(user)), "read": len(seen), "warning": error}
+
+
+@api.post("/whatsapp/wa-templates")
+async def whatsapp_wa_template_create(payload: dict, user: dict = Depends(require_admin)):
+    """Submit a new template to Meta for approval. It is usable once Meta approves it (usually minutes, at most a
+    day); "Read from Meta" brings the answer in."""
+    try:
+        t = wab.check_new_template(payload or {})
+    except wab.WaError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if await db.whatsapp_wa_templates.find_one(
+            tenancy.scope({"name": t["name"], "language": t["language"]}, "whatsapp_wa_templates", user), {"_id": 1}):
+        raise HTTPException(status_code=409, detail="A template with this name and language already exists. Pick another name.")
+    made, error = await asyncio.to_thread(notif.create_template, wab.meta_payload(t))
+    if error:
+        raise HTTPException(status_code=502, detail=f"Meta didn't accept it: {error}")
+    doc = {"id": new_id(), "meta_id": str(made.get("id") or ""), "name": t["name"], "language": t["language"],
+           "category": str(made.get("category") or t["category"]).upper(),
+           "status": str(made.get("status") or "PENDING").upper(), "rejected_reason": "",
+           "header_format": "TEXT" if t["header_text"] else "", "header_text": t["header_text"], "body": t["body"],
+           "footer": t["footer"], "params": t["params"], "header_params": 0, "examples": t["examples"],
+           "buttons": [{"type": "QUICK_REPLY", "text": q, "url": ""} for q in t["quick_replies"]]
+           + ([{"type": "URL", "text": t["url_text"], "url": t["url"]}] if t["url"] else []),
+           "created_at": now_iso(), "created_by": user.get("name", "")}
+    tenancy.stamp(doc, "whatsapp_wa_templates", user)
+    await db.whatsapp_wa_templates.insert_one(dict(doc))
+    doc.pop("_id", None)
+    await record_activity("whatsapp_template", doc["id"], "create", user, note=t["name"])
+    return doc
+
+
+async def _wa_send_template(phone: str, tpl: dict, values: list, user: dict, *, conv_id: str = "", by: str = "",
+                            extra: Optional[dict] = None) -> tuple:
+    """Send one template message; (status, error, message doc or None)."""
+    meta: dict = {}
+    status, error = await asyncio.to_thread(notif.send_template, phone, wab.template_message(tpl, values), meta)
+    if status != "Sent":
+        return status, error, None
+    doc = await _wa_record_outbound(wab.phone_key(phone) or phone, wab.template_text(tpl, values), meta, user,
+                                    conv_id=conv_id, by=by,
+                                    extra={"template_id": tpl["id"], "template_name": tpl["name"], **(extra or {})})
+    return status, "", doc
+
+
+class WhatsAppTemplateSend(BaseModel):
+    template_id: str = Field(min_length=1, max_length=60)
+    values: list = Field(default_factory=list, max_length=20)
+
+
+@api.post("/whatsapp/conversations/{conv_id}/template")
+async def whatsapp_conversation_template(conv_id: str, payload: WhatsAppTemplateSend,
+                                         user: dict = Depends(get_current_user)):
+    """Send an approved template message into a conversation: the way to write first, or after the 24 hours in
+    which a free-form reply is allowed. A Marketing template is never sent to someone who replied STOP."""
+    await _require_permission("whatsapp", "create", user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    tpl = await _wa_template_or_404(payload.template_id, user)
+    if not wab.usable(tpl):
+        raise HTTPException(status_code=400, detail="Meta hasn't approved this template yet.")
+    if tpl.get("category") == "MARKETING" and await _wa_opted_out(conv["phone"], user):
+        raise HTTPException(status_code=400, detail="They asked not to get offers (STOP). Only a Utility template can go to them.")
+    try:
+        values = wab.fill_params(tpl, payload.values)
+    except wab.WaError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    status, error, doc = await _wa_send_template(conv["phone"], tpl, values, user, conv_id=conv_id)
+    if not doc:
+        raise HTTPException(status_code=502, detail=error or "WhatsApp didn't send it")
+    await record_activity("whatsapp_conversation", conv_id, "template", user, note=tpl["name"])
+    return doc
+
+
+# ---------- opt-out ----------
+
+class WhatsAppOptOut(BaseModel):
+    phone: str = Field(min_length=6, max_length=20)
+    phone_country_code: str = Field("+91", max_length=6)
+    reason: str = Field("", max_length=200)
+
+
+@api.get("/whatsapp/optouts")
+async def whatsapp_optouts(user: dict = Depends(get_current_user)):
+    await _require_permission("whatsapp", "view", user)
+    return await db.whatsapp_optouts.find(tenancy.scope({}, "whatsapp_optouts", user), {"_id": 0}) \
+        .sort("created_at", -1).to_list(5000)
+
+
+@api.post("/whatsapp/optouts")
+async def whatsapp_optout_add(payload: WhatsAppOptOut, user: dict = Depends(get_current_user)):
+    """Stop offers to a number (they asked on the phone, in the showroom, …). Broadcasts and Marketing templates
+    leave it out until it is opted back in."""
+    await _require_permission("whatsapp", "edit", user)
+    key = await _wa_set_optout(payload.phone, user, out=True, source="Staff", reason=payload.reason,
+                               code=payload.phone_country_code)
+    if not key:
+        raise HTTPException(status_code=400, detail="That isn't a WhatsApp number we can use")
+    return {"phone": key, "opted_out": True}
+
+
+@api.delete("/whatsapp/optouts/{phone}")
+async def whatsapp_optout_remove(phone: str, user: dict = Depends(get_current_user)):
+    await _require_permission("whatsapp", "edit", user)
+    key = await _wa_set_optout(phone, user, out=False, source="Staff", code="")
+    if not key:
+        raise HTTPException(status_code=400, detail="That isn't a WhatsApp number we can use")
+    return {"phone": key, "opted_out": False}
+
+
+# ---------- auto-replies ----------
+
+@api.get("/whatsapp/auto-replies")
+async def whatsapp_auto_replies(user: dict = Depends(get_current_user)):
+    await _require_permission("whatsapp", "view", user)
+    row = await _wa_setting("whatsapp_auto_replies", user)
+    return {"enabled": bool(row.get("enabled")), "rules": row.get("rules") or [],
+            "hours": wab.clean_hours(row.get("hours")), "optout_reply": row.get("optout_reply", True) is not False,
+            "connected": notif.whatsapp_connected()}
+
+
+@api.put("/whatsapp/auto-replies")
+async def whatsapp_auto_replies_save(payload: dict, user: dict = Depends(require_admin)):
+    p = payload or {}
+    try:
+        rules = wab.clean_rules(p.get("rules") or [])
+    except wab.WaError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    doc = {"enabled": bool(p.get("enabled")), "rules": rules, "hours": wab.clean_hours(p.get("hours")),
+           "optout_reply": p.get("optout_reply", True) is not False}
+    await _wa_save_setting("whatsapp_auto_replies", doc, user)
+    await record_activity("whatsapp_auto_replies", "settings", "update", user, note=f"{len(rules)} auto-replies")
+    return await whatsapp_auto_replies(user)
+
+
+async def _wa_after_inbound(tenant_id: str, conv: dict, msg: dict, first_message: bool) -> None:
+    """What the CRM does on its own after a customer's message: STOP / START, a reply to a broadcast, then the
+    company's auto-replies (welcome, keyword, away). Never raises: Meta's delivery must not fail because of it."""
+    try:
+        sys_user = _whatsapp_system_user(tenant_id)
+        text = msg.get("text", "")
+        key = wab.phone_key(conv["phone"])
+        # A reply to a broadcast sent in the last week.
+        if key:
+            since = (wab.now_utc() - wab.timedelta(days=WA_BROADCAST_REPLY_DAYS)).isoformat()
+            await db.whatsapp_broadcast_recipients.update_many(
+                tenancy.scope({"wa": key, "sent_at": {"$gte": since}, "status": {"$in": ["sent", "delivered", "read"]}},
+                              "whatsapp_broadcast_recipients", sys_user),
+                {"$set": {"status": "replied", "replied_at": now_iso()}})
+        settings_row = await _wa_setting("whatsapp_auto_replies", sys_user)
+        values = {"first_name": wac.first_name(conv.get("contact_name") if not str(conv.get("contact_name", "")).startswith(("WhatsApp ", conv["phone"])) else ""),
+                  "company": await _wa_brand(sys_user, conv.get("division")), "group": await _wa_company_name(sys_user)}
+        word = wab.opt_keyword(text)
+        if word:
+            await _wa_set_optout(conv["phone"], sys_user, out=word == "out", source="Customer replied " + text.strip()[:20],
+                                 code="")
+            if settings_row.get("optout_reply", True) is not False and notif.whatsapp_connected():
+                who = values["company"] or "us"
+                reply = (f"You won't get offers from {who} on WhatsApp any more. Reply START to get them again."
+                         if word == "out" else f"Welcome back. You'll get offers from {who} on WhatsApp again.")
+                meta: dict = {}
+                status, _ = await asyncio.to_thread(notif._send_whatsapp, conv["phone"], reply, meta)
+                if status == "Sent":
+                    await _wa_record_outbound(conv["phone"], reply, meta, sys_user, conv_id=conv["id"], by="Auto-reply")
+            return
+        if not settings_row.get("enabled"):
+            return
+        rules = settings_row.get("rules") or []
+        fresh = await db.whatsapp_conversations.find_one(
+            tenancy.scope({"id": conv["id"]}, "whatsapp_conversations", sys_user), {"_id": 0}) or conv
+        picked = wab.pick_rules(rules, text, first_message=first_message,
+                                open_now=wab.within_hours(settings_row.get("hours")), fired=fresh.get("auto_fired") or {})
+        patch: dict = {}
+        tags = list(fresh.get("tags") or [])
+        for rule in picked:
+            patch[f"auto_fired.{rule['id']}"] = now_iso()
+            if rule.get("assign_to") and not fresh.get("assigned_to") and not patch.get("assigned_to"):
+                patch["assigned_to"] = rule["assign_to"]
+            if rule.get("tag") and rule["tag"] not in tags:
+                tags.append(rule["tag"])
+            reply = wab.fill_reply(rule.get("reply") or "", values)
+            if reply and notif.whatsapp_connected():
+                meta = {}
+                status, _ = await asyncio.to_thread(notif._send_whatsapp, conv["phone"], reply, meta)
+                if status == "Sent":
+                    await _wa_record_outbound(conv["phone"], reply, meta, sys_user, conv_id=conv["id"], by="Auto-reply",
+                                              extra={"auto_rule": rule["id"]})
+        if tags != list(fresh.get("tags") or []):
+            patch["tags"] = wab.clean_tags(tags)
+        if patch:
+            await db.whatsapp_conversations.update_one(
+                tenancy.scope({"id": conv["id"]}, "whatsapp_conversations", sys_user), {"$set": patch})
+    except Exception:
+        logger.exception("WhatsApp after-message steps failed")
+
+
+async def _wa_apply_status(tenant_id: str, status: dict) -> None:
+    """A delivery / read / failed report from Meta on a broadcast recipient."""
+    wa_id, new = status.get("id", ""), status.get("status", "")
+    if not wa_id or not new:
+        return
+    sys_user = _whatsapp_system_user(tenant_id)
+    owned = tenancy.scope({"wa_message_id": wa_id}, "whatsapp_broadcast_recipients", sys_user)
+    row = await db.whatsapp_broadcast_recipients.find_one(owned, {"_id": 0, "status": 1})
+    if not row:
+        return
+    nxt = wab.next_state(row.get("status"), new)
+    if nxt == row.get("status"):
+        return
+    patch = {"status": nxt, f"{nxt}_at": now_iso()}
+    if nxt == "failed":
+        err = (status.get("errors") or [{}])[0]
+        patch["error"] = str(err.get("title") or err.get("message") or "")[:200]
+    await db.whatsapp_broadcast_recipients.update_one(owned, {"$set": patch})
+
+
+# ---------- broadcasts ----------
+
+class WhatsAppAudience(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    source: str = Field("leads", pattern="^(leads|customers|conversations|numbers|broadcast)$")
+    division: str = Field("", max_length=60)
+    stages: list = Field(default_factory=list, max_length=40)
+    lead_source: str = Field("", max_length=80)
+    assigned_to: str = Field("", max_length=80)
+    tag: str = Field("", max_length=30)
+    status: str = Field("", max_length=20)
+    date_from: str = Field("", max_length=10)
+    date_to: str = Field("", max_length=10)
+    numbers: str = Field("", max_length=200_000)
+    broadcast_id: str = Field("", max_length=60)
+    who: str = Field("", max_length=20)
+
+
+async def _wa_audience(a: WhatsAppAudience, user: dict) -> list:
+    """The people an audience describes, each {name, phone, phone_country_code, ref_type, ref_id, division, staff},
+    only from records the caller may see (their Role's scope and divisions)."""
+    people: list = []
+    if a.source == "leads":
+        roles = await _require_permission("leads", "view", user)
+        q: dict = {}
+        if a.division:
+            q["$or"] = [{"division": a.division}, {"divisions": a.division}]
+        if a.stages:
+            q["stage"] = {"$in": [str(s) for s in a.stages]}
+        if a.lead_source:
+            q["source"] = a.lead_source
+        if a.assigned_to:
+            q["assigned_to"] = a.assigned_to
+        if a.date_from or a.date_to:
+            q["date"] = {**({"$gte": a.date_from} if a.date_from else {}), **({"$lte": a.date_to} if a.date_to else {})}
+        query = await _in_scope(tenancy.scope(q, "leads", user), user, roles, "leads", "assigned_to")
+        rows = await db.leads.find(query, {"_id": 0, "id": 1, "name": 1, "phone": 1, "whatsapp": 1,
+                                           "phone_country_code": 1, "division": 1, "assigned_to": 1}) \
+            .sort(lc.list_order("leads")).to_list(wab.MAX_RECIPIENTS * 2)
+        people = [{"name": r.get("name", ""), **wac.phone_parts(r), "ref_type": "lead", "ref_id": r["id"],
+                   "division": r.get("division", ""), "staff": r.get("assigned_to", "")} for r in rows]
+    elif a.source == "customers":
+        await _require_permission("customers", "view", user)
+        q = {"division": a.division} if a.division else {}
+        rows = await db.customers.find(tenancy.scope(q, "customers", user),
+                                       {"_id": 0, "id": 1, "name": 1, "phone": 1, "phone_country_code": 1,
+                                        "division": 1}).to_list(wab.MAX_RECIPIENTS * 2)
+        people = [{"name": r.get("name", ""), "phone": r.get("phone", ""),
+                   "phone_country_code": r.get("phone_country_code") or "+91", "ref_type": "customer",
+                   "ref_id": r["id"], "division": r.get("division", ""), "staff": ""} for r in rows]
+    elif a.source == "conversations":
+        await _require_permission("whatsapp", "view", user)
+        q = {}
+        if a.status:
+            q["status"] = a.status
+        if a.tag:
+            q["tags"] = a.tag
+        if a.assigned_to:
+            q["assigned_to"] = a.assigned_to
+        if a.division:
+            q["division"] = a.division
+        rows = await db.whatsapp_conversations.find(tenancy.scope(q, "whatsapp_conversations", user), {"_id": 0}) \
+            .sort("last_message_at", -1).to_list(wab.MAX_RECIPIENTS * 2)
+        people = [{"name": "" if str(r.get("contact_name", "")).startswith(("WhatsApp ", r["phone"])) else r.get("contact_name", ""),
+                   "phone": r["phone"], "phone_country_code": "", "ref_type": "lead" if r.get("lead_id") else
+                   ("customer" if r.get("customer_id") else ""), "ref_id": r.get("lead_id") or r.get("customer_id") or "",
+                   "division": r.get("division", ""), "staff": r.get("assigned_to", "")} for r in rows]
+    elif a.source == "numbers":
+        await _require_permission("whatsapp", "view", user)
+        people = [{**p, "ref_type": "", "ref_id": "", "division": a.division, "staff": ""}
+                  for p in wab.parse_numbers(a.numbers)]
+    else:
+        await _require_permission("whatsapp", "view", user)
+        await _wa_broadcast_or_404(a.broadcast_id, user)
+        rows = await db.whatsapp_broadcast_recipients.find(
+            tenancy.scope({"broadcast_id": a.broadcast_id}, "whatsapp_broadcast_recipients", user), {"_id": 0}).to_list(20000)
+        try:
+            people = wab.retarget(rows, a.who)
+        except wab.WaError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    for p in people:
+        if p.get("staff") and not p.get("staff_name"):
+            p["staff_name"] = p["staff"]
+    return people
+
+
+async def _wa_optout_keys(user: dict) -> list:
+    return [r["phone"] for r in await db.whatsapp_optouts.find(
+        tenancy.scope({}, "whatsapp_optouts", user), {"_id": 0, "phone": 1}).to_list(50000)]
+
+
+@api.post("/whatsapp/broadcasts/audience")
+async def whatsapp_broadcast_audience(payload: WhatsAppAudience, user: dict = Depends(get_current_user)):
+    """How many people an audience reaches, and why the others are left out (no usable number, the same number
+    twice, opted out). Nothing is sent."""
+    people = await _wa_audience(payload, user)
+    picked = wab.recipients(people, await _wa_optout_keys(user))
+    return {"count": len(picked["send"]), "skipped": picked["skipped"], "found": len(people),
+            "too_many": len(picked["send"]) > wab.MAX_RECIPIENTS, "max": wab.MAX_RECIPIENTS,
+            "sample": [{"name": p.get("name", ""), "phone": "+" + p["wa"], "ref_type": p.get("ref_type", "")}
+                       for p in picked["send"][:8]]}
+
+
+class WhatsAppBroadcastCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    template_id: str = Field(min_length=1, max_length=60)
+    mapping: list = Field(default_factory=list, max_length=20)
+    audience: WhatsAppAudience
+    send_at: str = Field("", max_length=40)          # blank = now; else an ISO time (UTC or with offset)
+
+
+async def _wa_broadcast_or_404(broadcast_id: str, user: dict) -> dict:
+    row = await db.whatsapp_broadcasts.find_one(tenancy.scope({"id": broadcast_id}, "whatsapp_broadcasts", user), {"_id": 0})
+    if not row:
+        raise HTTPException(status_code=404, detail="Broadcast not found")
+    return row
+
+
+async def _wa_broadcast_stats(broadcast_id: str, user: dict) -> dict:
+    rows = await db.whatsapp_broadcast_recipients.find(
+        tenancy.scope({"broadcast_id": broadcast_id}, "whatsapp_broadcast_recipients", user),
+        {"_id": 0, "status": 1}).to_list(20000)
+    return wab.stats(rows)
+
+
+@api.post("/whatsapp/broadcasts")
+async def whatsapp_broadcast_create(payload: WhatsAppBroadcastCreate, user: dict = Depends(get_current_user)):
+    """A broadcast: one approved template to everyone in an audience, now or at a set time. Each person's fields
+    are filled from their own record; opted-out numbers are left out (checked again just before each send)."""
+    await _require_permission("whatsapp", "edit", user)
+    tpl = await _wa_template_or_404(payload.template_id, user)
+    if not wab.usable(tpl):
+        raise HTTPException(status_code=400, detail="Meta hasn't approved this template yet.")
+    try:
+        mapping = wab.check_mapping(tpl, payload.mapping)
+    except wab.WaError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    send_at = ""
+    if payload.send_at.strip():
+        when = wab._when(payload.send_at)
+        if not when:
+            raise HTTPException(status_code=400, detail="Pick a valid time to send it.")
+        if when > wab.now_utc() + wab.timedelta(minutes=1):
+            send_at = when.astimezone(wab.timezone.utc).isoformat()
+    people = await _wa_audience(payload.audience, user)
+    picked = wab.recipients(people, await _wa_optout_keys(user))
+    if not picked["send"]:
+        raise HTTPException(status_code=400, detail="Nobody in this audience can get it (no usable numbers, or all opted out).")
+    if len(picked["send"]) > wab.MAX_RECIPIENTS:
+        raise HTTPException(status_code=400, detail=f"Keep a broadcast to {wab.MAX_RECIPIENTS:,} people or fewer: narrow the audience.")
+    company, brands = await _wa_brands(user)
+    doc = {"id": new_id(), "name": payload.name.strip(), "template_id": tpl["id"], "template_name": tpl["name"],
+           "category": tpl.get("category", ""), "mapping": mapping,
+           "audience": payload.audience.model_dump(exclude={"numbers"}), "audience_label": payload.audience.source,
+           "status": "scheduled" if send_at else "sending", "send_at": send_at, "skipped": picked["skipped"],
+           "total": len(picked["send"]), "created_at": now_iso(), "created_by": user.get("name", ""),
+           "created_by_id": user.get("id", ""), "started_at": "" if send_at else now_iso(), "finished_at": ""}
+    tenancy.stamp(doc, "whatsapp_broadcasts", user)
+    await db.whatsapp_broadcasts.insert_one(dict(doc))
+    doc.pop("_id", None)
+    rows = []
+    for p in picked["send"]:
+        person = {**p, "company": brands.get(_wa_division(p.get("division"))) or company,
+                  "division": "Doors & Windows" if _wa_division(p.get("division")) == "D&W" else p.get("division", "")}
+        row = {"id": new_id(), "broadcast_id": doc["id"], "name": p.get("name", ""), "phone": p.get("phone", ""),
+               "phone_country_code": p.get("phone_country_code", ""), "wa": p["wa"], "ref_type": p.get("ref_type", ""),
+               "ref_id": p.get("ref_id", ""), "division": p.get("division", ""), "staff": p.get("staff", ""),
+               "values": wab.person_values(mapping, person), "status": "queued", "wa_message_id": "",
+               "created_at": now_iso()}
+        rows.append(tenancy.stamp(row, "whatsapp_broadcast_recipients", user))
+    for i in range(0, len(rows), 500):
+        await db.whatsapp_broadcast_recipients.insert_many([dict(r) for r in rows[i:i + 500]])
+    await record_activity("whatsapp_broadcast", doc["id"], "create", user,
+                          note=f"{doc['name']}: {doc['total']} people, template {tpl['name']}")
+    if not send_at:
+        _wa_start_broadcast(tenancy.tenant_of(user), doc["id"])
+    return {**doc, "stats": wab.stats(rows)}
+
+
+@api.get("/whatsapp/broadcasts")
+async def whatsapp_broadcasts(user: dict = Depends(get_current_user)):
+    await _require_permission("whatsapp", "view", user)
+    rows = await db.whatsapp_broadcasts.find(tenancy.scope({}, "whatsapp_broadcasts", user), {"_id": 0}) \
+        .sort("created_at", -1).to_list(200)
+    stats = await asyncio.gather(*[_wa_broadcast_stats(r["id"], user) for r in rows])
+    return [{**r, "stats": s} for r, s in zip(rows, stats)]
+
+
+@api.get("/whatsapp/broadcasts/{broadcast_id}")
+async def whatsapp_broadcast_detail(broadcast_id: str, user: dict = Depends(get_current_user)):
+    await _require_permission("whatsapp", "view", user)
+    row = await _wa_broadcast_or_404(broadcast_id, user)
+    people = await db.whatsapp_broadcast_recipients.find(
+        tenancy.scope({"broadcast_id": broadcast_id}, "whatsapp_broadcast_recipients", user),
+        {"_id": 0, "values": 0}).sort("name", 1).to_list(20000)
+    return {**row, "stats": wab.stats(people), "recipients": people}
+
+
+@api.post("/whatsapp/broadcasts/{broadcast_id}/cancel")
+async def whatsapp_broadcast_cancel(broadcast_id: str, user: dict = Depends(get_current_user)):
+    """Stop a scheduled broadcast, or the rest of one being sent. Messages already sent stay sent."""
+    await _require_permission("whatsapp", "edit", user)
+    row = await _wa_broadcast_or_404(broadcast_id, user)
+    if row["status"] not in ("scheduled", "sending"):
+        raise HTTPException(status_code=400, detail="This broadcast has already finished.")
+    await db.whatsapp_broadcasts.update_one(tenancy.scope({"id": broadcast_id}, "whatsapp_broadcasts", user),
+                                            {"$set": {"status": "cancelled", "finished_at": now_iso()}})
+    await record_activity("whatsapp_broadcast", broadcast_id, "cancel", user, note=row["name"])
+    return await whatsapp_broadcast_detail(broadcast_id, user)
+
+
+def _wa_start_broadcast(tenant_id: str, broadcast_id: str) -> None:
+    if broadcast_id in _WA_BROADCAST_RUNS:
+        return
+    task = asyncio.create_task(_wa_run_broadcast(tenant_id, broadcast_id))
+    _WA_BROADCAST_TASKS.add(task)
+    task.add_done_callback(_WA_BROADCAST_TASKS.discard)
+
+
+async def _wa_run_broadcast(tenant_id: str, broadcast_id: str) -> dict:
+    """Send a broadcast's queued messages, 50 at a time, checking between batches that it wasn't cancelled and,
+    for each person, that they haven't opted out since. Safe to call again: only queued rows are sent."""
+    if broadcast_id in _WA_BROADCAST_RUNS:
+        return {"busy": True}
+    _WA_BROADCAST_RUNS.add(broadcast_id)
+    sys_user = _whatsapp_system_user(tenant_id)
+    sent = failed = 0
+    try:
+        bc = await db.whatsapp_broadcasts.find_one(tenancy.scope({"id": broadcast_id}, "whatsapp_broadcasts", sys_user), {"_id": 0})
+        if not bc or bc["status"] != "sending":
+            return {"sent": 0}
+        tpl = await db.whatsapp_wa_templates.find_one(
+            tenancy.scope({"id": bc["template_id"]}, "whatsapp_wa_templates", sys_user), {"_id": 0})
+        by = f"Broadcast: {bc['name']}"
+        while True:
+            now_bc = await db.whatsapp_broadcasts.find_one(
+                tenancy.scope({"id": broadcast_id}, "whatsapp_broadcasts", sys_user), {"_id": 0, "status": 1})
+            if not now_bc or now_bc.get("status") != "sending":
+                break
+            batch = await db.whatsapp_broadcast_recipients.find(
+                tenancy.scope({"broadcast_id": broadcast_id, "status": "queued"}, "whatsapp_broadcast_recipients", sys_user),
+                {"_id": 0}).to_list(50)
+            if not batch:
+                break
+            blocked = set(await _wa_optout_keys(sys_user))
+            for r in batch:
+                owned = tenancy.scope({"id": r["id"]}, "whatsapp_broadcast_recipients", sys_user)
+                if not tpl or not wab.usable(tpl):
+                    await db.whatsapp_broadcast_recipients.update_one(
+                        owned, {"$set": {"status": "failed", "error": "The template is no longer approved"}})
+                    failed += 1
+                    continue
+                if r["wa"] in blocked and tpl.get("category") == "MARKETING":
+                    await db.whatsapp_broadcast_recipients.update_one(
+                        owned, {"$set": {"status": "skipped", "error": "Opted out"}})
+                    continue
+                status, error, msg = await _wa_send_template(
+                    r["wa"], tpl, r.get("values") or [], sys_user, by=by, extra={"broadcast_id": broadcast_id})
+                if msg:
+                    sent += 1
+                    await db.whatsapp_broadcast_recipients.update_one(
+                        owned, {"$set": {"status": "sent", "sent_at": now_iso(), "wa_message_id": msg["wa_message_id"]}})
+                    if r.get("ref_type") == "lead" and r.get("ref_id"):
+                        entry = {"at": now_iso(), "by": bc.get("created_by", ""), "kind": "whatsapp-broadcast",
+                                 "text": f"WhatsApp broadcast \"{bc['name']}\" ({tpl['name']}) to +{r['wa']}"}
+                        await db.leads.update_one(tenancy.scope({"id": r["ref_id"]}, "leads", sys_user),
+                                                  {"$push": {"log": entry}})
+                else:
+                    failed += 1
+                    await db.whatsapp_broadcast_recipients.update_one(
+                        owned, {"$set": {"status": "failed", "error": (error or "Not sent")[:200]}})
+                    if status == "Not sent":          # WhatsApp isn't connected: stop rather than fail everyone
+                        await db.whatsapp_broadcasts.update_one(
+                            tenancy.scope({"id": broadcast_id}, "whatsapp_broadcasts", sys_user),
+                            {"$set": {"status": "failed", "error": error, "finished_at": now_iso()}})
+                        return {"sent": sent, "failed": failed}
+                await asyncio.sleep(0.02)       # well under WhatsApp's 80 messages a second
+        await db.whatsapp_broadcasts.update_one(
+            tenancy.scope({"id": broadcast_id, "status": "sending"}, "whatsapp_broadcasts", sys_user),
+            {"$set": {"status": "sent", "finished_at": now_iso()}})
+        return {"sent": sent, "failed": failed}
+    except Exception:
+        logger.exception("WhatsApp broadcast %s stopped", broadcast_id)
+        return {"sent": sent, "failed": failed, "error": True}
+    finally:
+        _WA_BROADCAST_RUNS.discard(broadcast_id)
+
+
+async def _maybe_run_wa_broadcasts() -> None:
+    """Every tick: start broadcasts whose time has come, and pick up any left half-sent by a restart."""
+    try:
+        now = now_iso()
+        due = await db.whatsapp_broadcasts.find(
+            {"$or": [{"status": "scheduled", "send_at": {"$lte": now}}, {"status": "sending"}]},  # tenant-safe: each row carries its own tenant
+            {"_id": 0, "id": 1, "tenant_id": 1, "status": 1}).to_list(20)
+        for b in due:
+            if b["id"] in _WA_BROADCAST_RUNS or not b.get("tenant_id"):
+                continue
+            if b["status"] == "scheduled":
+                res = await db.whatsapp_broadcasts.update_one(
+                    {"id": b["id"], "tenant_id": b["tenant_id"], "status": "scheduled"},
+                    {"$set": {"status": "sending", "started_at": now}})
+                if not res.modified_count:
+                    continue
+            _wa_start_broadcast(b["tenant_id"], b["id"])
+    except Exception:
+        logger.exception("WhatsApp broadcast check failed")
 
 
 # ═════════════ Go-live data load (go_live_import.py) ═════════════
@@ -29491,6 +30169,7 @@ async def _agent_task_dispatch_loop():
             logger.exception("agent_task dispatch tick failed")
         await _maybe_run_scheduled_flows()
         await _maybe_run_payment_reminders()
+        await _maybe_run_wa_broadcasts()
         await asyncio.sleep(15)
 
 
@@ -29660,7 +30339,14 @@ async def startup():
             db.whatsapp_conversations.create_index([("tenant_id", 1), ("status", 1), ("last_message_at", -1)]),
             # Quotation links (wa_compose.py): the public page finds its link by token alone.
             db.quote_shares.create_index("token", unique=True),
-            db.quote_shares.create_index([("tenant_id", 1), ("quote_id", 1)]))
+            db.quote_shares.create_index([("tenant_id", 1), ("quote_id", 1)]),
+            # Campaigns (wa_business.py): delivery reports find a broadcast message by its WhatsApp id; one opt-out
+            # per number per company.
+            db.whatsapp_broadcast_recipients.create_index([("tenant_id", 1), ("wa_message_id", 1)]),
+            db.whatsapp_broadcast_recipients.create_index([("tenant_id", 1), ("broadcast_id", 1), ("status", 1)]),
+            db.whatsapp_broadcast_recipients.create_index([("tenant_id", 1), ("wa", 1), ("sent_at", -1)]),
+            db.whatsapp_optouts.create_index([("tenant_id", 1), ("phone", 1)], unique=True),
+            db.whatsapp_wa_templates.create_index([("tenant_id", 1), ("name", 1), ("language", 1)]))
     except Exception as e:
         logger.warning(f"WhatsApp indexes not created: {e}")
 

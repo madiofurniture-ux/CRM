@@ -81,11 +81,11 @@ def _whatsapp_number(to: str) -> str:
 
 GRAPH = "https://graph.facebook.com/v20.0"
 # WhatsApp's own "more than 24 hours since the customer last wrote" refusal: only an approved template
-# message may be sent then, which the Inbox doesn't do yet.
+# message may be sent then (the Inbox's Template button).
 _OUTSIDE_WINDOW = 131047
 OUTSIDE_WINDOW_TEXT = ("WhatsApp didn't send this: it has been more than 24 hours since this customer last "
-                       "wrote, and WhatsApp then allows only an approved template message. Ask them to "
-                       "message you, or call them.")
+                       "wrote, and WhatsApp then allows only an approved template message. Send one with "
+                       "\"Template\" beside the reply box, or call them.")
 NOT_CONNECTED_TEXT = ("WhatsApp isn't connected (WHATSAPP_TOKEN and WHATSAPP_PHONE_ID are not set), "
                       "so no message left the CRM.")
 IMAGE_MAX_BYTES = 5 * 1024 * 1024          # WhatsApp's limit for a picture sent as a picture
@@ -313,3 +313,57 @@ def whatsapp_connected() -> bool:
     """True when the Cloud API credentials are set (a send can be attempted)."""
     token, phone_id = _credentials()
     return bool(token and phone_id)
+
+
+# ---------- Template messages (Meta-approved; the only kind allowed outside the 24-hour window) ----------
+# The WhatsApp Business Account id (WABA) lists and creates templates; sends still go from WHATSAPP_PHONE_ID.
+
+def waba_id() -> str:
+    return os.environ.get("WHATSAPP_WABA_ID") or ""
+
+
+def send_template(to: str, message: dict, meta: dict | None = None) -> tuple[str, str]:
+    """One template message (`wa_business.template_message`) to `to`."""
+    return _post_message(to, message, meta)
+
+
+def list_templates() -> tuple[list, str]:
+    """Every template on the business account, as Meta lists it: (rows, error)."""
+    token, waba = (os.environ.get("WHATSAPP_TOKEN") or ""), waba_id()
+    if not token or not waba:
+        return [], ("WhatsApp templates need WHATSAPP_TOKEN and WHATSAPP_WABA_ID (the WhatsApp Business Account id "
+                    "in WhatsApp Manager) set on the server.")
+    rows, url = [], f"{GRAPH}/{waba}/message_templates?limit=100"
+    try:
+        for _ in range(20):                      # at most 2,000 templates
+            resp = requests.get(url, headers={"Authorization": f"Bearer {token}"}, timeout=15)
+            if resp.status_code >= 400:
+                return rows, _refusal(resp)
+            data = resp.json() or {}
+            rows += data.get("data") or []
+            url = ((data.get("paging") or {}).get("next")) or ""
+            if not url:
+                break
+        return rows, ""
+    except Exception as e:
+        return rows, str(e)
+
+
+def create_template(payload: dict) -> tuple[dict, str]:
+    """Submit a template to Meta for approval: ({id, status}, error)."""
+    token, waba = (os.environ.get("WHATSAPP_TOKEN") or ""), waba_id()
+    if not token or not waba:
+        return {}, ("WhatsApp templates need WHATSAPP_TOKEN and WHATSAPP_WABA_ID (the WhatsApp Business Account id "
+                    "in WhatsApp Manager) set on the server.")
+    try:
+        resp = requests.post(f"{GRAPH}/{waba}/message_templates", headers={"Authorization": f"Bearer {token}"},
+                             json=payload, timeout=15)
+        if resp.status_code >= 400:
+            try:
+                err = (resp.json().get("error") or {})
+                return {}, str(err.get("error_user_msg") or err.get("message") or resp.text)[:300]
+            except Exception:
+                return {}, _refusal(resp)
+        return resp.json() or {}, ""
+    except Exception as e:
+        return {}, str(e)

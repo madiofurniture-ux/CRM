@@ -17,7 +17,8 @@ from typing import Any, Iterable
 TYPES = ("note", "remark", "stage", "call", "task", "whatsapp")
 LIMIT = 300
 # Log entries written by the WhatsApp composer and the quotation link (docs/WHATSAPP.md "Composer").
-LOG_TITLES = {"whatsapp": "WhatsApp sent", "quote-viewed": "Customer opened the quotation"}
+LOG_TITLES = {"whatsapp": "WhatsApp sent", "quote-viewed": "Customer opened the quotation",
+              "whatsapp-broadcast": "WhatsApp broadcast"}
 
 
 def _s(v: Any) -> str:
@@ -36,7 +37,7 @@ def _notes(record: dict) -> list:
         if not isinstance(e, dict):
             continue
         kind = _s(e.get("kind"))
-        out.append({"id": f"log-{e.get('rid') or i}", "type": "whatsapp" if kind == "whatsapp" else "note",
+        out.append({"id": f"log-{e.get('rid') or i}", "type": "whatsapp" if kind in ("whatsapp", "whatsapp-broadcast") else "note",
                     "at": _s(e.get("at")), "by": _s(e.get("by")),
                     "title": LOG_TITLES.get(kind) or kind or "Note", "text": _s(e.get("text")),
                     "meta": {"kind": _s(e.get("kind")), "confidence_level": e.get("confidence_level")}})
