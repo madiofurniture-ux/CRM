@@ -36,6 +36,11 @@ Quote workspace → **Vendor pricing** bar (D&W, people who can see landing pric
    heading row with a description and a rate column; optional option no., W, H, qty, area columns), the GST %, and the
    terms / transport / lifting lines as notes. Nothing is saved. When the estimate says its options are
    **alternatives** ("select either…"), only the first is ticked.
+   A sheet with no single price table but one **sizes table** (Description | Width (mm) | Height (mm) | Qty …) followed
+   by **option blocks** ("OPTION 1 – 5 MM CLEAR TOUGHENED GLASS …" then "Total Area | 63.98 | Rate (₹/sq.ft.) | 2650")
+   is read by `_option_estimate`: panels of one height side by side (or one width stacked) make one opening, priced
+   once per option at that option's rate (the block's total area as the vendor's sft, else W × H ÷ 92,903.04);
+   panels of different sizes stay separate openings, each priced per option. Two or more options are alternatives.
 2. The dialog shows each option with W, H, qty and the vendor's rate (all editable), a markup for all and per row,
    MADIO's sft (÷ 90,000), the customer rate and amount, the cost at MFG and the margin, and the vendor's own amount
    (they bill ÷ 92,903.04, about 3% less area than MADIO quotes).
