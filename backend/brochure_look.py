@@ -353,6 +353,19 @@ def _wrap(text: str, face: str, size: float, width: float) -> list:
     from reportlab.pdfbase.pdfmetrics import stringWidth
     if stringWidth(text, face, size) <= width:
         return [text]
+    # Phone numbers ("040-3520 9199 • +91 99486 01899 • …") break between numbers, never inside one.
+    parts = [p.strip() for p in re.split(r"\s+(?:•|/|\|)\s+", text) if p.strip()]
+    if len(parts) > 1 and all(stringWidth(p, face, size) <= width for p in parts):
+        sep = next(m.group(0).strip() for m in re.finditer(r"\s+(?:•|/|\|)\s+", text))
+        out, line = [], ""
+        for p in parts:
+            cand = f"{line} {sep} {p}" if line else p
+            if line and stringWidth(cand, face, size) > width:
+                out.append(line)
+                line = p
+            else:
+                line = cand
+        return out + [line]
     commas = [m.end() for m in re.finditer(r",\s*", text)]
     if commas:
         mid = len(text) / 2
@@ -451,9 +464,9 @@ def back_page(writer, size, image, logos: dict, color, lines: list, link: str) -
             target = link if re.match(r"^[a-z]+:", link, re.I) else f"https://{link.lstrip('/')}"
             _qr(c, target, x, base - 2, 40, (1, 1, 1))
             c.setFillColorRGB(1, 1, 1)
-            c.setFont(regular, 5.2)
-            c.drawString(x + 2, base - 9, "SCAN TO")
-            c.drawString(x + 2, base - 15.5, "CONNECT")
+            c.setFont(regular, 6.5)                 # 6.5 pt: the smallest that prints clean
+            c.drawString(x, base - 10, "SCAN TO")
+            c.drawString(x, base - 18, "CONNECT")
             x += 50
         width = frame[2] - x
         y = base + 30

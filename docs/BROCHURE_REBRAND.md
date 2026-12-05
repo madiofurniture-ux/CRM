@@ -86,6 +86,27 @@ catalogue.
    logos taken out are remembered (by their bytes) so their next brochure has
    them ticked already ("Seen before"), and so are the covers (by the photo).
 
+## Printing it
+
+After *Make rebranded PDF*, the report's *For printing* box:
+- says whether the page count suits a stapled booklet (a multiple of 4) and
+  names any photo printed below 150 dpi (it will look soft on paper; ask the
+  partner for the full-size photo);
+- *Download print copy (bleed + crop marks)*: `GET
+  /catalogues/rebrand/{id}/file?which=print` makes it from the rebranded PDF
+  (`backend/brochure_print.py`): every page enlarged about its centre just
+  enough (about 2 % on A4) to run 3 mm past the cut, TrimBox / BleedBox set,
+  crop marks in a 9 mm margin. Give the printer this file; share the normal
+  one on screen.
+
+Tips for 180+ gsm: ask for a matt or soft-touch laminate on the cover (photos
+on a dark cover scuff), and creasing before folding (thick paper cracks at
+the fold). The smallest type our look prints is 6.5 pt.
+
+MAP's own contacts (division preset, `quotation_templates`): 040-3520 9199,
++91 99486 01899, +91 99486 01799, website www.madio.in/map (also the back
+cover's QR code). Phone lists break between numbers, never inside one.
+
 ## How it works
 
 `backend/brochure_rebrand.py` (pypdf, reportlab, Pillow; pure functions) and

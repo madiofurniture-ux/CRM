@@ -424,3 +424,29 @@ def test_a_found_mark_follows_a_turned_photo_and_every_copy_of_it():
     first, turned = out[0]["box"], out[1]["box"]
     assert first[0] == 0 and first[3] == 200 and first[1] > 170          # top-left of the upright photo
     assert turned[2] == 200 and turned[3] == 100 and turned[0] > 170     # top-right corner, as the photo is turned
+
+
+def test_the_print_copy_has_bleed_crop_marks_and_print_checks():
+    import brochure_print as bp
+    from pypdf import PdfReader
+    data = brochure()
+    plan = br.analyse(data, TERMS, "MAP", COMPANY)
+    pdf, report = br.build(data, _decisions(plan), {"dark": _logo_png()}, title="t", known_terms=plan["terms"])
+    assert report["print"]["pages"] == 3 and report["print"]["booklet"] is False
+    out = PdfReader(io.BytesIO(bp.print_ready(pdf)))
+    page = out.pages[0]
+    trim, bleed, media = page.trimbox, page.bleedbox, page.mediabox
+    assert abs(float(trim.width) - 595.28) < 0.5 and abs(float(bleed.width) - float(trim.width) - 2 * bp.BLEED) < 0.01
+    assert float(media.width) > float(bleed.width)
+    assert "MAP Silcol is a premium texture paint." in out.pages[1].extract_text()
+    # Through the screen: the print copy of the made PDF.
+    job = run(server.rebrand_read(division="MAP", terms=TERMS, replacement="MAP", file=_upload(), user=ADMIN))
+    run(server.rebrand_build(job["id"], _decisions(job), user=ADMIN))
+    resp = run(server.rebrand_file(job["id"], which="print", user=ADMIN))
+    assert resp.body[:4] == b"%PDF" and "print.pdf" in resp.headers["content-disposition"]
+
+
+def test_map_prints_its_own_numbers_and_website():
+    import quotation_templates as qt
+    p = qt.division_preset("madio", "MAP", {})
+    assert "99486 01799" in p["phone"] and p["website"] == "www.madio.in/map"

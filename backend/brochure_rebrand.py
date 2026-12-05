@@ -1100,6 +1100,9 @@ def build(data: bytes, decisions: dict, logos: dict, title: str = "", known_term
     own = [str(x) for x in (back.get("lines") or [])] + [str(back.get("link") or "")] + \
           [str(x) for b in (decisions or {}).get("blocks") or [] if isinstance(b, dict) for x in (b.get("lines") or [])]
     report["remaining"] = still_mentions(pdf, known_terms, own)
+    import brochure_print
+    report["print"] = brochure_print.checks(images, sizes, len(writer.pages),
+                                            {k for k, v in want_imgs.items() if v})
     report["marks"] = sorted(set(gone_marks))
     report["covers"] = [c for c in covers_used if c]
     return pdf, report

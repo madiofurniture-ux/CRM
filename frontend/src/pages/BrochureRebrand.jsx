@@ -213,7 +213,7 @@ export default function BrochureRebrand() {
               )}
             </div>
             <aside className="space-y-3 text-sm">
-              {view === "result" && built && <Report built={built} order={order} setPage={setPage} />}
+              {view === "result" && built && <Report built={built} order={order} setPage={setPage} jobId={job.id} />}
               {view === "original" && look && (
                 <LookPanel look={look} setLook={(f) => { setLook(f); changed(); }} pictures={job.look?.pictures || []}
                            palette={job.look?.palette || {}} page={page} last={job.pages.length - 1} />
@@ -582,9 +582,28 @@ function ResultView({ jobId, page, order }) {
   return <PageCanvas doc={doc} n={kept} />;
 }
 
-function Report({ built, order, setPage }) {
+function Report({ built, order, setPage, jobId }) {
   const r = built.report || {};
   const left = r.remaining || [];
+  const pr = r.print;
+  const [busy, setBusy] = useState(false);
+  // The press copy: 3 mm bleed and crop marks, made on the server from this rebranded PDF.
+  const printCopy = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.get(`/catalogues/rebrand/${jobId}/file?which=print`, { responseType: "blob", skipCache: true, timeout: 180000 });
+      const url = URL.createObjectURL(new Blob([data], { type: "application/pdf" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${(built.file_name || "brochure.pdf").replace(/\.pdf$/i, "")}-print.pdf`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (e) {
+      toast.error(formatApiError(e, "Couldn't make the print copy"));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 space-y-2" data-testid="rebrand-report">
       <div className="font-semibold inline-flex items-center gap-1"><Eye size={14} /> What changed</div>
@@ -608,6 +627,23 @@ function Report({ built, order, setPage }) {
         </div>
       ) : <p className="text-xs text-[var(--color-success)]">No partner names, e-mails or websites left in the text.</p>}
       <p className="text-xs text-[var(--color-text-muted)]">Text inside photos can't be read: look through every page for a logo on a product or tool, and cover it in Review.</p>
+      <div className="border-t border-[var(--color-border)] pt-2 space-y-1 text-xs" data-testid="rebrand-print">
+        <div className="font-semibold">For printing</div>
+        {pr && (
+          <ul className="space-y-0.5 text-[var(--color-text-muted)]">
+            <li>{pr.pages} pages{pr.booklet ? " · right for a stapled booklet" : " · a stapled booklet needs a multiple of 4: add or leave out pages"}</li>
+            {(pr.soft || []).length > 0 ? (
+              <li className="text-[var(--color-warning,#b45309)]">May print soft (below 150 dpi):{" "}
+                {pr.soft.map((x, i) => (
+                  <span key={x.page}>{i ? ", " : ""}<button type="button" className="underline" onClick={() => setPage(x.page)}>page {x.page + 1}</button> ({x.dpi} dpi)</span>
+                ))}. Ask the partner for the full-size photo.</li>
+            ) : <li>Every photo is sharp enough for print.</li>}
+          </ul>
+        )}
+        <button type="button" onClick={printCopy} disabled={busy} data-testid="rebrand-print-copy"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--color-border)] hover:bg-[var(--color-surface-2,#f4f4f5)]">
+          {busy ? <Loader2 size={12} className="animate-spin" /> : <FileText size={12} />} Download print copy (bleed + crop marks)</button>
+      </div>
     </div>
   );
 }
