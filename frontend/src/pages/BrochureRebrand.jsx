@@ -84,6 +84,7 @@ export default function BrochureRebrand() {
       const f = data.finder || {};
       if (f.error) toast.error(f.error);
       else if (f.on && f.found) toast.success(`Their logo or name found ${f.found} times inside the photos: covered with ours (check each one)`);
+      if (f.on && f.buckets) toast.success(`${f.buckets} paint bucket${f.buckets > 1 ? "s" : ""} found: made black when you make the brochure`);
     } catch (e) {
       toast.error(formatApiError(e, "Couldn't read the brochure"));
     } finally {
@@ -335,7 +336,7 @@ function PageCanvas({ doc, n, onDraw, children, onPointer }) {
   );
 }
 
-const PATCH_MODES = [["heal", "Fill from around it"], ["blur", "Blur"], ["fill", "Flat colour"]];
+const PATCH_MODES = [["heal", "Fill from around it"], ["blur", "Blur"], ["fill", "Flat colour"], ["black", "Make the bucket black"]];
 
 function PageEditor({ job, page, runs, setRuns, images, setImages, blocks, boxes, setBoxes, showAll, look }) {
   const { doc, error } = usePdf(`/catalogues/rebrand/${job.id}/file?which=original`);
@@ -387,7 +388,7 @@ function PageEditor({ job, page, runs, setRuns, images, setImages, blocks, boxes
         <button type="button" className={`lx-btn inline-flex items-center gap-1 ${cover ? "lx-btn--brand" : ""}`} onClick={() => setCover(!cover)}
                 data-testid="rebrand-cover">
           <Square size={14} /> {cover ? "Drag over it on the page…" : "Cover something in a photo"}</button>
-        <span><b className="text-[#b91c1c]">Red</b> comes out · <b className="text-[#b45309]">amber</b> is reworded · <b className="text-[#15803d]">green</b> gets the logo · <b className="text-[#1d4ed8]">blue</b> is your cover</span>
+        <span><b className="text-[#b91c1c]">Red</b> comes out · <b className="text-[#b45309]">amber</b> is reworded · <b className="text-[#15803d]">green</b> gets the logo · <b className="text-[#1d4ed8]">blue</b> is your cover · <b className="text-[#111827]">dashed black</b> is a bucket made black (draw a box round a white bucket and pick “Make the bucket black”)</span>
       </div>
       <PageCanvas doc={doc} n={page.n} onDraw={onDraw} onPointer={pointer}>
         {(s) => (
@@ -420,7 +421,9 @@ function PageEditor({ job, page, runs, setRuns, images, setImages, blocks, boxes
                    style={{ ...toBox(m.box, s), border: "2px dashed #16a34a" }} />
             ))}
             {pageBoxes.map((b) => (
-              <div key={b.id} className="absolute pointer-events-none" style={{ ...toBox(b.box, s), border: "2px solid #2563eb", background: b.patch ? `center / 100% 100% no-repeat url(${b.patch})` : b.fill }} />
+              <div key={b.id} title={b.mode === "black" ? "This bucket is made black" : undefined} className="absolute pointer-events-none"
+                   style={{ ...toBox(b.box, s), border: b.mode === "black" ? "2px dashed #111827" : "2px solid #2563eb",
+                            background: b.mode === "black" ? "#11182733" : b.patch ? `center / 100% 100% no-repeat url(${b.patch})` : b.fill }} />
             ))}
             {draft && (
               <div className="absolute pointer-events-none border-2 border-[#2563eb] bg-[#2563eb22]"
@@ -476,13 +479,15 @@ function PageEditor({ job, page, runs, setRuns, images, setImages, blocks, boxes
   );
 }
 
-/** A cover's look from the rendered page: healed from its edges, blurred, or one flat colour. */
+/** A cover's look from the rendered page: healed from its edges, blurred, or one flat colour (a bucket made black is
+ * cut out and repainted on the server). */
 function makePatch({ canvas, px }, box, H, mode) {
   if (!canvas) return { patch: "", fill: "#ffffff" };
   const sx = Math.max(0, Math.floor(box[0] * px));
   const sy = Math.max(0, Math.floor((H - box[3]) * px));
   const w = Math.max(2, Math.min(canvas.width - sx, Math.ceil((box[2] - box[0]) * px)));
   const h = Math.max(2, Math.min(canvas.height - sy, Math.ceil((box[3] - box[1]) * px)));
+  if (mode === "black") return { patch: "", fill: "" };     // made on the server, from the photo itself
   const fill = edgeColour(canvas, sx, sy, w, h);
   if (mode === "fill") return { patch: "", fill };
   const patch = mode === "blur" ? blurPatch(canvas, sx, sy, w, h) : healPatch(canvas, sx, sy, w, h);
@@ -610,7 +615,7 @@ function Report({ built, order, setPage, jobId }) {
       <ul className="text-xs space-y-0.5 text-[var(--color-text-muted)]">
         <li>{r.replaced || 0} reworded in the brochure's own font{r.redrawn ? `, ${r.redrawn} redrawn in a plain font` : ""}</li>
         <li>{r.removed || 0} lines taken out · {r.pictures_out || 0} pictures taken out</li>
-        <li>{r.boxes || 0} covers · {r.links_out || 0} links taken out · {(built.size_bytes / 1048576).toFixed(1)} MB</li>
+        <li>{r.boxes || 0} covers{r.buckets ? ` · ${r.buckets} bucket${r.buckets > 1 ? "s" : ""} made black` : ""} · {r.links_out || 0} links taken out · {(built.size_bytes / 1048576).toFixed(1)} MB</li>
         {(r.look?.cover || r.look?.back || r.page_marks) ? (
           <li>Our look: {[r.look?.cover && "cover", r.look?.back && "back cover", r.page_marks && `logo on ${r.page_marks} pages`].filter(Boolean).join(" · ")}</li>
         ) : null}

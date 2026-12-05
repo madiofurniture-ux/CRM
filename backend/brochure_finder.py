@@ -5,7 +5,8 @@ Telugu) is part of the photo, not a separate picture or text, so the PDF itself 
 company has set ANTHROPIC_API_KEY (as for reading vendor documents, docs/PO_READER.md), the brochure's photos are
 shown to Claude, which marks where the partner's logo, name, QR code or contacts appear. Each place becomes a cover
 box (healed from its surroundings, our logo on it for a logo or name) that the reviewer sees and can change before
-anything is made. Without the key nothing leaves the server and the boxes are drawn by hand as before.
+anything is made. Paint buckets are marked too: MAP's are black, so each becomes a "black" box (brochure_bucket).
+Without the key nothing leaves the server and the boxes are drawn by hand as before.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ MAX_PHOTOS = 20          # photos shown per brochure
 SIDE = 1024              # longest side sent (px)
 MIN_AREA = 0.02          # a photo covers at least 2% of its page
 PAD = 0.12               # each box grows by this share of its size on every side
+BUCKET_PAD = 0.06        # a bucket's box: a little background round it, where the cut-out starts
 
 SCHEMA = {
     "type": "object",
@@ -29,7 +31,7 @@ SCHEMA = {
         "type": "object",
         "properties": {
             "picture": {"type": "string"},
-            "kind": {"type": "string", "enum": ["logo", "name", "qr", "contact"]},
+            "kind": {"type": "string", "enum": ["logo", "name", "qr", "contact", "bucket"]},
             "text": {"type": "string"},
             "box": {"type": "array", "items": {"type": "integer"}},
         },
@@ -91,7 +93,9 @@ def prompt(terms: list, replacement: str) -> str:
         f"is not the partner's name. Give each place as box = [left, top, right, bottom] measured 0 to 1000 across "
         f"the photo's width and height from its top-left corner, covering the whole mark tightly. kind is logo (the "
         f"symbol, or symbol and name together), name (the name alone), qr or contact; text is what it says. A photo "
-        f"with nothing of the partner gets no entries. Never guess: list only what you can see.")
+        f"with nothing of the partner gets no entries. Also mark every paint bucket, tub or tin of the product in the "
+        f"photos as kind bucket (box = the whole container with its lid, tightly; text = bucket): we show our paint in "
+        f"black buckets. Never guess: list only what you can see.")
 
 
 async def find(shots: list, terms: list, replacement: str) -> list:
@@ -146,12 +150,13 @@ def boxes(marks: list, shots: list, brightness=None) -> list:
             x0, y0, x1, y1 = (max(0.0, min(1000.0, float(v))) / 1000.0 for v in b)
         except (TypeError, ValueError):
             continue
-        if x1 <= x0 or y1 <= y0 or (x1 - x0) * (y1 - y0) > 0.5:
+        kind = m.get("kind") if m.get("kind") in ("logo", "name", "qr", "contact", "bucket") else "logo"
+        if x1 <= x0 or y1 <= y0 or (x1 - x0) * (y1 - y0) > (0.98 if kind == "bucket" else 0.5):
             continue                                        # empty, or half the photo: not a mark
         pw, ph = x1 - x0, y1 - y0
-        x0, x1 = max(0.0, x0 - pw * PAD), min(1.0, x1 + pw * PAD)
-        y0, y1 = max(0.0, y0 - ph * PAD), min(1.0, y1 + ph * PAD)
-        kind = m.get("kind") if m.get("kind") in ("logo", "name", "qr", "contact") else "logo"
+        pad = BUCKET_PAD if kind == "bucket" else PAD       # a bucket's box keeps some background round it
+        x0, x1 = max(0.0, x0 - pw * pad), min(1.0, x1 + pw * pad)
+        y0, y1 = max(0.0, y0 - ph * pad), min(1.0, y1 + ph * pad)
         tone = None
         for place in s.get("places") or [{"id": s["id"], "page": s["page"], "bbox": s["bbox"], "ctm": []}]:
             box = _on_page(place, x0, y0, x1, y1)
@@ -162,7 +167,7 @@ def boxes(marks: list, shots: list, brightness=None) -> list:
                 if tone is None:
                     tone = brightness(s, (int(x0 * s["w"]), int(y0 * s["h"]), int(x1 * s["w"]) + 1, int(y1 * s["h"]) + 1))
                 logo = "light" if tone < 0.45 else "dark"
-            out.append({"page": place["page"], "box": box, "mode": "heal", "fill": "", "patch": "",
+            out.append({"page": place["page"], "box": box, "mode": "black" if kind == "bucket" else "heal", "fill": "", "patch": "",
                         "picture": place["id"], "logo": logo, "angle": 0, "opacity": 1.0, "found": kind,
                         "text": str(m.get("text") or "")[:80]})
     return out
