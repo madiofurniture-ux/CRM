@@ -1538,16 +1538,17 @@ def _blacken_buckets(boxes, images, sizes, report) -> dict:
             continue
         im = _box_picture(b, box, n, images)
         if im is not None:
-            want.setdefault(im["id"], (im, []))[1].append(box)
+            # By the picture itself: one photo drawn in several places is made black once, all its boxes together.
+            want.setdefault(id(im["obj"]), (im, []))[1].append((im, box))
     done: dict = {}
-    for pid, (im, bxs) in list(want.items())[:MAX_PAGES]:
+    for _, (im, bxs) in list(want.items())[:MAX_PAGES]:
         try:
             img = _photo(im["obj"], BUCKET_SIDE)
             if img is None:
                 continue
             m = None
-            for box in bxs:
-                one = brochure_bucket.mask(img, _pixels(im, box, img.size))
+            for place, box in bxs:
+                one = brochure_bucket.mask(img, _pixels(place, box, img.size))
                 if one is not None:
                     from PIL import ImageChops
                     m = one if m is None else ImageChops.lighter(m, one)
@@ -1568,10 +1569,9 @@ def _blacken_buckets(boxes, images, sizes, report) -> dict:
             obj._data = buf.getvalue()
             if hasattr(obj, "decoded_self"):
                 obj.decoded_self = None
-            for other in images:                       # the same picture drawn elsewhere
+            for other in images:                       # every place the picture is drawn
                 if other["obj"] is obj:
                     done[other["id"]] = new
-            done[pid] = new
             report["buckets"] = report.get("buckets", 0) + 1
         except Exception as e:
             logger.warning(f"Bucket recolour skipped: {e}")

@@ -523,3 +523,30 @@ def test_the_photo_search_marks_paint_buckets_to_make_black(monkeypatch):
                                   user=ADMIN))
     assert job["finder"]["buckets"] == 1 and job["finder"]["found"] == 1
     assert any(b["mode"] == "black" for b in job["boxes"])
+
+
+def test_one_photo_printed_twice_is_made_black_once():
+    """The photo search gives a bucket box for every place the same photo is printed: it is repainted once."""
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+    from pypdf import PdfReader
+    one = PdfReader(io.BytesIO(_bucket_brochure())).pages[0]
+    jpg = max(one.images, key=lambda i: i.image.size[0]).data
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(595, 842))
+    for _ in range(2):
+        c.drawImage(ImageReader(io.BytesIO(jpg)), 0, 400, 600, 400)
+        c.showPage()
+    c.save()
+    data = buf.getvalue()
+    plan = br.analyse(data, TERMS, "MAP", COMPANY, look=False)
+    pics = [im for p in plan["pages"] for im in p["images"]]
+    dec = _decisions(plan)
+    dec["boxes"] = [{"page": im["page"] if "page" in im else k, "box": [170, 430, 430, 770], "mode": "black",
+                     "picture": im["id"]} for k, im in enumerate(pics)]
+    pdf, report = br.build(data, dec, {"dark": _logo_png()}, title="t")
+    assert report["buckets"] == 1
+    for page in PdfReader(io.BytesIO(pdf)).pages:
+        img = max(page.images, key=lambda i: i.image.size[0]).image.convert("RGB")
+        W, H = img.size
+        assert sum(img.getpixel((W // 2, H // 4))) / 3 < 70          # black, not turned back to light
