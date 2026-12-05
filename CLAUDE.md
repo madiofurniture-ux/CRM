@@ -232,7 +232,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `lib/patches.js`, for marks inside photos); `brochure_rebrands` jobs, saved as a catalogue `origin: "rebranded"`; names and removed logo
   hashes remembered in settings `brochure_rebrand` (and covers, by photo hash). Fallback faces in `backend/assets/fonts/brochure/` (Poppins, OFL).
   "Our look" (`backend/brochure_look.py`): our cover / back cover replace theirs (their own photo, MAP-catalogue style: white logo, script
-  title, brand-colour back with QR + contacts), small logo on inside pages; fonts Barlow Semi Condensed + Sacramento in `assets/fonts/map/`.
+  title, brand-colour back with QR + contacts), logo + gold tab on inside pages, partner codes → ours (ASL → MSL); fonts Barlow Semi Condensed + Sacramento in `assets/fonts/map/`.
+  Names in Hindi / Telugu (`brochure_scripts.py`, by sound); logos / names inside photos found by Claude when `ANTHROPIC_API_KEY` is set (`brochure_finder.py`). Print copy with 3 mm bleed + crop marks (`brochure_print.py`, `file?which=print`); MAP website www.madio.in/map.
 - Stock & incoming catalogue (`docs/STOCK_CATALOGUE.md`, Catalogues → From stock & incoming, `/catalogues/stock`,
   `pages/StockCatalogue.jsx`): stock free to sell (on hand − reserved) plus what is still to arrive on Issued POs
   (`backend/stock_catalogue.py`, `GET /stock-catalogue/items`, `POST /stock-catalogue`), printed by `catalogue_pdf.render`

@@ -24683,16 +24683,32 @@ async def rebrand_read(division: str = Form("MAP"), terms: str = Form(""), repla
     await _purge_stale_rebrands(user)
     details, logos = await _rebrand_brand(division, user)
     settings = await _rebrand_settings(user)
+    import brochure_finder
+    shots = [] if brochure_finder.available() else None
     async with _REBRAND_TURN:
         try:
             plan = await asyncio.to_thread(brochure_rebrand.analyse, data, terms, replacement, details,
                                            settings.get("marks") or [], settings.get("covers") or [],
-                                           _logo_aspect(logos))
+                                           _logo_aspect(logos), True, shots)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         except Exception as e:
             logger.warning(f"Brochure read failed: {e}")
             raise HTTPException(status_code=400, detail="Couldn't read that PDF. Is it a finished, unlocked brochure?")
+    # Logos and names printed inside the photos (a bucket's label, a trowel), found by Claude when it is set up.
+    plan["finder"] = {"on": shots is not None, "found": 0, "photos": len(shots or [])}
+    if shots:
+        try:
+            marks = await brochure_finder.find(shots, plan["terms"], plan["replacement"])
+            found = brochure_finder.boxes(marks, shots)
+            plan["boxes"] = (plan.get("boxes") or []) + found[:max(0, brochure_rebrand.MAX_BOXES - len(plan.get("boxes") or []))]
+            plan["finder"]["found"] = len(found)
+        except po_reader.ReadError as e:
+            plan["finder"]["error"] = str(e)
+        except Exception as e:
+            logger.warning(f"Brochure photo search failed: {e}")
+            plan["finder"]["error"] = "The photo search didn't work this time; mark any logo in a photo by hand."
+    shots = None
     tid = tenancy.tenant_of(user) or "__no_tenant__"
     try:
         file_url = await asyncio.to_thread(storage.save, tid, "catalogue-rebrand",
@@ -24714,10 +24730,21 @@ async def rebrand_read(division: str = Form("MAP"), terms: str = Form(""), repla
 async def rebrand_file(job_id: str, which: str = "original", user: dict = Depends(get_current_user)):
     """The partner's PDF (to review) or the rebranded one (to check)."""
     job = await _rebrand_or_404(job_id, user)
-    url = job.get("result_url") if which == "result" else job.get("file_url")
+    url = job.get("result_url") if which in ("result", "print") else job.get("file_url")
     if not url:
         raise HTTPException(status_code=404, detail="Make the rebranded PDF first")
     name = job.get("file_name") or "brochure.pdf"
+    if which == "print":
+        # For the press: 3 mm bleed and crop marks (brochure_print), made from the rebranded copy when asked.
+        import brochure_print
+        data = await _stored_file_bytes(url)
+        async with _REBRAND_TURN:
+            pdf = await asyncio.to_thread(brochure_print.print_ready, data)
+        del data
+        stem = re.sub(r"\.pdf$", "", job.get("result_name") or name, flags=re.I)
+        stem = re.sub(r"[^A-Za-z0-9._-]+", "-", stem)[:80] or "brochure"
+        return Response(content=pdf, media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{stem}-print.pdf"'})
     return await _stored_file_response(url, ("rebranded-" if which == "result" else "") + name, "application/pdf")
 
 

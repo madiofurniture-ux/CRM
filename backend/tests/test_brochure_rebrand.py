@@ -343,3 +343,110 @@ def test_saving_remembers_the_covers():
     assert [b["mode"] for b in again["boxes"]] == ["blur"]
     other = run(server.rebrand_read(division="MAP", terms=TERMS, replacement="MAP", file=_upload(), user=OTHER))
     assert other["boxes"] == []                          # another company's covers stay theirs
+
+
+# ── Strengthened (docs/BROCHURE_REBRAND.md): names in Hindi / Telugu, codes, page tab, logos inside photos ────────
+
+def test_the_partners_name_in_hindi_or_telugu_becomes_ours():
+    import brochure_scripts as bs
+    terms = br.term_list(TERMS)
+    assert br.rewrite("आरका पेंट्स द्वारा निर्मित", terms, "MAP") == ("MAP द्वारा निर्मित", False)
+    assert br.rewrite("आर्का", terms, "MAP")[0] == "MAP"
+    assert br.rewrite("ఆర్కా పెయింట్స్", terms, "MAP")[0] == "MAP"                       # Telugu
+    assert br.rewrite("ह्यूरिस्टिक फॉर्मूलेशन्स", terms, "MAP")[0] == "MAP"
+    # Other Hindi words are left alone, and a line left only in Hindi isn't thrown away.
+    assert br.rewrite("सिलकॉल टेक्सचर आरती", terms, "MAP") == ("सिलकॉल टेक्सचर आरती", False)
+    assert br.rewrite("आरका द्वारा", terms, "") == (" द्वारा", False)
+    assert bs.latin_sound("Aarka") == bs.indic_sound("आरका") == "Vrk"
+
+
+def test_codes_on_the_partners_initials_become_ours():
+    import brochure_look as bl
+    runs = [{"text": t, "action": "keep"} for t in ("ASL 01 + APC", "ASL 02 + APC", "APC: MAP Protective Coat",
+                                                     "Coverage 80 SQ ft", "MM 12", "MM 14", "HD 4")]
+    pairs = bl.codes(runs, br.term_list(TERMS), "MAP")
+    assert pairs == [{"from": "APC", "to": "MPC", "count": 3}, {"from": "ASL", "to": "MSL", "count": 2}]
+    assert bl.apply_codes("ASL 01 + APC; CASL 3", pairs) == "MSL 01 + MPC; CASL 3"
+    assert bl.apply_codes("ASL 01", [{"from": "ASL", "to": "M<b>"}]) == "ASL 01"           # only plain codes go in
+
+
+def test_inside_pages_get_the_gold_tab_and_codes_are_written():
+    data = brochure()
+    plan = br.analyse(data, TERMS, "MAP", COMPANY)
+    dec = _decisions(plan)
+    dec["look"] = {k: v for k, v in plan["look"].items() if k not in ("pictures", "palette")}
+    dec["look"]["codes"] = {"on": True, "pairs": [{"from": "MAP", "to": "XYZ", "on": False}]}
+    pdf, report = br.build(data, dec, {"dark": _logo_png()}, title="t", known_terms=plan["terms"])
+    assert report["page_tabs"] == 1 and "codes" not in report        # a code turned off isn't changed
+    dec["look"]["marks"]["tab"] = False
+    _, report = br.build(data, dec, {"dark": _logo_png()}, title="t", known_terms=plan["terms"])
+    assert "page_tabs" not in report
+
+
+def test_logos_inside_photos_found_by_the_reader_are_covered(monkeypatch):
+    import brochure_finder as bf
+    shots = []
+    br.analyse(brochure(), TERMS, "MAP", COMPANY, photo_sink=shots)
+    assert shots and shots[0]["jpeg"][:2] == b"\xff\xd8"
+    # The reader's box (0–1000 of the photo, from the top-left) lands on the page, our logo on it.
+    s = shots[0]
+    boxes = bf.boxes([{"picture": s["id"], "kind": "logo", "text": "AARKA PAINTS", "box": [100, 100, 300, 200]},
+                      {"picture": s["id"], "kind": "qr", "text": "", "box": [0, 0, 1000, 1000]},    # the whole photo: no
+                      {"picture": "nope", "kind": "logo", "text": "", "box": [1, 1, 2, 2]}], shots)
+    assert len(boxes) == 1 and boxes[0]["found"] == "logo" and boxes[0]["logo"] in ("dark", "light")
+    f, b = s["bbox"], boxes[0]["box"]
+    assert f[0] < b[0] < b[2] < f[2] and f[1] < b[1] < b[3] < f[3]
+    # Through the screen: only when the key is set, and a failing reader never stops the read.
+    monkeypatch.setattr(bf, "available", lambda: True)
+
+    async def find(shots, terms, replacement):
+        assert "Aarka" in terms and replacement == "MAP"
+        return [{"picture": shots[0]["id"], "kind": "name", "text": "आरका", "box": [400, 400, 600, 500]}]
+    monkeypatch.setattr(bf, "find", find)
+    job = run(server.rebrand_read(division="MAP", terms=TERMS, replacement="MAP", file=_upload(), user=ADMIN))
+    assert job["finder"]["on"] and job["finder"]["found"] == 1 and any(x.get("found") == "name" for x in job["boxes"])
+
+    async def broken(*a):
+        raise server.po_reader.ReadError("busy")
+    monkeypatch.setattr(bf, "find", broken)
+    job = run(server.rebrand_read(division="MAP", terms=TERMS, replacement="MAP", file=_upload(), user=ADMIN))
+    assert job["finder"]["error"] == "busy" and job["pages"]
+
+
+def test_a_found_mark_follows_a_turned_photo_and_every_copy_of_it():
+    import brochure_finder as bf
+    shot = {"id": "i1", "page": 0, "bbox": [0, 0, 100, 200], "w": 10, "h": 10, "jpeg": b"",
+            "places": [{"id": "i1", "page": 0, "bbox": [0, 0, 100, 200], "ctm": [100, 0, 0, 200, 0, 0]},
+                       # the same photo on page 3, turned a quarter (its top along the page's right side)
+                       {"id": "i7", "page": 2, "bbox": [0, 0, 200, 100], "ctm": [0, -100, 200, 0, 0, 100]}]}
+    out = bf.boxes([{"picture": "i1", "kind": "qr", "text": "", "box": [0, 0, 100, 100]}], [shot])
+    assert [b["page"] for b in out] == [0, 2] and [b["picture"] for b in out] == ["i1", "i7"]
+    first, turned = out[0]["box"], out[1]["box"]
+    assert first[0] == 0 and first[3] == 200 and first[1] > 170          # top-left of the upright photo
+    assert turned[2] == 200 and turned[3] == 100 and turned[0] > 170     # top-right corner, as the photo is turned
+
+
+def test_the_print_copy_has_bleed_crop_marks_and_print_checks():
+    import brochure_print as bp
+    from pypdf import PdfReader
+    data = brochure()
+    plan = br.analyse(data, TERMS, "MAP", COMPANY)
+    pdf, report = br.build(data, _decisions(plan), {"dark": _logo_png()}, title="t", known_terms=plan["terms"])
+    assert report["print"]["pages"] == 3 and report["print"]["booklet"] is False
+    out = PdfReader(io.BytesIO(bp.print_ready(pdf)))
+    page = out.pages[0]
+    trim, bleed, media = page.trimbox, page.bleedbox, page.mediabox
+    assert abs(float(trim.width) - 595.28) < 0.5 and abs(float(bleed.width) - float(trim.width) - 2 * bp.BLEED) < 0.01
+    assert float(media.width) > float(bleed.width)
+    assert "MAP Silcol is a premium texture paint." in out.pages[1].extract_text()
+    # Through the screen: the print copy of the made PDF.
+    job = run(server.rebrand_read(division="MAP", terms=TERMS, replacement="MAP", file=_upload(), user=ADMIN))
+    run(server.rebrand_build(job["id"], _decisions(job), user=ADMIN))
+    resp = run(server.rebrand_file(job["id"], which="print", user=ADMIN))
+    assert resp.body[:4] == b"%PDF" and "print.pdf" in resp.headers["content-disposition"]
+
+
+def test_map_prints_its_own_numbers_and_website():
+    import quotation_templates as qt
+    p = qt.division_preset("madio", "MAP", {})
+    assert "99486 01799" in p["phone"] and p["website"] == "www.madio.in/map"
