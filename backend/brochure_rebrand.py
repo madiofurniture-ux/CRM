@@ -40,6 +40,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import logging
 import math
 import re
 from pathlib import Path
@@ -49,10 +50,13 @@ import brochure_scripts
 from vendor_catalogue import (CITY_RE, EMAIL_RE, GSTIN_RE, PHONE_RE, URL_RE,
                               _is_contact_line, remove_terms)
 
+logger = logging.getLogger(__name__)
+
 MAX_PDF_BYTES = 50 * 1024 * 1024        # = catalogues.MAX_CATALOGUE_BYTES
 MAX_PAGES = 80
 MAX_STREAM_BYTES = 4_000_000          # a page's drawing instructions; heavier ones are left as they are
 MAX_BOXES = 60
+BUCKET_SIDE = 2400        # a photo with a bucket made black is kept up to this size (px)
 MAX_PATCH_BYTES = 3 * 1024 * 1024
 THUMB_PX = 160
 LOGO_PAGE_SHARE = 0.05                # a logo covers under 5 % of the page
@@ -992,6 +996,13 @@ def build(data: bytes, decisions: dict, logos: dict, title: str = "", known_term
         _draw_text(r, run_by, owners, [(r["x"], r["y"], r["new"].rstrip())], r["size"], r["color"],
                    additions, overlays, r["page"], fonts)
     covers_used: list = []
+    # Paint buckets made black first (brochure_bucket), so a cover healed over the bucket's label is made from the
+    # black bucket, and a logo on it prints white.
+    for im in images:                                  # as the partner's photo was, to know it again next time
+        if not im.get("hash0") and any(isinstance(b, dict) and b.get("mode") == "black"
+                                       for b in (decisions or {}).get("boxes") or []):
+            im["hash0"] = _image_hash(im["obj"])
+    blackened = _blacken_buckets((decisions or {}).get("boxes") or [], images, sizes, report)
     for b in ((decisions or {}).get("boxes") or [])[:MAX_BOXES]:
         if not isinstance(b, dict):
             continue
@@ -1001,15 +1012,25 @@ def build(data: bytes, decisions: dict, logos: dict, title: str = "", known_term
             continue
         patch = str(b.get("patch") or "")
         raw = b""
-        if not patch and b.get("mode") in ("heal", "blur") and b.get("picture"):
+        logo = b.get("logo")
+        under = _box_picture(b, box, n, images)
+        if b.get("mode") == "black":
+            patch = ""
+        elif under and under["id"] in blackened and b.get("mode") in ("heal", "blur"):
+            # On a bucket made black: the cover is made from the black bucket, not the white one the screen saw.
+            patch = ""
+            raw = _photo_patch(under, box, b["mode"], blackened[under["id"]])
+            if logo == "dark" and _brightness_under(under, box, blackened[under["id"]]) < 0.45:
+                logo = "light"
+        elif not patch and b.get("mode") in ("heal", "blur") and b.get("picture"):
             # A cover remembered from the partner's earlier brochure (same photo): made here from the photo itself.
             im = next((i for i in images if i["id"] == b["picture"]), None)
             raw = _photo_patch(im, box, b["mode"]) if im else b""
         if patch or raw or b.get("fill") or b.get("mode") == "flat":
             overlays.setdefault(n, []).append({"cover": {"box": box, "fill": str(b.get("fill") or ""), "patch": patch,
                                                          "raw": raw}})
-        if b.get("logo") in ("light", "dark"):
-            overlays.setdefault(n, []).append({"logo": b["logo"], "box": _inset(box, 0.12), "angle": _turn(b.get("angle")),
+        if logo in ("light", "dark"):
+            overlays.setdefault(n, []).append({"logo": logo, "box": _inset(box, 0.12), "angle": _turn(b.get("angle")),
                                                "alpha": max(0.2, min(1.0, _num(b.get("opacity"), 1.0)))})
         covers_used.append(_cover_memory(b, box, n, images))
         report["boxes"] += 1
@@ -1416,10 +1437,10 @@ def _rel(box, frame) -> list:
 def _cover_memory(b, box, n, images) -> Optional[dict]:
     """How a cover sits on its photo, to put the same cover on the same photo in the partner's next brochure."""
     im = _picture_under([i for i in images if i["page"] == n], box)
-    mode = b.get("mode") if b.get("mode") in ("heal", "blur", "flat") else ("flat" if b.get("fill") else "heal")
+    mode = b.get("mode") if b.get("mode") in ("heal", "blur", "flat", "black") else ("flat" if b.get("fill") else "heal")
     if not im:
         return None
-    return {"hash": _image_hash(im["obj"]), "rel": _rel(box, im["bbox"]), "mode": mode,
+    return {"hash": im.get("hash0") or _image_hash(im["obj"]), "rel": _rel(box, im["bbox"]), "mode": mode,
             "fill": str(b.get("fill") or "")[:9], "logo": b.get("logo") if b.get("logo") in ("light", "dark") else "",
             "angle": _turn(b.get("angle")), "opacity": max(0.2, min(1.0, _num(b.get("opacity"), 1.0)))}
 
@@ -1472,11 +1493,105 @@ def heal_pixels(img):
     return Image.fromarray(np.clip(out, 0, 255).astype("uint8"), "RGB")
 
 
-def _photo_patch(im, box, mode: str) -> bytes:
-    """A cover made from the photo under it (heal or blur), as PNG / JPEG bytes."""
+def _box_picture(b, box, n, images):
+    """The picture a cover box is on: the one it names, else the one under it on its page."""
+    if b.get("picture"):
+        im = next((i for i in images if i["id"] == b["picture"]), None)
+        if im:
+            return im
+    return _picture_under([i for i in images if i["page"] == n], box)
+
+
+def _pixels(im, box, size) -> tuple:
+    """A box on the page as (left, top, right, bottom) pixels of the picture under it, through the picture's own
+    placement (a turned or flipped photo too)."""
+    W, H = size
+    a, b, c, d, e, f = (im.get("ctm") or [0] * 6)[:6] if len(im.get("ctm") or []) == 6 else (0,) * 6
+    det = a * d - b * c
+    if abs(det) < 1e-9:
+        fr = im["bbox"]
+        a, b, c, d, e, f = fr[2] - fr[0], 0, 0, fr[3] - fr[1], fr[0], fr[1]
+        det = a * d
+    us, vs = [], []
+    for x, y in ((box[0], box[1]), (box[2], box[1]), (box[0], box[3]), (box[2], box[3])):
+        x, y = x - e, y - f
+        us.append((d * x - c * y) / det)
+        vs.append((-b * x + a * y) / det)
+    clamp = lambda v: max(0.0, min(1.0, v))      # noqa: E731
+    return (int(clamp(min(us)) * W), int((1 - clamp(max(vs))) * H), int(clamp(max(us)) * W) + 1,
+            int((1 - clamp(min(vs))) * H) + 1)
+
+
+def _blacken_buckets(boxes, images, sizes, report) -> dict:
+    """The paint buckets marked "black" repainted black inside their photos (the picture itself is replaced, so
+    every place it is printed shows the black bucket): {picture id: the new RGB image}."""
+    import brochure_bucket
+    from PIL import Image
+    from pypdf.generic import NameObject, NumberObject
+    want: dict = {}
+    for b in boxes[:MAX_BOXES]:
+        if not isinstance(b, dict) or b.get("mode") != "black":
+            continue
+        n = int(_num(b.get("page"), -1))
+        box = [_num(v) for v in (b.get("box") or [])][:4]
+        if not 0 <= n < len(sizes) or len(box) != 4 or box[2] <= box[0] or box[3] <= box[1]:
+            continue
+        im = _box_picture(b, box, n, images)
+        if im is not None:
+            # By the picture itself: one photo drawn in several places is made black once, all its boxes together.
+            want.setdefault(id(im["obj"]), (im, []))[1].append((im, box))
+    done: dict = {}
+    for _, (im, bxs) in list(want.items())[:MAX_PAGES]:
+        try:
+            img = _photo(im["obj"], BUCKET_SIDE)
+            if img is None:
+                continue
+            m = None
+            for place, box in bxs:
+                one = brochure_bucket.mask(img, _pixels(place, box, img.size))
+                if one is not None:
+                    from PIL import ImageChops
+                    m = one if m is None else ImageChops.lighter(m, one)
+            if m is None:
+                continue
+            new = brochure_bucket.blacken(img, m)
+            buf = io.BytesIO()
+            new.save(buf, "JPEG", quality=92)
+            obj = im["obj"]
+            for k in ("/DecodeParms", "/Decode", "/Mask"):
+                if k in obj:
+                    del obj[k]
+            obj[NameObject("/Filter")] = NameObject("/DCTDecode")
+            obj[NameObject("/ColorSpace")] = NameObject("/DeviceRGB")
+            obj[NameObject("/BitsPerComponent")] = NumberObject(8)
+            obj[NameObject("/Width")] = NumberObject(new.size[0])
+            obj[NameObject("/Height")] = NumberObject(new.size[1])
+            obj._data = buf.getvalue()
+            if hasattr(obj, "decoded_self"):
+                obj.decoded_self = None
+            for other in images:                       # every place the picture is drawn
+                if other["obj"] is obj:
+                    done[other["id"]] = new
+            report["buckets"] = report.get("buckets", 0) + 1
+        except Exception as e:
+            logger.warning(f"Bucket recolour skipped: {e}")
+    return done
+
+
+def _brightness_under(im, box, img) -> float:
+    try:
+        from PIL import ImageStat
+        crop = img.convert("L").crop(_pixels(im, box, img.size))
+        return ImageStat.Stat(crop).mean[0] / 255.0 if crop.size[0] and crop.size[1] else 0.7
+    except Exception:
+        return 0.7
+
+
+def _photo_patch(im, box, mode: str, img=None) -> bytes:
+    """A cover made from the photo under it (heal or blur), as PNG / JPEG bytes. `img`: the photo as it now is."""
     from PIL import ImageFilter
     try:
-        img = _photo(im["obj"])
+        img = img if img is not None else _photo(im["obj"])
         if img is None:
             return b""
         f = im["bbox"]

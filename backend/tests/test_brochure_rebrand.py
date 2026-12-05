@@ -450,3 +450,103 @@ def test_map_prints_its_own_numbers_and_website():
     import quotation_templates as qt
     p = qt.division_preset("madio", "MAP", {})
     assert "99486 01799" in p["phone"] and p["website"] == "www.madio.in/map"
+
+
+def _bucket_brochure() -> bytes:
+    """One page with a product shot: a white bucket (navy lettering on it) on an off-white background."""
+    from PIL import Image, ImageDraw
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+    img = Image.new("RGB", (600, 400), (228, 229, 222))
+    d = ImageDraw.Draw(img)
+    d.polygon([(200, 60), (400, 60), (390, 340), (210, 340)], fill=(246, 247, 249))
+    d.rectangle((240, 150, 360, 170), fill=(40, 60, 90))          # the name on its label
+    d.rectangle((250, 250, 350, 270), fill=(150, 90, 70))         # a texture swatch
+    jpg = io.BytesIO()
+    img.save(jpg, "JPEG", quality=95)
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(595, 842))
+    c.drawImage(ImageReader(io.BytesIO(jpg.getvalue())), 0, 400, 600, 400)
+    c.setFont("Helvetica", 14)
+    c.drawString(60, 300, "Silcol by Aarka Paints")
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def test_a_paint_bucket_is_made_black_and_its_logo_prints_white():
+    from PIL import Image
+    import brochure_bucket
+    data = _bucket_brochure()
+    plan = br.analyse(data, TERMS, "MAP", COMPANY, look=False)
+    photo = next(im for p in plan["pages"] for im in p["images"])
+    dec = _decisions(plan)
+    # The bucket's box (page points: photo 600 x 400 at y 400), and a heal over its label with our dark logo.
+    dec["boxes"] = [{"page": 0, "box": [170, 430, 430, 770], "mode": "black", "picture": photo["id"]},
+                    {"page": 0, "box": [235, 620, 365, 660], "mode": "heal", "patch": "", "logo": "dark"}]
+    pdf, report = br.build(data, dec, {"dark": _logo_png(), "light": _logo_png((255, 255, 255, 255))}, title="t")
+    assert report["buckets"] == 1
+    from pypdf import PdfReader
+    page = PdfReader(io.BytesIO(pdf)).pages[0]
+    img = max(page.images, key=lambda i: i.image.size[0]).image.convert("RGB")
+    W, H = img.size
+    sx, sy = W / 600, H / 400
+    lum = lambda p: sum(p) / 3      # noqa: E731
+    assert lum(img.getpixel((int(300 * sx), int(100 * sy)))) < 70        # the bucket's plastic: black
+    assert lum(img.getpixel((int(20 * sx), int(20 * sy)))) > 200         # the background: as it was
+    assert lum(img.getpixel((int(300 * sx), int(160 * sy)))) > 150       # navy lettering now reads light
+    r, g, b = img.getpixel((int(300 * sx), int(260 * sy)))
+    assert r > b + 30                                                    # the swatch keeps its colour
+    # The cover over the black label is made from the black bucket and carries the white logo; the photo is
+    # remembered as the partner's original, to be made black again next time.
+    mem = [c for c in report["covers"] if c]
+    assert {c["mode"] for c in mem} == {"black", "heal"} and all(c["hash"] == photo["hash"] for c in mem)
+    again = br.analyse(data, TERMS, "MAP", COMPANY, covers=mem, look=False)
+    assert any(b["mode"] == "black" and b["remembered"] for b in again["boxes"])
+    # Nothing stands out on a plain photo: no bucket, nothing changed.
+    assert brochure_bucket.mask(Image.new("RGB", (100, 100), (200, 200, 200))) is None
+
+
+def test_the_photo_search_marks_paint_buckets_to_make_black(monkeypatch):
+    import brochure_finder as bf
+    shot = {"id": "i1", "page": 0, "bbox": [0, 0, 100, 200], "w": 10, "h": 10, "jpeg": b"", "places": []}
+    out = bf.boxes([{"picture": "i1", "kind": "bucket", "text": "bucket", "box": [100, 50, 900, 950]}], [shot])
+    assert len(out) == 1 and out[0]["mode"] == "black" and out[0]["logo"] == "" and out[0]["found"] == "bucket"
+    assert "bucket" in bf.prompt(["Aarka"], "MAP") and "bucket" in bf.SCHEMA["properties"]["marks"]["items"]["properties"]["kind"]["enum"]
+    monkeypatch.setattr(bf, "available", lambda: True)
+
+    async def find(shots, terms, replacement):
+        return [{"picture": shots[0]["id"], "kind": "bucket", "text": "bucket", "box": [100, 100, 900, 900]},
+                {"picture": shots[0]["id"], "kind": "logo", "text": "AARKA", "box": [400, 400, 600, 500]}]
+    monkeypatch.setattr(bf, "find", find)
+    job = run(server.rebrand_read(division="MAP", terms=TERMS, replacement="MAP", file=_upload(data=_bucket_brochure()),
+                                  user=ADMIN))
+    assert job["finder"]["buckets"] == 1 and job["finder"]["found"] == 1
+    assert any(b["mode"] == "black" for b in job["boxes"])
+
+
+def test_one_photo_printed_twice_is_made_black_once():
+    """The photo search gives a bucket box for every place the same photo is printed: it is repainted once."""
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+    from pypdf import PdfReader
+    one = PdfReader(io.BytesIO(_bucket_brochure())).pages[0]
+    jpg = max(one.images, key=lambda i: i.image.size[0]).data
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(595, 842))
+    for _ in range(2):
+        c.drawImage(ImageReader(io.BytesIO(jpg)), 0, 400, 600, 400)
+        c.showPage()
+    c.save()
+    data = buf.getvalue()
+    plan = br.analyse(data, TERMS, "MAP", COMPANY, look=False)
+    pics = [im for p in plan["pages"] for im in p["images"]]
+    dec = _decisions(plan)
+    dec["boxes"] = [{"page": im["page"] if "page" in im else k, "box": [170, 430, 430, 770], "mode": "black",
+                     "picture": im["id"]} for k, im in enumerate(pics)]
+    pdf, report = br.build(data, dec, {"dark": _logo_png()}, title="t")
+    assert report["buckets"] == 1
+    for page in PdfReader(io.BytesIO(pdf)).pages:
+        img = max(page.images, key=lambda i: i.image.size[0]).image.convert("RGB")
+        W, H = img.size
+        assert sum(img.getpixel((W // 2, H // 4))) / 3 < 70          # black, not turned back to light

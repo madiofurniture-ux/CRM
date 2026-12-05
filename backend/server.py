@@ -24702,7 +24702,8 @@ async def rebrand_read(division: str = Form("MAP"), terms: str = Form(""), repla
             marks = await brochure_finder.find(shots, plan["terms"], plan["replacement"])
             found = brochure_finder.boxes(marks, shots)
             plan["boxes"] = (plan.get("boxes") or []) + found[:max(0, brochure_rebrand.MAX_BOXES - len(plan.get("boxes") or []))]
-            plan["finder"]["found"] = len(found)
+            plan["finder"]["buckets"] = sum(1 for b in found if b.get("mode") == "black")
+            plan["finder"]["found"] = len(found) - plan["finder"]["buckets"]
         except po_reader.ReadError as e:
             plan["finder"]["error"] = str(e)
         except Exception as e:

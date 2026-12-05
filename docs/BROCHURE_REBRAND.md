@@ -77,6 +77,18 @@ catalogue.
      code can be turned off or renamed.
    Every logo of theirs gets ours, small ones too: a sideways icon on a spine
    gets a sideways logo, as long as room allows without touching text.
+   *Black buckets* (MAP's rule: our paint is always shown in black buckets):
+   a box with "Make the bucket black" (dashed black on the page) repaints the
+   bucket inside it (`backend/brochure_bucket.py`). The bucket is cut out where
+   the plain background around it stops, its white plastic turns black with
+   its own light and shade, lettering darker than the plastic turns light
+   (navy → pale blue), and colour (a texture swatch) stays. The photo itself
+   is replaced, so every page showing it gets the black bucket, and a cover
+   over the bucket's label is made from the black bucket with our logo in
+   white. The photo search marks each bucket for you (kind `bucket`); without
+   it, draw a box round the bucket with a little background all round. It is
+   remembered by the photo like any cover, so the partner's next brochure
+   with the same shot comes in with it.
 5. **Make rebranded PDF**, then flip to *Rebranded* to check every page. The
    report lists anything that still reads like the partner (their names, an
    e-mail or a website left in the text) with a link to the page.
