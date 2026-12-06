@@ -34,7 +34,7 @@ const COLUMNS = [
   { key: "ticket_value", label: "Value", type: "number" },
 ];
 import { Trash2, X, Phone, Pencil, Sparkles, CheckCircle2, Sofa } from "lucide-react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import CustomerResolver from "@/components/CustomerResolver";
 import ProductModal from "@/components/products/ProductModal";
 import ShortlistPanel from "@/components/products/ShortlistPanel";
@@ -55,8 +55,7 @@ export default function Visitors() {
   const [architects, setArchitects] = useState([]);
   const [staff, setStaff] = useState([]);
   // Global search opens a walk-in as /visitors?q=<name>: the list starts filtered to them.
-  const [searchParams] = useSearchParams();
-  const [search, setSearch] = useState(() => searchParams.get("q") || "");
+  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("q") || "");
   const [view, setView] = useState("All");       // All / Today / Not converted / Converted
   const [fStage, setFStage] = usePersistedState("visitors.stage", "All");
   const [show, setShow] = useState(false);
