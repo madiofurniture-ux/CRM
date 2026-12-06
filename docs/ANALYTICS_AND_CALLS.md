@@ -137,3 +137,17 @@ The tab shows:
 "Quoted" and "ordered" mean a quotation or order for the same customer card (or phone), dated from a week before
 the visit onwards. Cancelled orders don't count.
 
+
+## Calls on the deal (2026-12-06)
+
+A call is tied to the deal it is about, so the lead, its quotations and its walk-in show it and the lead's progress
+(Going cold, follow-ups) counts it. Calls carry `lead_id`, `quote_id`, `visitor_id`, set when the call is logged
+(`server._link_call`, run by `normalize_call` on create; kept on edit):
+- "Log a call" on a lead's or quotation's timeline sends that lead / quotation (a quotation also gives its lead);
+  a named record must exist in the company (400 otherwise).
+- Otherwise, from the number: its newest **open** lead, its newest walk-in (never an architect's own visit), and the
+  lead's quotation when it has exactly one (two or more: not guessed).
+- Nothing is created: a call with no open lead still shows "Convert to lead".
+- Call Log rows show Walk-in ✓ / Lead → / Quote → for what the call is linked to; a quotation's timeline also
+  shows calls filed against it (`quote_id`).
+Tests: `backend/tests/test_calls.py`.

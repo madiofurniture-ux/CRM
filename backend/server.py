@@ -4450,6 +4450,45 @@ async def forms_restore(module: str, version: int, division: str = "", user: dic
 # not a lead: most cold calls never become one, and call analytics count the
 # calls themselves. "Convert to lead" creates the lead through the same
 # normalizer, stage check and automations as the Leads screen.
+async def _link_call(doc: dict, user: dict) -> None:
+    """Tie a new call to the deal it is about, so the lead / quotation / walk-in shows it and the lead's progress counts
+    it (docs/ANALYTICS_AND_CALLS.md "Calls on the deal"). A lead / quotation / walk-in named by the screen must exist in
+    this company; otherwise the number's newest open lead, its newest walk-in (never an architect's own visit) and the
+    lead's quotation when it has exactly one. Nothing is made here: a call with no lead is still converted by hand."""
+    async def one(coll: str, rid: str, fields: dict) -> dict:
+        row = await db[coll].find_one(tenancy.scope({"id": rid}, coll, user), {"_id": 0, "id": 1, **fields})
+        if not row:
+            raise HTTPException(status_code=400, detail=f"The linked {coll[:-1]} doesn't exist")
+        return row
+    lead_id, quote_id, visitor_id = (str(doc.get(k) or "").strip() for k in ("lead_id", "quote_id", "visitor_id"))
+    if quote_id:
+        q = await one("quotes", quote_id, {"lead_id": 1, "customer_id": 1})
+        lead_id = lead_id or str(q.get("lead_id") or "")
+        if q.get("customer_id") and not doc.get("customer_id"):
+            doc["customer_id"] = q["customer_id"]
+    if visitor_id:
+        await one("visitors", visitor_id, {})
+        if not lead_id:
+            lead = await db.leads.find_one(tenancy.scope({"visitor_id": visitor_id}, "leads", user),
+                                           {"_id": 0, "id": 1}, sort=[("created_at", -1)])
+            lead_id = (lead or {}).get("id", "")
+    if lead_id:
+        await one("leads", lead_id, {})
+    phone = rel.single_phone(doc.get("phone"))
+    if not lead_id and phone:
+        same = await _open_leads_by_phone(phone, user)
+        lead_id = same[0]["id"] if same else ""
+    if not visitor_id and phone:
+        v = await db.visitors.find_one(tenancy.scope({"phone": {"$regex": re.escape(phone) + "$"},
+                                                      "visit_kind": {"$ne": "architect"}}, "visitors", user),
+                                       {"_id": 0, "id": 1}, sort=[("date", -1), ("created_at", -1)])
+        visitor_id = (v or {}).get("id", "")
+    if lead_id and not quote_id:
+        qs = await db.quotes.find(tenancy.scope({"lead_id": lead_id}, "quotes", user), {"_id": 0, "id": 1}).to_list(2)
+        quote_id = qs[0]["id"] if len(qs) == 1 else ""
+    doc.update({"lead_id": lead_id, "quote_id": quote_id, "visitor_id": visitor_id})
+
+
 async def normalize_call(doc: dict, existing: dict | None, user: dict) -> None:
     if "phone" in doc and (existing is None or doc.get("phone") != existing.get("phone")):
         doc["phone"] = _phone_or_400(doc.get("phone"))
@@ -4457,9 +4496,10 @@ async def normalize_call(doc: dict, existing: dict | None, user: dict) -> None:
         doc["date"] = str(doc.get("date") or "").strip() or _today()
         doc["by_user"] = str(doc.get("by_user") or "").strip() or user.get("name", "")
         doc["by_user_id"] = user.get("id", "")
-        doc["lead_id"] = ""
+        await _link_call(doc, user)
     else:
-        doc.pop("lead_id", None)        # only /calls/{id}/convert links a lead
+        for k in ("lead_id", "quote_id", "visitor_id"):
+            doc.pop(k, None)            # links are set when the call is logged (or by /calls/{id}/convert)
         doc.pop("by_user_id", None)
     # A callback date means something only when the outcome is Callback; anything else carries none (a form that always sends
     # its date field must not leave a call looking as if a callback were booked).
@@ -13594,7 +13634,7 @@ async def record_activity_timeline(entity: str, item_id: str, user: dict = Depen
     elif entity == "lead":
         call_match = {"$or": [{"lead_id": rid}, *who]}
     elif entity == "quote":
-        clauses = ([{"lead_id": record["lead_id"]}] if record.get("lead_id") else []) + who
+        clauses = [{"quote_id": rid}] + ([{"lead_id": record["lead_id"]}] if record.get("lead_id") else []) + who
         call_match = {"$or": clauses} if clauses else None
     else:   # a project: its own calls, and the customer's calls not filed against another project
         call_match = {"$or": [{"project_id": rid}] + ([{"project_id": {"$in": [None, ""]}, "$or": who}] if who else [])}

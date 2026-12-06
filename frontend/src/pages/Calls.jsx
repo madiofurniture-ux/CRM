@@ -315,10 +315,21 @@ export default function Calls() {
                     <td className="px-4 py-2.5 hidden sm:table-cell text-[var(--color-text-muted)]">{r.by_user}</td>
                     <td className="px-4 py-2.5 text-right whitespace-nowrap">
                       {r.lead_id ? (
-                        <button type="button" onClick={() => nav("/leads")}
-                                className="inline-flex items-center gap-1 text-[var(--color-primary)] hover:underline text-sm">
-                          Lead <ArrowUpRight size={13} />
-                        </button>
+                        <span className="inline-flex items-center gap-3" data-testid={`call-links-${r.id}`}>
+                          {r.visitor_id && (
+                            <span className="text-xs text-[var(--color-text-muted)]" title="Their walk-in is linked">Walk-in ✓</span>
+                          )}
+                          <button type="button" onClick={() => nav(`/leads/${r.lead_id}`)}
+                                  className="inline-flex items-center gap-1 text-[var(--color-primary)] hover:underline text-sm">
+                            Lead <ArrowUpRight size={13} />
+                          </button>
+                          {r.quote_id && (
+                            <button type="button" onClick={() => nav(`/quotes/${r.quote_id}`)}
+                                    className="inline-flex items-center gap-1 text-[var(--color-primary)] hover:underline text-sm">
+                              Quote <ArrowUpRight size={13} />
+                            </button>
+                          )}
+                        </span>
                       ) : canEdit && ["Interested", "Callback"].includes(r.outcome) ? (
                         <button type="button" className="btn-ghost text-xs" disabled={converting === r.id}
                                 onClick={() => convert(r)} data-testid={`call-convert-${r.id}`}>
