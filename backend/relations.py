@@ -270,6 +270,7 @@ async def link(db, collection: str, doc: dict, user: dict, existing: Optional[di
             try:
                 await db.customers.insert_one(dict(new))
                 cid = doc["customer_id"] = new["id"]
+                await link_earlier_walkins(db, new, user)
             except Exception:                 # raced with another save of the same phone
                 match = await customer_by_phone(db, phone, user)
                 cid = doc["customer_id"] = (match or {}).get("id", "")
@@ -289,6 +290,23 @@ async def link(db, collection: str, doc: dict, user: dict, existing: Optional[di
                 continue                     # a meeting's "with" may name someone else at the customer
             doc[field] = value
     return doc
+
+
+async def link_earlier_walkins(db, customer: dict, user: dict) -> None:
+    """A walk-in logged without a customer (typed straight in), or a lead with none, is tied to the customer that now
+    has that number: the person's history shows on their customer page and the next search finds them
+    (docs/VISITOR_TO_LEAD.md "Returning walk-ins"). Exact number, empty links only, never an architect's own visit;
+    a number on two customers links nothing (Admin → Data check decides)."""
+    p = single_phone(customer.get("phone"))
+    if not p or not customer.get("id"):
+        return
+    match = await customer_by_phone(db, p, user)
+    if not match or match["id"] != customer["id"]:
+        return
+    same = {"phone": {"$regex": re.escape(p) + "$"}, "customer_id": {"$in": [None, ""]}}
+    await db.visitors.update_many(tenancy.scope({**same, "visit_kind": {"$ne": "architect"}}, "visitors", user),
+                                  {"$set": {"customer_id": customer["id"]}})
+    await db.leads.update_many(tenancy.scope(same, "leads", user), {"$set": {"customer_id": customer["id"]}})
 
 
 async def propagate_customer(db, customer: dict, user: dict) -> dict:

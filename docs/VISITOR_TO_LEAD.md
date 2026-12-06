@@ -75,3 +75,23 @@ The architect who brought (or referred) a customer is picked once and goes every
   Log Visitor or New Lead (also "New lead" on the customer page) fills the location and the architect / reference where still
   empty, with a note "From this customer's last …".
 
+
+## Returning walk-ins
+
+A walk-in typed straight in on Log Visitor (without "None of these — create new customer") has no customer record:
+only a lead, quotation or project makes one (`relations.CREATES_CUSTOMER`). The customer search alone could
+never find such a person again, so they were re-typed as strangers.
+
+- **Search:** Log Visitor and New Lead call `GET /customers/search?q=…&include_walkins=true`
+  (`CustomerResolver includeWalkIns`). After the customers, it lists people known only from a walk-in or a lead
+  with no customer (`server._people_without_customer`): one row per number (the newest), numbers on a customer
+  left out, architects' own visits never, only records the person may view (visitor / lead grants, own / team
+  scope). Such a row has `id: ""`, `kind` `walk_in` | `lead`, `source_id`, `last_seen`, and is shown as
+  "Walk-in · date · No customer record yet". Other callers of the search (referrer picker, Customer / Project
+  picker) are unchanged: customers only.
+- **Picking one** fills the form. On Log Visitor the save makes the customer (as "create new customer" does); on
+  New Lead the lead's own save makes the Prospect customer.
+- **Linking the history:** whenever a customer is made or saved (`_customer_written`) or made from a new lead /
+  quotation / project (`relations.link`), `relations.link_earlier_walkins` ties walk-ins and leads with that
+  exact number and no customer to it. Empty links only; a number on two customers links nothing (Data check).
+- Tests: `backend/tests/test_walkin_customer_search.py`, `frontend/src/components/CustomerResolver.test.jsx`.

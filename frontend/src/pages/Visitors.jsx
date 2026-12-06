@@ -98,9 +98,10 @@ export default function Visitors() {
   // what's still empty), so neither is typed again.
   const fromCustomer = (f, c) => {
     const r = c.recent || {};
-    let next = { ...f, ...splitLegacyName(c.name), name: c.name, phone: c.phone || f.phone, customer_id: c.id,
+    let next = { ...f, ...splitLegacyName(c.name), name: c.name, phone: c.phone || f.phone, customer_id: c.id || "",
                  phone_country_code: c.phone_country_code || f.phone_country_code || "+91" };
     if (!String(next.location || "").trim() && r.location) next.location = r.location;
+    if (!c.id && !(next.divisions || []).length && (c.divisions || []).length) next.divisions = c.divisions;
     if (!next.reference_id && r.architect_id && architects.some((a) => a.id === r.architect_id)) {
       next = withArchitect(next, r.architect_id, r.architect_name);
       next.reference_from_last = true;
@@ -497,9 +498,12 @@ export default function Visitors() {
             <div className="px-5 pt-4">
               <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Search Existing Customer</label>
               <CustomerResolver
+                includeWalkIns
                 onSelect={(c) => {
                   setForm((f) => fromCustomer(f, c));
-                  setCreateNewCustomer(false);
+                  // Known only from an earlier walk-in / lead: their customer record is made (and the earlier
+                  // walk-ins linked to it) when this visit is saved.
+                  setCreateNewCustomer(!c.id);
                 }}
                 onCreateNew={(query) => {
                   setForm((f) => ({ ...f, first_name: f.first_name.trim() ? f.first_name : query, customer_id: "" }));
