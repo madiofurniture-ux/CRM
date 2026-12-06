@@ -2344,6 +2344,11 @@ class CallBase(BaseModel):
     lead_id: Optional[str] = ""
     quote_id: Optional[str] = ""
     visitor_id: Optional[str] = ""
+    # Follow-up booked while logging the call (docs/ANALYTICS_AND_CALLS.md "Follow-up from the call"): a call on an open
+    # lead moves the lead's follow-up date (its one Follow-up task); otherwise a call-back task for the caller is made.
+    # `task_id` is that task, server-owned.
+    follow_up_date: Optional[str] = ""
+    task_id: Optional[str] = ""
 
     @field_validator("outcome")
     @classmethod

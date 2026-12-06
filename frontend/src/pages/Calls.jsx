@@ -13,7 +13,7 @@ const COLUMNS = [
   { key: "call_type", label: "Call type", type: "select" },
   { key: "outcome", label: "Outcome", type: "select" },
   { key: "by_user", label: "Caller", type: "select" },
-  { key: "callback_date", label: "Callback", type: "date" },
+  { key: "follow_up_date", label: "Follow-up", type: "date", get: (r) => r.follow_up_date || r.callback_date || "" },
   { key: "converted", label: "Lead", type: "select", get: (r) => (r.lead_id ? "Converted" : "Not converted"), options: ["Converted", "Not converted"] },
 ];
 import Topbar from "@/components/Topbar";
@@ -27,6 +27,7 @@ import { fmtDate, todayIST, isoDateIST } from "@/lib/format";
 import { toast } from "sonner";
 import { PhoneOutgoing, UserPlus, Trash2, ArrowUpRight } from "lucide-react";
 import { useTenantConfig } from "@/context/TenantConfigContext";
+import usePicklists from "@/hooks/usePicklists";
 import { telHref, displayPhone } from "@/lib/phone";
 
 /**
@@ -38,6 +39,13 @@ import { telHref, displayPhone } from "@/lib/phone";
 const OUTCOMES = ["Interested", "Callback", "Not interested", "No answer", "Busy", "Wrong number"];
 const CONNECTED = new Set(["Interested", "Callback", "Not interested"]);
 const TYPES = ["Cold call", "Follow-up", "Inbound"];
+// Follow-up booked with the call (a task: the lead's follow-up, else a call-back for the caller). Days from today.
+const FOLLOW_UPS = [["", "None"], [1, "Tomorrow"], [3, "In 3 days"], [7, "Next week"]];
+// What each outcome suggests until the caller picks one themselves.
+const SUGGESTED_FOLLOW_UP = { Interested: 3, Callback: 1, "No answer": 1, Busy: 1 };
+const daysFromToday = (n) => { const d = new Date(); d.setDate(d.getDate() + Number(n)); return isoDateIST(d); };
+const DEFAULT_NOTES = ["Sent catalogue on WhatsApp", "Will visit the showroom", "Wants a quotation", "Site visit needed",
+  "Budget discussed", "Call after a week", "Bought elsewhere"];
 const OUTCOME_TONE = {
   Interested: "bg-[var(--moss-soft)] text-[var(--color-success)]",
   Callback: "bg-[var(--color-primary-soft)] text-[var(--color-primary)]",
@@ -52,7 +60,7 @@ const field = "px-2.5 py-2 rounded-[var(--radius-sm)] border border-[var(--color
 
 const blank = (division = "Furniture") => ({
   phone: "", name: "", company: "", location: "", division, customer_id: "", call_type: "Cold call",
-  outcome: "", notes: "", callback_date: todayIST(),
+  outcome: "", notes: "", callback_date: "", follow_up_date: "", follow_up_set: false,
 });
 
 export default function Calls() {
@@ -73,6 +81,18 @@ export default function Calls() {
   const [fCaller, setFCaller] = useState("All");
   const [search, setSearch] = useState("");
   const phoneRef = useRef(null);
+  const { values: pickValues } = usePicklists();
+  const quickNotes = (pickValues("call_notes").length ? pickValues("call_notes") : DEFAULT_NOTES);
+  const pickOutcome = (o) => setForm((f) => ({
+    ...f, outcome: o,
+    // the follow-up follows the outcome until the caller chooses one
+    follow_up_date: f.follow_up_set ? f.follow_up_date : (SUGGESTED_FOLLOW_UP[o] ? daysFromToday(SUGGESTED_FOLLOW_UP[o]) : ""),
+  }));
+  const addNote = (n) => setForm((f) => {
+    const cur = f.notes.trim();
+    if (cur.toLowerCase().includes(n.toLowerCase())) return f;
+    return { ...f, notes: cur ? `${cur.replace(/[.;,]\s*$/, "")}; ${n}` : n };
+  });
   // Who the typed number is and what the call will be linked to (GET /calls/lookup), and people matching a typed
   // name (the Log Visitor search), so a known customer is never typed in again.
   const [who, setWho] = useState(null);
@@ -172,9 +192,13 @@ export default function Calls() {
     if (!form.outcome) { toast.error("Pick how the call went"); return; }
     setSaving(true);
     try {
-      const { data } = await api.post("/calls", { ...form, date: todayIST() });
+      const { follow_up_set, ...body } = form; // eslint-disable-line no-unused-vars
+      const { data } = await api.post("/calls", { ...body, date: todayIST(),
+        callback_date: form.outcome === "Callback" ? form.follow_up_date : "" });
       setRows((p) => [data, ...p]);
-      toast.success("Call logged");
+      toast.success(data.follow_up_date
+        ? `Call logged · follow-up task for ${fmtDate(data.follow_up_date)}${data.lead_id ? " on the lead" : ""}`
+        : "Call logged");
       setForm(blank(form.division));       // keep the division for the next call
       setWho(null);
       phoneRef.current?.focus();
@@ -271,7 +295,7 @@ export default function Calls() {
               <div className="flex flex-wrap gap-2" data-testid="call-outcomes">
                 {OUTCOMES.map((o) => (
                   <button key={o} type="button" aria-pressed={form.outcome === o}
-                          onClick={() => setForm({ ...form, outcome: o })}
+                          onClick={() => pickOutcome(o)}
                           className={`px-3 py-1.5 rounded-full text-sm border ${form.outcome === o
                             ? "border-[var(--color-primary)] bg-[var(--color-primary)] text-white"
                             : "border-[var(--color-border-strong,var(--color-border))] text-[var(--color-text)] hover:bg-[var(--color-surface-muted)]"}`}>
@@ -280,16 +304,41 @@ export default function Calls() {
                 ))}
               </div>
             </fieldset>
-            <div className="grid gap-3 sm:grid-cols-[1fr_auto_auto] items-start">
-              <input className={field} placeholder="Notes: what they need, budget, best time to call" aria-label="Notes"
-                     value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
-              {form.outcome === "Callback" && (
-                <label className="flex items-center gap-2 text-sm">
-                  Call back on
-                  <input type="date" className={field} value={form.callback_date}
-                         onChange={(e) => setForm({ ...form, callback_date: e.target.value })} />
-                </label>
+            <div className="flex flex-wrap gap-1.5" data-testid="call-quick-notes" aria-label="Quick notes">
+              {quickNotes.map((n) => (
+                <button key={n} type="button" onClick={() => addNote(n)}
+                        className="px-2.5 py-1 rounded-full text-xs border border-dashed border-[var(--color-border-strong,var(--color-border))] text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-text)]">
+                  + {n}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-sm" data-testid="call-follow-up" role="group" aria-label="Follow up">
+              <span className="text-[var(--color-text-muted)]">Follow up:</span>
+              {FOLLOW_UPS.map(([n, label]) => {
+                const d = n === "" ? "" : daysFromToday(n);
+                const on = form.follow_up_date === d;
+                return (
+                  <button key={label} type="button" aria-pressed={on}
+                          onClick={() => setForm((f) => ({ ...f, follow_up_date: d, follow_up_set: true }))}
+                          className={`px-3 py-1 rounded-full text-xs border ${on
+                            ? "border-[var(--color-primary)] bg-[var(--color-primary)] text-white"
+                            : "border-[var(--color-border-strong,var(--color-border))] hover:bg-[var(--color-surface-muted)]"}`}>
+                    {label}
+                  </button>
+                );
+              })}
+              <input type="date" className={`${field} py-1`} aria-label="Follow-up date" min={todayIST()}
+                     value={form.follow_up_date} data-testid="call-follow-up-date"
+                     onChange={(e) => setForm((f) => ({ ...f, follow_up_date: e.target.value, follow_up_set: true }))} />
+              {form.follow_up_date && (
+                <span className="text-xs text-[var(--color-text-muted)]">
+                  {who?.lead ? "moves the lead's follow-up (task)" : "adds a call-back task for you"}
+                </span>
               )}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-[1fr_auto] items-start">
+              <input className={field} placeholder="Notes: what they need, budget, best time to call" aria-label="Notes"
+                     value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} data-testid="call-notes" />
               <button type="submit" className="btn-primary justify-center" disabled={saving} data-testid="call-save">
                 <PhoneOutgoing size={14} /> {saving ? "Saving…" : "Log call"}
               </button>
@@ -381,8 +430,11 @@ export default function Calls() {
                       ) : (
                         <span className={`px-2 py-1 rounded-full text-xs font-medium ${OUTCOME_TONE[r.outcome] || ""}`}>{r.outcome}</span>
                       )}
-                      {r.outcome === "Callback" && r.callback_date && (
-                        <div className="text-xs text-[var(--color-text-muted)] mt-1">Call back {fmtDate(r.callback_date)}</div>
+                      {(r.follow_up_date || (r.outcome === "Callback" && r.callback_date)) && (
+                        <div className="text-xs text-[var(--color-text-muted)] mt-1">
+                          Follow up {fmtDate(r.follow_up_date || r.callback_date)}
+                          {r.task_id && <button type="button" onClick={() => nav("/tasks")} className="ml-1 text-[var(--color-primary)] hover:underline">Task →</button>}
+                        </div>
                       )}
                     </td>
                     <td className="px-4 py-2.5 hidden md:table-cell text-[var(--color-text-muted)] max-w-xs">{r.notes}</td>

@@ -4504,12 +4504,62 @@ async def normalize_call(doc: dict, existing: dict | None, user: dict) -> None:
         doc.pop("by_user_id", None)
     # A callback date means something only when the outcome is Callback; anything else carries none (a form that always sends
     # its date field must not leave a call looking as if a callback were booked).
+    doc.pop("task_id", None)                 # set by _call_follow_up only
+    if existing is None:
+        fu = str(doc.get("follow_up_date") or "").strip()
+        if not fu and doc.get("outcome") == "Callback":
+            fu = str(doc.get("callback_date") or "").strip()
+        doc["follow_up_date"] = _canon_date(fu, "follow_up_date") if fu else ""
+        if doc["follow_up_date"] and doc.get("outcome") == "Callback":
+            doc["callback_date"] = doc["follow_up_date"]
+    else:
+        doc.pop("follow_up_date", None)      # booked when the call is logged; later changes go on the task / lead
     if existing is None or "outcome" in doc or "callback_date" in doc:
         outcome = doc["outcome"] if "outcome" in doc else (existing or {}).get("outcome")
         if outcome != "Callback":
             doc["callback_date"] = ""
         elif "callback_date" in doc:
             doc["callback_date"] = _canon_date(doc["callback_date"], "callback_date")
+
+
+async def _call_follow_up(call: dict, user: dict) -> None:
+    """The follow-up booked on Log a call becomes the team's task (docs/ANALYTICS_AND_CALLS.md "Follow-up from the
+    call"). On an open lead the lead's follow-up date moves to it, and the lead's one Follow-up task follows
+    (`_sync_lead_followup_task`: Tasks, Lead Follow-ups, Daily Planner); otherwise a call-back task is made for the
+    caller, tied to the customer. Once per call (`task_id`)."""
+    due = str(call.get("follow_up_date") or "")
+    if not due or call.get("task_id") or not call.get("id"):
+        return
+    task_id = ""
+    if call.get("lead_id"):
+        lq = tenancy.scope({"id": call["lead_id"]}, "leads", user)
+        lead = await db.leads.find_one(lq, {"_id": 0})
+        if lead and str(lead.get("stage") or "").strip().lower() not in ("won", "lost"):
+            await db.leads.update_one(lq, {"$set": {"follow_up_date": due, "updated_at": now_iso()}})
+            lead["follow_up_date"] = due
+            await _sync_lead_followup_task(lead, user)
+            t = await db.tasks.find_one(tenancy.scope({"ref": lead["id"], "ref_type": "lead", "category": "Follow-up"},
+                                                      "tasks", user), {"_id": 0, "id": 1})
+            task_id = (t or {}).get("id", "")
+    if not task_id:
+        who = call.get("name") or call.get("phone") or "caller"
+        note = f"From the Call Log ({call.get('outcome') or 'call'}, {call.get('date', '')}): {call.get('phone', '')}"
+        if call.get("notes"):
+            note += f". {call['notes']}"
+        task = {
+            "id": new_id(), "title": f"Call back {who}", "priority": "Medium", "due_date": due, "date": due,
+            "assigned_to": call.get("by_user") or user.get("name", ""), "category": "Sales",
+            "division": call.get("division") or "", "customer_id": call.get("customer_id") or "",
+            "project_id": "", "ref": "", "ref_type": "", "linked_entity_name": call.get("name") or "",
+            "notes": note, "done": False, "status": "Pending", "created_at": now_iso(), "updated_at": now_iso(),
+            "created_by": user.get("name", ""),
+        }
+        stamp_fy(task, "tasks")
+        tenancy.stamp(task, "tasks", user)
+        await db.tasks.insert_one(dict(task))
+        task_id = task["id"]
+    await db.calls.update_one(tenancy.scope({"id": call["id"]}, "calls", user), {"$set": {"task_id": task_id}})
+    call["task_id"] = task_id
 
 
 @api.get("/calls/lookup")
@@ -4562,7 +4612,7 @@ async def call_lookup(phone: str = "", user: dict = Depends(get_current_user)):
 
 
 make_crud(api, "calls", "calls", CallCreate, Call, module="calls", owner_field="by_user",
-          normalize=normalize_call, list_filters=("division", "outcome", "by_user", "call_type"))
+          normalize=normalize_call, after_write=_call_follow_up, list_filters=("division", "outcome", "by_user", "call_type"))
 
 
 @api.post("/calls/{call_id}/convert")
@@ -14267,6 +14317,9 @@ PICKLISTS = {
                                       "Site Visit", "Cold Call", "Other"]),
     "project_types": ("Project types", ["Villa", "Apartment", "Independent House", "Office", "Showroom",
                                         "Hospitality", "Other"]),
+    "call_notes": ("Call Log quick notes", ["Sent catalogue on WhatsApp", "Will visit the showroom", "Wants a quotation",
+                                            "Site visit needed", "Budget discussed", "Call after a week",
+                                            "Bought elsewhere"]),
     "task_categories": ("Task categories", ["General", "Meeting", "Sales", "Site Visit", "Marketing", "Delivery",
                                             "Inventory", "Admin", "Procurement", "Finance"]),
     "service_types": ("Service ticket types", ["Warranty", "Paid Service", "Complaint", "Installation Snag", "Other"]),

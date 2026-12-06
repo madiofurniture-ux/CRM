@@ -217,3 +217,47 @@ def test_lookup_is_empty_for_an_unknown_or_short_number_and_other_companies():
         assert await call_lookup(phone="90000", user=ADMIN) == empty
         assert await call_lookup(phone="9000000042", user=ADMIN) == empty
     run(go())
+
+
+# ---- Follow-up from the call (docs/ANALYTICS_AND_CALLS.md "Follow-up from the call") ----
+
+def test_follow_up_on_a_lead_moves_its_follow_up_task():
+    async def go():
+        await _seed("leads", {"id": "l5", "name": "ZZ Lead FU", "phone": "9000000051", "stage": "New",
+                              "assigned_to": "Admin"})
+        out = await create_call(CallCreate(phone="9000000051", name="ZZ Lead FU", outcome="Interested",
+                                           follow_up_date="2026-12-10"), user=ADMIN)
+        lead = await server.db.leads.find_one({"id": "l5"})
+        assert lead["follow_up_date"] == "2026-12-10"
+        task = await server.db.tasks.find_one({"ref": "l5", "ref_type": "lead", "category": "Follow-up"})
+        assert task["due_date"] == "2026-12-10" and not task["done"]
+        saved = await server.db.calls.find_one({"id": out["id"]})
+        assert saved["task_id"] == task["id"]
+        assert await server.db.tasks.count_documents({}) == 1
+    run(go())
+
+
+def test_follow_up_without_a_lead_makes_a_call_back_task_for_the_caller():
+    async def go():
+        out = await create_call(CallCreate(phone="9000000052", name="ZZ Cold", outcome="Callback",
+                                           follow_up_date="2026-12-08", notes="Wants a quotation"), user=ADMIN)
+        assert out["callback_date"] == "2026-12-08"
+        task = await server.db.tasks.find_one({"title": "Call back ZZ Cold"})
+        assert task["due_date"] == "2026-12-08" and task["assigned_to"] == out["by_user"]
+        assert task["tenant_id"] == ADMIN["tenant_id"] and "Wants a quotation" in task["notes"]
+        assert (await server.db.calls.find_one({"id": out["id"]}))["task_id"] == task["id"]
+        # Editing the call never makes a second task.
+        await update_call(out["id"], {"notes": "edited", "follow_up_date": "2026-12-20"}, user=ADMIN)
+        assert await server.db.tasks.count_documents({}) == 1
+    run(go())
+
+
+def test_no_follow_up_no_task_and_old_callback_date_still_books_one():
+    async def go():
+        await create_call(CallCreate(phone="9000000053", name="ZZ None", outcome="Not interested"), user=ADMIN)
+        assert await server.db.tasks.count_documents({}) == 0
+        out = await create_call(CallCreate(phone="9000000054", name="ZZ Old", outcome="Callback",
+                                           callback_date="2026-12-09"), user=ADMIN)
+        assert out["follow_up_date"] == "2026-12-09"
+        assert await server.db.tasks.count_documents({"due_date": "2026-12-09"}) == 1
+    run(go())

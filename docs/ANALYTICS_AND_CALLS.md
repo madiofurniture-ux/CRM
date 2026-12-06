@@ -156,3 +156,17 @@ Tests: `backend/tests/test_calls.py`.
   area and Division from the customer / lead / walk-in, sets `customer_id`, and shows "This call will be linked to: Walk-in
   date · Lead · stage · Quotation AF-…". Typing a name (no number yet) lists matching customers and walk-ins (the Log
   Visitor search); picking one fills the number. Tests: `backend/tests/test_calls.py`, `frontend/src/pages/Calls.test.jsx`.
+
+## Follow-up from the call (2026-12-06)
+
+Log a call books the next step in the same form:
+- **Follow up:** None / Tomorrow / In 3 days / Next week / a date. The outcome suggests one until the caller picks
+  (Interested 3 days; Callback, No answer, Busy tomorrow; others none). Saved as the call's `follow_up_date`
+  (Callback also keeps `callback_date`); `server._call_follow_up` (after_write, once per call, `task_id`):
+  on an open lead the lead's `follow_up_date` moves and its one Follow-up task follows (`_sync_lead_followup_task`:
+  Tasks, Lead Follow-ups, Daily Planner); otherwise a "Call back <name>" task (category Sales) for the caller,
+  tied to the customer, with the call's notes. Editing a call never books another.
+- **Quick notes:** tap-to-add chips from Master Data → Lists "Call Log quick notes" (`call_notes`; defaults: sent
+  catalogue on WhatsApp, will visit the showroom, wants a quotation, site visit needed, budget discussed, call after a
+  week, bought elsewhere), joined with "; ".
+- Call Log rows show "Follow up <date> · Task →". Tests: `backend/tests/test_calls.py`, `frontend/src/pages/Calls.test.jsx`.

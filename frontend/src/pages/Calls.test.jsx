@@ -14,6 +14,7 @@ jest.mock("@/components/ColumnFilters", () => () => null);
 jest.mock("@/hooks/useColumnFilters", () => () => ({ apply: (r) => r }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ canDo: () => true }) }));
+jest.mock("@/hooks/usePicklists", () => () => ({ values: () => [] }));
 jest.mock("@/context/TenantConfigContext", () => ({
   useTenantConfig: () => ({ divisions: [{ id: "1", slug: "Furniture" }, { id: "2", slug: "MAP" }] }) }));
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -51,4 +52,31 @@ test("a known number fills name, area, division and shows the lead, quotation an
   expect(strip).toContain("Lead · Qualified");
   expect(strip).toContain("AF-2611-911");
   expect(div.querySelector('[data-testid="call-who-visitor"]')).not.toBeNull();
+});
+
+
+test("quick notes fill the notes, the outcome suggests a follow-up and it is sent with the call", async () => {
+  api.get.mockResolvedValue({ data: [] });
+  api.post.mockResolvedValue({ data: { id: "x2", phone: "9000000061", follow_up_date: "2026-12-08", task_id: "t1" } });
+  const div = document.createElement("div");
+  document.body.appendChild(div);
+  root = createRoot(div);
+  await act(async () => { root.render(<Calls />); });
+  const phone = div.querySelector('[data-testid="call-phone"]');
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+  await act(async () => { setter.call(phone, "9000000061"); phone.dispatchEvent(new Event("input", { bubbles: true })); });
+
+  const chips = [...div.querySelectorAll('[data-testid="call-quick-notes"] button')];
+  await act(async () => { chips.find((b) => b.textContent.includes("Wants a quotation")).click(); });
+  await act(async () => { chips.find((b) => b.textContent.includes("Budget discussed")).click(); });
+  expect(div.querySelector('[data-testid="call-notes"]').value).toBe("Wants a quotation; Budget discussed");
+
+  const outcome = [...div.querySelectorAll('[data-testid="call-outcomes"] button')].find((b) => b.textContent === "Callback");
+  await act(async () => { outcome.click(); });
+  const date = div.querySelector('[data-testid="call-follow-up-date"]').value;
+  expect(date).not.toBe("");   // Callback suggests tomorrow
+  await act(async () => { div.querySelector('[data-testid="call-save"]').click(); });
+  expect(api.post).toHaveBeenCalledWith("/calls", expect.objectContaining({
+    outcome: "Callback", follow_up_date: date, callback_date: date, notes: "Wants a quotation; Budget discussed" }));
+  expect(api.post.mock.calls[0][1]).not.toHaveProperty("follow_up_set");
 });
