@@ -55,7 +55,16 @@ export default function Visitors() {
   const [architects, setArchitects] = useState([]);
   const [staff, setStaff] = useState([]);
   // Global search opens a walk-in as /visitors?q=<name>: the list starts filtered to them.
-  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("q") || "");
+  const urlQ = () => new URLSearchParams(window.location.search).get("q") || "";
+  const [search, setSearch] = useState(urlQ);
+  // Picked again from the header search while already on this page: the address changes, the page stays mounted
+  // (useNavigate re-renders it on every navigation), so follow a changed ?q= here.
+  const lastUrlQ = useRef(urlQ());
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- every render on purpose; guarded by lastUrlQ
+  useEffect(() => {
+    const q = urlQ();
+    if (q !== lastUrlQ.current) { lastUrlQ.current = q; setSearch(q); }
+  });
   const [view, setView] = useState("All");       // All / Today / Not converted / Converted
   const [fStage, setFStage] = usePersistedState("visitors.stage", "All");
   const [show, setShow] = useState(false);
@@ -209,14 +218,16 @@ export default function Visitors() {
     if (!show || form.customer_id || form.visit_kind === "architect") return;
     const digits = String(phoneCheck.normalized || "").replace(/\D/g, "");
     if (!phoneCheck.valid || digits.length < 10) return;
+    let current = true;              // a reply for a number since changed (or a customer since picked) is dropped
     ownerTimer.current = setTimeout(async () => {
       try {
         const { data } = await api.get(`/customers/search?q=${encodeURIComponent(digits)}&people=1`, { skipCache: true });
+        if (!current) return;
         const same = (data || []).filter((c) => phoneMatches(c.phone, digits) || phoneMatches(c.alt_phone, digits) || c.matched_by);
         setPhoneOwner(same.find((c) => c.kind === "customer") || same[0] || null);
-      } catch { setPhoneOwner(null); }
+      } catch { if (current) setPhoneOwner(null); }
     }, 350);
-    return () => clearTimeout(ownerTimer.current);
+    return () => { current = false; clearTimeout(ownerTimer.current); };
   }, [show, phoneCheck.normalized, phoneCheck.valid, form.customer_id, form.visit_kind]); // eslint-disable-line react-hooks/exhaustive-deps
   const usePhoneOwner = () => {
     if (!phoneOwner) return;
