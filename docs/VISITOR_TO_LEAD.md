@@ -95,3 +95,7 @@ never find such a person again, so they were re-typed as strangers.
   quotation / project (`relations.link`), `relations.link_earlier_walkins` ties walk-ins and leads with that
   exact number and no customer to it. Empty links only; a number on two customers links nothing (Data check).
 - Tests: `backend/tests/test_walkin_customer_search.py`, `frontend/src/components/CustomerResolver.test.jsx`.
+- **Quotation screens** (New Quotation, Quote Builder, Store Walk) use `CustomerProjectPicker includeWalkIns`: the same
+  search lists "Earlier walk-ins · no customer record yet"; picking one opens New customer filled from it (nothing saved
+  until "Add customer"). Hidden financial years stay hidden in lists, but neither search is limited by them: an old
+  customer coming back this year is found on Log Visitor, New Lead and every quotation screen.

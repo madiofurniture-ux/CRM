@@ -518,7 +518,7 @@ export default function Quotes() {
                     Typed as “{form.customer}”{form.phone ? ` · ${form.phone}` : ""} — not linked to a customer. Pick or add them below to link it.
                   </div>
                 )}
-                <CustomerProjectPicker customerId={form.customer_id} projectId={form.project_id} division={form.division}
+                <CustomerProjectPicker includeWalkIns customerId={form.customer_id} projectId={form.project_id} division={form.division}
                                        onChange={onPick} testid="quote-cpp" />
                 {!form.customer_id && (
                   <NameOnlyCustomer value={form.phone ? "" : form.customer} testid="quote-name-only"
