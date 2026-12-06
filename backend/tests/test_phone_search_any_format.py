@@ -83,12 +83,13 @@ def test_customer_found_through_the_number_on_their_lead():
 
 def test_people_without_a_customer_card_are_offered_only_when_asked():
     async def run():
-        await _put("visitors", {"id": "v1", "name": "Surya Prakash", "phone": "9885162668", "location": "Kondapur"})
+        await _put("visitors", {"id": "v1", "name": "Surya Prakash", "phone": "98851 62668", "location": "Kondapur"})
         assert await server.customer_resolver(q="9885162668", user=ADMIN) == []
-        rows = await server.customer_resolver(q="9885162668", people=1, user=ADMIN)
-        assert len(rows) == 1
-        assert rows[0]["kind"] == "visitor" and rows[0]["id"] == "" and rows[0]["record_id"] == "v1"
-        assert rows[0]["name"] == "Surya Prakash" and rows[0]["address"] == "Kondapur"
+        for typed in ("9885162668", "+91 98851 62668"):
+            rows = await server.customer_resolver(q=typed, include_walkins=True, user=ADMIN)
+            assert len(rows) == 1
+            assert rows[0]["kind"] == "walk_in" and rows[0]["id"] == "" and rows[0]["source_id"] == "v1"
+            assert rows[0]["name"] == "Surya Prakash" and rows[0]["recent"]["location"] == "Kondapur"
     asyncio.run(run())
 
 
@@ -96,7 +97,7 @@ def test_search_never_reaches_another_company():
     async def run():
         await _put("customers", {"id": "c-x", "name": "Surya Prakash", "phone": "9885162668"}, OTHER)
         await _put("leads", {"id": "l-x", "name": "Surya Prakash", "phone": "9885162668"}, OTHER)
-        assert await server.customer_resolver(q="9885162668", people=1, user=ADMIN) == []
+        assert await server.customer_resolver(q="9885162668", include_walkins=True, user=ADMIN) == []
         assert [r for r in await server.global_search(q="9885162668", user=ADMIN) if r["type"] != "employee"] == []
     asyncio.run(run())
 

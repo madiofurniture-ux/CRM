@@ -108,9 +108,10 @@ export default function Visitors() {
   // what's still empty), so neither is typed again.
   const fromCustomer = (f, c) => {
     const r = c.recent || {};
-    let next = { ...f, ...splitLegacyName(c.name), name: c.name, phone: c.phone || f.phone, customer_id: c.id,
+    let next = { ...f, ...splitLegacyName(c.name), name: c.name, phone: c.phone || f.phone, customer_id: c.id || "",
                  phone_country_code: c.phone_country_code || f.phone_country_code || "+91" };
     if (!String(next.location || "").trim() && r.location) next.location = r.location;
+    if (!c.id && !(next.divisions || []).length && (c.divisions || []).length) next.divisions = c.divisions;
     if (!next.reference_id && r.architect_id && architects.some((a) => a.id === r.architect_id)) {
       next = withArchitect(next, r.architect_id, r.architect_name);
       next.reference_from_last = true;
@@ -221,18 +222,18 @@ export default function Visitors() {
     let current = true;              // a reply for a number since changed (or a customer since picked) is dropped
     ownerTimer.current = setTimeout(async () => {
       try {
-        const { data } = await api.get(`/customers/search?q=${encodeURIComponent(digits)}&people=1`, { skipCache: true });
+        const { data } = await api.get(`/customers/search?q=${encodeURIComponent(digits)}&include_walkins=true`, { skipCache: true });
         if (!current) return;
         const same = (data || []).filter((c) => phoneMatches(c.phone, digits) || phoneMatches(c.alt_phone, digits) || c.matched_by);
-        setPhoneOwner(same.find((c) => c.kind === "customer") || same[0] || null);
+        setPhoneOwner(same.find((c) => c.id) || same[0] || null);
       } catch { if (current) setPhoneOwner(null); }
     }, 350);
     return () => { current = false; clearTimeout(ownerTimer.current); };
   }, [show, phoneCheck.normalized, phoneCheck.valid, form.customer_id, form.visit_kind]); // eslint-disable-line react-hooks/exhaustive-deps
   const usePhoneOwner = () => {
     if (!phoneOwner) return;
-    setForm((f) => fromCustomer(f, phoneOwner.kind && phoneOwner.kind !== "customer" ? { ...phoneOwner, id: "" } : phoneOwner));
-    setCreateNewCustomer(false);
+    setForm((f) => fromCustomer(f, phoneOwner));
+    setCreateNewCustomer(!phoneOwner.id);
     setPhoneOwner(null);
   };
 
@@ -537,10 +538,13 @@ export default function Visitors() {
             {!archVisit && (
             <div className="px-5 pt-4">
               <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Search Existing Customer</label>
-              <CustomerResolver people
+              <CustomerResolver
+                includeWalkIns
                 onSelect={(c) => {
                   setForm((f) => fromCustomer(f, c));
-                  setCreateNewCustomer(false);
+                  // Known only from an earlier walk-in / lead: their customer record is made (and the earlier
+                  // walk-ins linked to it) when this visit is saved.
+                  setCreateNewCustomer(!c.id);
                 }}
                 onCreateNew={(query) => {
                   setForm((f) => ({ ...f, first_name: f.first_name.trim() ? f.first_name : query, customer_id: "" }));
@@ -591,12 +595,12 @@ export default function Visitors() {
                 {phoneOwner && (
                   <div className="mt-1.5 text-xs bg-[var(--brand-soft)] border border-[var(--brand)]/20 rounded-lg px-2.5 py-1.5" data-testid="vf-phone-owner">
                     <span className="text-[var(--ink-2)]">
-                      {phoneOwner.kind === "customer"
+                      {phoneOwner.id
                         ? <>This number belongs to customer <b>{phoneOwner.name}</b>{phoneOwner.code ? ` (${phoneOwner.code})` : ""}.</>
-                        : <>This number is on a {String(phoneOwner.kind_label || "record").toLowerCase()} for <b>{phoneOwner.name}</b>.</>}
+                        : <>This number is on an earlier {phoneOwner.kind === "lead" ? "lead" : "walk-in"} for <b>{phoneOwner.name}</b>.</>}
                     </span>{" "}
                     <button type="button" className="font-semibold text-[var(--brand)] underline" onClick={usePhoneOwner} data-testid="vf-phone-owner-use">
-                      Use {phoneOwner.kind === "customer" ? "this customer" : "their details"}
+                      Use {phoneOwner.id ? "this customer" : "their details"}
                     </button>
                   </div>
                 )}

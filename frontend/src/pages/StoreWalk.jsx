@@ -498,7 +498,7 @@ function CustomerSheet({ cust, division, onSave, onClose }) {
           </>
         ) : (
           <>
-            <CustomerProjectPicker customerId={cust.customer_id} withProject={false} division={division} testid="walk-cpp"
+            <CustomerProjectPicker includeWalkIns customerId={cust.customer_id} withProject={false} division={division} testid="walk-cpp"
                                    onChange={({ customer }) => customer && onSave({ customer_id: customer.id, customer: customer.name || "", phone: customer.phone || "" })} />
             <p className="text-xs text-[var(--color-text-muted,#6b7280)]">Search by name or phone. Not found? Add them from the search, or use "New walk-in".</p>
           </>

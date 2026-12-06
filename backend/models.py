@@ -2338,7 +2338,12 @@ class CallBase(BaseModel):
     notes: Optional[str] = ""
     callback_date: Optional[str] = ""     # when outcome is Callback
     by_user: Optional[str] = ""           # the caller; defaults to the signed-in user
-    lead_id: Optional[str] = ""           # set by POST /calls/{id}/convert, never by the client
+    # The deal this call is about (docs/ANALYTICS_AND_CALLS.md "Calls on the deal"): the screen may name the lead /
+    # quotation / walk-in it was logged from; otherwise the server links the number's open lead, its newest walk-in and
+    # the lead's only quotation. POST /calls/{id}/convert links (or makes) the lead for a call with none.
+    lead_id: Optional[str] = ""
+    quote_id: Optional[str] = ""
+    visitor_id: Optional[str] = ""
 
     @field_validator("outcome")
     @classmethod

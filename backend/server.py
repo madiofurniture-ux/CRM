@@ -4208,9 +4208,25 @@ async def _visitor_written(doc: dict, user: dict) -> None:
 
 make_crud(api, "visitors", "visitors", VisitorCreate, Visitor, module="visitors", normalize=normalize_visitor,
           entity="visitor", after_write=_visitor_written)
+
+
+async def _lead_delete_guard(existing: dict, user: dict) -> None:
+    """A lead with quotations, orders or projects on it can't be deleted: they would point at nothing (every quotation
+    sits on a lead, docs/QUOTE_LEADS.md). Move it to a lost stage instead, or delete those first."""
+    lid = existing.get("id", "")
+    found = []
+    for coll, label in (("quotes", "quotations"), ("sales", "orders"), ("projects", "projects")):
+        n = await db[coll].count_documents(tenancy.scope({"lead_id": lid}, coll, user))
+        if n:
+            found.append(f"{n} {label[:-1] if n == 1 else label}")
+    if found:
+        raise HTTPException(status_code=409, detail=(
+            f"This lead has {', '.join(found)}, so it can't be deleted. Mark it Lost instead: its history stays."))
+
+
 make_crud(api, "leads", "leads", LeadCreate, Lead, after_write=_sync_lead_followup_task,
           module="leads", owner_field="assigned_to", on_create=_schedule_lead_followup_reminder,
-          normalize=normalize_lead_configured, redact=_lead_out, entity="lead")
+          normalize=normalize_lead_configured, redact=_lead_out, entity="lead", delete_guard=_lead_delete_guard)
 
 
 # ── Configurable forms ────────────────────────────────────────────────────
@@ -4435,6 +4451,45 @@ async def forms_restore(module: str, version: int, division: str = "", user: dic
 # not a lead: most cold calls never become one, and call analytics count the
 # calls themselves. "Convert to lead" creates the lead through the same
 # normalizer, stage check and automations as the Leads screen.
+async def _link_call(doc: dict, user: dict) -> None:
+    """Tie a new call to the deal it is about, so the lead / quotation / walk-in shows it and the lead's progress counts
+    it (docs/ANALYTICS_AND_CALLS.md "Calls on the deal"). A lead / quotation / walk-in named by the screen must exist in
+    this company; otherwise the number's newest open lead, its newest walk-in (never an architect's own visit) and the
+    lead's quotation when it has exactly one. Nothing is made here: a call with no lead is still converted by hand."""
+    async def one(coll: str, rid: str, fields: dict) -> dict:
+        row = await db[coll].find_one(tenancy.scope({"id": rid}, coll, user), {"_id": 0, "id": 1, **fields})
+        if not row:
+            raise HTTPException(status_code=400, detail=f"The linked {coll[:-1]} doesn't exist")
+        return row
+    lead_id, quote_id, visitor_id = (str(doc.get(k) or "").strip() for k in ("lead_id", "quote_id", "visitor_id"))
+    if quote_id:
+        q = await one("quotes", quote_id, {"lead_id": 1, "customer_id": 1})
+        lead_id = lead_id or str(q.get("lead_id") or "")
+        if q.get("customer_id") and not doc.get("customer_id"):
+            doc["customer_id"] = q["customer_id"]
+    if visitor_id:
+        await one("visitors", visitor_id, {})
+        if not lead_id:
+            lead = await db.leads.find_one(tenancy.scope({"visitor_id": visitor_id}, "leads", user),
+                                           {"_id": 0, "id": 1}, sort=[("created_at", -1)])
+            lead_id = (lead or {}).get("id", "")
+    if lead_id:
+        await one("leads", lead_id, {})
+    phone = rel.single_phone(doc.get("phone"))
+    if not lead_id and phone:
+        same = await _open_leads_by_phone(phone, user)
+        lead_id = same[0]["id"] if same else ""
+    if not visitor_id and phone:
+        v = await db.visitors.find_one(tenancy.scope({"phone": {"$regex": re.escape(phone) + "$"},
+                                                      "visit_kind": {"$ne": "architect"}}, "visitors", user),
+                                       {"_id": 0, "id": 1}, sort=[("date", -1), ("created_at", -1)])
+        visitor_id = (v or {}).get("id", "")
+    if lead_id and not quote_id:
+        qs = await db.quotes.find(tenancy.scope({"lead_id": lead_id}, "quotes", user), {"_id": 0, "id": 1}).to_list(2)
+        quote_id = qs[0]["id"] if len(qs) == 1 else ""
+    doc.update({"lead_id": lead_id, "quote_id": quote_id, "visitor_id": visitor_id})
+
+
 async def normalize_call(doc: dict, existing: dict | None, user: dict) -> None:
     if "phone" in doc and (existing is None or doc.get("phone") != existing.get("phone")):
         doc["phone"] = _phone_or_400(doc.get("phone"))
@@ -4442,9 +4497,10 @@ async def normalize_call(doc: dict, existing: dict | None, user: dict) -> None:
         doc["date"] = str(doc.get("date") or "").strip() or _today()
         doc["by_user"] = str(doc.get("by_user") or "").strip() or user.get("name", "")
         doc["by_user_id"] = user.get("id", "")
-        doc["lead_id"] = ""
+        await _link_call(doc, user)
     else:
-        doc.pop("lead_id", None)        # only /calls/{id}/convert links a lead
+        for k in ("lead_id", "quote_id", "visitor_id"):
+            doc.pop(k, None)            # links are set when the call is logged (or by /calls/{id}/convert)
         doc.pop("by_user_id", None)
     # A callback date means something only when the outcome is Callback; anything else carries none (a form that always sends
     # its date field must not leave a call looking as if a callback were booked).
@@ -13579,7 +13635,7 @@ async def record_activity_timeline(entity: str, item_id: str, user: dict = Depen
     elif entity == "lead":
         call_match = {"$or": [{"lead_id": rid}, *who]}
     elif entity == "quote":
-        clauses = ([{"lead_id": record["lead_id"]}] if record.get("lead_id") else []) + who
+        clauses = [{"quote_id": rid}] + ([{"lead_id": record["lead_id"]}] if record.get("lead_id") else []) + who
         call_match = {"$or": clauses} if clauses else None
     else:   # a project: its own calls, and the customer's calls not filed against another project
         call_match = {"$or": [{"project_id": rid}] + ([{"project_id": {"$in": [None, ""]}, "$or": who}] if who else [])}
@@ -17787,6 +17843,11 @@ async def _customer_written(doc: dict, user: dict) -> None:
     # issued quotations, orders and invoices keep what they said.
     await rel.propagate_customer(db, doc, user)
     await _contact_sync("customers", doc, user)            # the person's contact card follows (contacts.py)
+    await _link_earlier_walkins(doc, user)
+
+
+async def _link_earlier_walkins(customer: dict, user: dict) -> None:
+    await rel.link_earlier_walkins(db, customer, user)
 
 
 # ---------- People: birthdays, anniversaries, special dates, photos and links (customers, architects) ----------
@@ -19866,7 +19927,8 @@ _PERSON_SOURCES = (
 
 
 @api.get("/customers/search")
-async def customer_resolver(q: str = "", people: int = 0, user: dict = Depends(get_current_user)):
+async def customer_resolver(q: str = "", include_walkins: bool = False, people: int = 0,
+                            user: dict = Depends(get_current_user)):
     """
     One shared "does this customer already exist" lookup — Walk-in, Lead, and
     Quotation creation all call this instead of each rolling its own dedup
@@ -19878,19 +19940,19 @@ async def customer_resolver(q: str = "", people: int = 0, user: dict = Depends(g
     the number on their deal. Names match every word as the start of a word. Never auto-merges: the caller always
     confirms before linking.
 
-    `people=1` (Log Visitor / New Lead): someone on a lead, walk-in, contact card or quotation with no customer card
-    yet is listed too, as `kind` lead / visitor / contact / quote with `id` "" (picking them fills the name and
-    number; the save links or makes the customer), only from the lists the person's Role may view.
+    `include_walkins=true` (Log Visitor, New Lead, quotation screens; `people=1` is the same): someone known only
+    from a walk-in or a lead, with no customer record yet, is listed too (`_people_without_customer`: `id` "",
+    `kind` walk_in / lead), only from the lists the person's Role may view.
     """
     roles = await _require_any_permission(CUSTOMER_LOOKUP_MODULES, "view", user)
     q = q.strip()
     if len(q) < 1:
         return []
     clauses, phone_rx = _person_search_clauses(q)
-    if phone_rx:
-        clauses += [{"phone": {"$regex": phone_rx}}, {"alt_phone": {"$regex": phone_rx}}]
-    else:
-        clauses += [{"phone": {"$regex": re.escape(q)}}, {"alt_phone": {"$regex": re.escape(q)}}]
+    phone_clause = {"$regex": phone_rx} if phone_rx else {"$regex": re.escape(q)}
+    clauses += [{"phone": phone_clause}, {"alt_phone": phone_clause}]
+    # For walk-ins / leads without a customer: the same name and phone matching.
+    person_clauses = [{"name": c["name"]} for c in clauses if "name" in c] + [{"phone": phone_clause}]
     rows = await db.customers.find(
         tenancy.scope({"$or": clauses}, "customers", user), {"_id": 0}).to_list(20)
     found = {c.get("id") for c in rows}
@@ -19901,10 +19963,8 @@ async def customer_resolver(q: str = "", people: int = 0, user: dict = Depends(g
         return perm.can(user, roles, module, "view")
 
     # A number long enough to be someone's (6+ digits) also finds them through their other records.
-    extra: list = []
     if phone_rx and len(re.sub(r"\D", "", q)) >= 6:
         via: dict = {}                       # customer id -> label of the record it was found through
-        loose: dict = {}                     # number -> first record of someone with no customer card
         for coll, module, phone_f, name_f, label, kind in _PERSON_SOURCES:
             if coll != "contacts" and not may(module):
                 continue
@@ -19927,14 +19987,6 @@ async def customer_resolver(q: str = "", people: int = 0, user: dict = Depends(g
                     if cid not in found:
                         via.setdefault(cid, label)
                     continue
-                if coll == "contacts" and r.get("architect_id"):
-                    continue                 # an architect's card: not a customer to pick here
-                key = lc.phone_key(r.get(phone_f))
-                if people and key and key not in loose and r.get(name_f):
-                    loose[key] = {"id": "", "kind": kind, "kind_label": label, "record_id": r.get("id", ""),
-                                  "name": r.get(name_f) or "", "phone": r.get(phone_f) or "",
-                                  "phone_country_code": r.get("phone_country_code") or "+91",
-                                  "email": r.get("email") or "", "address": r.get("location") or ""}
         if via:
             more = await db.customers.find(tenancy.scope({"id": {"$in": list(via)}}, "customers", user),
                                            {"_id": 0}).to_list(20)
@@ -19942,8 +19994,6 @@ async def customer_resolver(q: str = "", people: int = 0, user: dict = Depends(g
                 c["kind"], c["matched_by"] = "customer", via.get(c.get("id"), "")
                 rows.append(c)
                 found.add(c.get("id"))
-        have_numbers = {lc.phone_key(c.get("phone")) for c in rows}
-        extra = [p for k, p in loose.items() if k not in have_numbers][:5]
     recent = await _customers_recent([c["id"] for c in rows if c.get("id")], user)
     out = []
     for c in rows:
@@ -19951,7 +20001,54 @@ async def customer_resolver(q: str = "", people: int = 0, user: dict = Depends(g
         projects = await db.projects.count_documents(tenancy.scope(match, "projects", user))
         quotes = await db.quotes.count_documents(tenancy.scope(match, "quotes", user))
         out.append({**c, "project_count": projects, "quote_count": quotes, "recent": recent.get(c.get("id")) or {}})
-    return out + extra
+    if (include_walkins or people) and len(out) < 20:
+        out += await _people_without_customer(person_clauses, {_last10(c.get("phone")) for c in rows},
+                                              user, 20 - len(out))
+    return out
+
+
+def _last10(phone) -> str:
+    return re.sub(r"\D", "", str(phone or ""))[-10:]
+
+
+async def _people_without_customer(or_clauses: list, known: set, user: dict, limit: int) -> list:
+    """Log Visitor / New Lead search (docs/VISITOR_TO_LEAD.md "Returning walk-ins"): a person who only walked in
+    (or only has a lead) has no customer record yet, so the customer search alone never finds them and they get
+    typed in again. Their newest walk-in / lead matching the search, one per number, numbers already on a customer
+    left out. `id` is "" (there is no customer to link); the screen fills the form from it and the customer is made
+    on save. Only records the person may view (own / team scope, Role divisions); architects' own visits never."""
+    fields = [c for c in or_clauses if set(c) & {"phone", "name"}]
+    found: dict = {}
+
+    async def scan(coll: str, base: dict, kind: str) -> None:
+        q = _merge_visibility(base, {"$or": fields})
+        q = _merge_visibility(q, {"customer_id": {"$in": [None, ""]}})
+        cols = {"_id": 0, "id": 1, "name": 1, "phone": 1, "phone_country_code": 1, "location": 1, "date": 1,
+                "created_at": 1, "divisions": 1, "division": 1}
+        async for r in db[coll].find(tenancy.scope(q, coll, user), cols).sort(
+                [("date", -1), ("created_at", -1)]).limit(50):
+            p = _last10(r.get("phone"))
+            if not p or p in known:
+                continue
+            day = str(r.get("date") or r.get("created_at") or "")
+            if p in found and found[p]["last_seen"] >= day:
+                continue
+            found[p] = {"id": "", "kind": kind, "source_id": r.get("id", ""), "name": r.get("name") or "",
+                        "phone": r.get("phone") or "", "phone_country_code": r.get("phone_country_code") or "+91",
+                        "divisions": r.get("divisions") or ([r["division"]] if r.get("division") else []),
+                        "last_seen": day, "project_count": 0, "quote_count": 0,
+                        "recent": {"location": r.get("location") or ""}}
+
+    if await _may_view_module("visitors", user):
+        roles = await _require_permission("visitors", "view", user)
+        await scan("visitors", _merge_visibility(tenancy.scope({"visit_kind": {"$ne": "architect"}}, "visitors", user),
+                                                 _division_clause(user, roles, "visitors")), "walk_in")
+    if await _may_view_module("leads", user):
+        roles = await _require_permission("leads", "view", user)
+        lq = await _in_scope(tenancy.scope({}, "leads", user), user, roles, "leads", "assigned_to")
+        await scan("leads", lq, "lead")
+    rows = sorted(found.values(), key=lambda r: r["last_seen"], reverse=True)
+    return rows[:limit]
 
 
 async def _customers_recent(ids: list, user: dict) -> dict:

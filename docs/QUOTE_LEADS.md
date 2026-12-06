@@ -41,3 +41,9 @@ lead's date is its first quotation's, its stage Won when one of its quotations b
 the lost reason) when all were lost, else Quoted; flows don't run for these. Orders made from those quotations, and
 their projects, still without a lead, get it too. Undo clears what the run set and removes the leads it made, unless
 something else has been put on them since.
+
+## A lead with quotations can't be deleted
+
+`DELETE /leads/{id}` answers 409 while quotations, orders or projects carry its `lead_id` (`_lead_delete_guard`):
+deleting it left them pointing at nothing. Mark it Lost instead. Quotations already pointing at a deleted lead
+are not repaired automatically (a data fix the owner decides on).
