@@ -45,6 +45,24 @@ Matching stays on the normalised number: the last ten digits (`lc.phone_key`, `c
 shorter than ten digits (some Gulf numbers) are not matched automatically. Customers sharing a number are merged by
 Contacts → set-up tools → duplicates (`docs/CONTACTS.md` "Duplicates").
 
+## Finding a number
+
+Stored numbers from before the country code was asked for (or loaded from spreadsheets / Tally) keep their old
+typing ("+91 98851 62668", "098851-62668") until Data check → Phone numbers is run, so every lookup matches the
+**digits**, not the text: `lifecycle.phone_regex(value, whole=True)` puts `\D*` between the digits (whole = the field
+ends in that ten-digit number, for links and duplicate checks; `whole=False` = the digits anywhere, for search boxes).
+Used by `relations.customer_by_phone` (a new walk-in / lead / quotation links the customer instead of making a second
+Prospect card), `_open_leads_by_phone`, `_leads_for_quote`, `_customer_match`, the lead phone check, duplicates, the
+activity timeline and the order-paid customer upsert. The screens' list searches use `lib/phone.js` `phoneMatches`.
+
+`GET /customers/search` (Search Existing Customer on Log Visitor / New Lead, the quotation customer picker) also finds
+a customer through the records that carry the number and point at them (contact card, lead, walk-in, quotation:
+`matched_by`), and with `people=1` lists someone on a lead / walk-in / contact / quotation with no customer card yet
+(`kind`, `id` ""; picking fills name and number, the save links or makes the customer), only from lists the Role may
+view. Names match every word as the start of a word, in any order. Log Visitor checks a number typed straight into
+Phone the same way and offers "Use this customer". The header search (`GET /search`) finds customers, leads,
+quotations, projects and architects by number in any typing, plus walk-ins and contact cards.
+
 ## Fixing older numbers
 
 Admin → Data check → Phone numbers (`GET|POST /admin/phone-numbers`, `/admin/phone-numbers/undo`,

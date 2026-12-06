@@ -83,6 +83,23 @@ def phone_key(value: Any) -> str:
     return digits[-10:] if len(digits) >= 10 else digits
 
 
+def phone_regex(value: Any, whole: bool = True) -> str:
+    """A MongoDB $regex that finds a stored phone field holding this number however it was typed: "9885162668",
+    "+91 98851 62668", "098851-62668", "919885162668". Stored numbers from before the country code was asked for
+    (or loaded from spreadsheets / Tally) keep spaces, dashes and prefixes, so a plain "9885162668$" misses them.
+
+    whole=True: the number is the last ten digits of the field (trailing spaces allowed): an identity match, as
+    duplicate checks and links use. whole=False: the digits appear anywhere in the field, in order (a search box,
+    a part of a number). '' when there are no digits (callers skip the clause)."""
+    digits = norm_phone(value)
+    if whole and len(digits) >= 10:
+        digits = digits[-10:]
+    if not digits:
+        return ""
+    body = r"\D*".join(digits)
+    return body + r"\D*$" if whole else body
+
+
 _PHONE_ALLOWED = re.compile(r"^\+?[0-9][0-9\s-]*$")
 _PHONE_VALID = re.compile(r"^[6-9]\d{9}$")
 

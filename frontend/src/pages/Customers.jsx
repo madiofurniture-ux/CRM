@@ -26,7 +26,7 @@ import useListViews, { viewIsDirty, recentRows } from "@/hooks/useListViews";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import FormDialog from "@/components/forms/FormDialog";
 import { waNumber } from "@/components/products/productText";
-import { telHref, displayPhone, validatePhoneForCountry } from "@/lib/phone";
+import { telHref, displayPhone, validatePhoneForCountry, phoneMatches } from "@/lib/phone";
 import PhoneField from "@/components/PhoneField";
 
 const waLink = (phone, text = "", code = "+91") => {
@@ -189,7 +189,8 @@ export default function Customers() {
     const q = search.toLowerCase();
     return applyColumns(scoped.filter((r) => {
       if (!boardView && fStage !== "All" && r.stage !== fStage) return false;
-      if (q && ![r.name, r.phone, r.code, r.email, r.company].some((v) => String(v || "").toLowerCase().includes(q))) return false;
+      if (q && !phoneMatches(r.phone, q) && !phoneMatches(r.alt_phone, q)
+          && ![r.name, r.phone, r.code, r.email, r.company].some((v) => String(v || "").toLowerCase().includes(q))) return false;
       for (const [key, val] of Object.entries(customFilters)) {
         if (!val) continue;
         if (String((r.custom_fields || {})[key] ?? "") !== String(val)) return false;

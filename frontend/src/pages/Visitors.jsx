@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import { EmptyTip } from "@/components/guide/GuideProvider";
 import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
@@ -8,7 +8,7 @@ import api, { formatApiError } from "@/lib/api";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import { fmtDate, inrFull, todayIST } from "@/lib/format";
 import { toneOf } from "@/lib/statusColors";
-import { validatePhoneForCountry, displayPhone } from "@/lib/phone";
+import { validatePhoneForCountry, displayPhone, phoneMatches } from "@/lib/phone";
 import PhoneField from "@/components/PhoneField";
 import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
@@ -34,7 +34,7 @@ const COLUMNS = [
   { key: "ticket_value", label: "Value", type: "number" },
 ];
 import { Trash2, X, Phone, Pencil, Sparkles, CheckCircle2, Sofa } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import CustomerResolver from "@/components/CustomerResolver";
 import ProductModal from "@/components/products/ProductModal";
 import ShortlistPanel from "@/components/products/ShortlistPanel";
@@ -54,7 +54,9 @@ export default function Visitors() {
   const [rows, setRows] = useState([]);
   const [architects, setArchitects] = useState([]);
   const [staff, setStaff] = useState([]);
-  const [search, setSearch] = useState("");
+  // Global search opens a walk-in as /visitors?q=<name>: the list starts filtered to them.
+  const [searchParams] = useSearchParams();
+  const [search, setSearch] = useState(() => searchParams.get("q") || "");
   const [view, setView] = useState("All");       // All / Today / Not converted / Converted
   const [fStage, setFStage] = usePersistedState("visitors.stage", "All");
   const [show, setShow] = useState(false);
@@ -184,16 +186,45 @@ export default function Visitors() {
   const [fType, setFType] = usePersistedState("visitors.type", "All");
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
+    // A phone matches by its digits, however it was typed or stored ("+91 98851 62668" ↔ 9885162668).
+    const byPhone = (r) => phoneMatches(r.phone, search);
     return applyColumns(rows.filter((r) => {
       const stage = String(r.stage || "New").trim().toLowerCase();
       return inView(r, view) && (fStage === "All" || stage === fStage.toLowerCase()) && (fType === "All" || visitTypeOf(r) === fType) &&
-        (!q || [r.name, r.requirement, r.reference, r.phone].some((v) => String(v || "").toLowerCase().includes(q)));
+        (!q || byPhone(r) || [r.name, r.requirement, r.reference, r.phone].some((v) => String(v || "").toLowerCase().includes(q)));
     }));
   }, [rows, search, fStage, fType, applyColumns, view, leadByVisitor, today]); // eslint-disable-line react-hooks/exhaustive-deps
   const sorter = useTableSort("visitors", VISITORS_SORT);
   const sorted = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
 
   const phoneCheck = useMemo(() => validatePhoneForCountry(form.phone, form.phone_country_code), [form.phone, form.phone_country_code]);
+
+  // Salesforce-style duplicate check on the number itself: a phone typed straight into the form (without using
+  // "Search Existing Customer") that already belongs to a customer — or to a lead / earlier walk-in / contact —
+  // offers that person, so a returning customer is linked instead of being logged as someone new.
+  const [phoneOwner, setPhoneOwner] = useState(null);
+  const ownerTimer = useRef(null);
+  useEffect(() => {
+    setPhoneOwner(null);
+    clearTimeout(ownerTimer.current);
+    if (!show || form.customer_id || form.visit_kind === "architect") return;
+    const digits = String(phoneCheck.normalized || "").replace(/\D/g, "");
+    if (!phoneCheck.valid || digits.length < 10) return;
+    ownerTimer.current = setTimeout(async () => {
+      try {
+        const { data } = await api.get(`/customers/search?q=${encodeURIComponent(digits)}&people=1`, { skipCache: true });
+        const same = (data || []).filter((c) => phoneMatches(c.phone, digits) || phoneMatches(c.alt_phone, digits) || c.matched_by);
+        setPhoneOwner(same.find((c) => c.kind === "customer") || same[0] || null);
+      } catch { setPhoneOwner(null); }
+    }, 350);
+    return () => clearTimeout(ownerTimer.current);
+  }, [show, phoneCheck.normalized, phoneCheck.valid, form.customer_id, form.visit_kind]); // eslint-disable-line react-hooks/exhaustive-deps
+  const usePhoneOwner = () => {
+    if (!phoneOwner) return;
+    setForm((f) => fromCustomer(f, phoneOwner.kind && phoneOwner.kind !== "customer" ? { ...phoneOwner, id: "" } : phoneOwner));
+    setCreateNewCustomer(false);
+    setPhoneOwner(null);
+  };
 
   // A new walk-in starts as attended by whoever is logging it, when that login is a person on the staff list
   // (a promoter or partner with their own login included); a shared role login leaves it for them to pick.
@@ -496,7 +527,7 @@ export default function Visitors() {
             {!archVisit && (
             <div className="px-5 pt-4">
               <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Search Existing Customer</label>
-              <CustomerResolver
+              <CustomerResolver people
                 onSelect={(c) => {
                   setForm((f) => fromCustomer(f, c));
                   setCreateNewCustomer(false);
@@ -547,6 +578,18 @@ export default function Visitors() {
                             onChange={(phone) => setForm((f) => ({ ...f, phone }))}
                             onCodeChange={(c) => setForm((f) => ({ ...f, phone_country_code: c }))} />
                 {!phoneCheck.valid && <div className="text-[11px] text-[var(--danger)] mt-1" data-testid="vf-phone-error">{phoneCheck.message}</div>}
+                {phoneOwner && (
+                  <div className="mt-1.5 text-xs bg-[var(--brand-soft)] border border-[var(--brand)]/20 rounded-lg px-2.5 py-1.5" data-testid="vf-phone-owner">
+                    <span className="text-[var(--ink-2)]">
+                      {phoneOwner.kind === "customer"
+                        ? <>This number belongs to customer <b>{phoneOwner.name}</b>{phoneOwner.code ? ` (${phoneOwner.code})` : ""}.</>
+                        : <>This number is on a {String(phoneOwner.kind_label || "record").toLowerCase()} for <b>{phoneOwner.name}</b>.</>}
+                    </span>{" "}
+                    <button type="button" className="font-semibold text-[var(--brand)] underline" onClick={usePhoneOwner} data-testid="vf-phone-owner-use">
+                      Use {phoneOwner.kind === "customer" ? "this customer" : "their details"}
+                    </button>
+                  </div>
+                )}
               </div>
 
               <Fld l="Location *" v={form.location} oc={(v) => setForm({ ...form, location: v })} t2="vf-location" />
