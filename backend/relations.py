@@ -84,6 +84,12 @@ def norm_phone(value: Any) -> str:
     return digits[-10:] if len(digits) >= 10 else ""
 
 
+def phone_regex(value: Any) -> str:
+    """lifecycle.phone_regex (whole number): the stored field ends in this number, however it was typed."""
+    import lifecycle
+    return lifecycle.phone_regex(value)
+
+
 def phone_numbers(value: Any) -> tuple:
     """What a phone field holds: ("empty", []), ("short", [digits]) when there are digits but fewer than ten,
     ("one", [number]) or ("several", [numbers]) ("98490 12345 / 98480 54321"). Numbers are the last ten digits,
@@ -124,7 +130,7 @@ async def customer_by_phone(db, phone: Any, user: dict) -> Optional[dict]:
     if not p:
         return None
     rows = await db.customers.find(
-        tenancy.scope({"phone": {"$regex": re.escape(p) + "$"}}, "customers", user),
+        tenancy.scope({"phone": {"$regex": phone_regex(p)}}, "customers", user),
         {"_id": 0, "id": 1, "name": 1, "phone": 1}).to_list(3)
     return rows[0] if len(rows) == 1 else None
 

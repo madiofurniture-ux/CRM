@@ -367,6 +367,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   else 6-14 digits; a typed "+971 …" takes +971). Screens: `components/PhoneField.jsx` on every person form (also the configurable forms'
   `phone` field, `lib/forms.js` `hasCountryCode`); shown with `displayPhone`, dialled with `telHref` / `PhoneLink` (tel:+91…); WhatsApp
   links `waNumber(phone, code)`. Older numbers: Admin → Data check → Phone numbers (`/admin/phone-numbers`, `phone_cleanup.py`, undo).
+  Lookups match digits, never the text (`lc.phone_regex`, frontend `phoneMatches`): "+91 98851 62668" is found by 9885162668;
+  `/customers/search` also finds a customer through their lead / walk-in / contact / quotation and, with `people=1`, people with no customer card (PHONE_NUMBERS.md "Finding a number").
 - Accounts Desk (`docs/ACCOUNTS_HOME.md`): `GET /accounts/desk` (`accounts_desk.py`), `pages/AccountsHome.jsx`; `/`
   opens it for money-only logins. Menu items also need the Role grant for the module their data uses
   (`PAGE_MODULES` in `AuthContext`); `canCompanyWide` mirrors the server's `company_wide`.

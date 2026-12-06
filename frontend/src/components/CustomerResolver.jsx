@@ -59,6 +59,7 @@ export default function CustomerResolver({ onSelect, onCreateNew, placeholder = 
               <div>
                 <div className="text-sm font-medium text-[var(--ink)]">{c.name}</div>
                 <div className="text-xs font-mono text-[var(--ink-3)]">{displayPhone(c.phone, c.phone_country_code)}</div>
+                {c.matched_by && <div className="text-[10px] text-[var(--ink-3)]">Found by the number on a {c.matched_by.toLowerCase()}</div>}
               </div>
               {c.id ? (
                 <div className="text-[10px] text-[var(--ink-3)] text-right shrink-0">

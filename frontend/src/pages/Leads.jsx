@@ -21,7 +21,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import useCustomFields from "@/hooks/useCustomFields";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, inr, inrFull, todayIST } from "@/lib/format";
-import { validateIndianPhone, validatePhoneForCountry, COUNTRY_CODES, telHref, displayPhone } from "@/lib/phone";
+import { validateIndianPhone, validatePhoneForCountry, COUNTRY_CODES, telHref, displayPhone, phoneMatches } from "@/lib/phone";
 import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
 import { Phone, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks, LayoutGrid, List, GripVertical, Mic, FilePlus2 } from "lucide-react";
@@ -361,7 +361,7 @@ export default function Leads() {
       // note added after this change is still findable.
       const remarkText = [r.remarks || "", ...(r.remarks_history || []).map((e) => e.text || "")].join(" ").toLowerCase();
       if (q && !(r.name || "").toLowerCase().includes(q) && !remarkText.includes(q)
-          && !String(r.phone || "").includes(q) && !String(r.email || "").toLowerCase().includes(q)
+          && !String(r.phone || "").includes(q) && !phoneMatches(r.phone, q) && !String(r.email || "").toLowerCase().includes(q)
           && !String(r.location || "").toLowerCase().includes(q)) return false;
       for (const [key, val] of Object.entries(customFilters)) {
         if (!val) continue;
@@ -381,7 +381,7 @@ export default function Leads() {
       if (fDivision !== "All" && !divisionsOf(r).includes(fDivision)) return false;
       const remarkText = [r.remarks || "", ...(r.remarks_history || []).map((e) => e.text || "")].join(" ").toLowerCase();
       if (q && !(r.name || "").toLowerCase().includes(q) && !remarkText.includes(q)
-          && !String(r.phone || "").includes(q) && !String(r.email || "").toLowerCase().includes(q)
+          && !String(r.phone || "").includes(q) && !phoneMatches(r.phone, q) && !String(r.email || "").toLowerCase().includes(q)
           && !String(r.location || "").toLowerCase().includes(q)) return false;
       for (const [key, val] of Object.entries(customFilters)) {
         if (!val) continue;

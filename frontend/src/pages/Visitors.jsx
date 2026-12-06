@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import { EmptyTip } from "@/components/guide/GuideProvider";
 import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
@@ -8,7 +8,7 @@ import api, { formatApiError } from "@/lib/api";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import { fmtDate, inrFull, todayIST } from "@/lib/format";
 import { toneOf } from "@/lib/statusColors";
-import { validatePhoneForCountry, displayPhone } from "@/lib/phone";
+import { validatePhoneForCountry, displayPhone, phoneMatches } from "@/lib/phone";
 import PhoneField from "@/components/PhoneField";
 import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
@@ -54,7 +54,17 @@ export default function Visitors() {
   const [rows, setRows] = useState([]);
   const [architects, setArchitects] = useState([]);
   const [staff, setStaff] = useState([]);
-  const [search, setSearch] = useState("");
+  // Global search opens a walk-in as /visitors?q=<name>: the list starts filtered to them.
+  const urlQ = () => new URLSearchParams(window.location.search).get("q") || "";
+  const [search, setSearch] = useState(urlQ);
+  // Picked again from the header search while already on this page: the address changes, the page stays mounted
+  // (useNavigate re-renders it on every navigation), so follow a changed ?q= here.
+  const lastUrlQ = useRef(urlQ());
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- every render on purpose; guarded by lastUrlQ
+  useEffect(() => {
+    const q = urlQ();
+    if (q !== lastUrlQ.current) { lastUrlQ.current = q; setSearch(q); }
+  });
   const [view, setView] = useState("All");       // All / Today / Not converted / Converted
   const [fStage, setFStage] = usePersistedState("visitors.stage", "All");
   const [show, setShow] = useState(false);
@@ -185,16 +195,47 @@ export default function Visitors() {
   const [fType, setFType] = usePersistedState("visitors.type", "All");
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
+    // A phone matches by its digits, however it was typed or stored ("+91 98851 62668" ↔ 9885162668).
+    const byPhone = (r) => phoneMatches(r.phone, search);
     return applyColumns(rows.filter((r) => {
       const stage = String(r.stage || "New").trim().toLowerCase();
       return inView(r, view) && (fStage === "All" || stage === fStage.toLowerCase()) && (fType === "All" || visitTypeOf(r) === fType) &&
-        (!q || [r.name, r.requirement, r.reference, r.phone].some((v) => String(v || "").toLowerCase().includes(q)));
+        (!q || byPhone(r) || [r.name, r.requirement, r.reference, r.phone].some((v) => String(v || "").toLowerCase().includes(q)));
     }));
   }, [rows, search, fStage, fType, applyColumns, view, leadByVisitor, today]); // eslint-disable-line react-hooks/exhaustive-deps
   const sorter = useTableSort("visitors", VISITORS_SORT);
   const sorted = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
 
   const phoneCheck = useMemo(() => validatePhoneForCountry(form.phone, form.phone_country_code), [form.phone, form.phone_country_code]);
+
+  // Salesforce-style duplicate check on the number itself: a phone typed straight into the form (without using
+  // "Search Existing Customer") that already belongs to a customer — or to a lead / earlier walk-in / contact —
+  // offers that person, so a returning customer is linked instead of being logged as someone new.
+  const [phoneOwner, setPhoneOwner] = useState(null);
+  const ownerTimer = useRef(null);
+  useEffect(() => {
+    setPhoneOwner(null);
+    clearTimeout(ownerTimer.current);
+    if (!show || form.customer_id || form.visit_kind === "architect") return;
+    const digits = String(phoneCheck.normalized || "").replace(/\D/g, "");
+    if (!phoneCheck.valid || digits.length < 10) return;
+    let current = true;              // a reply for a number since changed (or a customer since picked) is dropped
+    ownerTimer.current = setTimeout(async () => {
+      try {
+        const { data } = await api.get(`/customers/search?q=${encodeURIComponent(digits)}&include_walkins=true`, { skipCache: true });
+        if (!current) return;
+        const same = (data || []).filter((c) => phoneMatches(c.phone, digits) || phoneMatches(c.alt_phone, digits) || c.matched_by);
+        setPhoneOwner(same.find((c) => c.id) || same[0] || null);
+      } catch { if (current) setPhoneOwner(null); }
+    }, 350);
+    return () => { current = false; clearTimeout(ownerTimer.current); };
+  }, [show, phoneCheck.normalized, phoneCheck.valid, form.customer_id, form.visit_kind]); // eslint-disable-line react-hooks/exhaustive-deps
+  const usePhoneOwner = () => {
+    if (!phoneOwner) return;
+    setForm((f) => fromCustomer(f, phoneOwner));
+    setCreateNewCustomer(!phoneOwner.id);
+    setPhoneOwner(null);
+  };
 
   // A new walk-in starts as attended by whoever is logging it, when that login is a person on the staff list
   // (a promoter or partner with their own login included); a shared role login leaves it for them to pick.
@@ -551,6 +592,18 @@ export default function Visitors() {
                             onChange={(phone) => setForm((f) => ({ ...f, phone }))}
                             onCodeChange={(c) => setForm((f) => ({ ...f, phone_country_code: c }))} />
                 {!phoneCheck.valid && <div className="text-[11px] text-[var(--danger)] mt-1" data-testid="vf-phone-error">{phoneCheck.message}</div>}
+                {phoneOwner && (
+                  <div className="mt-1.5 text-xs bg-[var(--brand-soft)] border border-[var(--brand)]/20 rounded-lg px-2.5 py-1.5" data-testid="vf-phone-owner">
+                    <span className="text-[var(--ink-2)]">
+                      {phoneOwner.id
+                        ? <>This number belongs to customer <b>{phoneOwner.name}</b>{phoneOwner.code ? ` (${phoneOwner.code})` : ""}.</>
+                        : <>This number is on an earlier {phoneOwner.kind === "lead" ? "lead" : "walk-in"} for <b>{phoneOwner.name}</b>.</>}
+                    </span>{" "}
+                    <button type="button" className="font-semibold text-[var(--brand)] underline" onClick={usePhoneOwner} data-testid="vf-phone-owner-use">
+                      Use {phoneOwner.id ? "this customer" : "their details"}
+                    </button>
+                  </div>
+                )}
               </div>
 
               <Fld l="Location *" v={form.location} oc={(v) => setForm({ ...form, location: v })} t2="vf-location" />

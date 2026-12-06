@@ -1132,7 +1132,8 @@ async def _raise_duplicate(collection: str, doc: dict, user: dict):
     a bare DuplicateKeyError used to surface as an unhandled 500."""
     if collection == "customers" and doc.get("phone"):
         dupe = await db.customers.find_one(
-            tenancy.scope({"phone": doc["phone"]}, "customers", user), {"_id": 0, "id": 1, "name": 1})
+            tenancy.scope({"phone": {"$regex": lc.phone_regex(doc["phone"]) or "^$"}}, "customers", user),
+            {"_id": 0, "id": 1, "name": 1})
         if dupe:
             raise HTTPException(status_code=409, detail={
                 "message": "A customer with this phone number already exists.",
@@ -3365,7 +3366,7 @@ async def _open_leads_by_phone(phone: str, user: dict, exclude_id: str = "", div
     p = rel.single_phone(phone)
     if not p:
         return []
-    q = tenancy.scope({"phone": {"$regex": re.escape(p) + "$"}}, "leads", user)
+    q = tenancy.scope({"phone": {"$regex": lc.phone_regex(p)}}, "leads", user)
     if exclude_id:
         q["id"] = {"$ne": exclude_id}
     rows = await db.leads.find(q, {"_id": 0, "id": 1, "name": 1, "stage": 1, "division": 1, "divisions": 1,
@@ -4771,7 +4772,7 @@ async def _leads_for_quote(quote: dict, user: dict) -> list:
         ors.append({"customer_id": quote["customer_id"]})
     p = rel.single_phone(quote.get("phone"))
     if p and len(re.sub(r"\D", "", p)) >= 10:
-        ors.append({"phone": {"$regex": re.escape(re.sub(r"\D", "", p)[-10:]) + "$"}})
+        ors.append({"phone": {"$regex": lc.phone_regex(p)}})
     if not ors:
         return []
     return await db.leads.find(tenancy.scope({"$or": ors}, "leads", user), _LEAD_MATCH_FIELDS).to_list(500)
@@ -13626,7 +13627,7 @@ async def record_activity_timeline(entity: str, item_id: str, user: dict = Depen
     phone = activity.phone_suffix(record.get("phone"))
     who = [{"customer_id": cid}] if cid else []
     if phone:
-        who.append({"phone": {"$regex": re.escape(phone) + "$"}})
+        who.append({"phone": {"$regex": lc.phone_regex(phone)}})
     if entity == "vendor_order":
         # A vendor order's own notes, stage moves and tasks; calls about it are filed against its project.
         call_match = {"project_id": record["project_id"]} if record.get("project_id") else None
@@ -16991,7 +16992,7 @@ def _customer_match(customer: dict) -> dict:
     match = [{"customer_id": customer["id"]}]
     phone = rel.norm_phone(customer.get("phone"))
     if phone:
-        match.append({"customer_id": {"$in": [None, ""]}, "phone": {"$regex": re.escape(phone) + "$"}})
+        match.append({"customer_id": {"$in": [None, ""]}, "phone": {"$regex": lc.phone_regex(phone)}})
     return {"$or": match}
 
 
@@ -17293,7 +17294,7 @@ async def customer_duplicates(phone: str = "", email: str = "", name: str = "", 
     p = rel.norm_phone(phone)
     clauses = []
     if p:
-        clauses += [{"phone": {"$regex": re.escape(p) + "$"}}, {"alt_phone": {"$regex": re.escape(p) + "$"}}]
+        clauses += [{"phone": {"$regex": lc.phone_regex(p)}}, {"alt_phone": {"$regex": lc.phone_regex(p)}}]
     if str(email or "").strip():
         clauses.append({"email": {"$regex": "^" + re.escape(email.strip()) + "$", "$options": "i"}})
     nm = re.sub(r"\s+", " ", str(name or "")).strip()
@@ -18182,7 +18183,7 @@ async def contact_context(contact_id: str, user: dict = Depends(get_current_user
         ors: list = [{"contact_id": card["id"]}]
         phone = rel.norm_phone(card.get("phone"))
         if phone:
-            ors.append({"customer_id": {"$in": [None, ""]}, "phone": {"$regex": re.escape(phone) + "$"}})
+            ors.append({"customer_id": {"$in": [None, ""]}, "phone": {"$regex": lc.phone_regex(phone)}})
         keep = ("visitors", "leads", "quotes", "sales", "meets", "tasks", "calls")
         records = await _context_records({"$or": ors}, user,
                                          skip=tuple(k for k, *_ in _CONTEXT_SOURCES if k not in keep))
@@ -19891,38 +19892,108 @@ async def role_access_vendor_orders_apply(user: dict = Depends(require_admin)):
     return {"changed": changed, "unchanged": unchanged}
 
 
-@api.get("/customers/search")
-async def customer_resolver(q: str = "", include_walkins: bool = False, user: dict = Depends(get_current_user)):
-    """
-    One shared "does this customer already exist" lookup — Walk-in, Lead, and
-    Quotation creation all call this instead of each rolling its own dedup
-    check, which is how duplicate customer records happen in the first place.
-
-    Matches phone/alt_phone by substring (fast, exact-ish — phone is the
-    strongest identifier) and name by per-word prefix ("Ravi" also finds
-    "K Ravi") — not true fuzzy/edit-distance matching, and deliberately never
-    auto-merges: the caller always confirms before linking.
-    """
-    await _require_any_permission(CUSTOMER_LOOKUP_MODULES, "view", user)
+def _person_search_clauses(q: str) -> tuple:
+    """How a search box finds a person by what was typed (docs/PHONE_NUMBERS.md "Finding a number"): the
+    digits of a phone in any typing ("9885162668", "+91 98851 62668", "98851-62668" all find a number stored as any
+    of them), every word of a name as the start of a word ("Surya Prakash" finds "Surya Prakash" and "Prakash
+    Surya"), email, company, customer number. Returns (name/email clauses, phone regex or '')."""
     q = q.strip()
-    if len(q) < 1:
-        return []
-    import re as _re
-    pattern = _re.escape(q)
-    or_clauses = [
-        {"phone": {"$regex": pattern, "$options": "i"}},
-        {"alt_phone": {"$regex": pattern, "$options": "i"}},
+    pattern = re.escape(q)
+    digits = re.sub(r"\D", "", q)
+    words = [w for w in re.split(r"\s+", q) if w]
+    clauses = [
         {"name": {"$regex": r"(^|\s)" + pattern, "$options": "i"}},
         {"email": {"$regex": pattern, "$options": "i"}},
         {"company": {"$regex": pattern, "$options": "i"}},
         {"code": {"$regex": "^" + pattern, "$options": "i"}},
         {"id": q},
     ]
-    digits = _re.sub(r"\D", "", q)
-    if len(digits) >= 4 and digits != q:          # "98765 43210", "+91-98765…"
-        or_clauses.append({"phone": {"$regex": _re.escape(digits[-10:])}})
+    if len(words) > 1:
+        clauses.append({"$and": [{"name": {"$regex": r"(^|\s)" + re.escape(w), "$options": "i"}} for w in words]})
+    phone_rx = ""
+    if len(digits) >= 4:
+        phone_rx = lc.phone_regex(digits[-10:] if len(digits) >= 10 else digits, whole=False)
+    return clauses, phone_rx
+
+
+# Where else a person's number lives (Salesforce duplicate matching looks at Accounts, Contacts and Leads alike):
+# (collection, Role module, phone field, name field, label, kind).
+_PERSON_SOURCES = (
+    ("contacts", "customers", "phone", "name", "Contact", "contact"),
+    ("leads", "leads", "phone", "name", "Lead", "lead"),
+    ("visitors", "visitors", "phone", "name", "Walk-in", "visitor"),
+    ("quotes", "quotes", "phone", "customer", "Quotation", "quote"),
+)
+
+
+@api.get("/customers/search")
+async def customer_resolver(q: str = "", include_walkins: bool = False, people: int = 0,
+                            user: dict = Depends(get_current_user)):
+    """
+    One shared "does this customer already exist" lookup — Walk-in, Lead, and
+    Quotation creation all call this instead of each rolling its own dedup
+    check, which is how duplicate customer records happen in the first place.
+
+    A phone matches by its digits however it was stored ("+91 98851 62668" is found by 9885162668), on the
+    customer's own number or other number, and through the records that carry the number and point at a customer
+    (contact card, lead, walk-in, quotation): a customer whose card holds an old or other number is still found by
+    the number on their deal. Names match every word as the start of a word. Never auto-merges: the caller always
+    confirms before linking.
+
+    `include_walkins=true` (Log Visitor, New Lead, quotation screens; `people=1` is the same): someone known only
+    from a walk-in or a lead, with no customer record yet, is listed too (`_people_without_customer`: `id` "",
+    `kind` walk_in / lead), only from the lists the person's Role may view.
+    """
+    roles = await _require_any_permission(CUSTOMER_LOOKUP_MODULES, "view", user)
+    q = q.strip()
+    if len(q) < 1:
+        return []
+    clauses, phone_rx = _person_search_clauses(q)
+    phone_clause = {"$regex": phone_rx} if phone_rx else {"$regex": re.escape(q)}
+    clauses += [{"phone": phone_clause}, {"alt_phone": phone_clause}]
+    # For walk-ins / leads without a customer: the same name and phone matching.
+    person_clauses = [{"name": c["name"]} for c in clauses if "name" in c] + [{"phone": phone_clause}]
     rows = await db.customers.find(
-        tenancy.scope({"$or": or_clauses}, "customers", user), {"_id": 0}).to_list(20)
+        tenancy.scope({"$or": clauses}, "customers", user), {"_id": 0}).to_list(20)
+    found = {c.get("id") for c in rows}
+    for c in rows:
+        c["kind"] = "customer"
+
+    def may(module: str) -> bool:
+        return perm.can(user, roles, module, "view")
+
+    # A number long enough to be someone's (6+ digits) also finds them through their other records.
+    if phone_rx and len(re.sub(r"\D", "", q)) >= 6:
+        via: dict = {}                       # customer id -> label of the record it was found through
+        for coll, module, phone_f, name_f, label, kind in _PERSON_SOURCES:
+            if coll != "contacts" and not may(module):
+                continue
+            if coll == "contacts" and not (may("customers") or may("architects")):
+                continue
+            base = {"$or": [{phone_f: {"$regex": phone_rx}}] + (
+                [{"phone_key": {"$regex": re.escape(re.sub(r"\D", "", q)[-10:])}}] if coll == "contacts" else [])}
+            if coll == "visitors":
+                base["visit_kind"] = {"$ne": "architect"}
+            query = tenancy.scope(base, coll, user)
+            if coll == "leads":
+                query = await _in_scope(query, user, roles, "leads", "assigned_to")
+            elif coll == "quotes":
+                query = await _in_scope(query, user, roles, "quotes", "by_user")
+            async for r in db[coll].find(query, {"_id": 0, "id": 1, "customer_id": 1, phone_f: 1, name_f: 1,
+                                                 "phone_country_code": 1, "location": 1, "email": 1,
+                                                 "architect_id": 1}).sort("created_at", -1).limit(20):
+                cid = r.get("customer_id") or ""
+                if cid:
+                    if cid not in found:
+                        via.setdefault(cid, label)
+                    continue
+        if via:
+            more = await db.customers.find(tenancy.scope({"id": {"$in": list(via)}}, "customers", user),
+                                           {"_id": 0}).to_list(20)
+            for c in more:
+                c["kind"], c["matched_by"] = "customer", via.get(c.get("id"), "")
+                rows.append(c)
+                found.add(c.get("id"))
     recent = await _customers_recent([c["id"] for c in rows if c.get("id")], user)
     out = []
     for c in rows:
@@ -19930,8 +20001,8 @@ async def customer_resolver(q: str = "", include_walkins: bool = False, user: di
         projects = await db.projects.count_documents(tenancy.scope(match, "projects", user))
         quotes = await db.quotes.count_documents(tenancy.scope(match, "quotes", user))
         out.append({**c, "project_count": projects, "quote_count": quotes, "recent": recent.get(c.get("id")) or {}})
-    if include_walkins and len(out) < 20:
-        out += await _people_without_customer(or_clauses, {_last10(c.get("phone")) for c in rows},
+    if (include_walkins or people) and len(out) < 20:
+        out += await _people_without_customer(person_clauses, {_last10(c.get("phone")) for c in rows},
                                               user, 20 - len(out))
     return out
 
@@ -20125,13 +20196,15 @@ async def lead_phone_lookup(phone: str = "", country_code: str = "+91", exclude_
         return {"found": False}
     if not normalized:
         return {"found": False}
-    q = tenancy.scope({"phone": normalized}, "leads", user)
+    # Older records keep the number as it was typed ("+91 98851 62668"): match the digits, not the text.
+    by_number = {"$regex": lc.phone_regex(normalized)}
+    q = tenancy.scope({"phone": by_number}, "leads", user)
     if exclude_id:
         q["id"] = {"$ne": exclude_id}
     lead = await db.leads.find_one(q, {"_id": 0, "id": 1, "name": 1})
     if lead:
         return {"found": True, "name": lead.get("name") or "", "source": "lead", "id": lead["id"]}
-    cust_q = tenancy.scope({"phone": normalized}, "customers", user)
+    cust_q = tenancy.scope({"phone": by_number}, "customers", user)
     if exclude_id:
         # The lead being edited is normally already linked (relations.link)
         # to a customer sharing this same phone — that's not "someone else",
@@ -20846,7 +20919,7 @@ async def _quote_trace(q: dict, user: dict) -> dict:
     if lead_id:
         lead = await db.leads.find_one(tenancy.scope({"id": lead_id}, "leads", user), {"_id": 0, "visitor_id": 1})
         visitor_id = (lead or {}).get("visitor_id") or ""
-    by_phone = {"phone": {"$regex": re.escape(phone) + "$"}} if phone else None
+    by_phone = {"phone": {"$regex": lc.phone_regex(phone)}} if phone else None
     # A name-only quotation has nothing else to go by: the same name on records with no customer and no phone.
     name_only = name and not cid and not phone and not lead_id
     exact = {"$regex": "^" + re.escape(name) + "$", "$options": "i"} if name_only else None
@@ -21709,7 +21782,9 @@ async def _settle_sale_balance(sale: dict, user: dict) -> dict:
                                 customer_name=(out or sale).get("customer", ""),
                                 ref_type="sale", ref_id=(out or sale).get("sale_no", ""))
             return out or sale
-        cust_owned = tenancy.scope({"phone": phone}, "customers", user)
+        # The customer already on this number, however it was typed then ("+91 98851 62668"): never a second card.
+        same = await rel.customer_by_phone(db, phone, user)
+        cust_owned = tenancy.scope({"id": same["id"]} if same else {"phone": phone}, "customers", user)
         on_insert = {
             "id": new_id(), "created_at": now_iso(), "phone": phone,
             "name": (out or sale).get("customer", ""),
@@ -22282,6 +22357,9 @@ async def global_search(q: str = "", user: dict = Depends(get_current_user)):
         return []
     import re as _re
     rx = {"$regex": _re.escape(q), "$options": "i"}
+    # A phone matches by its digits however it was typed or stored ("+91 98851 62668" ↔ 9885162668).
+    _, phone_rx = _person_search_clauses(q)
+    prx = {"$regex": phone_rx} if phone_rx else rx
     results = []
     roles = await _roles_if_needed(user)
 
@@ -22299,27 +22377,37 @@ async def global_search(q: str = "", user: dict = Depends(get_current_user)):
     if may("customers"):
         # extra_fn: the frontend opens a customer result by public_id (never the real id) when one is
         # present — see Topbar.jsx / GlobalSearch.jsx RESULT_ROUTE.customer.
-        await add(db.customers.find(tenancy.scope({"$or": [{"name": rx}, {"phone": rx}, {"alt_phone": rx}, {"email": rx},
+        await add(db.customers.find(tenancy.scope({"$or": [{"name": rx}, {"phone": prx}, {"alt_phone": prx}, {"email": rx},
                                                            {"code": rx}, {"company": rx}]}, "customers", user), {"_id": 0}),
                   "customer", "name", lambda r: " · ".join(x for x in (r.get("code", ""), r.get("phone", ""), r.get("company", "")) if x),
                   extra_fn=lambda r: {"public_id": r.get("public_id") or ""})
     if may("leads"):
-        lead_q = tenancy.scope({"$or": [{"name": rx}, {"phone": rx}, {"reference": rx}, {"email": rx},
-                                        {"whatsapp": rx}, {"id": q}]}, "leads", user)
+        lead_q = tenancy.scope({"$or": [{"name": rx}, {"phone": prx}, {"reference": rx}, {"email": rx},
+                                        {"whatsapp": prx}, {"id": q}]}, "leads", user)
         await add(db.leads.find(await _in_scope(lead_q, user, roles, "leads", "assigned_to"), {"_id": 0}),
                   "lead", "name", lambda r: " · ".join(x for x in (r.get("phone", ""), r.get("stage", ""), r.get("division", "")) if x))
     if may("quotes"):
-        quote_q = tenancy.scope({"$or": [{"quote_no": rx}, {"customer": rx}]}, "quotes", user)
+        quote_q = tenancy.scope({"$or": [{"quote_no": rx}, {"customer": rx}, {"phone": prx}]}, "quotes", user)
         await add(db.quotes.find(await _in_scope(quote_q, user, roles, "quotes", "by_user"), {"_id": 0}),
                   "quotation", "quote_no", lambda r: f"{r.get('customer', '')} · ₹{r.get('grand_total') or r.get('value') or 0:,.0f}")
     if may("projects"):
         await add(db.projects.find(tenancy.scope({"$or": [{"project_no": rx}, {"customer": rx}, {"project_name": rx},
-                                                           {"phone": rx}]}, "projects", user), {"_id": 0}),
+                                                           {"phone": prx}]}, "projects", user), {"_id": 0}),
                   "project", "project_no", lambda r: " · ".join(x for x in (r.get("customer", ""), r.get("division", "")) if x))
     if may("architects"):
-        await add(db.architects.find(tenancy.scope({"$or": [{"name": rx}, {"firm": rx}, {"phone": rx}, {"email": rx}]},
+        await add(db.architects.find(tenancy.scope({"$or": [{"name": rx}, {"firm": rx}, {"phone": prx}, {"email": rx}]},
                                                    "architects", user), {"_id": 0}),
                   "architect", "name", lambda r: " · ".join(x for x in (r.get("firm", ""), r.get("phone", "")) if x))
+    if may("visitors"):
+        # Walk-ins: someone who came to the store but has no lead or customer card yet is still found by number.
+        await add(db.visitors.find(tenancy.scope({"$or": [{"name": rx}, {"phone": prx}], "visit_kind": {"$ne": "architect"}},
+                                                 "visitors", user), {"_id": 0}).sort("date", -1),
+                  "visitor", "name", lambda r: " · ".join(x for x in (r.get("phone", ""), r.get("date", ""), r.get("stage", "")) if x),
+                  limit=5)
+    if may("customers", "architects"):
+        await add(db.contacts.find(tenancy.scope({"$or": [{"name": rx}, {"phone": prx}, {"email": rx}]}, "contacts", user),
+                                   {"_id": 0}),
+                  "contact", "name", lambda r: " · ".join(x for x in (r.get("phone", ""), r.get("email", "")) if x), limit=5)
     if may("projects"):
         await add(db.service_tickets.find(tenancy.scope({"$or": [{"ticket_no": rx}, {"customer": rx}, {"phone": rx},
                                                                   {"project_no": rx}]}, "service_tickets", user), {"_id": 0}),
@@ -25410,7 +25498,7 @@ async def _lead_by_phone(phone: str, user: dict) -> Optional[dict]:
     p = rel.single_phone(phone)
     if not p:
         return None
-    rows = await db.leads.find(tenancy.scope({"phone": {"$regex": re.escape(p) + "$"}}, "leads", user),
+    rows = await db.leads.find(tenancy.scope({"phone": {"$regex": lc.phone_regex(p)}}, "leads", user),
                                {"_id": 0, "id": 1, "name": 1}).to_list(3)
     if len(rows) > 1:                   # one customer, several leads: the one still open is the match
         rows = await _open_leads_by_phone(p, user)
@@ -25892,7 +25980,7 @@ async def whatsapp_conversation_quotations(conv_id: str, user: dict = Depends(ge
     who = [{f: conv[f]} for f in ("customer_id", "lead_id") if conv.get(f)]
     key = lc.phone_key(conv.get("phone"))
     if len(key) == 10:
-        who.append({"phone": {"$regex": re.escape(key) + "$"}})
+        who.append({"phone": {"$regex": lc.phone_regex(key)}})
     if not who:
         return []
     query = await _in_scope(tenancy.scope({"$or": who}, "quotes", user), user, roles, "quotes", "by_user")

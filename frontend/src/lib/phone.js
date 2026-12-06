@@ -132,3 +132,13 @@ export function validatePhoneForCountry(raw, countryCode) {
   if (code === "+91") return { ...validateIndianPhone(s), code };
   return { valid: false, normalized: "", code, message: `Enter a valid phone number for ${code} (6-14 digits).` };
 }
+
+/** Does the stored phone `stored` hold what was typed in a search box? By digits, however either was typed:
+ *  "9885162668", "+91 98851 62668" and "098851-62668" all match one another (the last ten digits of a full number;
+ *  a part of a number from four digits). Same rule as the server's search (lifecycle.phone_regex). */
+export function phoneMatches(stored, query) {
+  let q = String(query || "").replace(/\D/g, "");
+  if (q.length < 4) return false;
+  if (q.length > 10) q = q.slice(-10);
+  return String(stored || "").replace(/\D/g, "").includes(q);
+}

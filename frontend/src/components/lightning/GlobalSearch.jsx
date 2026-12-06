@@ -7,13 +7,14 @@ import api from "@/lib/api";
 const RESULT_ROUTE = {
   customer: (r) => `/customers/${r.public_id || r.id}`, lead: (r) => `/leads/${r.id}`,
   quotation: (r) => `/quotes/${r.id}`, project: (r) => `/projects/${r.id}`,
-  service_ticket: (r) => `/service?ticket=${r.id}`, architect: () => "/architects",
+  service_ticket: (r) => `/service?ticket=${r.id}`, architect: (r) => `/architects/${r.id}`,
+  contact: (r) => `/contacts/${r.id}`, visitor: (r) => `/visitors?q=${encodeURIComponent(r.title || "")}`,
   virtual_item: (r) => `/virtual-catalogue?q=${encodeURIComponent((r.subtitle || "").split(" ")[0] || r.title)}`,
   inventory: () => "/inventory", employee: () => "/admin/roles",
 };
 const TYPE_LABEL = { service_ticket: "Service", quotation: "Quotation", customer: "Customer", lead: "Lead",
                      project: "Project", architect: "Architect", inventory: "Stock", virtual_item: "Catalogue product",
-                     employee: "Staff" };
+                     employee: "Staff", contact: "Contact", visitor: "Walk-in" };
 
 /** One search box for every record, in the global header (Ctrl/⌘ K). */
 export default function GlobalSearch() {
