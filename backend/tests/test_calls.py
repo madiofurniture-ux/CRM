@@ -186,3 +186,34 @@ def test_links_are_kept_on_edit():
         upd = await update_call(out["id"], {"lead_id": "", "quote_id": "x", "outcome": "Callback"}, user=ADMIN)
         assert upd["lead_id"] == "l4" and upd["quote_id"] == ""
     run(go())
+
+
+# ---- Log a call: who is this number (GET /calls/lookup) ----
+
+call_lookup = _route("/api/calls/lookup")
+
+
+def test_lookup_fills_the_person_and_shows_what_the_call_links_to():
+    async def go():
+        await _seed("customers", {"id": "c1", "name": "ZZ Known", "phone": "9000000041", "code": "C-9001"})
+        await _seed("visitors", {"id": "v1", "name": "ZZ Known", "phone": "9000000041", "date": "2026-11-20",
+                                 "location": "Kondapur", "divisions": ["Furniture", "MAP"], "division": "Furniture"})
+        await _seed("leads", {"id": "l1", "name": "ZZ Known", "phone": "9000000041", "stage": "New",
+                              "created_at": "2026-11-20T10:00:00+00:00", "customer_id": "c1"})
+        await _seed("quotes", {"id": "q1", "lead_id": "l1", "quote_no": "AF-2611-911", "stage": "Quoted"})
+        out = await call_lookup(phone="+91 90000 00041", user=ADMIN)
+        assert out["person"]["name"] == "ZZ Known" and out["person"]["customer_id"] == "c1"
+        assert out["person"]["location"] == "Kondapur"
+        assert (out["lead"]["id"], out["quote"]["quote_no"], out["visitor"]["id"]) == ("l1", "AF-2611-911", "v1")
+        # Writes nothing.
+        assert await server.db.calls.count_documents({}) == 0
+    run(go())
+
+
+def test_lookup_is_empty_for_an_unknown_or_short_number_and_other_companies():
+    async def go():
+        await _seed("leads", {"id": "lx", "name": "ZZ Theirs", "phone": "9000000042", "stage": "New"}, user=OTHER)
+        empty = {"person": None, "lead": None, "quote": None, "visitor": None}
+        assert await call_lookup(phone="90000", user=ADMIN) == empty
+        assert await call_lookup(phone="9000000042", user=ADMIN) == empty
+    run(go())

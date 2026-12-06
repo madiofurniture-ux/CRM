@@ -51,7 +51,7 @@ const RANGES = [["today", "Today"], ["7", "Last 7 days"], ["30", "Last 30 days"]
 const field = "px-2.5 py-2 rounded-[var(--radius-sm)] border border-[var(--color-border-strong,var(--color-border))] bg-[var(--color-surface)] text-sm outline-none focus:border-[var(--color-primary)]";
 
 const blank = (division = "Furniture") => ({
-  phone: "", name: "", company: "", location: "", division, call_type: "Cold call",
+  phone: "", name: "", company: "", location: "", division, customer_id: "", call_type: "Cold call",
   outcome: "", notes: "", callback_date: todayIST(),
 });
 
@@ -73,6 +73,53 @@ export default function Calls() {
   const [fCaller, setFCaller] = useState("All");
   const [search, setSearch] = useState("");
   const phoneRef = useRef(null);
+  // Who the typed number is and what the call will be linked to (GET /calls/lookup), and people matching a typed
+  // name (the Log Visitor search), so a known customer is never typed in again.
+  const [who, setWho] = useState(null);
+  const [nameHits, setNameHits] = useState([]);
+  const lookupTimer = useRef(null);
+  const nameTimer = useRef(null);
+  const phoneDigits = form.phone.replace(/\D/g, "");
+  useEffect(() => {
+    clearTimeout(lookupTimer.current);
+    if (phoneDigits.length < 10) { setWho(null); return undefined; }
+    let live = true;
+    lookupTimer.current = setTimeout(async () => {
+      try {
+        const { data } = await api.get(`/calls/lookup?phone=${phoneDigits.slice(-10)}`, { skipCache: true });
+        if (!live) return;
+        setWho(data);
+        const p = data?.person;
+        if (p) {
+          setForm((f) => ({
+            ...f,
+            name: f.name.trim() ? f.name : p.name || "",
+            company: f.company.trim() ? f.company : p.location || "",
+            location: f.location || p.location || "",
+            division: p.division && divisions.some((d) => d.slug === p.division) ? p.division : f.division,
+            customer_id: p.customer_id || "",
+          }));
+        }
+      } catch { if (live) setWho(null); }
+    }, 300);
+    return () => { live = false; };
+  }, [phoneDigits]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const typeName = (v) => {
+    setForm((f) => ({ ...f, name: v }));
+    clearTimeout(nameTimer.current);
+    if (phoneDigits.length >= 10 || v.trim().length < 3) { setNameHits([]); return; }
+    nameTimer.current = setTimeout(async () => {
+      try {
+        const { data } = await api.get(`/customers/search?q=${encodeURIComponent(v.trim())}&include_walkins=true`);
+        setNameHits((data || []).filter((c) => c.phone).slice(0, 6));
+      } catch { setNameHits([]); }
+    }, 300);
+  };
+  const pickName = (c) => {
+    setNameHits([]);
+    setForm((f) => ({ ...f, name: c.name || f.name, phone: c.phone || f.phone, customer_id: c.id || "" }));
+  };
 
   const load = async () => {
     setLoading(true);
@@ -129,6 +176,7 @@ export default function Calls() {
       setRows((p) => [data, ...p]);
       toast.success("Call logged");
       setForm(blank(form.division));       // keep the division for the next call
+      setWho(null);
       phoneRef.current?.focus();
     } catch (err) {
       toast.error(formatApiError(err.response?.data?.detail));
@@ -179,8 +227,21 @@ export default function Calls() {
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_9rem_9rem]">
               <input ref={phoneRef} className={field} placeholder="Phone number" inputMode="tel" aria-label="Phone number"
                      value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} data-testid="call-phone" />
-              <input className={field} placeholder="Name" aria-label="Name"
-                     value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} data-testid="call-name" />
+              <div className="relative">
+                <input className={`${field} w-full`} placeholder="Name" aria-label="Name"
+                       value={form.name} onChange={(e) => typeName(e.target.value)} data-testid="call-name" />
+                {nameHits.length > 0 && (
+                  <div className="absolute z-20 mt-1 w-full max-h-60 overflow-y-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] shadow-lg" data-testid="call-name-hits">
+                    {nameHits.map((c) => (
+                      <button key={c.id || `${c.kind}-${c.source_id}`} type="button" onClick={() => pickName(c)}
+                              className="w-full text-left px-3 py-2 text-sm hover:bg-[var(--color-surface-muted)]">
+                        <span className="font-medium">{c.name}</span>
+                        <span className="ml-2 text-xs text-[var(--color-text-muted)]">{c.phone}{c.code ? ` · ${c.code}` : c.kind ? ` · ${c.kind === "lead" ? "Lead" : "Walk-in"}` : ""}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
               <input className={field} placeholder="Company or area (optional)" aria-label="Company or area"
                      value={form.company} onChange={(e) => setForm({ ...form, company: e.target.value })} />
               <select className={field} aria-label="Division" value={form.division}
@@ -192,6 +253,19 @@ export default function Calls() {
                 {TYPES.map((t) => <option key={t}>{t}</option>)}
               </select>
             </div>
+            {who && (who.person || who.lead || who.visitor) && (
+              <div className="text-xs rounded-md bg-[var(--color-surface-muted)] px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-1" data-testid="call-who">
+                <span className="font-medium text-[var(--color-text)]">
+                  {who.person?.name || "Known number"}{who.person?.code ? ` · ${who.person.code}` : ""}
+                </span>
+                <span className="text-[var(--color-text-muted)]">This call will be linked to:</span>
+                {who.visitor && <span data-testid="call-who-visitor">Walk-in {fmtDate(who.visitor.date)}</span>}
+                {who.lead
+                  ? <span data-testid="call-who-lead">Lead · {who.lead.stage || "Open"}</span>
+                  : <span className="text-[var(--color-text-muted)]">no open lead (convert after the call if interested)</span>}
+                {who.quote && <span data-testid="call-who-quote">Quotation {who.quote.quote_no}{who.quote.stage ? ` · ${who.quote.stage}` : ""}</span>}
+              </div>
+            )}
             <fieldset>
               <legend className="sr-only">Outcome</legend>
               <div className="flex flex-wrap gap-2" data-testid="call-outcomes">

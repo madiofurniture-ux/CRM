@@ -151,3 +151,8 @@ A call is tied to the deal it is about, so the lead, its quotations and its walk
 - Call Log rows show Walk-in ✓ / Lead → / Quote → for what the call is linked to; a quotation's timeline also
   shows calls filed against it (`quote_id`).
 Tests: `backend/tests/test_calls.py`.
+- **Log a call fills itself** (Call Log form): typing a full number calls `GET /calls/lookup?phone=` (`server.call_lookup`, same
+  rules as `_link_call`, writes nothing; each part only from lists the caller may view) and fills the empty Name, Company or
+  area and Division from the customer / lead / walk-in, sets `customer_id`, and shows "This call will be linked to: Walk-in
+  date · Lead · stage · Quotation AF-…". Typing a name (no number yet) lists matching customers and walk-ins (the Log
+  Visitor search); picking one fills the number. Tests: `backend/tests/test_calls.py`, `frontend/src/pages/Calls.test.jsx`.

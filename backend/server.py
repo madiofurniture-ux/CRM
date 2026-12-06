@@ -4480,7 +4480,7 @@ async def _link_call(doc: dict, user: dict) -> None:
         same = await _open_leads_by_phone(phone, user)
         lead_id = same[0]["id"] if same else ""
     if not visitor_id and phone:
-        v = await db.visitors.find_one(tenancy.scope({"phone": {"$regex": re.escape(phone) + "$"},
+        v = await db.visitors.find_one(tenancy.scope({"phone": {"$regex": lc.phone_regex(phone)},
                                                       "visit_kind": {"$ne": "architect"}}, "visitors", user),
                                        {"_id": 0, "id": 1}, sort=[("date", -1), ("created_at", -1)])
         visitor_id = (v or {}).get("id", "")
@@ -4510,6 +4510,55 @@ async def normalize_call(doc: dict, existing: dict | None, user: dict) -> None:
             doc["callback_date"] = ""
         elif "callback_date" in doc:
             doc["callback_date"] = _canon_date(doc["callback_date"], "callback_date")
+
+
+@api.get("/calls/lookup")
+async def call_lookup(phone: str = "", user: dict = Depends(get_current_user)):
+    """Log a call (Call Log): who this number is and what the call will be linked to, so nothing is typed twice
+    (docs/ANALYTICS_AND_CALLS.md "Calls on the deal"). The same rules as saving the call (`_link_call`); writes
+    nothing. {person: {name, location, division, divisions, customer_id, code}, lead, quote, visitor}; empty when the
+    number is unknown. Each part only from a list the caller may view (Role, own / team scope, divisions)."""
+    await _require_permission("calls", "create", user)
+    p = rel.single_phone(phone)
+    empty = {"person": None, "lead": None, "quote": None, "visitor": None}
+    if not p or len(p) < 10:
+        return empty
+    doc = {"phone": p}
+    await _link_call(doc, user)
+
+    async def view(coll: str, module: str, rid: str, fields: dict, owner: str = "") -> Optional[dict]:
+        if not rid or not await _may_view_module(module, user):
+            return None
+        roles = await _require_permission(module, "view", user)
+        q = tenancy.scope({"id": rid}, coll, user)
+        if owner:
+            q = await _in_scope(q, user, roles, module, owner)
+        else:
+            q = _merge_visibility(q, _division_clause(user, roles, module))
+        return await db[coll].find_one(q, {"_id": 0, "id": 1, **fields})
+
+    lead = await view("leads", "leads", doc["lead_id"], {"name": 1, "stage": 1, "division": 1, "divisions": 1,
+                                                         "location": 1, "customer_id": 1, "date": 1}, "assigned_to")
+    quote = await view("quotes", "quotes", doc["quote_id"], {"quote_no": 1, "stage": 1, "date": 1, "customer": 1})
+    visitor = await view("visitors", "visitors", doc["visitor_id"], {"name": 1, "date": 1, "location": 1,
+                                                                    "division": 1, "divisions": 1, "customer_id": 1})
+    cust = await rel.customer_by_phone(db, p, user)
+    if cust and await _may_view_module("customers", user):
+        cust = await db.customers.find_one(tenancy.scope({"id": cust["id"]}, "customers", user),
+                                           {"_id": 0, "id": 1, "name": 1, "code": 1, "address": 1, "division": 1})
+    else:
+        cust = None
+    src = [x for x in (lead, visitor) if x]
+    name = (cust or {}).get("name") or next((x.get("name") for x in src if x.get("name")), "")
+    location = next((x.get("location") for x in src if x.get("location")), "") or (cust or {}).get("address") or ""
+    divisions = next((x.get("divisions") for x in src if x.get("divisions")), None) or \
+        [d for d in [next((x.get("division") for x in src if x.get("division")), "") or (cust or {}).get("division")] if d]
+    person = None
+    if name or cust:
+        person = {"name": name, "location": location, "division": (divisions or [""])[0], "divisions": divisions or [],
+                  "customer_id": (cust or {}).get("id") or (lead or {}).get("customer_id") or (visitor or {}).get("customer_id") or "",
+                  "code": (cust or {}).get("code", "")}
+    return {"person": person, "lead": lead, "quote": quote, "visitor": visitor}
 
 
 make_crud(api, "calls", "calls", CallCreate, Call, module="calls", owner_field="by_user",
