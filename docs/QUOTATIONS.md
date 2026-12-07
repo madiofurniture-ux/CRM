@@ -309,6 +309,22 @@ nobody types or changes it:
   so Lucente's older AF quotations stay as they are and its LK series starts at 001.
 - Tests: `tests/test_quote_auto_number.py`.
 
+## Removing line items (2026-12-07)
+
+Anyone whose Role (or a permission set) may **create or edit** quotations can remove a row from one, in the
+quotation form and in the quote workspace, without the quotations **Delete** grant. Removing a line is editing the
+quotation, as in Salesforce, where editing a Quote edits its Quote Line Items. The Delete grant still decides whether
+a whole quotation can be deleted. In code: `make_crud(..., delete_actions=("delete", "create", "edit"))` on
+`quote-lines` (`_require_any_action`).
+
+What stays the same:
+- scope and divisions: a line on a quotation outside the person's own / team / divisions reads as not found
+  (`_quote_line_delete_guard`);
+- a quotation that became an order, and earlier versions, keep their lines locked (409, `_refuse_locked_quote_line`);
+- each removal is on the quotation's Activity ("Removed <line> (qty, rate)", `line_delete` in the activity trail).
+
+Tests: `backend/tests/test_quote_line_remove_by_editors.py`.
+
 ## Revisions
 
 "Revise" copies the lines into a new version. The quotation number then reads `AF-2610-182 /1` on the screen and the PDF (`_quote_display_no`).
