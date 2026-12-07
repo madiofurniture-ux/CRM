@@ -46,7 +46,7 @@ It is not a new module id. No backend change: progress is the same `users.guide`
 
 The guide follows the December changes, in the words staff see on screen:
 - Walk-ins: **Save & make lead** on the form, **Make lead** and the **Lead & quotations** column on the list
-  (new card "Turn a walk-in into a lead" with a walkthrough; in the Sales and Reception guides).
+  (new card "Turn a walk-in into a lead" with a walkthrough, shown to people who can create leads; in the Sales and Reception guides).
 - Leads: an open lead on the same number and division is shown, with **Save as a new enquiry** for a new requirement.
 - Quotations: line kinds (stock with "N in stock · M to order", **Available option** for MAP / D&W), **Primary**
   quotation per lead and **Make primary**, lines locked once it is an order (removing a row came with #86).
@@ -54,7 +54,7 @@ The guide follows the December changes, in the words staff see on screen:
   once per vendor, the ₹1,00,000 PO approval. Purchase Orders and Sales Register Help say the same. Goods-receipt cost,
   vendor invoice number and vendor payments have no screens yet, so the guide doesn't teach them.
 - Search and **Change to architect**: written with #87 (Find a customer, Customers, Architects, Contacts).
-- Access: **Works in every division (all teams)** on each person's user card.
+- Access: **Works in every division (all teams)**: written with #88.
 
 ## Help on every screen
 

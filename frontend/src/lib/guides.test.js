@@ -88,3 +88,10 @@ test("the guide teaches the walk-in to lead to order chain", () => {
   expect(screenGuide("/architect-studio")?.title).not.toBe("Architects");
   expect(pathById("sales").stages.flatMap((s) => s.tasks)).toEqual(expect.arrayContaining(["walkin-lead", "convert"]));
 });
+
+test("Turn a walk-in into a lead needs leads create, not just view", () => {
+  const t = taskById("walkin-lead");
+  const access = () => true;
+  expect(taskAvailable(t, { role: "user" }, access, (m, a) => !(m === "leads" && a === "create"))).toBe(false);
+  expect(taskAvailable(t, { role: "user" }, access, () => true)).toBe(true);
+});

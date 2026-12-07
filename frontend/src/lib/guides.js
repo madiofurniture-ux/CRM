@@ -9,6 +9,7 @@
 // TOURS     steps: `to` (open this screen first), `target` (a CSS selector on the real screen), `text`, and
 //           `waitClick` (the person taps the highlighted button to go on, e.g. one that opens a form).
 // A task may also carry `adminOnly` (setup jobs) or `grant` (a Role module needed on top of `perm`, for pages open to all).
+// `act` [module, action] is an action the job needs on top of opening the page (e.g. leads create for Make lead).
 
 const ADD = '[data-testid="topbar-add-btn"]';
 
@@ -28,7 +29,7 @@ export const TASKS = [
   },
   {
     id: "walkin-lead", title: "Turn a walk-in into a lead", blurb: "One tap from the showroom floor to a lead, then a quotation.",
-    perm: "visitors", grant: ["leads"], to: "/visitors", tour: "walkin-lead",
+    perm: "visitors", grant: ["leads"], act: ["leads", "create"], to: "/visitors", tour: "walkin-lead",
     steps: [
       "Open Visitors.",
       "Find the walk-in (search by name or phone number, typed any way).",
@@ -265,8 +266,8 @@ export const TASKS = [
       "Open Role Manager.",
       "For each Role, tick what it may view, create, edit, delete, approve or export.",
       "Set the reach: own records, the team's, or all. Limit a Role to one or more divisions if needed.",
-      "Everyone works in every division now: “Works in every division (all teams)” is ticked on each person's user card (new staff too). Untick it to keep one person to their Role's divisions.",
       "Give each person their Role on their card. No Role means no access.",
+      "“Works in every division (all teams)” on a person's card lets them work in Furniture, MAP and Doors & Windows and see the whole company as their team, whatever their Role says. Everyone has it from 7 Dec 2026; new people start with it. Untick it to keep someone to their Role's divisions and team.",
     ],
   },
   {
@@ -336,6 +337,7 @@ export const SCREENS = [
            "An amber label like “1 in stock · 1 to order” means there isn't enough in stock: tell the customer the rest is made to order."] },
   { match: "/quotes/ws", title: "Quotation", task: "quote",
     tips: ["Check the total and discount at the bottom before sending.", "Open the PDF to see exactly what the customer will get.",
+           "“Prepared by” can be anyone in the company, from any division: pick them from the list.",
            "Remove a row with its bin icon; the Activity tab records who removed it. Once the quotation is an order, its rows are locked.",
            "“Available option” on a MAP or Doors & Windows line means it is made for the order, not taken from stock."] },
   { match: "/quotes/followups", title: "Quote Follow-ups",
@@ -345,6 +347,7 @@ export const SCREENS = [
     tips: ["A quotation linked to the customer shows on their page. Every quotation belongs to a lead.",
            "Once the customer says yes, open the quotation and tap “Convert to sale”. Its lines are then locked.",
            "A lead with more than one quotation counts only the Primary one in the pipeline. “Make primary” on the quotation changes it.",
+           "To hand a quotation to someone else, open it and tap “Change owner” (Prepared by).",
            "Each stock item shows what is in stock. Amber “… to order” means not enough: tell the customer the rest is made to order."] },
   { match: "/calls", title: "Call Log", task: "call",
     tips: ["Write down calls you missed too (“No answer”): the CRM can remind you to call back."] },
@@ -582,8 +585,9 @@ export const taskById = (id) => TASKS.find((t) => t.id === id);
 
 /** Can this person do the task? Its page grant, the Role module it really needs (`grant`, for pages open to all), and
  * administrator-only setup tasks. */
-export const taskAvailable = (t, user, canAccess) =>
-  !!t && (!t.adminOnly || user?.role === "admin") && canAccess(t.perm) && (!t.grant || canAccess(t.grant));
+export const taskAvailable = (t, user, canAccess, canDo) =>
+  !!t && (!t.adminOnly || user?.role === "admin") && canAccess(t.perm) && (!t.grant || canAccess(t.grant))
+  && (!t.act || !canDo || canDo(t.act[0], t.act[1]));
 
 /** The Help panel's content for an address: the screen's own guide (its task's steps when it names one), or a short
  * general one. */

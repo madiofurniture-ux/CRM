@@ -15,7 +15,7 @@ OWNED = {"leads": "leads", "quotes": "quotations", "sales": "sales orders", "tas
 # What a snapshot keeps of a Role and of a person: access only, never a password, PIN or token.
 ROLE_FIELDS = ("id", "name", "permissions", "divisions", "active", "kind", "description", "special")
 USER_FIELDS = ("id", "username", "name", "email", "role", "role_id", "team_id", "pages", "active", "shared_login",
-               "can_view_cost", "reports_to", "landing_page", "permission_set_ids")
+               "can_view_cost", "all_divisions", "reports_to", "landing_page", "permission_set_ids")
 TEAM_FIELDS = ("id", "name", "manager_id", "division")
 
 
@@ -65,7 +65,10 @@ def person(user: dict, roles: list, teams: dict, same_name: int = 1) -> dict:
         if own:
             notes.append("Sees only records in their own name (scope \"own\") for: " + ", ".join(own)
                          + ". Set the scope to \"all\" on the Role if they should see everyone's.")
-        if team:
+        if team and user.get("all_divisions"):
+            notes.append("In every team (Works in every division): \"team\" scope shows everyone's records for: "
+                         + ", ".join(team) + ".")
+        elif team:
             if not user.get("team_id") or user.get("team_id") not in teams:
                 problems.append("The Role's scope is \"team\" for " + ", ".join(team)
                                 + ", but this person is in no team, so they see only their own records. "
@@ -74,7 +77,7 @@ def person(user: dict, roles: list, teams: dict, same_name: int = 1) -> dict:
                 notes.append(f"Sees their team's records ({teams[user['team_id']]}) for: " + ", ".join(team) + ".")
         if (own or team) and same_name > 1:
             problems.append("Another account has the same name: \"own\" records are matched by name, so the two see each other's.")
-        if role.get("divisions"):
+        if role.get("divisions") and not user.get("all_divisions"):
             notes.append("Limited to the divisions: " + ", ".join(role["divisions"]) + " (visitors, leads, quotations, sales orders).")
     off = [g.get("name", "") for g in held if g.get("active") is False]
     if off:

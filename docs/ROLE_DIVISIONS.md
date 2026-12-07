@@ -28,6 +28,23 @@ The sales records: **visitors, leads, quotations and sales orders**. For a perso
 Administrators are never limited. The limit sits beside the own / team / all scope and the module grants: a
 person needs the grant, the scope and the division.
 
+## People who work in every division
+
+A person can work in every division whatever their Role says: "Works in every division (all teams)" on their
+user record (`users.all_divisions`). `permissions.divisions_for` then answers `None` for them, and the screens'
+`allowedDivisions` does the same. The same tick puts them in every team (jags, 2026-12-07): `server._team_member_names`
+answers the whole company's people for them, so a Role's "team" reach shows everyone's records (their own `team_id`
+stays as set, for team lists). The Role and its permission sets are untouched, so the Role still limits anyone
+without the tick.
+
+- New people start ticked (Users → New user, and logins made by Staff import). A shared role login (MF, MAP …)
+  starts unticked, so it keeps its Role's divisions.
+- From 2026-12-07 everyone in the company works in every division (jags): a one-time start-up run
+  (`server.everyone_in_all_divisions`, run key `all-divisions-1` in `go_live_picture_runs`) ticked every account
+  that is not a shared login, keeping who it changed and what they had before. An administrator can see it at
+  `GET /api/admin/all-divisions` and put it back with `POST /api/admin/all-divisions/undo` (anyone an administrator
+  has set by hand since, `all_divisions_set_by`, is left as they are). The run does not happen again after an undo.
+
 ## What it does not cover
 
 Projects, tasks, service tickets, delivery challans, invoices and payments, stock, purchasing, and the
