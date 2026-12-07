@@ -622,7 +622,7 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`_projects_scoped`). Leads: own/team scope also covers unassigned leads (the team's pool,
   `UNASSIGNED_IN_SCOPE` in `_scope_owners`), so imported leads and shared division logins (MF, MAP) see them.
   A Role can be limited to one or several divisions (`roles.divisions`, empty = all; `docs/ROLE_DIVISIONS.md`):
-  visitors, leads, quotations and sales orders outside them read as not found and can't be made
+  visitors, leads, quotations and sales orders outside them read as not found and can't be made; a person with `users.all_divisions` ("Works in every division", default for new staff; everyone ticked once by run `all-divisions-1`, undo `POST /admin/all-divisions/undo`) is never limited and is in every team (`_team_member_names` = everyone)
   (`perm.divisions_for`, `_division_clause` / `_division_ok` / `_require_division`, `DIVISION_LIMITED`); records
   with no division stay open to all; other modules and analytics are not limited by it. Quote conversion takes turns per company (`_ORDER_LOCKS`). Backups: `tools/db_backup.py`,
   `tools/restore_drill.py`, `docs/BACKUP_RESTORE.md`. Never commit a secret, a backup, or business data.

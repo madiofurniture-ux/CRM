@@ -774,7 +774,7 @@ async def create_user(payload: UserCreate, user: dict = Depends(require_admin)):
     doc = {
         "id": new_id(),
         "username": payload.username.lower().strip(),
-        "name": payload.name,
+        "name": " ".join(str(payload.name or "").split()),     # one spacing, so name lookups (Prepared by …) match
         **secret,
         "role": payload.role,
         "icon": payload.icon,
@@ -787,6 +787,7 @@ async def create_user(payload: UserCreate, user: dict = Depends(require_admin)):
         "phone": payload.phone or "", "email": payload.email or "",
         "active": payload.active, "shared_login": payload.shared_login,
         "can_view_cost": payload.can_view_cost,
+        "all_divisions": payload.all_divisions if payload.all_divisions is not None else not payload.shared_login,
         "permission_set_ids": await _clean_permission_set_ids(payload.permission_set_ids,
                                                               tenancy.tenant_of(user) or "__no_tenant__"),
         "landing_page": payload.landing_page or "",
@@ -831,6 +832,14 @@ async def update_user(user_id: str, payload: UserUpdate, user: dict = Depends(re
     if not existing:
         raise HTTPException(status_code=404, detail="User not found")
     update = {k: v for k, v in payload.model_dump(exclude_none=True).items() if k not in ("pin", "password")}
+    if "name" in update:
+        # One spacing, so name lookups (Prepared by …) match. A name that only differs by spacing stays as stored:
+        # records already carry that spelling, and own scope compares names exactly.
+        update["name"] = " ".join(str(update["name"]).split())
+        if update["name"] == " ".join(str(existing.get("name") or "").split()):
+            update.pop("name")
+    if "all_divisions" in update and update["all_divisions"] != existing.get("all_divisions"):
+        update["all_divisions_set_by"] = user.get("name", "")      # an undo of the one-time change leaves them be
     unset = {}
     if payload.password:
         update.update(_temporary_password(payload.password, existing.get("username", ""),
@@ -1157,6 +1166,11 @@ def _roles_changed(user: dict) -> None:
 
 async def _team_member_names(user: dict) -> list:
     tid = tenancy.tenant_of(user) or "__no_tenant__"
+    if user.get("all_divisions"):
+        # In every team too (jags, 2026-12-07): "team" scope covers the whole company's people for them.
+        # docs/ROLE_DIVISIONS.md "People who work in every division".
+        rows = await db.users.find({"tenant_id": tid}, {"_id": 0, "name": 1}).to_list(2000)
+        return [r["name"] for r in rows if r.get("name")] or [user.get("name", "")]
     team_id = user.get("team_id")
     if not team_id:
         return [user.get("name", "")]
@@ -2690,6 +2704,24 @@ async def flows_run_scheduled(user: dict = Depends(require_admin)):
 async def _users_named(names: list, tid: str) -> list:
     return await db.users.find({"tenant_id": tid, "name": {"$in": names}, "active": {"$ne": False}},
                                {"_id": 0, "id": 1, "name": 1, "reports_to": 1, "role": 1}).to_list(200)
+
+
+def _name_key(name) -> str:
+    return " ".join(str(name or "").split()).casefold()
+
+
+async def _active_user_by_name(name: str, tid: str) -> Optional[dict]:
+    """The company's active account with this name, spacing and capitals aside (exact spelling first)."""
+    exact = await _users_named([name], tid)
+    if exact:
+        return exact[0]
+    key = _name_key(name)
+    if not key:
+        return None
+    async for u in db.users.find({"tenant_id": tid, "active": {"$ne": False}}, {"_id": 0, "id": 1, "name": 1}):
+        if _name_key(u.get("name")) == key:
+            return u
+    return None
 
 
 async def _manager_of(person: dict, tid: str) -> list:
@@ -5031,11 +5063,16 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
         # Change owner (Salesforce: Owner is a lookup to a User). A new "Prepared by" on an edit has to be one of the
         # company's active staff, so the PDF, dashboards and own / team scope all point at a real person; an unchanged
         # older name (not a current user) is kept as it is. docs/QUOTATIONS.md "Changing Prepared by".
+        # Matched on the name as written, ignoring spacing and capitals ("Ganesh Kumar " saved with a trailing space
+        # used to be refused), and saved as the account spells it, so own / team scope still match it exactly. The
+        # person's Role divisions don't matter here: Prepared by is any active member of the company.
         new_owner = str(doc.get("by_user") or "").strip()
         doc["by_user"] = new_owner
-        if new_owner and new_owner != str(existing.get("by_user") or "").strip() \
-                and not await _users_named([new_owner], tenancy.tenant_of(user) or "__no_tenant__"):
-            raise HTTPException(status_code=400, detail=f"Prepared by: “{new_owner}” isn't an active team member. Pick someone from the list.")
+        if new_owner and new_owner != str(existing.get("by_user") or "").strip():
+            match = await _active_user_by_name(new_owner, tenancy.tenant_of(user) or "__no_tenant__")
+            if not match:
+                raise HTTPException(status_code=400, detail=f"Prepared by: “{new_owner}” isn't an active team member. Pick someone from the list.")
+            doc["by_user"] = match["name"]
     if existing is not None and "lead_id" in doc:
         lid = str(doc.get("lead_id") or "").strip()
         if not lid:
@@ -27743,7 +27780,7 @@ async def staff_import_apply(payload: StaffImportApply, user: dict = Depends(req
                         "id": new_id(), "username": username, "name": who, **_temporary_password(password, username, who),
                         "role": "user", "icon": who[:1].upper(), "color": "#C85A32", "pages": None, "reports_to": "",
                         "team_id": "", "role_id": role["id"], "phone": "", "email": "", "active": True,
-                        "shared_login": False, "can_view_cost": False, "landing_page": "", "division": "",
+                        "shared_login": False, "can_view_cost": False, "all_divisions": True, "landing_page": "", "division": "",
                         "pay_model": "monthly", "base_pay_rate": 0.0, "overtime_eligible": False,
                         "overtime_rate_multiplier": 1.0, "created_at": now_iso(),
                         "employee": merged_profile({}, person), "tenant_id": tenancy.tenant_of(user) or DEFAULT_TENANT,
@@ -28706,6 +28743,65 @@ async def grant_sales_walkin_edit() -> dict:
         tenant_cache.drop(tid, "roles")
         out[tid] = granted
     return out
+
+
+ALL_DIVISIONS_RUN = "all-divisions-1"
+
+
+async def everyone_in_all_divisions() -> dict:
+    """Once per company (jags, 2026-12-07): every person works in every division from today, whatever their Role's
+    "Divisions this role works in" says (docs/ROLE_DIVISIONS.md "People who work in every division"). Roles and
+    permission sets are not touched; shared role logins (MF, MAP …) keep their Role's divisions. Each changed account
+    and what it had before is kept on the run, so an administrator can put it back (POST /admin/all-divisions/undo)."""
+    out = {}
+    tids = sorted({u.get("tenant_id") async for u in db.users.find({}, {"_id": 0, "tenant_id": 1}) if u.get("tenant_id")})  # tenant-safe: ids only
+    for tid in tids:
+        if await db.go_live_picture_runs.find_one({"tenant_id": tid, "run_key": ALL_DIVISIONS_RUN}):
+            continue
+        changed = []
+        async for u in db.users.find({"tenant_id": tid, "shared_login": {"$ne": True}, "all_divisions": {"$ne": True}},
+                                     {"_id": 0, "id": 1, "name": 1, "all_divisions": 1}):
+            changed.append({"id": u["id"], "name": u.get("name", ""), "before": u.get("all_divisions")})
+        if changed:
+            await db.users.update_many({"tenant_id": tid, "id": {"$in": [c["id"] for c in changed]}},
+                                       {"$set": {"all_divisions": True}})
+        await db.go_live_picture_runs.insert_one({"id": new_id(), "tenant_id": tid, "run_key": ALL_DIVISIONS_RUN,
+                                                  "at": now_iso(), "result": {"changed": changed}})
+        out[tid] = len(changed)
+    return out
+
+
+@api.get("/admin/all-divisions")
+async def all_divisions_status(user: dict = Depends(require_admin)):
+    """Who the one-time "everyone in every division" change moved, and whether it was undone."""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    run = await db.go_live_picture_runs.find_one({"tenant_id": tid, "run_key": ALL_DIVISIONS_RUN}, {"_id": 0})
+    if not run:
+        return {"ran": False}
+    return {"ran": True, "at": run.get("at"), "undone_at": run.get("undone_at"),
+            "people": [c.get("name") for c in (run.get("result") or {}).get("changed") or []]}
+
+
+@api.post("/admin/all-divisions/undo")
+async def all_divisions_undo(user: dict = Depends(require_admin)):
+    """Puts each account the one-time change moved back as it was (limited by its Role's divisions again), unless an
+    administrator has set that person since. Remembered, so the change does not run again at the next start-up."""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    run = await db.go_live_picture_runs.find_one({"tenant_id": tid, "run_key": ALL_DIVISIONS_RUN}, {"_id": 0})
+    if not run:
+        raise HTTPException(status_code=404, detail="The change to every division hasn't run for this company")
+    if run.get("undone_at"):
+        return {"undone": 0, "already": run["undone_at"]}
+    n = 0
+    for c in (run.get("result") or {}).get("changed") or []:
+        q = {"tenant_id": tid, "id": c["id"], "all_divisions": True, "all_divisions_set_by": {"$exists": False}}
+        r = await db.users.update_one(q, {"$set": {"all_divisions": c["before"]}} if c.get("before") is not None
+                                      else {"$unset": {"all_divisions": ""}})
+        n += r.modified_count
+    await db.go_live_picture_runs.update_one({"tenant_id": tid, "run_key": ALL_DIVISIONS_RUN},
+                                             {"$set": {"undone_at": now_iso(), "undone_by": user.get("name", "")}})
+    await _audit("all_divisions_undone", user, f"{n} people back to their Role's divisions")
+    return {"undone": n}
 
 
 PARTNER_SET_RUN = "partner-analytics-set-1"
@@ -31624,6 +31720,12 @@ async def startup():
             logger.info("Walk-in edit given to sales Roles: %s", granted)
     except Exception as e:  # never take the server down over this
         logger.warning(f"Walk-in edit for sales Roles not given: {e}")
+    try:
+        moved = await everyone_in_all_divisions()
+        if moved:
+            logger.info("Everyone in every division: %s", moved)
+    except Exception as e:  # never take the server down over this
+        logger.warning(f"Everyone in every division not done: {e}")
     try:
         await seed_partner_analytics_set()
     except Exception as e:  # never take the server down over this

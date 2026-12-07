@@ -204,7 +204,7 @@ export default function RolesPermissions() {
               <p className="text-xs text-[var(--ink-3)] mt-1.5">
                 {roleDivisions.length === 0
                   ? "None ticked: people with this role see every division."
-                  : `People with this role see and make visitors, leads, quotations and sales orders for ${roleDivisions.join(", ")} only (and ones with no division yet). Tick several for a team that covers more than one.`}
+                  : `People with this role see and make visitors, leads, quotations and sales orders for ${roleDivisions.join(", ")} only (and ones with no division yet). Tick several for a team that covers more than one. A person ticked "Works in every division" on Users isn't limited by this.`}
               </p>
             </div>}
             <div className="mb-5" data-testid="role-special">
