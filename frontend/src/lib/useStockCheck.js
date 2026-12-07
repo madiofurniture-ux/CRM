@@ -16,6 +16,7 @@ export default function useStockCheck(lines, division = "") {
   useEffect(() => {
     const [div, rows] = JSON.parse(key);
     if (!rows.some(([sku]) => sku)) { setSplit([]); return undefined; }
+    setSplit([]);          // an answer for other lines / another division is never shown while the new one loads
     let alive = true;
     const t = setTimeout(() => {
       api.post("/quotes/stock-check", {
