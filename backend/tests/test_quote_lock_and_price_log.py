@@ -92,3 +92,30 @@ def test_another_company_cannot_reach_the_lines(ctx):
     other = {"Authorization": "Bearer " + auth.create_token("b1", "lk", "admin")}
     assert c.put(f"/api/quote-lines/{line['id']}", headers=other, json={**line, "rate": 1}).status_code == 404
     assert asyncio.run(db.activities.count_documents({"action": "line_update"})) == 0
+
+
+def test_direct_pricing_routes_are_locked_once_it_is_an_order(ctx):
+    c, db = ctx
+    q, line = _quote(c)
+    assert c.post(f"/api/quotes/{q['id']}/save-total", headers=ADMIN, json={"discount": 1000}).status_code == 200
+    assert c.post(f"/api/convert/quote-to-sale/{q['id']}", headers=ADMIN).status_code == 200
+    before = asyncio.run(db.quotes.find_one({"id": q["id"]}, {"_id": 0}))
+    r = c.post(f"/api/quotes/{q['id']}/save-total", headers=ADMIN, json={"discount": 9000})
+    assert r.status_code == 409
+    r = c.put(f"/api/quotes/{q['id']}/markup", headers=ADMIN, json={"markup": 1.5})
+    assert r.status_code == 409
+    for path, body in (("vendor-costs/from-rfq", {"rfq_id": "x"}), ("vendor-costs/from-price-list", {"price_list_id": "x"})):
+        assert c.post(f"/api/quotes/{q['id']}/{path}", headers=ADMIN, json=body).status_code == 409
+    after = asyncio.run(db.quotes.find_one({"id": q["id"]}, {"_id": 0}))
+    assert after["grand_total"] == before["grand_total"] and after.get("discount") == before.get("discount")
+
+
+def test_mfg_repricing_logs_each_line(ctx):
+    c, db = ctx
+    q, line = _quote(c)
+    asyncio.run(db.quote_lines.update_one({"id": line["id"]}, {"$set": {"cost_rate": 1000, "rate_auto": True}}))
+    asyncio.run(server._reprice_mfg_lines({**q, "version": 1}, {"markup": 2.0}, {"id": "a1", "tenant_id": T,
+                                                                                 "name": "Boss", "role": "admin"},
+                                          all_lines=True))
+    act = asyncio.run(db.activities.find_one({"entity_id": q["id"], "action": "line_update"}, {"_id": 0}))
+    assert act and act["before"]["rate"] == 50000 and "cost_rate" not in act["after"]

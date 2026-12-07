@@ -33,7 +33,9 @@ A quotation that became a sales order is the record of what was sold:
 - its money fields (`QUOTE_LOCKED_MONEY`: discount, discount %, GST rate, transport, deal price) and builder sections are
   refused with 409 (`_refuse_won_quote_money`);
 - its lines can't be added, edited or deleted (`_refuse_locked_quote_line`);
-- it can't be revised (`quote_revise`).
+- it can't be revised (`quote_revise`);
+- the routes that reprice it directly refuse too (`_refuse_won_quote`): Save total, the D&W markup, a vendor estimate
+  and vendor costs from Procurement or a price list.
 
 Lines of an older version are locked too: a revision makes a new version and keeps the old one as it was. Changes after
 the sale are made on the order. The workspace hides Revise and shows a note once an order exists.
@@ -42,7 +44,8 @@ the sale are made on the order. The workspace hides Revise and shows a note once
 
 Editing a quotation line's rate, qty, discount, MRP, description or product writes an activity entry
 (`record_activity("quote", …, "line_update")`) and a "Price changed" note on the quotation's Activity timeline
-(`_quote_line_price_log`, log kind `price-change`). Deleting a line is logged too.
+(`_quote_line_price_log`, log kind `price-change`). Deleting a line is logged too, and so is each line the D&W markup or
+vendor costs reprice (the new selling rate only, never the landing price).
 
 ## One primary quotation per lead
 
@@ -53,7 +56,8 @@ A lead can carry several quotations (options, other divisions). Only one is prim
   one until another quotation is saved or chosen;
 - Quote page → **Make primary** (`POST /quotes/{id}/make-primary`, quotation edit grant) chooses another;
 - pipeline totals count one quotation per lead (`lifecycle.one_per_lead`): the primary, else the newest open one. A lead
-  that is already won adds nothing. The Sales dashboard (`open`, `open_value`, `by_stage`; the rest are
+  that is already won adds nothing. The Sales Tracker picks it from all open quotations before the period filter, so a
+  lead whose primary is dated outside the period adds nothing that period. The Sales dashboard (`open`, `open_value`, `by_stage`; the rest are
   `open_alternatives`) and the Sales Tracker's open value follow it. Sibling quotations stay open; they are just not
   added to the pipeline twice.
 
@@ -76,8 +80,9 @@ invoice's (else its order's), no longer always "Furniture".
 Finance → Tally → **Queue credit notes** (`POST /finance/tally/outbox/queue` `{kind: "credit_note"}`) sends each credit note
 as a Credit Note voucher (`tally.build_credit_note_xml`; voucher type mapping `credit_note_voucher_type`, default "Credit
 Note"): sales and output GST debited, the customer credited Agst Ref the invoice, REMOTEID `madio-crm:credit_note:<id>`.
-The outbox sends ledgers, then invoices, then credit notes, then receipts. A cancelled credit note already in Tally is
-reported "manual".
+The outbox sends ledgers, then invoices, then credit notes, then receipts. Queuing a credit note also queues its invoice when
+that hasn't reached Tally, and the connector holds the credit note (`depends_on`) until the invoice is sent or is ahead of it
+in the same batch. A cancelled credit note already in Tally is reported "manual".
 
 The connector's collect (`GET /tally/outbox`) claims each item in one write that re-checks it is still free, so two
 connectors asking at once never post the same voucher twice.

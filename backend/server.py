@@ -5671,6 +5671,14 @@ def _quote_locked_detail(sale: dict) -> str:
             "Make the change on the order instead.")
 
 
+async def _refuse_won_quote(quote_id: str, user: dict) -> None:
+    """Routes that reprice a quotation directly (save-total, D&W markup, vendor costs) refuse once it is an order, the
+    same lock as an edit (docs/LEAD_TO_CASH.md "Locked once it is an order")."""
+    sale = await _quote_sale(quote_id, user)
+    if sale:
+        raise HTTPException(status_code=409, detail=_quote_locked_detail(sale))
+
+
 async def _refuse_won_quote_money(doc: dict, existing: dict, user: dict) -> None:
     """An edit of a converted quotation may change its notes, stage or contacts, never its money. Values an edit form
     resends unchanged pass; form product lines are left as they are (not rebuilt)."""
@@ -13987,7 +13995,7 @@ async def _outbox_last(user: dict, kind: str, source_id: str, status) -> dict | 
 
 
 async def _outbox_put(user: dict, *, kind: str, source_id: str, ref: str, xml: str, payload: dict,
-                      voucher_date: str = "") -> str:
+                      voucher_date: str = "", depends_on: str = "") -> str:
     """Queue one voucher/master unless the same content already reached Tally. A still-pending item for the same record
     is replaced (only the latest version is ever sent). Returns queued / unchanged / replaced."""
     chash = tally.content_hash(payload)
@@ -13997,7 +14005,8 @@ async def _outbox_put(user: dict, *, kind: str, source_id: str, ref: str, xml: s
     pending = await _outbox_last(user, kind, source_id, {"$in": ["pending", "failed"]})
     now = now_iso()
     fields = {"xml": xml, "content_hash": chash, "ref": ref, "status": "pending", "queued_at": now,
-              "queued_by": user.get("name", ""), "message": "", "leased_until": "", "voucher_date": voucher_date}
+              "queued_by": user.get("name", ""), "message": "", "leased_until": "", "voucher_date": voucher_date,
+              "depends_on": depends_on}
     if pending:
         await db.tally_outbox.update_one(tenancy.scope({"id": pending["id"]}, "tally_outbox", user), {"$set": fields})
         return "replaced"
@@ -14084,8 +14093,16 @@ async def _queue_credit_note(note: dict, user: dict, mapping: dict, company: str
         sent = await _outbox_last(user, "credit_note", note["id"], "sent")
         return {"ref": ref, "status": "manual" if sent else "skipped",
                 "message": "already in Tally: cancel it in Tally by hand" if sent else "cancelled before it reached Tally"}
-    inv = await db.invoices.find_one(tenancy.scope({"id": note.get("invoice_id", "")}, "invoices", user),
-                                     {"_id": 0, "id": 1, "customer_id": 1, "customer": 1, "source": 1})
+    inv = await db.invoices.find_one(tenancy.scope({"id": note.get("invoice_id", "")}, "invoices", user), {"_id": 0})
+    if not inv:
+        return {"ref": ref, "status": "error", "message": "its invoice is not in the CRM any more"}
+    # Tally must know the invoice before a credit note goes against it: queue the invoice too when it hasn't been sent
+    # (an unchanged one is left alone), and the connector holds the credit note until the invoice is in.
+    if inv.get("source") != "tally" and not await _outbox_last(user, "invoice", inv["id"], "sent"):
+        first = await _queue_invoice(inv, user, mapping, company)
+        if first["status"] not in ("queued", "replaced", "unchanged"):
+            return {"ref": ref, "status": "error",
+                    "message": f"its invoice {inv.get('invoice_no', '')} can't go to Tally first: {first['message']}"}
     party, cust = await _party_for(user, customer_id=note.get("customer_id") or (inv or {}).get("customer_id", ""),
                                    name=note.get("customer") or (inv or {}).get("customer", ""))
     try:
@@ -14097,7 +14114,8 @@ async def _queue_credit_note(note: dict, user: dict, mapping: dict, company: str
     keys = ("credit_note_no", "date", "invoice_no", "subtotal", "cgst", "sgst", "igst", "round_off", "total",
             "line_items", "reason")
     status = await _outbox_put(user, kind="credit_note", source_id=note["id"], ref=ref, xml=xml,
-                               payload={**{k: note.get(k) for k in keys}, "party": party}, voucher_date=note.get("date", ""))
+                               payload={**{k: note.get(k) for k in keys}, "party": party}, voucher_date=note.get("date", ""),
+                               depends_on="" if inv.get("source") == "tally" else inv["id"])
     return {"ref": ref, "status": status, "message": ""}
 
 
@@ -14169,7 +14187,11 @@ async def tally_outbox_collect(limit: int = 50, x_tally_key: str = Header(defaul
     # Petty cash goes in date order (top-ups and spends together) so the wallet ledger never dips below zero in Tally.
     rows.sort(key=lambda r: (TALLY_OUTBOX_ORDER.get(r["kind"], 9), r.get("voucher_date", ""), r.get("queued_at", "")))
     out = []
+    handed = set()
     for r in rows[:max(1, min(limit, 200))]:
+        dep = r.get("depends_on") or ""
+        if dep and ("invoice", dep) not in handed and not await _outbox_last(user, "invoice", dep, "sent"):
+            continue                    # a credit note waits until its invoice is in Tally (or ahead of it in this batch)
         # Claim each item in one write that re-checks it is still free: when two connectors (or two runs of one) ask at
         # the same moment, only one of them gets it, so Tally never receives the same voucher twice.
         claimed = await db.tally_outbox.find_one_and_update(
@@ -14177,6 +14199,7 @@ async def tally_outbox_collect(limit: int = 50, x_tally_key: str = Header(defaul
             projection={"_id": 0, "id": 1})
         if not claimed:
             continue
+        handed.add((r["kind"], r.get("source_id", "")))
         out.append({"id": r["id"], "kind": r["kind"], "ref": r.get("ref", ""), "xml": r["xml"]})
     await db.tally_connector_keys.update_one({"id": rec["id"], "tenant_id": rec["tenant_id"]},
                                              {"$set": {"last_used_at": now_iso()}})
@@ -20818,11 +20841,14 @@ async def _save_costing(quote_id: str, user: dict, set_: dict, push: dict | None
     await db.quote_costings.update_one(query, update, upsert=True)
 
 
-async def _costing_quote(quote_id: str, user: dict) -> tuple[dict, dict]:
-    """The quotation, for someone who may edit it and see landing prices, with its division preset."""
+async def _costing_quote(quote_id: str, user: dict, write: bool = False) -> tuple[dict, dict]:
+    """The quotation, for someone who may edit it and see landing prices, with its division preset. `write`: the
+    caller reprices it, refused once the quotation is an order."""
     if not _can_see_cost_prices(user):
         raise HTTPException(status_code=403, detail="Only people who can see landing prices can work with vendor rates")
     q = await _quote_or_404(quote_id, user, "edit")
+    if write:
+        await _refuse_won_quote(quote_id, user)
     if q.get("sections"):
         raise HTTPException(status_code=400, detail="Quote Builder quotations are priced by section, not by line")
     preset = await _quote_preset_for(q, user)
@@ -20859,6 +20885,7 @@ async def _reprice_mfg_lines(q: dict, preset: dict, user: dict, *, all_lines: bo
         if any(line.get(k) != v for k, v in upd.items()):
             await db.quote_lines.update_one(tenancy.scope({"id": line["id"]}, "quote_lines", user),
                                             {"$set": {**upd, "updated_at": now_iso()}})
+            await _quote_line_price_log(line, {**line, **upd}, user)
             changed += 1
     return changed
 
@@ -20867,7 +20894,7 @@ async def _reprice_mfg_lines(q: dict, preset: dict, user: dict, *, all_lines: bo
 async def quote_set_markup(quote_id: str, body: dict, user: dict = Depends(get_current_user)):
     """The quotation's markup over the vendor's rates (Doors & Windows: 1.4 – 1.8). Lines priced from their MFG rate
     follow it; `apply_to: "all"` also puts lines with their own markup or a typed rate back on it."""
-    q, preset = await _costing_quote(quote_id, user)
+    q, preset = await _costing_quote(quote_id, user, write=True)
     factor = _markup_or_400(body.get("markup"), preset)
     await _save_costing(quote_id, user, {"markup": factor})
     changed = await _reprice_mfg_lines(q, preset, user, all_lines=body.get("apply_to") == "all")
@@ -20895,7 +20922,7 @@ async def quote_vendor_estimate_apply(quote_id: str, body: dict, user: dict = De
     quotation lines: W × H in mm, the vendor's rate as the MFG ₹/sft, priced at MFG × markup. `markup` sets the
     quotation's markup; a row's own `markup` overrides it for that line. The estimate is kept with the quotation's
     cost side (vendor, file, rows, notes) so the lines can be traced back to it."""
-    q, preset = await _costing_quote(quote_id, user)
+    q, preset = await _costing_quote(quote_id, user, write=True)
     if preset.get("dims") != "mm":
         raise HTTPException(status_code=400, detail="Vendor estimates are for Doors & Windows quotations (sizes in mm)")
     est = body.get("estimate") or {}
@@ -20982,7 +21009,7 @@ async def quote_vendor_quotes(quote_id: str, user: dict = Depends(get_current_us
 async def quote_costs_from_rfq(quote_id: str, body: dict, user: dict = Depends(get_current_user)):
     """Use a vendor's quote from Procurement as this quotation's MFG rates: each line the vendor priced takes the
     vendor's rate (per opening ÷ its sft on a mm line) and is priced at MFG × markup again."""
-    q, preset = await _costing_quote(quote_id, user)
+    q, preset = await _costing_quote(quote_id, user, write=True)
     roles = await _roles_for(user)
     if not perm.can(user, roles, "vendor-orders", "view"):
         raise HTTPException(status_code=403, detail="Not permitted: view vendor-orders")
@@ -21006,6 +21033,7 @@ async def quote_costs_from_rfq(quote_id: str, body: dict, user: dict = Depends(g
         rate = lc.markup_rate(c["cost_rate"], dwest.effective_markup(line, costing.get("markup"), preset))
         await db.quote_lines.update_one(tenancy.scope({"id": c["line_id"]}, "quote_lines", user), {"$set": {
             "cost_rate": c["cost_rate"], "rate_auto": True, "rate": rate, "updated_at": now_iso()}})
+        await _quote_line_price_log(by_id[c["line_id"]], {**by_id[c["line_id"]], "rate": rate}, user)
     await _refresh_quote_totals(quote_id, user)
     await record_activity("quote", quote_id, "vendor_costs", user, after={"lines_costed": len(costs)},
                           note=f"MFG rates taken from vendor quote {rfq.get('rfq_no') or ''}".strip())
@@ -21219,7 +21247,7 @@ async def quote_costs_from_price_list(quote_id: str, body: dict, user: dict = De
     """Price this quotation's openings from a vendor's price list: each millimetre line takes the MFG ₹/sft of the
     row that fits its typology and specification best, and is priced at MFG × markup again. Lines that already
     have an MFG rate keep it unless `replace`. Returns what was priced and why the others weren't."""
-    q, preset = await _costing_quote(quote_id, user)
+    q, preset = await _costing_quote(quote_id, user, write=True)
     if preset.get("dims") != "mm":
         raise HTTPException(status_code=400, detail="Price lists are for Doors & Windows quotations (sizes in mm)")
     await _price_list_access(user)
@@ -21238,6 +21266,7 @@ async def quote_costs_from_price_list(quote_id: str, body: dict, user: dict = De
         await db.quote_lines.update_one(tenancy.scope({"id": c["line_id"]}, "quote_lines", user), {"$set": {
             "cost_rate": c["cost_rate"], "rate_auto": True, "rate": rate, "price_list_id": doc["id"],
             "updated_at": now_iso()}})
+        await _quote_line_price_log(by_id[c["line_id"]], {**by_id[c["line_id"]], "rate": rate}, user)
     if priced:
         await _refresh_quote_totals(quote_id, user)
         await record_activity("quote", quote_id, "vendor_costs", user, after={"lines_costed": len(priced)},
@@ -21484,6 +21513,7 @@ async def quote_save_total(quote_id: str, payload: dict,
     """Persist the discount (₹, or % with discount_pct), transport and GST
     rate, and the totals they imply, onto the quote."""
     q = await _quote_or_404(quote_id, user, "edit")
+    await _refuse_won_quote(quote_id, user)
     version = int(q.get("version") or 1)
     lines = [lc.calc_line(dict(l)) for l in await _quote_lines(quote_id, user)
              if int(l.get("version") or 1) == version]

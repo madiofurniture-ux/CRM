@@ -664,7 +664,10 @@ def division_tracker(quotes: list[dict], sales: list[dict], projects: list[dict]
     # lists every quotation sent.
     open_rows = [q for _, q in cur_q if tracker_category(q, won_ids, quote_stages) in ("Pending", "Active")]
     won_leads = {q.get("lead_id") for q in quotes if q.get("id") in won_ids and q.get("lead_id")}
-    counted = {q.get("id") for q in lc.one_per_lead(open_rows, won_leads)}
+    # The quotation a lead counts by is chosen from all its open ones, then the period applies: a primary dated before
+    # the period keeps its newer alternatives from standing in for it.
+    all_open = [q for q in quotes if tracker_category(q, won_ids, quote_stages) in ("Pending", "Active")]
+    counted = {q.get("id") for q in lc.one_per_lead(all_open, won_leads)}
     for row in pipeline:
         row["alternate"] = row["category"] in ("Pending", "Active") and row["id"] not in counted
     open_value = sum(q_value(q) for q in open_rows if q.get("id") in counted)

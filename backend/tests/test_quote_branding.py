@@ -87,6 +87,10 @@ def test_new_quote_gets_its_divisions_terms_and_the_workspace_and_pdf_follow_the
         assert (await server.quote_workspace("q1", user=ADMIN))["sale"] == {"id": "s9", "sale_no": "MF 9"}
         assert ws["summary"] == {"openings": 1, "sft": 34.5, "avg_rate": 3753.0,
                                  "groups": [{"name": "", "subtotal": 129478.5, "sft": 34.5, "count": 1}]}
+        with pytest.raises(server.HTTPException) as locked:                        # an order's quotation is locked
+            await server.quote_save_total("q1", {"discount": 0, "transport": 9000}, user=ADMIN)
+        assert locked.value.status_code == 409
+        await server.db.sales.delete_one({"id": "s9"})
         saved = await server.quote_save_total("q1", {"discount": 0, "transport": 9000}, user=ADMIN)
         assert saved["transport"] == 9000 and saved["grand_total"] == 163400
         resp = await server.quote_pdf("q1", user=ADMIN)

@@ -105,3 +105,19 @@ def test_pipeline_counts_each_deal_once():
                                 sales=[], period="month", today=date(2026, 12, 7))
     assert out["quotes"]["open_value"] == 180000.0
     assert out["quotes"]["open"] == 3 and out["quotes"]["open_alternatives"] == 3
+
+
+def test_tracker_picks_the_primary_before_the_period_filter():
+    import analytics
+    from datetime import date
+    quotes = [
+        {"id": "P", "lead_id": "L1", "date": "2026-10-20", "is_primary": True, "grand_total": 100000, "stage": "Quoted"},
+        {"id": "A", "lead_id": "L1", "date": "2026-11-05", "grand_total": 40000, "stage": "Quoted"},
+        {"id": "B", "lead_id": "L2", "date": "2026-11-06", "grand_total": 30000, "stage": "Quoted"},
+    ]
+    out = analytics.division_tracker(quotes, [], [], [], {}, date(2026, 11, 1), date(2026, 11, 30),
+                                     today=date(2026, 11, 10))
+    rows = {r["id"]: r for r in out["tables"]["pipeline"]}
+    assert rows["A"]["alternate"] is True and rows["B"]["alternate"] is False
+    total = next(k for k in out["kpis"] if k["key"] == "pipeline")
+    assert total["value"] == 30000                     # L1's primary is dated before November: nothing of L1 counted

@@ -155,3 +155,26 @@ def test_two_connectors_asking_at_once_never_get_the_same_item():
         ids_b = {i["id"] for i in b["items"]}
         assert not ids_a & ids_b and len(ids_a | ids_b) == 2
     run(go())
+
+
+def test_a_credit_note_queued_alone_takes_its_invoice_and_waits_for_it():
+    async def go():
+        key, inv = await setup()
+        note = await _route("/api/invoices/{invoice_id}/credit-notes", "POST")(
+            invoice_id=inv["id"], body=server.CreditNoteIn(reason="Damaged", lines=[{"line_index": 0, "qty": 1}]),
+            user=ADMIN)
+        out = await server.tally_outbox_queue({"kind": "credit_note", "ids": [note["id"]]}, user=ADMIN)
+        assert out["counts"] == {"queued": 1}
+        kinds = sorted(r["kind"] for r in await server.db.tally_outbox.find({}, {"_id": 0, "kind": 1}).to_list(10))
+        assert kinds == ["credit_note", "invoice", "ledger"]            # the invoice was queued too
+        first = (await server.tally_outbox_collect(limit=2, x_tally_key=key))["items"]
+        assert [i["kind"] for i in first] == ["ledger", "invoice"]
+        for it in first:                                                 # the invoice fails in Tally
+            await server.tally_outbox_result(it["id"], {"accepted": it["kind"] == "ledger", "message": "x"},
+                                             x_tally_key=key)
+        assert (await server.tally_outbox_collect(limit=50, x_tally_key=key))["items"] == []   # credit note held
+        inv_item = next(i for i in first if i["kind"] == "invoice")
+        await server.tally_outbox_retry(inv_item["id"], user=ADMIN)
+        again = (await server.tally_outbox_collect(limit=50, x_tally_key=key))["items"]
+        assert [i["kind"] for i in again] == ["invoice", "credit_note"]  # in the same batch, invoice first
+    run(go())
