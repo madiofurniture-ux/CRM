@@ -17,7 +17,9 @@ from typing import Any, Iterable
 TYPES = ("note", "remark", "stage", "call", "task", "whatsapp")
 LIMIT = 300
 # Log entries written by the WhatsApp composer and the quotation link (docs/WHATSAPP.md "Composer").
-LOG_TITLES = {"whatsapp": "WhatsApp sent", "quote-viewed": "Customer opened the quotation"}
+LOG_TITLES = {"whatsapp": "WhatsApp sent", "quote-viewed": "Customer opened the quotation",
+              # Line price / quantity / discount changes on a quotation (docs/LEAD_TO_CASH.md "Price changes are logged").
+              "price-change": "Price changed"}
 
 
 def _s(v: Any) -> str:

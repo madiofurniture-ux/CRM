@@ -4962,6 +4962,8 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
         # line failed with "Quote not found" even though the quote had just been created by that same
         # person. See docs/QUOTATIONS.md "A new quote is prepared by its creator unless given".
         doc["by_user"] = user.get("name", "")
+    if existing is not None:
+        await _refuse_won_quote_money(doc, existing, user)
     if existing is not None and "by_user" in doc:
         # Change owner (Salesforce: Owner is a lookup to a User). A new "Prepared by" on an edit has to be one of the
         # company's active staff, so the PDF, dashboards and own / team scope all point at a real person; an unchanged
@@ -5517,6 +5519,8 @@ async def _form_lines_to_quote_lines(doc: dict, user: dict) -> None:
     items = doc.get("line_items") or []
     if doc.get("sections") or not doc.get("id") or not any(_is_form_line(i) for i in items):
         return
+    if await _quote_sale(doc["id"], user):
+        return                               # a won quotation's lines are locked (_refuse_won_quote_money)
     version = int(doc.get("version") or 1)
     await db.quote_lines.delete_many(tenancy.scope(
         {"quote_id": doc["id"], "version": version, "from_form": True}, "quote_lines", user))
@@ -5597,6 +5601,45 @@ async def _drop_from_recycle_bin(collection: str, record_id: str, user: dict) ->
     if rows:
         newest = max(rows, key=lambda r: r.get("deleted_at") or "")
         await db.recycle_bin.delete_one(tenancy.scope({"id": newest["id"]}, "recycle_bin", user))
+
+
+# ── A won quotation is locked (docs/LEAD_TO_CASH.md "Locked once it is an order") ──
+# Once a quotation became a sales order, the order holds a copy of its lines and totals. Changing the quotation's lines or
+# money afterwards would rewrite its total under the order (and the deal's P&L, the pipeline and the PDF the customer
+# accepted). As in Salesforce, a closed quote is read-only: the change is made on the order (credit note, new order).
+# Older versions are history too: only the current version's lines change.
+QUOTE_LOCKED_MONEY = ("discount", "discount_pct", "tax_pct", "transport", "deal_price", "deal_price_basis")
+
+
+async def _quote_sale(quote_id: str, user: dict) -> dict | None:
+    if not quote_id:
+        return None
+    return await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user), {"_id": 0, "id": 1, "sale_no": 1})
+
+
+def _quote_locked_detail(sale: dict) -> str:
+    return (f"This quotation became order {sale.get('sale_no') or ''}, so its lines and prices are locked. "
+            "Make the change on the order instead.")
+
+
+async def _refuse_won_quote_money(doc: dict, existing: dict, user: dict) -> None:
+    """An edit of a converted quotation may change its notes, stage or contacts, never its money. Values an edit form
+    resends unchanged pass; form product lines are left as they are (not rebuilt)."""
+    sale = await _quote_sale(existing.get("id", ""), user)
+    if not sale:
+        return
+    for k in QUOTE_LOCKED_MONEY:
+        if k not in doc:
+            continue
+        if k == "deal_price_basis":
+            changed = str(doc.get(k) or "") != str(existing.get(k) or "")
+        else:
+            changed = lc.money(doc.get(k)) != lc.money(existing.get(k))
+        if changed:
+            raise HTTPException(status_code=409, detail=_quote_locked_detail(sale))
+    if "sections" in doc and doc.get("sections") != existing.get("sections"):
+        raise HTTPException(status_code=409, detail=_quote_locked_detail(sale))
+    doc.pop("line_items", None)          # the order already has the lines; the form's copy is not rebuilt
 
 
 async def _quote_delete_guard(existing: dict, user: dict) -> None:
@@ -12899,9 +12942,15 @@ async def _ingest_sales_vouchers(records: list, user: dict, counts: dict, errors
                        "stock_posted": False, **fields}
                 stamp_fy(doc, "invoices")
                 tenancy.stamp(doc, "invoices", user)
-                await db.invoices.insert_one(dict(doc))
-                counts["created"] += 1
-                inv_id = doc["id"]
+                try:
+                    await db.invoices.insert_one(dict(doc))
+                    counts["created"] += 1
+                    inv_id = doc["id"]
+                except DuplicateKeyError:
+                    # invoices(tenant_id, tally_guid) is unique: an overlapping run brought this voucher in first. Update it.
+                    await db.invoices.update_one(owned_guid, {"$set": fields})
+                    counts["updated"] += 1
+                    inv_id = (await db.invoices.find_one(owned_guid, {"_id": 0, "id": 1}))["id"]
             await _sync_invoices(user, invoice_id=inv_id)
         except Exception as e:
             errors.append(str(e)[:200])
@@ -12956,8 +13005,13 @@ async def _ingest_receipts(records: list, user: dict, counts: dict, errors: list
                 existing_ids.append({"payment_id": doc["payment_id"]})
                 stamp_fy(doc, "payments")
                 tenancy.stamp(doc, "payments", user)
-                await db.payments.insert_one(dict(doc))
-                counts["created"] += 1
+                try:
+                    await db.payments.insert_one(dict(doc))
+                    counts["created"] += 1
+                except DuplicateKeyError:
+                    # payments(tenant_id, tally_row_key) is unique: an overlapping run saved this receipt first.
+                    await db.payments.update_one(owned, {"$set": fields})
+                    counts["updated"] += 1
             if invoice_id:
                 touched.add(invoice_id)
         except Exception as e:
@@ -17820,6 +17874,19 @@ async def _fill_line_picture(doc: dict, existing: dict | None, user: dict) -> No
     doc["image_url"] = await asyncio.to_thread(_quote_picture, item.get("image_url") or "")
 
 
+async def _refuse_locked_quote_line(line: dict, existing: dict | None, quote: dict, user: dict) -> None:
+    """A line of a quotation that became an order, or of an earlier version, can't be added, changed or deleted
+    (docs/LEAD_TO_CASH.md "Locked once it is an order")."""
+    qid = line.get("quote_id") or ""
+    sale = await _quote_sale(qid, user)
+    if sale:
+        raise HTTPException(status_code=409, detail=_quote_locked_detail(sale))
+    if quote and existing is not None and int(existing.get("version") or 1) != int(quote.get("version") or 1):
+        raise HTTPException(status_code=409, detail=(
+            f"This line is on version {int(existing.get('version') or 1)}, which was replaced by version "
+            f"{int(quote.get('version') or 1)}. Earlier versions stay as they were sent; change the current one."))
+
+
 async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> None:
     """Lines picked from stock (price_auto) take the rate of their quantity's
     price break; the screen clears price_auto when someone types a rate.
@@ -17831,7 +17898,8 @@ async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> 
             doc.pop(k, None)                # can't set what you can't see
     merged = {**(existing or {}), **doc}
     quote = await db.quotes.find_one(tenancy.scope({"id": merged.get("quote_id")}, "quotes", user),
-                                     {"_id": 0, "tax_pct": 1, "division": 1, "by_user": 1}) or {}
+                                     {"_id": 0, "tax_pct": 1, "division": 1, "by_user": 1, "version": 1}) or {}
+    await _refuse_locked_quote_line(merged, existing, quote, user)
     if quote and user.get("role_id") and user.get("role") != "admin":
         # A line belongs to its quote: a Role limited to its own / team's quotes
         # cannot add to or re-price someone else's.
@@ -17889,8 +17957,47 @@ async def _quote_line_after_write(doc: dict, user: dict) -> None:
     await _refresh_quote_totals(doc.get("quote_id", ""), user)
 
 
+QUOTE_LINE_LOGGED = ("rate", "qty", "discount_pct", "mrp", "description", "sku")
+
+
+def _line_label(line: dict) -> str:
+    return (str(line.get("description") or line.get("sku") or "a line").strip()[:60]) or "a line"
+
+
+async def _quote_line_price_log(before: dict, after: dict, user: dict) -> None:
+    """Price, quantity and discount changes on a line go on the quotation's own history (who, when, from → to), so the
+    quotation's Activity shows how the offer moved (docs/LEAD_TO_CASH.md "Price changes are logged"). Landing prices are
+    never written there."""
+    changed = {k: before.get(k) for k in QUOTE_LINE_LOGGED if before.get(k) != after.get(k)
+               and not (k not in ("description", "sku") and lc.money(before.get(k)) == lc.money(after.get(k)))}
+    if not changed:
+        return
+    words = {"rate": "rate", "qty": "qty", "discount_pct": "discount %", "mrp": "list price", "description": "name",
+             "sku": "code"}
+    text = f"{_line_label(after)}: " + ", ".join(
+        f"{words[k]} {before.get(k) if before.get(k) not in (None, '') else '-'} → {after.get(k)}" for k in changed)
+    await record_activity("quote", after.get("quote_id", ""), "line_update", user,
+                          before={**changed, "line_id": after.get("id", "")},
+                          after={**{k: after.get(k) for k in changed}, "line_id": after.get("id", "")}, note=text)
+    await _quote_price_note(after.get("quote_id", ""), text, user)
+
+
+async def _quote_price_note(quote_id: str, text: str, user: dict) -> None:
+    """The same change on the quotation's Activity timeline (log kind "price-change", activity.LOG_TITLES)."""
+    if not quote_id:
+        return
+    entry = {"at": now_iso(), "by": user.get("name", ""), "by_id": user.get("id", ""), "text": text[:500],
+             "kind": "price-change"}
+    await db.quotes.update_one(tenancy.scope({"id": quote_id}, "quotes", user), {"$push": {"log": entry}})
+
+
 async def _quote_line_after_delete(existing: dict, user: dict) -> None:
     await _refresh_quote_totals((existing or {}).get("quote_id", ""), user)
+    if existing and existing.get("quote_id"):
+        text = f"Removed {_line_label(existing)} (qty {existing.get('qty')}, rate {existing.get('rate')})"
+        await record_activity("quote", existing["quote_id"], "line_delete", user,
+                              before={k: existing.get(k) for k in QUOTE_LINE_LOGGED}, note=text)
+        await _quote_price_note(existing["quote_id"], text, user)
 
 
 async def _quote_line_delete_guard(existing: dict, user: dict) -> None:
@@ -17898,6 +18005,10 @@ async def _quote_line_delete_guard(existing: dict, user: dict) -> None:
     check: a Role limited to its own/team's quotes cannot delete a line off someone
     else's. quote_lines carries no owner field of its own (make_crud's generic
     owner_field can't reach it), so this resolves the parent quote directly."""
+    if existing:
+        parent = await db.quotes.find_one(tenancy.scope({"id": existing.get("quote_id")}, "quotes", user),
+                                          {"_id": 0, "version": 1}) or {}
+        await _refuse_locked_quote_line(existing, existing, parent, user)
     if not existing or not user.get("role_id") or user.get("role") == "admin":
         return
     quote = await db.quotes.find_one(
@@ -17912,7 +18023,7 @@ async def _quote_line_delete_guard(existing: dict, user: dict) -> None:
 
 make_crud(api, "quote-lines", "quote_lines", QuoteLineCreate, QuoteLine, normalize=normalize_quote_line,
           redact=_redact_quote_line, after_write=_quote_line_after_write, after_delete=_quote_line_after_delete,
-          module="quotes", delete_guard=_quote_line_delete_guard)
+          module="quotes", delete_guard=_quote_line_delete_guard, after_update=_quote_line_price_log)
 make_crud(api, "dw-openings", "dw_openings", DWOpeningCreate, DWOpening, module="quotes")
 make_crud(api, "commission-rules", "commission_rules", CommissionRuleCreate, CommissionRule, module="commissions")
 async def normalize_customer(doc: dict, existing: dict | None, user: dict) -> None:
@@ -21567,7 +21678,16 @@ async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict
     await _link("sales", sale, user)
     stamp_fy(sale, "sales")
     tenancy.stamp(sale, "sales", user)
-    await db.sales.insert_one(dict(sale))
+    try:
+        await db.sales.insert_one(dict(sale))
+    except DuplicateKeyError:
+        # sales(tenant_id, quote_id) is unique: another instance converted this quotation first. Its order (and project)
+        # stand; this request returns them instead of a second order with the same number (docs/LEAD_TO_CASH.md).
+        won = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user), {"_id": 0})
+        if not won:
+            raise
+        project = await db.projects.find_one(tenancy.scope({"sale_id": won["id"]}, "projects", user), {"_id": 0})
+        return won, project or {}
     sale.pop("_id", None)
     await run_stage_automation("sales", None, sale, user, created=True)
     await _reserve_for_sale(sale, user)
@@ -21740,6 +21860,9 @@ async def quote_revise(quote_id: str, user: dict = Depends(get_current_user)):
     first and what the screen promises ("reopens the quote as Sent").
     """
     q = await _quote_or_404(quote_id, user, "edit")
+    sale = await _quote_sale(quote_id, user)
+    if sale:                                    # a won quotation is locked (docs/LEAD_TO_CASH.md)
+        raise HTTPException(status_code=409, detail=_quote_locked_detail(sale))
     cur = int(q.get("version") or 1)
     await _keep_quote_pdf(quote_id, user, kind="version", version=cur)    # the version going out, kept as it was
     new_version = cur + 1
@@ -23086,7 +23209,15 @@ async def _visitor_to_lead(visitor_id: str, user: dict):
     await _link("leads", lead, user)
     stamp_fy(lead, "leads")
     tenancy.stamp(lead, "leads", user)
-    await db.leads.insert_one(dict(lead))
+    try:
+        await db.leads.insert_one(dict(lead))
+    except DuplicateKeyError:
+        # Another server (or a request outside the per-company turn) made this walk-in's lead first: the unique index
+        # leads(tenant_id, visitor_id) refused the second, and the one that won is the answer (docs/LEAD_TO_CASH.md).
+        won = await db.leads.find_one(tenancy.scope({"visitor_id": visitor_id}, "leads", user), {"_id": 0})
+        if won:
+            return {**won, "joined": False}
+        raise
     lead.pop("_id", None)
     await db.visitors.update_one(
         tenancy.scope({"id": visitor_id}, "visitors", user),
@@ -29829,6 +29960,72 @@ async def sales_chart_metric(metric: str, period: str = "month", date_from: str 
                                      day_to=day_to[:10])
 
 
+# ── Lead-to-Cash uniqueness (docs/LEAD_TO_CASH.md "One record per conversion") ──
+# A conversion or a Tally import checks "is it already there?" and then writes: two requests arriving together (a double
+# tap, a phone retrying, a second server instance, two connector runs) could both pass the check. These partial unique
+# indexes make the database the last word: the second write is refused and the route returns the record that won.
+# Blank keys never collide. An index the database can't build (old duplicates) is reported by GET /admin/integrity and
+# never stops the server or a save.
+INTEGRITY_INDEXES = (
+    ("leads", "visitor_id", "A walk-in makes one lead"),
+    ("sales", "quote_id", "A quotation becomes one sales order"),
+    ("invoices", "tally_guid", "A Tally sales voucher is one invoice"),
+    ("payments", "tally_row_key", "A Tally receipt is one payment"),
+    ("quotes", "primary_lead_id", "A lead has one primary quotation"),
+)
+
+
+def _integrity_index_name(field: str) -> str:
+    return f"uniq_tenant_{field}"
+
+
+async def ensure_integrity_indexes() -> dict:
+    """Make each INTEGRITY_INDEXES index; {collection.field: "ok" | the database's reason}."""
+    out = {}
+    for coll, field, _label in INTEGRITY_INDEXES:
+        try:
+            await db[coll].create_index(
+                [("tenant_id", 1), (field, 1)], unique=True, name=_integrity_index_name(field),
+                partialFilterExpression={field: {"$type": "string", "$gt": ""}})
+            out[f"{coll}.{field}"] = "ok"
+        except Exception as e:             # duplicates already stored, or a database that is away
+            out[f"{coll}.{field}"] = str(e)[:300]
+            logger.warning("Unique index on %s.%s not created: %s", coll, field, e)
+    return out
+
+
+@api.get("/admin/integrity")
+async def admin_integrity(user: dict = Depends(require_admin)):
+    """For each Lead-to-Cash uniqueness rule: is the database enforcing it, and which of this company's records break
+    it (the same walk-in on two leads, one quotation on two orders …). Read-only; the admin fixes duplicates by hand,
+    then "Check again" builds the index."""
+    names = set()
+    rows = []
+    for coll, field, label in INTEGRITY_INDEXES:
+        try:
+            names = {ix.get("name") for ix in await db[coll].list_indexes().to_list(100)}
+        except Exception:
+            names = set()
+        dupes = await db[coll].aggregate([
+            {"$match": tenancy.scope({field: {"$type": "string", "$gt": ""}}, coll, user)},
+            {"$group": {"_id": f"${field}", "n": {"$sum": 1}, "ids": {"$push": "$id"}}},
+            {"$match": {"n": {"$gt": 1}}}, {"$limit": 50},
+        ]).to_list(50)
+        rows.append({"collection": coll, "field": field, "rule": label,
+                     "enforced": _integrity_index_name(field) in names,
+                     "duplicates": [{"value": d["_id"], "count": d["n"], "ids": d["ids"][:10]} for d in dupes]})
+    return {"rules": rows}
+
+
+@api.post("/admin/integrity/check")
+async def admin_integrity_check(user: dict = Depends(require_admin)):
+    """Try to build the uniqueness indexes again (after duplicates were cleared)."""
+    result = await ensure_integrity_indexes()
+    await _audit("integrity.indexes_checked", user, ", ".join(f"{k}: {'ok' if v == 'ok' else 'not built'}"
+                                                            for k, v in result.items()))
+    return {"result": result, **(await admin_integrity(user))}
+
+
 app.include_router(api)
 app.include_router(api_canonical.router)
 app.include_router(api_hr.router)
@@ -30009,6 +30206,12 @@ async def startup():
             partialFilterExpression={"public_id": {"$type": "string", "$gt": ""}})
     except Exception as e:
         logger.warning(f"Customer public_id-uniqueness index not created: {e}")
+
+    # Lead-to-Cash uniqueness: each on its own, never blocking start-up (ensure_integrity_indexes logs its own failures).
+    try:
+        await ensure_integrity_indexes()
+    except Exception as e:
+        logger.warning(f"Lead-to-Cash unique indexes not checked: {e}")
 
     # Non-unique lookups behind /customers/search and /search — regex-prefix
     # queries can use these; phone/SKU/vendor_code are the ones people type
