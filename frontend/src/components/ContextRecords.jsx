@@ -17,7 +17,7 @@ export const GROUPS = {
   },
   quotes: {
     label: "Quotations", to: (r) => `/quotes/${r.id}`,
-    title: (r) => `${r.quote_no}${Number(r.version) > 1 ? ` v${r.version}` : ""}`, sub: (r) => [fmtDate(r.date), r.division, r.by_user].filter(Boolean).join(" · "),
+    title: (r) => `${r.quote_no}${Number(r.version) > 1 ? ` v${r.version}` : ""}${r.is_primary ? " · Primary" : ""}`, sub: (r) => [fmtDate(r.date), r.division, r.by_user].filter(Boolean).join(" · "),
     stage: (r) => r.stage || r.status, amount: (r) => r.grand_total || r.value,
   },
   sales: {

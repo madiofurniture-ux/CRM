@@ -4134,6 +4134,54 @@ async def _sync_lead_followup_task(lead: dict, user: dict):
     await db.tasks.update_one(owned, {"$setOnInsert": {k: v for k, v in task.items() if k not in owned}}, upsert=True)
 
 
+# ── One primary quotation per lead (docs/LEAD_TO_CASH.md, Salesforce's synced quote) ──
+# A lead (the deal) can hold several open quotations: options A / B, a Store Walk draft beside a workspace quotation. The
+# pipeline counts only the lead's primary one (lc.one_per_lead), so options never add up. A new quotation becomes primary
+# when its lead has none open; "Make primary" on the quotation page moves it. `is_primary` / `primary_lead_id` are
+# server-owned (not in the models), and quotes(tenant_id, primary_lead_id) is unique (INTEGRITY_INDEXES).
+async def _open_lead_quotes(lead_id: str, user: dict) -> list:
+    rows = await db.quotes.find(tenancy.scope({"lead_id": lead_id}, "quotes", user),
+                                {"_id": 0, "id": 1, "lead_id": 1, "is_primary": 1, "primary_lead_id": 1, "stage": 1,
+                                 "status": 1, "date": 1, "created_at": 1, "stage_entered_at": 1, "revised_at": 1}
+                                ).to_list(500)
+    stages, _enforced = await workflow_for("quote", user)
+    return [q for q in rows if lc.quote_is_open(q, stages)]
+
+
+async def _set_primary_quote(lead_id: str, quote_id: str, user: dict) -> None:
+    # Clear first, then set: the unique index never sees two primaries for one lead.
+    await db.quotes.update_many(tenancy.scope({"lead_id": lead_id, "id": {"$ne": quote_id}}, "quotes", user),
+                                {"$set": {"is_primary": False, "primary_lead_id": ""}})
+    await db.quotes.update_many(tenancy.scope({"primary_lead_id": lead_id, "id": {"$ne": quote_id}}, "quotes", user),
+                                {"$set": {"is_primary": False, "primary_lead_id": ""}})
+    try:
+        await db.quotes.update_one(tenancy.scope({"id": quote_id}, "quotes", user),
+                                   {"$set": {"is_primary": True, "primary_lead_id": lead_id}})
+    except DuplicateKeyError:
+        pass                                     # another save made a primary in the same moment: it stands
+
+
+async def _ensure_primary_quote(lead_id: str, user: dict) -> None:
+    """The lead has an open primary quotation, or its newest open one becomes primary."""
+    if not lead_id:
+        return
+    rows = await _open_lead_quotes(lead_id, user)
+    if not rows or any(q.get("is_primary") for q in rows):
+        return
+    await _set_primary_quote(lead_id, lc.primary_quote_ids(rows)[lead_id], user)
+
+
+async def _quote_primary_follows_lead(doc: dict, user: dict) -> None:
+    """After a save: a quotation moved to another lead stops being the old lead's primary; each lead keeps one."""
+    lead_id = str(doc.get("lead_id") or "")
+    old = str(doc.get("primary_lead_id") or "")
+    if old and old != lead_id:
+        await db.quotes.update_one(tenancy.scope({"id": doc.get("id")}, "quotes", user),
+                                   {"$set": {"is_primary": False, "primary_lead_id": ""}})
+        await _ensure_primary_quote(old, user)
+    await _ensure_primary_quote(lead_id, user)
+
+
 async def _notify_quote_created(doc: dict, user: dict):
     await notif.notify(db, user, "quote_created", to=doc.get("phone", ""),
                         customer_name=doc.get("customer", ""), ref_type="quote", ref_id=doc.get("quote_no", ""))
@@ -4962,6 +5010,8 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
         # line failed with "Quote not found" even though the quote had just been created by that same
         # person. See docs/QUOTATIONS.md "A new quote is prepared by its creator unless given".
         doc["by_user"] = user.get("name", "")
+    if existing is not None:
+        await _refuse_won_quote_money(doc, existing, user)
     if existing is not None and "by_user" in doc:
         # Change owner (Salesforce: Owner is a lookup to a User). A new "Prepared by" on an edit has to be one of the
         # company's active staff, so the PDF, dashboards and own / team scope all point at a real person; an unchanged
@@ -5517,6 +5567,8 @@ async def _form_lines_to_quote_lines(doc: dict, user: dict) -> None:
     items = doc.get("line_items") or []
     if doc.get("sections") or not doc.get("id") or not any(_is_form_line(i) for i in items):
         return
+    if await _quote_sale(doc["id"], user):
+        return                               # a won quotation's lines are locked (_refuse_won_quote_money)
     version = int(doc.get("version") or 1)
     await db.quote_lines.delete_many(tenancy.scope(
         {"quote_id": doc["id"], "version": version, "from_form": True}, "quote_lines", user))
@@ -5557,6 +5609,7 @@ async def _form_lines_create(doc: dict, items: list, version: int, create_line, 
 
 async def _quote_after_write(doc: dict, user: dict) -> None:
     await _form_lines_to_quote_lines(doc, user)
+    await _quote_primary_follows_lead(doc, user)
     # A changed division, GST rate or transport re-totals a line-priced quote.
     await _refresh_quote_totals(doc.get("id", ""), user)
 
@@ -5597,6 +5650,53 @@ async def _drop_from_recycle_bin(collection: str, record_id: str, user: dict) ->
     if rows:
         newest = max(rows, key=lambda r: r.get("deleted_at") or "")
         await db.recycle_bin.delete_one(tenancy.scope({"id": newest["id"]}, "recycle_bin", user))
+
+
+# ── A won quotation is locked (docs/LEAD_TO_CASH.md "Locked once it is an order") ──
+# Once a quotation became a sales order, the order holds a copy of its lines and totals. Changing the quotation's lines or
+# money afterwards would rewrite its total under the order (and the deal's P&L, the pipeline and the PDF the customer
+# accepted). As in Salesforce, a closed quote is read-only: the change is made on the order (credit note, new order).
+# Older versions are history too: only the current version's lines change.
+QUOTE_LOCKED_MONEY = ("discount", "discount_pct", "tax_pct", "transport", "deal_price", "deal_price_basis")
+
+
+async def _quote_sale(quote_id: str, user: dict) -> dict | None:
+    if not quote_id:
+        return None
+    return await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user), {"_id": 0, "id": 1, "sale_no": 1})
+
+
+def _quote_locked_detail(sale: dict) -> str:
+    return (f"This quotation became order {sale.get('sale_no') or ''}, so its lines and prices are locked. "
+            "Make the change on the order instead.")
+
+
+async def _refuse_won_quote(quote_id: str, user: dict) -> None:
+    """Routes that reprice a quotation directly (save-total, D&W markup, vendor costs) refuse once it is an order, the
+    same lock as an edit (docs/LEAD_TO_CASH.md "Locked once it is an order")."""
+    sale = await _quote_sale(quote_id, user)
+    if sale:
+        raise HTTPException(status_code=409, detail=_quote_locked_detail(sale))
+
+
+async def _refuse_won_quote_money(doc: dict, existing: dict, user: dict) -> None:
+    """An edit of a converted quotation may change its notes, stage or contacts, never its money. Values an edit form
+    resends unchanged pass; form product lines are left as they are (not rebuilt)."""
+    sale = await _quote_sale(existing.get("id", ""), user)
+    if not sale:
+        return
+    for k in QUOTE_LOCKED_MONEY:
+        if k not in doc:
+            continue
+        if k == "deal_price_basis":
+            changed = str(doc.get(k) or "") != str(existing.get(k) or "")
+        else:
+            changed = lc.money(doc.get(k)) != lc.money(existing.get(k))
+        if changed:
+            raise HTTPException(status_code=409, detail=_quote_locked_detail(sale))
+    if "sections" in doc and doc.get("sections") != existing.get("sections"):
+        raise HTTPException(status_code=409, detail=_quote_locked_detail(sale))
+    doc.pop("line_items", None)          # the order already has the lines; the form's copy is not rebuilt
 
 
 async def _quote_delete_guard(existing: dict, user: dict) -> None:
@@ -12899,16 +12999,55 @@ async def _ingest_sales_vouchers(records: list, user: dict, counts: dict, errors
                        "stock_posted": False, **fields}
                 stamp_fy(doc, "invoices")
                 tenancy.stamp(doc, "invoices", user)
-                await db.invoices.insert_one(dict(doc))
-                counts["created"] += 1
-                inv_id = doc["id"]
+                try:
+                    await db.invoices.insert_one(dict(doc))
+                    counts["created"] += 1
+                    inv_id = doc["id"]
+                except DuplicateKeyError:
+                    # invoices(tenant_id, tally_guid) is unique: an overlapping run brought this voucher in first. Update it.
+                    await db.invoices.update_one(owned_guid, {"$set": fields})
+                    counts["updated"] += 1
+                    inv_id = (await db.invoices.find_one(owned_guid, {"_id": 0, "id": 1}))["id"]
             await _sync_invoices(user, invoice_id=inv_id)
         except Exception as e:
             errors.append(str(e)[:200])
             counts["skipped"] += 1
 
 
+TALLY_RECEIPT_MATCH_DAYS = 7          # a CRM receipt this close in date, for the same amount (±1), is the same money
+
+
+async def _crm_receipt_for(rec: dict, inv: dict, user: dict) -> dict | None:
+    """A receipt typed in the CRM for the same money as this Tally receipt: against the same invoice (or its order),
+    the same amount within ₹1, dated within TALLY_RECEIPT_MATCH_DAYS, not already matched to another Tally receipt."""
+    links = [{"against_invoice_id": inv["id"]}] + ([{"against_sale_id": inv["sale_id"]}] if inv.get("sale_id") else [])
+    day = lc.parse_date(rec.get("date"))
+    rows = await db.payments.find(tenancy.scope({"$or": links, "source": {"$ne": "tally"}, "direction": "In"},
+                                                "payments", user), {"_id": 0}).to_list(500)
+    for p in rows:
+        if p.get("tally_confirmed_row_key") not in (None, "", rec["row_key"]):
+            continue
+        if abs(lc.money(p.get("amount")) - lc.money(rec.get("amount"))) > 1:
+            continue
+        pday = lc.parse_date(p.get("date"))
+        if day and pday and abs((pday - day).days) > TALLY_RECEIPT_MATCH_DAYS:
+            continue
+        return p
+    return None
+
+
+def _tally_sale_effect(payment: dict | None) -> tuple:
+    """(order id, amount) a Tally receipt added to an order's `paid` (only receipts linked to a CRM invoice do)."""
+    if payment and payment.get("tally_sale_applied") and payment.get("against_sale_id"):
+        return payment["against_sale_id"], lc.money(payment.get("amount"))
+    return "", 0.0
+
+
 async def _ingest_receipts(records: list, user: dict, counts: dict, errors: list) -> None:
+    """Tally receipts → payments (docs/LEAD_TO_CASH.md "Tally receipts reach the invoice"). A receipt for a Tally invoice
+    is linked to it. A receipt naming a CRM invoice is either the same money as a receipt already typed in the CRM
+    (matched: that receipt is marked confirmed by Tally and no second payment is kept), or money taken only in Tally
+    (linked to the invoice and its order, so the customer's balance comes down). Cancelling it in Tally takes it off."""
     touched: set = set()
     existing_ids = await db.payments.find(tenancy.scope({}, "payments", user),
                                           {"payment_id": 1, "_id": 0}).to_list(50000)
@@ -12919,32 +13058,57 @@ async def _ingest_receipts(records: list, user: dict, counts: dict, errors: list
                 continue
             owned = tenancy.scope({"tally_row_key": rec["row_key"]}, "payments", user)
             prior = await db.payments.find_one(owned, {"_id": 0})
+            prior_sale, prior_amount = _tally_sale_effect(prior)
             if rec["cancelled"]:
+                await db.payments.update_many(tenancy.scope({"tally_confirmed_row_key": rec["row_key"]}, "payments", user),
+                                              {"$set": {"tally_confirmed_row_key": "", "tally_confirmed_at": ""}})
                 if prior:
                     await db.payments.delete_one(owned)
+                    if prior_sale:
+                        await _sale_paid_adjust(prior_sale, -prior_amount, user)
                     if prior.get("against_invoice_id"):
                         touched.add(prior["against_invoice_id"])
                     counts["updated"] += 1
                 else:
                     counts["skipped"] += 1
                 continue
-            invoice_id, note = "", ""
+            invoice_id, sale_id, note, links = "", "", "", {}
+            inv = None
             if rec["bill_ref"]:
                 inv = await db.invoices.find_one(tenancy.scope({"invoice_no": rec["bill_ref"]}, "invoices", user),
-                                                 {"_id": 0, "id": 1, "source": 1})
+                                                 {"_id": 0, "id": 1, "source": 1, "sale_id": 1, "customer_id": 1,
+                                                  "project_id": 1, "division": 1})
                 if inv and inv.get("source") == "tally":
                     invoice_id = inv["id"]
                 elif inv:
-                    # Money for a CRM invoice may already be recorded in the CRM;
-                    # linking it again would count it twice.
-                    note = f" · matches CRM invoice {rec['bill_ref']}: record it in one place only"
-                    errors.append(f"Receipt {rec['voucher_no']}: bill {rec['bill_ref']} is a CRM invoice; "
-                                  "kept unlinked so it isn't counted twice")
+                    same = await _crm_receipt_for(rec, inv, user)
+                    if same:
+                        # The same money, already in the CRM: confirm that receipt; a mirror kept earlier goes.
+                        await db.payments.update_one(tenancy.scope({"id": same["id"]}, "payments", user),
+                                                     {"$set": {"tally_confirmed_row_key": rec["row_key"],
+                                                               "tally_confirmed_at": now_iso()}})
+                        if prior:
+                            await db.payments.delete_one(owned)
+                            if prior_sale:
+                                await _sale_paid_adjust(prior_sale, -prior_amount, user)
+                            if prior.get("against_invoice_id"):
+                                touched.add(prior["against_invoice_id"])
+                        touched.add(inv["id"])
+                        counts["skipped"] += 1
+                        continue
+                    invoice_id, sale_id = inv["id"], inv.get("sale_id") or ""
+                    links = {"customer_id": inv.get("customer_id") or "", "project_id": inv.get("project_id") or ""}
+                    if not inv.get("division") and sale_id:
+                        sale = await db.sales.find_one(tenancy.scope({"id": sale_id}, "sales", user), {"_id": 0, "division": 1})
+                        inv = {**inv, "division": (sale or {}).get("division") or ""}
+                    note = f" · for CRM invoice {rec['bill_ref']}"
             fields = {"date": rec["date"], "direction": "In", "amount": rec["amount"], "mode": rec["mode"],
                       "kind": "Part", "received_by": "Tally", "against_invoice_id": invoice_id,
-                      "against_sale_id": "", "remarks": f"Tally receipt {rec['voucher_no']} · {rec['party']}{note}",
+                      "against_sale_id": sale_id, "tally_sale_applied": bool(sale_id), **links,
+                      "remarks": f"Tally receipt {rec['voucher_no']} · {rec['party']}{note}",
                       "party": rec["party"], "source": "tally", "tally_row_key": rec["row_key"],
-                      "division": "Furniture"}
+                      # The invoice's (else its order's) division; a receipt for no invoice has none (was always "Furniture").
+                      "division": (inv or {}).get("division") or ""}
             if prior:
                 await db.payments.update_one(owned, {"$set": fields})
                 if prior.get("against_invoice_id"):
@@ -12956,8 +13120,21 @@ async def _ingest_receipts(records: list, user: dict, counts: dict, errors: list
                 existing_ids.append({"payment_id": doc["payment_id"]})
                 stamp_fy(doc, "payments")
                 tenancy.stamp(doc, "payments", user)
-                await db.payments.insert_one(dict(doc))
-                counts["created"] += 1
+                try:
+                    await db.payments.insert_one(dict(doc))
+                    counts["created"] += 1
+                except DuplicateKeyError:
+                    # payments(tenant_id, tally_row_key) is unique: an overlapping run saved this receipt first.
+                    await db.payments.update_one(owned, {"$set": fields})
+                    counts["updated"] += 1
+                    prior_sale, prior_amount = "", 0.0       # that run applied it; this one changes nothing more
+                    sale_id = ""
+            # The order's `paid` moves by the difference this receipt makes (an order is kept by $inc, _sale_paid_adjust).
+            if prior_sale and (prior_sale != sale_id or prior_amount != lc.money(rec["amount"])):
+                await _sale_paid_adjust(prior_sale, -prior_amount, user)
+                prior_sale = ""
+            if sale_id and not prior_sale:
+                await _sale_paid_adjust(sale_id, lc.money(rec["amount"]), user)
             if invoice_id:
                 touched.add(invoice_id)
         except Exception as e:
@@ -13762,7 +13939,7 @@ async def record_activity_timeline(entity: str, item_id: str, user: dict = Depen
 # local Tally and reports back (POST /tally/outbox/{id}/result). Nothing is sent until a finance user queues it, and
 # nothing is marked "in Tally" until Tally itself has answered. Livekeeping reads Tally, so whatever reaches Tally this
 # way also shows in Livekeeping; there is no separate Livekeeping link (it publishes no API to post to).
-TALLY_OUTBOX_ORDER = {"ledger": 0, "invoice": 1, "receipt": 2, "petty-topup": 3, "petty-expense": 3}
+TALLY_OUTBOX_ORDER = {"ledger": 0, "invoice": 1, "credit_note": 2, "receipt": 3, "petty-topup": 4, "petty-expense": 4}
 TALLY_OUTBOX_LEASE_SECONDS = 600
 
 
@@ -13818,7 +13995,7 @@ async def _outbox_last(user: dict, kind: str, source_id: str, status) -> dict | 
 
 
 async def _outbox_put(user: dict, *, kind: str, source_id: str, ref: str, xml: str, payload: dict,
-                      voucher_date: str = "") -> str:
+                      voucher_date: str = "", depends_on: str = "") -> str:
     """Queue one voucher/master unless the same content already reached Tally. A still-pending item for the same record
     is replaced (only the latest version is ever sent). Returns queued / unchanged / replaced."""
     chash = tally.content_hash(payload)
@@ -13828,7 +14005,8 @@ async def _outbox_put(user: dict, *, kind: str, source_id: str, ref: str, xml: s
     pending = await _outbox_last(user, kind, source_id, {"$in": ["pending", "failed"]})
     now = now_iso()
     fields = {"xml": xml, "content_hash": chash, "ref": ref, "status": "pending", "queued_at": now,
-              "queued_by": user.get("name", ""), "message": "", "leased_until": "", "voucher_date": voucher_date}
+              "queued_by": user.get("name", ""), "message": "", "leased_until": "", "voucher_date": voucher_date,
+              "depends_on": depends_on}
     if pending:
         await db.tally_outbox.update_one(tenancy.scope({"id": pending["id"]}, "tally_outbox", user), {"$set": fields})
         return "replaced"
@@ -13906,26 +14084,65 @@ async def _queue_receipt(pay: dict, user: dict, mapping: dict, company: str) -> 
     return {"ref": ref, "status": status, "message": ""}
 
 
+async def _queue_credit_note(note: dict, user: dict, mapping: dict, company: str) -> dict:
+    """A credit note goes to Tally as a Credit Note voucher against its invoice, so Tally's sales, GST and the customer's
+    bill-wise balance drop by the same amount as the CRM's. Its invoice must reach Tally first (the outbox sends invoices
+    before credit notes)."""
+    ref = note.get("credit_note_no", "")
+    if note.get("status") == "Cancelled":
+        sent = await _outbox_last(user, "credit_note", note["id"], "sent")
+        return {"ref": ref, "status": "manual" if sent else "skipped",
+                "message": "already in Tally: cancel it in Tally by hand" if sent else "cancelled before it reached Tally"}
+    inv = await db.invoices.find_one(tenancy.scope({"id": note.get("invoice_id", "")}, "invoices", user), {"_id": 0})
+    if not inv:
+        return {"ref": ref, "status": "error", "message": "its invoice is not in the CRM any more"}
+    # Tally must know the invoice before a credit note goes against it: queue the invoice too when it hasn't been sent
+    # (an unchanged one is left alone), and the connector holds the credit note until the invoice is in.
+    if inv.get("source") != "tally" and not await _outbox_last(user, "invoice", inv["id"], "sent"):
+        first = await _queue_invoice(inv, user, mapping, company)
+        if first["status"] not in ("queued", "replaced", "unchanged"):
+            return {"ref": ref, "status": "error",
+                    "message": f"its invoice {inv.get('invoice_no', '')} can't go to Tally first: {first['message']}"}
+    party, cust = await _party_for(user, customer_id=note.get("customer_id") or (inv or {}).get("customer_id", ""),
+                                   name=note.get("customer") or (inv or {}).get("customer", ""))
+    try:
+        alter = bool(await _outbox_last(user, "credit_note", note["id"], "sent"))
+        xml = tally.build_credit_note_xml({**note, "customer": party}, mapping, company, alter=alter)
+    except ValueError as e:
+        return {"ref": ref, "status": "error", "message": str(e)}
+    await _queue_party_ledger(user, party, cust or {"name": party}, mapping, company)
+    keys = ("credit_note_no", "date", "invoice_no", "subtotal", "cgst", "sgst", "igst", "round_off", "total",
+            "line_items", "reason")
+    status = await _outbox_put(user, kind="credit_note", source_id=note["id"], ref=ref, xml=xml,
+                               payload={**{k: note.get(k) for k in keys}, "party": party}, voucher_date=note.get("date", ""),
+                               depends_on="" if inv.get("source") == "tally" else inv["id"])
+    return {"ref": ref, "status": status, "message": ""}
+
+
+TALLY_QUEUE_KINDS = {"invoice": ("invoices", "_queue_invoice"), "receipt": ("payments", "_queue_receipt"),
+                     "credit_note": ("credit_notes", "_queue_credit_note")}
+
+
 @api.post("/finance/tally/outbox/queue")
 async def tally_outbox_queue(payload: dict, user: dict = Depends(get_current_user)):
     """Queue invoices or receipts for the connector. {kind: invoice|receipt, ids: [...]} or {kind, from: YYYY-MM-DD}.
     Each record is reported: queued / replaced / unchanged / skipped (why) / error (why) / manual."""
     await _require_permission("cashbook", "approve", user)
     kind = str((payload or {}).get("kind") or "")
-    if kind not in ("invoice", "receipt"):
-        raise HTTPException(status_code=400, detail="kind must be invoice or receipt")
+    if kind not in TALLY_QUEUE_KINDS:
+        raise HTTPException(status_code=400, detail="kind must be invoice, receipt or credit_note")
     mapping = await _tally_mapping(user)
     if not mapping:
         raise HTTPException(status_code=409, detail="Set the Tally ledger names first (Finance → Tally → Ledger mapping).")
     company = (await _tally_connection(user))["company"]
     ids = [str(i) for i in ((payload or {}).get("ids") or [])][:500]
     since = _canon_date((payload or {}).get("from") or "", "from")
-    coll = "invoices" if kind == "invoice" else "payments"
+    coll, fn_name = TALLY_QUEUE_KINDS[kind]
     q = {"id": {"$in": ids}} if ids else ({"date": {"$gte": since}} if since else None)
     if q is None:
         raise HTTPException(status_code=400, detail="Give ids or a from date")
     rows = await db[coll].find(tenancy.scope(q, coll, user), {"_id": 0}).sort("date", 1).to_list(500)
-    fn = _queue_invoice if kind == "invoice" else _queue_receipt
+    fn = globals()[fn_name]
     results = [{"id": r["id"], **(await fn(r, user, mapping, company))} for r in rows]
     counts = {}
     for r in results:
@@ -13970,8 +14187,19 @@ async def tally_outbox_collect(limit: int = 50, x_tally_key: str = Header(defaul
     # Petty cash goes in date order (top-ups and spends together) so the wallet ledger never dips below zero in Tally.
     rows.sort(key=lambda r: (TALLY_OUTBOX_ORDER.get(r["kind"], 9), r.get("voucher_date", ""), r.get("queued_at", "")))
     out = []
+    handed = set()
     for r in rows[:max(1, min(limit, 200))]:
-        await db.tally_outbox.update_one(tenancy.scope({"id": r["id"]}, "tally_outbox", user), {"$set": {"leased_until": lease}})
+        dep = r.get("depends_on") or ""
+        if dep and ("invoice", dep) not in handed and not await _outbox_last(user, "invoice", dep, "sent"):
+            continue                    # a credit note waits until its invoice is in Tally (or ahead of it in this batch)
+        # Claim each item in one write that re-checks it is still free: when two connectors (or two runs of one) ask at
+        # the same moment, only one of them gets it, so Tally never receives the same voucher twice.
+        claimed = await db.tally_outbox.find_one_and_update(
+            tenancy.scope({"id": r["id"], **q}, "tally_outbox", user), {"$set": {"leased_until": lease}},
+            projection={"_id": 0, "id": 1})
+        if not claimed:
+            continue
+        handed.add((r["kind"], r.get("source_id", "")))
         out.append({"id": r["id"], "kind": r["kind"], "ref": r.get("ref", ""), "xml": r["xml"]})
     await db.tally_connector_keys.update_one({"id": rec["id"], "tenant_id": rec["tenant_id"]},
                                              {"$set": {"last_used_at": now_iso()}})
@@ -13994,7 +14222,7 @@ async def tally_outbox_result(item_id: str, payload: dict, x_tally_key: str = He
     status = "sent" if accepted else "failed"
     await db.tally_outbox.update_one(owned, {"$set": {"status": status, "message": message, "leased_until": "",
                                                        "sent_at": now if accepted else ""}, "$inc": {"attempts": 1}})
-    coll = {"invoice": "invoices", "receipt": "payments", "petty-expense": "cashbook_entries",
+    coll = {"invoice": "invoices", "receipt": "payments", "credit_note": "credit_notes", "petty-expense": "cashbook_entries",
             "petty-topup": "cashbook_entries"}.get(item["kind"])
     if coll:
         await db[coll].update_one(tenancy.scope({"id": item["source_id"]}, coll, user), {"$set": {"tally_push": {
@@ -17057,7 +17285,7 @@ _CONTEXT_FIELDS = {
     "quotes": {"_id": 0, "id": 1, "quote_no": 1, "version": 1, "stage": 1, "status": 1, "division": 1,
                "grand_total": 1, "value": 1, "date": 1, "customer": 1, "phone": 1, "customer_id": 1,
                "project_id": 1, "by_user": 1, "lead_id": 1, "contact_id": 1, "architect_id": 1, "architect_name": 1,
-               "reference_type": 1, "reference_id": 1},
+               "reference_type": 1, "reference_id": 1, "is_primary": 1},
 }
 
 
@@ -17820,6 +18048,19 @@ async def _fill_line_picture(doc: dict, existing: dict | None, user: dict) -> No
     doc["image_url"] = await asyncio.to_thread(_quote_picture, item.get("image_url") or "")
 
 
+async def _refuse_locked_quote_line(line: dict, existing: dict | None, quote: dict, user: dict) -> None:
+    """A line of a quotation that became an order, or of an earlier version, can't be added, changed or deleted
+    (docs/LEAD_TO_CASH.md "Locked once it is an order")."""
+    qid = line.get("quote_id") or ""
+    sale = await _quote_sale(qid, user)
+    if sale:
+        raise HTTPException(status_code=409, detail=_quote_locked_detail(sale))
+    if quote and existing is not None and int(existing.get("version") or 1) != int(quote.get("version") or 1):
+        raise HTTPException(status_code=409, detail=(
+            f"This line is on version {int(existing.get('version') or 1)}, which was replaced by version "
+            f"{int(quote.get('version') or 1)}. Earlier versions stay as they were sent; change the current one."))
+
+
 async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> None:
     """Lines picked from stock (price_auto) take the rate of their quantity's
     price break; the screen clears price_auto when someone types a rate.
@@ -17831,7 +18072,8 @@ async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> 
             doc.pop(k, None)                # can't set what you can't see
     merged = {**(existing or {}), **doc}
     quote = await db.quotes.find_one(tenancy.scope({"id": merged.get("quote_id")}, "quotes", user),
-                                     {"_id": 0, "tax_pct": 1, "division": 1, "by_user": 1}) or {}
+                                     {"_id": 0, "tax_pct": 1, "division": 1, "by_user": 1, "version": 1}) or {}
+    await _refuse_locked_quote_line(merged, existing, quote, user)
     if quote and user.get("role_id") and user.get("role") != "admin":
         # A line belongs to its quote: a Role limited to its own / team's quotes
         # cannot add to or re-price someone else's.
@@ -17889,8 +18131,47 @@ async def _quote_line_after_write(doc: dict, user: dict) -> None:
     await _refresh_quote_totals(doc.get("quote_id", ""), user)
 
 
+QUOTE_LINE_LOGGED = ("rate", "qty", "discount_pct", "mrp", "description", "sku")
+
+
+def _line_label(line: dict) -> str:
+    return (str(line.get("description") or line.get("sku") or "a line").strip()[:60]) or "a line"
+
+
+async def _quote_line_price_log(before: dict, after: dict, user: dict) -> None:
+    """Price, quantity and discount changes on a line go on the quotation's own history (who, when, from → to), so the
+    quotation's Activity shows how the offer moved (docs/LEAD_TO_CASH.md "Price changes are logged"). Landing prices are
+    never written there."""
+    changed = {k: before.get(k) for k in QUOTE_LINE_LOGGED if before.get(k) != after.get(k)
+               and not (k not in ("description", "sku") and lc.money(before.get(k)) == lc.money(after.get(k)))}
+    if not changed:
+        return
+    words = {"rate": "rate", "qty": "qty", "discount_pct": "discount %", "mrp": "list price", "description": "name",
+             "sku": "code"}
+    text = f"{_line_label(after)}: " + ", ".join(
+        f"{words[k]} {before.get(k) if before.get(k) not in (None, '') else '-'} → {after.get(k)}" for k in changed)
+    await record_activity("quote", after.get("quote_id", ""), "line_update", user,
+                          before={**changed, "line_id": after.get("id", "")},
+                          after={**{k: after.get(k) for k in changed}, "line_id": after.get("id", "")}, note=text)
+    await _quote_price_note(after.get("quote_id", ""), text, user)
+
+
+async def _quote_price_note(quote_id: str, text: str, user: dict) -> None:
+    """The same change on the quotation's Activity timeline (log kind "price-change", activity.LOG_TITLES)."""
+    if not quote_id:
+        return
+    entry = {"at": now_iso(), "by": user.get("name", ""), "by_id": user.get("id", ""), "text": text[:500],
+             "kind": "price-change"}
+    await db.quotes.update_one(tenancy.scope({"id": quote_id}, "quotes", user), {"$push": {"log": entry}})
+
+
 async def _quote_line_after_delete(existing: dict, user: dict) -> None:
     await _refresh_quote_totals((existing or {}).get("quote_id", ""), user)
+    if existing and existing.get("quote_id"):
+        text = f"Removed {_line_label(existing)} (qty {existing.get('qty')}, rate {existing.get('rate')})"
+        await record_activity("quote", existing["quote_id"], "line_delete", user,
+                              before={k: existing.get(k) for k in QUOTE_LINE_LOGGED}, note=text)
+        await _quote_price_note(existing["quote_id"], text, user)
 
 
 async def _quote_line_delete_guard(existing: dict, user: dict) -> None:
@@ -17898,6 +18179,10 @@ async def _quote_line_delete_guard(existing: dict, user: dict) -> None:
     check: a Role limited to its own/team's quotes cannot delete a line off someone
     else's. quote_lines carries no owner field of its own (make_crud's generic
     owner_field can't reach it), so this resolves the parent quote directly."""
+    if existing:
+        parent = await db.quotes.find_one(tenancy.scope({"id": existing.get("quote_id")}, "quotes", user),
+                                          {"_id": 0, "version": 1}) or {}
+        await _refuse_locked_quote_line(existing, existing, parent, user)
     if not existing or not user.get("role_id") or user.get("role") == "admin":
         return
     quote = await db.quotes.find_one(
@@ -17912,7 +18197,7 @@ async def _quote_line_delete_guard(existing: dict, user: dict) -> None:
 
 make_crud(api, "quote-lines", "quote_lines", QuoteLineCreate, QuoteLine, normalize=normalize_quote_line,
           redact=_redact_quote_line, after_write=_quote_line_after_write, after_delete=_quote_line_after_delete,
-          module="quotes", delete_guard=_quote_line_delete_guard)
+          module="quotes", delete_guard=_quote_line_delete_guard, after_update=_quote_line_price_log)
 make_crud(api, "dw-openings", "dw_openings", DWOpeningCreate, DWOpening, module="quotes")
 make_crud(api, "commission-rules", "commission_rules", CommissionRuleCreate, CommissionRule, module="commissions")
 async def normalize_customer(doc: dict, existing: dict | None, user: dict) -> None:
@@ -20556,11 +20841,14 @@ async def _save_costing(quote_id: str, user: dict, set_: dict, push: dict | None
     await db.quote_costings.update_one(query, update, upsert=True)
 
 
-async def _costing_quote(quote_id: str, user: dict) -> tuple[dict, dict]:
-    """The quotation, for someone who may edit it and see landing prices, with its division preset."""
+async def _costing_quote(quote_id: str, user: dict, write: bool = False) -> tuple[dict, dict]:
+    """The quotation, for someone who may edit it and see landing prices, with its division preset. `write`: the
+    caller reprices it, refused once the quotation is an order."""
     if not _can_see_cost_prices(user):
         raise HTTPException(status_code=403, detail="Only people who can see landing prices can work with vendor rates")
     q = await _quote_or_404(quote_id, user, "edit")
+    if write:
+        await _refuse_won_quote(quote_id, user)
     if q.get("sections"):
         raise HTTPException(status_code=400, detail="Quote Builder quotations are priced by section, not by line")
     preset = await _quote_preset_for(q, user)
@@ -20597,6 +20885,7 @@ async def _reprice_mfg_lines(q: dict, preset: dict, user: dict, *, all_lines: bo
         if any(line.get(k) != v for k, v in upd.items()):
             await db.quote_lines.update_one(tenancy.scope({"id": line["id"]}, "quote_lines", user),
                                             {"$set": {**upd, "updated_at": now_iso()}})
+            await _quote_line_price_log(line, {**line, **upd}, user)
             changed += 1
     return changed
 
@@ -20605,7 +20894,7 @@ async def _reprice_mfg_lines(q: dict, preset: dict, user: dict, *, all_lines: bo
 async def quote_set_markup(quote_id: str, body: dict, user: dict = Depends(get_current_user)):
     """The quotation's markup over the vendor's rates (Doors & Windows: 1.4 – 1.8). Lines priced from their MFG rate
     follow it; `apply_to: "all"` also puts lines with their own markup or a typed rate back on it."""
-    q, preset = await _costing_quote(quote_id, user)
+    q, preset = await _costing_quote(quote_id, user, write=True)
     factor = _markup_or_400(body.get("markup"), preset)
     await _save_costing(quote_id, user, {"markup": factor})
     changed = await _reprice_mfg_lines(q, preset, user, all_lines=body.get("apply_to") == "all")
@@ -20633,7 +20922,7 @@ async def quote_vendor_estimate_apply(quote_id: str, body: dict, user: dict = De
     quotation lines: W × H in mm, the vendor's rate as the MFG ₹/sft, priced at MFG × markup. `markup` sets the
     quotation's markup; a row's own `markup` overrides it for that line. The estimate is kept with the quotation's
     cost side (vendor, file, rows, notes) so the lines can be traced back to it."""
-    q, preset = await _costing_quote(quote_id, user)
+    q, preset = await _costing_quote(quote_id, user, write=True)
     if preset.get("dims") != "mm":
         raise HTTPException(status_code=400, detail="Vendor estimates are for Doors & Windows quotations (sizes in mm)")
     est = body.get("estimate") or {}
@@ -20720,7 +21009,7 @@ async def quote_vendor_quotes(quote_id: str, user: dict = Depends(get_current_us
 async def quote_costs_from_rfq(quote_id: str, body: dict, user: dict = Depends(get_current_user)):
     """Use a vendor's quote from Procurement as this quotation's MFG rates: each line the vendor priced takes the
     vendor's rate (per opening ÷ its sft on a mm line) and is priced at MFG × markup again."""
-    q, preset = await _costing_quote(quote_id, user)
+    q, preset = await _costing_quote(quote_id, user, write=True)
     roles = await _roles_for(user)
     if not perm.can(user, roles, "vendor-orders", "view"):
         raise HTTPException(status_code=403, detail="Not permitted: view vendor-orders")
@@ -20744,6 +21033,7 @@ async def quote_costs_from_rfq(quote_id: str, body: dict, user: dict = Depends(g
         rate = lc.markup_rate(c["cost_rate"], dwest.effective_markup(line, costing.get("markup"), preset))
         await db.quote_lines.update_one(tenancy.scope({"id": c["line_id"]}, "quote_lines", user), {"$set": {
             "cost_rate": c["cost_rate"], "rate_auto": True, "rate": rate, "updated_at": now_iso()}})
+        await _quote_line_price_log(by_id[c["line_id"]], {**by_id[c["line_id"]], "rate": rate}, user)
     await _refresh_quote_totals(quote_id, user)
     await record_activity("quote", quote_id, "vendor_costs", user, after={"lines_costed": len(costs)},
                           note=f"MFG rates taken from vendor quote {rfq.get('rfq_no') or ''}".strip())
@@ -20957,7 +21247,7 @@ async def quote_costs_from_price_list(quote_id: str, body: dict, user: dict = De
     """Price this quotation's openings from a vendor's price list: each millimetre line takes the MFG ₹/sft of the
     row that fits its typology and specification best, and is priced at MFG × markup again. Lines that already
     have an MFG rate keep it unless `replace`. Returns what was priced and why the others weren't."""
-    q, preset = await _costing_quote(quote_id, user)
+    q, preset = await _costing_quote(quote_id, user, write=True)
     if preset.get("dims") != "mm":
         raise HTTPException(status_code=400, detail="Price lists are for Doors & Windows quotations (sizes in mm)")
     await _price_list_access(user)
@@ -20976,6 +21266,7 @@ async def quote_costs_from_price_list(quote_id: str, body: dict, user: dict = De
         await db.quote_lines.update_one(tenancy.scope({"id": c["line_id"]}, "quote_lines", user), {"$set": {
             "cost_rate": c["cost_rate"], "rate_auto": True, "rate": rate, "price_list_id": doc["id"],
             "updated_at": now_iso()}})
+        await _quote_line_price_log(by_id[c["line_id"]], {**by_id[c["line_id"]], "rate": rate}, user)
     if priced:
         await _refresh_quote_totals(quote_id, user)
         await record_activity("quote", quote_id, "vendor_costs", user, after={"lines_costed": len(priced)},
@@ -21151,12 +21442,34 @@ async def quote_context(quote_id: str, user: dict = Depends(get_current_user)):
     # Already converted: the page offers the order instead of converting again (as the workspace does).
     sale = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user),
                                    {"_id": 0, "id": 1, "sale_no": 1}) if sale_ids else None
-    return {**view, "sale": sale or None,
+    primary = None
+    if q.get("lead_id"):
+        open_rows = await _open_lead_quotes(q["lead_id"], user)
+        effective = lc.primary_quote_ids(open_rows).get(q["lead_id"], "")
+        primary = {"is_primary": effective == quote_id, "open_on_lead": len(open_rows),
+                   "primary_id": effective}
+    return {**view, "sale": sale or None, "primary": primary,
             "customer": customer, "records": records, "deal": deal,
             "reference_link": reference_link, "trace": trace,
             "totals_by_kind": {k: len(v) for k, v in records.items()},
             "version_list": quote_versions.summaries(lines, int(q.get("version") or 1)),
             "timeline": _with_record_events(timeline, {**records, "quotes": [q]})}
+
+
+@api.post("/quotes/{quote_id}/make-primary")
+async def quote_make_primary(quote_id: str, user: dict = Depends(get_current_user)):
+    """Make this quotation the one its lead's pipeline counts (Salesforce: Start sync). Its other open quotations stay
+    as options; only this one's value is in the pipeline (docs/LEAD_TO_CASH.md "One primary quotation per lead")."""
+    q = await _quote_or_404(quote_id, user, "edit")
+    lead_id = str(q.get("lead_id") or "")
+    if not lead_id:
+        raise HTTPException(status_code=400, detail="This quotation isn't on a lead, so there is nothing to choose between.")
+    stages, _enforced = await workflow_for("quote", user)
+    if not lc.quote_is_open(q, stages):
+        raise HTTPException(status_code=400, detail="Only an open quotation can be the primary one.")
+    await _set_primary_quote(lead_id, quote_id, user)
+    await record_activity("quote", quote_id, "make_primary", user, note="Made the lead's primary quotation")
+    return {"id": quote_id, "lead_id": lead_id, "is_primary": True}
 
 
 @api.get("/quotes/{quote_id}/versions/compare")
@@ -21200,6 +21513,7 @@ async def quote_save_total(quote_id: str, payload: dict,
     """Persist the discount (₹, or % with discount_pct), transport and GST
     rate, and the totals they imply, onto the quote."""
     q = await _quote_or_404(quote_id, user, "edit")
+    await _refuse_won_quote(quote_id, user)
     version = int(q.get("version") or 1)
     lines = [lc.calc_line(dict(l)) for l in await _quote_lines(quote_id, user)
              if int(l.get("version") or 1) == version]
@@ -21567,7 +21881,16 @@ async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict
     await _link("sales", sale, user)
     stamp_fy(sale, "sales")
     tenancy.stamp(sale, "sales", user)
-    await db.sales.insert_one(dict(sale))
+    try:
+        await db.sales.insert_one(dict(sale))
+    except DuplicateKeyError:
+        # sales(tenant_id, quote_id) is unique: another instance converted this quotation first. Its order (and project)
+        # stand; this request returns them instead of a second order with the same number (docs/LEAD_TO_CASH.md).
+        won = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user), {"_id": 0})
+        if not won:
+            raise
+        project = await db.projects.find_one(tenancy.scope({"sale_id": won["id"]}, "projects", user), {"_id": 0})
+        return won, project or {}
     sale.pop("_id", None)
     await run_stage_automation("sales", None, sale, user, created=True)
     await _reserve_for_sale(sale, user)
@@ -21740,6 +22063,9 @@ async def quote_revise(quote_id: str, user: dict = Depends(get_current_user)):
     first and what the screen promises ("reopens the quote as Sent").
     """
     q = await _quote_or_404(quote_id, user, "edit")
+    sale = await _quote_sale(quote_id, user)
+    if sale:                                    # a won quotation is locked (docs/LEAD_TO_CASH.md)
+        raise HTTPException(status_code=409, detail=_quote_locked_detail(sale))
     cur = int(q.get("version") or 1)
     await _keep_quote_pdf(quote_id, user, kind="version", version=cur)    # the version going out, kept as it was
     new_version = cur + 1
@@ -23086,7 +23412,15 @@ async def _visitor_to_lead(visitor_id: str, user: dict):
     await _link("leads", lead, user)
     stamp_fy(lead, "leads")
     tenancy.stamp(lead, "leads", user)
-    await db.leads.insert_one(dict(lead))
+    try:
+        await db.leads.insert_one(dict(lead))
+    except DuplicateKeyError:
+        # Another server (or a request outside the per-company turn) made this walk-in's lead first: the unique index
+        # leads(tenant_id, visitor_id) refused the second, and the one that won is the answer (docs/LEAD_TO_CASH.md).
+        won = await db.leads.find_one(tenancy.scope({"visitor_id": visitor_id}, "leads", user), {"_id": 0})
+        if won:
+            return {**won, "joined": False}
+        raise
     lead.pop("_id", None)
     await db.visitors.update_one(
         tenancy.scope({"id": visitor_id}, "visitors", user),
@@ -23180,6 +23514,7 @@ async def lead_to_quote(lead_id: str, user: dict = Depends(get_current_user)):
     await db.leads.update_one(
         tenancy.scope({"id": lead_id}, "leads", user), {"$set": {"stage": "Quoted"}})
     await record_activity("quote", quote["id"], "convert", user, note=f"From lead {lead_id}")
+    await _ensure_primary_quote(lead_id, user)
     await run_stage_automation("quotes", None, quote, user, created=True)
     await run_stage_automation("leads", lead.get("stage"), {**lead, "stage": "Quoted"}, user)
     return quote
@@ -29829,6 +30164,72 @@ async def sales_chart_metric(metric: str, period: str = "month", date_from: str 
                                      day_to=day_to[:10])
 
 
+# ── Lead-to-Cash uniqueness (docs/LEAD_TO_CASH.md "One record per conversion") ──
+# A conversion or a Tally import checks "is it already there?" and then writes: two requests arriving together (a double
+# tap, a phone retrying, a second server instance, two connector runs) could both pass the check. These partial unique
+# indexes make the database the last word: the second write is refused and the route returns the record that won.
+# Blank keys never collide. An index the database can't build (old duplicates) is reported by GET /admin/integrity and
+# never stops the server or a save.
+INTEGRITY_INDEXES = (
+    ("leads", "visitor_id", "A walk-in makes one lead"),
+    ("sales", "quote_id", "A quotation becomes one sales order"),
+    ("invoices", "tally_guid", "A Tally sales voucher is one invoice"),
+    ("payments", "tally_row_key", "A Tally receipt is one payment"),
+    ("quotes", "primary_lead_id", "A lead has one primary quotation"),
+)
+
+
+def _integrity_index_name(field: str) -> str:
+    return f"uniq_tenant_{field}"
+
+
+async def ensure_integrity_indexes() -> dict:
+    """Make each INTEGRITY_INDEXES index; {collection.field: "ok" | the database's reason}."""
+    out = {}
+    for coll, field, _label in INTEGRITY_INDEXES:
+        try:
+            await db[coll].create_index(
+                [("tenant_id", 1), (field, 1)], unique=True, name=_integrity_index_name(field),
+                partialFilterExpression={field: {"$type": "string", "$gt": ""}})
+            out[f"{coll}.{field}"] = "ok"
+        except Exception as e:             # duplicates already stored, or a database that is away
+            out[f"{coll}.{field}"] = str(e)[:300]
+            logger.warning("Unique index on %s.%s not created: %s", coll, field, e)
+    return out
+
+
+@api.get("/admin/integrity")
+async def admin_integrity(user: dict = Depends(require_admin)):
+    """For each Lead-to-Cash uniqueness rule: is the database enforcing it, and which of this company's records break
+    it (the same walk-in on two leads, one quotation on two orders …). Read-only; the admin fixes duplicates by hand,
+    then "Check again" builds the index."""
+    names = set()
+    rows = []
+    for coll, field, label in INTEGRITY_INDEXES:
+        try:
+            names = {ix.get("name") for ix in await db[coll].list_indexes().to_list(100)}
+        except Exception:
+            names = set()
+        dupes = await db[coll].aggregate([
+            {"$match": tenancy.scope({field: {"$type": "string", "$gt": ""}}, coll, user)},
+            {"$group": {"_id": f"${field}", "n": {"$sum": 1}, "ids": {"$push": "$id"}}},
+            {"$match": {"n": {"$gt": 1}}}, {"$limit": 50},
+        ]).to_list(50)
+        rows.append({"collection": coll, "field": field, "rule": label,
+                     "enforced": _integrity_index_name(field) in names,
+                     "duplicates": [{"value": d["_id"], "count": d["n"], "ids": d["ids"][:10]} for d in dupes]})
+    return {"rules": rows}
+
+
+@api.post("/admin/integrity/check")
+async def admin_integrity_check(user: dict = Depends(require_admin)):
+    """Try to build the uniqueness indexes again (after duplicates were cleared)."""
+    result = await ensure_integrity_indexes()
+    await _audit("integrity.indexes_checked", user, ", ".join(f"{k}: {'ok' if v == 'ok' else 'not built'}"
+                                                            for k, v in result.items()))
+    return {"result": result, **(await admin_integrity(user))}
+
+
 app.include_router(api)
 app.include_router(api_canonical.router)
 app.include_router(api_hr.router)
@@ -30009,6 +30410,12 @@ async def startup():
             partialFilterExpression={"public_id": {"$type": "string", "$gt": ""}})
     except Exception as e:
         logger.warning(f"Customer public_id-uniqueness index not created: {e}")
+
+    # Lead-to-Cash uniqueness: each on its own, never blocking start-up (ensure_integrity_indexes logs its own failures).
+    try:
+        await ensure_integrity_indexes()
+    except Exception as e:
+        logger.warning(f"Lead-to-Cash unique indexes not checked: {e}")
 
     # Non-unique lookups behind /customers/search and /search — regex-prefix
     # queries can use these; phone/SKU/vendor_code are the ones people type

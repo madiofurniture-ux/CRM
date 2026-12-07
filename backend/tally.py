@@ -281,6 +281,7 @@ def validate_mapping(raw: dict) -> dict:
         "default_receipt_ledger": name("default_receipt_ledger"),
         "sales_voucher_type": name("sales_voucher_type", False) or "Sales",
         "receipt_voucher_type": name("receipt_voucher_type", False) or "Receipt",
+        "credit_note_voucher_type": name("credit_note_voucher_type", False) or "Credit Note",
         "debtor_group": name("debtor_group", False) or "Sundry Debtors",
     }
     return out
@@ -382,6 +383,58 @@ def build_sales_invoice_xml(invoice: dict, mapping: dict, company: str = "", alt
         _entry(v, mapping["round_off_ledger"], ro, debit=ro < 0)       # rounded up: credit; rounded down: debit
         posted.append((abs(ro), ro < 0))
     _check_balanced(posted, f"Invoice {number}")
+    return ET.tostring(envelope, encoding="unicode")
+
+
+def build_credit_note_xml(note: dict, mapping: dict, company: str = "", alter: bool = False) -> str:
+    """One CRM credit note as a Tally Credit Note voucher, the sales invoice turned round: sales, output GST Dr; the
+    customer Cr against the invoice it reduces (Agst Ref), so Tally's bill-wise balance for that invoice drops too."""
+    party = str(note.get("customer") or "").strip()
+    number = str(note.get("credit_note_no") or "").strip()
+    invoice_no = str(note.get("invoice_no") or "").strip()
+    if not party or not number:
+        raise ValueError("a credit note needs a customer and a number before it can go to Tally")
+    total = paise(note.get("total"))
+    if total <= 0:
+        raise ValueError(f"{number}: nothing to post (total is zero)")
+    envelope, message = _envelope(company)
+    v = ET.SubElement(message, "VOUCHER")
+    v.set("REMOTEID", remote_id("credit_note", str(note.get("id") or "")))
+    vtype = mapping.get("credit_note_voucher_type") or "Credit Note"
+    v.set("VCHTYPE", vtype)
+    v.set("ACTION", "Alter" if alter else "Create")
+    v.set("OBJVIEW", "Accounting Voucher View")
+    ET.SubElement(v, "DATE").text = _tally_date(note.get("date", ""))
+    ET.SubElement(v, "EFFECTIVEDATE").text = _tally_date(note.get("date", ""))
+    ET.SubElement(v, "VOUCHERTYPENAME").text = vtype
+    ET.SubElement(v, "VOUCHERNUMBER").text = number
+    ET.SubElement(v, "REFERENCE").text = invoice_no or number
+    ET.SubElement(v, "PARTYLEDGERNAME").text = party
+    if note.get("gstin"):
+        ET.SubElement(v, "PARTYGSTIN").text = str(note["gstin"])
+    if note.get("place_of_supply"):
+        ET.SubElement(v, "PLACEOFSUPPLY").text = str(note["place_of_supply"])
+    ET.SubElement(v, "NARRATION").text = (f"CRM credit note {number}" + (f" against {invoice_no}" if invoice_no else "")
+                                          + (f" · {note['reason']}" if note.get("reason") else ""))[:400]
+    ET.SubElement(v, "PERSISTEDVIEW").text = "Accounting Voucher View"
+
+    bill = (invoice_no, "Agst Ref", total) if invoice_no else (number, "On Account", total)
+    _entry(v, party, total, debit=False, party=True, bills=[bill])
+    posted = [(total, False)]
+    for ledger, amt in _taxable_by_rate(note, mapping["sales_ledger"], mapping.get("sales_ledgers_by_rate") or {}):
+        if amt:
+            _entry(v, ledger, amt, debit=True)
+            posted.append((amt, True))
+    for key, ledger_key in (("cgst", "cgst_ledger"), ("sgst", "sgst_ledger"), ("igst", "igst_ledger")):
+        amt = paise(note.get(key))
+        if amt:
+            _entry(v, mapping[ledger_key], amt, debit=True)
+            posted.append((amt, True))
+    ro = paise(note.get("round_off"))
+    if ro:
+        _entry(v, mapping["round_off_ledger"], ro, debit=ro > 0)       # mirror of the invoice's round-off
+        posted.append((abs(ro), ro > 0))
+    _check_balanced(posted, f"Credit note {number}")
     return ET.tostring(envelope, encoding="unicode")
 
 
