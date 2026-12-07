@@ -10,7 +10,7 @@ const FIELDS = [
   ["sales_ledger", "Sales ledger (default)", true], ["cgst_ledger", "Output CGST ledger", true],
   ["sgst_ledger", "Output SGST ledger", true], ["igst_ledger", "Output IGST ledger", true],
   ["round_off_ledger", "Round-off ledger", true], ["default_receipt_ledger", "Receipts: bank/cash ledger (default)", true],
-  ["sales_voucher_type", "Sales voucher type", false], ["receipt_voucher_type", "Receipt voucher type", false],
+  ["sales_voucher_type", "Sales voucher type", false], ["receipt_voucher_type", "Receipt voucher type", false], ["credit_note_voucher_type", "Credit note voucher type", false],
   ["debtor_group", "Customer ledger group", false],
 ];
 const RATES = ["5", "12", "18", "28"];
@@ -62,7 +62,7 @@ export default function TallyPushPanel() {
   return (
     <section aria-labelledby="tally-push" className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl p-4 sm:p-5 space-y-5">
       <div>
-        <h2 id="tally-push" className="font-heading font-semibold text-[var(--color-navy)]">Send invoices and receipts to Tally</h2>
+        <h2 id="tally-push" className="font-heading font-semibold text-[var(--color-navy)]">Send invoices, credit notes and receipts to Tally</h2>
         <p className="text-sm text-[var(--color-text-muted)] mt-1">
           The office Tally Connector posts what you queue here on its next run (needs <code>push_to_tally = yes</code> in its settings).
           Livekeeping reads Tally, so these also appear there. Ledger names must match your Tally company exactly.
@@ -97,10 +97,11 @@ export default function TallyPushPanel() {
           <label className="text-sm">From date<input type="date" className={`${input} mt-1`} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
           <Button onClick={() => queue("invoice")} loading={busy === "invoice"}>Queue issued invoices</Button>
           <Button variant="secondary" onClick={() => queue("receipt")} loading={busy === "receipt"}>Queue receipts</Button>
+          <Button variant="secondary" onClick={() => queue("credit_note")} loading={busy === "credit_note"} data-testid="tally-queue-credit-notes">Queue credit notes</Button>
         </div>
       )}
       {result && (
-        <Alert tone={result.counts.error ? "warning" : "success"} onDismiss={() => setResult(null)} title={`${result.kind === "invoice" ? "Invoices" : "Receipts"}: ${Object.entries(result.counts).map(([k, v]) => `${v} ${k}`).join(", ") || "nothing found"}`}>
+        <Alert tone={result.counts.error ? "warning" : "success"} onDismiss={() => setResult(null)} title={`${({ invoice: "Invoices", receipt: "Receipts", credit_note: "Credit notes" })[result.kind] || "Items"}: ${Object.entries(result.counts).map(([k, v]) => `${v} ${k}`).join(", ") || "nothing found"}`}>
           {result.results.filter((r) => ["error", "manual", "skipped"].includes(r.status)).slice(0, 8).map((r) => (
             <div key={r.id}>{r.ref}: {r.message}</div>
           ))}

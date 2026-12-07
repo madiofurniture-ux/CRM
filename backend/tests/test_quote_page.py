@@ -168,6 +168,7 @@ def test_revise_follows_each_line_so_a_renamed_line_reads_as_changed():
     async def go():
         db = server.db
         await _seed(db)
+        await db.sales.delete_many({"quote_id": "Q1"})                           # a quotation with an order can't be revised
         await revise("Q1", user=ADMIN)                                           # v2 -> v3
         v3 = await db.quote_lines.find({"quote_id": "Q1", "version": 3}, {"_id": 0}).to_list(10)
         assert {l["origin_line_id"] for l in v3} == {"a1", "b3"}                  # the sofa keeps its first id

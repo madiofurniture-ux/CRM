@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   MessageCircle, Pencil, FileDown, GitBranch, ArrowRightCircle, UserRound, Target, FolderKanban, ShoppingBag,
-  Receipt, Truck, Paperclip, IndianRupee, GitCompare, DraftingCompass,
+  Receipt, Truck, Paperclip, IndianRupee, GitCompare, DraftingCompass, Star,
 } from "lucide-react";
 import RecordPage, { RelatedCard, RelatedRecords, DetailSection } from "@/components/record/RecordPage";
 import StagePath from "@/components/StagePath";
@@ -117,6 +117,18 @@ export default function QuotePage() {
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't revise"); }
     finally { setBusy(false); }
   };
+  // One primary quotation per lead: only it counts in the pipeline (docs/LEAD_TO_CASH.md).
+  const makePrimary = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await api.post(`/quotes/${q.id}/make-primary`);
+      toast.success(`${q.quote_no} is now the lead's primary quotation`);
+      await load();
+    } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't make it primary"); }
+    finally { setBusy(false); }
+  };
+
   const convert = async () => {
     if (busy) return;
     if (pending) { toast.error("Approve the discount before converting"); return; }
@@ -150,6 +162,8 @@ export default function QuotePage() {
         testid: "quote-hl-valid" },
       { label: "Prepared by", value: q.by_user, testid: "quote-hl-owner" },
       { label: "Version", value: `v${q.version || 1}` },
+      data?.primary && data.primary.open_on_lead > 1 && { label: "Pipeline", testid: "quote-hl-primary",
+        value: data.primary.is_primary ? "Primary quotation" : "Option (not in pipeline)" },
       q.next_follow_up && { label: "Next follow-up", value: fmtDate(q.next_follow_up) },
     ];
   }, [q, data, divisionLabel, qw]);
@@ -167,8 +181,12 @@ export default function QuotePage() {
       <button type="button" className="lx-btn" onClick={() => setComposing(true)} data-testid="quote-whatsapp"><MessageCircle size={14} /> WhatsApp</button>
       <button type="button" className="lx-btn" onClick={() => setExporting(q.version || 1)} data-testid="quote-page-pdf"><FileDown size={14} /> Preview / Export</button>
       {canEdit && <button type="button" className="lx-btn" onClick={() => setChangingOwner(true)} data-testid="quote-page-change-owner"><UserRound size={14} /> Change owner</button>}
+      {canEdit && !sale && data?.primary && !data.primary.is_primary && data.primary.open_on_lead > 1 && (
+        <button type="button" className="lx-btn" disabled={busy} onClick={makePrimary} data-testid="quote-page-make-primary"
+                title="Count this quotation in the pipeline instead of the lead's other open one"><Star size={14} /> Make primary</button>
+      )}
       {canEdit && <Link to={quoteEditPath(q)} className="lx-btn" data-testid="quote-page-edit"><Pencil size={14} /> Edit lines</Link>}
-      {canEdit && !(q.sections || []).length && <button type="button" className="lx-btn" disabled={busy} onClick={revise} data-testid="quote-page-revise"><GitBranch size={14} /> Revise</button>}
+      {canEdit && !sale && !(q.sections || []).length && <button type="button" className="lx-btn" disabled={busy} onClick={revise} data-testid="quote-page-revise"><GitBranch size={14} /> Revise</button>}
       {sale
         ? <Link to={`/sales?q=${encodeURIComponent(sale.sale_no || "")}`} className="lx-btn lx-btn-brand" data-testid="quote-page-sale"><ArrowRightCircle size={14} /> Sale {sale.sale_no}</Link>
         : canConvert && <button type="button" className="lx-btn lx-btn-brand" disabled={busy || pending} onClick={convert} data-testid="quote-page-convert"

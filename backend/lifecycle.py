@@ -755,6 +755,37 @@ def quote_status(q: dict, stages: Optional[list] = None) -> str:
     return outcome or "Sent"
 
 
+def _quote_newest_key(q: dict) -> tuple:
+    return (str(q.get("date") or ""), str(q.get("created_at") or ""), str(q.get("id") or ""))
+
+
+def primary_quote_ids(open_quotes: Iterable[dict]) -> dict:
+    """{lead_id: id of the lead's primary quotation} among OPEN quotations (docs/LEAD_TO_CASH.md "One primary quotation
+    per lead", Salesforce's synced quote): the one marked `is_primary`, else the newest."""
+    by_lead: dict = {}
+    for q in open_quotes or ():
+        lid = str(q.get("lead_id") or "")
+        if lid:
+            by_lead.setdefault(lid, []).append(q)
+    return {lid: max([q for q in rows if q.get("is_primary")] or rows, key=_quote_newest_key).get("id", "")
+            for lid, rows in by_lead.items()}
+
+
+def one_per_lead(open_quotes: Iterable[dict], closed_leads: Iterable[str] = ()) -> list:
+    """Of the OPEN quotations given, the ones the pipeline counts: each lead's primary quotation (its alternatives and
+    older options left out), none for a lead already won or lost, and every quotation with no lead. Keeps the order."""
+    rows = list(open_quotes or ())
+    closed = {str(x) for x in closed_leads or () if x}
+    primary = primary_quote_ids(rows)
+    return [q for q in rows if not q.get("lead_id")
+            or (str(q["lead_id"]) not in closed and primary.get(str(q["lead_id"])) == q.get("id"))]
+
+
+def pipeline_quotes(quotes: Iterable[dict], stages: Optional[list] = None, closed_leads: Iterable[str] = ()) -> list:
+    """The open quotations (quote_is_open) that make up the pipeline, each deal counted once (one_per_lead)."""
+    return one_per_lead([q for q in quotes or () if quote_is_open(q, stages)], closed_leads)
+
+
 def _stage_moved_after_revision(q: dict) -> bool:
     entered, revised = q.get("stage_entered_at"), q.get("revised_at")
     return isinstance(entered, str) and isinstance(revised, str) and bool(entered and revised) and entered > revised

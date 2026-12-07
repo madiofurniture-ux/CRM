@@ -157,15 +157,19 @@ def test_receipts_settle_tally_invoices_per_bill_and_cancellations_reverse():
     run(go())
 
 
-def test_receipt_against_a_crm_invoice_is_kept_unlinked():
+def test_receipt_against_a_crm_invoice_is_linked_to_it():
+    # Before Lead-to-Cash fix 4 this receipt was kept unlinked with a "counted twice" warning, so the CRM invoice stayed
+    # unpaid. Now money taken only in Tally reaches the invoice (docs/LEAD_TO_CASH.md "Tally receipts reach the invoice").
     async def go():
         k = await _key()
         crm = await _route("/api/invoices", "POST")(InvoiceCreate(date="2026-10-01", customer="X", line_items=[
             {"description": "a", "qty": 1, "rate": 1000, "tax_pct": 18}]), user=ADMIN)
         out = await ingest(k, "receipts", [{"guid": "r-2", "voucher_no": "R/8", "date": "20261002", "party": "X",
                                             "amount": "1180", "bill_refs": [{"name": crm["invoice_no"], "amount": "1180"}]}])
-        assert "counted twice" in out["errors"][0]
-        assert (await server.db.invoices.find_one({"id": crm["id"]}))["paid"] == 0
+        assert not out["errors"]
+        pay = await server.db.payments.find_one({"tally_row_key": "r-2#0"})
+        assert pay["against_invoice_id"] == crm["id"]
+        assert (await server.db.invoices.find_one({"id": crm["id"]}))["paid"] == 1180
     run(go())
 
 

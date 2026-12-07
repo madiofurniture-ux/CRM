@@ -659,7 +659,15 @@ def division_tracker(quotes: list[dict], sales: list[dict], projects: list[dict]
     total_q = sum(c["value"] for c in cats.values())
     breakdown = [{**c, "value": round(c["value"]), "sft": round(c["sft"], 2),
                   "share": pct(c["value"], total_q)} for c in cats.values()]
-    open_value = cats["Pending"]["value"] + cats["Active"]["value"]
+    # The open pipeline counts each deal once (docs/LEAD_TO_CASH.md "One primary quotation per lead"): of a lead's open
+    # quotations only its primary one, none for a lead whose deal is already won. The category table above still
+    # lists every quotation sent.
+    open_rows = [q for _, q in cur_q if tracker_category(q, won_ids, quote_stages) in ("Pending", "Active")]
+    won_leads = {q.get("lead_id") for q in quotes if q.get("id") in won_ids and q.get("lead_id")}
+    counted = {q.get("id") for q in lc.one_per_lead(open_rows, won_leads)}
+    for row in pipeline:
+        row["alternate"] = row["category"] in ("Pending", "Active") and row["id"] not in counted
+    open_value = sum(q_value(q) for q in open_rows if q.get("id") in counted)
     lost_why = lost_reasons((q for _, q in cur_q if tracker_category(q, won_ids, quote_stages) == "Lost"), q_value,
                             lambda q: "Offer expired" if lc.quote_status(q) == "Expired" else "")
 
