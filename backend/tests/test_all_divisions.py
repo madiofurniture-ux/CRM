@@ -100,3 +100,19 @@ def test_new_staff_start_in_every_division_but_shared_logins_do_not(world):
     newbie = asyncio.run(db.users.find_one({"username": "newbie"}))
     assert newbie["all_divisions"] is True and newbie["name"] == "New Person"
     assert asyncio.run(db.users.find_one({"username": "mf"}))["all_divisions"] is False
+
+
+def test_a_person_in_every_division_is_in_every_team(world):
+    """jags, 2026-12-07 ("Yes"): the same tick puts the person in every team, so "team" reach covers everyone."""
+    client, db = world
+
+    async def setup():
+        await db.roles.update_one({"id": "role-map"}, {"$set": {"divisions": [], "permissions": [
+            {"module": "leads", **{a: a in ("view",) for a in ACTIONS}, "scope": "team"}]}})
+        await db.users.update_one({"id": "u-gk"}, {"$set": {"team_id": "t-1"}})
+        await db.leads.update_one({"id": "l-f"}, {"$set": {"assigned_to": "Ravi"}})
+        await db.leads.update_one({"id": "l-m"}, {"$set": {"assigned_to": "GK"}})
+    asyncio.run(setup())
+    assert {l["id"] for l in client.get("/api/leads", headers=_h("u-gk")).json()} == {"l-m"}
+    asyncio.run(db.users.update_one({"id": "u-gk"}, {"$set": {"all_divisions": True}}))
+    assert {l["id"] for l in client.get("/api/leads", headers=_h("u-gk")).json()} == {"l-f", "l-m"}

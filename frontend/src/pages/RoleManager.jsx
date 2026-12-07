@@ -319,7 +319,7 @@ export default function RoleManager() {
                 <label className="flex items-start gap-2 text-sm col-span-2">
                   <input type="checkbox" checked={!!form.all_divisions} onChange={(e) => setForm({ ...form, all_divisions: e.target.checked })} className="accent-[var(--brand)] mt-0.5" data-testid="user-all-divisions" />
                   <span>Works in every division (all teams)
-                    <span className="block text-xs text-[var(--ink-3)]">Sees and makes walk-ins, leads, quotations and sales orders for Furniture, MAP and Doors &amp; Windows alike, whatever their Role's divisions say. Untick to keep them to their Role's divisions.</span>
+                    <span className="block text-xs text-[var(--ink-3)]">Sees and makes walk-ins, leads, quotations and sales orders for Furniture, MAP and Doors &amp; Windows alike, whatever their Role's divisions say, and counts the whole company as their team (a Role's "team" reach shows everyone's records). Untick to keep them to their Role's divisions and their own team.</span>
                   </span>
                 </label>
               )}

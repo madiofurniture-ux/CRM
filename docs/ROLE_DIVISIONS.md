@@ -32,7 +32,9 @@ person needs the grant, the scope and the division.
 
 A person can work in every division whatever their Role says: "Works in every division (all teams)" on their
 user record (`users.all_divisions`). `permissions.divisions_for` then answers `None` for them, and the screens'
-`allowedDivisions` does the same. The Role and its permission sets are untouched, so the Role still limits anyone
+`allowedDivisions` does the same. The same tick puts them in every team (jags, 2026-12-07): `server._team_member_names`
+answers the whole company's people for them, so a Role's "team" reach shows everyone's records (their own `team_id`
+stays as set, for team lists). The Role and its permission sets are untouched, so the Role still limits anyone
 without the tick.
 
 - New people start ticked (Users → New user, and logins made by Staff import). A shared role login (MF, MAP …)

@@ -1166,6 +1166,11 @@ def _roles_changed(user: dict) -> None:
 
 async def _team_member_names(user: dict) -> list:
     tid = tenancy.tenant_of(user) or "__no_tenant__"
+    if user.get("all_divisions"):
+        # In every team too (jags, 2026-12-07): "team" scope covers the whole company's people for them.
+        # docs/ROLE_DIVISIONS.md "People who work in every division".
+        rows = await db.users.find({"tenant_id": tid}, {"_id": 0, "name": 1}).to_list(2000)
+        return [r["name"] for r in rows if r.get("name")] or [user.get("name", "")]
     team_id = user.get("team_id")
     if not team_id:
         return [user.get("name", "")]
