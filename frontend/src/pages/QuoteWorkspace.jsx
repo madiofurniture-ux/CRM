@@ -82,7 +82,7 @@ export default function QuoteWorkspace() {
   useEffect(() => { load(); }, [load]);
   const skuList = (ws?.lines || []).map((l) => l.sku).filter(Boolean).sort().join(",");
   // From stock / to order per line, the same item on several lines sharing its stock (lib/useStockCheck).
-  const stockSplit = useStockCheck(ws?.lines || []);
+  const stockSplit = useStockCheck(ws?.lines || [], ws?.quote?.division || "");
   const splitById = Object.fromEntries((ws?.lines || []).map((l, i) => [l.id, stockSplit[i]]));
   useEffect(() => {
     if (!skuList) { setStock({}); return; }

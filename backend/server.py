@@ -10300,23 +10300,38 @@ async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", categor
 
 
 class StockCheckIn(BaseModel):
-    lines: List[dict] = Field(default_factory=list, max_length=500)    # [{sku, qty}] in the quotation's order
+    lines: List[dict] = Field(default_factory=list, max_length=500)    # [{sku, qty, behavior?}] in the quotation's order
+    division: str = ""                                                 # the quotation's division
+
+
+def _stock_checked(line: dict, division: str) -> bool:
+    """Whether a quotation line is checked against stock: not a specification (MAP finishes, D&W openings) or a line
+    bought for the order (docs/HYBRID_FULFILMENT.md). A line nobody typed a behaviour for follows its division."""
+    try:
+        chosen = ffl.clean_behavior(line.get("behavior"))
+    except ValueError:
+        chosen = ""
+    if chosen:
+        return chosen == ffl.STOCKED
+    return quotation_templates.division_key(division) not in ffl.SPEC_DIVISIONS if str(division or "").strip() else True
 
 
 @api.post("/quotes/stock-check")
 async def quotes_stock_check(payload: StockCheckIn, user: dict = Depends(get_current_user)):
     """While a quotation is made (New Quotation, Store Walk, the workspace): per line, how much comes from stock and
     how much is to order (lc.stock_split). Nothing is reserved: stock is held only when a quotation becomes an order.
-    Lines without a stock item are null."""
+    Lines without a stock item are null, and so are specification lines (MAP / D&W) and lines bought for the order:
+    those are never short of stock, so they never show "to order"."""
     await _require_product_lookup(user)
-    skus = sorted({str(ln.get("sku") or "").strip() for ln in payload.lines if isinstance(ln, dict) and ln.get("sku")})
+    lines = [ln if isinstance(ln, dict) and _stock_checked(ln, payload.division) else {} for ln in payload.lines]
+    skus = sorted({str(ln.get("sku") or "").strip() for ln in lines if ln.get("sku")})
     positions = await _stock_positions(user, skus) if skus else {}
     missing = [x for x in skus if x not in positions]
     if missing:                                  # a set: how many whole sets its free pieces make
         sets = await db.product_sets.find(tenancy.scope({"sku": {"$in": missing}}, "product_sets", user),
                                           {"_id": 0, "sku": 1, "components": 1}).to_list(len(missing))
         positions.update(await _set_positions(sets, user))
-    split = lc.stock_split([ln if isinstance(ln, dict) else {} for ln in payload.lines], positions)
+    split = lc.stock_split(lines, positions)
     return {"lines": split, "to_order": sum(1 for x in split if x and x["to_order"] > 0)}
 
 

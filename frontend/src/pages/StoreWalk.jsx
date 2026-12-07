@@ -72,8 +72,6 @@ export default function StoreWalk() {
   const { divisions } = useTenantConfig();
   const saved = useRef(loadDraft(user?.id)).current;
   const [lines, setLines] = useState(saved?.lines || []);          // [{ item, qty, room, rate? }]
-  // Stock for what is in the basket (the same item in two rooms shares its stock). docs/QUOTATIONS.md
-  const split = useStockCheck(lines.map((l) => ({ sku: l.item.virtual || l.item.manual ? "" : l.item.sku, qty: l.qty })));
   const [room, setRoom] = useState(saved?.room || "");
   const [rooms, setRooms] = useState(saved?.rooms || ROOMS);
   const [cust, setCust] = useState(saved?.cust || NO_CUST);
@@ -82,6 +80,8 @@ export default function StoreWalk() {
   const [custOpen, setCustOpen] = useState(false);
   const [manual, setManual] = useState(false);
   const [division, setDivision] = useState(saved?.division || "Furniture");
+  // Stock for what is in the basket (the same item in two rooms shares its stock). docs/QUOTATIONS.md
+  const split = useStockCheck(lines.map((l) => ({ sku: l.item.virtual || l.item.manual ? "" : l.item.sku, qty: l.qty })), division);
   const [floor, setFloor] = useState("");
   const [q, setQ] = useState("");
   const [rows, setRows] = useState([]);
