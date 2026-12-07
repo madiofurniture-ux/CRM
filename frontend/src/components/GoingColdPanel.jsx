@@ -8,7 +8,7 @@ import { useAuth } from "@/context/AuthContext";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, inrFull, isoDateIST } from "@/lib/format";
-import { telHref } from "@/lib/phone";
+import { telHref, matchesSearch } from "@/lib/phone";
 
 /**
  * Going Cold (GET /followups/going-cold, docs/FOLLOWUPS.md): open leads and quotations without meaningful activity
@@ -76,7 +76,7 @@ export default function GoingColdPanel({ onCount }) {
       && (!f.owner || (r.owner || "Unassigned") === f.owner)
       && (!f.kind || r.kind === f.kind)
       && (!f.stage || r.stage === f.stage)
-      && (!q || [r.name, r.ref, r.phone, r.owner].some((v) => String(v || "").toLowerCase().includes(q))));
+      && matchesSearch(q, [r.name, r.ref, r.phone, r.owner], [r.phone]));
     const by = { idle: (a, b) => b.idle_days - a.idle_days || b.value - a.value,
                  value: (a, b) => b.value - a.value || b.idle_days - a.idle_days,
                  name: (a, b) => a.name.localeCompare(b.name) };

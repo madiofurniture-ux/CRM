@@ -24,7 +24,7 @@ const COLUMNS = [
 import { LifeBuoy, Phone, MessageCircle, X, ShieldCheck } from "lucide-react";
 import StaffPicker from "@/components/StaffPicker";
 import PicklistSelect from "@/components/PicklistSelect";
-import { telHref } from "@/lib/phone";
+import { telHref, matchesSearch } from "@/lib/phone";
 
 const STATUSES = ["OPEN", "ASSIGNED", "VISIT SCHEDULED", "IN PROGRESS", "WAITING", "RESOLVED", "CLOSED"];
 const OPEN = new Set(STATUSES.slice(0, 5));
@@ -76,7 +76,7 @@ export default function Service() {
     const q = search.trim().toLowerCase();
     return applyColumns(rows.filter((r) =>
       (filter === "all" || (filter === "open" ? OPEN.has(r.status) : r.status === filter)) &&
-      (!q || [r.ticket_no, r.customer, r.phone, r.project_no, r.complaint, r.assigned_to].some((v) => String(v || "").toLowerCase().includes(q)))));
+      matchesSearch(q, [r.ticket_no, r.customer, r.phone, r.project_no, r.complaint, r.assigned_to], [r.phone])));
   }, [rows, filter, search, applyColumns]);
 
   const counts = useMemo(() => {

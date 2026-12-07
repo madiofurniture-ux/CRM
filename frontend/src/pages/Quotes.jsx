@@ -31,6 +31,7 @@ import ProductGallery from "@/components/ProductGallery";
 import useColumnFilters from "@/hooks/useColumnFilters";
 import { useWhyLost } from "@/components/LostReasonDialog";
 import StaffPicker from "@/components/StaffPicker";
+import { matchesSearch } from "@/lib/phone";
 
 // Fallback only: the live list is the tenant's quotation workflow (Admin → Workflows).
 const DEFAULT_STAGES = ["New", "Qualified", "Quoted", "Negotiation", "Won", "Lost"];
@@ -168,7 +169,7 @@ export default function Quotes() {
       (r) =>
         (fDiv === "All" || r.division === fDiv) &&
         (fStage === "All" || r.stage === fStage) &&
-        (!q || [r.customer, r.quote_no, r.reference, r.phone].some((v) => String(v || "").toLowerCase().includes(q)))
+        matchesSearch(q, [r.customer, r.quote_no, r.reference, r.phone], [r.phone])
     ));
   }, [rows, search, fDiv, fStage, applyColumns]);
 

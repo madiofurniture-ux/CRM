@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import api, { formatApiError } from "@/lib/api";
 import { useTenantConfig } from "@/context/TenantConfigContext";
+import { matchesSearch } from "@/lib/phone";
 
 export const VENDOR_TYPES = ["Supplier", "Applicator", "Manufacturer"];
 
@@ -21,7 +22,7 @@ export default function VendorsManager() {
 
   const shown = useMemo(() => (rows || []).filter((v) =>
     (fType === "All" || (v.vendor_type || "Supplier") === fType) &&
-    (!q || [v.name, v.code, v.phone, v.contact_person, v.gstin].some((x) => String(x || "").toLowerCase().includes(q.toLowerCase())))
+    matchesSearch(q, [v.name, v.code, v.phone, v.contact_person, v.gstin], [v.phone])
   ).sort((a, b) => String(a.name || a.code).localeCompare(String(b.name || b.code))), [rows, fType, q]);
 
   const save = async (v, patch) => {

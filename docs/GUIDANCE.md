@@ -48,13 +48,12 @@ The guide follows the December changes, in the words staff see on screen:
 - Walk-ins: **Save & make lead** on the form, **Make lead** and the **Lead & quotations** column on the list
   (new card "Turn a walk-in into a lead" with a walkthrough; in the Sales and Reception guides).
 - Leads: an open lead on the same number and division is shown, with **Save as a new enquiry** for a new requirement.
-- Quotations: line kinds (stock with "N in stock · M to order", **Available option** for MAP / D&W), **Remove** a row
-  with create or edit access, **Primary** quotation per lead and **Make primary**, lines locked once it is an order.
+- Quotations: line kinds (stock with "N in stock · M to order", **Available option** for MAP / D&W), **Primary**
+  quotation per lead and **Make primary**, lines locked once it is an order (removing a row came with #86).
 - New card "The customer said yes: make the order": **Convert to sale** (needs the convert access), Draft vendor POs made
   once per vendor, the ₹1,00,000 PO approval. Purchase Orders and Sales Register Help say the same. Goods-receipt cost,
   vendor invoice number and vendor payments have no screens yet, so the guide doesn't teach them.
-- Search: phone numbers typed any way (+91, spaces, dashes); **Change to architect** on the customer page / Contact card;
-  Help for Contacts and Architects.
+- Search and **Change to architect**: written with #87 (Find a customer, Customers, Architects, Contacts).
 - Access: **Works in every division (all teams)** on each person's user card.
 
 ## Help on every screen

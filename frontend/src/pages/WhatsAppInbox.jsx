@@ -10,7 +10,7 @@ import { fmtDate, fmtRelativeDateTime, inrFull, todayIST } from "@/lib/format";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import { toast } from "sonner";
-import { displayPhone } from "@/lib/phone";
+import { displayPhone, matchesSearch } from "@/lib/phone";
 import {
   Send, Link2, Unlink, Search, X, ExternalLink, ChevronLeft, UserPlus, ListTodo, Paperclip, FileText, Mic, Download,
 } from "lucide-react";
@@ -561,7 +561,7 @@ function LinkPanel({ conv, onClose, onLinked }) {
   }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const leadMatches = leadQuery.trim()
-    ? leads.filter((l) => (l.name || "").toLowerCase().includes(leadQuery.toLowerCase()) || String(l.phone || "").includes(leadQuery)).slice(0, 20)
+    ? leads.filter((l) => matchesSearch(leadQuery, [l.name, l.phone], [l.phone])).slice(0, 20)
     : [];
 
   const save = async () => {

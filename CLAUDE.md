@@ -319,6 +319,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `/records/{entity}/{id}/contact-roles`, extra people = card `relations` of type lead|quote|sale|project|visitor); orders and
   projects carry the deal's architect (`_deal_architect`); a typed-in sale gets its project (`_project_for_sale`); backfill run key
   `contact-lookups-1` (admin `POST /contacts-record-links`).
+- Customer → architect (`docs/CONTACTS.md` "Customer → architect"): `POST /customers/{id}/change-to-architect` (Change record type;
+  Customers or Architects edit) links / makes the architect, marks the customer `record_type: "architect"`, keeps every link, logs
+  `record-type` on their leads / quotations. Search boxes drop "+91" (`lc.search_digits`, `phone_search_regex`; frontend `matchesSearch`).
 - People extras (`docs/PEOPLE_DATES.md`): birthday / anniversary / special dates on customers and architects
   (`birth_date`, `anniversary`, `special_dates`, deliberately outside the models so form saves never touch them),
   photos (`profile_photos`), links between people (`people_links`), dashboard calendar
