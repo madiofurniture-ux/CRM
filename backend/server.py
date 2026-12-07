@@ -18631,6 +18631,15 @@ async def get_contact(contact_id: str, user: dict = Depends(get_current_user)):
         if v:
             links["vendor"] = redact_vendor({k: v.get(k) for k in ("id", "code", "name", "vendor_type", "division")}, user)
     out["links"] = {k: v for k, v in links.items() if v}
+    # Change to architect (docs/CONTACTS.md "Customer → architect"): offered to anyone who may edit contact information,
+    # also a Role that can't open the customer record itself (it acts through the card, POST …/change-to-architect).
+    out["can_change_to_architect"] = False
+    if c.get("customer_id") and not c.get("architect_id"):
+        try:
+            await _contact_grant("edit", user)
+            out["can_change_to_architect"] = True
+        except HTTPException:
+            pass
     return out
 
 
@@ -18981,6 +18990,9 @@ async def change_customer_to_architect(customer_id: str, payload: ChangeToArchit
                                            {"$set": {"contact_id": card["id"]}})
     else:
         await _contact_sync("architects", arch, user)
+        if card is None:
+            # A customer with no card yet (made before Contacts): put them on the same card as their architect record.
+            await _contact_sync("customers", cust, user)
     change = {"record_type": "architect", "architect_id": arch["id"], "record_type_changed_at": now,
               "record_type_changed_by": user.get("name", "")}
     await db.customers.update_one(tenancy.scope({"id": customer_id}, "customers", user), {"$set": change})
@@ -18992,7 +19004,8 @@ async def change_customer_to_architect(customer_id: str, payload: ChangeToArchit
              "text": re.sub(r"\s+", " ", text).strip()}
     logged = {}
     for coll in ("leads", "quotes"):
-        res = await db[coll].update_many(tenancy.scope({"customer_id": customer_id}, coll, user),
+        # Their deals as the customer page lists them: linked to the customer, or not linked yet and on their number.
+        res = await db[coll].update_many(tenancy.scope(_customer_match(cust), coll, user),
                                          {"$push": {"log": entry}})
         logged[coll] = res.modified_count
     await record_activity("customer", customer_id, "record_type_changed", user,
@@ -19001,6 +19014,18 @@ async def change_customer_to_architect(customer_id: str, payload: ChangeToArchit
     await _audit("customer.changed_to_architect", user, f"{cust.get('name', '')} ({customer_id}) → architect {arch['id']}")
     return {"ok": True, "architect_id": arch["id"], "created": made, "contact_id": (card or {}).get("id") or arch.get("contact_id", ""),
             "logged": logged, "can_open_architect": "architects" in grants or await _may_view_module("architects", user)}
+
+
+@api.post("/contacts/{contact_id}/change-to-architect")
+async def change_contact_to_architect(contact_id: str, payload: ChangeToArchitect, user: dict = Depends(get_current_user)):
+    """The same change from the Contact card: the card's customer becomes an architect (same rules as the customer page)."""
+    await _contact_grant("edit", user)
+    c = await db.contacts.find_one(tenancy.scope({"id": contact_id}, "contacts", user), {"_id": 0})
+    if not c:
+        raise HTTPException(status_code=404, detail="Not found")
+    if not c.get("customer_id"):
+        raise HTTPException(status_code=400, detail="This contact isn't a customer")
+    return await change_customer_to_architect(c["customer_id"], payload, user)
 
 
 @api.get("/contacts-backfill")

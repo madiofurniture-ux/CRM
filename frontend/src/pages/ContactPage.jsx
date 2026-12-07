@@ -99,7 +99,7 @@ export default function ContactPage() {
         <button type="button" className="lx-btn" onClick={() => nav(`/leads?new=1&customer_id=${links.customer.id}`)} data-testid="contact-new-lead"><Sparkles size={14} /> New lead</button>
       )}
       {/* Saved as a customer but really an architect: change the record type, links kept (docs/CONTACTS.md). */}
-      {canEdit && links.customer && !links.architect && (
+      {c.can_change_to_architect && (
         <button type="button" className="lx-btn" onClick={() => setToArchitect(true)} data-testid="contact-change-to-architect">Change to architect</button>
       )}
     </>
@@ -275,8 +275,8 @@ export default function ContactPage() {
         subtitle={c ? [c.company, c.location].filter(Boolean).join(" · ") : ""}
         highlights={highlights} actions={actions} tabs={tabs} side={side} testid="contact-page"
       />
-      {toArchitect && c && links.customer && (
-        <ChangeToArchitectDialog customer={{ ...links.customer, name: c.name, company: c.company }}
+      {toArchitect && c && (
+        <ChangeToArchitectDialog customer={{ name: c.name, company: c.company }} endpoint={`/contacts/${c.id}/change-to-architect`}
                                  onClose={() => setToArchitect(false)} onDone={() => { setToArchitect(false); load(); }} />
       )}
       {editing && c && <ContactForm initial={c} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); load(); }} />}

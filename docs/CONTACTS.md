@@ -219,11 +219,15 @@ page (and on the Contact card when it is a customer but not yet an architect) ma
 `POST /customers/{id}/change-to-architect` {type, firm, location, note}.
 
 - Who: anyone who may edit contact information (the Customers or Architects edit grant, `_contact_grant("edit")`).
+  From the Contact card the same change runs through `POST /contacts/{id}/change-to-architect` (the card's
+  `can_change_to_architect`), so a Role with only the Architects grant can do it too.
 - The architect record is the one already on the card or under the same number, else a new one with the card's id
   (one id per person); the card gains the Architect role.
 - The customer record stays, marked `record_type: "architect"` + `architect_id` (banner on its page, "Architect" chip
   in the list). Every lead, quotation, order, invoice and payment keeps its `customer_id`: nothing is moved or deleted.
-- Logged: a `record-type` entry ("Record type changed") on each of their leads' and quotations' Activity timelines, a
+- A customer with no card yet joins the architect's card. Logged: a `record-type` entry ("Record type changed") on
+  each of their leads' and quotations' Activity timelines (as the customer page lists them, `_customer_match`: linked,
+  or unlinked on their number), a
   `record_type_changed` row in the record history (customer timeline) and the audit log. A second change answers 409.
 
 Contact information edits on the card (name, number, email, company, address) now reach both the customer and the

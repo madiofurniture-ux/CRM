@@ -7,8 +7,8 @@ import api from "@/lib/api";
 /** Change a customer into an architect (Salesforce "Change record type", docs/CONTACTS.md "Customer → architect"):
  *  the person gets an architect record (or the one already under their number) and their contact card the Architect
  *  role; the customer record and every lead, quotation and sale on it stay as they are, and the change is written on
- *  their timelines. POST /customers/{id}/change-to-architect. */
-export default function ChangeToArchitectDialog({ customer, onClose, onDone }) {
+ *  their timelines. POST /customers/{id}/change-to-architect, or `endpoint` (the Contact card's own route). */
+export default function ChangeToArchitectDialog({ customer, endpoint, onClose, onDone }) {
   const [form, setForm] = useState({ type: "Architect", firm: customer.company || "", location: "", note: "" });
   const [busy, setBusy] = useState(false);
   const set = (k) => (v) => setForm((f) => ({ ...f, [k]: v?.target ? v.target.value : v }));
@@ -17,7 +17,7 @@ export default function ChangeToArchitectDialog({ customer, onClose, onDone }) {
   const save = async () => {
     setBusy(true);
     try {
-      const { data } = await api.post(`/customers/${customer.public_id || customer.id}/change-to-architect`, form);
+      const { data } = await api.post(endpoint || `/customers/${customer.public_id || customer.id}/change-to-architect`, form);
       toast.success(data.created ? `${customer.name} is now an architect` : `${customer.name} linked to their architect record`);
       onDone?.(data);
     } catch (e) {

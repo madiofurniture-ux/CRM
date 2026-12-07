@@ -160,3 +160,41 @@ def test_contact_information_edits_reach_both_records_with_one_edit_grant(world)
     assert run(db.customers.find_one({"id": cust["id"]}))["email"] == "ramesh@example.com"
     assert c.put(f"/api/contacts/{out['contact_id']}", headers=hdr("v1", "zzview", "user"),
                  json={"name": "x"}).status_code == 403
+
+
+ARCH_ONLY = {"id": "r-arch", "tenant_id": T, "name": "ZZ Arch desk", "permissions": [
+    {"module": "architects", "view": True, "create": True, "edit": True, "delete": False, "approve": False,
+     "export": False, "scope": "all"}]}
+
+
+def test_a_customer_with_no_card_joins_the_architects_card(world):
+    """Made before Contacts (no card): the customer and the new architect end on one card."""
+    db, c = world
+    run(db.customers.insert_one({"id": "c-old", "tenant_id": T, "division": "Furniture", "name": "ZZ Ar Old Cust",
+                                 "phone": "+91 85199 81204", "code": "C-0009", "created_at": "2026-01-01"}))
+    run(db.leads.insert_one({"id": "l-ph", "tenant_id": T, "division": "Furniture", "name": "ZZ Ar Old Cust",
+                             "phone": "85199-81204", "customer_id": "", "created_at": "2026-02-01"}))
+    out = c.post("/api/customers/c-old/change-to-architect", headers=hdr(), json={}).json()
+    cards = run(db.contacts.find({}, {"_id": 0}).to_list(10))
+    assert len(cards) == 1 and cards[0]["customer_id"] == "c-old" and cards[0]["architect_id"] == out["architect_id"]
+    assert run(db.customers.find_one({"id": "c-old"}))["contact_id"] == cards[0]["id"]
+    # a deal on their number with no customer link (the customer page lists it) gets the timeline note too
+    assert out["logged"]["leads"] == 1
+    assert run(db.leads.find_one({"id": "l-ph"}))["log"][-1]["kind"] == "record-type"
+
+
+def test_an_architects_only_role_changes_it_from_the_contact_card(world):
+    db, c = world
+    run(db.roles.insert_one(dict(ARCH_ONLY)))
+    run(db.users.insert_one({"id": "d1", "tenant_id": T, "username": "zzdesk", "name": "ZZ Desk", "role": "user",
+                             "role_id": "r-arch"}))
+    cust = _customer_with_deals(db, c)
+    desk = hdr("d1", "zzdesk", "user")
+    card = c.get(f"/api/contacts/{cust['id']}", headers=desk).json()
+    assert card["can_change_to_architect"] is True and "customer" not in card["links"]
+    r = c.post(f"/api/contacts/{cust['id']}/change-to-architect", headers=desk, json={"type": "Designer"})
+    assert r.status_code == 200, r.text
+    assert run(db.customers.find_one({"id": cust["id"]}))["record_type"] == "architect"
+    assert c.get(f"/api/contacts/{cust['id']}", headers=desk).json()["can_change_to_architect"] is False
+    viewer = c.get(f"/api/contacts/{cust['id']}", headers=hdr("v1", "zzview", "user")).json()
+    assert viewer["can_change_to_architect"] is False
