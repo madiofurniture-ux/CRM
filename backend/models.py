@@ -586,6 +586,9 @@ class SaleBase(BaseModel):
     # "" / Partly dispatched / Dispatched / Partly delivered / Delivered — follows the order's
     # delivery challans (delivery_challans.py), never typed.
     delivery_status: Optional[str] = ""
+    # awaiting_procurement / partially_ready / ready_for_dispatch / dispatched / installed — rolled up from the
+    # order's lines (sales_order_items, docs/HYBRID_FULFILMENT.md), never typed.
+    fulfilment_status: Optional[str] = ""
 
 
 class SaleCreate(SaleBase):
@@ -828,6 +831,14 @@ class LineItem(BaseModel):
     # A cost the vendor billed on the PO (transport, packing, loading ...), not a product: never a stock item; its
     # value is spread over the product lines' landing cost (lifecycle.po_landing_units).
     is_charge: Optional[bool] = False
+    # Services (application, installation) carry a SAC code instead of an HSN; Tally keeps them apart.
+    sac: Optional[str] = ""
+    # Bought for a sales order (docs/HYBRID_FULFILMENT.md): the order line this PO line fills. Written by the server
+    # when it raises the PO; a client can't add one (normalize_purchase_order keeps only those already on the PO).
+    sales_order_item_id: Optional[str] = ""
+    sale_line_id: Optional[str] = ""
+    # Goods Receipt Note: the vendor's real unit price, before GST, when it differs from the agreed one.
+    actual_unit_cost: Optional[float] = None
 
 
 class PurchaseExtraCost(BaseModel):
@@ -2099,6 +2110,14 @@ class QuoteLineBase(BaseModel):
     # The line's own discount off its list price (Furniture's "After Discount"): `mrp` is then the unit price and
     # `rate` the discounted one, worked out on the server. Past the company's limit it needs an admin's sign-off.
     discount_pct: Optional[float] = 0
+    # Hybrid quotations (docs/HYBRID_FULFILMENT.md): stocked_furniture / catalog_specification / custom_requisition.
+    # "" = not chosen: the default follows the line (a stock code → stocked, D&W / MAP → specification, else custom).
+    behavior: Optional[str] = ""
+    # The vendor this line is bought from (a `vendors` id). Supplier names are admin / accounts only, so it is
+    # redacted with the cost fields (QUOTE_LINE_COST_FIELDS); `cost_rate` above is the agreed cost.
+    vendor_id: Optional[str] = ""
+    # A service line (application, installation) carries a SAC code instead of an HSN.
+    sac: Optional[str] = ""
 
 class DWOpeningBase(BaseModel):
     model_config = ConfigDict(extra="ignore")

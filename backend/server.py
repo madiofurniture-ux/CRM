@@ -86,6 +86,7 @@ import stock_flow as stockflow
 import stock_counts as scx
 import stock_sold_out as sso
 import product_sets as psets
+import fulfilment as ffl
 import samples as smp
 import safe_fetch
 import relations as rel
@@ -5827,6 +5828,8 @@ async def _sale_after_write(doc: dict, user: dict):
     """A cancelled sales order lets go of the stock held for it."""
     if str(doc.get("stage") or "").lower() == "cancelled" and doc.get("id"):
         await _release_sale_reservation(doc["id"], user, why=f"{doc.get('sale_no', 'Order')} cancelled")
+    # Its lines and roll-up follow the order; confirmed / in progress, the bought lines go on vendor POs, once.
+    await _order_fulfilment_kick(doc, user, "order-saved")
 
 
 async def normalize_sale(doc: dict, existing: dict | None, user: dict) -> None:
@@ -5838,6 +5841,7 @@ async def normalize_sale(doc: dict, existing: dict | None, user: dict) -> None:
     stored figures alone."""
     prev = existing or {}
     doc.pop("delivery_status", None)          # follows the order's delivery challans (server-owned)
+    doc.pop("fulfilment_status", None)        # rolled up from the order's lines (docs/HYBRID_FULFILMENT.md)
     is_admin = (user or {}).get("role") == "admin"
     if existing is None:
         value = lc.money(doc.get("value"))
@@ -6258,6 +6262,13 @@ async def normalize_purchase_order(doc: dict, existing: dict | None, user: dict)
         doc.pop("po_no", None)  # a PO number is immutable once issued
 
     lines = doc.get("line_items", (existing or {}).get("line_items", [])) or []
+    if "line_items" in doc and not _FROM_ORDER_LINES.get():
+        # Only the server ties a PO line to an order line (docs/HYBRID_FULFILMENT.md): an edit keeps the links the
+        # PO already had and can't add new ones.
+        had = {str(ln.get("sales_order_item_id") or "") for ln in (existing or {}).get("line_items") or []} - {""}
+        for ln in lines:
+            if isinstance(ln, dict) and ln.get("sales_order_item_id") and ln["sales_order_item_id"] not in had:
+                ln["sales_order_item_id"], ln["sale_line_id"] = "", ""
     doc.update({k: v for k, v in lc.po_totals(lines).items() if k != "tax_breakup"})
     for line in lines:                     # a line's picture is one this company stored
         if isinstance(line, dict) and line.get("picture_id") and not await db.po_pictures.find_one(
@@ -6533,6 +6544,10 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
 
     warehouse = str(payload.get("warehouse") or "Main")
     typed_markup = _stock_markup(payload.get("markup"))
+    # GRN (docs/HYBRID_FULFILMENT.md): the vendor's invoice number and, per line, the real unit price (cost viewers).
+    vendor_invoice_no = str(payload.get("vendor_invoice_no") or "").strip()[:60]
+    bill_date = _canon_date(payload.get("bill_date"), "bill_date") if payload.get("bill_date") else lc.today_iso()
+    see_cost = _can_see_cost_prices(user)
     entries = payload.get("lines") or []
     plan, seen = [], set()
     for entry in entries:                                   # check everything first: a bad line saves nothing
@@ -6546,6 +6561,8 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
         if qty > remaining + 0.005:
             raise HTTPException(status_code=400,
                                 detail=f"Cannot receive {qty} on line {idx}: only {remaining} remaining")
+        if lc.money(entry.get("actual_unit_cost")) < 0:
+            raise HTTPException(status_code=400, detail=f"Line {idx + 1}: the actual cost can't be negative")
         target = None
         if not line.get("sku") and entry.get("item_id"):
             target = await db.inventory.find_one(tenancy.scope({"id": str(entry["item_id"])}, "inventory", user),
@@ -6574,8 +6591,20 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
 
     existing_moves = await db.stock_movements.find(
         tenancy.scope({}, "stock_movements", user), {"movement_no": 1, "_id": 0}).to_list(5000)
+    received_now = []
     for idx, qty, entry, target in plan:
         line = lines[idx]
+        actual = round(lc.money(entry.get("actual_unit_cost")), 2) if see_cost else 0.0
+        if actual > 0:
+            line["actual_unit_cost"] = ffl.weighted_cost(received[idx], line.get("actual_unit_cost") or line.get("rate"),
+                                                         qty, actual)
+        received_now.append((idx, qty, actual))
+        for_order = bool(line.get("sales_order_item_id")) and po.get("sale_id")
+        if for_order and not line.get("sku"):
+            # Bought for the order and not put into a stock item: it goes to the customer, never shelf stock
+            # (a project's MAP batch doesn't swell the showroom's stock).
+            received[idx] += qty
+            continue
         move = {
             "id": new_id(), "created_at": now_iso(),
             "movement_no": lc.next_movement_id(existing_moves),
@@ -6590,6 +6619,12 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
         await _post_stock_move(move, user)
         existing_moves.append({"movement_no": move["movement_no"]})
         received[idx] += qty
+        if for_order:
+            # Received into a stock item but bought for this order: held for it at once, so it isn't free to sell.
+            await _post_stock_move({"type": "Reservation", "product_id": line["sku"], "qty": qty,
+                                    "unit": line.get("unit") or "pc", "warehouse": warehouse,
+                                    "source_doc": po.get("po_no", ""), "ref_sale_id": po["sale_id"],
+                                    "reason": f"Bought for the order on {po.get('po_no', '')}"}, user)
 
     fully_received = all(received[i] >= lc.money(lines[i].get("qty")) - 0.005 for i in range(len(lines)))
     upd = {"received_qty": received, "status": "Received" if fully_received else po.get("status"),
@@ -6597,9 +6632,19 @@ async def purchase_order_receive(po_id: str, payload: dict, user: dict = Depends
     await db.purchase_orders.update_one(owned, {"$set": upd})
     out = await db.purchase_orders.find_one(owned, {"_id": 0})
     await record_activity("purchase_order", po_id, "receive", user,
-                          before={"received_qty": po.get("received_qty")}, after={"received_qty": received})
+                          before={"received_qty": po.get("received_qty")}, after={"received_qty": received},
+                          note=f"Vendor invoice {vendor_invoice_no}" if vendor_invoice_no else "")
     await _sync_grn(out, user)
-    return {**redact_purchase_order(out, user), "created_items": created}
+    note = {"id": new_id(), "at": now_iso(), "by": user.get("name", ""), "vendor_invoice_no": vendor_invoice_no,
+            "lines": [{"index": i, "qty": q, **({"actual_unit_cost": a} if a > 0 else {})} for i, q, a in received_now]}
+    await db.goods_receipts.update_one(tenancy.scope({"purchase_order_id": po_id}, "goods_receipts", user),
+                                       {"$push": {"receipts": note}})
+    fulfilled = await _fulfilment_on_receipt(out, received_now, vendor_invoice_no, user)
+    bill = await _record_vendor_bill(out, received_now, vendor_invoice_no, bill_date, user)
+    if not see_cost:
+        fulfilled = [{k: v for k, v in f.items() if k in ("sales_order_item_id", "received_qty")} for f in fulfilled]
+    return {**redact_purchase_order(out, user), "created_items": created, "order_lines": fulfilled,
+            "vendor_bill": {"id": bill["id"], "vendor_invoice_no": bill["vendor_invoice_no"]} if bill else None}
 
 
 def _sniff_document(raw: bytes) -> str:
@@ -7764,9 +7809,10 @@ async def purchase_order_invoice_detach(po_id: str, invoice_id: str, user: dict 
 # role-governed account until an admin edited every role. Procurement is the
 # buy side of stock, so inventory is the honest home for it.
 async def _po_after_delete(po: dict, user: dict) -> None:
-    """A deleted PO leaves no dangling pointer on its vendor order."""
+    """A deleted PO leaves no dangling pointer on its vendor order, and hands its order lines back."""
     await db.manufacturer_orders.update_many(tenancy.scope({"po_id": po["id"]}, "manufacturer_orders", user),
                                              {"$set": {"po_id": ""}})
+    await _release_order_items_for_po(po, user, "deleted")
 
 
 PO_CASH_FIELDS = ("billing_pct", "cash_part", "landing_total", "payable_total",
@@ -7897,6 +7943,7 @@ async def _sync_grn(po: dict, user: dict) -> None:
 
 async def _po_after_write(doc: dict, user: dict) -> None:
     await _sync_grn(doc, user)
+    await _po_fulfilment_after_write(doc, user)
 
 
 async def _backfill_grns(user: dict) -> None:
@@ -10342,6 +10389,8 @@ async def _reserve_for_sale(sale: dict, user: dict) -> None:
         sku, qty = str(line.get("sku") or ""), lc.money(line.get("qty"))
         if not sku or qty <= 0:
             continue
+        if line.get("behavior") in ffl.PROCURED:
+            continue                  # chosen as bought for the order (docs/HYBRID_FULFILMENT.md): nothing held
         parts = [(c["sku"], qty * int(c.get("qty") or 1), f" (set {sku})") for c in sets[sku]] if sku in sets \
             else [(sku, qty, "")]
         for psku, pqty, why in parts:
@@ -10730,6 +10779,11 @@ async def _dc_sync_order(sale: dict, user: dict) -> str:
     """The order's delivery status follows its challans (server-owned)."""
     status = dcx.order_delivery_status(await _dc_order_lines(sale, user), await _dc_of_sale(sale["id"], user))
     await db.sales.update_one(tenancy.scope({"id": sale["id"]}, "sales", user), {"$set": {"delivery_status": status}})
+    try:                                   # dispatched / delivered: the order's fulfilment roll-up follows
+        if await db.sales_order_items.find_one(tenancy.scope({"sale_id": sale["id"]}, "sales_order_items", user), {"_id": 1}):
+            await _refresh_order_fulfilment({**sale, "delivery_status": status}, user)
+    except Exception as e:
+        logger.warning("Fulfilment roll-up after challan not updated: %s", e)
     return status
 
 
@@ -13203,8 +13257,14 @@ async def _ingest_purchase_vouchers(records: list, user: dict, counts: dict, err
         try:
             vendor = ti.match_customer(rec["party"], rec["gstin"], by_name, by_gstin) or {}
             owned = tenancy.scope({"guid": rec["guid"]}, "tally_purchases", user)
+            own = tally.parse_remote_id(rec.get("remote_id", ""))
             fields = {**rec, "vendor_id": vendor.get("id", ""), "vendor_code": vendor.get("code", ""),
-                      "source": "tally", "synced_at": now}
+                      "source": "tally", "synced_at": now,
+                      # A bill the CRM sent from a goods receipt (vendor_bills): the same bill, linked, never a second.
+                      "crm_vendor_bill_id": own[1] if own and own[0] == "purchase_bill" else ""}
+            if fields["crm_vendor_bill_id"]:
+                await db.vendor_bills.update_one(tenancy.scope({"id": own[1]}, "vendor_bills", user), {"$set": {
+                    "tally_push.confirmed_guid": rec["guid"], "tally_push.confirmed_at": now}})
             res = await db.tally_purchases.update_one(owned, {
                 "$set": tenancy.stamp(fields, "tally_purchases", user),
                 "$setOnInsert": {"id": new_id(), "created_at": now}}, upsert=True)
@@ -13296,6 +13356,9 @@ async def _ingest_money_vouchers(records: list, user: dict, counts: dict, errors
             # leg of a top-up (the bank it came from) is a transfer, never spending.
             own = tally.parse_remote_id(rec.get("remote_id", ""))
             own_petty = own if own and own[0] in tally.PETTY_KINDS else None
+            # A vendor payment the CRM sent (docs/HYBRID_FULFILMENT.md): already counted against its PO in the CRM, so
+            # its bank leg comes in tagged to it and never as a second payment against the PO.
+            own_vendor_pay = own[1] if own and own[0] == "vendor_payment" else ""
             if own_petty:
                 src = await db.cashbook_entries.find_one(tenancy.scope({"id": own_petty[1]}, "cashbook_entries", user),
                                                          {"_id": 0, "cashbook_id": 1, "tally_wallet_ledger": 1}) or {}
@@ -13311,7 +13374,7 @@ async def _ingest_money_vouchers(records: list, user: dict, counts: dict, errors
                 continue
             for mv in moves:
                 paying = mv["type"] == "CASH_OUT" and mv["kind"] == "payment"
-                po = await _po_for_bills(mv["bill_refs"], user) if paying else None
+                po = await _po_for_bills(mv["bill_refs"], user) if paying and not own_vendor_pay else None
                 bill = await _material_receipt_for_bills(mv["bill_refs"], user) if paying and not po else None
                 transfer = mv["kind"] == "contra" or mv["party_is_wallet"] or bool(own_petty and own_petty[0] == tally.PETTY_TOPUP)
                 label = {"payment": "Payment", "receipt": "Receipt", "contra": "Transfer"}.get(mv["kind"], "Tally")
@@ -13332,6 +13395,8 @@ async def _ingest_money_vouchers(records: list, user: dict, counts: dict, errors
                     "material_receipt_id": (bill or {}).get("id", ""),
                     "vendor_id": (po or bill or {}).get("vendor_id", ""), "source": "tally", "tally_key": mv["key"],
                     "tally_party": mv["party"], "tally_voucher_no": rec["voucher_no"]}
+                if own_vendor_pay:
+                    fields.update(vendor_payment_id=own_vendor_pay, pnl_exclude=True, category="Vendor payment")
                 owned = tenancy.scope({"tally_key": mv["key"]}, "cashbook_entries", user)
                 if await db.cashbook_entries.find_one(owned, {"_id": 1}):
                     await db.cashbook_entries.update_one(owned, {"$set": fields})
@@ -13939,7 +14004,8 @@ async def record_activity_timeline(entity: str, item_id: str, user: dict = Depen
 # local Tally and reports back (POST /tally/outbox/{id}/result). Nothing is sent until a finance user queues it, and
 # nothing is marked "in Tally" until Tally itself has answered. Livekeeping reads Tally, so whatever reaches Tally this
 # way also shows in Livekeeping; there is no separate Livekeeping link (it publishes no API to post to).
-TALLY_OUTBOX_ORDER = {"ledger": 0, "invoice": 1, "credit_note": 2, "receipt": 3, "petty-topup": 4, "petty-expense": 4}
+TALLY_OUTBOX_ORDER = {"ledger": 0, "invoice": 1, "credit_note": 2, "receipt": 3, "petty-topup": 4, "petty-expense": 4,
+                      "purchase_bill": 5, "vendor_payment": 6}
 TALLY_OUTBOX_LEASE_SECONDS = 600
 
 
@@ -13967,8 +14033,13 @@ async def get_tally_mapping(user: dict = Depends(get_current_user)):
 @api.put("/finance/tally/mapping")
 async def set_tally_mapping(payload: dict, user: dict = Depends(get_current_user)):
     await _require_permission("cashbook", "approve", user)
+    raw = (payload or {}).get("mapping")
+    if isinstance(raw, dict):
+        # The purchase ledgers (vendor bills / payments) are kept when a screen that doesn't show them saves the rest.
+        kept = await _tally_mapping(user) or {}
+        raw = {**{k: kept[k] for k in tally.PURCHASE_MAPPING_KEYS if k in kept}, **raw}
     try:
-        mapping = tally.validate_mapping((payload or {}).get("mapping"))
+        mapping = tally.validate_mapping(raw)
     except tally.MappingError as e:
         raise HTTPException(status_code=422, detail=str(e))
     owned = tenancy.scope({}, "tally_connections", user)
@@ -14120,7 +14191,10 @@ async def _queue_credit_note(note: dict, user: dict, mapping: dict, company: str
 
 
 TALLY_QUEUE_KINDS = {"invoice": ("invoices", "_queue_invoice"), "receipt": ("payments", "_queue_receipt"),
-                     "credit_note": ("credit_notes", "_queue_credit_note")}
+                     "credit_note": ("credit_notes", "_queue_credit_note"),
+                     # Vendor bills (recorded at goods receipt) and vendor payments (docs/HYBRID_FULFILMENT.md).
+                     "purchase_bill": ("vendor_bills", "_queue_purchase_bill"),
+                     "vendor_payment": ("vendor_payments", "_queue_vendor_payment")}
 
 
 @api.post("/finance/tally/outbox/queue")
@@ -14130,7 +14204,7 @@ async def tally_outbox_queue(payload: dict, user: dict = Depends(get_current_use
     await _require_permission("cashbook", "approve", user)
     kind = str((payload or {}).get("kind") or "")
     if kind not in TALLY_QUEUE_KINDS:
-        raise HTTPException(status_code=400, detail="kind must be invoice, receipt or credit_note")
+        raise HTTPException(status_code=400, detail="kind must be invoice, receipt, credit_note, purchase_bill or vendor_payment")
     mapping = await _tally_mapping(user)
     if not mapping:
         raise HTTPException(status_code=409, detail="Set the Tally ledger names first (Finance → Tally → Ledger mapping).")
@@ -14223,7 +14297,8 @@ async def tally_outbox_result(item_id: str, payload: dict, x_tally_key: str = He
     await db.tally_outbox.update_one(owned, {"$set": {"status": status, "message": message, "leased_until": "",
                                                        "sent_at": now if accepted else ""}, "$inc": {"attempts": 1}})
     coll = {"invoice": "invoices", "receipt": "payments", "credit_note": "credit_notes", "petty-expense": "cashbook_entries",
-            "petty-topup": "cashbook_entries"}.get(item["kind"])
+            "petty-topup": "cashbook_entries", "purchase_bill": "vendor_bills",
+            "vendor_payment": "vendor_payments"}.get(item["kind"])
     if coll:
         await db[coll].update_one(tenancy.scope({"id": item["source_id"]}, coll, user), {"$set": {"tally_push": {
             "status": status, "at": now, "message": message, "outbox_id": item_id}}})
@@ -17977,7 +18052,8 @@ async def _quote_preset_for(q: dict, user: dict, settings: dict | None = None) -
 
 # A quotation line's cost-side fields: the manufacturer's rate, the markup over it (rate ÷ markup = the cost) and the
 # vendor estimate it came from. Only admin, accounts and "Can see landing price" staff get them.
-QUOTE_LINE_COST_FIELDS = ("cost_rate", "markup", "estimate_id", "price_list_id")
+# vendor_id: the supplier a line is bought from (docs/HYBRID_FULFILMENT.md); supplier names are admin / accounts only.
+QUOTE_LINE_COST_FIELDS = ("cost_rate", "markup", "estimate_id", "price_list_id", "vendor_id")
 
 
 def _redact_quote_line(item: dict, user: dict) -> dict:
@@ -18125,6 +18201,7 @@ async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> 
     if isinstance(doc.get("specs"), dict):
         doc["specs"] = await _check_spec_lists(doc["specs"], (existing or {}).get("specs") or {}, preset, user)
     await _fill_line_picture(doc, existing, user)
+    await _check_line_behavior(doc, existing, user)
 
 
 async def _quote_line_after_write(doc: dict, user: dict) -> None:
@@ -21829,6 +21906,8 @@ async def _generate_sales_order_and_project(quote: dict, user: dict) -> tuple[di
             _ORDER_LOCKS.pop(key, None)
     if quote.get("id"):
         await _keep_quote_pdf(quote["id"], user, kind="final")       # the quotation the order was made from
+    # Confirmed: stocked lines are already held (_reserve_for_sale); bought lines go on vendor POs by vendor, once.
+    await _order_fulfilment_kick(out[0], user, "confirmed")
     return out
 
 
@@ -21856,6 +21935,7 @@ async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict
     quote = await _refresh_quote_totals(quote_id, user) or quote
     lines = [lc.calc_line(dict(l)) for l in await _quote_lines(quote_id, user)
              if int(l.get("version") or 1) == int(quote.get("version") or 1)]
+    await _resolve_behaviors(lines, quote.get("division") or "", user)     # each order line knows its type
 
     existing_sales = await db.sales.find(
         tenancy.scope({}, "sales", user), {"sale_no": 1, "_id": 0}).to_list(5000)
@@ -30170,12 +30250,895 @@ async def sales_chart_metric(metric: str, period: str = "month", date_from: str 
 # indexes make the database the last word: the second write is refused and the route returns the record that won.
 # Blank keys never collide. An index the database can't build (old duplicates) is reported by GET /admin/integrity and
 # never stops the server or a save.
+# ---------- Hybrid fulfilment: order lines, automatic vendor POs, GRN reconciliation (docs/HYBRID_FULFILMENT.md) ----------
+# Salesforce Revenue Cloud / Dynamics 365 SCM shape on the CRM's own objects:
+#   quote line `behavior` (fulfilment.BEHAVIORS) → sales order → one `sales_order_items` row per order line (the order
+#   product, with its fulfilment status) → bought lines grouped by vendor into `purchase_orders` (line_items carry
+#   sales_order_item_id) → goods receipt (actual cost, vendor invoice no, margin variance) → `vendor_bills` /
+#   `vendor_payments` → Tally outbox. The order's `fulfilment_status` rolls up from its lines.
+# Idempotency: a PO is raised from a `fulfilment_outbox` event (one open per order, unique index); each order line is
+# claimed for one PO in one write (po_claim) before the PO is made, and the PO's `auto_key` is unique, so a retry
+# after a crash finds the PO it made instead of making another, and an edited order never re-buys a line.
+SALES_ORDER_ITEM_COST_FIELDS = ("vendor_id", "vendor_name", "unit_cost", "actual_unit_cost", "planned_margin",
+                                "actual_margin", "margin_variance", "actual_margin_total", "actual_margin_pct")
+FULFILMENT_EVENT_LEASE_SECONDS = 300
+FULFILMENT_EVENT_MAX_ATTEMPTS = 5
+_SALE_FULFIL_LOCKS: dict = {}       # company|order -> [lock, holders]
+# Set while the server raises a PO from order lines: only then may PO lines name an order line (normalize_purchase_order).
+_FROM_ORDER_LINES: contextvars.ContextVar = contextvars.ContextVar("from_order_lines", default=False)
+
+
+@contextlib.asynccontextmanager
+async def _sale_turn(sale_id: str, user: dict):
+    """Work on one order's lines takes turns (two saves of the same order, the button pressed twice)."""
+    key = f"{tenancy.tenant_of(user) or '__no_tenant__'}|{sale_id}"
+    entry = _SALE_FULFIL_LOCKS.setdefault(key, [asyncio.Lock(), 0])
+    entry[1] += 1
+    try:
+        async with entry[0]:
+            yield
+    finally:
+        entry[1] -= 1
+        if entry[1] == 0:
+            _SALE_FULFIL_LOCKS.pop(key, None)
+
+
+async def _check_line_behavior(doc: dict, existing: dict | None, user: dict) -> None:
+    """A quotation line's type, vendor and SAC (normalize_quote_line): the type is one of the three; the vendor is
+    one of this company's (only cost viewers get this far with one: it is a QUOTE_LINE_COST_FIELDS field)."""
+    if "behavior" in doc:
+        try:
+            doc["behavior"] = ffl.clean_behavior(doc.get("behavior"))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    if doc.get("vendor_id"):
+        if not await db.vendors.find_one(tenancy.scope({"id": doc["vendor_id"]}, "vendors", user), {"_id": 1}):
+            raise HTTPException(status_code=400, detail="Selected vendor not found")
+    if "sac" in doc:
+        doc["sac"] = re.sub(r"\s", "", str(doc.get("sac") or ""))[:10]
+
+
+async def _stock_codes(skus, user: dict) -> set:
+    """Of these codes, the ones that are stock items or product sets (both are stocked_furniture)."""
+    skus = [s for s in dict.fromkeys(str(x or "").strip() for x in skus or []) if s]
+    if not skus:
+        return set()
+    items, sets = await asyncio.gather(
+        db.inventory.find(tenancy.scope({"sku": {"$in": skus}}, "inventory", user), {"_id": 0, "sku": 1}).to_list(5000),
+        db.product_sets.find(tenancy.scope({"sku": {"$in": skus}}, "product_sets", user), {"_id": 0, "sku": 1}).to_list(5000))
+    return {r["sku"] for r in items + sets if r.get("sku")}
+
+
+async def _resolve_behaviors(lines: list, division: str, user: dict) -> list:
+    """Each line's behaviour, chosen or defaulted (fulfilment.default_behavior), written onto the line in place."""
+    codes = await _stock_codes([ln.get("sku") for ln in lines], user)
+    for ln in lines:
+        ln["behavior"] = ffl.default_behavior(ln, codes, division)
+    return lines
+
+
+@api.get("/quotes/{quote_id}/fulfilment-plan")
+async def quote_fulfilment_plan(quote_id: str, user: dict = Depends(get_current_user)):
+    """The quotation's availability and specification resolver: each line's type (chosen or defaulted); for stocked
+    lines what is on hand, held and free now (never blocks the quotation); for specification lines the resolved
+    specification (typology pattern, finish, size); for bought lines the vendor, agreed cost and margin (cost viewers
+    only). Read-only."""
+    q = await _quote_or_404(quote_id, user)
+    version = int(q.get("version") or 1)
+    lines = [lc.calc_line(dict(ln)) for ln in await _quote_lines(quote_id, user) if int(ln.get("version") or 1) == version]
+    await _resolve_behaviors(lines, q.get("division") or "", user)
+    see_cost, see_vendor = _can_see_cost_prices(user), _can_see_vendor_names(user)
+    stocked = [ln.get("sku") for ln in lines if ln["behavior"] == ffl.STOCKED and ln.get("sku")]
+    sets = await _sets_by_sku(stocked, user)
+    pieces = list(dict.fromkeys([*stocked, *(c["sku"] for comps in sets.values() for c in comps)]))
+    positions = await _stock_positions(user, pieces) if pieces else {}
+    vendor_ids = list({ln.get("vendor_id") for ln in lines if ln.get("vendor_id")})
+    vendors = {v["id"]: v for v in await db.vendors.find(tenancy.scope({"id": {"$in": vendor_ids}}, "vendors", user),
+                                                         {"_id": 0, "id": 1, "name": 1, "code": 1}).to_list(500)} \
+        if vendor_ids and see_cost else {}
+    out, counts = [], {b: 0 for b in ffl.BEHAVIORS}
+    for ln in sorted(lines, key=lambda x: (x.get("created_at") or "")):
+        b = ln["behavior"]
+        counts[b] += 1
+        row = {"id": ln.get("id"), "description": ln.get("description", ""), "sku": ln.get("sku", ""),
+               "qty": lc.money(ln.get("qty")), "unit": ln.get("unit") or "", "behavior": b, "label": ffl.LABELS[b],
+               "chosen": bool(ln.get("behavior_chosen")), "blocks_quote": False}
+        if b == ffl.STOCKED:
+            sku = str(ln.get("sku") or "")
+            if sku in sets:
+                free = min((int(lc.money((positions.get(c["sku"]) or {}).get("available")) // max(int(c.get("qty") or 1), 1))
+                            for c in sets[sku]), default=0)
+                row["stock"] = {"set": True, "available": free}
+            else:
+                p = positions.get(sku) or {}
+                row["stock"] = {"on_hand": lc.money(p.get("on_hand")), "reserved": lc.money(p.get("reserved")),
+                                "available": lc.money(p.get("available"))}
+            row["stock"]["short"] = max(round(row["qty"] - row["stock"]["available"], 3), 0)
+        if b == ffl.SPEC:
+            row["specification"] = {**(ln.get("specs") or {}),
+                                    **({"typology": ln["typology"]} if ln.get("typology") else {}),
+                                    **({"size": f"{ln.get('w') or 0:g} × {ln.get('h') or 0:g}"
+                                        + (" mm" if ln.get("dim_unit") == "mm" else "")} if ln.get("w") or ln.get("h") else {}),
+                                    **({"area_sft": ln.get("sft")} if ln.get("sft") else {})}
+        if b in ffl.PROCURED:
+            row["needs_vendor"] = not ln.get("vendor_id")
+            if see_cost:
+                unit_cost, sell = ffl.agreed_unit_cost(ln), ffl.sell_unit_price(ln)
+                v = vendors.get(ln.get("vendor_id") or "") or {}
+                row.update(vendor_id=ln.get("vendor_id") or "", unit_cost=unit_cost, sell_unit_price=sell,
+                           margin=ffl.margin(sell, unit_cost, row["qty"]),
+                           vendor_name=v.get("name", "") if see_vendor else "", vendor_code=v.get("code", ""))
+        out.append(row)
+    return {"quote_id": quote_id, "division": q.get("division", ""), "lines": out, "counts": counts,
+            "hybrid": sum(1 for n in counts.values() if n) > 1}
+
+
+async def _sale_or_404(sale_id: str, user: dict, action: str = "view") -> dict:
+    """One sales order within the person's Sales grant, scope and divisions; another's reads as not found."""
+    roles = await _require_permission("sales", action, user)
+    q = {"id": sale_id}
+    owners = await _scope_owners(user, roles, "sales")
+    if owners is not None:
+        q["by_user"] = {"$in": owners}
+    q = _merge_visibility(q, _division_clause(user, roles, "sales"))
+    sale = await db.sales.find_one(tenancy.scope(q, "sales", user), {"_id": 0})
+    if not sale:
+        raise HTTPException(status_code=404, detail="Sales order not found")
+    return sale
+
+
+def _order_line_id(sale: dict, idx: int, line: dict) -> str:
+    """A stable key for an order line: the quotation line it was made from, else its place on a typed-in order."""
+    return str(line.get("id") or f"{sale['id']}:{idx}")
+
+
+async def _ensure_order_items(sale: dict, user: dict) -> list:
+    """The order's lines as `sales_order_items` rows, made once per line (unique tenant + order + line) and kept in
+    step with the order: a line not yet bought follows the order's description / qty / price; one already on a PO
+    is never re-bought (a change is flagged `changed_after_po`); a line taken off the order is cancelled, or flagged
+    `removed_from_order` when it is already on a PO."""
+    lines = [dict(ln) for ln in sale.get("line_items") or []]
+    quote_lines = {}
+    if sale.get("quote_id"):
+        quote_lines = {ql["id"]: ql async for ql in db.quote_lines.find(
+            tenancy.scope({"quote_id": sale["quote_id"]}, "quote_lines", user), {"_id": 0})}
+    for ln in lines:                       # vendor / agreed cost / type live on the quotation line (cost fields)
+        src = quote_lines.get(str(ln.get("id") or "")) or {}
+        for k in ("behavior", "vendor_id", "cost_rate", "markup", "sac", "hsn", "dim_unit", "w", "h", "sft",
+                  "typology", "specs", "wastage_pct"):
+            if src.get(k) not in (None, "") and ln.get(k) in (None, ""):
+                ln[k] = src[k]
+    await _resolve_behaviors(lines, sale.get("division") or "", user)
+    owned = tenancy.scope({"sale_id": sale["id"]}, "sales_order_items", user)
+    existing = {i["line_id"]: i for i in await db.sales_order_items.find(owned, {"_id": 0}).to_list(2000)}
+    seen, now = set(), now_iso()
+    for idx, ln in enumerate(lines):
+        line_id = _order_line_id(sale, idx, ln)
+        seen.add(line_id)
+        calc = lc.calc_line(dict(ln))
+        live = {"description": str(ln.get("description") or ln.get("sku") or "")[:500], "sku": ln.get("sku") or "",
+                "qty": lc.money(ln.get("qty")) or 1, "unit": ln.get("unit") or "", "position": idx,
+                "sell_unit_price": ffl.sell_unit_price(calc), "sell_amount": lc.money(calc.get("amount")),
+                "hsn": ln.get("hsn") or "", "sac": ln.get("sac") or "",
+                "specs": ln.get("specs") if ln.get("behavior") == ffl.SPEC else None}
+        cur = existing.get(line_id)
+        if cur is None:
+            doc = {"id": new_id(), "created_at": now, "updated_at": now, "sale_id": sale["id"],
+                   "sale_no": sale.get("sale_no", ""), "quote_id": sale.get("quote_id", ""), "line_id": line_id,
+                   "division": sale.get("division", ""), "customer_id": sale.get("customer_id", ""),
+                   "project_id": sale.get("project_id", ""), **live, "behavior": ln["behavior"],
+                   "vendor_id": ln.get("vendor_id") or "", "unit_cost": ffl.agreed_unit_cost(ln),
+                   "status": "", "ordered_qty": 0, "received_qty": 0, "actual_unit_cost": 0,
+                   "vendor_invoice_nos": [], "purchase_order_id": "", "po_no": "", "po_line_index": None,
+                   "po_claim": "", "self_supplied": False}
+            tenancy.stamp(doc, "sales_order_items", user)
+            try:
+                await db.sales_order_items.insert_one(dict(doc))
+            except DuplicateKeyError:
+                pass                                         # made by a request that ran alongside: it stands
+            continue
+        patch = {}
+        if cur.get("purchase_order_id"):
+            moved = abs(lc.money(cur.get("qty")) - live["qty"]) > 0.005 or cur.get("description") != live["description"]
+            if moved != bool(cur.get("changed_after_po")):
+                patch["changed_after_po"] = moved
+            if cur.get("removed_from_order"):
+                patch["removed_from_order"] = False
+        else:
+            patch = {k: v for k, v in live.items() if cur.get(k) != v}
+            if cur.get("status") == ffl.CANCELLED:
+                patch["status"] = ""                          # back on the order
+        for k in ("project_id", "customer_id"):
+            if sale.get(k) and cur.get(k) != sale.get(k):
+                patch[k] = sale[k]
+        if patch:
+            patch["updated_at"] = now
+            await db.sales_order_items.update_one(tenancy.scope({"id": cur["id"]}, "sales_order_items", user),
+                                                  {"$set": patch})
+    for line_id, cur in existing.items():
+        if line_id in seen or cur.get("status") == ffl.CANCELLED:
+            continue
+        patch = {"removed_from_order": True} if cur.get("purchase_order_id") else {"status": ffl.CANCELLED}
+        await db.sales_order_items.update_one(tenancy.scope({"id": cur["id"]}, "sales_order_items", user),
+                                              {"$set": {**patch, "updated_at": now}})
+    return await db.sales_order_items.find(owned, {"_id": 0}).sort("position", 1).to_list(2000)
+
+
+async def _held_for_sale(sale_id: str, user: dict) -> dict:
+    """{sku: pieces} the order holds now, plus what its issued invoices already took off the shelf (an invoiced
+    piece is no longer reserved, but the line was covered)."""
+    held = lc.stock_reserved(await db.stock_movements.find(tenancy.scope(
+        {"type": "Reservation", "ref_sale_id": sale_id}, "stock_movements", user), {"_id": 0}).to_list(5000))
+    inv_ids = [i["id"] async for i in db.invoices.find(tenancy.scope({"sale_id": sale_id}, "invoices", user),
+                                                       {"_id": 0, "id": 1})]
+    if inv_ids:
+        async for m in db.stock_movements.find(tenancy.scope(
+                {"type": {"$in": ["Issue", "Return"]}, "ref_invoice_id": {"$in": inv_ids}}, "stock_movements", user),
+                {"_id": 0, "type": 1, "product_id": 1, "qty": 1}):
+            sign = 1 if m["type"] == "Issue" else -1
+            held[m["product_id"]] = held.get(m["product_id"], 0) + sign * abs(lc.money(m.get("qty")))
+    return held
+
+
+async def _refresh_order_fulfilment(sale: dict, user: dict, items: list | None = None) -> tuple[list, str]:
+    """Each order line's status (stocked: covered by what the order holds; bought: vendor / PO / received) and the
+    order's roll-up, written where they changed. Returns (items, fulfilment_status)."""
+    if items is None:
+        items = await db.sales_order_items.find(tenancy.scope({"sale_id": sale["id"]}, "sales_order_items", user),
+                                                {"_id": 0}).sort("position", 1).to_list(2000)
+    held = await _held_for_sale(sale["id"], user)
+    stocked = [i for i in items if i.get("behavior") == ffl.STOCKED and i.get("status") != ffl.CANCELLED]
+    sets = await _sets_by_sku([i.get("sku") for i in stocked], user)
+    cancelled = str(sale.get("stage") or "").strip().lower() == "cancelled"
+    for it in items:
+        free = None
+        if it in stocked:
+            qty, sku = lc.money(it.get("qty")), str(it.get("sku") or "")
+            if sku in sets:
+                comps = sets[sku] or []
+                free = min((held.get(c["sku"], 0) / max(int(c.get("qty") or 1), 1) for c in comps), default=0)
+                free = min(free, qty)
+                for c in comps:
+                    held[c["sku"]] = held.get(c["sku"], 0) - free * int(c.get("qty") or 1)
+            else:
+                free = min(max(held.get(sku, 0), 0), qty)
+                held[sku] = held.get(sku, 0) - free
+        status = ffl.CANCELLED if cancelled else ffl.item_status(it, free)
+        mv = ffl.margin_variance(it)
+        patch = {k: v for k, v in {"status": status, **mv}.items() if it.get(k) != v}
+        if free is not None and lc.money(it.get("reserved_qty")) != round(free, 3):
+            patch["reserved_qty"] = round(free, 3)
+        if patch:
+            patch["updated_at"] = now_iso()
+            await db.sales_order_items.update_one(tenancy.scope({"id": it["id"]}, "sales_order_items", user),
+                                                  {"$set": patch})
+            it.update(patch)
+    roll = "" if cancelled else ffl.rollup(items, sale)
+    if roll != (sale.get("fulfilment_status") or ""):
+        await db.sales.update_one(tenancy.scope({"id": sale["id"]}, "sales", user), {"$set": {"fulfilment_status": roll}})
+        await record_activity("sale", sale["id"], "fulfilment", user, before={"fulfilment_status": sale.get("fulfilment_status") or ""},
+                              after={"fulfilment_status": roll})
+        sale["fulfilment_status"] = roll
+    return items, roll
+
+
+async def _raise_po_for_items(sale: dict, vendor_id: str, items: list, claim: str, user: dict) -> dict:
+    """The purchase order for one vendor's lines of one order (Draft: someone checks and issues it, with the usual
+    sign-off above the limit). Its `auto_key` is unique per company, so the same claim never makes two."""
+    auto_key = f"{sale['id']}|{vendor_id}|{claim}"
+    found = await db.purchase_orders.find_one(tenancy.scope({"auto_key": auto_key}, "purchase_orders", user), {"_id": 0})
+    if found:
+        return found
+    quote = await db.quotes.find_one(tenancy.scope({"id": sale.get("quote_id")}, "quotes", user),
+                                     {"_id": 0, "tax_pct": 1}) if sale.get("quote_id") else None
+    tax = lc.money((quote or {}).get("tax_pct")) if (quote or {}).get("tax_pct") is not None else 18.0
+    doc = {"vendor_id": vendor_id, "sale_id": sale["id"], "quote_id": sale.get("quote_id", ""),
+           "project_id": sale.get("project_id", ""), "customer_id": sale.get("customer_id", ""),
+           "division": sale.get("division", ""), "status": "Draft", "date": lc.today_iso(),
+           "line_items": [ffl.po_line(it, tax) for it in items], "by_user": user.get("name", ""),
+           "remarks": f"Raised automatically for sales order {sale.get('sale_no', '')}"}
+    doc = PurchaseOrderCreate(**doc).model_dump()
+    doc.update(id=new_id(), created_at=now_iso(), auto_generated=True, auto_key=auto_key)
+    doc["updated_at"] = doc["created_at"]
+    _FROM_ORDER_LINES.set(True)
+    try:
+        await normalize_purchase_order(doc, None, user)
+    finally:
+        _FROM_ORDER_LINES.set(False)
+    if doc.get("project_id") and "purchase_orders" in rel.LINKED:
+        await _link("purchase_orders", doc, user)
+    stamp_fy(doc, "purchase_orders")
+    tenancy.stamp(doc, "purchase_orders", user)
+    try:
+        await db.purchase_orders.insert_one(dict(doc))
+    except DuplicateKeyError:
+        won = await db.purchase_orders.find_one(tenancy.scope({"auto_key": auto_key}, "purchase_orders", user), {"_id": 0})
+        if won:
+            return won
+        raise
+    doc.pop("_id", None)
+    await record_activity("purchase_order", doc["id"], "create", user, after=doc,
+                          note=f"Raised automatically for sales order {sale.get('sale_no', '')}")
+    await run_stage_automation("purchase_orders", None, doc, user, created=True)
+    return doc
+
+
+async def _attach_items_to_po(po: dict, items: list, user: dict) -> None:
+    index = {str(ln.get("sales_order_item_id") or ""): k for k, ln in enumerate(po.get("line_items") or [])}
+    for it in items:
+        await db.sales_order_items.update_one(
+            tenancy.scope({"id": it["id"], "purchase_order_id": {"$in": ["", None]}}, "sales_order_items", user),
+            {"$set": {"purchase_order_id": po["id"], "po_no": po.get("po_no", ""), "po_line_index": index.get(it["id"]),
+                      "ordered_qty": lc.money(it.get("qty")), "status": ffl.PENDING_VENDOR, "po_claim": "",
+                      "updated_at": now_iso()}})
+
+
+async def generate_purchase_orders_for_sale(user: dict, sale_id: str) -> dict:
+    """generatePurchaseOrdersFromSalesOrder: every order line that is bought (specification with a vendor, custom
+    requisition) and not on a PO yet goes on one Draft PO per vendor, linked to the order and to each order line.
+    Running it again (an edit, the button pressed twice, a retry) raises nothing for lines already on a PO."""
+    sale = await db.sales.find_one(tenancy.scope({"id": sale_id}, "sales", user), {"_id": 0})
+    if not sale:
+        raise HTTPException(status_code=404, detail="Sales order not found")
+    if str(sale.get("stage") or "").strip().lower() == "cancelled":
+        return {"sale_id": sale_id, "created": [], "needs_vendor": 0, "note": "The order is cancelled"}
+    created = []
+    async with _sale_turn(sale_id, user):
+        items = await _ensure_order_items(sale, user)
+        # A claim left by a run that stopped half-way: finish it with the same key (finds its PO, or makes it once).
+        stale: dict = {}
+        for it in items:
+            if it.get("po_claim") and not it.get("purchase_order_id"):
+                stale.setdefault((it["po_claim"], it.get("vendor_id") or ""), []).append(it)
+        for (claim, vendor_id), group in stale.items():
+            po = await _raise_po_for_items(sale, vendor_id, group, claim, user)
+            await _attach_items_to_po(po, group, user)
+            created.append({"po_id": po["id"], "po_no": po.get("po_no", ""), "vendor_id": vendor_id, "lines": len(group)})
+        claimed_ids = {it["id"] for grp in stale.values() for it in grp}
+        fresh = [it for it in items if it["id"] not in claimed_ids and not it.get("po_claim")]
+        for vendor_id, group in ffl.group_by_vendor(fresh).items():
+            claim = new_id()
+            ids = [it["id"] for it in group]
+            await db.sales_order_items.update_many(
+                tenancy.scope({"id": {"$in": ids}, "purchase_order_id": {"$in": ["", None]},
+                               "po_claim": {"$in": ["", None]}}, "sales_order_items", user),
+                {"$set": {"po_claim": claim, "updated_at": now_iso()}})
+            mine = await db.sales_order_items.find(tenancy.scope({"po_claim": claim}, "sales_order_items", user),
+                                                   {"_id": 0}).sort("position", 1).to_list(2000)
+            if not mine:
+                continue
+            po = await _raise_po_for_items(sale, vendor_id, mine, claim, user)
+            await _attach_items_to_po(po, mine, user)
+            created.append({"po_id": po["id"], "po_no": po.get("po_no", ""), "vendor_id": vendor_id, "lines": len(mine)})
+        items, roll = await _refresh_order_fulfilment(sale, user)
+    if created:
+        await record_activity("sale", sale_id, "purchase-orders", user,
+                              note="Vendor POs raised: " + ", ".join(c["po_no"] for c in created))
+    see_vendor = _can_see_vendor_names(user)
+    return {"sale_id": sale_id, "created": [c if see_vendor else {k: v for k, v in c.items() if k != "vendor_id"}
+                                            for c in created],
+            "needs_vendor": sum(1 for i in items if i.get("status") == ffl.NEEDS_VENDOR), "fulfilment_status": roll}
+
+
+async def _enqueue_fulfilment_event(sale: dict, user: dict, reason: str) -> dict:
+    """The outbox: one open "raise the vendor POs" event per order (unique index on open_key). Asking again while one
+    is open returns it; it is processed right away and retried by the sweep if that fails."""
+    owned = tenancy.scope({"open_key": sale["id"]}, "fulfilment_outbox", user)
+    ev = await db.fulfilment_outbox.find_one(owned, {"_id": 0})
+    if ev:
+        return ev
+    ev = {"id": new_id(), "kind": "generate_pos", "sale_id": sale["id"], "open_key": sale["id"], "status": "pending",
+          "reason": reason, "attempts": 0, "lease_until": "", "created_at": now_iso(), "updated_at": now_iso(),
+          "actor": {k: user.get(k) for k in ("id", "name", "username", "role", "role_id")}}
+    tenancy.stamp(ev, "fulfilment_outbox", user)
+    try:
+        await db.fulfilment_outbox.insert_one(dict(ev))
+    except DuplicateKeyError:
+        return await db.fulfilment_outbox.find_one(owned, {"_id": 0}) or ev
+    ev.pop("_id", None)
+    return ev
+
+
+async def _process_fulfilment_event(ev: dict, user: dict) -> dict:
+    """Claim the event in one write (only one request or sweep works it), raise the POs, close it."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    claimed = await db.fulfilment_outbox.find_one_and_update(
+        tenancy.scope({"id": ev["id"], "status": {"$in": ["pending", "failed"]},
+                       "$or": [{"lease_until": ""}, {"lease_until": {"$lt": now.isoformat()}}]}, "fulfilment_outbox", user),
+        {"$set": {"status": "processing", "updated_at": now_iso(),
+                  "lease_until": (now + timedelta(seconds=FULFILMENT_EVENT_LEASE_SECONDS)).isoformat()},
+         "$inc": {"attempts": 1}}, projection={"_id": 0})       # the event as it was: None = someone else has it
+    if not claimed:
+        return {"status": "busy"}
+    claimed["attempts"] = int(claimed.get("attempts") or 0) + 1
+    owned = tenancy.scope({"id": ev["id"]}, "fulfilment_outbox", user)
+    try:
+        result = await generate_purchase_orders_for_sale(user, ev["sale_id"])
+    except Exception as e:
+        failed = claimed.get("attempts", 1) >= FULFILMENT_EVENT_MAX_ATTEMPTS
+        await db.fulfilment_outbox.update_one(owned, {"$set": {
+            "status": "dead" if failed else "failed", "error": str(getattr(e, "detail", "") or e)[:500],
+            "lease_until": "", "updated_at": now_iso()}, **({"$unset": {"open_key": ""}} if failed else {})})
+        logger.warning("Vendor POs for order %s not raised: %s", ev["sale_id"], e)
+        return {"status": "failed", "error": str(getattr(e, "detail", "") or e)[:500]}
+    await db.fulfilment_outbox.update_one(owned, {"$set": {"status": "done", "result": result, "lease_until": "",
+                                                           "done_at": now_iso(), "updated_at": now_iso()},
+                                                  "$unset": {"open_key": ""}})
+    return {"status": "done", **result}
+
+
+async def _order_fulfilment_kick(sale: dict, user: dict, reason: str) -> dict:
+    """After an order is confirmed, saved or changed: its lines and roll-up follow it, and in a buying stage the
+    bought lines go on vendor POs (through the outbox). Never fails the save that called it."""
+    try:
+        if not sale or not sale.get("id"):
+            return {}
+        fresh = await db.sales.find_one(tenancy.scope({"id": sale["id"]}, "sales", user), {"_id": 0}) or sale
+        if ffl.procure_stage(fresh.get("stage")):
+            ev = await _enqueue_fulfilment_event(fresh, user, reason)
+            return await _process_fulfilment_event(ev, user)
+        async with _sale_turn(fresh["id"], user):
+            items = await _ensure_order_items(fresh, user)
+            await _refresh_order_fulfilment(fresh, user, items)
+        return {"status": "refreshed"}
+    except Exception as e:
+        logger.warning("Order fulfilment for %s not updated: %s", (sale or {}).get("sale_no"), e)
+        return {"status": "failed", "error": str(e)[:300]}
+
+
+async def fulfilment_outbox_sweep(limit: int = 50) -> int:
+    """Retry open events (failed, or left processing by a restart) for every company. Run at start-up."""
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat()
+    done = 0
+    rows = await db.fulfilment_outbox.find(
+        {"status": {"$in": ["pending", "failed", "processing"]}, "open_key": {"$type": "string"},
+         "$or": [{"lease_until": ""}, {"lease_until": {"$lt": now}}]}, {"_id": 0}).to_list(limit)
+    for ev in rows:
+        if not ev.get("tenant_id"):
+            continue
+        actor = {**(ev.get("actor") or {}), "tenant_id": ev["tenant_id"]}
+        actor.setdefault("name", "System")
+        actor["role"] = actor.get("role") or "admin"
+        if ev.get("status") == "processing":
+            await db.fulfilment_outbox.update_one({"id": ev["id"], "tenant_id": ev["tenant_id"]},
+                                                  {"$set": {"status": "failed"}})
+        await _process_fulfilment_event(ev, actor)
+        done += 1
+    return done
+
+
+def _redact_order_item(item: dict, user: dict, vendors: dict) -> dict:
+    out = {k: v for k, v in item.items() if k not in ("po_claim", "tenant_id")}
+    if _can_see_cost_prices(user):
+        v = vendors.get(item.get("vendor_id") or "") or {}
+        out["vendor_name"] = v.get("name", "") if _can_see_vendor_names(user) else ""
+        out["vendor_code"] = v.get("code", "")
+        return out
+    return {k: v for k, v in out.items() if k not in SALES_ORDER_ITEM_COST_FIELDS}
+
+
+@api.get("/sales/{sale_id}/fulfilment")
+async def sale_fulfilment(sale_id: str, user: dict = Depends(get_current_user)):
+    """The order's lines with their type and fulfilment status (Salesforce order products), the order's roll-up, the
+    vendor POs raised for it and the last "raise POs" event. Costs, vendors and margins for cost viewers only."""
+    sale = await _sale_or_404(sale_id, user)
+    async with _sale_turn(sale_id, user):
+        items = await _ensure_order_items(sale, user)
+        items, roll = await _refresh_order_fulfilment(sale, user, items)
+    vendor_ids = list({i.get("vendor_id") for i in items if i.get("vendor_id")})
+    vendors = {v["id"]: v for v in await db.vendors.find(tenancy.scope({"id": {"$in": vendor_ids}}, "vendors", user),
+                                                         {"_id": 0, "id": 1, "name": 1, "code": 1}).to_list(500)}
+    pos = await db.purchase_orders.find(tenancy.scope({"sale_id": sale_id}, "purchase_orders", user),
+                                        {"_id": 0, "id": 1, "po_no": 1, "status": 1, "approval": 1, "grand_total": 1,
+                                         "vendor_code": 1, "vendor_name": 1, "auto_generated": 1, "received_qty": 1,
+                                         "date": 1}).to_list(200)
+    if not _can_see_vendor_names(user):
+        pos = [{k: v for k, v in p.items() if k != "vendor_name"} for p in pos]
+    ev = await db.fulfilment_outbox.find_one(tenancy.scope({"sale_id": sale_id}, "fulfilment_outbox", user),
+                                             {"_id": 0, "actor": 0, "tenant_id": 0}, sort=[("created_at", -1)])
+    counts = {}
+    for i in items:
+        counts[i.get("status") or ""] = counts.get(i.get("status") or "", 0) + 1
+    return {"sale_id": sale_id, "sale_no": sale.get("sale_no", ""), "stage": sale.get("stage", ""),
+            "fulfilment_status": roll, "items": [_redact_order_item(i, user, vendors) for i in items],
+            "status_counts": counts, "purchase_orders": pos, "last_event": ev}
+
+
+@api.post("/sales/{sale_id}/generate-pos")
+async def sale_generate_pos(sale_id: str, user: dict = Depends(get_current_user)):
+    """"Generate Vendor POs": the same idempotent run the order's confirmation starts, on demand (an older order,
+    vendors chosen after confirmation, a PO cancelled and to be raised again)."""
+    sale = await _sale_or_404(sale_id, user)
+    await _require_permission("inventory", "create", user)          # raising a PO is a Stock create
+    if str(sale.get("stage") or "").strip().lower() == "cancelled":
+        raise HTTPException(status_code=400, detail="The order is cancelled")
+    ev = await _enqueue_fulfilment_event(sale, user, "button")
+    out = await _process_fulfilment_event(ev, user)
+    if out.get("status") == "failed":
+        raise HTTPException(status_code=400, detail=out.get("error") or "Vendor POs not raised")
+    if out.get("status") == "busy":
+        raise HTTPException(status_code=409, detail="Vendor POs for this order are being raised. Try again in a moment.")
+    return out
+
+
+class OrderItemPatch(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    behavior: Optional[str] = None
+    vendor_id: Optional[str] = None
+    unit_cost: Optional[float] = None
+    hsn: Optional[str] = None
+    sac: Optional[str] = None
+    self_supplied: Optional[bool] = None
+
+
+@api.patch("/sales/{sale_id}/items/{item_id}")
+async def sale_item_update(sale_id: str, item_id: str, payload: OrderItemPatch, user: dict = Depends(get_current_user)):
+    """Set an order line's type, vendor, agreed cost, HSN / SAC, or mark it supplied by our own team (a MAP finish from
+    our own materials). Vendor and cost are for cost viewers. A line already on a PO keeps its type, vendor and cost
+    (change the PO, or cancel it and raise again)."""
+    sale = await _sale_or_404(sale_id, user, "edit")
+    owned = tenancy.scope({"id": item_id, "sale_id": sale_id}, "sales_order_items", user)
+    item = await db.sales_order_items.find_one(owned, {"_id": 0})
+    if not item:
+        raise HTTPException(status_code=404, detail="Order line not found")
+    data = payload.model_dump(exclude_none=True)
+    if ("vendor_id" in data or "unit_cost" in data) and not _can_see_cost_prices(user):
+        raise HTTPException(status_code=403, detail="Vendor and cost are set by people who may see landing prices")
+    on_po = bool(item.get("purchase_order_id"))
+    if on_po and any(k in data for k in ("behavior", "vendor_id", "unit_cost", "self_supplied")):
+        raise HTTPException(status_code=409, detail=f"This line is on {item.get('po_no') or 'a purchase order'}: "
+                                                    "change it there, or cancel that PO and raise again")
+    patch = {}
+    if "behavior" in data:
+        try:
+            patch["behavior"] = ffl.clean_behavior(data["behavior"]) or item.get("behavior")
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    if "vendor_id" in data:
+        if data["vendor_id"] and not await db.vendors.find_one(
+                tenancy.scope({"id": data["vendor_id"]}, "vendors", user), {"_id": 1}):
+            raise HTTPException(status_code=400, detail="Selected vendor not found")
+        patch["vendor_id"] = data["vendor_id"]
+    if "unit_cost" in data:
+        if data["unit_cost"] < 0:
+            raise HTTPException(status_code=400, detail="Cost can't be negative")
+        patch["unit_cost"] = round(lc.money(data["unit_cost"]), 2)
+    for k in ("hsn", "sac"):
+        if k in data:
+            patch[k] = re.sub(r"\s", "", str(data[k] or ""))[:10]
+    if "self_supplied" in data:
+        patch["self_supplied"] = bool(data["self_supplied"])
+    if not patch:
+        return await sale_fulfilment(sale_id, user)
+    behavior = patch.get("behavior", item.get("behavior"))
+    if behavior == ffl.STOCKED and patch.get("self_supplied"):
+        raise HTTPException(status_code=400, detail="A stocked line comes from the shelf")
+    patch["updated_at"] = now_iso()
+    await db.sales_order_items.update_one(owned, {"$set": patch})
+    await record_activity("sale", sale_id, "update", user, before={k: item.get(k) for k in patch if k != "updated_at"},
+                          after={k: v for k, v in patch.items() if k != "updated_at"},
+                          note=f"Order line {item.get('description', '')[:60]}")
+    if ffl.procure_stage(sale.get("stage")) and ("vendor_id" in patch or "behavior" in patch):
+        await _order_fulfilment_kick(sale, user, "line-updated")
+    return await sale_fulfilment(sale_id, user)
+
+
+async def _release_order_items_for_po(po: dict, user: dict, why: str) -> None:
+    """A cancelled or deleted PO hands its order lines back (to be raised again); what was already received stays."""
+    rows = await db.sales_order_items.find(tenancy.scope({"purchase_order_id": po["id"]}, "sales_order_items", user),
+                                           {"_id": 0}).to_list(2000)
+    for it in rows:
+        if lc.money(it.get("received_qty")) > 0:
+            continue
+        await db.sales_order_items.update_one(
+            tenancy.scope({"id": it["id"]}, "sales_order_items", user),
+            {"$set": {"purchase_order_id": "", "po_no": "", "po_line_index": None, "ordered_qty": 0, "po_claim": "",
+                      "status": "", "updated_at": now_iso()}})
+    if rows:
+        sale = await db.sales.find_one(tenancy.scope({"id": rows[0]["sale_id"]}, "sales", user), {"_id": 0})
+        if sale:
+            await _refresh_order_fulfilment(sale, user)
+            await record_activity("sale", sale["id"], "purchase-orders", user,
+                                  note=f"{po.get('po_no', 'PO')} {why}: its lines can be raised again")
+
+
+# ── Goods receipt: actual cost, vendor invoice, margin variance, order roll-up ──
+async def _fulfilment_on_receipt(po: dict, received_now: list, vendor_invoice_no: str, user: dict) -> list:
+    """After goods are received on a PO raised for an order: each order line gets the received qty, the actual unit
+    cost (averaged over receipts), the vendor's invoice number and its margin variance; a line fully received is
+    ready for dispatch and the order's roll-up follows. `received_now`: [(line index, qty, actual unit cost)]."""
+    lines = po.get("line_items") or []
+    touched_sales = set()
+    out = []
+    for idx, qty, actual in received_now:
+        soi = str((lines[idx] if idx < len(lines) else {}).get("sales_order_item_id") or "")
+        if not soi:
+            continue
+        owned = tenancy.scope({"id": soi}, "sales_order_items", user)
+        it = await db.sales_order_items.find_one(owned, {"_id": 0})
+        if not it:
+            continue
+        unit = actual if actual > 0 else lc.money(lines[idx].get("rate"))
+        cost = ffl.weighted_cost(it.get("received_qty"), it.get("actual_unit_cost"), qty, unit)
+        patch = {"received_qty": round(lc.money(it.get("received_qty")) + qty, 3), "actual_unit_cost": cost,
+                 "updated_at": now_iso()}
+        upd = {"$set": patch}
+        if vendor_invoice_no:
+            upd["$addToSet"] = {"vendor_invoice_nos": vendor_invoice_no}
+        await db.sales_order_items.update_one(owned, upd)
+        it.update(patch)
+        it.update(ffl.margin_variance(it))
+        out.append({"sales_order_item_id": soi, "received_qty": patch["received_qty"], "actual_unit_cost": cost,
+                    "margin_variance": it.get("margin_variance")})
+        touched_sales.add(it["sale_id"])
+    for sid in touched_sales:
+        sale = await db.sales.find_one(tenancy.scope({"id": sid}, "sales", user), {"_id": 0})
+        if sale:
+            await _refresh_order_fulfilment(sale, user)
+    return out
+
+
+def _bill_lines(po: dict, received_now: list) -> list:
+    lines = po.get("line_items") or []
+    out = []
+    for idx, qty, actual in received_now:
+        ln = lines[idx] if idx < len(lines) else {}
+        rate = actual if actual > 0 else lc.money(ln.get("rate"))
+        out.append({"po_line_index": idx, "description": ln.get("description", ""), "qty": qty, "unit": ln.get("unit") or "",
+                    "rate": rate, "discount_pct": lc.money(ln.get("discount_pct")) if actual <= 0 else 0,
+                    "tax_pct": lc.money(ln.get("tax_pct")), "hsn": ln.get("hsn") or "", "sac": ln.get("sac") or "",
+                    "sales_order_item_id": ln.get("sales_order_item_id") or ""})
+    return out
+
+
+async def _record_vendor_bill(po: dict, received_now: list, vendor_invoice_no: str, bill_date: str, user: dict) -> dict | None:
+    """The vendor's purchase bill for what this receipt brought in (one per PO and vendor invoice number; a second
+    receipt on the same invoice adds to it). Its taxable value is split goods (HSN) / services (SAC) for Tally."""
+    if not vendor_invoice_no or not received_now:
+        return None
+    owned = tenancy.scope({"purchase_order_id": po["id"], "vendor_invoice_no": vendor_invoice_no}, "vendor_bills", user)
+    bill = await db.vendor_bills.find_one(owned, {"_id": 0})
+    new_lines = _bill_lines(po, received_now)
+    lines = (bill or {}).get("lines", []) + new_lines
+    totals = lc.po_totals(lines)
+    goods = round(sum(lc.po_line_amount(ln) for ln in lines if not ffl.is_service_line(ln)), 2)
+    fields = {"lines": lines, "subtotal": totals["subtotal"], "tax_total": totals["tax_total"],
+              "total": totals["grand_total"], "goods_value": goods, "services_value": round(totals["subtotal"] - goods, 2),
+              "updated_at": now_iso()}
+    if bill:
+        await db.vendor_bills.update_one(owned, {"$set": fields})
+        bill.update(fields)
+    else:
+        bill = {"id": new_id(), "created_at": now_iso(), "purchase_order_id": po["id"], "po_no": po.get("po_no", ""),
+                "vendor_id": po.get("vendor_id", ""), "vendor_name": po.get("vendor_name", ""),
+                "vendor_invoice_no": vendor_invoice_no, "date": bill_date or lc.today_iso(),
+                "sale_id": po.get("sale_id", ""), "project_id": po.get("project_id", ""),
+                "division": po.get("division", ""), "by_user": user.get("name", ""), **fields}
+        tenancy.stamp(bill, "vendor_bills", user)
+        try:
+            await db.vendor_bills.insert_one(dict(bill))
+        except DuplicateKeyError:
+            await db.vendor_bills.update_one(owned, {"$set": fields})
+        bill.pop("_id", None)
+    await _auto_queue_tally("purchase_bill", bill, user)
+    return bill
+
+
+@api.get("/purchase-orders/{po_id}/vendor-bills")
+async def purchase_order_vendor_bills(po_id: str, user: dict = Depends(get_current_user)):
+    await _require_permission("inventory", "view", user)
+    if not await db.purchase_orders.find_one(tenancy.scope({"id": po_id}, "purchase_orders", user), {"_id": 1}):
+        raise HTTPException(status_code=404, detail="Purchase order not found")
+    rows = await db.vendor_bills.find(tenancy.scope({"purchase_order_id": po_id}, "vendor_bills", user),
+                                      {"_id": 0, "tenant_id": 0}).sort("date", 1).to_list(200)
+    if not _can_see_vendor_names(user):
+        rows = [{k: v for k, v in r.items() if k != "vendor_name"} for r in rows]
+    return {"bills": rows}
+
+
+@api.post("/purchase-orders/{po_id}/grn")
+async def purchase_order_grn(po_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """recordGoodsReceiptNote: the same as Receive goods (POST /purchase-orders/{id}/receive), named for the GRN."""
+    return await purchase_order_receive(po_id, payload, user)
+
+
+# ── Vendor payments against a purchase order (advance / part / balance) ──
+VENDOR_PAYMENT_MODES = ("Bank", "UPI", "Cheque", "Cash", "Other")
+VENDOR_PAYMENT_KINDS = ("advance", "part", "balance")
+
+
+class VendorPoPaymentIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    amount: float
+    date: Optional[str] = ""
+    mode: str = "Bank"
+    kind: Optional[str] = ""             # advance / part / balance; "" = worked out
+    reference_no: Optional[str] = ""
+    wallet_id: Optional[str] = ""         # pay out of a CRM Cashbook wallet (its balance moves)
+    remarks: Optional[str] = ""
+    request_id: Optional[str] = ""        # the same id twice records once
+
+
+async def _po_paid(po_id: str, user: dict) -> dict:
+    """What has gone out against a PO: recorded vendor payments, plus Cashbook payments naming it that are not the
+    wallet side of a vendor payment (those would count twice)."""
+    vps = await db.vendor_payments.find(tenancy.scope({"purchase_order_id": po_id, "status": {"$ne": "Cancelled"}},
+                                                      "vendor_payments", user), {"_id": 0}).sort("date", 1).to_list(500)
+    cash = await db.cashbook_entries.find(tenancy.scope(
+        {"purchase_order_id": po_id, "type": "CASH_OUT", "status": "Approved", "vendor_payment_id": {"$in": ["", None]}},
+        "cashbook_entries", user), {"_id": 0, "amount": 1}).to_list(500)
+    paid_vp = round(sum(lc.money(v.get("amount")) for v in vps), 2)
+    paid_cash = round(sum(lc.money(c.get("amount")) for c in cash), 2)
+    return {"payments": vps, "paid_vendor_payments": paid_vp, "paid_cashbook": paid_cash, "paid": round(paid_vp + paid_cash, 2)}
+
+
+@api.get("/purchase-orders/{po_id}/vendor-payments")
+async def purchase_order_vendor_payments(po_id: str, user: dict = Depends(get_current_user)):
+    await _require_permission("cashbook", "view", user)
+    po = await db.purchase_orders.find_one(tenancy.scope({"id": po_id}, "purchase_orders", user), {"_id": 0})
+    if not po:
+        raise HTTPException(status_code=404, detail="Purchase order not found")
+    paid = await _po_paid(po_id, user)
+    value = lc.po_payable(po)
+    return {"po_id": po_id, "po_no": po.get("po_no", ""), "value": value, **paid, "balance": round(value - paid["paid"], 2)}
+
+
+@api.post("/purchase-orders/{po_id}/vendor-payments")
+async def purchase_order_vendor_payment_create(po_id: str, payload: VendorPoPaymentIn,
+                                               user: dict = Depends(get_current_user)):
+    """Record a payment to the vendor against this PO: an advance before the goods are in, part or balance after.
+    It can't take the PO past what is payable. Out of a CRM wallet it moves that wallet (not P&L: the PO is the cost).
+    Queued for Tally as a Payment voucher when the purchase ledgers are set."""
+    await _require_permission("cashbook", "create", user)
+    owned = tenancy.scope({"id": po_id}, "purchase_orders", user)
+    po = await db.purchase_orders.find_one(owned, {"_id": 0})
+    if not po:
+        raise HTTPException(status_code=404, detail="Purchase order not found")
+    if po.get("status") not in ("Issued", "Received"):
+        raise HTTPException(status_code=400, detail="Pay a vendor against an issued purchase order")
+    amount = round(lc.money(payload.amount), 2)
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Payment amount must be greater than zero")
+    mode = payload.mode if payload.mode in VENDOR_PAYMENT_MODES else "Other"
+    async with _tenant_turn(_MO_PAY_LOCKS, user):
+        if payload.request_id:
+            again = await db.vendor_payments.find_one(tenancy.scope({"request_id": payload.request_id}, "vendor_payments",
+                                                                    user), {"_id": 0, "tenant_id": 0})
+            if again:
+                return again
+        paid = await _po_paid(po_id, user)
+        balance = round(lc.po_payable(po) - paid["paid"], 2)
+        if amount > balance + 0.005:
+            raise HTTPException(status_code=400, detail=f"Only ₹{max(balance, 0):,.2f} is still payable on {po.get('po_no', 'this PO')}")
+        kind = str(payload.kind or "").lower()
+        if kind not in VENDOR_PAYMENT_KINDS:
+            kind = "advance" if po.get("status") != "Received" else ("balance" if amount >= balance - 0.005 else "part")
+        vp = {"id": new_id(), "created_at": now_iso(), "purchase_order_id": po_id, "po_no": po.get("po_no", ""),
+              "vendor_id": po.get("vendor_id", ""), "vendor_name": po.get("vendor_name", ""),
+              "sale_id": po.get("sale_id", ""), "project_id": po.get("project_id", ""), "division": po.get("division", ""),
+              "date": _canon_date(payload.date, "date") if payload.date else lc.today_iso(), "amount": amount,
+              "mode": mode, "kind": kind, "reference_no": str(payload.reference_no or "")[:80],
+              "remarks": str(payload.remarks or "")[:300], "status": "Recorded", "by_user": user.get("name", ""),
+              "request_id": str(payload.request_id or "")[:80], "wallet_id": "", "cashbook_entry_id": ""}
+        if payload.wallet_id:
+            book_owned = tenancy.scope({"id": payload.wallet_id}, "cashbooks", user)
+            book = await db.cashbooks.find_one(book_owned, {"_id": 0})
+            if not book or book.get("status") != "ACTIVE":
+                raise HTTPException(status_code=400, detail="Wallet not found or not active")
+            if book.get("tally_ledger"):
+                raise HTTPException(status_code=400, detail="That wallet follows Tally: record the payment in Tally")
+            entry = {"id": new_id(), "cashbook_id": payload.wallet_id, "type": "CASH_OUT", "status": "Approved",
+                     "amount": amount, "category": "Vendor payment", "created_at": now_iso(), "date": vp["date"],
+                     "entry_person": user.get("name", ""), "approved_by": user.get("name", ""), "approved_at": now_iso(),
+                     "remark": f"Vendor payment ({kind}) against {po.get('po_no', '')}",
+                     # The PO is the cost; this is paying for it (compute_project_pnl / Company P&L skip it).
+                     "pnl_exclude": True, "purchase_order_id": po_id, "vendor_payment_id": vp["id"],
+                     "vendor_id": po.get("vendor_id", ""), "project_id": po.get("project_id", ""),
+                     "sale_id": po.get("sale_id", "")}
+            tenancy.stamp(entry, "cashbook_entries", user)
+            await db.cashbook_entries.insert_one(dict(entry))
+            await db.cashbooks.update_one(book_owned, {"$inc": {"current_balance": -amount}})
+            vp.update(wallet_id=payload.wallet_id, cashbook_entry_id=entry["id"])
+        tenancy.stamp(vp, "vendor_payments", user)
+        await db.vendor_payments.insert_one(dict(vp))
+        vp.pop("_id", None)
+    await record_activity("purchase_order", po_id, "payment", user, after={"amount": amount, "kind": kind, "mode": mode},
+                          note=f"Vendor payment ({kind}) ₹{amount:,.2f}")
+    await _auto_queue_tally("vendor_payment", vp, user)
+    vp.pop("tenant_id", None)
+    return vp
+
+
+@api.post("/vendor-payments/{payment_id}/cancel")
+async def vendor_payment_cancel(payment_id: str, user: dict = Depends(get_current_user)):
+    """Cancel a vendor payment recorded by mistake: its wallet gets the money back. One already in Tally is cancelled
+    in Tally by the accountant (the CRM never deletes a voucher there)."""
+    await _require_permission("cashbook", "approve", user)
+    owned = tenancy.scope({"id": payment_id, "status": "Recorded"}, "vendor_payments", user)
+    vp = await db.vendor_payments.find_one(owned, {"_id": 0})
+    if not vp:
+        raise HTTPException(status_code=404, detail="No recorded vendor payment with that id")
+    res = await db.vendor_payments.update_one(owned, {"$set": {"status": "Cancelled", "cancelled_by": user.get("name", ""),
+                                                               "cancelled_at": now_iso()}})
+    if res.modified_count and vp.get("cashbook_entry_id"):
+        e_owned = tenancy.scope({"id": vp["cashbook_entry_id"], "status": "Approved"}, "cashbook_entries", user)
+        if (await db.cashbook_entries.update_one(e_owned, {"$set": {"status": "Cancelled"}})).modified_count:
+            await db.cashbooks.update_one(tenancy.scope({"id": vp["wallet_id"]}, "cashbooks", user),
+                                          {"$inc": {"current_balance": lc.money(vp.get("amount"))}})
+    await record_activity("purchase_order", vp["purchase_order_id"], "payment-cancelled", user,
+                          note=f"Vendor payment ₹{lc.money(vp.get('amount')):,.2f} cancelled")
+    return {"ok": True, "in_tally": (vp.get("tally_push") or {}).get("status") == "sent"}
+
+
+# ── Vendor bills and payments → Tally (purchase / payment vouchers through the existing outbox) ──
+async def _vendor_party(vendor_id: str, fallback: str, user: dict) -> str:
+    v = await db.vendors.find_one(tenancy.scope({"id": vendor_id}, "vendors", user),
+                                  {"_id": 0, "name": 1, "tally_ledger_name": 1}) if vendor_id else None
+    return str((v or {}).get("tally_ledger_name") or (v or {}).get("name") or fallback or "").strip()
+
+
+async def _queue_purchase_bill(bill: dict, user: dict, mapping: dict, company: str) -> dict:
+    party = await _vendor_party(bill.get("vendor_id", ""), bill.get("vendor_name", ""), user)
+    try:
+        sent = await _outbox_last(user, "purchase_bill", bill["id"], "sent")
+        xml = tally.build_purchase_bill_xml(bill, party, mapping, company, alter=bool(sent))
+    except ValueError as e:
+        return {"status": "skipped", "reason": str(e)}
+    status = await _outbox_put(user, kind="purchase_bill", source_id=bill["id"], ref=bill.get("vendor_invoice_no", ""),
+                               xml=xml, payload={k: bill.get(k) for k in ("vendor_invoice_no", "date", "lines", "total")},
+                               voucher_date=bill.get("date", ""))
+    return {"status": status}
+
+
+async def _queue_vendor_payment(vp: dict, user: dict, mapping: dict, company: str) -> dict:
+    if vp.get("status") == "Cancelled":
+        return {"status": "skipped", "reason": "cancelled"}
+    party = await _vendor_party(vp.get("vendor_id", ""), vp.get("vendor_name", ""), user)
+    bill = await db.vendor_bills.find_one(tenancy.scope({"purchase_order_id": vp.get("purchase_order_id")}, "vendor_bills",
+                                                        user), {"_id": 0, "vendor_invoice_no": 1}, sort=[("date", 1)])
+    try:
+        sent = await _outbox_last(user, "vendor_payment", vp["id"], "sent")
+        xml = tally.build_vendor_payment_xml(vp, party, mapping, company,
+                                             bill_ref=(bill or {}).get("vendor_invoice_no", ""), alter=bool(sent))
+    except ValueError as e:
+        return {"status": "skipped", "reason": str(e)}
+    status = await _outbox_put(user, kind="vendor_payment", source_id=vp["id"], ref=vp.get("po_no", ""), xml=xml,
+                               payload={k: vp.get(k) for k in ("date", "amount", "mode", "kind", "reference_no")},
+                               voucher_date=vp.get("date", ""))
+    return {"status": status}
+
+
+async def _auto_queue_tally(kind: str, record: dict, user: dict) -> None:
+    """A confirmed vendor bill (goods received with the vendor's invoice no) or vendor payment goes to the Tally outbox
+    at once when the company has set its purchase ledgers; otherwise it waits for Queue on Finance → Tally. Never
+    fails the receipt or payment that called it."""
+    try:
+        mapping = await _tally_mapping(user)
+        if not mapping or not tally.purchase_mapping_ready(mapping):
+            return
+        company = (await _tally_connection(user))["company"]
+        fn = _queue_purchase_bill if kind == "purchase_bill" else _queue_vendor_payment
+        await fn(record, user, mapping, company)
+    except Exception as e:
+        logger.warning("Tally %s not queued: %s", kind, e)
+
+
+async def _po_fulfilment_after_write(po: dict, user: dict) -> None:
+    if po.get("status") == "Cancelled":
+        await _release_order_items_for_po(po, user, "cancelled")
+
+
 INTEGRITY_INDEXES = (
     ("leads", "visitor_id", "A walk-in makes one lead"),
     ("sales", "quote_id", "A quotation becomes one sales order"),
     ("invoices", "tally_guid", "A Tally sales voucher is one invoice"),
     ("payments", "tally_row_key", "A Tally receipt is one payment"),
     ("quotes", "primary_lead_id", "A lead has one primary quotation"),
+    # Hybrid fulfilment (docs/HYBRID_FULFILMENT.md): a claim raises one PO; one open "raise POs" event per order.
+    ("purchase_orders", "auto_key", "One claim of order lines makes one vendor PO"),
+    ("fulfilment_outbox", "open_key", "One open \"raise vendor POs\" event per order"),
 )
 
 
@@ -30431,6 +31394,18 @@ async def startup():
     except Exception as e:
         logger.warning(f"Search indexes not created: {e}")
     try:
+        # Hybrid fulfilment (docs/HYBRID_FULFILMENT.md): one row per order line; one bill per PO and vendor invoice.
+        await asyncio.gather(
+            db.sales_order_items.create_index([("tenant_id", 1), ("sale_id", 1), ("line_id", 1)], unique=True,
+                                              name="uniq_tenant_sale_line"),
+            db.sales_order_items.create_index([("tenant_id", 1), ("purchase_order_id", 1)]),
+            db.vendor_bills.create_index([("tenant_id", 1), ("purchase_order_id", 1), ("vendor_invoice_no", 1)],
+                                         unique=True, name="uniq_tenant_po_vendor_invoice"),
+            db.vendor_payments.create_index([("tenant_id", 1), ("purchase_order_id", 1)]),
+            db.fulfilment_outbox.create_index([("tenant_id", 1), ("sale_id", 1), ("created_at", -1)]))
+    except Exception as e:
+        logger.warning(f"Hybrid fulfilment indexes not created: {e}")
+    try:
         # One counter per company and series: two first saves can't make two (server._next_quote_no).
         await db.record_counters.create_index([("tenant_id", 1), ("key", 1)], unique=True)
     except Exception as e:
@@ -30506,6 +31481,7 @@ async def startup():
         # Contacts on every record: existing leads / quotations / orders / projects linked once (in the background).
         asyncio.create_task(contact_lookups_startup())
         asyncio.create_task(_warm_thumbnails())
+        asyncio.create_task(fulfilment_outbox_sweep())     # vendor POs left half-raised by a restart
         # In the background: on a database that has them already this is a quick check, and the first time (when
         # they are really built) nobody's first page waits for it.
         asyncio.create_task(ensure_indexes())

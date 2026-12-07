@@ -1,0 +1,4 @@
+-- 004 Hybrid fulfilment seed notes
+-- Nothing to seed. Existing quotation and order lines keep working without a value in `behavior`: the default is
+-- worked out when they are read (backend/fulfilment.py default_behavior). Vendor bills and payments go to Tally only
+-- once the purchase ledger and input CGST / SGST / IGST ledgers are named on Finance → Tally → Ledger mapping.

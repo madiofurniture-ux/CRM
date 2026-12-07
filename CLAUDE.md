@@ -436,6 +436,13 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   types fabric / leather / finish (MAP: size, finish, colour, substrate, approval for a lead / customer / project), copies, lend / Returned /
   Kept / Lost; Samples related list on lead / architect / project pages (`components/samples/sampleKit.jsx`). View + lend: Stock or Quotations
   view grant; add / edit / delete: Stock grant.
+- Hybrid quotations + automatic vendor POs (`docs/HYBRID_FULFILMENT.md`, `backend/fulfilment.py`, "Hybrid fulfilment" block of server.py):
+  quote / order lines carry `behavior` stocked_furniture | catalog_specification | custom_requisition (blank = default by line:
+  stock code → stocked, D&W / MAP → spec, else custom); quote line `vendor_id` is a cost field. Order lines = `sales_order_items`
+  (status, roll-up `sales.fulfilment_status`); confirmation / `POST /sales/{id}/generate-pos` raises one Draft PO per vendor via
+  `fulfilment_outbox` (unique `open_key`, line `po_claim`, PO `auto_key`), PO lines carry `sales_order_item_id`; GRN takes
+  `vendor_invoice_no` + `actual_unit_cost` (margin variance, `vendor_bills`); `vendor_payments` per PO; Tally kinds
+  `purchase_bill` / `vendor_payment` (HSN / SAC apart). SQL-shaped contract `db/migrations/004_hybrid_fulfilment.sql`.
 - Reorder levels (`docs/STOCK_REORDER.md`): items carry `reorder_level` / `reorder_qty` (None = not watched); low = on hand −
   order reservations ≤ level (`lc.low_stock`, `GET /inventory/low-stock`); Inventory "Low stock" filter + "Reorder N".
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a
