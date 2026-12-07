@@ -173,7 +173,11 @@ export default function QuoteWorkspace() {
       load();
     }, 700);
   };
-  const removeLine = async (lid) => { await api.delete(`/quote-lines/${lid}`); load(); };
+  const removeLine = async (lid) => {
+    try { await api.delete(`/quote-lines/${lid}`); toast.success("Line removed"); }
+    catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't remove that line"); }
+    load();
+  };
   // Groups in order of first appearance, as the quotation prints them.
   const lineGroups = [];
   for (const l of ws.lines) {

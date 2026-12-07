@@ -1187,6 +1187,14 @@ async def _require_permission(module: str, action: str, user: dict) -> list:
     return roles
 
 
+async def _require_any_action(module: str, actions: tuple, user: dict) -> list:
+    """Like _require_permission, but any one of `actions` is enough (refused with the first one's name)."""
+    roles = await _roles_for(user)
+    if not any(perm.can(user, roles, module, a) for a in actions):
+        raise HTTPException(status_code=403, detail=f"Not permitted: {actions[0]} {module}")
+    return roles
+
+
 # Modules whose unassigned records are the team's shared pool: an "own" / "team" Role also sees (and can pick up)
 # records nobody has been given yet, as projects do (`_projects_scoped`). Without it, leads loaded from MADIO's
 # sheets (which name no salesperson) were invisible to every Sales account, and so were leads a shared division
@@ -1550,7 +1558,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
               normalize=None, redact=None, mask=None, personal: bool = False,
               list_filters: tuple = (), entity: str = None, after_delete=None,
               admin_writes: bool = False, write_module: str = None, delete_guard=None, after_update=None,
-              lean_list=None):
+              lean_list=None, delete_actions: tuple = ("delete",)):
     """`after_write`, when given, runs after a successful create/update with the
     saved document and the acting user — for side effects that must stay in
     lockstep with this collection's own writes (e.g. leads syncing a
@@ -1630,6 +1638,12 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
     `module`/`owner_field` already passed, so it layers on top rather than
     replacing them; it always sees `existing` (fetched regardless of the
     other flags that would otherwise decide that).
+
+    `delete_actions` — the module grants any one of which lets a person delete
+    (default: the delete grant only). A child row edited as part of its parent
+    (a quotation's line items) passes ("delete", "create", "edit"): removing a
+    row is part of writing the quotation, as in Salesforce, where editing a
+    Quote edits its Quote Line Items (docs/QUOTATIONS.md "Removing line items").
     """
     async def _check_writer(user: dict, action: str) -> None:
         if admin_writes and user.get("role") != "admin":
@@ -1793,7 +1807,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
         if personal and not can_see_personal(existing, user, collection):
             raise HTTPException(status_code=404, detail="Not found")
         if module:
-            roles = await _require_permission(module, "delete", user)
+            roles = await _require_any_action(module, delete_actions, user)
             owners = await _scope_owners(user, roles, module)
             if owners is not None and owner_field and existing.get(owner_field) not in owners:
                 raise HTTPException(status_code=404, detail="Not found")
@@ -18326,7 +18340,8 @@ async def _quote_line_delete_guard(existing: dict, user: dict) -> None:
 
 make_crud(api, "quote-lines", "quote_lines", QuoteLineCreate, QuoteLine, normalize=normalize_quote_line,
           redact=_redact_quote_line, after_write=_quote_line_after_write, after_delete=_quote_line_after_delete,
-          module="quotes", delete_guard=_quote_line_delete_guard, after_update=_quote_line_price_log)
+          module="quotes", delete_guard=_quote_line_delete_guard, after_update=_quote_line_price_log,
+          delete_actions=("delete", "create", "edit"))     # removing a row is editing the quotation
 make_crud(api, "dw-openings", "dw_openings", DWOpeningCreate, DWOpening, module="quotes")
 make_crud(api, "commission-rules", "commission_rules", CommissionRuleCreate, CommissionRule, module="commissions")
 async def normalize_customer(doc: dict, existing: dict | None, user: dict) -> None:
