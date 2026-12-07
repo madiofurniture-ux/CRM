@@ -26,7 +26,7 @@ import useTableSort from "@/hooks/useTableSort";
 import ColumnFilters from "@/components/ColumnFilters";
 import ProductPicker, { StockSplit, rateFromMrp } from "@/components/ProductPicker";
 import PicklistSelect from "@/components/PicklistSelect";
-import useStockCheck, { toOrderNames } from "@/lib/useStockCheck";
+import useStockCheck, { isSpecDivision, toOrderNames } from "@/lib/useStockCheck";
 import ProductGallery from "@/components/ProductGallery";
 import useColumnFilters from "@/hooks/useColumnFilters";
 import { useWhyLost } from "@/components/LostReasonDialog";
@@ -57,7 +57,7 @@ const COLUMNS = [
 // Heading clicks: dates and amounts start newest / biggest first.
 const QUOTE_SORT = { quote_no: { first: "desc" }, date: { first: "desc" }, value: { first: "desc", get: quoteAmount } };
 
-const showFormLines = (form) => (form?.line_items || []).map((it) => ({ sku: it.sku || "", qty: it.qty }));
+const showFormLines = (form) => (form?.line_items || []).map((it) => ({ sku: it.sku || "", qty: it.qty, behavior: it.behavior || "" }));
 
 export default function Quotes() {
   const qwf = useWorkflow("quote", DEFAULT_STAGES);
@@ -125,7 +125,8 @@ export default function Quotes() {
   };
 
   const [form, setForm] = useState(empty);
-  const stockSplit = useStockCheck(showFormLines(form));
+  const stockSplit = useStockCheck(showFormLines(form), form.division);
+  const specQuote = isSpecDivision(form.division);
 
   const loadData = async () => {
     setLoading(true);
@@ -643,7 +644,7 @@ export default function Quotes() {
                             </button>
                           </div>
                         )}
-                        {stockSplit[idx] && <div className="mt-1"><StockSplit split={stockSplit[idx]} testId={`quote-line-${idx}-stock`} /></div>}
+                        {(stockSplit[idx] || (specQuote && item.sku && !item.behavior)) && <div className="mt-1"><StockSplit option={!stockSplit[idx]} split={stockSplit[idx]} testId={`quote-line-${idx}-stock`} /></div>}
                         <input
                           type="text"
                           placeholder="Item description"

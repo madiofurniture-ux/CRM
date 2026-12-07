@@ -476,11 +476,14 @@ Rules:
 - **Available** = on hand − what confirmed orders hold (reservations). Open quotations hold nothing.
 - The same item on several lines (another room, picked twice) shares its stock, in line order.
 - Made-to-order (Virtual Catalogue) and typed-by-hand lines are not checked.
+- MAP and D&W quotations are specifications (finishes, openings; `docs/HYBRID_FULFILMENT.md`): their lines are
+  not checked even when the code is a stock item, and show "Available option" instead of "Not in stock · N to
+  order". A line given the type `stocked_furniture` is checked; one given `custom_requisition` is not.
 - The quotation always saves. A message afterwards names the lines partly to order ("tell the customer these are
   made to order").
 - Nothing changes on the PDF or the totals, and nothing is reserved until the quotation becomes an order.
 
-Code: `lc.stock_split` (pure), `POST /quotes/stock-check` (`{lines: [{sku, qty}]}` → per line
+Code: `lc.stock_split` (pure), `POST /quotes/stock-check` (`{division?, lines: [{sku, qty, behavior?}]}` → per line
 `{available, on_hand, from_stock, to_order}` or null), `lib/useStockCheck.js`, `StockSplit` in
 `components/ProductPicker.jsx`. Tests: `tests/test_quote_stock.py`.
 

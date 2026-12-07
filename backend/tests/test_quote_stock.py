@@ -55,3 +55,33 @@ def test_stock_check_route(monkeypatch):
     other = c.post("/api/quotes/stock-check", headers=OTHER, json={"lines": [{"sku": "CH-1", "qty": 3}, {"sku": "TB-1", "qty": 1}]}).json()
     assert other["lines"][0]["available"] == 50 and other["lines"][1] is None
     assert c.post("/api/quotes/stock-check", json={"lines": []}).status_code in (401, 403)
+
+
+def test_stock_check_skips_specification_lines(monkeypatch):
+    """MAP finishes and D&W openings are specifications: never "Not in stock · N to order" on a quotation, even when
+    their code is a stock item (docs/HYBRID_FULFILMENT.md). A line typed as stocked is still checked."""
+    db = AsyncMongoMockClient()["quote_stock_spec"]
+    monkeypatch.setattr(server, "db", db)
+    monkeypatch.setattr(server.app.state, "db", db)
+
+    async def seed():
+        await db.users.insert_one({"id": "a1", "tenant_id": T, "username": "boss", "name": "Boss", "role": "admin"})
+        await db.inventory.insert_many([
+            {"id": "i1", "tenant_id": T, "sku": "MAP-004", "name": "Texture plaster", "qty": 0},
+            {"id": "i2", "tenant_id": T, "sku": "CH-1", "name": "Teak Chair", "qty": 1}])
+    asyncio.run(seed())
+    c = TestClient(server.app)
+    lines = [{"sku": "MAP-004", "qty": 135}, {"sku": "CH-1", "qty": 3}]
+    for division in ("MAP", "D&W", "Doors & Windows"):
+        body = c.post("/api/quotes/stock-check", headers=ADMIN, json={"lines": lines, "division": division}).json()
+        assert body["lines"] == [None, None] and body["to_order"] == 0, division
+    body = c.post("/api/quotes/stock-check", headers=ADMIN,
+                  json={"division": "MAP", "lines": [{"sku": "MAP-004", "qty": 135, "behavior": "stocked_furniture"},
+                                                     {"sku": "CH-1", "qty": 3, "behavior": "nonsense"}]}).json()
+    assert body["lines"][0]["to_order"] == 135 and body["lines"][1] is None
+    # Furniture (or no division sent, as older screens do) is checked as before; a line bought for the order is not.
+    body = c.post("/api/quotes/stock-check", headers=ADMIN,
+                  json={"division": "Furniture", "lines": [{"sku": "CH-1", "qty": 3},
+                                                           {"sku": "CH-1", "qty": 3, "behavior": "custom_requisition"}]}).json()
+    assert body["lines"][0]["to_order"] == 2 and body["lines"][1] is None
+    assert c.post("/api/quotes/stock-check", headers=ADMIN, json={"lines": lines}).json()["to_order"] == 2
