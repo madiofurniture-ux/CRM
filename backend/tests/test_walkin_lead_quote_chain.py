@@ -153,3 +153,15 @@ def test_double_tap_on_make_lead_makes_one_lead(ctx, monkeypatch):
     a, b = asyncio.run(both())
     assert a["id"] == b["id"]
     assert asyncio.run(db.leads.count_documents({"visitor_id": v["id"]})) == 1
+
+
+def test_walk_in_links_leave_out_hidden_records(ctx):
+    """An admin's hidden records stay hidden here too (fy_query, as on the list routes)."""
+    c, db = ctx
+    v = walk_in(c, ADMIN)
+    lead = c.post(f"/api/convert/visitor-to-lead/{v['id']}", headers=ADMIN).json()
+    quote = c.post(f"/api/convert/lead-to-quote/{lead['id']}", headers=ADMIN).json()
+    asyncio.run(db.quotes.update_one({"id": quote["id"]}, {"$set": {"hidden": True}}))
+    assert c.get("/api/visitor-links", headers=REP).json()[v["id"]]["quotes"] == []
+    asyncio.run(db.visitors.update_one({"id": v["id"]}, {"$set": {"hidden": True}}))
+    assert v["id"] not in c.get("/api/visitor-links", headers=REP).json()

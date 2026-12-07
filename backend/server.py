@@ -23106,14 +23106,15 @@ async def visitor_links(user: dict = Depends(get_current_user)):
     that lead's quotations, {visitor_id: {lead: {id, name, stage} | None, quotes: [{id, quote_no, status, grand_total}]}}.
     A lead or quotation outside the person's own scope / divisions is left out (the walk-in still reads "Lead")."""
     roles = await _require_permission("visitors", "view", user)
-    visitors = await db.visitors.find(tenancy.scope({}, "visitors", user), {"_id": 0, "id": 1, "converted_lead_id": 1}).to_list(20000)
+    # fy_query: tenant scope plus the admin's visibility rules (hidden years, hidden records), as on the list routes.
+    visitors = await db.visitors.find(await fy_query("visitors", user=user), {"_id": 0, "id": 1, "converted_lead_id": 1}).to_list(20000)
     vids = [v["id"] for v in visitors if v.get("id")]
     lead_of = {v["id"]: v["converted_lead_id"] for v in visitors if v.get("converted_lead_id")}
     out = {vid: {"lead_id": lid, "lead": None, "quotes": []} for vid, lid in lead_of.items()}
     if not perm.can(user, roles, "leads", "view"):
         return out
     q = {"$or": [{"id": {"$in": list(set(lead_of.values()))}}, {"visitor_id": {"$in": vids}}]}
-    leads = await db.leads.find(await _in_scope(tenancy.scope(q, "leads", user), user, roles, "leads", "assigned_to"),
+    leads = await db.leads.find(await _in_scope(await fy_query("leads", q, user=user), user, roles, "leads", "assigned_to"),
                                 {"_id": 0, "id": 1, "name": 1, "stage": 1, "visitor_id": 1}).to_list(20000)
     by_id = {l["id"]: l for l in leads}
     for l in leads:                     # older conversions only carry lead.visitor_id
@@ -23122,7 +23123,7 @@ async def visitor_links(user: dict = Depends(get_current_user)):
             out[l["visitor_id"]] = {"lead_id": l["id"], "lead": None, "quotes": []}
     quotes_by_lead = {}
     if by_id and perm.can(user, roles, "quotes", "view"):
-        qq = await _in_scope(tenancy.scope({"lead_id": {"$in": list(by_id)}}, "quotes", user), user, roles, "quotes", "by_user")
+        qq = await _in_scope(await fy_query("quotes", {"lead_id": {"$in": list(by_id)}}, user=user), user, roles, "quotes", "by_user")
         async for x in db.quotes.find(qq, {"_id": 0, "id": 1, "quote_no": 1, "status": 1, "stage": 1, "grand_total": 1,
                                            "lead_id": 1, "created_at": 1}).sort("created_at", 1):
             quotes_by_lead.setdefault(x["lead_id"], []).append(
