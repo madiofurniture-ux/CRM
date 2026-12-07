@@ -20,6 +20,20 @@
 When the walk-in joins a lead that already exists (same visitor or same phone), `blank_fills` fills only the fields that
 lead has empty and sets its `visitor_id` if it has none. Nothing a person typed is ever overwritten.
 
+## The chain: walk-in → lead → quotation
+Every walk-in points at its lead (`visitors.converted_lead_id`, and the lead's `visitor_id`), every quotation at its lead
+(`quotes.lead_id`), and all three carry the same `customer_id` (`tests/test_walkin_lead_quote_chain.py`).
+
+- **Who may make the lead:** walk-ins **view** + leads **create** (the walk-in's own division still applies, `_division_ok`).
+  It used to ask for walk-ins *edit*, which the sales Roles opened by "Open up sales access" didn't have, so Make lead failed
+  for the sales team with a bare "Couldn't convert" (fixed 2026-12-07). The screen now shows the server's reason.
+- **Walk-ins list:** a "Lead & quotations" column. A converted walk-in shows its lead (stage, opens `/leads/:id`) and each of
+  that lead's quotations (number · stage, opens `/quotes/:id`); one not converted shows a labelled **Make lead** button.
+  Data: `GET /visitor-links` ({visitor_id: {lead_id, lead, quotes}}; the lead and quotations only within the person's own
+  scope / divisions; a login without Leads view gets the id only and sees "Lead").
+- **Log Visitor:** **Save & make lead** saves the walk-in and goes straight to its lead page (Create quotation is there).
+  The walk-in's name opens it for editing.
+
 ## Reference picker
 A lead's Reference is text (`reference`, still required) plus an optional link: `reference_type` architect / customer /
 staff / contact / partner and `reference_id` (the record's id; a partner is a name only). Screens: `components/ReferencePicker.jsx`

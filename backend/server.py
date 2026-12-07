@@ -22996,12 +22996,33 @@ def _safe_date(value) -> str:
         return ""
 
 
+_VISITOR_LEAD_LOCKS: dict = {}     # company -> [lock, requests holding or waiting for it]
+
+
 @api.post("/convert/visitor-to-lead/{visitor_id}")
 async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user)):
+    """Make lead takes turns within a company: "is there a lead for this walk-in / number?" and "make one" are separate
+    round trips, so a double tap (or a phone retrying) used to pass the check twice and make two leads. Inside the turn
+    the second request finds the first one's lead and returns it (same pattern as `_ORDER_LOCKS`)."""
+    key = tenancy.tenant_of(user) or "__no_tenant__"
+    entry = _VISITOR_LEAD_LOCKS.setdefault(key, [asyncio.Lock(), 0])
+    entry[1] += 1
+    try:
+        async with entry[0]:
+            return await _visitor_to_lead(visitor_id, user)
+    finally:
+        entry[1] -= 1
+        if entry[1] == 0:
+            _VISITOR_LEAD_LOCKS.pop(key, None)
+
+
+async def _visitor_to_lead(visitor_id: str, user: dict):
     """Idempotent on visitor_id (a retry adopts the same Lead). A walk-in whose number already has an OPEN lead joins
     it (the same deal, reached another way; new divisions are added to it); a returning customer whose leads are all
     closed gets a new lead for the same customer (docs/MULTIPLE_LEADS.md)."""
-    roles = await _require_permission("visitors", "edit", user)  # the visitor is marked Qualified
+    # Making a lead needs walk-ins VIEW (not edit) + leads create: the walk-in is only marked Qualified and linked,
+    # and the sales Roles opened by "Open up sales access" log and convert walk-ins (docs/VISITOR_TO_LEAD.md).
+    roles = await _require_permission("visitors", "view", user)
     await _require_permission("leads", "create", user)
     visitor = await db.visitors.find_one(tenancy.scope({"id": visitor_id}, "visitors", user), {"_id": 0})
     if not visitor or not _division_ok(visitor, user, roles, "visitors"):
@@ -23077,6 +23098,43 @@ async def visitor_to_lead(visitor_id: str, user: dict = Depends(get_current_user
     await run_stage_automation("visitors", visitor.get("stage"), {**visitor, "stage": "Qualified"}, user)
     await run_stage_automation("leads", None, lead, user, created=True)
     return lead
+
+
+@api.get("/visitor-links")
+async def visitor_links(user: dict = Depends(get_current_user)):
+    """The walk-ins list's lineage column (docs/VISITOR_TO_LEAD.md "The chain"): for each converted walk-in, its lead and
+    that lead's quotations, {visitor_id: {lead: {id, name, stage} | None, quotes: [{id, quote_no, status, grand_total}]}}.
+    A lead or quotation outside the person's own scope / divisions is left out (the walk-in still reads "Lead")."""
+    roles = await _require_permission("visitors", "view", user)
+    # fy_query: tenant scope plus the admin's visibility rules (hidden years, hidden records), as on the list routes.
+    visitors = await db.visitors.find(await fy_query("visitors", user=user), {"_id": 0, "id": 1, "converted_lead_id": 1}).to_list(20000)
+    vids = [v["id"] for v in visitors if v.get("id")]
+    lead_of = {v["id"]: v["converted_lead_id"] for v in visitors if v.get("converted_lead_id")}
+    out = {vid: {"lead_id": lid, "lead": None, "quotes": []} for vid, lid in lead_of.items()}
+    if not perm.can(user, roles, "leads", "view"):
+        return out
+    q = {"$or": [{"id": {"$in": list(set(lead_of.values()))}}, {"visitor_id": {"$in": vids}}]}
+    leads = await db.leads.find(await _in_scope(await fy_query("leads", q, user=user), user, roles, "leads", "assigned_to"),
+                                {"_id": 0, "id": 1, "name": 1, "stage": 1, "visitor_id": 1}).to_list(20000)
+    by_id = {l["id"]: l for l in leads}
+    for l in leads:                     # older conversions only carry lead.visitor_id
+        if l.get("visitor_id") and l["visitor_id"] not in lead_of:
+            lead_of[l["visitor_id"]] = l["id"]
+            out[l["visitor_id"]] = {"lead_id": l["id"], "lead": None, "quotes": []}
+    quotes_by_lead = {}
+    if by_id and perm.can(user, roles, "quotes", "view"):
+        qq = await _in_scope(await fy_query("quotes", {"lead_id": {"$in": list(by_id)}}, user=user), user, roles, "quotes", "by_user")
+        async for x in db.quotes.find(qq, {"_id": 0, "id": 1, "quote_no": 1, "status": 1, "stage": 1, "grand_total": 1,
+                                           "lead_id": 1, "created_at": 1}).sort("created_at", 1):
+            quotes_by_lead.setdefault(x["lead_id"], []).append(
+                {"id": x["id"], "quote_no": x.get("quote_no", ""), "stage": x.get("stage") or x.get("status") or "",
+                 "grand_total": x.get("grand_total") or 0})
+    for vid, lid in lead_of.items():
+        l = by_id.get(lid)
+        if l:
+            out[vid]["lead"] = {"id": l["id"], "name": l.get("name", ""), "stage": l.get("stage", "")}
+            out[vid]["quotes"] = quotes_by_lead.get(lid, [])
+    return out
 
 
 @api.post("/convert/lead-to-quote/{lead_id}")
@@ -28053,6 +28111,36 @@ async def grant_sales_manager_convert_quotes() -> dict:
     return out
 
 
+SALES_WALKIN_EDIT_RUN = "sales-walkin-edit-1"
+
+
+async def grant_sales_walkin_edit() -> dict:
+    """Once per company: sales Roles that can see and log walk-ins (from "Open up sales access") may also edit them, so the
+    team can finish a walk-in's details after the first save (docs/ROLE_ACCESS.md). Only sales Roles, never a permission
+    set; remembered per company, so an administrator who later unticks it keeps it unticked."""
+    out = {}
+    tids = sorted({r.get("tenant_id") async for r in db.roles.find({}, {"_id": 0, "tenant_id": 1}) if r.get("tenant_id")})  # tenant-safe: ids only
+    for tid in tids:
+        if await db.go_live_picture_runs.find_one({"tenant_id": tid, "run_key": SALES_WALKIN_EDIT_RUN}):
+            continue
+        granted = []
+        async for r in db.roles.find({"tenant_id": tid}, {"_id": 0, "id": 1, "name": 1, "kind": 1, "permissions": 1}):
+            if perm.kind_of(r) == perm.SET_KIND or not role_access.is_sales_role(r.get("name")):
+                continue
+            perms = list(r.get("permissions") or [])
+            row = next((p for p in perms if p.get("module") == "visitors"), None)
+            if not row or not row.get("view") or not row.get("create") or row.get("edit"):
+                continue
+            row["edit"] = True
+            await db.roles.update_one({"tenant_id": tid, "id": r["id"]}, {"$set": {"permissions": perms}})
+            granted.append(r.get("name"))
+        await db.go_live_picture_runs.insert_one({"id": new_id(), "tenant_id": tid, "run_key": SALES_WALKIN_EDIT_RUN,
+                                                  "at": now_iso(), "result": {"granted": granted}})
+        tenant_cache.drop(tid, "roles")
+        out[tid] = granted
+    return out
+
+
 PARTNER_SET_RUN = "partner-analytics-set-1"
 PARTNER_SET_NAME = "Partner analytics"
 
@@ -29996,6 +30084,12 @@ async def startup():
             logger.info("Convert quotations to sales given to: %s", granted)
     except Exception as e:  # never take the server down over this
         logger.warning(f"Sales Manager convert access not given: {e}")
+    try:
+        granted = await grant_sales_walkin_edit()
+        if granted:
+            logger.info("Walk-in edit given to sales Roles: %s", granted)
+    except Exception as e:  # never take the server down over this
+        logger.warning(f"Walk-in edit for sales Roles not given: {e}")
     try:
         await seed_partner_analytics_set()
     except Exception as e:  # never take the server down over this
