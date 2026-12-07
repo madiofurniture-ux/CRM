@@ -55,6 +55,14 @@ Used by `relations.customer_by_phone` (a new walk-in / lead / quotation links th
 Prospect card), `_open_leads_by_phone`, `_leads_for_quote`, `_customer_match`, the lead phone check, duplicates, the
 activity timeline and the order-paid customer upsert. The screens' list searches use `lib/phone.js` `phoneMatches`.
 
+Search boxes drop the country code (2026-12-07, "+91 85199 81203" didn't find an architect stored as 8519981203):
+`lifecycle.search_digits` / `phone_search_regex` (frontend `searchDigits` / `matchesSearch`) keep the last ten digits
+of a full number and take "+91" / "0091" off a part ("+91 85199" → 85199), so a number saved without its code is found.
+Used by the header search, Contacts list (`phone_key` and `phone`), the Reference / architect picker
+(`/leads/reference-options`, now by number too), project search, the Virtual Catalogue shortlist, and every list
+screen's own search box (Architects now searches phone, Quotes, Sales, Invoices, Projects, Calls, Service, Delivery
+Challans, Going cold, Vendors, WhatsApp lead link, `SearchSelect` pickers).
+
 `GET /customers/search` (Search Existing Customer on Log Visitor / New Lead, the quotation customer picker) also finds
 a customer through the records that carry the number and point at them (contact card, lead, walk-in, quotation:
 `matched_by`), and with `people=1` lists someone on a lead / walk-in / contact / quotation with no customer card yet

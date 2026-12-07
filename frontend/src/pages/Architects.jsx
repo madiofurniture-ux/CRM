@@ -5,7 +5,7 @@ import SectionTabs from "@/components/SectionTabs";
 import SearchSelect from "@/components/SearchSelect";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
-import { validatePhoneForCountry, displayPhone } from "@/lib/phone";
+import { validatePhoneForCountry, displayPhone, matchesSearch } from "@/lib/phone";
 import PhoneField from "@/components/PhoneField";
 import { Phone, MapPin, Building, X, Pencil, Trash2, CalendarPlus } from "lucide-react";
 import { toast } from "sonner";
@@ -47,7 +47,7 @@ export default function Architects() {
     const q = search.toLowerCase();
     return rows.filter((r) =>
       (fType === "All" || r.type === fType) &&
-      (!q || (r.name || "").toLowerCase().includes(q) || (r.firm || "").toLowerCase().includes(q) || (r.location || "").toLowerCase().includes(q))
+      matchesSearch(q, [r.name, r.firm, r.location, r.email, r.phone], [r.phone])
     );
   }, [rows, search, fType]);
 
@@ -113,7 +113,7 @@ export default function Architects() {
       <SectionTabs group="contacts" />
       <div className="p-6" data-testid="architects-page">
         <div className="flex flex-wrap gap-2 mb-4">
-          <input placeholder="Search name, firm, location…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-72" />
+          <input placeholder="Search name, firm, location or phone…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-72" />
           <select value={fType} onChange={(e) => setFType(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm">
             <option>All</option>
             {pick("architect_types").map((t) => <option key={t}>{t}</option>)}

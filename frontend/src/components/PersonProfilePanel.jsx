@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
 import { daysUntil } from "@/lib/specialDates";
+import { matchesSearch } from "@/lib/phone";
 
 /** Shrink a picked image to at most `max` px on its longer side, as a JPEG data URL (kept well under 200 KB). */
 export function shrinkImage(file, max = 320) {
@@ -179,7 +180,7 @@ function LinkForm({ kind, id, relations, onDone, testid }) {
     const t = setTimeout(() => {
       const req = otherKind === "customer"
         ? api.get(`/customers/search?q=${encodeURIComponent(term)}`).then((r) => r.data || [])
-        : api.get("/architects").then((r) => (r.data || []).filter((a) => `${a.name} ${a.firm || ""} ${a.phone || ""}`.toLowerCase().includes(term.toLowerCase())));
+        : api.get("/architects").then((r) => (r.data || []).filter((a) => matchesSearch(term, [a.name, a.firm, a.phone], [a.phone])));
       req.then((list) => setRows(list.filter((x) => !(otherKind === kind && x.id === id)).slice(0, 8))).catch(() => setRows([]));
     }, 250);
     return () => clearTimeout(t);

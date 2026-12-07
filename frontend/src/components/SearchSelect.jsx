@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Plus, X } from "lucide-react";
+import { matchesSearch } from "@/lib/phone";
 
 /**
  * A searchable dropdown for picking one item from an existing list — used by
@@ -32,9 +33,8 @@ export default function SearchSelect({ options, value, onChange, placeholder = "
   const filtered = useMemo(() => {
     const s = q.trim().toLowerCase();
     if (!s) return options;
-    return options.filter((o) =>
-      o.label.toLowerCase().includes(s) || (o.sub || "").toLowerCase().includes(s)
-    );
+    // "+91 85199 81203" finds a number shown as "8519981203" in the line under a name (and the other way round).
+    return options.filter((o) => matchesSearch(s, [o.label, o.sub], [o.sub, o.phone]));
   }, [options, q]);
 
   return (

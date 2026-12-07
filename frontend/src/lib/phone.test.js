@@ -1,4 +1,4 @@
-import { displayPhone, phoneE164, splitPhone, telHref, validatePhoneForCountry } from "./phone";
+import { displayPhone, matchesSearch, phoneE164, phoneMatches, searchDigits, splitPhone, telHref, validatePhoneForCountry } from "./phone";
 
 // Mirrors backend/tests/test_phone_numbers.py::test_split_phone (lifecycle.split_phone).
 test.each([
@@ -35,4 +35,22 @@ test("a number typed with another country's code keeps that code", () => {
   expect(v).toMatchObject({ valid: true, code: "+971", normalized: "+971501234567" });
   expect(validatePhoneForCountry("98765 43210", "+91")).toMatchObject({ valid: true, code: "+91", normalized: "9876543210" });
   expect(validatePhoneForCountry("12345", "+91").valid).toBe(false);
+});
+
+// jags 2026-12-07: "+91 85199 81203" didn't find an architect stored as "8519981203" (docs/PHONE_NUMBERS.md).
+test.each(["+91 85199 81203", "85199 81203", "8519981203", "085199 81203", "+91 85199", "81203"])(
+  "a search for %p finds the number however it was stored", (typed) => {
+    for (const stored of ["8519981203", "+91 85199 81203", "+91-85199-81203", "918519981203"]) {
+      expect(phoneMatches(stored, typed)).toBe(true);
+    }
+  });
+
+test("searchDigits drops the country code, matchesSearch covers text and numbers", () => {
+  expect(searchDigits("+91 85199 81203")).toBe("8519981203");
+  expect(searchDigits("+91 85199")).toBe("85199");
+  expect(searchDigits("0091 85199")).toBe("85199");
+  expect(matchesSearch("", ["x"])).toBe(true);
+  expect(matchesSearch("studio", ["ZZ Studio"], [])).toBe(true);
+  expect(matchesSearch("+91 85199 81203", ["Mohan"], ["8519981203"])).toBe(true);
+  expect(matchesSearch("+91 85199 81203", ["Mohan"], ["9000000000"])).toBe(false);
 });

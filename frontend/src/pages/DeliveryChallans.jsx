@@ -11,6 +11,7 @@ import { fmtDate, todayIST } from "@/lib/format";
 import { useAuth } from "@/context/AuthContext";
 import { waHref } from "@/components/products/productText";
 import StaffPicker from "@/components/StaffPicker";
+import { matchesSearch } from "@/lib/phone";
 
 // Draft → Dispatched (staff confirm: vehicle / driver) → Delivered (customer confirms receipt).
 // Quantities only, no prices; stock is moved by the tax invoice, not here. docs/DELIVERY_CHALLANS.md
@@ -61,7 +62,7 @@ export default function DeliveryChallans() {
   const shown = useMemo(() => {
     const s = q.trim().toLowerCase();
     return rows.filter((r) => (tab === "All" || (tab === "Open" ? ["Draft", "Dispatched"].includes(r.status) : r.status === tab))
-      && (!s || [r.dc_no, r.sale_no, r.customer, r.vehicle_no, r.phone].some((v) => String(v || "").toLowerCase().includes(s))));
+      && matchesSearch(s, [r.dc_no, r.sale_no, r.customer, r.vehicle_no, r.phone], [r.phone]));
   }, [rows, tab, q]);
   const count = (t) => rows.filter((r) => (t === "All" ? true : t === "Open" ? ["Draft", "Dispatched"].includes(r.status) : r.status === t)).length;
 

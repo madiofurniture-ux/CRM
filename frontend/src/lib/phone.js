@@ -137,8 +137,31 @@ export function validatePhoneForCountry(raw, countryCode) {
  *  "9885162668", "+91 98851 62668" and "098851-62668" all match one another (the last ten digits of a full number;
  *  a part of a number from four digits). Same rule as the server's search (lifecycle.phone_regex). */
 export function phoneMatches(stored, query) {
-  let q = String(query || "").replace(/\D/g, "");
+  const q = searchDigits(query);
   if (q.length < 4) return false;
-  if (q.length > 10) q = q.slice(-10);
   return String(stored || "").replace(/\D/g, "").includes(q);
+}
+
+/** The digits of what was typed in a search box, ready to look for inside stored numbers (mirrors
+ *  backend lifecycle.search_digits): a full number keeps its last ten digits ("+91 85199 81203" → "8519981203"), and a
+ *  part typed with the country code in front loses it ("+91 85199" → "85199"), since a number saved without its code
+ *  holds no "91" to match. */
+export function searchDigits(query) {
+  const text = String(query || "").trim();
+  let d = text.replace(/\D/g, "");
+  if (d.length > 10) return d.slice(-10);
+  if (text.startsWith("0091")) d = d.slice(4);
+  else if (text.startsWith("+91")) d = d.slice(2);
+  else if (d.length === 11 && d.startsWith("0")) d = d.slice(1);
+  return d;
+}
+
+/** One rule for every list's search box: `query` is found in any of `texts` (any case), or — when it holds four or
+ *  more digits — in any of `phones` by digits, however either number was typed ("+91 85199 81203", "85199 81203",
+ *  "8519981203" alike). An empty query matches everything. */
+export function matchesSearch(query, texts = [], phones = []) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return true;
+  if (texts.some((v) => String(v ?? "").toLowerCase().includes(q))) return true;
+  return phones.some((p) => phoneMatches(p, q));
 }
