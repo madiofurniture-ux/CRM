@@ -17706,8 +17706,9 @@ async def project_search(q: str = "", customer_id: str = "", user: dict = Depend
     q = (q or "").strip()
     if q:
         rx = {"$regex": re.escape(q), "$options": "i"}
-        query["$or"] = [{"project_name": rx}, {"project_no": rx}, {"customer": rx}, {"phone": rx},
-                        {"site_address": rx}]
+        prx = lc.phone_search_regex(q)
+        query["$or"] = [{"project_name": rx}, {"project_no": rx}, {"customer": rx},
+                        {"phone": {"$regex": prx} if prx else rx}, {"site_address": rx}]
     elif not customer_id:
         return []
     rows = await db.projects.find(tenancy.scope(query, "projects", user),
@@ -18610,10 +18611,10 @@ async def list_contacts(q: str = "", role: str = "", user: dict = Depends(get_cu
     text = str(q or "").strip()[:80]
     if text:
         rx = {"$regex": re.escape(text), "$options": "i"}
-        digits = re.sub(r"\D", "", text)
         ors = [{"name": rx}, {"company": rx}, {"email": rx}]
-        if len(digits) >= 3:
-            ors.append({"phone_key": {"$regex": re.escape(digits)}})
+        phone_rx = lc.phone_search_regex(text)       # "+91 85199 81203", "85199 81203", "8519981203" alike
+        if phone_rx:
+            ors += [{"phone_key": {"$regex": phone_rx}}, {"phone": {"$regex": phone_rx}}]
         query["$or"] = ors
     rows = await db.contacts.find(tenancy.scope(query, "contacts", user), {"_id": 0}).sort(
         lc.list_order("contacts")).to_list(5000)
@@ -18645,6 +18646,15 @@ async def get_contact(contact_id: str, user: dict = Depends(get_current_user)):
         if v:
             links["vendor"] = redact_vendor({k: v.get(k) for k in ("id", "code", "name", "vendor_type", "division")}, user)
     out["links"] = {k: v for k, v in links.items() if v}
+    # Change to architect (docs/CONTACTS.md "Customer → architect"): offered to anyone who may edit contact information,
+    # also a Role that can't open the customer record itself (it acts through the card, POST …/change-to-architect).
+    out["can_change_to_architect"] = False
+    if c.get("customer_id") and not c.get("architect_id"):
+        try:
+            await _contact_grant("edit", user)
+            out["can_change_to_architect"] = True
+        except HTTPException:
+            pass
     return out
 
 
@@ -18831,9 +18841,9 @@ async def update_contact(contact_id: str, payload: dict, user: dict = Depends(ge
                 raise HTTPException(status_code=409, detail="A customer with this phone number already exists.")
     elif "phone" in fields:
         fields.pop("phone")                                   # the same number, however it was typed
-    for coll, link in (("customers", "customer_id"), ("architects", "architect_id")):
-        if c.get(link) and contacts_mod.to_record(coll, fields) and coll not in grants:
-            raise HTTPException(status_code=403, detail=f"Your Role can't change {coll}, and this person is one")
+    # Contact information (name, number, email, company, address) is the person's, not one record's: whoever may edit
+    # contacts (the Customers or the Architects edit grant) keeps it right on the card and on both linked records
+    # (jags 2026-12-07: "everyone updates contact information"). The records' other fields keep their own grants.
     await db.contacts.update_one(tenancy.scope({"id": contact_id}, "contacts", user), {"$set": {
         **fields, **({"phone_key": contacts_mod.norm_phone(fields["phone"])} if "phone" in fields else {}),
         "updated_at": now_iso()}})
@@ -18919,6 +18929,118 @@ async def add_contact_role(contact_id: str, payload: ContactRole, user: dict = D
             "updated_at": now_iso()}})
     await _audit("contact.role_added", user, f"{c.get('name', '')}: {role}")
     return await get_contact(contact_id, user)
+
+
+class ChangeToArchitect(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    type: Optional[str] = "Architect"     # Architect / Designer / Builder … (Master Data architect types)
+    firm: Optional[str] = ""              # blank: the customer's company
+    location: Optional[str] = ""
+    note: Optional[str] = ""              # why, for the timeline ("came with three clients; was saved as a customer")
+
+
+@api.post("/customers/{customer_id}/change-to-architect")
+async def change_customer_to_architect(customer_id: str, payload: ChangeToArchitect,
+                                       user: dict = Depends(get_current_user)):
+    """Change a person saved as a customer into an architect (Salesforce "Change record type": the same person, a
+    different kind of record). Some architects were saved as customers before Contacts existed.
+
+    Who: anyone who may edit contact information (the Customers or Architects edit grant, as the contact card asks).
+    What changes: the person gets an architect record (or the one already under their number / on their card), their
+    contact card gains the Architect role, and the customer record is marked `record_type: "architect"` with a link to
+    it. What stays: the customer record and every lead, quotation, order, invoice and payment that points at it (ids
+    and numbers are never rewritten, so money and history stay where they are). The change is written on each of their
+    leads' and quotations' Activity timelines (log kind "record-type") and in the record history. Nothing is deleted."""
+    grants = await _contact_grant("edit", user)
+    cust = await _resolve_customer(customer_id, user)          # the page's public id or the real one
+    customer_id = cust["id"]
+    if cust.get("record_type") == "architect" and cust.get("architect_id"):
+        raise HTTPException(status_code=409, detail={"message": "Already changed to an architect",
+                                                     "architect_id": cust["architect_id"]})
+    card = None
+    if cust.get("contact_id"):
+        card = await db.contacts.find_one(tenancy.scope({"id": cust["contact_id"]}, "contacts", user), {"_id": 0})
+    if card is None:
+        card = await db.contacts.find_one(tenancy.scope({"customer_id": customer_id}, "contacts", user), {"_id": 0})
+    # An architect already there for this person: their card's, else the one under the same number.
+    arch = None
+    if card and card.get("architect_id"):
+        arch = await db.architects.find_one(tenancy.scope({"id": card["architect_id"]}, "architects", user), {"_id": 0})
+    if arch is None and lc.phone_key(cust.get("phone")):
+        arch = await db.architects.find_one(
+            tenancy.scope({"phone": {"$regex": lc.phone_regex(cust["phone"])}}, "architects", user), {"_id": 0})
+    now = now_iso()
+    made = False
+    if arch is None:
+        body = ArchitectCreate(name=cust.get("name", ""), phone=cust.get("phone", ""),
+                               phone_country_code=cust.get("phone_country_code") or "+91", email=cust.get("email", ""),
+                               firm=(payload.firm or cust.get("company") or "").strip(),
+                               location=(payload.location or "").strip(), type=(payload.type or "Architect").strip(),
+                               remarks=f"Was saved as customer {cust.get('code') or cust.get('name', '')}")
+        doc = body.model_dump()
+        taken = card and await db.architects.find_one(tenancy.scope({"id": card["id"]}, "architects", user), {"_id": 1})
+        doc["id"] = card["id"] if card and not taken else new_id()      # one id per person, as Contacts keeps it
+        doc["created_at"] = doc["updated_at"] = now
+        doc["contact_id"] = card["id"] if card else ""
+        await normalize_architect(doc, None, user)
+        await _check_picklists("architects", doc, None, user)
+        tenancy.stamp(doc, "architects", user)
+        await db.architects.insert_one(dict(doc))
+        doc.pop("_id", None)
+        arch, made = doc, True
+        await record_activity("architect", arch["id"], "create", user, after=arch,
+                              note=f"Changed from customer {cust.get('code') or ''}".strip())
+    elif payload.type or payload.firm or payload.location:
+        upd = {k: v.strip() for k, v in (("type", payload.type), ("firm", payload.firm), ("location", payload.location))
+               if v and v.strip() and not arch.get(k)}
+        if upd:
+            await db.architects.update_one(tenancy.scope({"id": arch["id"]}, "architects", user),
+                                           {"$set": {**upd, "updated_at": now}})
+            arch = {**arch, **upd}
+    if card and not card.get("architect_id"):
+        await db.contacts.update_one(tenancy.scope({"id": card["id"]}, "contacts", user), {"$set": {
+            **contacts_mod.with_role(card, "architect", arch["id"]), "updated_at": now}})
+        if arch.get("contact_id") != card["id"]:
+            await db.architects.update_one(tenancy.scope({"id": arch["id"]}, "architects", user),
+                                           {"$set": {"contact_id": card["id"]}})
+    else:
+        await _contact_sync("architects", arch, user)
+        if card is None:
+            # A customer with no card yet (made before Contacts): put them on the same card as their architect record.
+            await _contact_sync("customers", cust, user)
+    change = {"record_type": "architect", "architect_id": arch["id"], "record_type_changed_at": now,
+              "record_type_changed_by": user.get("name", "")}
+    await db.customers.update_one(tenancy.scope({"id": customer_id}, "customers", user), {"$set": change})
+    text = (f"Record type changed: {cust.get('name', '')} is an architect"
+            f"{' (' + arch.get('firm') + ')' if arch.get('firm') else ''}, not a customer. Was customer "
+            f"{cust.get('code') or ''}; links to leads, quotations and sales are kept."
+            + (f" Note: {payload.note.strip()[:300]}" if (payload.note or "").strip() else ""))
+    entry = {"at": now, "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "record-type",
+             "text": re.sub(r"\s+", " ", text).strip()}
+    logged = {}
+    for coll in ("leads", "quotes"):
+        # Their deals as the customer page lists them: linked to the customer, or not linked yet and on their number.
+        res = await db[coll].update_many(tenancy.scope(_customer_match(cust), coll, user),
+                                         {"$push": {"log": entry}})
+        logged[coll] = res.modified_count
+    await record_activity("customer", customer_id, "record_type_changed", user,
+                          before={"record_type": cust.get("record_type") or "customer"},
+                          after={"record_type": "architect", "architect_id": arch["id"]}, note=entry["text"])
+    await _audit("customer.changed_to_architect", user, f"{cust.get('name', '')} ({customer_id}) → architect {arch['id']}")
+    return {"ok": True, "architect_id": arch["id"], "created": made, "contact_id": (card or {}).get("id") or arch.get("contact_id", ""),
+            "logged": logged, "can_open_architect": "architects" in grants or await _may_view_module("architects", user)}
+
+
+@api.post("/contacts/{contact_id}/change-to-architect")
+async def change_contact_to_architect(contact_id: str, payload: ChangeToArchitect, user: dict = Depends(get_current_user)):
+    """The same change from the Contact card: the card's customer becomes an architect (same rules as the customer page)."""
+    await _contact_grant("edit", user)
+    c = await db.contacts.find_one(tenancy.scope({"id": contact_id}, "contacts", user), {"_id": 0})
+    if not c:
+        raise HTTPException(status_code=404, detail="Not found")
+    if not c.get("customer_id"):
+        raise HTTPException(status_code=400, detail="This contact isn't a customer")
+    return await change_customer_to_architect(c["customer_id"], payload, user)
 
 
 @api.get("/contacts-backfill")
@@ -20393,7 +20515,6 @@ def _person_search_clauses(q: str) -> tuple:
     Surya"), email, company, customer number. Returns (name/email clauses, phone regex or '')."""
     q = q.strip()
     pattern = re.escape(q)
-    digits = re.sub(r"\D", "", q)
     words = [w for w in re.split(r"\s+", q) if w]
     clauses = [
         {"name": {"$regex": r"(^|\s)" + pattern, "$options": "i"}},
@@ -20404,10 +20525,7 @@ def _person_search_clauses(q: str) -> tuple:
     ]
     if len(words) > 1:
         clauses.append({"$and": [{"name": {"$regex": r"(^|\s)" + re.escape(w), "$options": "i"}} for w in words]})
-    phone_rx = ""
-    if len(digits) >= 4:
-        phone_rx = lc.phone_regex(digits[-10:] if len(digits) >= 10 else digits, whole=False)
-    return clauses, phone_rx
+    return clauses, lc.phone_search_regex(q)
 
 
 # Where else a person's number lives (Salesforce duplicate matching looks at Accounts, Contacts and Leads alike):
@@ -20637,7 +20755,10 @@ async def lead_reference_options(q: str = "", user: dict = Depends(get_current_u
     async def architects() -> list:
         if not await _may_view_module("architects", user):
             return []
-        query = {"$or": [{"name": rx}, {"firm": rx}]} if rx else {}
+        ors = [{"name": rx}, {"firm": rx}]
+        if lc.phone_search_regex(text):              # an architect is often looked up by their number
+            ors.append({"phone": {"$regex": lc.phone_search_regex(text)}})
+        query = {"$or": ors} if rx else {}
         rows = await db.architects.find(tenancy.scope(query, "architects", user),
                                         {"_id": 0, "id": 1, "name": 1, "firm": 1}).sort("name", 1).to_list(n)
         return [{"type": "architect", "id": r["id"], "name": r.get("name", ""), "detail": r.get("firm") or "Architect"}
@@ -22947,7 +23068,7 @@ async def global_search(q: str = "", user: dict = Depends(get_current_user)):
                                    {"_id": 0}),
                   "contact", "name", lambda r: " · ".join(x for x in (r.get("phone", ""), r.get("email", "")) if x), limit=5)
     if may("projects"):
-        await add(db.service_tickets.find(tenancy.scope({"$or": [{"ticket_no": rx}, {"customer": rx}, {"phone": rx},
+        await add(db.service_tickets.find(tenancy.scope({"$or": [{"ticket_no": rx}, {"customer": rx}, {"phone": prx},
                                                                   {"project_no": rx}]}, "service_tickets", user), {"_id": 0}),
                   "service_ticket", "ticket_no", lambda r: f"{r.get('customer', '')} · {r.get('status', '')}")
     if may("inventory"):
@@ -25030,11 +25151,12 @@ async def shortlist_clients(q: str = "", user: dict = Depends(get_current_user))
     from datetime import date as _d, timedelta as _td
     term = str(q or "").strip()[:60]
     rx = {"$regex": re.escape(term), "$options": "i"} if term else None
+    prx = {"$regex": lc.phone_search_regex(term)} if lc.phone_search_regex(term) else rx    # any typing of a number
     out: list = []
     try:
         roles = await _require_permission("leads", "view", user)
         owners = await _scope_owners(user, roles, "leads")
-        query: dict = {"$or": [{"name": rx}, {"phone": rx}, {"lead_id": rx}]} if rx else \
+        query: dict = {"$or": [{"name": rx}, {"phone": prx}, {"lead_id": rx}]} if rx else \
             {"stage": {"$nin": ["Won", "Lost"]}}
         if owners is not None:
             query["assigned_to"] = {"$in": owners}
@@ -25049,7 +25171,7 @@ async def shortlist_clients(q: str = "", user: dict = Depends(get_current_user))
         pass
     try:
         visitor_roles = await _require_permission("visitors", "view", user)
-        query = {"$or": [{"name": rx}, {"phone": rx}]} if rx else {"date": {"$gte": (_d.today() - _td(days=7)).isoformat()}}
+        query = {"$or": [{"name": rx}, {"phone": prx}]} if rx else {"date": {"$gte": (_d.today() - _td(days=7)).isoformat()}}
         query["converted_lead_id"] = {"$in": [None, ""]}       # a converted walk-in shows as its lead
         query = _merge_visibility(query, _division_clause(user, visitor_roles, "visitors"))
         async for r in db.visitors.find(tenancy.scope(query, "visitors", user), {"_id": 0}).sort("date", -1).limit(15):

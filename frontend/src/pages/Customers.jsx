@@ -404,6 +404,7 @@ export default function Customers() {
                   <tr key={c.id} className="border-t border-[var(--color-border)] hover:bg-[var(--color-surface-muted)]" data-testid={`customer-${c.id}`}>
                     <td className="px-4 py-3">
                       <Link to={`/customers/${c.public_id || c.id}`} className="font-medium text-[var(--color-text)] hover:text-[var(--color-primary)] hover:underline" data-testid={`customer-open-${c.id}`}>{c.name}</Link>
+                      {c.record_type === "architect" && <span className="ml-1.5 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" title="Changed to an architect; earlier deals stay on this customer" data-testid={`customer-architect-${c.id}`}>Architect</span>}
                       {(c.code || c.company) && <div className="text-[11px] text-[var(--color-text-muted)]">{[c.code, c.company].filter(Boolean).join(" · ")}</div>}
                     </td>
                     <td className="hidden md:table-cell px-4 py-3 font-mono text-[var(--color-text-muted)] whitespace-nowrap">{displayPhone(c.phone, c.phone_country_code)}</td>

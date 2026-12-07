@@ -27,6 +27,7 @@ import { FileText, IndianRupee, Truck } from "lucide-react";
 import RecordPaymentModal from "@/components/RecordPaymentModal";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
+import { matchesSearch } from "@/lib/phone";
 
 // Heading clicks (useTableSort): dates, numbers and amounts start newest / biggest first.
 const SALES_SORT = { sale_no: { first: "desc" }, date: { first: "desc" }, value: { first: "desc" }, paid: { first: "desc" }, balance: { first: "desc" } };
@@ -86,7 +87,7 @@ export default function Sales() {
     const q = search.toLowerCase();
     return applyColumns(rows.filter((r) =>
       (fDiv === "All" || r.division === fDiv) &&
-      (!q || [r.customer, r.sale_no, r.quote_ref, r.phone].some((v) => String(v || "").toLowerCase().includes(q)))
+      matchesSearch(q, [r.customer, r.sale_no, r.quote_ref, r.phone], [r.phone])
     ));
   }, [rows, search, fDiv, applyColumns]);
   const sorter = useTableSort("sales", SALES_SORT);

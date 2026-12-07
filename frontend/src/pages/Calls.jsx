@@ -28,7 +28,7 @@ import { toast } from "sonner";
 import { PhoneOutgoing, UserPlus, Trash2, ArrowUpRight } from "lucide-react";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import usePicklists from "@/hooks/usePicklists";
-import { telHref, displayPhone } from "@/lib/phone";
+import { telHref, displayPhone, matchesSearch } from "@/lib/phone";
 
 /**
  * Call log: reps record every cold call (and follow-up / inbound call) as they
@@ -174,7 +174,7 @@ export default function Calls() {
       (!since || String(r.date || "") >= since)
       && (fOutcome === "All" || r.outcome === fOutcome)
       && (fCaller === "All" || r.by_user === fCaller)
-      && (!q || [r.name, r.phone, r.company, r.location, r.notes].some((v) => String(v || "").toLowerCase().includes(q)))));
+      && matchesSearch(q, [r.name, r.phone, r.company, r.location, r.notes], [r.phone])));
   }, [rows, since, fOutcome, fCaller, search, applyColumns]);
 
   const stats = useMemo(() => {

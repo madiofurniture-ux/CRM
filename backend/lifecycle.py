@@ -100,6 +100,29 @@ def phone_regex(value: Any, whole: bool = True) -> str:
     return body + r"\D*$" if whole else body
 
 
+def search_digits(value: Any) -> str:
+    """The digits of a number typed into a search box, ready to look for inside stored numbers (docs/PHONE_NUMBERS.md
+    "Finding a number"): a full number keeps its last ten digits ("+91 85199 81203", "085199 81203", "918519981203" →
+    "8519981203"), and a part typed with the country code in front loses the code ("+91 85199" → "85199"), because a
+    number saved without its code ("8519981203", code kept in `phone_country_code`) holds no "91" to match."""
+    text = str(value or "").strip()
+    digits = norm_phone(text)
+    if len(digits) > 10:
+        return digits[-10:]
+    if text.startswith("+91") or text.startswith("0091"):
+        digits = digits[4:] if text.startswith("0091") else digits[2:]
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    return digits
+
+
+def phone_search_regex(value: Any) -> str:
+    """A $regex that finds what was typed in a search box anywhere in a stored phone, however either was typed
+    (spaces, dashes, +91 or none). '' below four digits (a name, a code: callers skip the phone clause)."""
+    digits = search_digits(value)
+    return phone_regex(digits, whole=False) if len(digits) >= 4 else ""
+
+
 _PHONE_ALLOWED = re.compile(r"^\+?[0-9][0-9\s-]*$")
 _PHONE_VALID = re.compile(r"^[6-9]\d{9}$")
 

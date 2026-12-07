@@ -26,7 +26,7 @@ const COLUMNS = [
 import { Trash2, Edit2, Printer, X, Plus, IndianRupee, Undo2 } from "lucide-react";
 import ProductPicker, { StockBadge, rateFromMrp } from "@/components/ProductPicker";
 import StaffPicker from "@/components/StaffPicker";
-import { displayPhone } from "@/lib/phone";
+import { displayPhone, matchesSearch } from "@/lib/phone";
 
 const HSN_OPTIONS = ["9403", "3208", "4418", "9401", "6304", "9405"];
 // Furniture/interiors line items are priced per piece, per square foot
@@ -99,7 +99,7 @@ export default function Invoices() {
     const q = search.toLowerCase();
     return applyColumns(rows.filter((r) =>
       (fStatus === "All" || r.status === fStatus) &&
-      (!q || [r.customer, r.invoice_no, r.phone, r.gstin].some((v) => String(v || "").toLowerCase().includes(q)))
+      matchesSearch(q, [r.customer, r.invoice_no, r.phone, r.gstin], [r.phone])
     ));
   }, [rows, search, fStatus, applyColumns]);
 
