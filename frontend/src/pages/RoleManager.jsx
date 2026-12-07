@@ -26,7 +26,7 @@ export default function RoleManager() {
     : ALL_PAGES;
   // With a Role, the Role decides every page it has a module for; the page ticks only matter for the rest.
   const otherPages = pages.filter((p) => !GATED_MODULES.includes(p.id) && !PAGE_MODULES[p.id]);
-  const empty = { username: "", name: "", email: "", password: "", role: "user", icon: "U", color: "#C85A32", pages: pages.map((p) => p.id), team_id: "", role_id: "", reports_to: "", active: true, shared_login: false, can_view_cost: false, landing_page: "", permission_set_ids: [],
+  const empty = { username: "", name: "", email: "", password: "", role: "user", icon: "U", color: "#C85A32", pages: pages.map((p) => p.id), team_id: "", role_id: "", reports_to: "", active: true, shared_login: false, can_view_cost: false, all_divisions: true, landing_page: "", permission_set_ids: [],
                   pay_model: "monthly", base_pay_rate: 0, overtime_eligible: false, overtime_rate_multiplier: 1 };
   const [form, setForm] = useState(empty);
   const [editing, setEditing] = useState(null);
@@ -51,7 +51,7 @@ export default function RoleManager() {
     setForm({
       username: u.username, name: u.name, email: u.email || "", password: "", role: u.role, icon: u.icon, color: u.color,
       pages: u.pages ?? pages.map((p) => p.id), team_id: u.team_id || "", role_id: u.role_id || "",
-      reports_to: u.reports_to || "", active: u.active !== false, shared_login: !!u.shared_login, can_view_cost: !!u.can_view_cost,
+      reports_to: u.reports_to || "", active: u.active !== false, shared_login: !!u.shared_login, can_view_cost: !!u.can_view_cost, all_divisions: !!u.all_divisions,
       landing_page: u.landing_page || "", permission_set_ids: u.permission_set_ids || [],
       pay_model: u.pay_model || "monthly", base_pay_rate: u.base_pay_rate || 0,
       overtime_eligible: !!u.overtime_eligible, overtime_rate_multiplier: u.overtime_rate_multiplier || 1,
@@ -72,7 +72,7 @@ export default function RoleManager() {
           name: form.name, role: form.role, icon: form.icon, color: form.color,
           pages: form.role === "admin" ? null : form.pages,
           team_id: form.team_id, role_id: form.role_id, reports_to: form.reports_to, active: form.active,
-          shared_login: form.shared_login, can_view_cost: form.can_view_cost, landing_page: form.landing_page,
+          shared_login: form.shared_login, can_view_cost: form.can_view_cost, all_divisions: !!form.all_divisions, landing_page: form.landing_page,
           permission_set_ids: form.role === "admin" ? [] : form.permission_set_ids,
           email: form.email.trim(),
           pay_model: form.pay_model, base_pay_rate: form.base_pay_rate,
@@ -313,6 +313,14 @@ export default function RoleManager() {
                 <label className="flex items-center gap-2 text-sm col-span-2">
                   <input type="checkbox" checked={form.active} onChange={(e) => setForm({ ...form, active: e.target.checked })} className="accent-[var(--brand)]" />
                   Active
+                </label>
+              )}
+              {form.role !== "admin" && (
+                <label className="flex items-start gap-2 text-sm col-span-2">
+                  <input type="checkbox" checked={!!form.all_divisions} onChange={(e) => setForm({ ...form, all_divisions: e.target.checked })} className="accent-[var(--brand)] mt-0.5" data-testid="user-all-divisions" />
+                  <span>Works in every division (all teams)
+                    <span className="block text-xs text-[var(--ink-3)]">Sees and makes walk-ins, leads, quotations and sales orders for Furniture, MAP and Doors &amp; Windows alike, whatever their Role's divisions say. Untick to keep them to their Role's divisions.</span>
+                  </span>
                 </label>
               )}
               {form.role !== "admin" && form.role !== "accountant" && (

@@ -59,6 +59,10 @@ class UserBase(BaseModel):
     active: bool = True
     shared_login: bool = False   # a role login shared by several people, not a person (left out of staff pickers)
     can_view_cost: bool = False  # may see landing price / margin (admin and accountant always can)
+    # Works in every division whatever their Role's "Divisions this role works in" says (docs/ROLE_DIVISIONS.md
+    # "People who work in every division"). Not given = a new person starts in every division (a shared role
+    # login does not); an account saved before this existed reads as not set (None = limited by the Role).
+    all_divisions: Optional[bool] = None
     # Permission sets (roles with kind "permission_set") given to this person on top of their Role: they only add.
     permission_set_ids: List[str] = Field(default_factory=list)
     # --- Payroll (all optional with defaults: every account that existed
@@ -107,6 +111,7 @@ class UserUpdate(BaseModel):
     active: Optional[bool] = None
     shared_login: Optional[bool] = None
     can_view_cost: Optional[bool] = None
+    all_divisions: Optional[bool] = None
     permission_set_ids: Optional[List[str]] = None
     division: Optional[str] = None
     pay_model: Optional[str] = None

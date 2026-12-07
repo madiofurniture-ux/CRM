@@ -215,8 +215,9 @@ def scope_query(scope: str, owner_field: Optional[str], user: dict, team_member_
 
 def divisions_for(user: dict, roles: list[dict]) -> Optional[list]:
     """The divisions this person's Role is limited to, or None for every division. An administrator, an account
-    without a Role, and a Role with no division ticked are not limited."""
-    if user.get("role") == "admin" or not user.get("role_id"):
+    without a Role, a person who works in every division (`users.all_divisions`, docs/ROLE_DIVISIONS.md "People who
+    work in every division") and a Role with no division ticked are not limited."""
+    if user.get("role") == "admin" or not user.get("role_id") or user.get("all_divisions"):
         return None
     role = find_role(roles, user["role_id"])
     divisions = [str(d).strip() for d in (role or {}).get("divisions") or [] if str(d or "").strip()]
