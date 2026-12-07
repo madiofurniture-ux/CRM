@@ -33,7 +33,7 @@ const COLUMNS = [
   { key: "stage", label: "Stage", type: "select", get: (r) => r.stage || "New" },
   { key: "ticket_value", label: "Value", type: "number" },
 ];
-import { Trash2, X, Phone, Pencil, Sparkles, CheckCircle2, Sofa } from "lucide-react";
+import { Trash2, X, Phone, Pencil, Sparkles, CheckCircle2, Sofa, FileText } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import CustomerResolver from "@/components/CustomerResolver";
 import ProductModal from "@/components/products/ProductModal";
@@ -139,9 +139,10 @@ export default function Visitors() {
   const load = async () => {
     const { data } = await api.get("/visitors");
     setRows(data);
-    // A login without the Leads grant (Reception) still logs walk-ins: it just has no lead links to show.
-    const leads = await api.get("/leads").then((r) => r.data || []).catch(() => []);
-    setLeadByVisitor(Object.fromEntries(leads.filter((l) => l.visitor_id).map((l) => [l.visitor_id, l])));
+    // Each converted walk-in's lead and that lead's quotations (docs/VISITOR_TO_LEAD.md "The chain"). A login without
+    // the Leads grant (Reception) gets the lead id only and sees "Lead" without a link.
+    const links = await api.get("/visitor-links", { skipCache: true }).then((r) => r.data || {}).catch(() => ({}));
+    setLeadByVisitor(links);
   };
   const loadRefs = async () => {
     // Each list on its own: a login without the Architects grant (Reception) was refused that list, and the
@@ -167,7 +168,7 @@ export default function Visitors() {
     sub: s.username && s.username !== s.name ? `@${s.username}` : "",
   })), [staff]);
 
-  const convertToLead = async (v) => {
+  const convertToLead = async (v, { open = false } = {}) => {
     if (converting) return;
     setConverting(v.id);
     try {
@@ -178,8 +179,14 @@ export default function Visitors() {
       // Straight on to the lead (its page has Create quotation), or stay on the walk-ins list.
       toast.success(joined ? `Added to ${lead.name}'s open lead` : `Lead created: ${lead.name}`,
                     lead.id ? { action: { label: "Open lead", onClick: () => navigate(`/leads/${lead.id}`) } } : undefined);
+      if (open && lead.id) { navigate(`/leads/${lead.id}`); return true; }
       await load();
-    } catch { toast.error("Couldn't convert visitor to lead"); }
+      return true;
+    } catch (e) {
+      // Say why (no permission, another division, an architect's own visit …) instead of a bare "couldn't".
+      toast.error(formatApiError(e.response?.data?.detail) || "Couldn't make the lead");
+      return false;
+    }
     finally { setConverting(null); }
   };
 
@@ -290,7 +297,7 @@ export default function Visitors() {
     });
   };
 
-  const save = async () => {
+  const save = async ({ makeLead = false } = {}) => {
     if (saving) return;
     if (archVisit) return saveArchitectVisit();
     if (!phoneCheck.valid) { toast.error(phoneCheck.message); return; }
@@ -319,14 +326,22 @@ export default function Visitors() {
       const { reference_from_last, ...rest } = form;   // eslint-disable-line no-unused-vars
       const payload = { ...rest, name, customer_id, phone: phoneCheck.normalized, remarks: toRemarksArray(form.remarks),
                         divisions: form.divisions || [], division: (form.divisions || [])[0] || "" };
+      let saved;
       if (editing) {
-        await api.put(`/visitors/${editing.id}`, payload);
-        toast.success("Visitor updated");
+        saved = (await api.put(`/visitors/${editing.id}`, payload)).data;
+        if (!makeLead) toast.success("Visitor updated");
       } else {
-        await api.post("/visitors", payload);
-        toast.success("Visitor logged");
+        saved = (await api.post("/visitors", payload)).data;
+        if (!makeLead) toast.success("Visitor logged");
       }
-      setShow(false); setEditing(null); setForm(empty); setCreateNewCustomer(false); load();
+      setShow(false); setEditing(null); setForm(empty); setCreateNewCustomer(false);
+      // "Save & make lead": one step from the showroom floor to the lead page (where Create quotation is).
+      if (makeLead && saved?.id) {
+        setSaving(false);
+        if (!(await convertToLead(saved, { open: true }))) load();   // the walk-in is saved either way
+        return;
+      }
+      load();
     } catch (e) {
       toast.error(formatApiError(e.response?.data?.detail) || "Save failed");
     } finally {
@@ -411,6 +426,7 @@ export default function Visitors() {
                   <th className="text-left font-semibold px-4 py-2.5">Attended by</th>
                   <SortTh sorter={sorter} k="stage" className="text-left font-semibold px-4 py-2.5">Stage</SortTh>
                   <SortTh sorter={sorter} k="ticket_value" right className="text-right font-semibold px-4 py-2.5">Ticket</SortTh>
+                  <th className="text-left font-semibold px-4 py-2.5">Lead &amp; quotations</th>
                   <th className="w-28"></th>
                 </tr>
               </thead>
@@ -421,7 +437,8 @@ export default function Visitors() {
                       data-converted={isConverted(v) ? "yes" : "no"}>
                     <td className="px-4 py-3 text-[var(--ink-2)] whitespace-nowrap">{fmtDate(v.date)}</td>
                     <td className="px-4 py-3 font-medium">
-                      {v.name}
+                      <button type="button" onClick={() => openEdit(v)} className="text-left hover:underline hover:text-[var(--brand)]"
+                              title="Open to update this walk-in" data-testid={`visitor-name-${v.id}`}>{v.name}</button>
                       {isArchVisit(v) && <span className="sr-only" data-testid={`visitor-arch-visit-${v.id}`}>Architect visit</span>}
                       {v.contact_id && canAccess(["customers", "architects"]) && (
                         <button type="button" onClick={() => navigate(`/contacts/${v.contact_id}`)} title="Open this person's contact card"
@@ -465,15 +482,46 @@ export default function Visitors() {
                       </select>
                     </td>
                     <td className="px-4 py-3 text-right font-mono">{inrFull(v.ticket_value)}</td>
+                    <td className="px-4 py-3" data-testid={`visitor-lineage-${v.id}`}>
+                      {isArchVisit(v) ? <span className="text-xs text-[var(--ink-3)]">Architect visit</span>
+                        : isConverted(v) ? (() => {
+                          const link = leadByVisitor[v.id] || {};
+                          const lead = link.lead;
+                          return (
+                            <div className="flex flex-col items-start gap-1">
+                              {lead ? (
+                                <button type="button" onClick={() => navigate(`/leads/${lead.id}`)} title={`Open the lead (${lead.stage || "New"})`}
+                                        className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold hover:underline"
+                                        data-testid={`visitor-lead-${v.id}`}>
+                                  <CheckCircle2 size={11} /> Lead · {lead.stage || "New"}
+                                </button>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold"
+                                      data-testid={`visitor-lead-${v.id}`}><CheckCircle2 size={11} /> Lead</span>
+                              )}
+                              {(link.quotes || []).map((q) => (
+                                <button key={q.id} type="button" onClick={() => navigate(`/quotes/${q.id}`)} title="Open the quotation"
+                                        className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-[var(--brand-soft)] text-[var(--brand)] font-medium hover:underline"
+                                        data-testid={`visitor-quote-${q.id}`}>
+                                  <FileText size={11} /> {q.quote_no || "Quotation"}{q.stage ? ` · ${q.stage}` : ""}
+                                </button>
+                              ))}
+                              {lead && (link.quotes || []).length === 0 && (
+                                <button type="button" onClick={() => navigate(`/leads/${lead.id}`)} className="text-[11px] text-[var(--brand)] hover:underline"
+                                        data-testid={`visitor-quote-new-${v.id}`}>No quotation yet → open lead</button>
+                              )}
+                            </div>
+                          );
+                        })() : (
+                          <button type="button" onClick={() => convertToLead(v)} disabled={converting === v.id}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--brand)] text-[var(--brand)] text-xs font-semibold hover:bg-[var(--brand-soft)] disabled:opacity-60 whitespace-nowrap"
+                                  title="Make a lead from this walk-in (an open lead on the same number is joined instead)" data-testid={`visitor-convert-${v.id}`}>
+                            <Sparkles size={12} /> {converting === v.id ? "Making…" : "Make lead"}
+                          </button>
+                        )}
+                    </td>
                     <td className="px-2 py-3">
                       <div className="flex items-center justify-end gap-1">
-                        {isArchVisit(v) ? null : leadByVisitor[v.id] || v.converted_lead_id ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded-full bg-emerald-100 text-emerald-800 font-semibold uppercase tracking-wider" title={leadByVisitor[v.id]?.id}>
-                            <CheckCircle2 size={11} /> {leadByVisitor[v.id] ? `Lead: ${leadByVisitor[v.id].name}` : "Lead"}
-                          </span>
-                        ) : (
-                          <button onClick={() => convertToLead(v)} disabled={converting === v.id} className="p-1.5 rounded-md hover:bg-[var(--brand-soft)] text-[var(--brand)] disabled:opacity-60" title={converting === v.id ? "Converting…" : "Convert to Lead"} data-testid={`visitor-convert-${v.id}`}><Sparkles size={13} /></button>
-                        )}
                         <button onClick={() => navigate(`/virtual-catalogue?for=visitor:${v.id}`)} className="p-1.5 rounded-md hover:bg-[var(--surface-2)] text-[var(--ink-2)]"
                                 title="Show products from the Virtual Catalogue (shortlist what they like)" data-testid={`visitor-catalogue-${v.id}`}><Sofa size={13} /></button>
                         <button onClick={() => openEdit(v)} className="p-1.5 rounded-md hover:bg-[var(--surface-2)] text-[var(--ink-2)]" title="Edit visitor" data-testid={`visitor-edit-${v.id}`}><Pencil size={13} /></button>
@@ -483,7 +531,7 @@ export default function Visitors() {
                   </tr>
                 ))}
                 {filtered.length === 0 && (
-                  <tr><td colSpan="9" className="text-center py-10 text-[var(--ink-3)]">
+                  <tr><td colSpan="10" className="text-center py-10 text-[var(--ink-3)]">
                     No visitors
                     <EmptyTip tour="walkin">When a customer walks in, tap “Log Visitor” and type their phone number first.</EmptyTip>
                   </td></tr>
@@ -712,7 +760,13 @@ export default function Visitors() {
             </div>
             <div className="px-5 py-4 border-t flex justify-end gap-2 sticky bottom-0 bg-white">
               <button className="btn-ghost" onClick={() => setShow(false)}>Cancel</button>
-              <button className="btn-primary disabled:opacity-60" onClick={save} disabled={saving || (!archVisit && !phoneCheck.valid)} data-testid="visitor-save">
+              {!archVisit && canAccess("leads") && !(editing && isConverted(editing)) && (
+                <button className="btn-ghost !border !border-[var(--brand)] !text-[var(--brand)] disabled:opacity-60" onClick={() => save({ makeLead: true })}
+                        disabled={saving || !phoneCheck.valid} title="Save the walk-in and open its lead, ready for a quotation" data-testid="visitor-save-lead">
+                  {saving ? "Saving…" : "Save & make lead"}
+                </button>
+              )}
+              <button className="btn-primary disabled:opacity-60" onClick={() => save()} disabled={saving || (!archVisit && !phoneCheck.valid)} data-testid="visitor-save">
                 {saving ? "Saving…" : editing ? "Save Changes" : archVisit ? "Log Architect Visit" : "Log Visitor"}
               </button>
             </div>

@@ -15,7 +15,7 @@ jest.mock("@/components/products/ProductModal", () => () => null);
 jest.mock("@/components/products/ShortlistPanel", () => () => null);
 jest.mock("@/components/RemarksEditor", () => ({ __esModule: true, default: () => null, toRemarksArray: (r) => r || [] }));
 jest.mock("@/components/DivisionPicker", () => ({ __esModule: true, default: () => null, divisionsOf: (r) => r.divisions || [] }));
-jest.mock("@/hooks/useWorkflow", () => ({ __esModule: true, default: () => ({ labels: ["New", "Qualified"], isKnownStage: () => true }),
+jest.mock("@/hooks/useWorkflow", () => ({ __esModule: true, default: () => ({ labels: ["New", "Qualified"], isKnownStage: () => true, stageOf: () => null }),
   stageErrorMessage: () => "" }));
 jest.mock("@/hooks/useColumnFilters", () => () => ({ apply: (r) => r }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -93,4 +93,37 @@ test("Source Architect without the architect is not saved", async () => {
   await act(async () => { $("[data-testid=visitor-save]").click(); });
   expect(api.post).not.toHaveBeenCalledWith("/visitors", expect.anything());
   expect(require("sonner").toast.error).toHaveBeenCalledWith("Pick the architect in Reference (Architect)");
+});
+
+// docs/VISITOR_TO_LEAD.md "The chain": each converted walk-in shows its lead and quotations, each one a link.
+test("a converted walk-in links to its lead and its quotations; the others offer Make lead", async () => {
+  DATA["/visitors"] = [{ id: "v1", name: "Surya Prakash", phone: "9885162668", converted_lead_id: "l1", stage: "Qualified" },
+                       { id: "v2", name: "Asha", phone: "9000000001", stage: "New" }];
+  DATA["/visitor-links"] = { v1: { lead_id: "l1", lead: { id: "l1", name: "Surya Prakash", stage: "Quoted" },
+                                   quotes: [{ id: "q1", quote_no: "AF-2612-240", stage: "Sent" }] } };
+  try {
+    await mount();
+    expect($("[data-testid=visitor-lead-v1]").textContent).toContain("Quoted");
+    expect($("[data-testid=visitor-quote-q1]").textContent).toContain("AF-2612-240");
+    expect($("[data-testid=visitor-convert-v2]").textContent).toContain("Make lead");
+    expect($("[data-testid=visitor-convert-v1]")).toBeNull();
+  } finally { DATA["/visitors"] = []; delete DATA["/visitor-links"]; }
+});
+
+test("Save & make lead saves the walk-in, makes its lead, and says why when it can't", async () => {
+  await mount();
+  const set = (sel, v) => {
+    const el = $(sel);
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(el, v);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  await act(async () => { set("[data-testid=vf-first-name]", "ZZ Ravi"); set("[data-testid=vf-location]", "Kondapur");
+                          set("[data-testid=vf-phone]", "9000000077"); });
+  api.post.mockImplementation((url) => (url === "/visitors" ? Promise.resolve({ data: { id: "v9", name: "ZZ Ravi" } })
+    : Promise.reject({ response: { data: { detail: "Not permitted: create leads" } } })));
+  await act(async () => { $("[data-testid=visitor-save-lead]").click(); });
+  await act(async () => {});
+  expect(api.post).toHaveBeenCalledWith("/visitors", expect.objectContaining({ name: "ZZ Ravi" }));
+  expect(api.post).toHaveBeenCalledWith("/convert/visitor-to-lead/v9");
+  expect(require("sonner").toast.error).toHaveBeenCalledWith("Not permitted: create leads");
 });

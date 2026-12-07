@@ -491,6 +491,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   counted − snapshot as Adjustments (`stock_count_id`); one open count per item; saves take turns (`_tenant_turn`).
   Tasks: counter on Draft, `approver` (setting `stock_flow.count_approver`) on Counted (`assign_to: "approver"`).
   Screen `pages/StockCounts.jsx` (`/stock-counts`, inventory grant).
+- Walk-in → lead → quotation chain (`docs/VISITOR_TO_LEAD.md` "The chain"): Make lead needs walk-ins view + leads create;
+  walk-ins list "Lead & quotations" column from `GET /visitor-links`; Log Visitor "Save & make lead"; sales Roles get walk-in
+  edit once (`grant_sales_walkin_edit`).
 - Walk-in → lead (`docs/VISITOR_TO_LEAD.md`): conversion carries every walk-in field (`backend/visitor_lead.py` `lead_fields`;
   joining an existing lead fills only its blanks, `blank_fills`); lead Reference = text + optional link `reference_type` /
   `reference_id` (architect / customer / staff / contact / partner) from `ReferencePicker` (`GET /leads/reference-options`,
