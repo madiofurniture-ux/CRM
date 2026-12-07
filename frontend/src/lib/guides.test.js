@@ -77,3 +77,14 @@ test("setup tasks are for administrators and money tasks need the money Role", (
   expect(taskAvailable(taskById("payment"), { role: "user" }, all)).toBe(true);
   expect(taskAvailable(null, { role: "admin" }, all)).toBe(false);
 });
+
+test("the guide teaches the walk-in to lead to order chain", () => {
+  expect(taskById("walkin").steps.join(" ")).toMatch(/Save & make lead/);
+  expect(taskById("walkin-lead").steps.join(" ")).toMatch(/Make lead/);
+  expect(taskById("convert").steps.join(" ")).toMatch(/Convert to sale/);
+  expect(screenGuide("/visitors").tips.join(" ")).toMatch(/Lead & quotations/);
+  expect(screenGuide("/contacts").title).toBe("Contacts");
+  expect(screenGuide("/architects/abc").title).toBe("Architects");
+  expect(screenGuide("/architect-studio")?.title).not.toBe("Architects");
+  expect(pathById("sales").stages.flatMap((s) => s.tasks)).toEqual(expect.arrayContaining(["walkin-lead", "convert"]));
+});
