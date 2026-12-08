@@ -97,3 +97,11 @@ enough.
 any number of times. Each run is in the audit log ("data_check_fix").
 
 Every go-live load now also links architects right after it links customers.
+
+## Integrity check
+
+Admin → Data check → Integrity check shows every uniqueness rule (`server.INTEGRITY_INDEXES`: one lead per walk-in,
+one order per quotation, each invoice / credit note / order / project / PO / vendor order / challan / ticket number
+used once, one ledger row per split-receipt leg) with On or Waiting, and the records holding a waiting rule back
+(`GET /admin/integrity`, links to the record page where one exists). After fixing them, Check again
+(`POST /admin/integrity/check`) builds the rules that are now clear. Nothing is changed by looking.
