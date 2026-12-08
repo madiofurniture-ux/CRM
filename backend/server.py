@@ -12120,18 +12120,21 @@ async def delete_cashbook_entry(entry_id: str, user: dict = Depends(get_current_
         {"_id": 0, "id": 1}).to_list(20)
     in_tally = (entry.get("tally_push") or {}).get("status") == "sent" or bool(sent_items)
     await db.cashbook_entries.delete_one(owned)
-    # A voucher still waiting for the connector is called off, so a deleted spend never reaches Tally.
+    flag = {"at": now_iso(), "by": user.get("name", ""), "amount": lc.money(entry.get("amount")),
+            "date": tally.petty_voucher_date(entry), "category": entry.get("category", ""),
+            "remark": entry.get("remark", ""), "type": entry.get("type", ""),
+            "wallet_ledger": entry.get("tally_wallet_ledger", "")}
+    # A voucher still waiting for the connector is called off, so a deleted spend never reaches Tally. One the connector
+    # has already collected may still land: the flag kept here lists it for the accountant if Tally then accepts it
+    # (tally_outbox_result).
     await db.tally_outbox.update_many(
         tenancy.scope({"kind": {"$in": list(tally.PETTY_KINDS)}, "source_id": entry_id,
                        "status": {"$in": ["pending", "failed"]}}, "tally_outbox", user),
-        {"$set": {"status": "cancelled", "message": "deleted in the CRM before it reached Tally", "leased_until": ""}})
+        {"$set": {"status": "cancelled", "message": "deleted in the CRM before it reached Tally", "leased_until": "",
+                  "deleted_in_crm_if_sent": flag}})
     if in_tally:
         # One already in Tally is flagged for the accountant to remove there (jags, 2026-12-08: never changed in Tally
         # automatically). Listed on Finance → Tally → Petty cash until marked done.
-        flag = {"at": now_iso(), "by": user.get("name", ""), "amount": lc.money(entry.get("amount")),
-                "date": tally.petty_voucher_date(entry), "category": entry.get("category", ""),
-                "remark": entry.get("remark", ""), "type": entry.get("type", ""),
-                "wallet_ledger": entry.get("tally_wallet_ledger", "")}
         await db.tally_outbox.update_many(
             tenancy.scope({"kind": {"$in": list(tally.PETTY_KINDS)}, "source_id": entry_id, "status": "sent"},
                           "tally_outbox", user), {"$set": {"deleted_in_crm": flag}})
@@ -14603,6 +14606,17 @@ async def tally_outbox_result(item_id: str, payload: dict, x_tally_key: str = He
     accepted = bool((payload or {}).get("accepted")) or (item["kind"] in ("ledger", tally.COST_CENTRE)
                                                          and tally.is_already_exists(message))
     now = now_iso()
+    if item["status"] == "cancelled":
+        # Its record was deleted in the CRM after the connector collected it. Accepted: it is in Tally after all, so it
+        # joins the accountant's "deleted in the CRM, still in Tally" list. Refused: it stays cancelled, never retried.
+        if accepted:
+            await db.tally_outbox.update_one(owned, {"$set": {
+                "status": "sent", "message": message, "leased_until": "", "sent_at": now,
+                "deleted_in_crm": item.get("deleted_in_crm_if_sent") or {"at": now}}, "$inc": {"attempts": 1}})
+            return {"status": "sent"}
+        await db.tally_outbox.update_one(owned, {"$set": {"message": message, "leased_until": ""},
+                                                 "$inc": {"attempts": 1}})
+        return {"status": "cancelled"}
     status = "sent" if accepted else "failed"
     await db.tally_outbox.update_one(owned, {"$set": {"status": status, "message": message, "leased_until": "",
                                                        "sent_at": now if accepted else ""}, "$inc": {"attempts": 1}})
@@ -17742,8 +17756,15 @@ async def _context_records(match: dict, user: dict, skip: tuple = ()) -> dict:
             q = _merge_visibility(q, _division_clause(user, roles, module))
         if personal:
             q = _merge_visibility(q, personal_visibility_query(user, coll))
+        if key == "projects":
+            # A project follows its own scope (the people on it, or nobody yet), not an owner field, and its
+            # financial fields need the finance grant: the same rules as the project list and page.
+            q = await _projects_scoped(q, user, roles)
         rows = await db[coll].find(tenancy.scope(q, coll, user), _CONTEXT_FIELDS.get(key, {"_id": 0})) \
             .sort(sort, -1).to_list(500)
+        if key == "projects":
+            may_fin = await _may_see_project_financials(user, roles)
+            rows = [_shape_project(r, user, may_fin) for r in rows]
         out[key] = [_lead_out(r, user) for r in rows] if key == "leads" else rows
     return out
 

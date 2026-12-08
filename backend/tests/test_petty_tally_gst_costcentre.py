@@ -184,3 +184,29 @@ def test_deleted_spend_is_flagged_for_the_accountant_and_pending_ones_called_off
         # the outbox record itself stays: sent, as Tally answered
         assert (await server.db.tally_outbox.find_one({"id": row["id"]}))["status"] == "sent"
     run(go())
+
+
+def test_a_voucher_collected_before_its_spend_was_deleted_is_listed_if_tally_takes_it():
+    """Codex review on PR 90: the connector may already hold the XML when the spend is deleted. A late "accepted"
+    puts it on the accountant's list; a late refusal leaves it cancelled, never retried."""
+    async def go():
+        await server.set_petty_mapping({"mapping": {**PETTY, "wallet_ledgers": {"w1": "ZZ Petty"}}}, user=ADMIN)
+        a = await spend(amount=300, remark="ZZ late yes")
+        b = await spend(amount=200, remark="ZZ late no")
+        await server.tally_petty_queue({"from": "2026-12-01"}, user=ADMIN)
+        key = (await server.tally_connector_key_create(user=ADMIN))["key"]
+        items = (await server.tally_outbox_collect(limit=50, x_tally_key=key))["items"]
+        ia = next(i for i in items if f"petty-expense:{a['id']}" in i["xml"])
+        ib = next(i for i in items if f"petty-expense:{b['id']}" in i["xml"])
+        await server.delete_cashbook_entry(a["id"], user=ADMIN)
+        await server.delete_cashbook_entry(b["id"], user=ADMIN)
+        assert (await server.tally_outbox_result(ia["id"], {"accepted": True, "message": "Created 1"},
+                                                 x_tally_key=key))["status"] == "sent"
+        assert (await server.tally_outbox_result(ib["id"], {"accepted": False, "message": "busy"},
+                                                 x_tally_key=key))["status"] == "cancelled"
+        listed = (await server.tally_petty_deleted(user=ADMIN))["items"]
+        assert [r["id"] for r in listed] == [ia["id"]] and listed[0]["deleted_remark"] == "ZZ late yes"
+        assert (await server.db.tally_outbox.find_one({"id": ib["id"]}))["status"] == "cancelled"
+        left = (await server.tally_outbox_collect(limit=50, x_tally_key=key))["items"]
+        assert all(i["id"] != ib["id"] for i in left)
+    run(go())

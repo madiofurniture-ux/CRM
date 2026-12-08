@@ -104,3 +104,19 @@ def test_the_order_has_its_own_activity_timeline():
     assert any("Saturday" in str(i.get("text") or i.get("title") or "") for i in out.get("items", out.get("timeline", [])))
     with pytest.raises(HTTPException):
         run(server.record_activity_timeline("sale", "S2", user=REP))
+
+
+def test_projects_on_the_order_follow_project_scope_and_hide_finance():
+    """Codex review on PR 90: a related project list must apply the project's own scope (people on it) and keep its
+    costing / incentive / petty budget from people without the finance grant, as the project list and page do."""
+    run(server.db.roles.update_one({"id": "r-rep"}, {"$set": {"permissions": [
+        _perm("sales"), _perm("quotes"), _perm("projects")]}}))
+    run(server.db.projects.update_one({"id": "P1"}, {"$set": {
+        "project_manager": "Someone Else", "costing": {"total": 5}, "incentive_total": 9, "budgeted_petty_cash": 7}}))
+    assert run(server.sale_context("S1", user=REP))["records"]["projects"] == []     # assigned to someone else
+    run(server.db.projects.update_one({"id": "P1"}, {"$set": {"project_manager": "Ravi"}}))
+    rows = run(server._context_records({"id": "P1"}, REP))["projects"]
+    assert [p["id"] for p in rows] == ["P1"]
+    assert not {"costing", "incentive_total", "budgeted_petty_cash"} & set(rows[0])
+    rows = run(server._context_records({"id": "P1"}, ADMIN))["projects"]
+    assert rows[0]["incentive_total"] == 9                                           # admins keep the figures
