@@ -88,10 +88,10 @@ export default function StartHere() {
 
   const byId = Object.fromEntries(TASKS.map((t) => [t.id, t]));
   const stages = path.stages
-    .map((st) => ({ ...st, items: st.tasks.map((id) => byId[id]).filter((t) => taskAvailable(t, user, canAccess)) }))
+    .map((st) => ({ ...st, items: st.tasks.map((id) => byId[id]).filter((t) => taskAvailable(t, user, canAccess, canDo)) }))
     .filter((st) => st.items.length);
   const pathIds = new Set(stages.flatMap((st) => st.items.map((t) => t.id)));
-  const more = TASKS.filter((t) => !pathIds.has(t.id) && taskAvailable(t, user, canAccess));
+  const more = TASKS.filter((t) => !pathIds.has(t.id) && taskAvailable(t, user, canAccess, canDo));
   const pathTasks = stages.flatMap((st) => st.items);
   const done = pathTasks.filter((t) => state.done.includes(t.id)).length;
   const first = (user?.name || "").split(/\s+/)[0];

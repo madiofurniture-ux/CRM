@@ -28,7 +28,7 @@ cards.
 the bell, the Help button, and Items to Approve.
 
 The task cards (each with **Steps**, **Show me**, **Open**; learnt when its walkthrough is finished or it is opened here):
-walk-in, new lead, Store Walk, quotation, follow-ups, phone call, check in, plan my work, find a customer, share a
+walk-in, **turn a walk-in into a lead**, new lead, Store Walk, quotation, **the customer said yes: make the order**, follow-ups, phone call, check in, plan my work, find a customer, share a
 catalogue, record a payment, check a vendor's invoice, **approve or reject a request**, **send something for approval**,
 **see and plan the team's day**, **see how the team is selling**, **Accounts Desk**, **money requests**, **receive goods**,
 **count the stock**, **send goods to a customer**, and for administrators **Role Manager**, **Staff import**, **Data
@@ -41,6 +41,20 @@ page when I sign in*. Everyone else finds Start here in the menu (My Day).
 **Permissions:** it rides the grants people already have, so nobody needs re-permissioning. A task needs its page grant
 (`perm`), plus where the page is open to everyone, the Role module it really needs (`grant`), plus `adminOnly` for setup.
 It is not a new module id. No backend change: progress is the same `users.guide`.
+
+### Brought up to date (2026-12-07)
+
+The guide follows the December changes, in the words staff see on screen:
+- Walk-ins: **Save & make lead** on the form, **Make lead** and the **Lead & quotations** column on the list
+  (new card "Turn a walk-in into a lead" with a walkthrough, shown to people who can create leads; in the Sales and Reception guides).
+- Leads: an open lead on the same number and division is shown, with **Save as a new enquiry** for a new requirement.
+- Quotations: line kinds (stock with "N in stock · M to order", **Available option** for MAP / D&W), **Primary**
+  quotation per lead and **Make primary**, lines locked once it is an order (removing a row came with #86).
+- New card "The customer said yes: make the order": **Convert to sale** (needs the convert access), Draft vendor POs made
+  once per vendor, the ₹1,00,000 PO approval. Purchase Orders and Sales Register Help say the same. Goods-receipt cost,
+  vendor invoice number and vendor payments have no screens yet, so the guide doesn't teach them.
+- Search and **Change to architect**: written with #87 (Find a customer, Customers, Architects, Contacts).
+- Access: **Works in every division (all teams)**: written with #88.
 
 ## Help on every screen
 
@@ -61,7 +75,7 @@ Esc closes):
   that opens;
 - a button that isn't on the screen (no access, form closed) is said plainly, and the walkthrough carries on.
 
-Walkthroughs exist for walk-in, lead, store walk, quotation, follow-ups, call, check-in, task and approve. They point at the
+Walkthroughs exist for walk-in, walk-in to lead, lead, store walk, quotation, follow-ups, call, check-in, task and approve. They point at the
 screens' `data-testid` attributes, so renaming one means updating `lib/guides.js` (`guides.test.js` checks the
 content is consistent).
 

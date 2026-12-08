@@ -9,6 +9,7 @@
 // TOURS     steps: `to` (open this screen first), `target` (a CSS selector on the real screen), `text`, and
 //           `waitClick` (the person taps the highlighted button to go on, e.g. one that opens a form).
 // A task may also carry `adminOnly` (setup jobs) or `grant` (a Role module needed on top of `perm`, for pages open to all).
+// `act` [module, action] is an action the job needs on top of opening the page (e.g. leads create for Make lead).
 
 const ADD = '[data-testid="topbar-add-btn"]';
 
@@ -22,7 +23,19 @@ export const TASKS = [
       "Type their mobile number first. If they came before, the CRM shows them: use that.",
       "Fill in name, area, what they are looking for and who referred them (architect).",
       "Under “Interested in”, tap every division they want: MAP, Furniture, Doors & Windows (one or more).",
-      "Tap Save. Their card is ready for a quotation later.",
+      "Ready to quote now? Tap “Save & make lead”: the walk-in is saved and its lead opens, ready for a quotation.",
+      "Only looking today? Tap Save. You can tap “Make lead” on their row later.",
+    ],
+  },
+  {
+    id: "walkin-lead", title: "Turn a walk-in into a lead", blurb: "One tap from the showroom floor to a lead, then a quotation.",
+    perm: "visitors", grant: ["leads"], act: ["leads", "create"], to: "/visitors", tour: "walkin-lead",
+    steps: [
+      "Open Visitors.",
+      "Find the walk-in (search by name or phone number, typed any way).",
+      "In the “Lead & quotations” column, tap “Make lead”. If the customer already has an open lead, the walk-in joins it instead of making a second one.",
+      "The column now shows the lead and every quotation made on it. Tap one to open it.",
+      "“No quotation yet → open lead” takes you to the lead, where you make the quotation.",
     ],
   },
   {
@@ -31,7 +44,8 @@ export const TASKS = [
     steps: [
       "Open Leads.",
       "Tap “Quick add”.",
-      "Type name and mobile number. The CRM warns you if the number is already a lead.",
+      "Type name and mobile number. If this customer already has an open lead in the same division, the CRM shows it.",
+      "Same enquiry? Open that lead and add to it. A new requirement (another room, another site) is a new lead: tap “Save as a new enquiry”.",
       "Choose where they came from (source) and the division.",
       "Set a follow-up date, so the CRM reminds you.",
       "Tap Save.",
@@ -57,9 +71,22 @@ export const TASKS = [
       "Pick the customer (link them: the quotation then shows on their card).",
       "Add the products: pick from stock or the catalogue, or type them in.",
       "Doors & Windows: pick the Typology for each line — its diagram and description fill in; Category narrows a long list first.",
+      "Each line shows what kind it is: a stock item (“2 in stock · 1 to order” in amber when there isn't enough), or “Available option” for MAP finishes and Doors & Windows openings, which are made for the order and are never counted as stock.",
       "A row not wanted? Tap its bin icon to remove it (anyone who can make or edit quotations can). It shows on the quotation's Activity.",
       "Check the discount, GST and total at the bottom.",
       "Tap “Save Quotation”, then open the PDF to send it.",
+    ],
+  },
+  {
+    id: "convert", title: "The customer said yes: make the order", blurb: "Convert the quotation to a sale. Vendor purchase orders are drafted for you.",
+    perm: "quotes", to: "/quotes",
+    steps: [
+      "Open the quotation. A lead with several quotations counts only its Primary one in the pipeline; to change it, open the other quotation and tap “Make primary”.",
+      "Tap “Convert to sale”. Don't see it? Ask an admin or the Sales Manager: converting needs that access.",
+      "The order is made once, even if two people tap at the same time.",
+      "From now on the quotation's lines and prices are locked. Any change is made on the order.",
+      "Lines bought from a vendor (made to order, MAP, Doors & Windows) get a Draft purchase order for each vendor by themselves. Stock lines are held for the customer.",
+      "Purchase checks each Draft PO under Purchase Orders and issues it. A PO over ₹1,00,000 needs approval first.",
     ],
   },
   {
@@ -296,10 +323,13 @@ export const SCREENS = [
   { match: "/visitors", title: "Visitors", task: "walkin",
     tips: ["Type the phone number first: it finds a customer who came before, so you don't make a second card.",
            "Write who referred them (the architect). This is how architects' referrals are counted.",
-           "Log every walk-in, even if they only look around."] },
+           "Log every walk-in, even if they only look around.",
+           "“Lead & quotations” shows each walk-in's lead and quotations. Tap “Make lead” where there is none yet.",
+           "On the form, “Save & make lead” saves the walk-in and opens its lead in one go."] },
   { match: "/leads", title: "Leads", task: "lead",
     tips: ["Always set a follow-up date. Leads without one are listed as “No follow-up date” in Follow-ups.",
-           "Use the column filters to find your own leads quickly.", "Open a lead to change its stage, add a note or make a quotation."] },
+           "Use the column filters to find your own leads quickly.", "Open a lead to change its stage, add a note or make a quotation.",
+           "One customer can have several leads, one for each enquiry. The lead page lists the customer's other leads."] },
   { match: "/follow-ups", title: "Lead Follow-ups", task: "followups",
     tips: ["Red (Overdue) first, then Today.", "After every call, write the next action or move the date: an empty next action shows up here again."] },
   { match: "/quotes/walk", title: "Store Walk Quote", task: "storewalk",
@@ -308,12 +338,15 @@ export const SCREENS = [
   { match: "/quotes/ws", title: "Quotation", task: "quote",
     tips: ["Check the total and discount at the bottom before sending.", "Open the PDF to see exactly what the customer will get.",
            "“Prepared by” can be anyone in the company, from any division: pick them from the list.",
-           "Remove a row with its bin icon; the Activity tab records who removed it. Once the quotation is an order, its rows are locked."] },
+           "Remove a row with its bin icon; the Activity tab records who removed it. Once the quotation is an order, its rows are locked.",
+           "“Available option” on a MAP or Doors & Windows line means it is made for the order, not taken from stock."] },
   { match: "/quotes/followups", title: "Quote Follow-ups",
     what: "Quotations sent and not yet answered.",
     steps: ["Call the customer about each quotation.", "Mark it won or lost, or set the next follow-up date."] },
   { match: "/quotes", title: "Deals / Quotes", task: "quote",
-    tips: ["A quotation linked to the customer shows on their page.", "Once the customer says yes, convert the quotation into an order.",
+    tips: ["A quotation linked to the customer shows on their page. Every quotation belongs to a lead.",
+           "Once the customer says yes, open the quotation and tap “Convert to sale”. Its lines are then locked.",
+           "A lead with more than one quotation counts only the Primary one in the pipeline. “Make primary” on the quotation changes it.",
            "To hand a quotation to someone else, open it and tap “Change owner” (Prepared by).",
            "Each stock item shows what is in stock. Amber “… to order” means not enough: tell the customer the rest is made to order."] },
   { match: "/calls", title: "Call Log", task: "call",
@@ -375,7 +408,9 @@ export const SCREENS = [
     steps: ["Search or filter to find a product.", "Tap it to see pictures, sizes and price.", "Add it to a lead's shortlist or straight to a quotation."] },
   { match: "/payments", title: "Payments & Tax Invoices", task: "payment" },
   { match: "/purchase-orders", title: "Purchase Orders", task: "vendor-invoice",
-    tips: ["“Read vendor document” turns a vendor's quotation or proforma into a new PO.",
+    tips: ["When a quotation becomes an order, the lines bought from vendors arrive here as one Draft PO for each vendor. Check the rates, then issue it.",
+           "Each order's lines are put on a PO only once, even if the order is saved again.",
+           "“Read vendor document” turns a vendor's quotation or proforma into a new PO.",
            "“Attach invoice” checks the vendor's invoice against a PO you already have."] },
   { match: "/items-to-approve", title: "Items to Approve", task: "approve",
     tips: ["Sent something by mistake? Under “I sent”, tap “Take it back” while it is still waiting.",
@@ -395,7 +430,9 @@ export const SCREENS = [
   { match: "/delivery-challans", title: "Delivery Challans", task: "delivery" },
   { match: "/sales", title: "Sales Register",
     what: "Orders the customers confirmed.",
-    steps: ["Open an order to see its items, payments and delivery.", "Use Delivery Challans when goods go out."] },
+    steps: ["Open an order to see its items, payments and delivery.", "Use Delivery Challans when goods go out."],
+    tips: ["Lines bought from a vendor get their Draft purchase order automatically when the order is made.",
+           "Stock lines are held for this customer until the invoice is issued."] },
 ];
 
 export const TOURS = {
@@ -403,6 +440,11 @@ export const TOURS = {
     { to: "/visitors", target: ADD, text: "When a customer walks in, tap “Log Visitor”.", waitClick: true },
     { target: '[data-testid="vf-phone"]', text: "Type their mobile number first. If they visited before, the CRM finds them." },
     { target: '[data-testid="visitor-save"]', text: "Fill in name, area and what they need, then tap Save." },
+  ],
+  "walkin-lead": [
+    { to: "/visitors", target: '[data-testid^="visitor-convert-"], [data-testid^="visitor-lead-"]', text: "The “Lead & quotations” column: “Make lead” turns a walk-in into a lead; once made, its lead and quotations show here." },
+    { target: ADD, text: "For a new walk-in, tap “Log Visitor”.", waitClick: true },
+    { target: '[data-testid="visitor-save-lead"]', text: "Fill it in, then tap “Save & make lead”: the lead opens, ready for a quotation." },
   ],
   lead: [
     { to: "/leads", target: '[data-testid="leads-quick-add"]', text: "Tap “Quick add” to put in a new lead.", waitClick: true },
@@ -465,18 +507,18 @@ export const PATHS = [
   { id: "sales", label: "Sales", who: "Sales Executive, Associate",
     intro: "You bring customers in, follow them up and make quotations. Start with the first four.",
     stages: [
-      { title: "Day 1", tasks: ["checkin", "walkin", "lead", "call"] },
+      { title: "Day 1", tasks: ["checkin", "walkin", "walkin-lead", "lead", "call"] },
       { title: "First week", tasks: ["quote", "storewalk", "followups", "task"] },
-      { title: "When you are ready", tasks: ["customer", "catalogue", "send-approval", "approve"] },
+      { title: "When you are ready", tasks: ["convert", "customer", "catalogue", "send-approval", "approve"] },
     ],
     habits: ["Type the phone number first: it finds a customer who is already in the CRM.", "Give every lead a follow-up date.",
-      "Link the customer to every quotation.", "Check in when you arrive, check out when you leave."] },
+      "Link the customer to every quotation.", "Make a lead from every walk-in who wants a quotation.", "Check in when you arrive, check out when you leave."] },
   { id: "manager", label: "Manager", who: "Manager, team lead",
     intro: "You decide what your team sends you, and keep the team's day moving.",
     stages: [
       { title: "Day 1", tasks: ["checkin", "approve", "team-day"] },
       { title: "First week", tasks: ["sales-tracker", "followups", "task"] },
-      { title: "When you are ready", tasks: ["quote", "customer", "send-approval"] },
+      { title: "When you are ready", tasks: ["quote", "convert", "customer", "send-approval"] },
     ],
     habits: ["Clear Items to Approve first thing: people are waiting on you.", "Look for deals going quiet and ask the owner to call.",
       "Check in when you arrive, check out when you leave."] },
@@ -493,7 +535,7 @@ export const PATHS = [
     intro: "You are the first person a customer meets: write everyone down.",
     stages: [
       { title: "Day 1", tasks: ["checkin", "walkin", "call"] },
-      { title: "First week", tasks: ["task", "customer", "lead"] },
+      { title: "First week", tasks: ["walkin-lead", "task", "customer", "lead"] },
     ],
     habits: ["Log every walk-in, even if they only look around.", "Type the phone number first.", "Write down missed calls too.",
       "Check in when you arrive, check out when you leave."] },
@@ -543,8 +585,9 @@ export const taskById = (id) => TASKS.find((t) => t.id === id);
 
 /** Can this person do the task? Its page grant, the Role module it really needs (`grant`, for pages open to all), and
  * administrator-only setup tasks. */
-export const taskAvailable = (t, user, canAccess) =>
-  !!t && (!t.adminOnly || user?.role === "admin") && canAccess(t.perm) && (!t.grant || canAccess(t.grant));
+export const taskAvailable = (t, user, canAccess, canDo) =>
+  !!t && (!t.adminOnly || user?.role === "admin") && canAccess(t.perm) && (!t.grant || canAccess(t.grant))
+  && (!t.act || !canDo || canDo(t.act[0], t.act[1]));
 
 /** The Help panel's content for an address: the screen's own guide (its task's steps when it names one), or a short
  * general one. */
