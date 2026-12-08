@@ -31,7 +31,7 @@ import PicklistSelect from "@/components/PicklistSelect";
 import ArchitectPicker from "@/components/ArchitectPicker";
 import { waNumber } from "@/components/products/productText";
 import CurrencyInput from "@/components/CurrencyInput";
-import { telHref, displayPhone } from "@/lib/phone";
+import { telHref, displayPhone, phoneMatches } from "@/lib/phone";
 
 const COLUMNS = [
   { key: "project_no", label: "Project #", type: "text" },
@@ -172,7 +172,7 @@ export default function Projects() {
         (r.project_no || "").toLowerCase().includes(q) ||
         (r.site_address || "").toLowerCase().includes(q) ||
         (r.project_name || "").toLowerCase().includes(q) ||
-        (r.phone || "").includes(q) ||
+        phoneMatches(r.phone, q) || (r.phone || "").includes(q) ||
         (r.assigned_engineer || "").toLowerCase().includes(q);
       return matchStage && matchDivision && matchQuery;
     });

@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import RecordPage, { RelatedCard, RelatedRecords, DetailSection } from "@/components/record/RecordPage";
 import { RecordList, Timeline, GROUPS } from "@/components/ContextRecords";
 import PersonProfilePanel from "@/components/PersonProfilePanel";
+import ChangeToArchitectDialog from "@/components/ChangeToArchitectDialog";
 import { waNumber } from "@/components/products/productText";
 import { useAuth } from "@/context/AuthContext";
 import api, { formatApiError } from "@/lib/api";
@@ -39,6 +40,7 @@ export default function ContactPage() {
   const [error, setError] = useState(null);
   const [editing, setEditing] = useState(false);
   const [relating, setRelating] = useState(false);
+  const [toArchitect, setToArchitect] = useState(false);   // Change record type: customer → architect
 
   const load = useCallback(() => {
     setError(null);
@@ -95,6 +97,10 @@ export default function ContactPage() {
       {canEdit && <button type="button" className="lx-btn" onClick={() => setEditing(true)} data-testid="contact-edit"><Pencil size={14} /> Edit</button>}
       {canDo("leads", "create") && links.customer && (
         <button type="button" className="lx-btn" onClick={() => nav(`/leads?new=1&customer_id=${links.customer.id}`)} data-testid="contact-new-lead"><Sparkles size={14} /> New lead</button>
+      )}
+      {/* Saved as a customer but really an architect: change the record type, links kept (docs/CONTACTS.md). */}
+      {c.can_change_to_architect && (
+        <button type="button" className="lx-btn" onClick={() => setToArchitect(true)} data-testid="contact-change-to-architect">Change to architect</button>
       )}
     </>
   );
@@ -269,6 +275,10 @@ export default function ContactPage() {
         subtitle={c ? [c.company, c.location].filter(Boolean).join(" · ") : ""}
         highlights={highlights} actions={actions} tabs={tabs} side={side} testid="contact-page"
       />
+      {toArchitect && c && (
+        <ChangeToArchitectDialog customer={{ name: c.name, company: c.company }} endpoint={`/contacts/${c.id}/change-to-architect`}
+                                 onClose={() => setToArchitect(false)} onDone={() => { setToArchitect(false); load(); }} />
+      )}
       {editing && c && <ContactForm initial={c} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); load(); }} />}
       {relating && relTarget && (
         <ContactForm initial={{}} relatedTo={relTarget} onClose={() => setRelating(false)} onSaved={() => { setRelating(false); load(); }} />

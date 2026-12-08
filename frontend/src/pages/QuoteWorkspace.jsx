@@ -82,7 +82,7 @@ export default function QuoteWorkspace() {
   useEffect(() => { load(); }, [load]);
   const skuList = (ws?.lines || []).map((l) => l.sku).filter(Boolean).sort().join(",");
   // From stock / to order per line, the same item on several lines sharing its stock (lib/useStockCheck).
-  const stockSplit = useStockCheck(ws?.lines || []);
+  const stockSplit = useStockCheck(ws?.lines || [], ws?.quote?.division || "");
   const splitById = Object.fromEntries((ws?.lines || []).map((l, i) => [l.id, stockSplit[i]]));
   useEffect(() => {
     if (!skuList) { setStock({}); return; }
@@ -173,7 +173,11 @@ export default function QuoteWorkspace() {
       load();
     }, 700);
   };
-  const removeLine = async (lid) => { await api.delete(`/quote-lines/${lid}`); load(); };
+  const removeLine = async (lid) => {
+    try { await api.delete(`/quote-lines/${lid}`); toast.success("Line removed"); }
+    catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't remove that line"); }
+    load();
+  };
   // Groups in order of first appearance, as the quotation prints them.
   const lineGroups = [];
   for (const l of ws.lines) {
@@ -304,7 +308,7 @@ export default function QuoteWorkspace() {
             <span className="hidden sm:inline-flex"><StageBadge stage={q.derived_status} /></span>
             <button onClick={() => setExporting(true)} className="btn-ghost" data-testid="quote-pdf" aria-label="Preview and export"
                     title="Preview the quotation, then download it as PDF or Excel"><FileDown size={14} /><span className="hidden sm:inline"> Preview / Export</span></button>
-            <button onClick={revise} disabled={busy} className="btn-ghost disabled:opacity-60" aria-label="Revise"><GitBranch size={14} /><span className="hidden sm:inline"> Revise</span></button>
+            {!ws.sale && <button onClick={revise} disabled={busy} className="btn-ghost disabled:opacity-60" aria-label="Revise"><GitBranch size={14} /><span className="hidden sm:inline"> Revise</span></button>}
             {ws.sale ? (
               <button onClick={() => nav(`/sales?q=${encodeURIComponent(ws.sale.sale_no || "")}`)} className="btn-primary" data-testid="quote-open-sale"
                       aria-label={`Open sale ${ws.sale.sale_no}`}><ArrowRightCircle size={15} /><span className="hidden sm:inline"> Sale {ws.sale.sale_no}</span></button>
@@ -335,6 +339,11 @@ export default function QuoteWorkspace() {
             <span className="ml-1 text-[11px]" title="Name and phone as issued on this quotation; the customer record holds the current details">(as issued)</span>
           </span>
         </div>
+        {ws.sale && (
+          <div className="rounded border border-[var(--border)] bg-[var(--surface-2,#f7f7f7)] px-3 py-2 text-sm text-[var(--ink-2)]" data-testid="quote-locked-note">
+            This quotation became order {ws.sale.sale_no}, so its lines and prices are locked. Make any change on the order.
+          </div>
+        )}
         {!ws.sale && !canConvert && !pending && (
           <div className="rounded border border-[var(--border)] bg-[var(--surface-2,#f7f7f7)] px-3 py-2 text-sm text-[var(--ink-2)]" data-testid="quote-convert-admin-note">
             Ask an admin to convert this quotation to a sale.

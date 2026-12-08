@@ -79,6 +79,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Leads first: `/leads/:id` (`pages/LeadPage.jsx`, `GET /leads/{id}/context`, list scope / divisions apply); `/leads?open=` redirects there.
   Quotations: `/quotes/:id` (`pages/QuotePage.jsx`, `GET /quotes/{id}/context`: lead, customer, order, project, invoices, POs, deal money; Edit lines → `/quotes/ws/:id`);
   version compare `GET /quotes/{id}/versions/compare` (`backend/quote_versions.py`; revise stamps `origin_line_id`).
+  Sales orders: `/sales/:id` (`pages/SalesOrderPage.jsx`, `GET /sales/{id}/context`, `docs/SALES_ORDERS.md`): order products, challans,
+  invoices, payments, POs, money, Activity (`LOG_ENTITIES` has `sale`), Contacts and Expenses.
   Architects: `/architects/:id` (`pages/ArchitectPage.jsx`, architect 360, `docs/ARCHITECT_360.md`): `GET /architects/{id}/context`
   (`backend/architect_360.py`): walk-ins by type, referred customers, leads, quotations, sales, OC payments (`commission_payouts`, `commissions` grant).
 - Lead assistant (`docs/LEAD_ASSISTANT.md`, Leads → Lead assistant, `/leads/assistant`, `pages/LeadAssistant.jsx`): a chat (typed or spoken; browser speech-to-text en / hi / te)
@@ -94,6 +96,14 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`backend/petty_cash.py`); CRM-only wallets go to Tally as Payment / Contra vouchers through the outbox
   (`tally_connections.petty_mapping`, `POST /finance/tally/petty/queue`, REMOTEID `petty-expense|petty-topup`, not
   re-imported by `_ingest_money_vouchers`).
+  Petty cash made easy (`docs/PETTY_CASH.md` "Logging a spend", "The wallet as a cash book", "Expenses on a record"): one spend sheet
+  (`QuickExpenseSheet`, lookup `RecordLookup` → `GET /finance/link-lookup`), wallet cash book `GET /cashbooks/{id}/book` (opening /
+  running / closing), pending spends editable `PUT /cashbook-entries/{id}`, no self-approval, Expenses related list
+  (`ExpensesCard`, `GET /records/{project|quote|sale|lead}/{id}/expenses`) on project / quote / lead pages and the Sales Register.
+  Decided 2026-12-08 (`docs/PETTY_CASH.md`): GST split only on a bill with the seller's GSTIN (`vendor_gstin`, `gst_amount`,
+  `gst_igst`; input CGST/SGST/IGST in Tally; P&L via `finance_lineage.spend_cost`), project as Tally cost centre (outbox kind
+  `cost_centre`, `petty_mapping.project_cost_centres`), a voucher deleted after it reached Tally flagged for the accountant
+  (`deleted_in_crm`, `GET /finance/tally/petty/deleted`, never changed in Tally automatically; waiting ones `cancelled`).
 - Flows (tenant-built automations: triggers incl. scheduled, conditions,
   multi-step actions, waits, run log): `backend/flows.py`, "Flows" section of
   `server.py`, `frontend/src/pages/Flows.jsx`. See `docs/FLOWS.md`.
@@ -237,7 +247,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `lib/patches.js`, for marks inside photos); `brochure_rebrands` jobs, saved as a catalogue `origin: "rebranded"`; names and removed logo
   hashes remembered in settings `brochure_rebrand` (and covers, by photo hash). Fallback faces in `backend/assets/fonts/brochure/` (Poppins, OFL).
   "Our look" (`backend/brochure_look.py`): our cover / back cover replace theirs (their own photo, MAP-catalogue style: white logo, script
-  title, brand-colour back with QR + contacts), small logo on inside pages; fonts Barlow Semi Condensed + Sacramento in `assets/fonts/map/`.
+  title, brand-colour back with QR + contacts), logo + gold tab on inside pages, partner codes → ours (ASL → MSL); fonts Barlow Semi Condensed + Sacramento in `assets/fonts/map/`.
+  Names in Hindi / Telugu (`brochure_scripts.py`, by sound); logos / names inside photos found by Claude when `ANTHROPIC_API_KEY` is set (`brochure_finder.py`). Print copy with 3 mm bleed + crop marks (`brochure_print.py`, `file?which=print`); MAP website www.madio.in/map.
+  Paint buckets shown black (box mode `black`, `brochure_bucket.py`: cut out from the background, photo replaced in `_blacken_buckets`; finder kind `bucket`).
 - Stock & incoming catalogue (`docs/STOCK_CATALOGUE.md`, Catalogues → From stock & incoming, `/catalogues/stock`,
   `pages/StockCatalogue.jsx`): stock free to sell (on hand − reserved) plus what is still to arrive on Issued POs
   (`backend/stock_catalogue.py`, `GET /stock-catalogue/items`, `POST /stock-catalogue`), printed by `catalogue_pdf.render`
@@ -322,6 +334,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `/records/{entity}/{id}/contact-roles`, extra people = card `relations` of type lead|quote|sale|project|visitor); orders and
   projects carry the deal's architect (`_deal_architect`); a typed-in sale gets its project (`_project_for_sale`); backfill run key
   `contact-lookups-1` (admin `POST /contacts-record-links`).
+- Customer → architect (`docs/CONTACTS.md` "Customer → architect"): `POST /customers/{id}/change-to-architect` (Change record type;
+  Customers or Architects edit) links / makes the architect, marks the customer `record_type: "architect"`, keeps every link, logs
+  `record-type` on their leads / quotations. Search boxes drop "+91" (`lc.search_digits`, `phone_search_regex`; frontend `matchesSearch`).
 - People extras (`docs/PEOPLE_DATES.md`): birthday / anniversary / special dates on customers and architects
   (`birth_date`, `anniversary`, `special_dates`, deliberately outside the models so form saves never touch them),
   photos (`profile_photos`), links between people (`people_links`), dashboard calendar
@@ -370,6 +385,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   else 6-14 digits; a typed "+971 …" takes +971). Screens: `components/PhoneField.jsx` on every person form (also the configurable forms'
   `phone` field, `lib/forms.js` `hasCountryCode`); shown with `displayPhone`, dialled with `telHref` / `PhoneLink` (tel:+91…); WhatsApp
   links `waNumber(phone, code)`. Older numbers: Admin → Data check → Phone numbers (`/admin/phone-numbers`, `phone_cleanup.py`, undo).
+  Lookups match digits, never the text (`lc.phone_regex`, frontend `phoneMatches`): "+91 98851 62668" is found by 9885162668;
+  `/customers/search` also finds a customer through their lead / walk-in / contact / quotation and, with `people=1`, people with no customer card (PHONE_NUMBERS.md "Finding a number").
 - Accounts Desk (`docs/ACCOUNTS_HOME.md`): `GET /accounts/desk` (`accounts_desk.py`), `pages/AccountsHome.jsx`; `/`
   opens it for money-only logins. Menu items also need the Role grant for the module their data uses
   (`PAGE_MODULES` in `AuthContext`); `canCompanyWide` mirrors the server's `company_wide`.
@@ -437,6 +454,13 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   types fabric / leather / finish (MAP: size, finish, colour, substrate, approval for a lead / customer / project), copies, lend / Returned /
   Kept / Lost; Samples related list on lead / architect / project pages (`components/samples/sampleKit.jsx`). View + lend: Stock or Quotations
   view grant; add / edit / delete: Stock grant.
+- Hybrid quotations + automatic vendor POs (`docs/HYBRID_FULFILMENT.md`, `backend/fulfilment.py`, "Hybrid fulfilment" block of server.py):
+  quote / order lines carry `behavior` stocked_furniture | catalog_specification | custom_requisition (blank = default by line:
+  stock code → stocked, D&W / MAP → spec, else custom); quote line `vendor_id` is a cost field. Order lines = `sales_order_items`
+  (status, roll-up `sales.fulfilment_status`); confirmation / `POST /sales/{id}/generate-pos` raises one Draft PO per vendor via
+  `fulfilment_outbox` (unique `open_key`, line `po_claim`, PO `auto_key`), PO lines carry `sales_order_item_id`; GRN takes
+  `vendor_invoice_no` + `actual_unit_cost` (margin variance, `vendor_bills`); `vendor_payments` per PO; Tally kinds
+  `purchase_bill` / `vendor_payment` (HSN / SAC apart). SQL-shaped contract `db/migrations/004_hybrid_fulfilment.sql`.
 - Reorder levels (`docs/STOCK_REORDER.md`): items carry `reorder_level` / `reorder_qty` (None = not watched); low = on hand −
   order reservations ≤ level (`lc.low_stock`, `GET /inventory/low-stock`); Inventory "Low stock" filter + "Reorder N".
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a
@@ -492,6 +516,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   counted − snapshot as Adjustments (`stock_count_id`); one open count per item; saves take turns (`_tenant_turn`).
   Tasks: counter on Draft, `approver` (setting `stock_flow.count_approver`) on Counted (`assign_to: "approver"`).
   Screen `pages/StockCounts.jsx` (`/stock-counts`, inventory grant).
+- Walk-in → lead → quotation chain (`docs/VISITOR_TO_LEAD.md` "The chain"): Make lead needs walk-ins view + leads create;
+  walk-ins list "Lead & quotations" column from `GET /visitor-links`; Log Visitor "Save & make lead"; sales Roles get walk-in
+  edit once (`grant_sales_walkin_edit`).
 - Walk-in → lead (`docs/VISITOR_TO_LEAD.md`): conversion carries every walk-in field (`backend/visitor_lead.py` `lead_fields`;
   joining an existing lead fills only its blanks, `blank_fills`); lead Reference = text + optional link `reference_type` /
   `reference_id` (architect / customer / staff / contact / partner) from `ReferencePicker` (`GET /leads/reference-options`,
@@ -501,6 +528,12 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   block on leads: an OPEN lead on the same number sharing a division answers 409 `open_lead_exists` until sent with
   `confirm_new_lead` (`_alert_open_lead`, `_open_leads_by_phone`; screens `OpenLeadDialog`). Walk-in / call / WhatsApp
   conversions join only an open lead. Customer page "New lead" (`/leads?new=1&customer_id=`), lead page "Customer's other leads".
+- Lead-to-Cash integrity (`docs/LEAD_TO_CASH.md`): partial unique indexes `server.INTEGRITY_INDEXES` (leads.visitor_id, sales.quote_id,
+  invoices.tally_guid, payments.tally_row_key, quotes.primary_lead_id; `DuplicateKeyError` returns the winner; admin `GET /admin/integrity`
+  lists duplicates). A quotation with an order is locked (money, lines, revise: 409); older versions' lines locked; line price edits logged
+  (`price-change`). One primary quotation per lead (`is_primary`, `POST /quotes/{id}/make-primary`); pipelines count `lc.one_per_lead`.
+  Tally receipts naming a CRM invoice link to it and its order or confirm the CRM receipt (`tally_confirmed_row_key`); credit notes go
+  to Tally (outbox kind `credit_note`); outbox collect claims atomically.
 - Every quotation belongs to a lead (`docs/QUOTE_LEADS.md`, Salesforce Quote → Opportunity): a quotation saved without `lead_id` joins its
   project's lead or the customer's open lead in its division, else one is made from it (`_quote_parent_lead` in `_link` on create,
   `quote_lead.py`; origin `quotation`); older ones by the admin run Data check → Quotations with no lead (`/admin/quote-leads`, undo, `quote_lead_runs`).
@@ -604,7 +637,7 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`_projects_scoped`). Leads: own/team scope also covers unassigned leads (the team's pool,
   `UNASSIGNED_IN_SCOPE` in `_scope_owners`), so imported leads and shared division logins (MF, MAP) see them.
   A Role can be limited to one or several divisions (`roles.divisions`, empty = all; `docs/ROLE_DIVISIONS.md`):
-  visitors, leads, quotations and sales orders outside them read as not found and can't be made
+  visitors, leads, quotations and sales orders outside them read as not found and can't be made; a person with `users.all_divisions` ("Works in every division", default for new staff; everyone ticked once by run `all-divisions-1`, undo `POST /admin/all-divisions/undo`) is never limited and is in every team (`_team_member_names` = everyone)
   (`perm.divisions_for`, `_division_clause` / `_division_ok` / `_require_division`, `DIVISION_LIMITED`); records
   with no division stay open to all; other modules and analytics are not limited by it. Quote conversion takes turns per company (`_ORDER_LOCKS`). Backups: `tools/db_backup.py`,
   `tools/restore_drill.py`, `docs/BACKUP_RESTORE.md`. Never commit a secret, a backup, or business data.

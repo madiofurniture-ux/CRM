@@ -86,6 +86,10 @@ def build(*, visitors: Iterable[dict], leads: Iterable[dict], quotes: Iterable[d
 
     open_leads = [l for l in leads if _stage(l) not in WON | LOST]
     open_quotes = [q for q in quotes if _stage(q) not in WON | LOST]
+    # The pipeline counts each deal once: one primary quotation per lead, none for a lead already won or lost
+    # (docs/LEAD_TO_CASH.md "One primary quotation per lead"). Follow-ups still list every open quotation.
+    closed_leads = [l.get("id") for l in leads if _stage(l) in WON | LOST]
+    pipeline = lc.one_per_lead(open_quotes, closed_leads)
     won_quotes = [q for q in q_now if _stage(q) in WON]
     converted = sum(1 for v in v_now if v.get("lead_id") or _stage(v) not in ("", "new"))
 
@@ -110,7 +114,7 @@ def build(*, visitors: Iterable[dict], leads: Iterable[dict], quotes: Iterable[d
     week = [r for r in due if r["days"] > 0]
 
     by_stage: dict = {}
-    for q in open_quotes:
+    for q in pipeline:
         st = str(q.get("stage") or "Open")
         x = by_stage.setdefault(st, {"stage": st, "count": 0, "value": 0.0})
         x["count"] += 1
@@ -147,7 +151,8 @@ def build(*, visitors: Iterable[dict], leads: Iterable[dict], quotes: Iterable[d
         "quotes": {"count": len(q_now), "value": money(q_now), "before": len(q_before),
                    "value_before": money(q_before), "change": _pct(money(q_now), money(q_before)),
                    "won": len(won_quotes), "won_value": money(won_quotes),
-                   "open": len(open_quotes), "open_value": money(open_quotes),
+                   "open": len(pipeline), "open_value": money(pipeline),
+                   "open_alternatives": len(open_quotes) - len(pipeline),
                    "by_stage": sorted(({**x, "value": round(x["value"], 2)} for x in by_stage.values()),
                                       key=lambda x: -x["value"])},
         "sales": {"count": len(s_now), "value": money(s_now), "before": money(s_before),

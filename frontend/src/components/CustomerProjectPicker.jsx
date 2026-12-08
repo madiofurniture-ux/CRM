@@ -24,11 +24,15 @@ import PhoneField from "@/components/PhoneField";
  * - onProjectWithoutCustomer(project), optional: a form that can be about a
  *   project alone (Tasks) takes a project with no customer yet from here;
  *   other forms still ask for the customer first.
+ * - includeWalkIns (quotation screens): the search also lists people known only
+ *   from a walk-in or lead, any year, hidden ones included (no customer record
+ *   yet); picking one opens "New customer" filled from it, so the old customer
+ *   is quoted without being typed again (docs/VISITOR_TO_LEAD.md "Returning walk-ins").
  */
 export default function CustomerProjectPicker({
   customerId = "", projectId = "", onChange, withProject = true, allowNewProject = true,
   division = "Furniture", disabled = false, required = false, testid = "cpp", compact = false,
-  onProjectWithoutCustomer,
+  onProjectWithoutCustomer, includeWalkIns = false,
 }) {
   const [customer, setCustomer] = useState(null);
   const [missing, setMissing] = useState(false);
@@ -38,6 +42,7 @@ export default function CustomerProjectPicker({
   const [searching, setSearching] = useState(false);
   const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState(null); // "customer" | "project" | null
+  const [prefill, setPrefill] = useState(null); // a walk-in picked from the search, for "New customer"
   const timer = useRef(null);
   const rootRef = useRef(null);
 
@@ -81,10 +86,10 @@ export default function CustomerProjectPicker({
       setSearching(true);
       const term = encodeURIComponent(v.trim());
       const [c, p] = await Promise.all([
-        api.get(`/customers/search?q=${term}`).then((r) => r.data || []).catch(() => []),
+        api.get(`/customers/search?q=${term}${includeWalkIns ? "&include_walkins=true" : ""}`).then((r) => r.data || []).catch(() => []),
         withProject ? api.get(`/projects/search?q=${term}`).then((r) => r.data || []).catch(() => []) : [],
       ]);
-      setResults({ customers: c, projects: p.slice(0, 8) });
+      setResults({ customers: c.filter((x) => x.id), walkIns: c.filter((x) => !x.id), projects: p.slice(0, 8) });
       setSearching(false);
       setOpen(true);
     }, 250);
@@ -156,7 +161,7 @@ export default function CustomerProjectPicker({
             <input
               value={q} disabled={disabled}
               onChange={(e) => search(e.target.value)}
-              onFocus={() => (results.customers.length || results.projects.length) && setOpen(true)}
+              onFocus={() => (results.customers.length || (results.walkIns || []).length || results.projects.length) && setOpen(true)}
               placeholder={withProject ? "Customer or project — name, phone, code, site…" : "Customer — name, phone, code, email…"}
               className="flex-1 bg-transparent outline-none text-sm min-w-0"
               aria-label="Search customer"
@@ -172,7 +177,7 @@ export default function CustomerProjectPicker({
           {open && (
             <div className="absolute z-30 mt-1 w-full max-h-72 overflow-y-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] shadow-lg" data-testid={`${testid}-results`}>
               {searching && <div className="p-3 text-xs text-[var(--color-text-muted)]">Searching…</div>}
-              {!searching && !results.customers.length && !results.projects.length && (
+              {!searching && !results.customers.length && !(results.walkIns || []).length && !results.projects.length && (
                 <div className="p-3 text-xs text-[var(--color-text-muted)]">No customer or project matches “{q}”.</div>
               )}
               {results.customers.length > 0 && <div className="px-3 pt-2 pb-1 text-[10px] uppercase tracking-wide text-[var(--color-text-muted)]">Customers</div>}
@@ -187,6 +192,19 @@ export default function CustomerProjectPicker({
                   <span className="text-[10px] text-[var(--color-text-muted)] text-right shrink-0">{c.project_count || 0} projects<br />{c.quote_count || 0} quotes</span>
                 </button>
               ))}
+              {(results.walkIns || []).length > 0 && <div className="px-3 pt-2 pb-1 text-[10px] uppercase tracking-wide text-[var(--color-text-muted)]">Earlier walk-ins · no customer record yet</div>}
+              {(results.walkIns || []).map((w) => (
+                <button key={`${w.kind}-${w.source_id}`} type="button"
+                        onClick={() => { setPrefill(w); setAdding("customer"); setOpen(false); }}
+                        className="w-full text-left px-3 py-2 hover:bg-[var(--color-surface-muted)] flex items-center justify-between gap-2"
+                        data-testid={`${testid}-walkin-${w.source_id}`}>
+                  <span className="min-w-0">
+                    <span className="block text-sm truncate">{w.name}</span>
+                    <span className="block text-xs text-[var(--color-text-muted)] truncate">{displayPhone(w.phone, w.phone_country_code)}</span>
+                  </span>
+                  <span className="text-[10px] text-[var(--color-text-muted)] text-right shrink-0">{w.kind === "lead" ? "Lead" : "Walk-in"}<br />{String(w.last_seen || "").slice(0, 10)}</span>
+                </button>
+              ))}
               {results.projects.length > 0 && <div className="px-3 pt-2 pb-1 text-[10px] uppercase tracking-wide text-[var(--color-text-muted)]">Projects</div>}
               {results.projects.map((p) => (
                 <button key={p.id} type="button" onClick={() => pickProject(p)}
@@ -196,7 +214,7 @@ export default function CustomerProjectPicker({
                   <span className="block text-xs text-[var(--color-text-muted)] truncate">{[p.customer, p.site_address, p.stage].filter(Boolean).join(" · ")}</span>
                 </button>
               ))}
-              <button type="button" onClick={() => { setAdding("customer"); setOpen(false); }}
+              <button type="button" onClick={() => { setPrefill(null); setAdding("customer"); setOpen(false); }}
                       className="w-full text-left px-3 py-2 text-xs font-medium text-[var(--color-primary)] border-t border-[var(--color-border)] inline-flex items-center gap-1">
                 <UserPlus size={12} /> None of these — add a new customer
               </button>
@@ -206,8 +224,8 @@ export default function CustomerProjectPicker({
       )}
 
       {adding === "customer" && !customer && (
-        <NewCustomerForm initial={q} division={division} testid={`${testid}-nc`}
-                         onCancel={() => setAdding(null)} onPicked={(c) => pickCustomer(c)} />
+        <NewCustomerForm key={prefill ? prefill.source_id : "typed"} initial={q} prefill={prefill} division={division} testid={`${testid}-nc`}
+                         onCancel={() => { setAdding(null); setPrefill(null); }} onPicked={(c) => { setPrefill(null); pickCustomer(c); }} />
       )}
 
       {withProject && customer && (
@@ -250,9 +268,11 @@ export default function CustomerProjectPicker({
 }
 
 
-function NewCustomerForm({ initial = "", division, onCancel, onPicked, testid }) {
+function NewCustomerForm({ initial = "", prefill = null, division, onCancel, onPicked, testid }) {
   const looksLikePhone = /^[+\d\s-]{6,}$/.test(initial.trim());
-  const [f, setF] = useState({ name: looksLikePhone ? "" : initial.trim(), phone: looksLikePhone ? initial.trim() : "", phone_country_code: "+91", email: "", company: "" });
+  const [f, setF] = useState(prefill
+    ? { name: prefill.name || "", phone: prefill.phone || "", phone_country_code: prefill.phone_country_code || "+91", email: "", company: "" }
+    : { name: looksLikePhone ? "" : initial.trim(), phone: looksLikePhone ? initial.trim() : "", phone_country_code: "+91", email: "", company: "" });
   const [dupes, setDupes] = useState([]);
   const [saving, setSaving] = useState(false);
   const set = (k) => (e) => setF((p) => ({ ...p, [k]: e.target.value }));
@@ -294,6 +314,11 @@ function NewCustomerForm({ initial = "", division, onCancel, onPicked, testid })
   return (
     <div className="rounded-lg border border-dashed border-[var(--color-primary)] p-3 space-y-2 bg-[var(--color-surface)]" data-testid={testid}>
       <div className="text-xs font-semibold text-[var(--color-text)]">New customer</div>
+      {prefill && (
+        <div className="text-xs text-[var(--color-text-muted)]" data-testid={`${testid}-from-walkin`}>
+          From their {prefill.kind === "lead" ? "lead" : "walk-in"} of {String(prefill.last_seen || "").slice(0, 10)}: check and add. Their earlier walk-ins are linked to the new customer.
+        </div>
+      )}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <input className={input} placeholder="Name *" value={f.name} onChange={set("name")} aria-label="Customer name" data-testid={`${testid}-name`} />
         <PhoneField value={f.phone} code={f.phone_country_code} placeholder="Mobile *" ariaLabel="Customer mobile" testId={`${testid}-phone`}

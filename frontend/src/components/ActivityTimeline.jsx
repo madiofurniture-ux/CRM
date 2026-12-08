@@ -237,6 +237,8 @@ function CallComposer({ entity, record, onSaved }) {
     try {
       await api.post("/calls", {
         ...linkFields(entity, record),
+        // the deal this call is about (the server also links the lead's quotation / the quotation's lead)
+        ...(entity === "lead" ? { lead_id: record.id } : entity === "quote" ? { quote_id: record.id, lead_id: record.lead_id || "" } : {}),
         phone, name: record.name || record.customer || "",
         date: todayIST(), call_type: form.call_type, outcome: form.outcome, notes: form.notes.trim(),
         duration_min: Number(form.duration_min) || 0,

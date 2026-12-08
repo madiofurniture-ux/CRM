@@ -59,6 +59,10 @@ class UserBase(BaseModel):
     active: bool = True
     shared_login: bool = False   # a role login shared by several people, not a person (left out of staff pickers)
     can_view_cost: bool = False  # may see landing price / margin (admin and accountant always can)
+    # Works in every division whatever their Role's "Divisions this role works in" says (docs/ROLE_DIVISIONS.md
+    # "People who work in every division"). Not given = a new person starts in every division (a shared role
+    # login does not); an account saved before this existed reads as not set (None = limited by the Role).
+    all_divisions: Optional[bool] = None
     # Permission sets (roles with kind "permission_set") given to this person on top of their Role: they only add.
     permission_set_ids: List[str] = Field(default_factory=list)
     # --- Payroll (all optional with defaults: every account that existed
@@ -107,6 +111,7 @@ class UserUpdate(BaseModel):
     active: Optional[bool] = None
     shared_login: Optional[bool] = None
     can_view_cost: Optional[bool] = None
+    all_divisions: Optional[bool] = None
     permission_set_ids: Optional[List[str]] = None
     division: Optional[str] = None
     pay_model: Optional[str] = None
@@ -586,6 +591,9 @@ class SaleBase(BaseModel):
     # "" / Partly dispatched / Dispatched / Partly delivered / Delivered — follows the order's
     # delivery challans (delivery_challans.py), never typed.
     delivery_status: Optional[str] = ""
+    # awaiting_procurement / partially_ready / ready_for_dispatch / dispatched / installed — rolled up from the
+    # order's lines (sales_order_items, docs/HYBRID_FULFILMENT.md), never typed.
+    fulfilment_status: Optional[str] = ""
 
 
 class SaleCreate(SaleBase):
@@ -828,6 +836,14 @@ class LineItem(BaseModel):
     # A cost the vendor billed on the PO (transport, packing, loading ...), not a product: never a stock item; its
     # value is spread over the product lines' landing cost (lifecycle.po_landing_units).
     is_charge: Optional[bool] = False
+    # Services (application, installation) carry a SAC code instead of an HSN; Tally keeps them apart.
+    sac: Optional[str] = ""
+    # Bought for a sales order (docs/HYBRID_FULFILMENT.md): the order line this PO line fills. Written by the server
+    # when it raises the PO; a client can't add one (normalize_purchase_order keeps only those already on the PO).
+    sales_order_item_id: Optional[str] = ""
+    sale_line_id: Optional[str] = ""
+    # Goods Receipt Note: the vendor's real unit price, before GST, when it differs from the agreed one.
+    actual_unit_cost: Optional[float] = None
 
 
 class PurchaseExtraCost(BaseModel):
@@ -1536,6 +1552,12 @@ class CashbookExpense(BaseModel):
     sale_id: Optional[str] = ""
     quote_id: Optional[str] = ""
     lead_id: Optional[str] = ""
+    # GST on a bill (docs/PETTY_CASH.md "GST on a bill"): only when the bill shows the seller's GSTIN. `amount` stays
+    # what was paid (GST included); the GST part goes to Tally as input credit and is left out of the P&L.
+    vendor_gstin: Optional[str] = ""
+    gst_amount: Optional[float] = 0
+    gst_igst: Optional[bool] = False      # seller in another state: IGST, else CGST + SGST halves
+    bill_no: Optional[str] = ""
 
 
 # Attachments/photos on a lead/quote/project/architect/sale. Created via a
@@ -2099,6 +2121,14 @@ class QuoteLineBase(BaseModel):
     # The line's own discount off its list price (Furniture's "After Discount"): `mrp` is then the unit price and
     # `rate` the discounted one, worked out on the server. Past the company's limit it needs an admin's sign-off.
     discount_pct: Optional[float] = 0
+    # Hybrid quotations (docs/HYBRID_FULFILMENT.md): stocked_furniture / catalog_specification / custom_requisition.
+    # "" = not chosen: the default follows the line (a stock code → stocked, D&W / MAP → specification, else custom).
+    behavior: Optional[str] = ""
+    # The vendor this line is bought from (a `vendors` id). Supplier names are admin / accounts only, so it is
+    # redacted with the cost fields (QUOTE_LINE_COST_FIELDS); `cost_rate` above is the agreed cost.
+    vendor_id: Optional[str] = ""
+    # A service line (application, installation) carries a SAC code instead of an HSN.
+    sac: Optional[str] = ""
 
 class DWOpeningBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -2338,7 +2368,17 @@ class CallBase(BaseModel):
     notes: Optional[str] = ""
     callback_date: Optional[str] = ""     # when outcome is Callback
     by_user: Optional[str] = ""           # the caller; defaults to the signed-in user
-    lead_id: Optional[str] = ""           # set by POST /calls/{id}/convert, never by the client
+    # The deal this call is about (docs/ANALYTICS_AND_CALLS.md "Calls on the deal"): the screen may name the lead /
+    # quotation / walk-in it was logged from; otherwise the server links the number's open lead, its newest walk-in and
+    # the lead's only quotation. POST /calls/{id}/convert links (or makes) the lead for a call with none.
+    lead_id: Optional[str] = ""
+    quote_id: Optional[str] = ""
+    visitor_id: Optional[str] = ""
+    # Follow-up booked while logging the call (docs/ANALYTICS_AND_CALLS.md "Follow-up from the call"): a call on an open
+    # lead moves the lead's follow-up date (its one Follow-up task); otherwise a call-back task for the caller is made.
+    # `task_id` is that task, server-owned.
+    follow_up_date: Optional[str] = ""
+    task_id: Optional[str] = ""
 
     @field_validator("outcome")
     @classmethod

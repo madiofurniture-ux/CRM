@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import QRCode from "qrcode";
 import Topbar from "@/components/Topbar";
 import KpiCard from "@/components/KpiCard";
@@ -11,9 +11,10 @@ import { useAuth } from "@/context/AuthContext";
 import { usePrivacyMode } from "@/context/PrivacyModeContext";
 import CurrencyInput from "@/components/CurrencyInput";
 import PettyCashStatement from "@/components/finance/PettyCashStatement";
+import QuickExpenseSheet from "@/components/finance/QuickExpenseSheet";
 import {
-  Plus, ArrowDownCircle, ArrowUpCircle, Download, Trash2, X, Wallet,
-  Check, Ban, Briefcase, Smartphone, FileText,
+  Plus, ArrowUpCircle, Download, Trash2, X, Wallet,
+  Check, Ban, Briefcase, Smartphone, FileText, Pencil, Image as ImageIcon,
 } from "lucide-react";
 
 const CATEGORIES = ["Hardware", "Fuel", "Refreshments", "Transport", "Advances", "Other"];
@@ -47,10 +48,31 @@ const sum = (rows, pick) => rows.reduce((a, r) => {
   return a == null || v == null ? null : a + v;
 }, 0);
 
+// The cash book's period: this month (default), last month or everything.
+export function periodRange(period, today = todayIST()) {
+  const [y, m] = today.split("-").map(Number);
+  const pad = (n) => String(n).padStart(2, "0");
+  const lastDay = (yy, mm) => new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+  if (period === "all") return { start: "", end: "" };
+  if (period === "last") {
+    const ly = m === 1 ? y - 1 : y; const lm = m === 1 ? 12 : m - 1;
+    return { start: `${ly}-${pad(lm)}-01`, end: `${ly}-${pad(lm)}-${pad(lastDay(ly, lm))}` };
+  }
+  return { start: `${y}-${pad(m)}-01`, end: `${y}-${pad(m)}-${pad(lastDay(y, m))}` };
+}
+const PERIODS = [["this", "This month"], ["last", "Last month"], ["all", "All time"]];
+
 export default function Cashbook() {
-  const { user, tenant } = useAuth();
+  const { user, tenant, canDo } = useAuth();
   const { isOtherHidden, requestUnlock } = usePrivacyMode();
   const isAdmin = user?.role === "admin";
+  // Wallet rights come from the Role (Cashbook approve / delete), not only the admin account type.
+  const canApprove = isAdmin || canDo("cashbook", "approve");
+  const canDelete = isAdmin || canDo("cashbook", "delete");
+  const [period, setPeriod] = useState("this");
+  const [dayBook, setDayBook] = useState(null);
+  const [quick, setQuick] = useState(null);           // { walletId } to log a spend, { entry } to correct one
+  const [receiptView, setReceiptView] = useState(null);
   const [searchParams] = useSearchParams();
   const [books, setBooks] = useState([]);
   const [projects, setProjects] = useState([]);
@@ -66,7 +88,7 @@ export default function Cashbook() {
   const [uploading, setUploading] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState("All");
   const [projectFilter, setProjectFilter] = useState("All");
-  const [pendingTotal, setPendingTotal] = useState(0);
+  const [pendingTotal, setPendingTotal] = useState(null);   // { count, amount, by_wallet }
   const [payReview, setPayReview] = useState(null); // pending entry under review, or null
   const [reviewUpiId, setReviewUpiId] = useState("");
   const [reviewUtr, setReviewUtr] = useState("");
@@ -84,12 +106,18 @@ export default function Cashbook() {
     const { data } = await api.get("/cashbooks", { skipCache: true, params: { mask_other: isOtherHidden } });
     setBooks(data);
     if (!selectedId && data.length) setSelectedId(data[0].id);
-    // Pending-approval total across every wallet — small fan-out, fine at
-    // this scale; add a dedicated aggregate endpoint if the list ever grows large.
-    const perBook = await Promise.all(data.map((b) => api.get(`/cashbooks/${b.id}/entries`, { skipCache: true, params: { mask_other: isOtherHidden } }).then((r) => r.data).catch(() => [])));
-    setPendingTotal(sum(perBook.flat().filter((e) => e.type === "CASH_OUT" && e.status === "Pending"), (e) => e.amount));
+    // Waiting for approval, every wallet, in one read (GET /cashbooks-pending).
+    api.get(`/cashbooks-pending?mask_other=${isOtherHidden}`, { skipCache: true })
+      .then((r) => setPendingTotal(r.data)).catch(() => setPendingTotal(null));
   };
-  const loadEntries = (id) => { if (id) api.get(`/cashbooks/${id}/entries`, { skipCache: true, params: { mask_other: isOtherHidden } }).then((r) => setEntries(r.data)); };
+  // The selected wallet as a cash book: opening, entries with the running balance, closing (GET /cashbooks/{id}/book).
+  const loadEntries = (id) => {
+    if (!id) return;
+    const { start, end } = periodRange(period);
+    api.get(`/cashbooks/${id}/book?start=${start}&end=${end}&mask_other=${isOtherHidden}`, { skipCache: true })
+      .then((r) => { setDayBook(r.data); setEntries(r.data.entries || []); })
+      .catch(() => { setDayBook(null); setEntries([]); });
+  };
 
   useEffect(() => {
     api.get("/users/directory").then(({ data }) => setUsers(data)).catch(() => setUsers([]));
@@ -99,7 +127,7 @@ export default function Cashbook() {
   // Amounts are masked server-side, so the payload itself changes with
   // privacy mode — refetch on unlock/relock rather than holding stale rows.
   useEffect(() => { loadBooks(); }, [isOtherHidden]); // eslint-disable-line
-  useEffect(() => loadEntries(selectedId), [selectedId, isOtherHidden]); // eslint-disable-line
+  useEffect(() => loadEntries(selectedId), [selectedId, isOtherHidden, period]); // eslint-disable-line
 
   // The company's own expense categories (Money Requests → Policy) when set, so wallet spends and the Tally ledger
   // mapping use the same list; the older fixed list otherwise.
@@ -109,10 +137,6 @@ export default function Cashbook() {
   const projectLabel = (id) => projects.find((p) => p.id === id)?.project_no || projects.find((p) => p.id === id)?.customer || "";
 
   const book = books.find((b) => b.id === selectedId);
-  const totals = useMemo(() => ({
-    totalIn: sum(entries.filter((e) => e.type === "CASH_IN"), (e) => e.amount),
-    totalOut: sum(entries.filter((e) => e.type === "CASH_OUT" && e.status !== "Rejected"), (e) => e.amount),
-  }), [entries]);
 
   const visibleBooks = useMemo(() => (
     projectFilter === "All" ? books : books.filter((b) => (b.project_id || "") === projectFilter)
@@ -146,6 +170,7 @@ export default function Cashbook() {
 
   const openDrawer = (bookId, type, amount = "") => {
     setSelectedId(bookId);
+    if (type === "CASH_OUT") { setQuick({ walletId: bookId }); return; }
     setEntryForm({ ...emptyEntry, category: categories[0], entry_person: user?.name || "", date: todayIST(), amount });
     setDrawer(type);
   };
@@ -234,12 +259,19 @@ export default function Cashbook() {
   };
 
   const removeEntry = async (entry) => {
-    if (!window.confirm(`Delete this ${entry.type === "CASH_IN" ? "cash in" : "cash out"} entry of ${money(entry.amount)}? This reverses the book balance.`)) return;
+    if (!window.confirm(`Delete this ${entry.type === "CASH_IN" ? "cash in" : "cash out"} entry of ${money(entry.amount)}?${entry.status === "Approved" || !entry.status ? " This reverses the wallet balance." : ""}`)) return;
     try {
       const { data } = await api.delete(`/cashbook-entries/${entry.id}`);
       if (data?.tally_warning) toast.warning(data.tally_warning, { duration: 10000 });
       else toast.success("Entry deleted, balance reversed");
       await Promise.all([loadBooks(), loadEntries(selectedId)]);
+    } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); }
+  };
+
+  const openReceipt = async (entry) => {
+    try {
+      const { data } = await api.get(`/cashbook-entries/${entry.id}/receipt`, { skipCache: true });
+      setReceiptView({ url: data.receipt_url, title: `${entry.category || "Spend"} · ${fmtDate(entry.date || entry.created_at)}` });
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); }
   };
 
@@ -271,7 +303,8 @@ export default function Cashbook() {
           <KpiCard label="Total Cash in Float" value={money(headerStats.totalFloat)} icon={Wallet}
             hint={isOtherHidden ? <button onClick={requestUnlock} className="text-blue-600 underline">Unlock amounts</button> : null} />
           <KpiCard label="Active Project Wallets" value={headerStats.activeProjectWallets} icon={Briefcase} accent="moss" />
-          <KpiCard label="Pending Approval" value={money(pendingTotal)} accent="danger" icon={ArrowUpCircle} />
+          <KpiCard label="Waiting for approval" value={pendingTotal ? money(pendingTotal.amount) : "—"} accent="danger" icon={ArrowUpCircle}
+            hint={pendingTotal?.count ? `${pendingTotal.count} spend${pendingTotal.count === 1 ? "" : "s"}` : null} />
         </div>
 
         {showStatement && <PettyCashStatement maskOther={isOtherHidden} onTopUp={(id, amt) => openDrawer(id, "CASH_IN", amt)} />}
@@ -282,7 +315,8 @@ export default function Cashbook() {
             <option value="All">All projects</option>
             {projects.map((p) => <option key={p.id} value={p.id}>{p.project_no || p.customer}</option>)}
           </select>
-          <button onClick={() => setShowNewBook(true)} className="btn-ghost" data-testid="new-cashbook"><Plus size={14} /> New Wallet</button>
+          <button onClick={() => setQuick({ walletId: selectedId })} className="btn-primary" data-testid="quick-spend"><Plus size={14} /> Log a spend</button>
+          {(isAdmin || canDo("cashbook", "create")) && <button onClick={() => setShowNewBook(true)} className="btn-ghost" data-testid="new-cashbook"><Plus size={14} /> New Wallet</button>}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -299,6 +333,11 @@ export default function Cashbook() {
                   )}
                 </div>
                 <div className="font-mono text-lg font-semibold mb-1">{money(b.current_balance)}</div>
+                {pendingTotal?.by_wallet?.[b.id]?.count > 0 && (
+                  <div className="text-[11px] text-amber-700 mb-1" data-testid={`wallet-pending-${b.id}`}>
+                    {pendingTotal.by_wallet[b.id].count} waiting{pendingTotal.by_wallet[b.id].amount != null ? ` · ${inrFull(pendingTotal.by_wallet[b.id].amount)}` : ""}
+                  </div>
+                )}
                 {pct != null && (
                   <div className="h-1.5 rounded-full bg-[var(--surface-2)] overflow-hidden mb-1">
                     <div className={`h-full ${pct >= 90 ? "bg-[var(--danger)]" : "bg-[var(--brand)]"}`} style={{ width: `${pct}%` }} />
@@ -329,9 +368,26 @@ export default function Cashbook() {
 
         {book && (
           <>
-            <div className="grid grid-cols-2 gap-4">
-              <KpiCard label="Total In" value={money(totals.totalIn)} accent="moss" icon={ArrowDownCircle} />
-              <KpiCard label="Total Out" value={money(totals.totalOut)} accent="danger" icon={ArrowUpCircle} />
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3" data-testid="day-book-summary">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <div className="text-sm font-semibold">{book.book_name} · cash book</div>
+                <div className="flex gap-1" role="radiogroup" aria-label="Period">
+                  {PERIODS.map(([k, l]) => (
+                    <button key={k} role="radio" aria-checked={period === k} onClick={() => setPeriod(k)} data-testid={`period-${k}`}
+                      className={`px-2.5 py-1 rounded-full text-xs border ${period === k ? "bg-[var(--brand)] text-white border-[var(--brand)]" : "border-[var(--border)] text-[var(--ink-2)]"}`}>{l}</button>
+                  ))}
+                </div>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center">
+                {[["Opening", dayBook?.opening, ""], ["Money in", dayBook?.money_in, "text-[var(--moss)]"],
+                  ["Spent", dayBook?.money_out, "text-[var(--danger)]"], ["Waiting", dayBook?.pending, "text-amber-700"],
+                  ["Closing", dayBook?.closing, "font-bold"]].map(([k, v, cls]) => (
+                  <div key={k} className={`rounded-lg bg-[var(--surface-2)] py-2 ${k === "Closing" ? "col-span-2 sm:col-span-1" : ""}`}>
+                    <div className={`font-mono text-sm font-semibold ${cls}`}>{dayBook ? money(v) : "…"}</div>
+                    <div className="text-[10px] uppercase tracking-wider text-[var(--ink-3)]">{k}</div>
+                  </div>
+                ))}
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -349,11 +405,12 @@ export default function Cashbook() {
                     <tr className="text-[11px] uppercase tracking-wider text-[var(--ink-3)]">
                       <th className="text-left font-semibold px-4 py-2.5">Date</th>
                       <th className="text-left font-semibold px-4 py-2.5">Category</th>
-                      <th className="text-left font-semibold px-4 py-2.5">Mode</th>
-                      <th className="text-left font-semibold px-4 py-2.5">Remark</th>
+                      <th className="text-left font-semibold px-4 py-2.5">For</th>
+                      <th className="text-left font-semibold px-4 py-2.5">Note</th>
                       <th className="text-left font-semibold px-4 py-2.5">By</th>
                       <th className="text-left font-semibold px-4 py-2.5">Status</th>
                       <th className="text-right font-semibold px-4 py-2.5">Amount</th>
+                      <th className="text-right font-semibold px-4 py-2.5">Balance</th>
                       <th className="px-4 py-2.5" />
                     </tr>
                   </thead>
@@ -362,7 +419,14 @@ export default function Cashbook() {
                       <tr key={e.id} className="border-t border-[var(--border-light)]" data-testid={`entry-${e.id}`}>
                         <td className="px-4 py-3 text-[var(--ink-2)]">{fmtDate(e.date || e.created_at)}</td>
                         <td className="px-4 py-3">
-                          {e.category || "—"}
+                          {e.category || (e.type === "CASH_IN" ? "Money in" : "—")}
+                          {e.vendor_gstin && Number(e.gst_amount) > 0 && (
+                            <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded font-semibold bg-[var(--surface-2)] text-[var(--ink-2)]"
+                                  title={`Seller's GSTIN ${e.vendor_gstin}${e.bill_no ? ` · bill ${e.bill_no}` : ""}: the GST is input credit, left out of Profit & Loss`}
+                                  data-testid={`entry-gst-${e.id}`}>
+                              GST {inrFull(e.gst_amount)}
+                            </span>
+                          )}
                           {e.pnl_exclude && (
                             <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded font-semibold uppercase bg-[var(--surface-2)] text-[var(--ink-3)]"
                                   title="A transfer between wallets, or a vendor payment already counted through its purchase order — not counted again in Profit & Loss">
@@ -376,7 +440,12 @@ export default function Cashbook() {
                             </span>
                           )}
                         </td>
-                        <td className="px-4 py-3 text-[var(--ink-2)]">{e.payment_mode}</td>
+                        <td className="px-4 py-3 text-[var(--ink-2)] max-w-[200px] truncate" data-testid={`entry-for-${e.id}`}>
+                          {e.project_id ? <Link to={`/projects/${e.project_id}`} className="text-[var(--brand)] hover:underline">{e.link_label || projectLabel(e.project_id) || "Project"}</Link>
+                            : e.quote_id ? <Link to={`/quotes/${e.quote_id}`} className="text-[var(--brand)] hover:underline">{e.link_label || "Quotation"}</Link>
+                            : e.sale_id ? <Link to={`/sales/${e.sale_id}`} className="text-[var(--brand)] hover:underline">{e.link_label || "Sales order"}</Link>
+                            : e.type === "CASH_OUT" ? <span className="text-[var(--ink-3)]">Overhead</span> : <span className="text-[var(--ink-3)]">Top-up · {e.payment_mode === "OTHER" ? "cash" : String(e.payment_mode || "").toLowerCase()}</span>}
+                        </td>
                         <td className="px-4 py-3 text-[var(--ink-2)] max-w-[220px] truncate">{e.remark || "—"}</td>
                         <td className="px-4 py-3 text-[var(--ink-2)]">{e.entry_person || "—"}</td>
                         <td className="px-4 py-3">
@@ -388,20 +457,32 @@ export default function Cashbook() {
                         <td className={`px-4 py-3 text-right font-mono font-semibold ${e.type === "CASH_IN" ? "text-[var(--moss)]" : "text-[var(--danger)]"}`}>
                           {e.amount == null ? HIDDEN : `${e.type === "CASH_IN" ? "+" : "-"}${inrFull(e.amount)}`}
                         </td>
+                        <td className="px-4 py-3 text-right font-mono text-[var(--ink-2)]" data-testid={`entry-balance-${e.id}`}>
+                          {e.balance == null ? (e.status === "Pending" || e.status === "Rejected" ? "—" : HIDDEN) : inrFull(e.balance)}
+                        </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
-                          {isAdmin && e.status === "Pending" ? (
-                            <span className="inline-flex gap-1">
-                              <button onClick={() => openPayReview(e)} title="Review & Approve" className="p-1 rounded hover:bg-emerald-100 text-emerald-700"><Check size={13} /></button>
-                              <button onClick={() => decideEntry(e, false)} title="Reject" className="p-1 rounded hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Ban size={13} /></button>
-                            </span>
-                          ) : (
-                            <button onClick={() => removeEntry(e)} className="p-1 rounded hover:bg-[var(--surface-hover)] text-[var(--ink-3)]"><Trash2 size={13} /></button>
-                          )}
+                          <span className="inline-flex gap-1">
+                            {e.has_receipt && (
+                              <button onClick={() => openReceipt(e)} title="See receipt" aria-label="See receipt" className="p-1 rounded hover:bg-[var(--surface-hover)] text-[var(--ink-2)]" data-testid={`entry-receipt-${e.id}`}><ImageIcon size={13} /></button>
+                            )}
+                            {e.status === "Pending" && e.type === "CASH_OUT" && (canApprove || e.created_by_id === user?.id) && (
+                              <button onClick={() => setQuick({ entry: e })} title="Correct" aria-label="Correct this spend" className="p-1 rounded hover:bg-[var(--surface-hover)] text-[var(--ink-2)]" data-testid={`entry-edit-${e.id}`}><Pencil size={13} /></button>
+                            )}
+                            {canApprove && e.status === "Pending" && (isAdmin || e.created_by_id !== user?.id) && (
+                              <>
+                                <button onClick={() => openPayReview(e)} title="Review & Approve" aria-label="Approve" className="p-1 rounded hover:bg-emerald-100 text-emerald-700" data-testid={`entry-approve-${e.id}`}><Check size={13} /></button>
+                                <button onClick={() => decideEntry(e, false)} title="Reject" aria-label="Reject" className="p-1 rounded hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Ban size={13} /></button>
+                              </>
+                            )}
+                            {canDelete && e.status !== "Pending" && (
+                              <button onClick={() => removeEntry(e)} title="Delete" aria-label="Delete" className="p-1 rounded hover:bg-[var(--surface-hover)] text-[var(--ink-3)]"><Trash2 size={13} /></button>
+                            )}
+                          </span>
                         </td>
                       </tr>
                     ))}
                     {filteredEntries.length === 0 && (
-                      <tr><td colSpan={8} className="py-8 text-center text-[var(--ink-3)]">No entries yet in this wallet.</td></tr>
+                      <tr><td colSpan={9} className="py-8 text-center text-[var(--ink-3)]">No entries in this period.</td></tr>
                     )}
                   </tbody>
                 </table>
@@ -517,6 +598,25 @@ export default function Cashbook() {
           </div>
         </div>
       )}
+
+      {quick && (
+        <QuickExpenseSheet walletId={quick.walletId || selectedId || ""} entry={quick.entry || null}
+          onClose={() => setQuick(null)}
+          onSaved={(saved) => { setQuick(null); if (saved?.cashbook_id) setSelectedId(saved.cashbook_id); loadBooks(); loadEntries(saved?.cashbook_id || selectedId); }} />
+      )}
+
+      {receiptView && (
+        <div className="fixed inset-0 z-[80] bg-black/70 flex items-center justify-center p-4" onClick={() => setReceiptView(null)} role="dialog" aria-modal="true" aria-label="Receipt">
+          <div className="bg-white rounded-xl p-3 max-w-lg w-full" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-2 text-sm font-semibold">{receiptView.title}<button aria-label="Close" onClick={() => setReceiptView(null)}><X size={16} /></button></div>
+            <img src={receiptView.url} alt="Receipt" className="w-full max-h-[75vh] object-contain rounded" />
+          </div>
+        </div>
+      )}
+
+      {/* Phone: one thumb-reach button to log a spend from anywhere on the page. */}
+      <button onClick={() => setQuick({ walletId: selectedId })} className="sm:hidden fixed right-4 bottom-20 z-[60] rounded-full shadow-lg bg-[var(--brand)] text-white px-4 py-3 text-sm font-semibold inline-flex items-center gap-1.5"
+        data-testid="quick-spend-fab" aria-label="Log a spend"><Plus size={16} /> Spend</button>
 
       {payReview && (
         <div className="fixed inset-0 bg-black/40 z-[70] flex items-end sm:items-center justify-center sm:p-4" onClick={() => setPayReview(null)}>

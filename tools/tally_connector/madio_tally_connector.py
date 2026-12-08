@@ -51,7 +51,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "2.2"
+VERSION = "2.3"
 HERE = Path(__file__).resolve().parent
 BATCH = 500
 ALL_KINDS = "stock_items,ledgers,sales_vouchers,receipts,vendor_ledgers,purchase_vouchers,cash_bank_ledgers,money_vouchers"
@@ -428,6 +428,8 @@ def parse_purchases(root: ET.Element) -> list[dict]:
                     "voucher_type": (v.get("VCHTYPE") or _direct(v, "VOUCHERTYPENAME")).strip(), "party": party,
                     "reference": _direct(v, "REFERENCE"), "reference_date": _direct(v, "REFERENCEDATE"),
                     "cancelled": _tally_bool(_direct(v, "ISCANCELLED")), "narration": _direct(v, "NARRATION"),
+                    # A purchase bill the CRM itself sent (outbox kind purchase_bill) is recognised by it, not doubled.
+                    "remote_id": (v.get("REMOTEID") or _direct(v, "REMOTEID")).strip(),
                     **_trade(v, ledger_entries, party)})
     return out
 

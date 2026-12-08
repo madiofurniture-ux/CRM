@@ -61,6 +61,9 @@ what would change, then applies it:
 
 - Sales Executive, Associate, Manager, Salesperson and Sales Manager see **everyone's** Leads, Customers, Quotations, Sales
   Orders, Visitors, Architects, Call Log, Contacts and Projects (scope "all"). A Manager's Analytics is everyone's too.
+- Walk-ins: view, log **and edit** (finish a walk-in's details after the first save). Edit was added 2026-12-07; Roles
+  opened earlier get it once at start-up (`server.grant_sales_walkin_edit`, run key `sales-walkin-edit-1`, sales Roles that
+  already view and log walk-ins, never a permission set; an admin who unticks it later keeps it unticked).
 - They are **added** to Stock (view only: cost stays hidden unless the person has `can_view_cost`), Catalogues (view and
   create, to share a link) and the WhatsApp Inbox (view, create, edit).
 - Nothing is taken away. No one gets delete, approve or export. **Tasks and Meet Plans stay personal.** A Role limited to

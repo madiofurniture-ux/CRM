@@ -13,11 +13,12 @@ import { HelpButton } from "@/components/guide/GuideProvider";
 const RESULT_ROUTE = {
   customer: (r) => `/customers/${r.public_id || r.id}`, lead: (r) => `/leads/${r.id}`,
   quotation: (r) => `/quotes/${r.id}`, project: (r) => `/projects/${r.id}`,
-  service_ticket: (r) => `/service?ticket=${r.id}`, architect: () => "/architects",
+  service_ticket: (r) => `/service?ticket=${r.id}`, architect: (r) => `/architects/${r.id}`,
+  contact: (r) => `/contacts/${r.id}`, visitor: (r) => `/visitors?q=${encodeURIComponent(r.title || "")}`,
   virtual_item: (r) => `/virtual-catalogue?q=${encodeURIComponent((r.subtitle || "").split(" ")[0] || r.title)}`,
   inventory: () => "/inventory", employee: () => "/admin/roles",
 };
-const TYPE_LABEL = { service_ticket: "service", virtual_item: "catalogue" };
+const TYPE_LABEL = { service_ticket: "service", virtual_item: "catalogue", visitor: "walk-in" };
 
 export default function Topbar({ title, subtitle, onAdd, addLabel = "New", actions }) {
   const { isOtherHidden, requestUnlock, relock } = usePrivacyMode();

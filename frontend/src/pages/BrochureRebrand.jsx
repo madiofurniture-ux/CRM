@@ -81,6 +81,10 @@ export default function BrochureRebrand() {
       setSave((s) => ({ ...s, title: s.title || form.file.name.replace(/\.pdf$/i, "").replace(/[_-]+/g, " ") }));
       const s = data.summary;
       toast.success(`${s.text_changes} text changes and ${s.pictures_out} pictures found across ${s.pages} pages`);
+      const f = data.finder || {};
+      if (f.error) toast.error(f.error);
+      else if (f.on && f.found) toast.success(`Their logo or name found ${f.found} times inside the photos: covered with ours (check each one)`);
+      if (f.on && f.buckets) toast.success(`${f.buckets} paint bucket${f.buckets > 1 ? "s" : ""} found: made black when you make the brochure`);
     } catch (e) {
       toast.error(formatApiError(e, "Couldn't read the brochure"));
     } finally {
@@ -210,7 +214,7 @@ export default function BrochureRebrand() {
               )}
             </div>
             <aside className="space-y-3 text-sm">
-              {view === "result" && built && <Report built={built} order={order} setPage={setPage} />}
+              {view === "result" && built && <Report built={built} order={order} setPage={setPage} jobId={job.id} />}
               {view === "original" && look && (
                 <LookPanel look={look} setLook={(f) => { setLook(f); changed(); }} pictures={job.look?.pictures || []}
                            palette={job.look?.palette || {}} page={page} last={job.pages.length - 1} />
@@ -332,7 +336,7 @@ function PageCanvas({ doc, n, onDraw, children, onPointer }) {
   );
 }
 
-const PATCH_MODES = [["heal", "Fill from around it"], ["blur", "Blur"], ["fill", "Flat colour"]];
+const PATCH_MODES = [["heal", "Fill from around it"], ["blur", "Blur"], ["fill", "Flat colour"], ["black", "Make the bucket black"]];
 
 function PageEditor({ job, page, runs, setRuns, images, setImages, blocks, boxes, setBoxes, showAll, look }) {
   const { doc, error } = usePdf(`/catalogues/rebrand/${job.id}/file?which=original`);
@@ -384,7 +388,7 @@ function PageEditor({ job, page, runs, setRuns, images, setImages, blocks, boxes
         <button type="button" className={`lx-btn inline-flex items-center gap-1 ${cover ? "lx-btn--brand" : ""}`} onClick={() => setCover(!cover)}
                 data-testid="rebrand-cover">
           <Square size={14} /> {cover ? "Drag over it on the page…" : "Cover something in a photo"}</button>
-        <span><b className="text-[#b91c1c]">Red</b> comes out · <b className="text-[#b45309]">amber</b> is reworded · <b className="text-[#15803d]">green</b> gets the logo · <b className="text-[#1d4ed8]">blue</b> is your cover</span>
+        <span><b className="text-[#b91c1c]">Red</b> comes out · <b className="text-[#b45309]">amber</b> is reworded · <b className="text-[#15803d]">green</b> gets the logo · <b className="text-[#1d4ed8]">blue</b> is your cover · <b className="text-[#111827]">dashed black</b> is a bucket made black (draw a box round a white bucket and pick “Make the bucket black”)</span>
       </div>
       <PageCanvas doc={doc} n={page.n} onDraw={onDraw} onPointer={pointer}>
         {(s) => (
@@ -417,7 +421,9 @@ function PageEditor({ job, page, runs, setRuns, images, setImages, blocks, boxes
                    style={{ ...toBox(m.box, s), border: "2px dashed #16a34a" }} />
             ))}
             {pageBoxes.map((b) => (
-              <div key={b.id} className="absolute pointer-events-none" style={{ ...toBox(b.box, s), border: "2px solid #2563eb", background: b.patch ? `center / 100% 100% no-repeat url(${b.patch})` : b.fill }} />
+              <div key={b.id} title={b.mode === "black" ? "This bucket is made black" : undefined} className="absolute pointer-events-none"
+                   style={{ ...toBox(b.box, s), border: b.mode === "black" ? "2px dashed #111827" : "2px solid #2563eb",
+                            background: b.mode === "black" ? "#11182733" : b.patch ? `center / 100% 100% no-repeat url(${b.patch})` : b.fill }} />
             ))}
             {draft && (
               <div className="absolute pointer-events-none border-2 border-[#2563eb] bg-[#2563eb22]"
@@ -462,6 +468,7 @@ function PageEditor({ job, page, runs, setRuns, images, setImages, blocks, boxes
                 </>
               )}
               {b.remembered && <span className="text-[10px] uppercase tracking-wide text-[var(--color-text-muted)]">Seen before</span>}
+              {b.found && <span className="text-[10px] uppercase tracking-wide text-[var(--color-text-muted)]" title={b.text || ""}>Found in the photo</span>}
               <button type="button" className="ml-auto text-[var(--color-danger)]" aria-label="Remove cover"
                       onClick={() => setBoxes((list) => list.filter((x) => x.id !== b.id))}><Trash2 size={14} /></button>
             </div>
@@ -472,13 +479,15 @@ function PageEditor({ job, page, runs, setRuns, images, setImages, blocks, boxes
   );
 }
 
-/** A cover's look from the rendered page: healed from its edges, blurred, or one flat colour. */
+/** A cover's look from the rendered page: healed from its edges, blurred, or one flat colour (a bucket made black is
+ * cut out and repainted on the server). */
 function makePatch({ canvas, px }, box, H, mode) {
   if (!canvas) return { patch: "", fill: "#ffffff" };
   const sx = Math.max(0, Math.floor(box[0] * px));
   const sy = Math.max(0, Math.floor((H - box[3]) * px));
   const w = Math.max(2, Math.min(canvas.width - sx, Math.ceil((box[2] - box[0]) * px)));
   const h = Math.max(2, Math.min(canvas.height - sy, Math.ceil((box[3] - box[1]) * px)));
+  if (mode === "black") return { patch: "", fill: "" };     // made on the server, from the photo itself
   const fill = edgeColour(canvas, sx, sy, w, h);
   if (mode === "fill") return { patch: "", fill };
   const patch = mode === "blur" ? blurPatch(canvas, sx, sy, w, h) : healPatch(canvas, sx, sy, w, h);
@@ -578,16 +587,35 @@ function ResultView({ jobId, page, order }) {
   return <PageCanvas doc={doc} n={kept} />;
 }
 
-function Report({ built, order, setPage }) {
+function Report({ built, order, setPage, jobId }) {
   const r = built.report || {};
   const left = r.remaining || [];
+  const pr = r.print;
+  const [busy, setBusy] = useState(false);
+  // The press copy: 3 mm bleed and crop marks, made on the server from this rebranded PDF.
+  const printCopy = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.get(`/catalogues/rebrand/${jobId}/file?which=print`, { responseType: "blob", skipCache: true, timeout: 180000 });
+      const url = URL.createObjectURL(new Blob([data], { type: "application/pdf" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${(built.file_name || "brochure.pdf").replace(/\.pdf$/i, "")}-print.pdf`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (e) {
+      toast.error(formatApiError(e, "Couldn't make the print copy"));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 space-y-2" data-testid="rebrand-report">
       <div className="font-semibold inline-flex items-center gap-1"><Eye size={14} /> What changed</div>
       <ul className="text-xs space-y-0.5 text-[var(--color-text-muted)]">
         <li>{r.replaced || 0} reworded in the brochure's own font{r.redrawn ? `, ${r.redrawn} redrawn in a plain font` : ""}</li>
         <li>{r.removed || 0} lines taken out · {r.pictures_out || 0} pictures taken out</li>
-        <li>{r.boxes || 0} covers · {r.links_out || 0} links taken out · {(built.size_bytes / 1048576).toFixed(1)} MB</li>
+        <li>{r.boxes || 0} covers{r.buckets ? ` · ${r.buckets} bucket${r.buckets > 1 ? "s" : ""} made black` : ""} · {r.links_out || 0} links taken out · {(built.size_bytes / 1048576).toFixed(1)} MB</li>
         {(r.look?.cover || r.look?.back || r.page_marks) ? (
           <li>Our look: {[r.look?.cover && "cover", r.look?.back && "back cover", r.page_marks && `logo on ${r.page_marks} pages`].filter(Boolean).join(" · ")}</li>
         ) : null}
@@ -604,6 +632,23 @@ function Report({ built, order, setPage }) {
         </div>
       ) : <p className="text-xs text-[var(--color-success)]">No partner names, e-mails or websites left in the text.</p>}
       <p className="text-xs text-[var(--color-text-muted)]">Text inside photos can't be read: look through every page for a logo on a product or tool, and cover it in Review.</p>
+      <div className="border-t border-[var(--color-border)] pt-2 space-y-1 text-xs" data-testid="rebrand-print">
+        <div className="font-semibold">For printing</div>
+        {pr && (
+          <ul className="space-y-0.5 text-[var(--color-text-muted)]">
+            <li>{pr.pages} pages{pr.booklet ? " · right for a stapled booklet" : " · a stapled booklet needs a multiple of 4: add or leave out pages"}</li>
+            {(pr.soft || []).length > 0 ? (
+              <li className="text-[var(--color-warning,#b45309)]">May print soft (below 150 dpi):{" "}
+                {pr.soft.map((x, i) => (
+                  <span key={x.page}>{i ? ", " : ""}<button type="button" className="underline" onClick={() => setPage(x.page)}>page {x.page + 1}</button> ({x.dpi} dpi)</span>
+                ))}. Ask the partner for the full-size photo.</li>
+            ) : <li>Every photo is sharp enough for print.</li>}
+          </ul>
+        )}
+        <button type="button" onClick={printCopy} disabled={busy} data-testid="rebrand-print-copy"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--color-border)] hover:bg-[var(--color-surface-2,#f4f4f5)]">
+          {busy ? <Loader2 size={12} className="animate-spin" /> : <FileText size={12} />} Download print copy (bleed + crop marks)</button>
+      </div>
     </div>
   );
 }
@@ -669,7 +714,13 @@ function LookPanel({ look, setLook, pictures, palette, page, last }) {
       <div className="space-y-1">
         <label className="flex items-center gap-2 font-medium">
           <input type="checkbox" checked={!!marks.on} onChange={(e) => set("marks", { on: e.target.checked })} />
-          Our small logo at the top of the pages</label>
+          Our logo at the top of the pages</label>
+        {marks.on && (
+          <label className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={marks.tab !== false} onChange={(e) => set("marks", { tab: e.target.checked })}
+                   data-testid="rebrand-look-tab" />
+            Gold page tab at the bottom (as our catalogues)</label>
+        )}
         {marks.on && mark && page !== 0 && page !== last && (
           <label className="flex items-center gap-2 text-xs">
             <input type="checkbox" checked={!!mark.on}
@@ -683,6 +734,25 @@ function LookPanel({ look, setLook, pictures, palette, page, last }) {
           </label>
         )}
       </div>
+      {(look.codes?.pairs || []).length > 0 && (
+        <div className="space-y-1" data-testid="rebrand-look-codes">
+          <label className="flex items-center gap-2 font-medium">
+            <input type="checkbox" checked={!!look.codes.on} onChange={(e) => set("codes", { on: e.target.checked })} />
+            Their codes become ours</label>
+          <p className="text-xs text-[var(--color-text-muted)]">Shade and product codes built on their initials.</p>
+          {look.codes.on && look.codes.pairs.map((c, i) => (
+            <div key={c.from} className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={c.on !== false} aria-label={`Change ${c.from}`}
+                     onChange={(e) => set("codes", { pairs: look.codes.pairs.map((x, k) => (k === i ? { ...x, on: e.target.checked } : x)) })} />
+              <span className="w-12 font-mono">{c.from}</span>→
+              <input className="w-20 px-1 py-0.5 rounded border border-[var(--color-border)] font-mono" value={c.to} maxLength={12}
+                     aria-label={`Our code for ${c.from}`}
+                     onChange={(e) => set("codes", { pairs: look.codes.pairs.map((x, k) => (k === i ? { ...x, to: e.target.value.replace(/[^A-Za-z0-9-]/g, "") } : x)) })} />
+              <span className="text-[var(--color-text-muted)]">{c.count}×</span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

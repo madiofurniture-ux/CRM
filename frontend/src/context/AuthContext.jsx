@@ -215,11 +215,12 @@ export function AuthProvider({ children }) {
 
   const canSeeCost = !!user && hasSpecial("view_cost");
 
-  // The divisions this person's Role works in, or null for every division: the same rule as the server's
+  // The divisions this person's Role works in, or null for every division (also when the person works in every
+  // division, `all_divisions`): the same rule as the server's
   // permissions.divisions_for (it limits visitors, leads, quotations and sales orders). The screens use it to
   // offer only those divisions; the server refuses the rest whatever a screen sends.
   const allowedDivisions = (() => {
-    if (!user || user.role === "admin" || !user.role_id) return null;
+    if (!user || user.role === "admin" || !user.role_id || user.all_divisions) return null;
     const own = (roles.find((r) => r.id === user.role_id)?.divisions || []).filter(Boolean);
     return own.length ? own : null;
   })();

@@ -265,7 +265,7 @@ export default function QuoteBuilder() {
           {/* Palette */}
           <div className="w-64 shrink-0 border-r border-[var(--border)] p-3 space-y-1.5 overflow-y-auto">
             <div className="text-[11px] uppercase tracking-wider text-[var(--ink-3)] font-semibold mb-1">For</div>
-            <CustomerProjectPicker customerId={quote.customer_id || ""} projectId={quote.project_id || ""} division={quote.division || "Furniture"}
+            <CustomerProjectPicker includeWalkIns customerId={quote.customer_id || ""} projectId={quote.project_id || ""} division={quote.division || "Furniture"}
                                    onChange={setFor} testid="qb-cpp" compact />
             <div className="text-[11px] uppercase tracking-wider text-[var(--ink-3)] font-semibold mb-1 pt-3">Blocks</div>
             {BLOCK_TYPES.map((b) => {
@@ -526,7 +526,7 @@ export default function QuoteBuilder() {
             </div>
             <div className="mb-4" data-testid="qb-for">
               <div className="text-xs font-semibold text-[var(--ink-3)] mb-1">Who is it for? *</div>
-              <CustomerProjectPicker customerId={forWhom.customer_id} projectId={forWhom.project_id}
+              <CustomerProjectPicker includeWalkIns customerId={forWhom.customer_id} projectId={forWhom.project_id}
                                      onChange={pickFor} testid="qb-new-cpp" />
               {!forWhom.customer_id && (
                 <NameOnlyCustomer value={forWhom.customer} testid="qb-name-only"

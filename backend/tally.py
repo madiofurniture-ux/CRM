@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import xml.etree.ElementTree as ET
 
 # Voucher classification -------------------------------------------------
@@ -281,9 +282,153 @@ def validate_mapping(raw: dict) -> dict:
         "default_receipt_ledger": name("default_receipt_ledger"),
         "sales_voucher_type": name("sales_voucher_type", False) or "Sales",
         "receipt_voucher_type": name("receipt_voucher_type", False) or "Receipt",
+        "credit_note_voucher_type": name("credit_note_voucher_type", False) or "Credit Note",
         "debtor_group": name("debtor_group", False) or "Sundry Debtors",
     }
+    # Purchases (vendor bills and payments, docs/HYBRID_FULFILMENT.md): optional, so a mapping saved before them still
+    # validates; nothing is sent to Tally for purchases until the purchase ledger and input GST ledgers are named.
+    payments = {}
+    for mode, ledger in (raw.get("vendor_payment_ledgers") or {}).items():
+        if mode not in RECEIPT_MODES:
+            raise MappingError(f"Payment mode “{mode}” is not one of {', '.join(RECEIPT_MODES)}.")
+        if str(ledger or "").strip():
+            payments[mode] = str(ledger).strip()[:120]
+    out.update({
+        "purchase_ledger": name("purchase_ledger", False),
+        "purchase_service_ledger": name("purchase_service_ledger", False),
+        "input_cgst_ledger": name("input_cgst_ledger", False), "input_sgst_ledger": name("input_sgst_ledger", False),
+        "input_igst_ledger": name("input_igst_ledger", False),
+        "purchase_voucher_type": name("purchase_voucher_type", False) or "Purchase",
+        "payment_voucher_type": name("payment_voucher_type", False) or "Payment",
+        "vendor_payment_ledgers": payments, "default_payment_ledger": name("default_payment_ledger", False),
+    })
     return out
+
+
+PURCHASE_MAPPING_KEYS = ("purchase_ledger", "purchase_service_ledger", "input_cgst_ledger", "input_sgst_ledger",
+                         "input_igst_ledger", "purchase_voucher_type", "payment_voucher_type", "vendor_payment_ledgers",
+                         "default_payment_ledger")
+
+
+def purchase_mapping_ready(mapping: dict) -> bool:
+    """The purchase ledger and input GST ledgers are named, so vendor bills and payments can go to Tally."""
+    m = mapping or {}
+    return bool(m.get("purchase_ledger") and m.get("input_cgst_ledger") and m.get("input_sgst_ledger")
+                and m.get("input_igst_ledger"))
+
+
+def _is_service(line: dict) -> bool:
+    """Services (application, installation) are under a SAC code (it starts 99); goods under HSN."""
+    return bool(str(line.get("sac") or "").strip()) or str(line.get("hsn") or "").strip().startswith("99")
+
+
+def _code_summary(lines: list) -> str:
+    """'HSN 9403 ₹1,000.00; SAC 9987 ₹500.00' — goods and services codes kept apart on the voucher."""
+    import lifecycle as lc
+    by: dict = {}
+    for ln in lines:
+        code = (f"SAC {ln.get('sac')}" if ln.get("sac") else f"HSN {ln.get('hsn')}" if ln.get("hsn") else
+                ("SAC -" if _is_service(ln) else "HSN -"))
+        by[code] = by.get(code, 0) + paise(lc.po_line_amount(ln))
+    return "; ".join(f"{k} {rupees(v)}" for k, v in sorted(by.items()))
+
+
+def build_purchase_bill_xml(bill: dict, party: str, mapping: dict, company: str = "", alter: bool = False) -> str:
+    """A vendor's bill recorded at goods receipt as a Tally Purchase voucher (accounting view): goods to the purchase
+    ledger and services (SAC) to the purchase-services ledger, input GST Dr; the vendor Cr against their invoice number
+    (New Ref), so Tally's payable is bill-wise. Intra-state GST splits CGST / SGST; `is_igst` uses IGST."""
+    import lifecycle as lc
+    if not purchase_mapping_ready(mapping):
+        raise ValueError("set the purchase and input GST ledgers first (Finance → Tally → Ledger mapping)")
+    party = str(party or "").strip()
+    number = str(bill.get("vendor_invoice_no") or "").strip()
+    if not party or not number:
+        raise ValueError("a vendor bill needs the vendor and their invoice number before it can go to Tally")
+    lines = bill.get("lines") or []
+    goods = sum(paise(lc.po_line_amount(ln)) for ln in lines if not _is_service(ln))
+    services = sum(paise(lc.po_line_amount(ln)) for ln in lines if _is_service(ln))
+    tax = sum(paise(lc.po_line_amount(ln) * lc.money(ln.get("tax_pct")) / 100) for ln in lines)
+    if goods + services <= 0:
+        raise ValueError(f"{number}: nothing to post (no value)")
+    envelope, message = _envelope(company)
+    v = ET.SubElement(message, "VOUCHER")
+    v.set("REMOTEID", remote_id("purchase_bill", str(bill.get("id") or "")))
+    vtype = mapping.get("purchase_voucher_type") or "Purchase"
+    v.set("VCHTYPE", vtype)
+    v.set("ACTION", "Alter" if alter else "Create")
+    v.set("OBJVIEW", "Accounting Voucher View")
+    ET.SubElement(v, "DATE").text = _tally_date(bill.get("date", ""))
+    ET.SubElement(v, "EFFECTIVEDATE").text = _tally_date(bill.get("date", ""))
+    ET.SubElement(v, "VOUCHERTYPENAME").text = vtype
+    ET.SubElement(v, "REFERENCE").text = number
+    ET.SubElement(v, "PARTYLEDGERNAME").text = party
+    ET.SubElement(v, "NARRATION").text = (f"CRM vendor bill {number} against {bill.get('po_no') or 'PO'}"
+                                          + f" · {_code_summary(lines)}")[:400]
+    ET.SubElement(v, "PERSISTEDVIEW").text = "Accounting Voucher View"
+    service_ledger = mapping.get("purchase_service_ledger") or mapping["purchase_ledger"]
+    posted = []
+    if goods:
+        _entry(v, mapping["purchase_ledger"], goods, debit=True)
+        posted.append((goods, True))
+    if services:
+        _entry(v, service_ledger, services, debit=True)
+        posted.append((services, True))
+    if tax:
+        if bill.get("is_igst"):
+            _entry(v, mapping["input_igst_ledger"], tax, debit=True)
+            posted.append((tax, True))
+        else:
+            half = tax // 2
+            _entry(v, mapping["input_cgst_ledger"], half, debit=True)
+            _entry(v, mapping["input_sgst_ledger"], tax - half, debit=True)
+            posted += [(half, True), (tax - half, True)]
+    total = sum(a for a, _ in posted)
+    _entry(v, party, total, debit=False, party=True, bills=[(number, "New Ref", total)])
+    posted.append((total, False))
+    _check_balanced(posted, f"Vendor bill {number}")
+    return ET.tostring(envelope, encoding="unicode")
+
+
+def build_vendor_payment_xml(payment: dict, party: str, mapping: dict, company: str = "", bill_ref: str = "",
+                             alter: bool = False) -> str:
+    """A payment to a vendor against a PO as a Tally Payment voucher: the vendor Dr (against their bill when it is
+    known and this isn't an advance; an advance stays as one), the bank / cash ledger Cr."""
+    party = str(party or "").strip()
+    if not party:
+        raise ValueError("a vendor payment needs the vendor's name (their Tally ledger) before it can go to Tally")
+    amount = paise(payment.get("amount"))
+    if amount <= 0:
+        raise ValueError("nothing to post (amount is zero)")
+    mode = payment.get("mode") or "Other"
+    money_ledger = ((mapping.get("vendor_payment_ledgers") or {}).get(mode) or mapping.get("default_payment_ledger")
+                    or (mapping.get("receipt_ledgers") or {}).get(mode) or mapping.get("default_receipt_ledger"))
+    if not money_ledger:
+        raise ValueError("name the bank / cash ledger vendor payments go out of (Finance → Tally → Ledger mapping)")
+    number = str(payment.get("reference_no") or payment.get("id") or "")[:60]
+    envelope, message = _envelope(company)
+    v = ET.SubElement(message, "VOUCHER")
+    v.set("REMOTEID", remote_id("vendor_payment", str(payment.get("id") or "")))
+    vtype = mapping.get("payment_voucher_type") or "Payment"
+    v.set("VCHTYPE", vtype)
+    v.set("ACTION", "Alter" if alter else "Create")
+    v.set("OBJVIEW", "Accounting Voucher View")
+    ET.SubElement(v, "DATE").text = _tally_date(payment.get("date", ""))
+    ET.SubElement(v, "EFFECTIVEDATE").text = _tally_date(payment.get("date", ""))
+    ET.SubElement(v, "VOUCHERTYPENAME").text = vtype
+    ET.SubElement(v, "REFERENCE").text = number
+    ET.SubElement(v, "PARTYLEDGERNAME").text = party
+    ET.SubElement(v, "NARRATION").text = (f"CRM vendor payment ({payment.get('kind') or 'part'}) against "
+                                          f"{payment.get('po_no') or 'PO'}"
+                                          + (f" · {payment['remarks']}" if payment.get("remarks") else ""))[:400]
+    ET.SubElement(v, "PERSISTEDVIEW").text = "Accounting Voucher View"
+    if bill_ref and payment.get("kind") != "advance":
+        bills = [(bill_ref, "Agst Ref", amount)]
+    else:
+        bills = [(f"{payment.get('po_no') or 'PO'} advance", "Advance", amount)]
+    _entry(v, party, amount, debit=True, party=True, bills=bills)
+    _entry(v, money_ledger, amount, debit=False)
+    _check_balanced([(amount, True), (amount, False)], f"Vendor payment {number}")
+    return ET.tostring(envelope, encoding="unicode")
 
 
 def _envelope(company: str, report: str = "Vouchers"):
@@ -298,13 +443,23 @@ def _envelope(company: str, report: str = "Vouchers"):
     return envelope, message
 
 
-def _entry(parent, ledger: str, amount_p: int, *, debit: bool, party: bool = False, bills: list | None = None) -> None:
+def _entry(parent, ledger: str, amount_p: int, *, debit: bool, party: bool = False, bills: list | None = None,
+           cost_centre: tuple[str, str] | None = None) -> None:
+    """One ledger line. `cost_centre` (category, centre) books the whole line to that cost centre (Tally: the ledger
+    must have "Cost centres are applicable" set, else Tally ignores the allocation)."""
     node = ET.SubElement(parent, "ALLLEDGERENTRIES.LIST")
     ET.SubElement(node, "LEDGERNAME").text = ledger
     ET.SubElement(node, "ISDEEMEDPOSITIVE").text = "Yes" if debit else "No"
     ET.SubElement(node, "ISPARTYLEDGER").text = "Yes" if party else "No"
     signed = -abs(amount_p) if debit else abs(amount_p)
     ET.SubElement(node, "AMOUNT").text = rupees(signed)
+    if cost_centre and cost_centre[1]:
+        cat = ET.SubElement(node, "CATEGORYALLOCATIONS.LIST")
+        ET.SubElement(cat, "CATEGORY").text = cost_centre[0] or PRIMARY_COST_CATEGORY
+        ET.SubElement(cat, "ISDEEMEDPOSITIVE").text = "Yes" if debit else "No"
+        cc = ET.SubElement(cat, "COSTCENTREALLOCATIONS.LIST")
+        ET.SubElement(cc, "NAME").text = cost_centre[1]
+        ET.SubElement(cc, "AMOUNT").text = rupees(signed)
     for name, billtype, amt in bills or []:
         b = ET.SubElement(node, "BILLALLOCATIONS.LIST")
         ET.SubElement(b, "NAME").text = name
@@ -385,6 +540,58 @@ def build_sales_invoice_xml(invoice: dict, mapping: dict, company: str = "", alt
     return ET.tostring(envelope, encoding="unicode")
 
 
+def build_credit_note_xml(note: dict, mapping: dict, company: str = "", alter: bool = False) -> str:
+    """One CRM credit note as a Tally Credit Note voucher, the sales invoice turned round: sales, output GST Dr; the
+    customer Cr against the invoice it reduces (Agst Ref), so Tally's bill-wise balance for that invoice drops too."""
+    party = str(note.get("customer") or "").strip()
+    number = str(note.get("credit_note_no") or "").strip()
+    invoice_no = str(note.get("invoice_no") or "").strip()
+    if not party or not number:
+        raise ValueError("a credit note needs a customer and a number before it can go to Tally")
+    total = paise(note.get("total"))
+    if total <= 0:
+        raise ValueError(f"{number}: nothing to post (total is zero)")
+    envelope, message = _envelope(company)
+    v = ET.SubElement(message, "VOUCHER")
+    v.set("REMOTEID", remote_id("credit_note", str(note.get("id") or "")))
+    vtype = mapping.get("credit_note_voucher_type") or "Credit Note"
+    v.set("VCHTYPE", vtype)
+    v.set("ACTION", "Alter" if alter else "Create")
+    v.set("OBJVIEW", "Accounting Voucher View")
+    ET.SubElement(v, "DATE").text = _tally_date(note.get("date", ""))
+    ET.SubElement(v, "EFFECTIVEDATE").text = _tally_date(note.get("date", ""))
+    ET.SubElement(v, "VOUCHERTYPENAME").text = vtype
+    ET.SubElement(v, "VOUCHERNUMBER").text = number
+    ET.SubElement(v, "REFERENCE").text = invoice_no or number
+    ET.SubElement(v, "PARTYLEDGERNAME").text = party
+    if note.get("gstin"):
+        ET.SubElement(v, "PARTYGSTIN").text = str(note["gstin"])
+    if note.get("place_of_supply"):
+        ET.SubElement(v, "PLACEOFSUPPLY").text = str(note["place_of_supply"])
+    ET.SubElement(v, "NARRATION").text = (f"CRM credit note {number}" + (f" against {invoice_no}" if invoice_no else "")
+                                          + (f" · {note['reason']}" if note.get("reason") else ""))[:400]
+    ET.SubElement(v, "PERSISTEDVIEW").text = "Accounting Voucher View"
+
+    bill = (invoice_no, "Agst Ref", total) if invoice_no else (number, "On Account", total)
+    _entry(v, party, total, debit=False, party=True, bills=[bill])
+    posted = [(total, False)]
+    for ledger, amt in _taxable_by_rate(note, mapping["sales_ledger"], mapping.get("sales_ledgers_by_rate") or {}):
+        if amt:
+            _entry(v, ledger, amt, debit=True)
+            posted.append((amt, True))
+    for key, ledger_key in (("cgst", "cgst_ledger"), ("sgst", "sgst_ledger"), ("igst", "igst_ledger")):
+        amt = paise(note.get(key))
+        if amt:
+            _entry(v, mapping[ledger_key], amt, debit=True)
+            posted.append((amt, True))
+    ro = paise(note.get("round_off"))
+    if ro:
+        _entry(v, mapping["round_off_ledger"], ro, debit=ro > 0)       # mirror of the invoice's round-off
+        posted.append((abs(ro), ro > 0))
+    _check_balanced(posted, f"Credit note {number}")
+    return ET.tostring(envelope, encoding="unicode")
+
+
 def build_receipt_xml(payment: dict, party: str, mapping: dict, company: str = "", invoice_no: str = "",
                       alter: bool = False) -> str:
     """One CRM customer receipt as a Tally Receipt voucher: bank/cash Dr, customer Cr, against the invoice when known
@@ -440,6 +647,54 @@ def is_already_exists(message: str) -> bool:
 # connection; the CRM cannot check them from the cloud, so a wrong name comes back as Tally's own error on the outbox.
 PETTY_EXPENSE, PETTY_TOPUP = "petty-expense", "petty-topup"
 PETTY_KINDS = (PETTY_EXPENSE, PETTY_TOPUP)
+COST_CENTRE = "cost_centre"
+PRIMARY_COST_CATEGORY = "Primary Cost Category"
+GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]Z[0-9A-Z]$")
+
+
+def clean_gstin(value) -> str:
+    """A GSTIN as Tally and the GST portal write it (15 characters, capitals); "" when blank. Raises ValueError when it
+    can't be one (wrong length or shape)."""
+    v = re.sub(r"\s+", "", str(value or "")).upper()
+    if v and not GSTIN_RE.match(v):
+        raise ValueError("That GSTIN doesn't look right: 15 characters, like 36ABCDE1234F1Z5")
+    return v
+
+
+def cost_centre_name(project: dict | None) -> str:
+    """The Tally cost centre for a project: its number and customer ("PRJ-0012 Ramesh Rao"), at most 60 characters.
+    The number keeps it unique and stable when the customer's name is corrected later (the number comes first)."""
+    p = project or {}
+    no = str(p.get("project_no") or "").strip()
+    who = str(p.get("customer") or p.get("project_name") or "").strip()
+    name = " ".join(x for x in (no, who) if x)
+    return re.sub(r"[<>&\"]", "", name)[:60].strip()
+
+
+def build_cost_centre_xml(name: str, company: str = "", category: str = PRIMARY_COST_CATEGORY) -> str:
+    """A cost centre master under `category`. Sent before the first voucher booked to it; "already exists" from Tally
+    counts as done (is_already_exists), like a ledger."""
+    if not str(name or "").strip():
+        raise ValueError("cost centre name is empty")
+    envelope, message = _envelope(company)
+    cc = ET.SubElement(message, "COSTCENTRE")
+    cc.set("NAME", name)
+    cc.set("ACTION", "Create")
+    ET.SubElement(cc, "NAME").text = name
+    ET.SubElement(cc, "CATEGORY").text = category or PRIMARY_COST_CATEGORY
+    ET.SubElement(cc, "PARENT").text = ""
+    return ET.tostring(envelope, encoding="unicode")
+
+
+def petty_gst(entry: dict) -> tuple[int, bool]:
+    """(input GST in paise, IGST?) on a wallet spend: only when the bill carries a GSTIN and a GST amount (docs/PETTY_CASH.md
+    "GST on a bill"); 0 otherwise, and the whole amount is expense."""
+    if not str(entry.get("vendor_gstin") or "").strip():
+        return 0, False
+    gst = paise(entry.get("gst_amount"))
+    if gst <= 0 or gst >= paise(entry.get("amount")):
+        return 0, False
+    return gst, bool(entry.get("gst_igst"))
 
 
 def validate_petty_mapping(raw: dict, wallet_ids: set | None = None) -> dict:
@@ -474,6 +729,13 @@ def validate_petty_mapping(raw: dict, wallet_ids: set | None = None) -> dict:
         "payment_voucher_type": name(raw.get("payment_voucher_type"), "") or "Payment",
         "contra_voucher_type": name(raw.get("contra_voucher_type"), "") or "Contra",
         "cash_group": name(raw.get("cash_group"), "") or "Cash-in-Hand",
+        # Each spend tied to a project is booked to that project's cost centre (made in Tally the first time).
+        "project_cost_centres": raw.get("project_cost_centres") is not False,
+        "cost_category": name(raw.get("cost_category"), "") or PRIMARY_COST_CATEGORY,
+        # Input GST on bills with a GSTIN; blank = the ledgers named in the main Tally mapping (purchases).
+        "input_cgst_ledger": name(raw.get("input_cgst_ledger"), ""),
+        "input_sgst_ledger": name(raw.get("input_sgst_ledger"), ""),
+        "input_igst_ledger": name(raw.get("input_igst_ledger"), ""),
     }
 
 
@@ -538,18 +800,37 @@ def _petty_voucher(company: str, kind: str, entry: dict, vtype: str, narration: 
 
 
 def build_petty_expense_xml(entry: dict, wallet_ledger: str, mapping: dict, company: str = "", narration: str = "",
-                            alter: bool = False) -> str:
-    """An approved wallet spend as a Tally Payment voucher: the category's expense ledger Dr, the wallet's ledger Cr."""
+                            alter: bool = False, cost_centre: str = "") -> str:
+    """An approved wallet spend as a Tally Payment voucher: the category's expense ledger Dr, the wallet's ledger Cr.
+    A bill with a GSTIN and a GST amount splits the debit: expense (amount − GST) plus input CGST / SGST halves, or IGST.
+    `cost_centre` (the project's) books the expense line to it under `mapping["cost_category"]`."""
     if not str(wallet_ledger or "").strip():
         raise ValueError("the wallet has no Tally ledger")
     amount = paise(entry.get("amount"))
     if amount <= 0:
         raise ValueError("nothing to post (amount is zero)")
     expense = (mapping.get("expense_ledgers") or {}).get(entry.get("category") or "") or mapping["default_expense_ledger"]
+    gst, igst = petty_gst(entry)
+    if gst:
+        need = ("input_igst_ledger",) if igst else ("input_cgst_ledger", "input_sgst_ledger")
+        if not all(str(mapping.get(k) or "").strip() for k in need):
+            raise ValueError("this bill has GST: name the input GST ledgers (Finance → Tally → Petty cash or Ledger mapping)")
     envelope, v = _petty_voucher(company, PETTY_EXPENSE, entry, mapping["payment_voucher_type"], narration, alter)
-    _entry(v, expense, amount, debit=True)
+    if gst and entry.get("vendor_gstin"):
+        ET.SubElement(v, "PARTYGSTIN").text = str(entry["vendor_gstin"])
+    cc = (mapping.get("cost_category") or PRIMARY_COST_CATEGORY, cost_centre) if cost_centre else None
+    lines = [(amount - gst, True)]
+    _entry(v, expense, amount - gst, debit=True, cost_centre=cc)
+    if gst and igst:
+        _entry(v, mapping["input_igst_ledger"], gst, debit=True)
+        lines.append((gst, True))
+    elif gst:
+        half = gst // 2
+        _entry(v, mapping["input_cgst_ledger"], half, debit=True)
+        _entry(v, mapping["input_sgst_ledger"], gst - half, debit=True)
+        lines += [(half, True), (gst - half, True)]
     _entry(v, wallet_ledger, amount, debit=False)
-    _check_balanced([(amount, True), (amount, False)], "Petty cash payment")
+    _check_balanced(lines + [(amount, False)], "Petty cash payment")
     return ET.tostring(envelope, encoding="unicode")
 
 

@@ -10,8 +10,11 @@ partner's brochure rebranded as MAP's should read as one of them:
   olive), one of the brochure's photos framed on it, and along the bottom
   MAP's logo | a QR code to the website | the phone numbers (in a light tint of
   the colour), address and website.
-* **Inside pages**: a small MAP logo at the top right, grey on light pages and
-  white on dark ones, where nothing else is printed.
+* **Inside pages**: MAP's logo at the top right, grey on light pages and
+  white on dark ones, where nothing else is printed, and the thin gold tab MAP's
+  pages carry at the bottom outer edge.
+* **Shade codes**: codes built on the partner's initials ("ASL 01 + APC":
+  Aarka SiLcol, Aarka Protective Coat) take ours ("MSL 01 + MPC").
 
 The partner's cover and back cover are replaced; the inside pages keep their
 pictures, layout and fonts (only the logo is added). The fonts here are free
@@ -41,7 +44,9 @@ PALETTE = {
     "taupe": "#aa937c",      # Oyester about page
 }
 CREAM = "#f3ead4"
-MARK_W = 46.0                 # inside-page logo width (pt)
+GOLD = "#c9a46a"              # the small tab on MAP's pages
+TAB = (14.0, 7.0, 22.0)       # tab width, height, from the bottom
+MARK_W = 60.0                 # inside-page logo width (pt)
 MARK_MARGIN = (36.0, 22.0)    # from the right, from the top
 BIG_PICTURE = 0.25            # a picture covering a quarter of the page can be a cover photo
 MAX_PICTURES = 24
@@ -193,6 +198,51 @@ def back_lines(company: dict) -> list:
     return [v for v in (c["phone"], c["address"] if c["address"] != "Hyderabad, Telangana" else "", web) if v]
 
 
+CODE_RE = re.compile(r"(?<![A-Za-z0-9])([A-Z]{2,4})(?=\s*(?:\d|\+|:|\)|$))")
+NOT_CODES = {"MM", "CM", "KG", "KGS", "LTR", "SQ", "FT", "GST", "MRP", "UV", "VOC", "PH", "ISO", "BIS", "NO", "PCS"}
+
+
+def codes(runs, terms, replacement: str) -> list:
+    """Shade / product codes built on the partner's initials (ASL 01, APC) and ours in their place
+    (the first letter swapped for ours: MSL, MPC). Only short capitals used as codes: before a number, a "+",
+    a ":" or at the end, at least twice."""
+    from brochure_rebrand import _distinct
+
+    ours = (re.sub(r"[^A-Za-z]", "", replacement or "")[:1] or "").upper()
+    initials = {w[0].upper() for w in _distinct(terms)}
+    if not ours or not initials:
+        return []
+    seen: dict = {}
+    for r in runs:
+        if r.get("action") == "remove":
+            continue
+        for m in CODE_RE.finditer(r.get("text") or ""):
+            code = m.group(1)
+            if code[0] in initials and code[0] != ours and code not in NOT_CODES:
+                seen[code] = seen.get(code, 0) + 1
+    return [{"from": c, "to": ours + c[1:], "count": n} for c, n in sorted(seen.items(), key=lambda kv: -kv[1]) if n >= 2]
+
+
+def apply_codes(text: str, pairs) -> str:
+    """The text with each partner code swapped for ours (whole codes only)."""
+    for p in pairs or []:
+        a, b = str((p or {}).get("from") or "").strip(), str((p or {}).get("to") or "").strip()
+        if a and b and a != b and re.fullmatch(r"[A-Za-z]{1,8}", a) and re.fullmatch(r"[A-Za-z0-9-]{1,12}", b):
+            text = re.sub(rf"(?<![A-Za-z0-9]){re.escape(a)}(?![A-Za-z])", b, text)
+    return text
+
+
+def page_tab(page, size, n: int) -> None:
+    """MAP's thin gold tab at the bottom outer edge: the left edge on a left-hand page (2, 4, …), else the right."""
+    w, h = size
+    tw, th, y = TAB
+
+    def draw(c):
+        c.setFillColorRGB(*colour(GOLD))
+        c.rect(0 if n % 2 else w - tw, y, tw, th, stroke=0, fill=1)
+    _merge(page, size, draw)
+
+
 def suggest(runs, images, sizes, plan, company, photo) -> dict:
     """The look a rebrand starts with: our cover and back cover in place of theirs, our mark on the pages between."""
     pics = pictures(images, sizes, photo)
@@ -209,7 +259,8 @@ def suggest(runs, images, sizes, plan, company, photo) -> dict:
     return {"cover": {"on": bool(cover), "picture": cover, "title": title, "subtitle": sub, "replace": True},
             "back": {"on": bool(back), "picture": back, "color": "slate", "lines": back_lines(company),
                      "link": company.get("website") or "", "replace": len(sizes) > 1},
-            "marks": {"on": True, "pages": marks(runs, images, sizes, by_page, photo, skip)},
+            "marks": {"on": True, "tab": True, "pages": marks(runs, images, sizes, by_page, photo, skip)},
+            "codes": {"on": True, "pairs": codes(runs, plan.get("terms") or [], plan.get("replacement") or "")},
             "pictures": pics, "palette": PALETTE}
 
 
@@ -302,6 +353,19 @@ def _wrap(text: str, face: str, size: float, width: float) -> list:
     from reportlab.pdfbase.pdfmetrics import stringWidth
     if stringWidth(text, face, size) <= width:
         return [text]
+    # Phone numbers ("040-3520 9199 • +91 99486 01899 • …") break between numbers, never inside one.
+    parts = [p.strip() for p in re.split(r"\s+(?:•|/|\|)\s+", text) if p.strip()]
+    if len(parts) > 1 and all(stringWidth(p, face, size) <= width for p in parts):
+        sep = next(m.group(0).strip() for m in re.finditer(r"\s+(?:•|/|\|)\s+", text))
+        out, line = [], ""
+        for p in parts:
+            cand = f"{line} {sep} {p}" if line else p
+            if line and stringWidth(cand, face, size) > width:
+                out.append(line)
+                line = p
+            else:
+                line = cand
+        return out + [line]
     commas = [m.end() for m in re.finditer(r",\s*", text)]
     if commas:
         mid = len(text) / 2
@@ -354,7 +418,7 @@ def cover_page(writer, size, image, logos: dict, title: str, subtitle: str) -> N
             c.setFillColorRGB(1, 1, 1)
             c.drawText(t)
         # The thin gold tab of MAP's pages.
-        c.setFillColorRGB(*colour("#c9a46a"))
+        c.setFillColorRGB(*colour(GOLD))
         c.rect(margin, h * 0.2 - 46, 46, 2.2, stroke=0, fill=1)
     _merge(page, size, draw)
 
@@ -400,9 +464,9 @@ def back_page(writer, size, image, logos: dict, color, lines: list, link: str) -
             target = link if re.match(r"^[a-z]+:", link, re.I) else f"https://{link.lstrip('/')}"
             _qr(c, target, x, base - 2, 40, (1, 1, 1))
             c.setFillColorRGB(1, 1, 1)
-            c.setFont(regular, 5.2)
-            c.drawString(x + 2, base - 9, "SCAN TO")
-            c.drawString(x + 2, base - 15.5, "CONNECT")
+            c.setFont(regular, 6.5)                 # 6.5 pt: the smallest that prints clean
+            c.drawString(x, base - 10, "SCAN TO")
+            c.drawString(x, base - 18, "CONNECT")
             x += 50
         width = frame[2] - x
         y = base + 30
@@ -414,7 +478,7 @@ def back_page(writer, size, image, logos: dict, color, lines: list, link: str) -
                 c.drawString(x, y, part)
                 y -= size_ * 1.32
             y -= 2
-        c.setFillColorRGB(*colour("#c9a46a"))
+        c.setFillColorRGB(*colour(GOLD))
         c.rect(w - 14, 22, 14, 7, stroke=0, fill=1)
     _merge(page, size, draw)
 

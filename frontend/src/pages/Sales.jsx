@@ -23,10 +23,12 @@ const COLUMNS = [
   { key: "quote_ref", label: "Quotation", type: "text" },
 ];
 import { toast } from "sonner";
-import { FileText, IndianRupee, Truck } from "lucide-react";
+import { FileText, IndianRupee, Truck, Receipt, X } from "lucide-react";
+import ExpensesCard from "@/components/finance/ExpensesCard";
 import RecordPaymentModal from "@/components/RecordPaymentModal";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
+import { matchesSearch } from "@/lib/phone";
 
 // Heading clicks (useTableSort): dates, numbers and amounts start newest / biggest first.
 const SALES_SORT = { sale_no: { first: "desc" }, date: { first: "desc" }, value: { first: "desc" }, paid: { first: "desc" }, balance: { first: "desc" } };
@@ -39,10 +41,11 @@ export default function Sales() {
   const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("q") || "");
   const [fDiv, setFDiv] = useState("All");
   const { divisions } = useTenantConfig();
-  const { canAccess } = useAuth();
+  const { canAccess, canDo } = useAuth();
   const navigate = useNavigate();
   const [invoicing, setInvoicing] = useState("");
   const [paying, setPaying] = useState(null);     // sale taking a payment
+  const [spends, setSpends] = useState(null);     // sale whose Expenses list is open
   const canInvoice = canAccess("invoice-gen");
   // Customer payments are taken where balances are worked: Outstanding.
   const canPay = canAccess("outstanding");
@@ -86,7 +89,7 @@ export default function Sales() {
     const q = search.toLowerCase();
     return applyColumns(rows.filter((r) =>
       (fDiv === "All" || r.division === fDiv) &&
-      (!q || [r.customer, r.sale_no, r.quote_ref, r.phone].some((v) => String(v || "").toLowerCase().includes(q)))
+      matchesSearch(q, [r.customer, r.sale_no, r.quote_ref, r.phone], [r.phone])
     ));
   }, [rows, search, fDiv, applyColumns]);
   const sorter = useTableSort("sales", SALES_SORT);
@@ -130,7 +133,7 @@ export default function Sales() {
               <tbody>
                 {sorted.map((s) => (
                   <tr key={s.id} className="border-t border-[var(--border-light)] hover:bg-[var(--surface-2)]/50">
-                    <td className="px-4 py-3 font-mono text-xs">{s.sale_no}</td>
+                    <td className="px-4 py-3 font-mono text-xs"><Link to={`/sales/${s.id}`} className="text-[var(--brand)] hover:underline" data-testid={`sale-open-${s.id}`}>{s.sale_no}</Link></td>
                     <td className="px-4 py-3 text-[var(--ink-2)]">{fmtDate(s.date)}</td>
                     <td className="px-4 py-3 font-medium">
                       {s.customer_id ? <Link to={`/customers/${s.customer_id}`} className="hover:text-[var(--brand)] hover:underline">{s.customer}</Link> : s.customer}
@@ -160,6 +163,12 @@ export default function Sales() {
                                 title="Create tax invoice" aria-label={`Create tax invoice for ${s.sale_no}`}
                                 data-testid={`sale-invoice-${s.id}`}><FileText size={14} /></button>
                       )}
+                      {(canDo("cashbook", "view") || canDo("cashbook", "create")) && (
+                        <button onClick={() => setSpends(s)}
+                                className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--ink-2)]"
+                                title="Expenses on this order" aria-label={`Expenses for ${s.sale_no}`}
+                                data-testid={`sale-expenses-${s.id}`}><Receipt size={14} /></button>
+                      )}
                       <Link to={`/delivery-challans?sale=${s.id}`}
                             className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--ink-2)]"
                             title="Delivery challan" aria-label={`Delivery challan for ${s.sale_no}`}
@@ -178,6 +187,19 @@ export default function Sales() {
         </div>
       </div>
       {paying && <RecordPaymentModal target={paying} onClose={() => setPaying(null)} onSaved={load} />}
+      {spends && (
+        <div className="fixed inset-0 z-[60] bg-black/40 flex items-end sm:items-stretch sm:justify-end" onClick={() => setSpends(null)}>
+          <div className="w-full sm:max-w-md bg-[var(--color-surface,#fff)] rounded-t-2xl sm:rounded-none max-h-[85vh] sm:max-h-none overflow-y-auto p-4"
+               onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={`Expenses for ${spends.sale_no}`} data-testid="sale-expenses-panel">
+            <div className="flex items-center justify-between mb-3">
+              <div><div className="text-[11px] uppercase tracking-wide text-[var(--ink-3)]">Sales order</div>
+                <div className="font-semibold">{spends.sale_no} · {spends.customer}</div></div>
+              <button aria-label="Close" onClick={() => setSpends(null)}><X size={16} /></button>
+            </div>
+            <ExpensesCard entity="sale" id={spends.id} label={`${spends.sale_no} · ${spends.customer || ""}`} limit={20} testid="sale-expenses" />
+          </div>
+        </div>
+      )}
     </>
   );
 }

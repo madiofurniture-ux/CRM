@@ -52,6 +52,14 @@ def costed_elsewhere(e: dict) -> bool:
                 or e.get("pnl_exclude"))
 
 
+def spend_cost(e: dict) -> float:
+    """What a wallet spend costs the business before GST: the amount, less the input GST on a bill with the seller's
+    GSTIN (claimed back as credit, docs/PETTY_CASH.md "GST on a bill"). P&L is stated before GST throughout."""
+    amount = _m(e.get("amount"))
+    gst = _m(e.get("gst_amount")) if str(e.get("vendor_gstin") or "").strip() else 0.0
+    return round(amount - gst, 2) if 0 < gst < amount else amount
+
+
 def entry_cost(entries: Iterable[dict]) -> tuple[float, float]:
     """(approved, pending) CASH_OUT spend, excluding vendor-order payouts."""
     approved = pending = 0.0
@@ -59,9 +67,9 @@ def entry_cost(entries: Iterable[dict]) -> tuple[float, float]:
         if e.get("type") != "CASH_OUT" or costed_elsewhere(e):
             continue
         if e.get("status") == "Approved":
-            approved += _m(e.get("amount"))
+            approved += spend_cost(e)
         elif e.get("status") == "Pending":
-            pending += _m(e.get("amount"))
+            pending += spend_cost(e)
     return approved, pending
 
 
@@ -144,7 +152,7 @@ def deal_lineage(*, visitor: Optional[dict], lead: Optional[dict], quotes: list,
 
     exp_items = (
         [{"date": e.get("approved_at") or e.get("created_at"), "title": e.get("remark") or e.get("category"),
-          "category": e.get("category", ""), "amount": _m(e.get("amount")), "status": e.get("status", ""),
+          "category": e.get("category", ""), "amount": spend_cost(e), "status": e.get("status", ""),
           "source": "Money request" if e.get("money_request_id") else "Wallet"}
          for e in entries if e.get("type") == "CASH_OUT" and not costed_elsewhere(e)]
         + [{"date": v.get("date"), "title": v.get("description") or v.get("category"),
@@ -320,7 +328,7 @@ def company_pnl(*, sales: list, pos: list, mos: list, entries: list, petty: list
                 add(d, "vendor_cost", _m(e.get("amount")))
             continue
         pid = e.get("project_id") or book_project.get(e.get("cashbook_id"), "")
-        spend(d, _m(e.get("amount")), pid, e.get("category"), "")
+        spend(d, spend_cost(e), pid, e.get("category"), "")
     for v in petty:
         if v.get("kind", "Out") != "Out" or v.get("status", "Approved") != "Approved":
             continue

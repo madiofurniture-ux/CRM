@@ -83,6 +83,46 @@ def phone_key(value: Any) -> str:
     return digits[-10:] if len(digits) >= 10 else digits
 
 
+def phone_regex(value: Any, whole: bool = True) -> str:
+    """A MongoDB $regex that finds a stored phone field holding this number however it was typed: "9885162668",
+    "+91 98851 62668", "098851-62668", "919885162668". Stored numbers from before the country code was asked for
+    (or loaded from spreadsheets / Tally) keep spaces, dashes and prefixes, so a plain "9885162668$" misses them.
+
+    whole=True: the number is the last ten digits of the field (trailing spaces allowed): an identity match, as
+    duplicate checks and links use. whole=False: the digits appear anywhere in the field, in order (a search box,
+    a part of a number). '' when there are no digits (callers skip the clause)."""
+    digits = norm_phone(value)
+    if whole and len(digits) >= 10:
+        digits = digits[-10:]
+    if not digits:
+        return ""
+    body = r"\D*".join(digits)
+    return body + r"\D*$" if whole else body
+
+
+def search_digits(value: Any) -> str:
+    """The digits of a number typed into a search box, ready to look for inside stored numbers (docs/PHONE_NUMBERS.md
+    "Finding a number"): a full number keeps its last ten digits ("+91 85199 81203", "085199 81203", "918519981203" →
+    "8519981203"), and a part typed with the country code in front loses the code ("+91 85199" → "85199"), because a
+    number saved without its code ("8519981203", code kept in `phone_country_code`) holds no "91" to match."""
+    text = str(value or "").strip()
+    digits = norm_phone(text)
+    if len(digits) > 10:
+        return digits[-10:]
+    if text.startswith("+91") or text.startswith("0091"):
+        digits = digits[4:] if text.startswith("0091") else digits[2:]
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    return digits
+
+
+def phone_search_regex(value: Any) -> str:
+    """A $regex that finds what was typed in a search box anywhere in a stored phone, however either was typed
+    (spaces, dashes, +91 or none). '' below four digits (a name, a code: callers skip the phone clause)."""
+    digits = search_digits(value)
+    return phone_regex(digits, whole=False) if len(digits) >= 4 else ""
+
+
 _PHONE_ALLOWED = re.compile(r"^\+?[0-9][0-9\s-]*$")
 _PHONE_VALID = re.compile(r"^[6-9]\d{9}$")
 
@@ -736,6 +776,37 @@ def quote_status(q: dict, stages: Optional[list] = None) -> str:
     if stored and not (outcome and _stage_moved_after_revision(q)):
         return stored
     return outcome or "Sent"
+
+
+def _quote_newest_key(q: dict) -> tuple:
+    return (str(q.get("date") or ""), str(q.get("created_at") or ""), str(q.get("id") or ""))
+
+
+def primary_quote_ids(open_quotes: Iterable[dict]) -> dict:
+    """{lead_id: id of the lead's primary quotation} among OPEN quotations (docs/LEAD_TO_CASH.md "One primary quotation
+    per lead", Salesforce's synced quote): the one marked `is_primary`, else the newest."""
+    by_lead: dict = {}
+    for q in open_quotes or ():
+        lid = str(q.get("lead_id") or "")
+        if lid:
+            by_lead.setdefault(lid, []).append(q)
+    return {lid: max([q for q in rows if q.get("is_primary")] or rows, key=_quote_newest_key).get("id", "")
+            for lid, rows in by_lead.items()}
+
+
+def one_per_lead(open_quotes: Iterable[dict], closed_leads: Iterable[str] = ()) -> list:
+    """Of the OPEN quotations given, the ones the pipeline counts: each lead's primary quotation (its alternatives and
+    older options left out), none for a lead already won or lost, and every quotation with no lead. Keeps the order."""
+    rows = list(open_quotes or ())
+    closed = {str(x) for x in closed_leads or () if x}
+    primary = primary_quote_ids(rows)
+    return [q for q in rows if not q.get("lead_id")
+            or (str(q["lead_id"]) not in closed and primary.get(str(q["lead_id"])) == q.get("id"))]
+
+
+def pipeline_quotes(quotes: Iterable[dict], stages: Optional[list] = None, closed_leads: Iterable[str] = ()) -> list:
+    """The open quotations (quote_is_open) that make up the pipeline, each deal counted once (one_per_lead)."""
+    return one_per_lead([q for q in quotes or () if quote_is_open(q, stages)], closed_leads)
 
 
 def _stage_moved_after_revision(q: dict) -> bool:

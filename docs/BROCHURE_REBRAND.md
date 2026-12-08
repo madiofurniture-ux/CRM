@@ -47,6 +47,15 @@ catalogue.
    the photo they sit on: when the same photo comes in the partner's next
    brochure, the same cover is there already ("Seen before"; its fill is
    made again from that page).
+   **Found for you:** when the server has `ANTHROPIC_API_KEY` (as for reading
+   vendor documents, `docs/PO_READER.md`), the brochure's photos (up to 20,
+   ≥ 2 % of a page, those without a remembered cover) are shown to Claude at
+   upload, which marks their logo, their name (in any script, printed,
+   embossed or faint), QR codes and contacts inside them. Each becomes a cover
+   ("Found in the photo", healed, our logo on a logo or name, dark or white
+   by the photo under it) to check like any other. Without the key, nothing
+   leaves the server and covers are drawn by hand. A failing search never
+   stops the upload (`finder.error` is shown). `backend/brochure_finder.py`.
 4. **Our look** (beside every page): the brochure is given the look of the
    division's own catalogues (for MAP: Cimento, Marmarino, Oyester):
    - *Our cover* in place of theirs: one of the brochure's own photos, full
@@ -57,10 +66,29 @@ catalogue.
      cocoa, umber, charcoal, olive, taupe), a photo framed on it, and along
      the bottom our logo | a QR code to the website | the phone numbers (in a
      light tint of the colour), address and website (editable lines).
-   - *Our small logo at the top of the pages*: grey on light pages, white on
-     dark photos, only where nothing else is printed (per page on/off).
+   - *Our logo at the top of the pages*: grey on light pages, white on
+     dark photos, only where nothing else is printed (per page on/off), and
+     the *gold page tab* MAP's pages carry at the bottom outer edge (left on
+     left-hand pages).
+   - *Their codes become ours*: shade / product codes built on the partner's
+     initials ("ASL 01 + APC": Aarka SiLcol, Aarka Protective Coat) found
+     (2–4 capitals starting with a partner initial, before a number, "+" or
+     ":", at least twice) and given our first letter ("MSL 01 + MPC"); each
+     code can be turned off or renamed.
    Every logo of theirs gets ours, small ones too: a sideways icon on a spine
    gets a sideways logo, as long as room allows without touching text.
+   *Black buckets* (MAP's rule: our paint is always shown in black buckets):
+   a box with "Make the bucket black" (dashed black on the page) repaints the
+   bucket inside it (`backend/brochure_bucket.py`). The bucket is cut out where
+   the plain background around it stops, its white plastic turns black with
+   its own light and shade, lettering darker than the plastic turns light
+   (navy → pale blue), and colour (a texture swatch) stays. The photo itself
+   is replaced, so every page showing it gets the black bucket, and a cover
+   over the bucket's label is made from the black bucket with our logo in
+   white. The photo search marks each bucket for you (kind `bucket`); without
+   it, draw a box round the bucket with a little background all round. It is
+   remembered by the photo like any cover, so the partner's next brochure
+   with the same shot comes in with it.
 5. **Make rebranded PDF**, then flip to *Rebranded* to check every page. The
    report lists anything that still reads like the partner (their names, an
    e-mail or a website left in the text) with a link to the page.
@@ -69,6 +97,27 @@ catalogue.
    partner's own PDF is deleted once its rebranded copy is saved, and the
    logos taken out are remembered (by their bytes) so their next brochure has
    them ticked already ("Seen before"), and so are the covers (by the photo).
+
+## Printing it
+
+After *Make rebranded PDF*, the report's *For printing* box:
+- says whether the page count suits a stapled booklet (a multiple of 4) and
+  names any photo printed below 150 dpi (it will look soft on paper; ask the
+  partner for the full-size photo);
+- *Download print copy (bleed + crop marks)*: `GET
+  /catalogues/rebrand/{id}/file?which=print` makes it from the rebranded PDF
+  (`backend/brochure_print.py`): every page enlarged about its centre just
+  enough (about 2 % on A4) to run 3 mm past the cut, TrimBox / BleedBox set,
+  crop marks in a 9 mm margin. Give the printer this file; share the normal
+  one on screen.
+
+Tips for 180+ gsm: ask for a matt or soft-touch laminate on the cover (photos
+on a dark cover scuff), and creasing before folding (thick paper cracks at
+the fold). The smallest type our look prints is 6.5 pt.
+
+MAP's own contacts (division preset, `quotation_templates`): 040-3520 9199,
++91 99486 01899, +91 99486 01799, website www.madio.in/map (also the back
+cover's QR code). Phone lists break between numbers, never inside one.
 
 ## How it works
 
@@ -91,6 +140,12 @@ the "Brochure rebrand" block in `server.py`:
   the same face from `backend/assets/fonts/brochure/` (Poppins, SIL OFL, the
   face Aarka uses), else Helvetica. A run taken out leaves its width behind,
   so the rest of the line doesn't move. Colour and opacity follow the run.
+- **Names in Hindi or Telugu** (`backend/brochure_scripts.py`): each word in
+  Devanagari or Telugu is read into its sound (आरका → vowel r k) and compared
+  with the partner's names read the same way (Aarka → vowel r k); a match is
+  replaced by our name and a "Paints" / "Formulations" written after it goes
+  with it. Text drawn without proper Unicode (some Indian-script fonts) can't
+  be read this way; the photo search and *Show all text* cover it.
 - **Logos** suggested: see-through pictures under 5 % of the page on the first
   and last page, small icons beside the partner's contacts, and anything
   remembered from their earlier brochures. Where a logo cluster is removed

@@ -72,8 +72,6 @@ export default function StoreWalk() {
   const { divisions } = useTenantConfig();
   const saved = useRef(loadDraft(user?.id)).current;
   const [lines, setLines] = useState(saved?.lines || []);          // [{ item, qty, room, rate? }]
-  // Stock for what is in the basket (the same item in two rooms shares its stock). docs/QUOTATIONS.md
-  const split = useStockCheck(lines.map((l) => ({ sku: l.item.virtual || l.item.manual ? "" : l.item.sku, qty: l.qty })));
   const [room, setRoom] = useState(saved?.room || "");
   const [rooms, setRooms] = useState(saved?.rooms || ROOMS);
   const [cust, setCust] = useState(saved?.cust || NO_CUST);
@@ -82,6 +80,8 @@ export default function StoreWalk() {
   const [custOpen, setCustOpen] = useState(false);
   const [manual, setManual] = useState(false);
   const [division, setDivision] = useState(saved?.division || "Furniture");
+  // Stock for what is in the basket (the same item in two rooms shares its stock). docs/QUOTATIONS.md
+  const split = useStockCheck(lines.map((l) => ({ sku: l.item.virtual || l.item.manual ? "" : l.item.sku, qty: l.qty })), division);
   const [floor, setFloor] = useState("");
   const [q, setQ] = useState("");
   const [rows, setRows] = useState([]);
@@ -498,7 +498,7 @@ function CustomerSheet({ cust, division, onSave, onClose }) {
           </>
         ) : (
           <>
-            <CustomerProjectPicker customerId={cust.customer_id} withProject={false} division={division} testid="walk-cpp"
+            <CustomerProjectPicker includeWalkIns customerId={cust.customer_id} withProject={false} division={division} testid="walk-cpp"
                                    onChange={({ customer }) => customer && onSave({ customer_id: customer.id, customer: customer.name || "", phone: customer.phone || "" })} />
             <p className="text-xs text-[var(--color-text-muted,#6b7280)]">Search by name or phone. Not found? Add them from the search, or use "New walk-in".</p>
           </>

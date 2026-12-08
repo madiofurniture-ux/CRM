@@ -316,6 +316,8 @@ COMPANY_PRESETS = {
         # GST is added on the sheet: Total Before GST (areas + H & T), GST (18%) in rupees, GRAND TOTAL incl. GST
         # (the order value the CRM keeps). It was "GST (18%) Extra" with a total before GST (AF-2610-178).
         "MAP": {"name": "MAP — Madio Architectural Plasters", "logo": "map.png",
+                # MAP's own numbers and website (jags, 2026-12-05): brochures, QR codes and quotations.
+                "phone": "040-3520 9199 • +91 99486 01899 • +91 99486 01799", "website": "www.madio.in/map",
                 "tagline": "Premium Architectural Plasters", "transport_label": "H & T Charges",
                 "gst_extra": True, "tax_transport": True,
                 "gst_term": "GST ({gst}%) is shown above and included in the grand total.",

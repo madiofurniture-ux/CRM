@@ -137,3 +137,36 @@ The tab shows:
 "Quoted" and "ordered" mean a quotation or order for the same customer card (or phone), dated from a week before
 the visit onwards. Cancelled orders don't count.
 
+
+## Calls on the deal (2026-12-06)
+
+A call is tied to the deal it is about, so the lead, its quotations and its walk-in show it and the lead's progress
+(Going cold, follow-ups) counts it. Calls carry `lead_id`, `quote_id`, `visitor_id`, set when the call is logged
+(`server._link_call`, run by `normalize_call` on create; kept on edit):
+- "Log a call" on a lead's or quotation's timeline sends that lead / quotation (a quotation also gives its lead);
+  a named record must exist in the company (400 otherwise).
+- Otherwise, from the number: its newest **open** lead, its newest walk-in (never an architect's own visit), and the
+  lead's quotation when it has exactly one (two or more: not guessed).
+- Nothing is created: a call with no open lead still shows "Convert to lead".
+- Call Log rows show Walk-in ✓ / Lead → / Quote → for what the call is linked to; a quotation's timeline also
+  shows calls filed against it (`quote_id`).
+Tests: `backend/tests/test_calls.py`.
+- **Log a call fills itself** (Call Log form): typing a full number calls `GET /calls/lookup?phone=` (`server.call_lookup`, same
+  rules as `_link_call`, writes nothing; each part only from lists the caller may view) and fills the empty Name, Company or
+  area and Division from the customer / lead / walk-in, sets `customer_id`, and shows "This call will be linked to: Walk-in
+  date · Lead · stage · Quotation AF-…". Typing a name (no number yet) lists matching customers and walk-ins (the Log
+  Visitor search); picking one fills the number. Tests: `backend/tests/test_calls.py`, `frontend/src/pages/Calls.test.jsx`.
+
+## Follow-up from the call (2026-12-06)
+
+Log a call books the next step in the same form:
+- **Follow up:** None / Tomorrow / In 3 days / Next week / a date. The outcome suggests one until the caller picks
+  (Interested 3 days; Callback, No answer, Busy tomorrow; others none). Saved as the call's `follow_up_date`
+  (Callback also keeps `callback_date`); `server._call_follow_up` (after_write, once per call, `task_id`):
+  on an open lead the lead's `follow_up_date` moves and its one Follow-up task follows (`_sync_lead_followup_task`:
+  Tasks, Lead Follow-ups, Daily Planner); otherwise a "Call back <name>" task (category Sales) for the caller,
+  tied to the customer, with the call's notes. Editing a call never books another.
+- **Quick notes:** tap-to-add chips from Master Data → Lists "Call Log quick notes" (`call_notes`; defaults: sent
+  catalogue on WhatsApp, will visit the showroom, wants a quotation, site visit needed, budget discussed, call after a
+  week, bought elsewhere), joined with "; ".
+- Call Log rows show "Follow up <date> · Task →". Tests: `backend/tests/test_calls.py`, `frontend/src/pages/Calls.test.jsx`.

@@ -166,6 +166,7 @@ def purchase_voucher(raw: dict) -> dict:
         "subtotal": _num(raw.get("subtotal")) or round(total - cgst - sgst - igst, 2),
         "cgst": cgst, "sgst": sgst, "igst": igst, "total": total, "cancelled": bool(raw.get("cancelled")),
         "narration": _s(raw.get("narration"), 500), "voucher_type": _s(raw.get("voucher_type"), 60),
+        "remote_id": _s(raw.get("remote_id"), 200),
     }
 
 
@@ -336,7 +337,7 @@ def _age_seconds(at: Optional[str], now: datetime) -> Optional[float]:
 
 # The connector the website hands out (tools/tally_connector, VERSION there). A heartbeat from an older one shows
 # "update the connector" on Finance → Tally: older ones can't read some of Tally's answers.
-CONNECTOR_VERSION = "2.2"
+CONNECTOR_VERSION = "2.3"
 
 
 def _version_tuple(text: str) -> tuple:

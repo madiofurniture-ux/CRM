@@ -15,6 +15,7 @@ import ShortlistPanel from "@/components/products/ShortlistPanel";
 import { RecordList, Timeline, GROUPS } from "@/components/ContextRecords";
 import StageBadge from "@/components/StageBadge";
 import VendorQuotesCard from "@/components/procurement/VendorQuotesCard";
+import ExpensesCard from "@/components/finance/ExpensesCard";
 import ContactRolesCard from "@/components/record/ContactRolesCard";
 import { SamplesCard } from "@/components/samples/sampleKit";
 import { divisionsOf } from "@/components/DivisionPicker";
@@ -305,6 +306,7 @@ export default function LeadPage() {
       {(records.calls || []).length > 0 && <RelatedRecords kind="calls" rows={records.calls} icon={PhoneCall} onViewAll={() => showTab("related")} testid="lead-side-calls" />}
       {(records.visitors || []).length > 0 && <RelatedRecords kind="visitors" rows={records.visitors} icon={Footprints} onViewAll={() => showTab("related")} testid="lead-side-visitors" />}
       <VendorQuotesCard field="lead_id" id={lead.id} testid="lead-side-vendor-quotes" />
+      <ExpensesCard entity="lead" id={lead.id} label={lead.name} testid="lead-side-expenses" />
       <RelatedCard title="Files" icon={Paperclip} testid="lead-side-files">
         <AttachmentPanel entity="lead" itemId={lead.id} />
       </RelatedCard>

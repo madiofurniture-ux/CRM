@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { BookOpen, ChevronRight, FilePlus2, Sparkles, FolderPlus, CalendarPlus, ListPlus, Pencil, Phone, MessageCircle, Mail, Contact, Compass, ListChecks } from "lucide-react";
+import { BookOpen, ChevronRight, FilePlus2, Sparkles, FolderPlus, CalendarPlus, ListPlus, Pencil, Phone, MessageCircle, Mail, Contact, Compass, ListChecks, Ruler } from "lucide-react";
 import Topbar from "@/components/Topbar";
 import ErrorState from "@/components/ErrorState";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -10,6 +10,7 @@ import ShareDialog, { SharedLinks } from "@/components/CatalogueShare";
 import WhatsAppComposer from "@/components/WhatsAppComposer";
 import PersonProfilePanel from "@/components/PersonProfilePanel";
 import JourneyDrawer from "@/components/JourneyDrawer";
+import ChangeToArchitectDialog from "@/components/ChangeToArchitectDialog";
 import { useAuth } from "@/context/AuthContext";
 import api from "@/lib/api";
 import { inrFull } from "@/lib/format";
@@ -30,7 +31,8 @@ export default function CustomerPage() {
   const [addingProject, setAddingProject] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [composing, setComposing] = useState(false);
-  const [journey, setJourney] = useState(false);   // Customer 360 drawer (notification log, agent chats)
+  const [journey, setJourney] = useState(false);
+  const [toArchitect, setToArchitect] = useState(false);   // Change record type: customer → architect   // Customer 360 drawer (notification log, agent chats)
   const [shares, setShares] = useState(null);
   const canCatalogues = canDo("quotes", "view");
   const loadShares = useCallback(() => {
@@ -102,8 +104,19 @@ export default function CustomerPage() {
                       <Link to={`/customers?details=${c.public_id || c.id}`} className={btn} data-testid="customer-detailed-edit"><ListChecks size={14} /> Detailed edit</Link>
                     )}
                     {c.phone && <button type="button" className={btn} onClick={() => setJourney(true)} data-testid="customer-360"><Compass size={14} /> Customer 360</button>}
+                    {/* Anyone who keeps contact information (Customers or Architects edit) can fix a person saved as the wrong kind. */}
+                    {c.record_type !== "architect" && (canDo("customers", "edit") || canDo("architects", "edit")) && (
+                      <button type="button" className={btn} onClick={() => setToArchitect(true)} data-testid="customer-change-to-architect"><Ruler size={14} /> Change to architect</button>
+                    )}
                   </div>
                 </div>
+                {c.record_type === "architect" && (
+                  <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-3 py-2 text-sm" data-testid="customer-is-architect">
+                    This person is an architect{c.record_type_changed_by ? ` (changed by ${c.record_type_changed_by}${c.record_type_changed_at ? ` on ${String(c.record_type_changed_at).slice(0, 10)}` : ""})` : ""}.
+                    Their earlier leads, quotations and sales stay here.{" "}
+                    {c.architect_id && canDo("architects", "view") && <Link to={`/architects/${c.architect_id}`} className="text-[var(--color-primary)] hover:underline">Open architect record</Link>}
+                  </div>
+                )}
                 <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
                   {c.phone && <a href={telHref(c.phone, c.phone_country_code)} className="inline-flex items-center gap-1.5"><Phone size={13} /> {displayPhone(c.phone, c.phone_country_code)}</a>}
                   <button type="button" onClick={() => setComposing(true)} className="inline-flex items-center gap-1.5 text-[var(--color-success)]" data-testid="customer-whatsapp"><MessageCircle size={13} /> WhatsApp</button>
@@ -180,6 +193,10 @@ export default function CustomerPage() {
           </>
         )}
       </div>
+      {toArchitect && c && (
+        <ChangeToArchitectDialog customer={c} onClose={() => setToArchitect(false)}
+                                 onDone={() => { setToArchitect(false); load(); }} />
+      )}
       {journey && c && <JourneyDrawer phone={c.phone} name={c.name} onClose={() => setJourney(false)} />}
       {composing && c && <WhatsAppComposer recordType="customer" recordId={c.id} onClose={() => setComposing(false)} onSent={load} />}
       {sharing && c && <ShareDialog customer={c} onClose={() => { setSharing(false); loadShares(); load(); }} />}

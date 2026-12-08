@@ -143,3 +143,28 @@ def test_a_rep_handing_a_quote_to_someone_else_keeps_its_form_lines(world):
     assert stored["by_user"] == "Asha"
     lines = asyncio.run(db.quote_lines.find({"quote_id": created["id"]}).to_list(10))
     assert len(lines) == 1 and lines[0]["qty"] == 2 and lines[0]["description"] == "Sofa"
+
+
+def test_prepared_by_matches_a_name_saved_with_extra_spaces(admin_world):
+    """jags, 2026-12-07: picking GK on a MAP quotation said "isn't an active team member". His account name carried
+    a stray space; the Change owner dialog trims what it sends, so the exact lookup missed him. Now spacing and
+    capitals don't matter, and the quotation keeps the account's own spelling (own scope compares names exactly)."""
+    client, db = admin_world
+    asyncio.run(db.users.insert_one({"id": "u-gk", "tenant_id": TENANT, "username": "gk", "name": "Ganesh  Kumar ",
+                                     "role": "user", "role_id": "role-rep-own", "pin_hash": "x", "created_at": NOW}))
+    created = client.post("/api/quotes", json={**FORM_PAYLOAD, "division": "MAP", "line_items": []},
+                          headers=_admin_headers()).json()
+    r = client.put(f"/api/quotes/{created['id']}", json={"by_user": "ganesh kumar"}, headers=_admin_headers())
+    assert r.status_code == 200, r.text
+    assert r.json()["by_user"] == "Ganesh  Kumar "
+
+
+def test_prepared_by_ignores_the_persons_role_divisions(admin_world):
+    """A person whose Role works only in Furniture can still be Prepared by on a MAP quotation."""
+    client, db = admin_world
+    asyncio.run(db.roles.update_one({"id": "role-rep-own"}, {"$set": {"divisions": ["Furniture"]}}))
+    created = client.post("/api/quotes", json={**FORM_PAYLOAD, "division": "MAP", "line_items": []},
+                          headers=_admin_headers()).json()
+    r = client.put(f"/api/quotes/{created['id']}", json={"by_user": "Rep"}, headers=_admin_headers())
+    assert r.status_code == 200, r.text
+    assert r.json()["by_user"] == "Rep"

@@ -20,6 +20,20 @@
 When the walk-in joins a lead that already exists (same visitor or same phone), `blank_fills` fills only the fields that
 lead has empty and sets its `visitor_id` if it has none. Nothing a person typed is ever overwritten.
 
+## The chain: walk-in → lead → quotation
+Every walk-in points at its lead (`visitors.converted_lead_id`, and the lead's `visitor_id`), every quotation at its lead
+(`quotes.lead_id`), and all three carry the same `customer_id` (`tests/test_walkin_lead_quote_chain.py`).
+
+- **Who may make the lead:** walk-ins **view** + leads **create** (the walk-in's own division still applies, `_division_ok`).
+  It used to ask for walk-ins *edit*, which the sales Roles opened by "Open up sales access" didn't have, so Make lead failed
+  for the sales team with a bare "Couldn't convert" (fixed 2026-12-07). The screen now shows the server's reason.
+- **Walk-ins list:** a "Lead & quotations" column. A converted walk-in shows its lead (stage, opens `/leads/:id`) and each of
+  that lead's quotations (number · stage, opens `/quotes/:id`); one not converted shows a labelled **Make lead** button.
+  Data: `GET /visitor-links` ({visitor_id: {lead_id, lead, quotes}}; the lead and quotations only within the person's own
+  scope / divisions; a login without Leads view gets the id only and sees "Lead").
+- **Log Visitor:** **Save & make lead** saves the walk-in and goes straight to its lead page (Create quotation is there).
+  The walk-in's name opens it for editing.
+
 ## Reference picker
 A lead's Reference is text (`reference`, still required) plus an optional link: `reference_type` architect / customer /
 staff / contact / partner and `reference_id` (the record's id; a partner is a name only). Screens: `components/ReferencePicker.jsx`
@@ -75,3 +89,27 @@ The architect who brought (or referred) a customer is picked once and goes every
   Log Visitor or New Lead (also "New lead" on the customer page) fills the location and the architect / reference where still
   empty, with a note "From this customer's last …".
 
+
+## Returning walk-ins
+
+A walk-in typed straight in on Log Visitor (without "None of these — create new customer") has no customer record:
+only a lead, quotation or project makes one (`relations.CREATES_CUSTOMER`). The customer search alone could
+never find such a person again, so they were re-typed as strangers.
+
+- **Search:** Log Visitor and New Lead call `GET /customers/search?q=…&include_walkins=true`
+  (`CustomerResolver includeWalkIns`). After the customers, it lists people known only from a walk-in or a lead
+  with no customer (`server._people_without_customer`): one row per number (the newest), numbers on a customer
+  left out, architects' own visits never, only records the person may view (visitor / lead grants, own / team
+  scope). Such a row has `id: ""`, `kind` `walk_in` | `lead`, `source_id`, `last_seen`, and is shown as
+  "Walk-in · date · No customer record yet". Other callers of the search (referrer picker, Customer / Project
+  picker) are unchanged: customers only.
+- **Picking one** fills the form. On Log Visitor the save makes the customer (as "create new customer" does); on
+  New Lead the lead's own save makes the Prospect customer.
+- **Linking the history:** whenever a customer is made or saved (`_customer_written`) or made from a new lead /
+  quotation / project (`relations.link`), `relations.link_earlier_walkins` ties walk-ins and leads with that
+  exact number and no customer to it. Empty links only; a number on two customers links nothing (Data check).
+- Tests: `backend/tests/test_walkin_customer_search.py`, `frontend/src/components/CustomerResolver.test.jsx`.
+- **Quotation screens** (New Quotation, Quote Builder, Store Walk) use `CustomerProjectPicker includeWalkIns`: the same
+  search lists "Earlier walk-ins · no customer record yet"; picking one opens New customer filled from it (nothing saved
+  until "Add customer"). Hidden financial years stay hidden in lists, but neither search is limited by them: an old
+  customer coming back this year is found on Log Visitor, New Lead and every quotation screen.

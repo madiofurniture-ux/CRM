@@ -309,6 +309,22 @@ nobody types or changes it:
   so Lucente's older AF quotations stay as they are and its LK series starts at 001.
 - Tests: `tests/test_quote_auto_number.py`.
 
+## Removing line items (2026-12-07)
+
+Anyone whose Role (or a permission set) may **create or edit** quotations can remove a row from one, in the
+quotation form and in the quote workspace, without the quotations **Delete** grant. Removing a line is editing the
+quotation, as in Salesforce, where editing a Quote edits its Quote Line Items. The Delete grant still decides whether
+a whole quotation can be deleted. In code: `make_crud(..., delete_actions=("delete", "create", "edit"))` on
+`quote-lines` (`_require_any_action`).
+
+What stays the same:
+- scope and divisions: a line on a quotation outside the person's own / team / divisions reads as not found
+  (`_quote_line_delete_guard`);
+- a quotation that became an order, and earlier versions, keep their lines locked (409, `_refuse_locked_quote_line`);
+- each removal is on the quotation's Activity ("Removed <line> (qty, rate)", `line_delete` in the activity trail).
+
+Tests: `backend/tests/test_quote_line_remove_by_editors.py`.
+
 ## Revisions
 
 "Revise" copies the lines into a new version. The quotation number then reads `AF-2610-182 /1` on the screen and the PDF (`_quote_display_no`).
@@ -476,11 +492,14 @@ Rules:
 - **Available** = on hand − what confirmed orders hold (reservations). Open quotations hold nothing.
 - The same item on several lines (another room, picked twice) shares its stock, in line order.
 - Made-to-order (Virtual Catalogue) and typed-by-hand lines are not checked.
+- MAP and D&W quotations are specifications (finishes, openings; `docs/HYBRID_FULFILMENT.md`): their lines are
+  not checked even when the code is a stock item, and show "Available option" instead of "Not in stock · N to
+  order". A line given the type `stocked_furniture` is checked; one given `custom_requisition` is not.
 - The quotation always saves. A message afterwards names the lines partly to order ("tell the customer these are
   made to order").
 - Nothing changes on the PDF or the totals, and nothing is reserved until the quotation becomes an order.
 
-Code: `lc.stock_split` (pure), `POST /quotes/stock-check` (`{lines: [{sku, qty}]}` → per line
+Code: `lc.stock_split` (pure), `POST /quotes/stock-check` (`{division?, lines: [{sku, qty, behavior?}]}` → per line
 `{available, on_hand, from_stock, to_order}` or null), `lib/useStockCheck.js`, `StockSplit` in
 `components/ProductPicker.jsx`. Tests: `tests/test_quote_stock.py`.
 
