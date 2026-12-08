@@ -21,7 +21,7 @@ export const GROUPS = {
     stage: (r) => r.stage || r.status, amount: (r) => r.grand_total || r.value,
   },
   sales: {
-    label: "Orders", to: () => "/sales",
+    label: "Orders", to: (r) => (r.id ? `/sales/${r.id}` : "/sales"),
     title: (r) => r.sale_no || "Order", sub: (r) => [fmtDate(r.date), r.quote_ref && `from ${r.quote_ref}`, r.division].filter(Boolean).join(" · "),
     stage: (r) => r.stage || r.status, amount: (r) => r.value, extra: (r) => (Number(r.balance) > 0 ? `Balance ${inrFull(r.balance)}` : ""),
   },

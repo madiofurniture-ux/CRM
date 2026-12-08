@@ -78,3 +78,23 @@ test("a spend of the receipt limit or more is not sent without a photo", async (
   await click(document.querySelector("[data-testid=qe-save]"));
   expect(api.post).not.toHaveBeenCalled();
 });
+
+test("GST is sent only when the bill's GSTIN is given, and a bad GSTIN is refused on the phone", async () => {
+  api.get.mockImplementation(async (url) => (url.startsWith("/cashbooks")
+    ? { data: [{ id: "w1", book_name: "Ravi float", status: "ACTIVE" }] }
+    : { data: { categories: ["Hardware"], receipt_required_above: 5000 } }));
+  api.post.mockResolvedValue({ data: { id: "e1", cashbook_id: "w1" } });
+  await mount(<QuickExpenseSheet onClose={() => {}} onSaved={() => {}} />);
+  await type(document.querySelector("[data-testid=qe-amount]"), "1180");
+  await click(btn("Hardware"));
+  await click(document.querySelector("[data-testid=qe-has-gst]"));
+  await type(document.querySelector("[data-testid=qe-gstin]"), "12345");
+  await type(document.querySelector("[data-testid=qe-gst-amount]"), "180");
+  await click(document.querySelector("[data-testid=qe-save]"));
+  expect(api.post).not.toHaveBeenCalled();
+  await type(document.querySelector("[data-testid=qe-gstin]"), "36abcde1234f1z5");
+  expect(document.querySelector("[data-testid=qe-gst-split]").textContent).toContain("1,000");
+  await click(document.querySelector("[data-testid=qe-save]"));
+  expect(api.post).toHaveBeenCalledWith("/cashbooks/w1/expense", expect.objectContaining({
+    amount: 1180, vendor_gstin: "36ABCDE1234F1Z5", gst_amount: 180, gst_igst: false }));
+});

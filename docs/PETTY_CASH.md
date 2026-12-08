@@ -142,22 +142,53 @@ now be sent to Tally through the same outbox and office connector that already s
   - A wallet ledger can't be one that a Tally-driven wallet already follows: it would come back into that wallet.
   - Wallets of another company can't be mapped.
   - Every mapping change and queue goes in the audit log.
-- **Deleting an entry already in Tally** still deletes it in the CRM. The answer warns "delete its voucher in Tally too",
-  and the deletion is audited (`tally.petty_deleted_after_send`).
+- **Deleting an entry** (see "Deleted after it reached Tally" below).
 
-**Not done (decide before relying on it):**
+### GST on a bill (decided 2026-12-08)
 
-- No Tally cost centres per project: the project is in the narration only.
-- A deleted or rejected entry is not removed from Tally automatically.
-- GST on petty bills is not split out: the whole amount goes to the expense ledger.
-- The XML follows Tally's import format but **hasn't been run against your live Tally yet**. Queue a few entries first
-  and check them in Tally.
+GST is taken out only when the bill shows the **seller's GSTIN**. On the spend sheet, tick "Bill shows the seller's
+GSTIN", type the GSTIN, the GST on the bill and the bill number, and tick IGST when the seller is in another state.
+
+- `amount` stays what was paid (GST included); the wallet moves by the whole amount.
+- Stored on the entry: `vendor_gstin` (checked: 15 characters), `gst_amount` (less than the amount), `gst_igst`, `bill_no`
+  (`server._petty_gst_fields`). GST without a GSTIN is refused.
+- Tally: the expense ledger gets amount − GST, input CGST + SGST get half each (IGST the whole when `gst_igst`), the
+  wallet is credited the whole amount, and the voucher carries `PARTYGSTIN`. Input ledgers: the petty mapping's own
+  (`input_cgst_ledger` …), else the main mapping's purchase ones. Missing ledgers: the entry reports why and is not sent.
+- P&L: `finance_lineage.spend_cost` counts amount − GST (input credit is not a cost), in Deal and Company P&L. The project
+  petty summary and the wallet still show cash paid.
+- Without a GSTIN nothing changes: the whole bill is expense.
+
+### Project cost centres (decided 2026-12-08)
+
+A spend tied to a project (its own `project_id`, or the project of the quotation / order it was tagged to, or a project
+wallet) is booked in Tally to that project's **cost centre**: `PRJ-0012 Anita Rao` (`tally.cost_centre_name`: number +
+customer, 60 characters). The first time, the cost centre master is queued ahead of the voucher (outbox kind
+`cost_centre`, category = `cost_category`, default "Primary Cost Category"); Tally answering "already exists" counts as done.
+
+- On by default (`petty_mapping.project_cost_centres`); untick it on the Tally page to stop.
+- In Tally the expense ledgers need **Cost centres are applicable = Yes**, or Tally ignores the allocation.
+- Overhead spends (no project) carry no cost centre.
+
+### Deleted after it reached Tally (decided 2026-12-08)
+
+Deleting a wallet entry in the CRM never changes Tally by itself.
+
+- A voucher **still waiting** in the outbox (pending / failed) is called off (`cancelled`), so it never reaches Tally.
+- A voucher **already in Tally** is flagged on its outbox row (`deleted_in_crm`: when, who, amount, date, category, note)
+  and listed under Finance → Tally → Send petty cash → "Deleted in the CRM, still in Tally"
+  (`GET /finance/tally/petty/deleted`, Cashbook view). The accountant removes or cancels the voucher in Tally, then
+  presses **Removed in Tally** (`POST /finance/tally/petty/deleted/{id}/done`, Cashbook approve), which records who and when
+  (`deleted_handled`). The outbox row itself stays "sent". Both are audited.
+
+**Still to check:** the XML follows Tally's import format but **hasn't been run against your live Tally yet**. Queue a
+few entries first (one with GST, one on a project) and check them in Tally.
 
 ## Where
 
 - **Backend:**
   - `backend/tally.py`: `validate_petty_mapping`, `petty_kind`, `petty_voucher_date`, `build_petty_expense_xml`,
-    `build_petty_topup_xml`.
+    `build_petty_topup_xml`, `petty_gst`, `clean_gstin`, `cost_centre_name`, `build_cost_centre_xml`.
   - `backend/petty_cash.py`: the statement, the cash book (`day_book`) and spends on a record (`deal_ids`, `record_spends`).
   - `server.py` "Petty cash → Tally" block: `GET|PUT /finance/tally/petty-mapping`, `POST /finance/tally/petty/queue`,
     stored as `tally_connections.petty_mapping`.
@@ -167,6 +198,6 @@ now be sent to Tally through the same outbox and office connector that already s
   - `components/finance/PettyCashStatement.jsx`.
   - `pages/Cashbook.jsx`, `components/finance/QuickExpenseSheet.jsx`, `RecordLookup.jsx`, `ExpensesCard.jsx`.
 - **Tests:**
-  - `backend/tests/test_petty_cash_tally.py`.
+  - `backend/tests/test_petty_cash_tally.py`, `backend/tests/test_petty_tally_gst_costcentre.py`.
   - `frontend/src/components/finance/pettyCash.test.jsx`.
   - `backend/tests/test_petty_cash_links.py`, `frontend/src/components/finance/pettyCashLinks.test.jsx`.

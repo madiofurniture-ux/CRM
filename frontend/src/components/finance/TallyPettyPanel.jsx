@@ -15,6 +15,11 @@ const FIELDS = [
   ["contra_voucher_type", "Contra voucher type", "Contra"],
   ["cash_group", "Group for new wallet ledgers", "Cash-in-Hand"],
 ];
+const GST_FIELDS = [
+  ["input_cgst_ledger", "Input CGST ledger", "blank = the main mapping's"],
+  ["input_sgst_ledger", "Input SGST ledger", "blank = the main mapping's"],
+  ["input_igst_ledger", "Input IGST ledger", "blank = the main mapping's"],
+];
 
 /** Petty cash → Tally: which wallets go to Tally as which Cash-in-Hand ledger, which expense ledger each category posts
  * to, and queuing approved spends (Payment vouchers) and top-ups (Contra) for the office connector. Wallets that follow
@@ -28,6 +33,7 @@ export default function TallyPettyPanel() {
   const [busy, setBusy] = useState("");
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
+  const [deleted, setDeleted] = useState([]);
 
   const load = useCallback(async () => {
     try {
@@ -35,6 +41,7 @@ export default function TallyPettyPanel() {
       setData(d);
       setMapping(d.mapping || { wallet_ledgers: {}, expense_ledgers: {} });
     } catch (e) { setError(formatApiError(e.response?.data?.detail) || "Could not load the petty cash settings"); }
+    api.get("/finance/tally/petty/deleted", { skipCache: true }).then(({ data: d }) => setDeleted(d.items || [])).catch(() => setDeleted([]));
   }, []);
   useEffect(() => { load(); }, [load]);
 
@@ -48,6 +55,11 @@ export default function TallyPettyPanel() {
   const save = () => run("map", async () => {
     const { data: d } = await api.put("/finance/tally/petty-mapping", { mapping });
     setMapping(d.mapping); toast.success("Petty cash ledgers saved");
+  });
+  const markDone = (row) => run(`done-${row.id}`, async () => {
+    await api.post(`/finance/tally/petty/deleted/${row.id}/done`, {});
+    setDeleted((d) => d.filter((x) => x.id !== row.id));
+    toast.success("Marked as removed in Tally");
   });
   const queue = () => run("queue", async () => {
     const { data: d } = await api.post("/finance/tally/petty/queue", { from });
@@ -78,6 +90,28 @@ export default function TallyPettyPanel() {
             <label key={k} className="text-sm">{label}
               <input className={`${input} mt-1`} value={mapping[k] || ""} placeholder={ph} list={k === "topup_source_ledger" ? "tally-cash-ledgers" : undefined}
                 onChange={(e) => set(k, e.target.value)} disabled={!canApprove} />
+            </label>
+          ))}
+        </div>
+
+        <h3 className="text-sm font-semibold mt-4">Project cost centres</h3>
+        <label className="flex items-center gap-2 text-sm mt-1">
+          <input type="checkbox" checked={mapping.project_cost_centres !== false} disabled={!canApprove}
+            onChange={(e) => set("project_cost_centres", e.target.checked)} data-testid="petty-cost-centres" />
+          Book each spend tied to a project to that project's cost centre (made in Tally the first time, e.g. "PRJ-0012 Anita Rao")
+        </label>
+        <p className="text-xs text-[var(--color-text-muted)]">In Tally, the expense ledgers need "Cost centres are applicable" set to Yes.</p>
+        <label className="text-sm block mt-2 max-w-sm">Cost category
+          <input className={`${input} mt-1`} value={mapping.cost_category || ""} placeholder="Primary Cost Category"
+            onChange={(e) => set("cost_category", e.target.value)} disabled={!canApprove} />
+        </label>
+
+        <h3 className="text-sm font-semibold mt-4">GST on bills with a GSTIN</h3>
+        <p className="text-xs text-[var(--color-text-muted)]">A spend logged with the seller's GSTIN and a GST amount posts the GST to these input ledgers; the rest is expense.</p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-2">
+          {GST_FIELDS.map(([k, label, ph]) => (
+            <label key={k} className="text-sm">{label}
+              <input className={`${input} mt-1`} value={mapping[k] || ""} placeholder={ph} onChange={(e) => set(k, e.target.value)} disabled={!canApprove} />
             </label>
           ))}
         </div>
@@ -127,6 +161,26 @@ export default function TallyPettyPanel() {
         </Alert>
       )}
       <p className="text-xs text-[var(--color-text-muted)]">Queued vouchers appear in the outbox above with what Tally answered.</p>
+
+      <div className="border border-[var(--color-border)] rounded-xl p-3" data-testid="petty-deleted">
+        <h3 className="text-sm font-semibold">Deleted in the CRM, still in Tally {deleted.length ? `(${deleted.length})` : ""}</h3>
+        <p className="text-xs text-[var(--color-text-muted)]">These spends or top-ups were deleted here after they reached Tally. Remove or cancel each voucher in Tally, then mark it done. Tally is never changed for you.</p>
+        {deleted.length === 0 ? <p className="text-sm text-[var(--color-text-muted)] mt-2">Nothing waiting.</p> : (
+          <ul className="divide-y divide-[var(--color-border)] mt-2">
+            {deleted.map((d) => (
+              <li key={d.id} className="py-2 flex flex-wrap items-center justify-between gap-2 text-sm" data-testid={`petty-deleted-${d.id}`}>
+                <span className="min-w-0">
+                  <span className="font-medium">{d.kind === "petty-topup" ? "Top-up" : "Payment"} · {d.ref}</span>
+                  <span className="block text-xs text-[var(--color-text-muted)]">
+                    {[d.deleted_category, d.deleted_remark, d.deleted_by && `deleted by ${d.deleted_by}`, d.deleted_at && d.deleted_at.slice(0, 10)].filter(Boolean).join(" · ")}
+                  </span>
+                </span>
+                {canApprove && <Button size="sm" variant="secondary" onClick={() => markDone(d)} loading={busy === `done-${d.id}`}>Removed in Tally</Button>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </section>
   );
 }

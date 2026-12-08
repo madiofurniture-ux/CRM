@@ -34,6 +34,11 @@ only when the person's Role opens that module, plus the activity timeline.
 lead, customer, order, project, invoices and vendor POs connected to it, the deal's money and its versions. Tabs:
 Line items, Activity, Versions (with compare), Details, Related. Details in `docs/QUOTATIONS.md` "Record page".
 
+## Sales orders
+
+`/sales/:id` (`pages/SalesOrderPage.jsx`) reads `GET /api/sales/{id}/context`: the order (Salesforce Order) with its
+quotation, lead, project, invoices, payments, vendor POs, delivery challans and money. Details in `docs/SALES_ORDERS.md`.
+
 ## Architects
 
 `/architects/:id` (`pages/ArchitectPage.jsx`) reads `GET /api/architects/{id}/context`: the architect 360 (walk-ins by

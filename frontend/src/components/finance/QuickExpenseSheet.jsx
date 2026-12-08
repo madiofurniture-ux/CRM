@@ -21,6 +21,8 @@ function linkOf(entry) {
   return { kind: "", id: "", label: "" };
 }
 
+const GSTIN_RE = /^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]Z[0-9A-Z]$/;
+
 /** Log a spend in a few taps, phone first: amount, wallet, category, what it was for (lookup to a Project,
  * Quotation or Sales order), receipt photo. Opened from the wallet screen or from a record's Expenses list (then the
  * record is already picked). With `entry` it corrects a spend still waiting for approval (PUT /cashbook-entries/{id}). */
@@ -35,6 +37,8 @@ export default function QuickExpenseSheet({ onClose, onSaved, walletId = "", lin
     amount: entry?.amount ?? "", category: entry?.category || "", date: entry?.date || todayIST(),
     remark: entry?.remark || "", payment_mode: entry?.payment_mode && entry.payment_mode !== "OTHER" ? entry.payment_mode : "CASH",
     receipt_url: entry?.receipt_url || "", has_receipt: !!entry?.has_receipt,
+    has_gst: !!entry?.vendor_gstin, vendor_gstin: entry?.vendor_gstin || "", gst_amount: entry?.gst_amount || "",
+    gst_igst: !!entry?.gst_igst, bill_no: entry?.bill_no || "",
   }));
   const [forLink, setForLink] = useState(() => link || linkOf(entry));
 
@@ -68,11 +72,16 @@ export default function QuickExpenseSheet({ onClose, onSaved, walletId = "", lin
     if (!form.category) return toast.error("Pick a category");
     if (forLink.kind && !forLink.id) return toast.error("Pick the record it was for, or choose Overhead");
     if (needsReceipt && !form.receipt_url && !form.has_receipt) return toast.error(`Add a receipt photo for spends of ${inrFull(receiptLimit)} or more`);
+    const gst = form.has_gst ? Number(form.gst_amount) || 0 : 0;
+    const gstin = form.has_gst ? form.vendor_gstin.replace(/\s+/g, "").toUpperCase() : "";
+    if (form.has_gst && !GSTIN_RE.test(gstin)) return toast.error("Type the seller's GSTIN from the bill (15 characters)");
+    if (gst && gst >= amount) return toast.error("The GST part must be less than the amount paid");
     setSaving(true);
     const body = {
       amount, category: form.category, date: form.date, remark: form.remark, payment_mode: form.payment_mode,
       receipt_url: form.receipt_url, entry_person: entry?.entry_person || user?.name || "",
       project_id: "", sale_id: "", quote_id: "",
+      vendor_gstin: gstin, gst_amount: gstin ? gst : 0, gst_igst: !!(gstin && form.gst_igst), bill_no: form.has_gst ? form.bill_no : "",
     };
     if (forLink.kind && forLink.id) body[LINK_FIELD[forLink.kind]] = forLink.id;
     try {
@@ -167,6 +176,43 @@ export default function QuickExpenseSheet({ onClose, onSaved, walletId = "", lin
             <input id="qe-note" value={form.remark} placeholder="e.g. Auto to site, screws, tea for fitters"
               onChange={(e) => setForm({ ...form, remark: e.target.value })}
               className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="qe-note" />
+          </div>
+          <div className="rounded-lg border border-[var(--border)] p-3" data-testid="qe-gst">
+            <label className="flex items-center gap-2 text-sm font-medium">
+              <input type="checkbox" checked={form.has_gst} onChange={(e) => setForm({ ...form, has_gst: e.target.checked })} data-testid="qe-has-gst" />
+              Bill shows the seller's GSTIN
+            </label>
+            <p className="text-xs text-[var(--ink-3)] mt-1">Only then is GST taken out as input credit. Without a GSTIN the whole bill is expense.</p>
+            {form.has_gst && (
+              <div className="grid grid-cols-2 gap-3 mt-3">
+                <div className="col-span-2">
+                  <label htmlFor="qe-gstin" className={label}>Seller's GSTIN</label>
+                  <input id="qe-gstin" value={form.vendor_gstin} maxLength={18} placeholder="36ABCDE1234F1Z5" autoCapitalize="characters"
+                    onChange={(e) => setForm({ ...form, vendor_gstin: e.target.value.toUpperCase() })}
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm font-mono" data-testid="qe-gstin" />
+                </div>
+                <div>
+                  <label htmlFor="qe-gst" className={label}>GST on the bill (₹)</label>
+                  <input id="qe-gst" type="number" inputMode="decimal" min="0" step="0.01" value={form.gst_amount}
+                    onChange={(e) => setForm({ ...form, gst_amount: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="qe-gst-amount" />
+                </div>
+                <div>
+                  <label htmlFor="qe-billno" className={label}>Bill no.</label>
+                  <input id="qe-billno" value={form.bill_no} onChange={(e) => setForm({ ...form, bill_no: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="qe-bill-no" />
+                </div>
+                <label className="col-span-2 flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={form.gst_igst} onChange={(e) => setForm({ ...form, gst_igst: e.target.checked })} data-testid="qe-igst" />
+                  Seller is in another state (IGST)
+                </label>
+                {Number(form.gst_amount) > 0 && amount > 0 && (
+                  <p className="col-span-2 text-xs text-[var(--ink-2)]" data-testid="qe-gst-split">
+                    Expense {inrFull(amount - Number(form.gst_amount))} + {form.gst_igst ? "IGST" : "CGST + SGST"} {inrFull(Number(form.gst_amount))}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
           <div>
             <span className={label}>Receipt photo {needsReceipt ? "(needed)" : "(optional)"}</span>

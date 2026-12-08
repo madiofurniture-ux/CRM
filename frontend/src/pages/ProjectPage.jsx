@@ -102,7 +102,7 @@ export default function ProjectPage() {
                   )}
                   {p.sale_id && (
                     <span><span className="text-[var(--color-text-muted)]">Sales order:</span>{" "}
-                      <Link to={`/sales?q=${encodeURIComponent((r.sales || []).find((s) => s.id === p.sale_id)?.sale_no || "")}`} className="text-[var(--color-primary)] hover:underline" data-testid="project-sale">
+                      <Link to={`/sales/${p.sale_id}`} className="text-[var(--color-primary)] hover:underline" data-testid="project-sale">
                         {(r.sales || []).find((s) => s.id === p.sale_id)?.sale_no || "Open"}</Link></span>
                   )}
                   <span><span className="text-[var(--color-text-muted)]">{p.partner_role || (String(p.division).toUpperCase() === "MAP" ? "Applicator" : "Supplier")}:</span>{" "}

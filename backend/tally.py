@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import xml.etree.ElementTree as ET
 
 # Voucher classification -------------------------------------------------
@@ -442,13 +443,23 @@ def _envelope(company: str, report: str = "Vouchers"):
     return envelope, message
 
 
-def _entry(parent, ledger: str, amount_p: int, *, debit: bool, party: bool = False, bills: list | None = None) -> None:
+def _entry(parent, ledger: str, amount_p: int, *, debit: bool, party: bool = False, bills: list | None = None,
+           cost_centre: tuple[str, str] | None = None) -> None:
+    """One ledger line. `cost_centre` (category, centre) books the whole line to that cost centre (Tally: the ledger
+    must have "Cost centres are applicable" set, else Tally ignores the allocation)."""
     node = ET.SubElement(parent, "ALLLEDGERENTRIES.LIST")
     ET.SubElement(node, "LEDGERNAME").text = ledger
     ET.SubElement(node, "ISDEEMEDPOSITIVE").text = "Yes" if debit else "No"
     ET.SubElement(node, "ISPARTYLEDGER").text = "Yes" if party else "No"
     signed = -abs(amount_p) if debit else abs(amount_p)
     ET.SubElement(node, "AMOUNT").text = rupees(signed)
+    if cost_centre and cost_centre[1]:
+        cat = ET.SubElement(node, "CATEGORYALLOCATIONS.LIST")
+        ET.SubElement(cat, "CATEGORY").text = cost_centre[0] or PRIMARY_COST_CATEGORY
+        ET.SubElement(cat, "ISDEEMEDPOSITIVE").text = "Yes" if debit else "No"
+        cc = ET.SubElement(cat, "COSTCENTREALLOCATIONS.LIST")
+        ET.SubElement(cc, "NAME").text = cost_centre[1]
+        ET.SubElement(cc, "AMOUNT").text = rupees(signed)
     for name, billtype, amt in bills or []:
         b = ET.SubElement(node, "BILLALLOCATIONS.LIST")
         ET.SubElement(b, "NAME").text = name
@@ -636,6 +647,54 @@ def is_already_exists(message: str) -> bool:
 # connection; the CRM cannot check them from the cloud, so a wrong name comes back as Tally's own error on the outbox.
 PETTY_EXPENSE, PETTY_TOPUP = "petty-expense", "petty-topup"
 PETTY_KINDS = (PETTY_EXPENSE, PETTY_TOPUP)
+COST_CENTRE = "cost_centre"
+PRIMARY_COST_CATEGORY = "Primary Cost Category"
+GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]Z[0-9A-Z]$")
+
+
+def clean_gstin(value) -> str:
+    """A GSTIN as Tally and the GST portal write it (15 characters, capitals); "" when blank. Raises ValueError when it
+    can't be one (wrong length or shape)."""
+    v = re.sub(r"\s+", "", str(value or "")).upper()
+    if v and not GSTIN_RE.match(v):
+        raise ValueError("That GSTIN doesn't look right: 15 characters, like 36ABCDE1234F1Z5")
+    return v
+
+
+def cost_centre_name(project: dict | None) -> str:
+    """The Tally cost centre for a project: its number and customer ("PRJ-0012 Ramesh Rao"), at most 60 characters.
+    The number keeps it unique and stable when the customer's name is corrected later (the number comes first)."""
+    p = project or {}
+    no = str(p.get("project_no") or "").strip()
+    who = str(p.get("customer") or p.get("project_name") or "").strip()
+    name = " ".join(x for x in (no, who) if x)
+    return re.sub(r"[<>&\"]", "", name)[:60].strip()
+
+
+def build_cost_centre_xml(name: str, company: str = "", category: str = PRIMARY_COST_CATEGORY) -> str:
+    """A cost centre master under `category`. Sent before the first voucher booked to it; "already exists" from Tally
+    counts as done (is_already_exists), like a ledger."""
+    if not str(name or "").strip():
+        raise ValueError("cost centre name is empty")
+    envelope, message = _envelope(company)
+    cc = ET.SubElement(message, "COSTCENTRE")
+    cc.set("NAME", name)
+    cc.set("ACTION", "Create")
+    ET.SubElement(cc, "NAME").text = name
+    ET.SubElement(cc, "CATEGORY").text = category or PRIMARY_COST_CATEGORY
+    ET.SubElement(cc, "PARENT").text = ""
+    return ET.tostring(envelope, encoding="unicode")
+
+
+def petty_gst(entry: dict) -> tuple[int, bool]:
+    """(input GST in paise, IGST?) on a wallet spend: only when the bill carries a GSTIN and a GST amount (docs/PETTY_CASH.md
+    "GST on a bill"); 0 otherwise, and the whole amount is expense."""
+    if not str(entry.get("vendor_gstin") or "").strip():
+        return 0, False
+    gst = paise(entry.get("gst_amount"))
+    if gst <= 0 or gst >= paise(entry.get("amount")):
+        return 0, False
+    return gst, bool(entry.get("gst_igst"))
 
 
 def validate_petty_mapping(raw: dict, wallet_ids: set | None = None) -> dict:
@@ -670,6 +729,13 @@ def validate_petty_mapping(raw: dict, wallet_ids: set | None = None) -> dict:
         "payment_voucher_type": name(raw.get("payment_voucher_type"), "") or "Payment",
         "contra_voucher_type": name(raw.get("contra_voucher_type"), "") or "Contra",
         "cash_group": name(raw.get("cash_group"), "") or "Cash-in-Hand",
+        # Each spend tied to a project is booked to that project's cost centre (made in Tally the first time).
+        "project_cost_centres": raw.get("project_cost_centres") is not False,
+        "cost_category": name(raw.get("cost_category"), "") or PRIMARY_COST_CATEGORY,
+        # Input GST on bills with a GSTIN; blank = the ledgers named in the main Tally mapping (purchases).
+        "input_cgst_ledger": name(raw.get("input_cgst_ledger"), ""),
+        "input_sgst_ledger": name(raw.get("input_sgst_ledger"), ""),
+        "input_igst_ledger": name(raw.get("input_igst_ledger"), ""),
     }
 
 
@@ -734,18 +800,37 @@ def _petty_voucher(company: str, kind: str, entry: dict, vtype: str, narration: 
 
 
 def build_petty_expense_xml(entry: dict, wallet_ledger: str, mapping: dict, company: str = "", narration: str = "",
-                            alter: bool = False) -> str:
-    """An approved wallet spend as a Tally Payment voucher: the category's expense ledger Dr, the wallet's ledger Cr."""
+                            alter: bool = False, cost_centre: str = "") -> str:
+    """An approved wallet spend as a Tally Payment voucher: the category's expense ledger Dr, the wallet's ledger Cr.
+    A bill with a GSTIN and a GST amount splits the debit: expense (amount − GST) plus input CGST / SGST halves, or IGST.
+    `cost_centre` (the project's) books the expense line to it under `mapping["cost_category"]`."""
     if not str(wallet_ledger or "").strip():
         raise ValueError("the wallet has no Tally ledger")
     amount = paise(entry.get("amount"))
     if amount <= 0:
         raise ValueError("nothing to post (amount is zero)")
     expense = (mapping.get("expense_ledgers") or {}).get(entry.get("category") or "") or mapping["default_expense_ledger"]
+    gst, igst = petty_gst(entry)
+    if gst:
+        need = ("input_igst_ledger",) if igst else ("input_cgst_ledger", "input_sgst_ledger")
+        if not all(str(mapping.get(k) or "").strip() for k in need):
+            raise ValueError("this bill has GST: name the input GST ledgers (Finance → Tally → Petty cash or Ledger mapping)")
     envelope, v = _petty_voucher(company, PETTY_EXPENSE, entry, mapping["payment_voucher_type"], narration, alter)
-    _entry(v, expense, amount, debit=True)
+    if gst and entry.get("vendor_gstin"):
+        ET.SubElement(v, "PARTYGSTIN").text = str(entry["vendor_gstin"])
+    cc = (mapping.get("cost_category") or PRIMARY_COST_CATEGORY, cost_centre) if cost_centre else None
+    lines = [(amount - gst, True)]
+    _entry(v, expense, amount - gst, debit=True, cost_centre=cc)
+    if gst and igst:
+        _entry(v, mapping["input_igst_ledger"], gst, debit=True)
+        lines.append((gst, True))
+    elif gst:
+        half = gst // 2
+        _entry(v, mapping["input_cgst_ledger"], half, debit=True)
+        _entry(v, mapping["input_sgst_ledger"], gst - half, debit=True)
+        lines += [(half, True), (gst - half, True)]
     _entry(v, wallet_ledger, amount, debit=False)
-    _check_balanced([(amount, True), (amount, False)], "Petty cash payment")
+    _check_balanced(lines + [(amount, False)], "Petty cash payment")
     return ET.tostring(envelope, encoding="unicode")
 
 

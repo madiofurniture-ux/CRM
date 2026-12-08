@@ -12115,9 +12115,29 @@ async def delete_cashbook_entry(entry_id: str, user: dict = Depends(get_current_
         raise HTTPException(status_code=404, detail="Entry not found")
     if entry.get("source") == "tally":
         raise HTTPException(status_code=409, detail="This entry comes from Tally: cancel the voucher in Tally instead")
-    in_tally = (entry.get("tally_push") or {}).get("status") == "sent"
+    sent_items = await db.tally_outbox.find(
+        tenancy.scope({"kind": {"$in": list(tally.PETTY_KINDS)}, "source_id": entry_id, "status": "sent"}, "tally_outbox", user),
+        {"_id": 0, "id": 1}).to_list(20)
+    in_tally = (entry.get("tally_push") or {}).get("status") == "sent" or bool(sent_items)
     await db.cashbook_entries.delete_one(owned)
+    flag = {"at": now_iso(), "by": user.get("name", ""), "amount": lc.money(entry.get("amount")),
+            "date": tally.petty_voucher_date(entry), "category": entry.get("category", ""),
+            "remark": entry.get("remark", ""), "type": entry.get("type", ""),
+            "wallet_ledger": entry.get("tally_wallet_ledger", "")}
+    # A voucher still waiting for the connector is called off, so a deleted spend never reaches Tally. One the connector
+    # has already collected may still land: the flag kept here lists it for the accountant if Tally then accepts it
+    # (tally_outbox_result).
+    await db.tally_outbox.update_many(
+        tenancy.scope({"kind": {"$in": list(tally.PETTY_KINDS)}, "source_id": entry_id,
+                       "status": {"$in": ["pending", "failed"]}}, "tally_outbox", user),
+        {"$set": {"status": "cancelled", "message": "deleted in the CRM before it reached Tally", "leased_until": "",
+                  "deleted_in_crm_if_sent": flag}})
     if in_tally:
+        # One already in Tally is flagged for the accountant to remove there (jags, 2026-12-08: never changed in Tally
+        # automatically). Listed on Finance → Tally → Petty cash until marked done.
+        await db.tally_outbox.update_many(
+            tenancy.scope({"kind": {"$in": list(tally.PETTY_KINDS)}, "source_id": entry_id, "status": "sent"},
+                          "tally_outbox", user), {"$set": {"deleted_in_crm": flag}})
         await _audit("tally.petty_deleted_after_send", user,
                      f"wallet entry {entry_id} (₹{lc.money(entry.get('amount')):,.0f}) deleted after it reached Tally")
     if entry.get("customer_payment_id"):
@@ -12134,7 +12154,8 @@ async def delete_cashbook_entry(entry_id: str, user: dict = Depends(get_current_
     await record_activity("cashbook_entries", entry_id, "delete", user,
                           before={"amount": entry.get("amount"), "status": entry.get("status", "")})
     if in_tally:
-        return {"ok": True, "tally_warning": "This entry is already in Tally: delete its voucher in Tally too."}
+        return {"ok": True, "tally_warning": "This entry is already in Tally. It is now listed for your accountant "
+                                             "under Finance → Tally → Petty cash to remove there."}
     return {"ok": True}
 
 
@@ -12175,6 +12196,24 @@ async def cashbook_top_up(cashbook_id: str, payload: CashbookTopUp, user: dict =
     return doc
 
 
+def _petty_gst_fields(doc: dict) -> dict:
+    """The GST part of a wallet spend, checked: a GST amount needs the seller's GSTIN and must be less than what was
+    paid. Without a GSTIN no GST is taken (the whole bill is expense, as jags decided 2026-12-08)."""
+    try:
+        gstin = tally.clean_gstin(doc.get("vendor_gstin"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    gst = lc.money(doc.get("gst_amount"))
+    if gst < 0:
+        raise HTTPException(status_code=400, detail="GST can't be below zero")
+    if gst and not gstin:
+        raise HTTPException(status_code=400, detail="GST can be taken only on a bill that shows the seller's GSTIN")
+    if gst and gst >= lc.money(doc.get("amount")):
+        raise HTTPException(status_code=400, detail="The GST part must be less than the amount paid")
+    return {"vendor_gstin": gstin, "gst_amount": gst if gstin else 0.0, "gst_igst": bool(doc.get("gst_igst")) and bool(gst),
+            "bill_no": str(doc.get("bill_no") or "").strip()[:40]}
+
+
 @api.post("/cashbooks/{cashbook_id}/expense")
 async def cashbook_expense(cashbook_id: str, payload: CashbookExpense, user: dict = Depends(get_current_user)):
     await _require_permission("cashbook", "create", user)
@@ -12192,6 +12231,7 @@ async def cashbook_expense(cashbook_id: str, payload: CashbookExpense, user: dic
     doc["date"] = _petty_day(doc.get("date"))
     doc["entry_person"] = doc.get("entry_person") or user.get("name", "")
     doc["category"] = str(doc.get("category") or "").strip()[:60]
+    doc.update(_petty_gst_fields(doc))
     # The money-request policy's receipt rule (Money Requests → Policy): at or above the limit a photo is required.
     try:
         ex.validate_receipt(doc.get("receipt_url", ""), lc.money(doc["amount"]), await _expense_policy(user))
@@ -12292,6 +12332,7 @@ async def cashbook_entry_edit(entry_id: str, payload: CashbookExpense, user: dic
            "custodian_upi_id": doc.get("custodian_upi_id") or entry.get("custodian_upi_id", ""),
            "date": _petty_day(doc.get("date") or entry.get("date")),
            "entry_person": doc.get("entry_person") or entry.get("entry_person", "")}
+    upd.update(_petty_gst_fields({**doc, "amount": upd["amount"]}))
     try:
         ex.validate_receipt(upd["receipt_url"], lc.money(upd["amount"]), await _expense_policy(user))
     except ValueError as e:
@@ -14125,7 +14166,7 @@ async def project_pnl_export(mask_other: bool = True, user: dict = Depends(get_c
 # Only these three entities carry a `log` field on their model (Lead/Quote/
 # Project) — the plain `remarks` string on each stays untouched so existing
 # screens keep rendering it unchanged.
-LOG_ENTITIES = {"lead", "quote", "project", "vendor_order"}
+LOG_ENTITIES = {"lead", "quote", "project", "vendor_order", "sale"}
 
 
 async def _timeline_record(entity: str, item_id: str, user: dict) -> tuple:
@@ -14154,6 +14195,8 @@ async def _timeline_record(entity: str, item_id: str, user: dict) -> tuple:
         owners = await _scope_owners(user, roles, "vendor-orders")
         if (owners is not None and record.get("by_user") not in owners) or not _division_ok(record, user, roles, "vendor-orders"):
             raise HTTPException(status_code=404, detail="Not found")
+    elif entity == "sale":
+        await _sale_or_404(item_id, user)      # Sales grant, own/team scope and divisions, as the order page
     elif entity == "project":
         # Only someone who may open this project (F22 participant scope).
         roles = await _require_permission("projects", "view", user)
@@ -14238,8 +14281,8 @@ async def record_activity_timeline(entity: str, item_id: str, user: dict = Depen
     who = [{"customer_id": cid}] if cid else []
     if phone:
         who.append({"phone": {"$regex": lc.phone_regex(phone)}})
-    if entity == "vendor_order":
-        # A vendor order's own notes, stage moves and tasks; calls about it are filed against its project.
+    if entity in ("vendor_order", "sale"):
+        # A vendor / sales order's own notes, stage moves and tasks; calls about it are filed against its project.
         call_match = {"project_id": record["project_id"]} if record.get("project_id") else None
         who = []
     elif entity == "lead":
@@ -14273,7 +14316,7 @@ async def record_activity_timeline(entity: str, item_id: str, user: dict = Depen
 # local Tally and reports back (POST /tally/outbox/{id}/result). Nothing is sent until a finance user queues it, and
 # nothing is marked "in Tally" until Tally itself has answered. Livekeeping reads Tally, so whatever reaches Tally this
 # way also shows in Livekeeping; there is no separate Livekeeping link (it publishes no API to post to).
-TALLY_OUTBOX_ORDER = {"ledger": 0, "invoice": 1, "credit_note": 2, "receipt": 3, "petty-topup": 4, "petty-expense": 4,
+TALLY_OUTBOX_ORDER = {"ledger": 0, "cost_centre": 0, "invoice": 1, "credit_note": 2, "receipt": 3, "petty-topup": 4, "petty-expense": 4,
                       "purchase_bill": 5, "vendor_payment": 6}
 TALLY_OUTBOX_LEASE_SECONDS = 600
 
@@ -14560,8 +14603,20 @@ async def tally_outbox_result(item_id: str, payload: dict, x_tally_key: str = He
     if item["status"] == "sent":
         return {"status": "sent"}
     message = str((payload or {}).get("message") or "")[:500]
-    accepted = bool((payload or {}).get("accepted")) or (item["kind"] == "ledger" and tally.is_already_exists(message))
+    accepted = bool((payload or {}).get("accepted")) or (item["kind"] in ("ledger", tally.COST_CENTRE)
+                                                         and tally.is_already_exists(message))
     now = now_iso()
+    if item["status"] == "cancelled":
+        # Its record was deleted in the CRM after the connector collected it. Accepted: it is in Tally after all, so it
+        # joins the accountant's "deleted in the CRM, still in Tally" list. Refused: it stays cancelled, never retried.
+        if accepted:
+            await db.tally_outbox.update_one(owned, {"$set": {
+                "status": "sent", "message": message, "leased_until": "", "sent_at": now,
+                "deleted_in_crm": item.get("deleted_in_crm_if_sent") or {"at": now}}, "$inc": {"attempts": 1}})
+            return {"status": "sent"}
+        await db.tally_outbox.update_one(owned, {"$set": {"message": message, "leased_until": ""},
+                                                 "$inc": {"attempts": 1}})
+        return {"status": "cancelled"}
     status = "sent" if accepted else "failed"
     await db.tally_outbox.update_one(owned, {"$set": {"status": status, "message": message, "leased_until": "",
                                                        "sent_at": now if accepted else ""}, "$inc": {"attempts": 1}})
@@ -14639,7 +14694,7 @@ def _petty_narration(entry: dict, book: dict, label: str) -> str:
 
 
 async def _queue_petty_entry(entry: dict, book: dict, wallet_ledger: str, mapping: dict, company: str,
-                             label: str, user: dict) -> dict:
+                             label: str, user: dict, cost_centre: str = "") -> dict:
     ref = f"{book.get('book_name', '')} · {tally.petty_voucher_date(entry)} · ₹{lc.money(entry.get('amount')):,.0f}"
     kind, why = tally.petty_kind(entry)
     if not kind:
@@ -14651,10 +14706,14 @@ async def _queue_petty_entry(entry: dict, book: dict, wallet_ledger: str, mappin
             xml = tally.build_petty_topup_xml(entry, wallet_ledger, mapping.get("topup_source_ledger", ""), mapping,
                                               company, narration, alter=alter)
         else:
-            xml = tally.build_petty_expense_xml(entry, wallet_ledger, mapping, company, narration, alter=alter)
+            xml = tally.build_petty_expense_xml(entry, wallet_ledger, mapping, company, narration, alter=alter,
+                                                cost_centre=cost_centre)
     except ValueError as e:
         return {"ref": ref, "status": "error", "message": str(e)}
-    payload = {k: entry.get(k) for k in ("amount", "type", "category", "remark", "date", "approved_at", "payout_utr")}
+    payload = {k: entry.get(k) for k in ("amount", "type", "category", "remark", "date", "approved_at", "payout_utr",
+                                         "vendor_gstin", "gst_amount", "gst_igst", "bill_no")}
+    if cost_centre and kind == tally.PETTY_EXPENSE:
+        payload["cost_centre"] = cost_centre
     await db.cashbook_entries.update_one(tenancy.scope({"id": entry["id"]}, "cashbook_entries", user),
                                          {"$set": {"tally_wallet_ledger": wallet_ledger}})
     status = await _outbox_put(user, kind=kind, source_id=entry["id"], ref=ref, xml=xml,
@@ -14675,6 +14734,10 @@ async def tally_petty_queue(payload: dict, user: dict = Depends(get_current_user
     if not mapping or not mapping.get("wallet_ledgers"):
         raise HTTPException(status_code=409, detail="Map at least one wallet to a Tally ledger first (Finance → Tally → Petty cash).")
     company = (await _tally_connection(user))["company"]
+    # Input GST ledgers for bills with a GSTIN: the petty mapping's own, else the main mapping's (purchases).
+    main = await _tally_mapping(user) or {}
+    mapping = {**mapping, **{k: mapping.get(k) or main.get(k) or ""
+                             for k in ("input_cgst_ledger", "input_sgst_ledger", "input_igst_ledger")}}
     payload = payload or {}
     ids = [str(i) for i in (payload.get("ids") or [])][:1000]
     since, until = _canon_date(payload.get("from") or "", "from"), _canon_date(payload.get("to") or "", "to")
@@ -14692,7 +14755,7 @@ async def tally_petty_queue(payload: dict, user: dict = Depends(get_current_user
     rows.sort(key=lambda r: (tally.petty_voucher_date(r), r.get("created_at", "")))
     pids = list({r["project_id"] for r in rows if r.get("project_id")})
     projects = {p["id"]: p for p in await db.projects.find(tenancy.scope({"id": {"$in": pids}}, "projects", user),
-                                                           {"_id": 0, "id": 1, "project_no": 1, "customer": 1}).to_list(len(pids) or 1)}
+                                                           {"_id": 0, "id": 1, "project_no": 1, "customer": 1, "project_name": 1}).to_list(len(pids) or 1)}
     # The wallet ledgers themselves, the first time (not when Tally already sent us that ledger).
     known = {r["name"] for r in await db.tally_cash_ledgers.find(tenancy.scope({}, "tally_cash_ledgers", user),
                                                                    {"_id": 0, "name": 1}).to_list(1000)}
@@ -14701,6 +14764,7 @@ async def tally_petty_queue(payload: dict, user: dict = Depends(get_current_user
         await _outbox_put(user, kind="ledger", source_id=ti.name_key(ledger), ref=ledger, xml=xml,
                           payload={"name": ledger, "group": mapping.get("cash_group")})
     results = []
+    centres_queued: set = set()
     for r in rows:
         book = books[r["cashbook_id"]]
         if book.get("tally_ledger"):
@@ -14714,12 +14778,49 @@ async def tally_petty_queue(payload: dict, user: dict = Depends(get_current_user
             continue
         p = projects.get(r.get("project_id") or "")
         label = " ".join(x for x in ((p or {}).get("project_no", ""), (p or {}).get("customer", "")) if x)
-        results.append({"id": r["id"], **(await _queue_petty_entry(r, book, ledger, mapping, company, label, user))})
+        centre = tally.cost_centre_name(p) if p and mapping.get("project_cost_centres", True) else ""
+        if centre and tally.petty_kind(r)[0] == tally.PETTY_EXPENSE and centre not in centres_queued:
+            # The project's cost centre, made in Tally before its first voucher ("already exists" counts as done).
+            centres_queued.add(centre)
+            await _outbox_put(user, kind=tally.COST_CENTRE, source_id=ti.name_key(centre), ref=centre,
+                              xml=tally.build_cost_centre_xml(centre, company, mapping.get("cost_category") or ""),
+                              payload={"name": centre, "category": mapping.get("cost_category") or ""})
+        results.append({"id": r["id"], **(await _queue_petty_entry(r, book, ledger, mapping, company, label, user,
+                                                                    cost_centre=centre))})
     counts = {}
     for r in results:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
     await _audit("tally.outbox_queued", user, "petty cash: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
     return {"results": results, "counts": counts}
+
+
+@api.get("/finance/tally/petty/deleted")
+async def tally_petty_deleted(user: dict = Depends(get_current_user)):
+    """Petty cash vouchers already in Tally whose wallet entry was deleted in the CRM: the accountant removes or cancels
+    each in Tally, then marks it done here. Nothing is changed in Tally automatically."""
+    await _require_permission("cashbook", "view", user)
+    rows = await db.tally_outbox.find(
+        tenancy.scope({"deleted_in_crm": {"$exists": True}, "deleted_handled": {"$exists": False}}, "tally_outbox", user),
+        {"_id": 0, "xml": 0}).sort("queued_at", -1).to_list(500)
+    items = [{"id": r["id"], "kind": r["kind"], "ref": r.get("ref", ""), "sent_at": r.get("sent_at", ""),
+              "voucher_date": r.get("voucher_date", ""), **{f"deleted_{k}": v for k, v in (r.get("deleted_in_crm") or {}).items()}}
+             for r in rows]
+    return {"items": items, "count": len(items)}
+
+
+@api.post("/finance/tally/petty/deleted/{item_id}/done")
+async def tally_petty_deleted_done(item_id: str, payload: dict | None = None, user: dict = Depends(get_current_user)):
+    """The accountant has removed (or cancelled) this voucher in Tally: it leaves the list. The record stays."""
+    await _require_permission("cashbook", "approve", user)
+    note = str((payload or {}).get("note") or "").strip()[:200]
+    res = await db.tally_outbox.update_one(
+        tenancy.scope({"id": item_id, "deleted_in_crm": {"$exists": True}, "deleted_handled": {"$exists": False}},
+                      "tally_outbox", user),
+        {"$set": {"deleted_handled": {"at": now_iso(), "by": user.get("name", ""), "note": note}}})
+    if not res.matched_count:
+        raise HTTPException(status_code=404, detail="Nothing waiting with that id")
+    await _audit("tally.petty_deleted_handled", user, item_id + (f" · {note}" if note else ""))
+    return {"ok": True}
 
 
 # ---------- Receivables ageing ----------
@@ -17655,8 +17756,15 @@ async def _context_records(match: dict, user: dict, skip: tuple = ()) -> dict:
             q = _merge_visibility(q, _division_clause(user, roles, module))
         if personal:
             q = _merge_visibility(q, personal_visibility_query(user, coll))
+        if key == "projects":
+            # A project follows its own scope (the people on it, or nobody yet), not an owner field, and its
+            # financial fields need the finance grant: the same rules as the project list and page.
+            q = await _projects_scoped(q, user, roles)
         rows = await db[coll].find(tenancy.scope(q, coll, user), _CONTEXT_FIELDS.get(key, {"_id": 0})) \
             .sort(sort, -1).to_list(500)
+        if key == "projects":
+            may_fin = await _may_see_project_financials(user, roles)
+            rows = [_shape_project(r, user, may_fin) for r in rows]
         out[key] = [_lead_out(r, user) for r in rows] if key == "leads" else rows
     return out
 
@@ -23483,7 +23591,7 @@ async def delete_record_contact(item_id: str, user: dict = Depends(get_current_u
 # only filter settings, and a recent view only record ids the screen matches against the rows that person's own
 # list already returned, so neither shows anyone a record they could not read. Sharing a view with the whole
 # company is for an administrator, so the picker doesn't fill up with everyone's stray presets. -------
-RECENT_VIEW_ENTITIES = {"leads", "customers", "manufacturer_orders"}
+RECENT_VIEW_ENTITIES = {"leads", "customers", "manufacturer_orders", "sales"}
 RECENT_VIEWS_KEPT = 50          # per person per list; Lightning's "Recently viewed" is a short list too
 
 
@@ -31195,6 +31303,76 @@ async def sale_fulfilment(sale_id: str, user: dict = Depends(get_current_user)):
     return {"sale_id": sale_id, "sale_no": sale.get("sale_no", ""), "stage": sale.get("stage", ""),
             "fulfilment_status": roll, "items": [_redact_order_item(i, user, vendors) for i in items],
             "status_counts": counts, "purchase_orders": pos, "last_event": ev}
+
+
+_SALE_CHALLAN_FIELDS = ("id", "dc_no", "date", "status", "vehicle_no", "driver_name", "received_by", "delivered_at",
+                        "dispatched_at", "lines", "has_proof")
+
+
+@api.get("/sales/{sale_id}/context")
+async def sale_context(sale_id: str, user: dict = Depends(get_current_user)):
+    """The sales order record page (docs/SALES_ORDERS.md, Salesforce Order): the order (lines without landing prices
+    unless the person may see them), its customer, and what hangs off it, each only where the person's Role opens that
+    module: the quotation and lead it came from, its project(s), tax invoices, customer payments, vendor POs and vendor
+    orders, delivery challans and follow-up tasks; money (ordered / invoiced / received / balance) and the activity
+    trail. Expenses come from GET /records/sale/{id}/expenses (Cashbook view)."""
+    sale = await _sale_or_404(sale_id, user)
+    roles = await _roles_for(user)
+    sale = dict(sale)
+    sale["line_items"] = [_redact_quote_line(dict(l), user) for l in (sale.get("line_items") or [])]
+
+    project_or = [{"sale_id": sale_id}]
+    if sale.get("project_id"):
+        project_or.append({"id": sale["project_id"]})
+
+    def match(key):
+        if key == "projects":
+            return {"$or": project_or}
+        if key == "quotes":
+            return {"id": sale["quote_id"]} if sale.get("quote_id") else None
+        if key == "leads":
+            return {"id": sale["lead_id"]} if sale.get("lead_id") else None
+        if key in ("invoices", "purchase_orders", "manufacturer_orders"):
+            return {"sale_id": sale_id}
+        if key == "payments":
+            return {"against_sale_id": sale_id}
+        if key == "tasks":
+            return {"ref_type": "sale", "ref": sale_id}
+        return None                     # visits, meetings, calls and service stay on the project / customer pages
+
+    records, challans = await asyncio.gather(
+        _context_records(match, user, skip=("sales", "visitors", "meets", "calls", "service_tickets")),
+        _dc_of_sale(sale_id, user))
+    for key, fields in _QUOTE_CONTEXT_FIELDS.items():
+        if key in records:
+            records[key] = [{k: r[k] for k in fields if k != "_id" and k in r} for r in records[key]]
+    if "purchase_orders" in records:
+        records["purchase_orders"] = [redact_purchase_order(dict(p), user) for p in records["purchase_orders"]]
+    challans = sorted((_dc_out(c) for c in challans), key=lambda c: str(c.get("date") or ""), reverse=True)
+    challans = [{k: c[k] for k in _SALE_CHALLAN_FIELDS if k in c} for c in challans]
+
+    customer = None
+    if sale.get("customer_id") and perm.can(user, roles, "customers", "view"):
+        customer = await db.customers.find_one(
+            tenancy.scope({"id": sale["customer_id"]}, "customers", user),
+            {"_id": 0, "id": 1, "code": 1, "public_id": 1, "name": 1, "phone": 1, "phone_country_code": 1,
+             "email": 1, "address": 1, "company": 1})
+
+    value = lc.money(sale.get("value"))
+    live_invoices = [i for i in records.get("invoices", [])
+                     if str(i.get("status") or "").lower() not in ("cancelled", "void", "draft")]
+    invoiced = round(sum(lc.money(i.get("total") or i.get("grand_total")) - lc.money(i.get("credited"))
+                         for i in live_invoices), 2)
+    paid = lc.money(sale.get("paid"))
+    money = {"value": value, "tax_total": lc.money(sale.get("tax_total")), "paid": paid,
+             "balance": round(max(value - paid, 0), 2), "invoiced": invoiced,
+             "to_invoice": round(max(value - invoiced, 0), 2) if "invoices" in records else None}
+
+    ids = [r["id"] for rows in records.values() for r in rows if r.get("id")] + [c["id"] for c in challans if c.get("id")]
+    timeline = await _timeline({"entity_id": {"$in": [sale_id] + ids[:2000]}}, user)
+    return {"sale": sale, "customer": customer, "records": records, "challans": challans, "money": money,
+            "totals_by_kind": {**{k: len(v) for k, v in records.items()}, "challans": len(challans)},
+            "timeline": _with_record_events(timeline, {**records, "sales": [sale]})}
 
 
 @api.post("/sales/{sale_id}/generate-pos")
