@@ -420,6 +420,13 @@ export default function Cashbook() {
                         <td className="px-4 py-3 text-[var(--ink-2)]">{fmtDate(e.date || e.created_at)}</td>
                         <td className="px-4 py-3">
                           {e.category || (e.type === "CASH_IN" ? "Money in" : "—")}
+                          {e.vendor_gstin && Number(e.gst_amount) > 0 && (
+                            <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded font-semibold bg-[var(--surface-2)] text-[var(--ink-2)]"
+                                  title={`Seller's GSTIN ${e.vendor_gstin}${e.bill_no ? ` · bill ${e.bill_no}` : ""}: the GST is input credit, left out of Profit & Loss`}
+                                  data-testid={`entry-gst-${e.id}`}>
+                              GST {inrFull(e.gst_amount)}
+                            </span>
+                          )}
                           {e.pnl_exclude && (
                             <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded font-semibold uppercase bg-[var(--surface-2)] text-[var(--ink-3)]"
                                   title="A transfer between wallets, or a vendor payment already counted through its purchase order — not counted again in Profit & Loss">
@@ -436,7 +443,7 @@ export default function Cashbook() {
                         <td className="px-4 py-3 text-[var(--ink-2)] max-w-[200px] truncate" data-testid={`entry-for-${e.id}`}>
                           {e.project_id ? <Link to={`/projects/${e.project_id}`} className="text-[var(--brand)] hover:underline">{e.link_label || projectLabel(e.project_id) || "Project"}</Link>
                             : e.quote_id ? <Link to={`/quotes/${e.quote_id}`} className="text-[var(--brand)] hover:underline">{e.link_label || "Quotation"}</Link>
-                            : e.sale_id ? <Link to={`/sales?q=${encodeURIComponent(e.link_label || "")}`} className="text-[var(--brand)] hover:underline">{e.link_label || "Sales order"}</Link>
+                            : e.sale_id ? <Link to={`/sales/${e.sale_id}`} className="text-[var(--brand)] hover:underline">{e.link_label || "Sales order"}</Link>
                             : e.type === "CASH_OUT" ? <span className="text-[var(--ink-3)]">Overhead</span> : <span className="text-[var(--ink-3)]">Top-up · {e.payment_mode === "OTHER" ? "cash" : String(e.payment_mode || "").toLowerCase()}</span>}
                         </td>
                         <td className="px-4 py-3 text-[var(--ink-2)] max-w-[220px] truncate">{e.remark || "—"}</td>

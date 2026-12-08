@@ -189,7 +189,7 @@ export default function QuotePage() {
       {canEdit && <Link to={quoteEditPath(q)} className="lx-btn" data-testid="quote-page-edit"><Pencil size={14} /> Edit lines</Link>}
       {canEdit && !sale && !(q.sections || []).length && <button type="button" className="lx-btn" disabled={busy} onClick={revise} data-testid="quote-page-revise"><GitBranch size={14} /> Revise</button>}
       {sale
-        ? <Link to={`/sales?q=${encodeURIComponent(sale.sale_no || "")}`} className="lx-btn lx-btn-brand" data-testid="quote-page-sale"><ArrowRightCircle size={14} /> Sale {sale.sale_no}</Link>
+        ? <Link to={`/sales/${sale.id}`} className="lx-btn lx-btn-brand" data-testid="quote-page-sale"><ArrowRightCircle size={14} /> Sale {sale.sale_no}</Link>
         : canConvert && <button type="button" className="lx-btn lx-btn-brand" disabled={busy || pending} onClick={convert} data-testid="quote-page-convert"
                              title={pending ? "Approve the discount first" : undefined}><ArrowRightCircle size={14} /> Convert to sale</button>}
     </>

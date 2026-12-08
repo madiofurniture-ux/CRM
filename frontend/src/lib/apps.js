@@ -85,6 +85,7 @@ const EXTRA_ROUTES = [
   ["/admin/custom-fields", "data-centre"], ["/admin/teams", "roles"], ["/admin/roles-permissions", "roles"],
   ["/admin/data-health", "data-centre"], ["/admin/financial-year", "data-centre"],
   ["/approvals", "expenses"], ["/scan/", "store-walk"],
+  ["/sales/", "sales"],            // the sales order record page (/sales/:id)
   ["/quotes/", "quotes"],          // the quotation record page (/quotes/:id); /quotes/walk etc. match exactly first
 ];
 

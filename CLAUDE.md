@@ -74,6 +74,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Leads first: `/leads/:id` (`pages/LeadPage.jsx`, `GET /leads/{id}/context`, list scope / divisions apply); `/leads?open=` redirects there.
   Quotations: `/quotes/:id` (`pages/QuotePage.jsx`, `GET /quotes/{id}/context`: lead, customer, order, project, invoices, POs, deal money; Edit lines → `/quotes/ws/:id`);
   version compare `GET /quotes/{id}/versions/compare` (`backend/quote_versions.py`; revise stamps `origin_line_id`).
+  Sales orders: `/sales/:id` (`pages/SalesOrderPage.jsx`, `GET /sales/{id}/context`, `docs/SALES_ORDERS.md`): order products, challans,
+  invoices, payments, POs, money, Activity (`LOG_ENTITIES` has `sale`), Contacts and Expenses.
   Architects: `/architects/:id` (`pages/ArchitectPage.jsx`, architect 360, `docs/ARCHITECT_360.md`): `GET /architects/{id}/context`
   (`backend/architect_360.py`): walk-ins by type, referred customers, leads, quotations, sales, OC payments (`commission_payouts`, `commissions` grant).
 - Lead assistant (`docs/LEAD_ASSISTANT.md`, Leads → Lead assistant, `/leads/assistant`, `pages/LeadAssistant.jsx`): a chat (typed or spoken; browser speech-to-text en / hi / te)
@@ -93,6 +95,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`QuickExpenseSheet`, lookup `RecordLookup` → `GET /finance/link-lookup`), wallet cash book `GET /cashbooks/{id}/book` (opening /
   running / closing), pending spends editable `PUT /cashbook-entries/{id}`, no self-approval, Expenses related list
   (`ExpensesCard`, `GET /records/{project|quote|sale|lead}/{id}/expenses`) on project / quote / lead pages and the Sales Register.
+  Decided 2026-12-08 (`docs/PETTY_CASH.md`): GST split only on a bill with the seller's GSTIN (`vendor_gstin`, `gst_amount`,
+  `gst_igst`; input CGST/SGST/IGST in Tally; P&L via `finance_lineage.spend_cost`), project as Tally cost centre (outbox kind
+  `cost_centre`, `petty_mapping.project_cost_centres`), a voucher deleted after it reached Tally flagged for the accountant
+  (`deleted_in_crm`, `GET /finance/tally/petty/deleted`, never changed in Tally automatically; waiting ones `cancelled`).
 - Flows (tenant-built automations: triggers incl. scheduled, conditions,
   multi-step actions, waits, run log): `backend/flows.py`, "Flows" section of
   `server.py`, `frontend/src/pages/Flows.jsx`. See `docs/FLOWS.md`.

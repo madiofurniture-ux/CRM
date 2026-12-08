@@ -1552,6 +1552,12 @@ class CashbookExpense(BaseModel):
     sale_id: Optional[str] = ""
     quote_id: Optional[str] = ""
     lead_id: Optional[str] = ""
+    # GST on a bill (docs/PETTY_CASH.md "GST on a bill"): only when the bill shows the seller's GSTIN. `amount` stays
+    # what was paid (GST included); the GST part goes to Tally as input credit and is left out of the P&L.
+    vendor_gstin: Optional[str] = ""
+    gst_amount: Optional[float] = 0
+    gst_igst: Optional[bool] = False      # seller in another state: IGST, else CGST + SGST halves
+    bill_no: Optional[str] = ""
 
 
 # Attachments/photos on a lead/quote/project/architect/sale. Created via a

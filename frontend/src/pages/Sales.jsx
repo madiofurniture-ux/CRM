@@ -133,7 +133,7 @@ export default function Sales() {
               <tbody>
                 {sorted.map((s) => (
                   <tr key={s.id} className="border-t border-[var(--border-light)] hover:bg-[var(--surface-2)]/50">
-                    <td className="px-4 py-3 font-mono text-xs">{s.sale_no}</td>
+                    <td className="px-4 py-3 font-mono text-xs"><Link to={`/sales/${s.id}`} className="text-[var(--brand)] hover:underline" data-testid={`sale-open-${s.id}`}>{s.sale_no}</Link></td>
                     <td className="px-4 py-3 text-[var(--ink-2)]">{fmtDate(s.date)}</td>
                     <td className="px-4 py-3 font-medium">
                       {s.customer_id ? <Link to={`/customers/${s.customer_id}`} className="hover:text-[var(--brand)] hover:underline">{s.customer}</Link> : s.customer}
