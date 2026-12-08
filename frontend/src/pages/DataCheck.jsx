@@ -3,7 +3,7 @@ import { Link2, Loader2, RefreshCw, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import Topbar from "@/components/Topbar";
 import api, { formatApiError } from "@/lib/api";
-import { fmtDate } from "@/lib/format";
+import { fmtDate, inrFull } from "@/lib/format";
 import { displayPhone } from "@/lib/phone";
 
 /**
@@ -68,6 +68,7 @@ export default function DataCheck() {
             )}
             <PhoneNumbersTool />
             <QuoteLeadsTool />
+            <SplitReceiptsTool />
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               <Stat label="Leads with a customer card" value={`${s.leads.with_customer} / ${s.leads.total}`}
                 sub={[s.leads.linkable_now ? `${s.leads.linkable_now} can be linked now` : "all linkable ones are linked",
@@ -300,6 +301,88 @@ function QuoteLeadsTool() {
           <div className="flex flex-wrap gap-2">
             <button type="button" className="btn-primary text-sm disabled:opacity-50" onClick={apply} disabled={busy || !preview.quotes} data-testid="quote-leads-apply">{busy ? "Working…" : "Put them on leads"}</button>
             {preview.last_run && <button type="button" className="btn-ghost text-sm" onClick={undo} disabled={busy} data-testid="quote-leads-undo">Undo last run ({preview.last_run.count})</button>}
+            <button type="button" className="btn-ghost text-sm" onClick={() => setPreview(null)}>Close</button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+/** Receipts saved on Payments & Tax Invoices before they reached the customer-receipt ledger: until they are added,
+ * order balances, invoices, reminders and P&L don't count them. One that looks already recorded through Record payment
+ * starts unticked, so it isn't counted twice. docs/DATA_MODEL_FIXES.md "One ledger for customer money". */
+function SplitReceiptsTool() {
+  const [preview, setPreview] = useState(null);
+  const [ticked, setTicked] = useState({});
+  const [lastAdded, setLastAdded] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const call = async (fn) => {
+    setBusy(true);
+    try { await fn(); }
+    catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't do that"); }
+    finally { setBusy(false); }
+  };
+  const fetchRows = async () => {
+    const { data } = await api.get("/admin/finance-payments/ledger", { skipCache: true });
+    setPreview(data);
+    setTicked(Object.fromEntries((data.rows || []).map((r) => [r.id, !r.may_be_recorded])));
+  };
+  const look = () => call(fetchRows);
+  const ids = Object.keys(ticked).filter((k) => ticked[k]);
+  const apply = () => call(async () => {
+    const { data } = await api.post("/admin/finance-payments/ledger", { ids }, { timeout: 300000 });
+    const added = (data.added || []).map((a) => a.id);
+    setLastAdded(added);
+    toast.success(`${added.length} receipt${added.length === 1 ? "" : "s"} added to the ledger`);
+    await fetchRows();
+  });
+  const undo = () => call(async () => {
+    const { data } = await api.post("/admin/finance-payments/ledger/undo", { ids: lastAdded });
+    toast.success(`Took out ${data.removed} ledger row${data.removed === 1 ? "" : "s"}`);
+    setLastAdded([]);
+    await fetchRows();
+  });
+  return (
+    <section className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-4 text-sm space-y-2" data-testid="split-receipts-tool">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="font-heading font-semibold text-sm">Receipts from Payments &amp; Tax Invoices</h2>
+          <p className="text-xs text-[var(--ink-3)]">Money recorded there now goes into the same receipt ledger as Record payment, so order balances, invoices and P&amp;L count it. This adds the ones saved before.</p>
+        </div>
+        {!preview && <button type="button" className="btn-ghost text-sm" onClick={look} disabled={busy} data-testid="split-receipts-preview">{busy ? "Checking…" : "Check"}</button>}
+      </div>
+      {preview && (
+        <>
+          <p data-testid="split-receipts-summary">
+            {preview.count ? <><b>{preview.count}</b> receipt{preview.count === 1 ? "" : "s"} ({inrFull(preview.total)}) not in the ledger yet.
+              Ones marked "may already be recorded" match a Record-payment entry on the same order within a week: leave them unticked unless you're sure.</>
+              : "Every receipt is in the ledger."}
+          </p>
+          {preview.rows?.length > 0 && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead><tr className="text-left text-[var(--ink-3)]"><th className="py-1 pr-2">Add</th><th className="pr-2">Date</th><th className="pr-2">Order</th><th className="pr-2 text-right">Bank</th><th className="pr-2 text-right">Other</th><th className="text-right">Total</th></tr></thead>
+                <tbody>
+                  {preview.rows.map((r) => (
+                    <tr key={r.id} className="border-t border-[var(--border)]">
+                      <td className="py-1 pr-2"><input type="checkbox" aria-label={`Add receipt of ${r.date}`} checked={!!ticked[r.id]}
+                        onChange={(e) => setTicked((t) => ({ ...t, [r.id]: e.target.checked }))} data-testid={`split-receipt-${r.id}`} /></td>
+                      <td className="pr-2 whitespace-nowrap">{fmtDate(r.date)}</td>
+                      <td className="pr-2">{r.sale_no || (r.project_id ? "Project, no order" : "Not linked")}
+                        {r.may_be_recorded && <span className="ml-1 text-amber-800">· may already be recorded</span>}</td>
+                      <td className="pr-2 text-right whitespace-nowrap">{inrFull(r.bank)}</td>
+                      <td className="pr-2 text-right whitespace-nowrap">{inrFull(r.other)}</td>
+                      <td className="text-right whitespace-nowrap">{inrFull(r.total)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn-primary text-sm disabled:opacity-50" onClick={apply} disabled={busy || !ids.length} data-testid="split-receipts-apply">{busy ? "Working…" : `Add ${ids.length} to the ledger`}</button>
+            {lastAdded.length > 0 && <button type="button" className="btn-ghost text-sm" onClick={undo} disabled={busy} data-testid="split-receipts-undo">Undo ({lastAdded.length})</button>}
             <button type="button" className="btn-ghost text-sm" onClick={() => setPreview(null)}>Close</button>
           </div>
         </>

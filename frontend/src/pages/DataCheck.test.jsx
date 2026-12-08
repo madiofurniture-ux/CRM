@@ -86,3 +86,23 @@ test("quotations with no lead: check shows what the run will do, then runs it", 
   await act(async () => { $("[data-testid=quote-leads-apply]").click(); });
   expect(api.post).toHaveBeenCalledWith("/admin/quote-leads", {}, { timeout: 300000 });
 });
+
+test("receipts from Payments & Tax Invoices: one that may already be recorded starts unticked", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/admin/finance-payments/ledger"
+    ? { count: 2, total: 10000, rows: [
+        { id: "f1", date: "2026-12-02", sale_no: "MF 001", project_id: "p1", bank: 0, other: 3000, total: 3000, may_be_recorded: false },
+        { id: "f2", date: "2026-12-03", sale_no: "MF 001", project_id: "p1", bank: 0, other: 7000, total: 7000, may_be_recorded: true }] }
+    : REPORT }));
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<DataCheck />); });
+  await act(async () => { $("[data-testid=split-receipts-preview]").click(); });
+  expect($("[data-testid=split-receipts-summary]").textContent).toContain("2 receipts");
+  expect($("[data-testid=split-receipt-f1]").checked).toBe(true);
+  expect($("[data-testid=split-receipt-f2]").checked).toBe(false);
+  expect(document.body.textContent).toContain("may already be recorded");
+  api.post.mockResolvedValue({ data: { added: [{ id: "f1", payments: ["x"] }] } });
+  await act(async () => { $("[data-testid=split-receipts-apply]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/admin/finance-payments/ledger", { ids: ["f1"] }, { timeout: 300000 });
+});
