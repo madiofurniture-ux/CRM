@@ -23153,18 +23153,29 @@ async def _split_to_ledger(split: dict, user: dict, *, other_entry_id: str = "")
     bt = split.get("bank_transfer_component") or {}
     if lc.money(bt.get("total_bt_amount")) > 0:
         ref = str(bt.get("utr_reference") or "").strip()
-        legs.append(({"amount": lc.money(bt.get("total_bt_amount")), "mode": "Bank",
+        legs.append(({"amount": lc.money(bt.get("total_bt_amount")), "mode": "Bank", "split_leg": "bank",
                       "remarks": f"Bank transfer{' · UTR ' + ref if ref else ''} (Payments & Tax Invoices)"}, ""))
     other = split.get("other_component") or {}
     if lc.money(other.get("other_amount")) > 0:
-        legs.append(({"amount": lc.money(other.get("other_amount")), "mode": "Other",
+        legs.append(({"amount": lc.money(other.get("other_amount")), "mode": "Other", "split_leg": "other",
                       "remarks": "Direct settlement (Payments & Tax Invoices)"}, other_entry_id))
     ids = []
     for fields, entry_id in legs:
-        row = {**target, **fields, "date": str(split.get("receipt_date") or "")[:10] or lc.today_iso(),
-               "direction": "In", "kind": "Part", "received_by": user.get("name", ""),
-               "finance_payment_id": split.get("id", "")}
-        saved = await _record_receipt(row, user, bank=False)
+        # One ledger row per leg, ever: a retry after a half-finished run, or two admins adding at once, finds the
+        # leg already written (unique index payments.finance_payment_id + split_leg, INTEGRITY_INDEXES) and reuses it,
+        # so the order is never credited twice.
+        leg_q = {"finance_payment_id": split.get("id", ""), "split_leg": fields["split_leg"]}
+        saved = await db.payments.find_one(tenancy.scope(dict(leg_q), "payments", user), {"_id": 0, "id": 1})
+        if not saved:
+            row = {**target, **fields, "date": str(split.get("receipt_date") or "")[:10] or lc.today_iso(),
+                   "direction": "In", "kind": "Part", "received_by": user.get("name", ""),
+                   "finance_payment_id": split.get("id", "")}
+            try:
+                saved = await _record_receipt(row, user, bank=False)
+            except DuplicateKeyError:
+                saved = await db.payments.find_one(tenancy.scope(dict(leg_q), "payments", user), {"_id": 0, "id": 1})
+                if not saved:
+                    raise
         if entry_id:
             await db.payments.update_one(tenancy.scope({"id": saved["id"]}, "payments", user),
                                          {"$set": {"cashbook_entry_id": entry_id}})
@@ -32017,6 +32028,8 @@ INTEGRITY_INDEXES = (
     ("sales", "quote_id", "A quotation becomes one sales order"),
     ("invoices", "tally_guid", "A Tally sales voucher is one invoice"),
     ("payments", "tally_row_key", "A Tally receipt is one payment"),
+    # A split receipt from Payments & Tax Invoices is one ledger row per leg (docs/DATA_MODEL_FIXES.md).
+    ("payments", "finance_payment_id", "A split receipt's leg is one payment", ("split_leg",)),
     ("quotes", "primary_lead_id", "A lead has one primary quotation"),
     # Hybrid fulfilment (docs/HYBRID_FULFILMENT.md): a claim raises one PO; one open "raise POs" event per order.
     ("purchase_orders", "auto_key", "One claim of order lines makes one vendor PO"),

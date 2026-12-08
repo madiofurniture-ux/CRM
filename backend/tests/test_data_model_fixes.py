@@ -110,6 +110,24 @@ def test_older_split_receipts_preview_add_and_undo():
     run(go())
 
 
+def test_split_ledger_retry_reuses_a_leg_already_written():
+    """A run that stopped after the bank leg (or two admins adding at once) never credits the order twice."""
+    async def go():
+        await _sale()
+        await server.db.finance_payments.insert_one(
+            {"id": "f3", "tenant_id": "acme", "project_id": "p1", "payment_mode": "SPLIT", "receipt_date": "2026-12-02",
+             "bank_transfer_component": {"taxable_amount": 1000, "gst_rate": 0, "total_bt_amount": 1000},
+             "other_component": {"other_amount": 500}, "total_collected": 1500, "created_at": "2026-12-02"})
+        split = server.normalize_settlement(await server.db.finance_payments.find_one({"id": "f3"}, {"_id": 0}))
+        first = await server._split_to_ledger(split, ADMIN)
+        await server.db.finance_payments.update_one({"id": "f3"}, {"$unset": {"ledger_payment_ids": ""}})
+        second = await server._split_to_ledger(split, ADMIN)
+        assert sorted(first) == sorted(second)
+        assert await server.db.payments.count_documents({"finance_payment_id": "f3"}) == 2
+        assert (await server.db.sales.find_one({"id": "s1"}))["paid"] == 1500
+    run(go())
+
+
 # ── 2. A vendor order costed through its PO is counted once ─────────────────
 
 def test_vendor_order_linked_to_committed_po_counts_once():
