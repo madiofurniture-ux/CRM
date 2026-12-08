@@ -69,6 +69,7 @@ export default function DataCheck() {
             <PhoneNumbersTool />
             <QuoteLeadsTool />
             <SplitReceiptsTool />
+            <IntegrityTool />
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               <Stat label="Leads with a customer card" value={`${s.leads.with_customer} / ${s.leads.total}`}
                 sub={[s.leads.linkable_now ? `${s.leads.linkable_now} can be linked now` : "all linkable ones are linked",
@@ -385,6 +386,90 @@ function SplitReceiptsTool() {
             {lastAdded.length > 0 && <button type="button" className="btn-ghost text-sm" onClick={undo} disabled={busy} data-testid="split-receipts-undo">Undo ({lastAdded.length})</button>}
             <button type="button" className="btn-ghost text-sm" onClick={() => setPreview(null)}>Close</button>
           </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+// Record page for a duplicate's ids, where the object has one (Salesforce: the duplicate list links to each record).
+const RECORD_PAGES = { leads: "/leads/", quotes: "/quotes/", sales: "/sales/", projects: "/projects/",
+  manufacturer_orders: "/manufacturer-orders/" };
+const OBJECT_NAMES = { leads: "Leads", sales: "Sales orders", invoices: "Invoices", payments: "Payments", quotes: "Quotations",
+  purchase_orders: "Purchase orders", fulfilment_outbox: "Vendor PO events", credit_notes: "Credit notes", projects: "Projects",
+  manufacturer_orders: "Vendor orders", delivery_challans: "Delivery challans", service_tickets: "Service tickets" };
+
+/** Uniqueness rules (GET /admin/integrity): which ones the database enforces, and the records holding the others back.
+ *  "Check again" (POST /admin/integrity/check) builds the rules whose duplicates were cleared. Read-only otherwise. */
+function IntegrityTool() {
+  const [rules, setRules] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const call = async (fn) => {
+    setBusy(true);
+    try { await fn(); }
+    catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't check"); }
+    finally { setBusy(false); }
+  };
+  const look = () => call(async () => {
+    const { data } = await api.get("/admin/integrity", { skipCache: true });
+    setRules(data.rules || []);
+  });
+  const recheck = () => call(async () => {
+    const { data } = await api.post("/admin/integrity/check", {}, { timeout: 300000 });
+    setRules(data.rules || []);
+    const off = (data.rules || []).filter((r) => !r.enforced).length;
+    toast.success(off ? `${off} rule${off === 1 ? "" : "s"} still waiting` : "Every rule is switched on");
+  });
+  const waiting = (rules || []).filter((r) => !r.enforced);
+  const showValue = (v) => (v && typeof v === "object" ? Object.values(v).filter(Boolean).join(" · ") : String(v ?? ""));
+  return (
+    <section className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-4 text-sm space-y-2" data-testid="integrity-tool">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="font-heading font-semibold text-sm">Integrity check</h2>
+          <p className="text-xs text-[var(--ink-3)]">Rules that stop the same thing being saved twice: one lead per walk-in, one order per quotation, each invoice or order number used once. A rule switches on only when no old duplicates are in the way.</p>
+        </div>
+        <div className="flex gap-2">
+          {!rules && <button type="button" className="btn-ghost text-sm" onClick={look} disabled={busy} data-testid="integrity-look">{busy ? "Checking…" : "Check"}</button>}
+          {rules && <button type="button" className="btn-ghost text-sm" onClick={recheck} disabled={busy} data-testid="integrity-recheck">{busy ? "Checking…" : "Check again"}</button>}
+        </div>
+      </div>
+      {rules && (
+        <>
+          <p data-testid="integrity-summary">
+            {waiting.length ? <><b>{rules.length - waiting.length}</b> of {rules.length} rules are on. Fix or remove the duplicates below (change a number, or delete the extra record), then press Check again.</>
+              : <>All {rules.length} rules are on. Nothing to do.</>}
+          </p>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead><tr className="text-left text-[var(--ink-3)]"><th className="py-1 pr-2">Rule</th><th className="pr-2">Object</th><th className="pr-2">Status</th><th>Duplicates</th></tr></thead>
+              <tbody>
+                {rules.map((r) => (
+                  <tr key={`${r.collection}.${r.field}`} className="border-t border-[var(--border)] align-top" data-testid={`integrity-${r.collection}-${r.field}`}>
+                    <td className="py-1 pr-2">{r.rule}</td>
+                    <td className="pr-2 whitespace-nowrap">{OBJECT_NAMES[r.collection] || r.collection}</td>
+                    <td className="pr-2 whitespace-nowrap">{r.enforced
+                      ? <span className="tone-pill--won px-1.5 py-0.5 rounded">On</span>
+                      : <span className="tone-pill--closing px-1.5 py-0.5 rounded">Waiting</span>}</td>
+                    <td>
+                      {!r.duplicates?.length ? <span className="text-[var(--ink-3)]">None</span> : (
+                        <ul className="space-y-1">
+                          {r.duplicates.map((d, i) => (
+                            <li key={i}>
+                              <b>{showValue(d.value)}</b> on {d.count} records
+                              {RECORD_PAGES[r.collection] && <>: {d.ids.map((id, j) => (
+                                <a key={id} href={`${RECORD_PAGES[r.collection]}${id}`} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline mr-1">record {j + 1}</a>))}</>}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <button type="button" className="btn-ghost text-sm" onClick={() => setRules(null)}>Close</button>
         </>
       )}
     </section>

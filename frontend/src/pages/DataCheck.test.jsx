@@ -106,3 +106,26 @@ test("receipts from Payments & Tax Invoices: one that may already be recorded st
   await act(async () => { $("[data-testid=split-receipts-apply]").click(); });
   expect(api.post).toHaveBeenCalledWith("/admin/finance-payments/ledger", { ids: ["f1"] }, { timeout: 300000 });
 });
+
+test("integrity check lists rules waiting on duplicates and checks again", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/admin/integrity"
+    ? { rules: [
+        { collection: "leads", field: "visitor_id", rule: "A walk-in makes one lead", enforced: true, duplicates: [] },
+        { collection: "sales", field: "sale_no", rule: "A sales order number is used once", enforced: false,
+          duplicates: [{ value: "MF 007", count: 2, ids: ["s1", "s2"] }] }] }
+    : REPORT }));
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<DataCheck />); });
+  await act(async () => { $("[data-testid=integrity-look]").click(); });
+  expect($("[data-testid=integrity-summary]").textContent).toContain("1 of 2 rules are on");
+  const row = $("[data-testid=integrity-sales-sale_no]");
+  expect(row.textContent).toContain("MF 007 on 2 records");
+  expect(row.querySelector("a").getAttribute("href")).toBe("/sales/s1");
+  api.post.mockResolvedValue({ data: { result: {}, rules: [
+    { collection: "sales", field: "sale_no", rule: "A sales order number is used once", enforced: true, duplicates: [] }] } });
+  await act(async () => { $("[data-testid=integrity-recheck]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/admin/integrity/check", {}, { timeout: 300000 });
+  expect($("[data-testid=integrity-summary]").textContent).toContain("All 1 rules are on");
+});
