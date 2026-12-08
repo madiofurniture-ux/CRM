@@ -62,7 +62,14 @@ let webpackConfig = {
 
 // Unit tests (craco test) resolve the same "@/..." imports as the app.
 webpackConfig.jest = {
-  configure: { moduleNameMapper: { "^@/(.*)$": "<rootDir>/src/$1" } },
+  configure: {
+    moduleNameMapper: {
+      "^@/(.*)$": "<rootDir>/src/$1",
+      // react-router-dom 7 loads "react-router/dom", which exists only through package.json "exports"; CRA's Jest
+      // resolver ignores "exports" on Node 20 (CI), so whole suites failed to load. Point it at the CommonJS file.
+      "^react-router/dom$": "<rootDir>/node_modules/react-router/dist/development/dom-export.js",
+    },
+  },
 };
 
 webpackConfig.devServer = (devServerConfig) => {
