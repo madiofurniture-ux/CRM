@@ -39,6 +39,7 @@ from pymongo import ReturnDocument
 
 import tenancy
 import api_canonical
+import record_owners
 import api_hr
 import api_wallets
 import api_budget
@@ -771,6 +772,7 @@ async def create_user(payload: UserCreate, user: dict = Depends(require_admin)):
         await _check_role_assignment(payload.role_id, tenancy.tenant_of(user) or "__no_tenant__")
     elif payload.role != "admin" and not perm.ROLELESS_ACCESS:
         raise HTTPException(status_code=400, detail="Choose a Role for this person: without one they can sign in but open nothing.")
+    await _refuse_same_name(payload.name, tenancy.tenant_of(user) or DEFAULT_TENANT)
     doc = {
         "id": new_id(),
         "username": payload.username.lower().strip(),
@@ -807,6 +809,16 @@ async def create_user(payload: UserCreate, user: dict = Depends(require_admin)):
     return auth_mod.public_user(doc)
 
 
+async def _refuse_same_name(name, tid: str, except_id: str = "") -> None:
+    """Two accounts in one company can't share a name: records name their owner, and "own" scope matches it
+    (record_owners.py)."""
+    people = await db.users.find({"tenant_id": tid}, {"_id": 0, "id": 1, "name": 1}).to_list(2000)
+    if record_owners.same_name(name, people, except_id=except_id):
+        raise HTTPException(status_code=409, detail=(
+            f"Someone in your company is already called {' '.join(str(name or '').split())}. Add a surname or initial "
+            "so records and scope point at the right person."))
+
+
 async def _check_reports_to(user_id: str, manager_id: str, tid: str) -> None:
     """A reporting manager must be another user in the same tenant, and the
     chain must not loop back (A -> B -> A would leave a request unapprovable)."""
@@ -838,6 +850,8 @@ async def update_user(user_id: str, payload: UserUpdate, user: dict = Depends(re
         update["name"] = " ".join(str(update["name"]).split())
         if update["name"] == " ".join(str(existing.get("name") or "").split()):
             update.pop("name")
+        else:
+            await _refuse_same_name(update["name"], tid, except_id=user_id)
     if "all_divisions" in update and update["all_divisions"] != existing.get("all_divisions"):
         update["all_divisions_set_by"] = user.get("name", "")      # an undo of the one-time change leaves them be
     unset = {}
@@ -887,6 +901,14 @@ async def update_user(user_id: str, payload: UserUpdate, user: dict = Depends(re
         if "permission_set_ids" in update and update["permission_set_ids"] != (existing.get("permission_set_ids") or []):
             await _audit("user_permission_sets", user,
                          f"{existing.get('name')} -> {len(update['permission_set_ids'])} permission set(s)")
+        if update.get("name"):
+            # Their records go with them (record_owners.rename): owned by id, and by the old name on records saved
+            # before owner ids existed when nobody else had that name.
+            people = await db.users.find({"tenant_id": tid}, {"_id": 0, "id": 1, "name": 1}).to_list(2000)
+            sole = not record_owners.same_name(existing.get("name"), people, except_id=user_id)
+            moved = await record_owners.rename(db, tid, user_id, existing.get("name") or "", update["name"], sole=sole)
+            await _audit("user_renamed", user, f"{existing.get('name')} -> {update['name']}"
+                         + (f"; records moved: {sum(moved.values())}" if moved else ""))
         if update.get("active") is False:
             await _audit("user_deactivated", user, existing.get("name", ""))
         elif update.get("active") is True:
@@ -1553,6 +1575,20 @@ async def _memory_housekeeping(every: float = 60.0) -> None:
 _PRESET_ID: contextvars.ContextVar = contextvars.ContextVar("preset_record_id", default="")
 
 
+async def _company_people(user: dict) -> list:
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    return await db.users.find({"tenant_id": tid}, {"_id": 0, "id": 1, "name": 1}).to_list(2000)
+
+
+async def _stamp_owner_id(collection: str, doc: dict, user: dict, existing: dict | None = None) -> None:
+    """The owner's account id beside the owner's name (record_owners.py, docs/DATA_MODEL_FIXES.md "Owners are
+    accounts"). Server-owned: worked out from the name being saved."""
+    if collection in record_owners.OWNER_FIELDS:
+        name_f, id_f = record_owners.OWNER_FIELDS[collection]
+        if name_f in doc or existing is None or id_f in doc:
+            record_owners.stamp(collection, doc, await _company_people(user), user, existing)
+
+
 def make_crud(router: APIRouter, base: str, collection: str, create_model, out_model,
               after_write=None, module: str = None, owner_field: str = None, on_create=None,
               normalize=None, redact=None, mask=None, personal: bool = False,
@@ -1716,6 +1752,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
         await validate_stage(collection, doc, user)
         stamp_fy(doc, collection)
         stamp_closure(doc, collection)
+        await _stamp_owner_id(collection, doc, user)
         tenancy.stamp(doc, collection, user)
         try:
             await db[collection].insert_one(doc)
@@ -1772,6 +1809,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
         await validate_stage(collection, payload, user, existing)
         stamp_fy(payload, collection)
         stamp_closure(payload, collection, existing)
+        await _stamp_owner_id(collection, payload, user, existing)
         # Last-touched stamp (follow-up engine's "inactive for N days" and
         # Madi AI's recency questions read it). Server-owned, never client.
         payload["updated_at"] = now_iso()
@@ -4954,6 +4992,36 @@ async def _reserve_quote_no(no: str, user: dict) -> bool:
     return int((before or {}).get("seq") or 0) < p[1]
 
 
+async def _claim_series_no(collection: str, field: str, candidate: str, user: dict) -> str:
+    """Hand out a document number once (Salesforce Auto Number, docs/DATA_MODEL_FIXES.md "Numbers are handed out
+    once"). `candidate` is the next number the old "highest + 1" read of the company's records gives (INV/26-27/0042,
+    MF 118, PRJ-2612-007 …): its text before the trailing digits is the series, the digits its place in it. A
+    per-company counter for that series (`record_counters`, key "<collection>.<field>:<series>") is first raised to
+    the place the records already reached, so numbers typed, imported or given by older code are never handed out
+    again, then moved on with one atomic $inc. Two saves at the same moment, even on two server processes, get two
+    numbers. A save refused afterwards can leave a gap, as in Salesforce."""
+    m = re.search(r"(\d+)\s*$", str(candidate or ""))
+    if not m:
+        return candidate
+    series, width, top = candidate[:m.start()], len(m.group(1)), int(m.group(1)) - 1
+    counter = f"{collection}.{field}:{series}"
+
+    async def step(update: dict) -> dict:
+        for attempt in range(3):
+            try:
+                return await db.record_counters.find_one_and_update(
+                    tenancy.scope({"key": counter}, "record_counters", user), update, upsert=True,
+                    return_document=ReturnDocument.AFTER)
+            except DuplicateKeyError:                   # two first saves made the counter together: go again
+                if attempt == 2:
+                    raise
+        return {}
+
+    await step({"$max": {"seq": top}})
+    row = await step({"$inc": {"seq": 1}})
+    return f"{series}{int(row['seq']):0{width}d}"
+
+
 _QUOTE_LEAD_LOCKS: dict = {}
 _LEAD_MATCH_FIELDS = {"_id": 0, "id": 1, "customer_id": 1, "phone": 1, "division": 1, "divisions": 1, "stage": 1,
                       "created_at": 1, "date": 1, "name": 1}
@@ -6299,7 +6367,7 @@ async def normalize_purchase_order(doc: dict, existing: dict | None, user: dict)
         # Sequence is assigned here, not client-side: two people drafting a PO
         # at once must never be handed the same number.
         existing_pos = await db.purchase_orders.find(
-            tenancy.scope({}, "purchase_orders", user), {"po_no": 1, "_id": 0}).to_list(20000)
+            tenancy.scope({}, "purchase_orders", user), {"po_no": 1, "_id": 0}).to_list(None)
         typed = _typed_po_no(doc.get("po_no"), user)
         if typed:
             # An administrator entering an order that was raised outside the CRM keeps its own number (the paper
@@ -6308,7 +6376,7 @@ async def normalize_purchase_order(doc: dict, existing: dict | None, user: dict)
                 raise HTTPException(status_code=409, detail=f"Purchase order {typed} already exists.")
             doc["po_no"] = typed
         else:
-            doc["po_no"] = lc.next_po_no(existing_pos)
+            doc["po_no"] = await _claim_series_no("purchase_orders", "po_no", lc.next_po_no(existing_pos), user)
     else:
         doc.pop("po_no", None)  # a PO number is immutable once issued
 
@@ -8590,8 +8658,9 @@ async def normalize_manufacturer_order(doc: dict, existing: dict | None, user: d
         # Assigned here, not client-side: two people raising an order at once
         # must never be handed the same code. Same reason as PO numbering.
         current = await db.manufacturer_orders.find(
-            tenancy.scope({}, "manufacturer_orders", user), {"order_code": 1, "_id": 0}).to_list(5000)
-        doc["order_code"] = lc.next_manufacturer_order_no(current)
+            tenancy.scope({}, "manufacturer_orders", user), {"order_code": 1, "_id": 0}).to_list(None)
+        doc["order_code"] = await _claim_series_no("manufacturer_orders", "order_code",
+                                                   lc.next_manufacturer_order_no(current), user)
     else:
         doc.pop("order_code", None)  # immutable once raised
         doc.pop("rfq_id", None)      # set once, by the award that made it
@@ -10592,9 +10661,9 @@ async def _invoice_stock_warnings(lines: list, user: dict) -> list:
 async def _next_invoice_no(date_str: str, user: dict) -> str:
     office = await _get_settings(user)
     existing = await db.invoices.find(
-        tenancy.scope({}, "invoices", user), {"_id": 0, "invoice_no": 1}).to_list(20000)
-    return lc.next_invoice_no(existing, office.get("invoice_prefix") or "INV",
-                              fy_of(date_str or lc.today_iso()))
+        tenancy.scope({}, "invoices", user), {"_id": 0, "invoice_no": 1}).to_list(None)
+    return await _claim_series_no("invoices", "invoice_no", lc.next_invoice_no(
+        existing, office.get("invoice_prefix") or "INV", fy_of(date_str or lc.today_iso())), user)
 
 
 # What an issued tax invoice keeps (docs/CREDIT_NOTES.md "An issued invoice is locked"): its number, date, buyer, GST
@@ -10651,7 +10720,7 @@ async def normalize_invoice(doc: dict, existing: dict | None, user: dict) -> Non
             doc.pop(f, None)
     no = str(doc.get("invoice_no") or "").strip()
     if existing is None and not no:
-        doc["invoice_no"] = await _next_invoice_no(doc.get("date"), user)
+        doc.pop("invoice_no", None)       # given at the end, once every check has passed (no gap from a refused save)
     elif "invoice_no" in doc:
         if not no:
             doc.pop("invoice_no")  # a blank on edit keeps the existing number
@@ -10684,6 +10753,8 @@ async def normalize_invoice(doc: dict, existing: dict | None, user: dict) -> Non
     total = doc.get("total", prev.get("total"))
     doc.update(lc.invoice_payment_state(total, prev.get("paid", 0), doc.get("status", prev.get("status")),
                                         prev.get("credited")))
+    if existing is None and not doc.get("invoice_no"):
+        doc["invoice_no"] = await _next_invoice_no(doc.get("date"), user)
 
 
 async def _sync_invoices(user: dict, *, invoice_id: str = "", sale_id: str = "",
@@ -10925,9 +10996,10 @@ async def create_delivery_challan(body: dict, user: dict = Depends(get_current_u
         date = _dc_date(body.get("date"))
         office = await _get_settings(user)
         existing = await db.delivery_challans.find(tenancy.scope({}, "delivery_challans", user),
-                                                   {"_id": 0, "dc_no": 1}).to_list(50000)
+                                                   {"_id": 0, "dc_no": 1}).to_list(None)
         doc = {"id": new_id(), "created_at": now_iso(), "updated_at": now_iso(),
-               "dc_no": dcx.next_dc_no(existing, office.get("dc_prefix") or "DC", fy_of(date)), "date": date,
+               "dc_no": await _claim_series_no("delivery_challans", "dc_no", dcx.next_dc_no(
+                   existing, office.get("dc_prefix") or "DC", fy_of(date)), user), "date": date,
                "fy": fy_of(date), "status": "Draft", "sale_id": sale["id"], "sale_no": sale.get("sale_no", ""),
                "quote_id": sale.get("quote_id", ""), "quote_ref": sale.get("quote_ref", ""),
                "customer_id": sale.get("customer_id", ""), "project_id": sale.get("project_id", ""),
@@ -11319,9 +11391,10 @@ async def create_credit_note(invoice_id: str, body: CreditNoteIn, user: dict = D
         if date_s < str(inv.get("date") or ""):
             raise HTTPException(status_code=400, detail="A credit note can't be dated before its invoice.")
         everyone = await db.credit_notes.find(tenancy.scope({}, "credit_notes", user),
-                                              {"_id": 0, "credit_note_no": 1}).to_list(20000)
+                                              {"_id": 0, "credit_note_no": 1}).to_list(None)
         note = {"id": new_id(), "created_at": now_iso(), "date": date_s, "fy": fy_of(date_s),
-                "credit_note_no": credit_notes.next_no(everyone, fy_of(date_s)), "status": "Issued",
+                "credit_note_no": await _claim_series_no("credit_notes", "credit_note_no",
+                                                          credit_notes.next_no(everyone, fy_of(date_s)), user), "status": "Issued",
                 "invoice_id": inv["id"], "invoice_no": inv.get("invoice_no", ""), "invoice_date": inv.get("date", ""),
                 **{k: inv.get(k, "") for k in ("sale_id", "project_id", "quote_id", "customer", "customer_id", "phone",
                                                "gstin", "billing_address", "place_of_supply", "division")},
@@ -16819,8 +16892,8 @@ async def create_project(data: ProjectCreate, user=Depends(get_current_user)):
         doc["milestones"] = ops.division_milestones(doc["division"])
     if not doc.get("project_no"):
         existing_nos = await db.projects.find(
-            tenancy.scope({}, "projects", user), {"project_no": 1, "_id": 0}).to_list(5000)
-        doc["project_no"] = lc.next_project_no(existing_nos)
+            tenancy.scope({}, "projects", user), {"project_no": 1, "_id": 0}).to_list(None)
+        doc["project_no"] = await _claim_series_no("projects", "project_no", lc.next_project_no(existing_nos), user)
     if await db.projects.find_one(tenancy.scope({"project_no": doc["project_no"]}, "projects", user), {"_id": 1}):
         # A double click or a retry must not make a second project with the same number.
         raise HTTPException(status_code=409, detail=f"Project number {doc['project_no']} already exists")
@@ -17311,10 +17384,10 @@ async def create_service_ticket(payload: ServiceTicketCreate, user: dict = Depen
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     existing = await db.service_tickets.find(tenancy.scope({}, "service_tickets", user),
-                                             {"_id": 0, "ticket_no": 1}).to_list(10000)
+                                             {"_id": 0, "ticket_no": 1}).to_list(None)
     now = now_iso()
     doc.update({
-        "id": new_id(), "ticket_no": ops.next_ticket_no(existing),
+        "id": new_id(), "ticket_no": await _claim_series_no("service_tickets", "ticket_no", ops.next_ticket_no(existing), user),
         "created_at": now, "updated_at": now, "created_by": user.get("name", ""),
         # Denormalised from the project so lists/search/WhatsApp never need a join.
         "project_no": project.get("project_no", ""), "customer": project.get("customer", ""),
@@ -22437,12 +22510,12 @@ async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict
     await _resolve_behaviors(lines, quote.get("division") or "", user)     # each order line knows its type
 
     existing_sales = await db.sales.find(
-        tenancy.scope({}, "sales", user), {"sale_no": 1, "_id": 0}).to_list(5000)
+        tenancy.scope({}, "sales", user), {"sale_no": 1, "_id": 0}).to_list(None)
     value = lc.money(quote.get("grand_total") or quote.get("value"))
     architect = await _deal_architect(quote, user)
     sale = {
         "id": new_id(), "created_at": now_iso(),
-        "sale_no": lc.next_sale_no(existing_sales), "date": lc.today_iso(),
+        "sale_no": await _claim_series_no("sales", "sale_no", lc.next_sale_no(existing_sales), user), "date": lc.today_iso(),
         "customer": quote.get("customer", ""), "phone": quote.get("phone", ""),
         "division": quote.get("division", "Furniture"),
         "quote_ref": quote.get("quote_no", ""), "quote_id": quote_id,
@@ -22509,10 +22582,10 @@ async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict
         return sale, project
 
     existing_projects = await db.projects.find(
-        tenancy.scope({}, "projects", user), {"project_no": 1, "_id": 0}).to_list(5000)
+        tenancy.scope({}, "projects", user), {"project_no": 1, "_id": 0}).to_list(None)
     project = {
         "id": new_id(), "created_at": now_iso(),
-        "project_no": lc.next_project_no(existing_projects),
+        "project_no": await _claim_series_no("projects", "project_no", lc.next_project_no(existing_projects), user),
         "customer": quote.get("customer", ""), "phone": quote.get("phone", ""),
         "division": quote.get("division", "Furniture"), "value": value, "paid": 0,
         "tax_total": sale["tax_total"],
@@ -22878,6 +22951,15 @@ async def create_payment(payload: PaymentCreate, user: dict = Depends(get_curren
         again = await db.payments.find_one(tenancy.scope({"request_id": doc["request_id"]}, "payments", user), {"_id": 0})
         if again:
             return again
+    return await _record_receipt(doc, user, bank=True)
+
+
+async def _record_receipt(doc: dict, user: dict, *, bank: bool) -> dict:
+    """Save one row of the customer-receipt ledger (`payments`) and roll it into the order and invoice it is against.
+    Every screen that takes a customer's money comes through here (Record payment, and Payments & Tax Invoices'
+    split receipts, docs/DATA_MODEL_FIXES.md "One ledger for customer money"), so order paid / balance, invoice
+    balances, reminders, project payment status and P&L all read the same rows. `bank` False: the caller has already
+    put the money in a wallet (or chose not to), so no Cashbook entry is made here."""
     doc["id"] = new_id()
     doc["created_at"] = now_iso()
     if not doc.get("date"):
@@ -22888,7 +22970,12 @@ async def create_payment(payload: PaymentCreate, user: dict = Depends(get_curren
     if doc.get("against_sale_id") and doc.get("direction") == "Refund":
         doc["sale_paid_applied"] = True       # this refund takes its amount off the order (_sale_paid_effect)
     await _link("payments", doc, user)
-    book = await _wallet_for_receipt(doc, user)
+    if bank:
+        book = await _wallet_for_receipt(doc, user)
+    else:
+        book = None
+        doc.pop("wallet_id", None)
+        doc["cashbook_entry_id"] = ""
     stamp_fy(doc, "payments")
     tenancy.stamp(doc, "payments", user)
     await db.payments.insert_one(doc)
@@ -23006,6 +23093,9 @@ async def create_split_payment(payload: SplitPaymentCreate, user: dict = Depends
     doc["total_collected"] = round(bt_total + other_amount, 2)
     if doc["total_collected"] <= 0:
         raise HTTPException(status_code=400, detail="A payment must be for more than zero.")
+    # Checked before anything is saved: the ledger rows this receipt becomes must link up (a project, order or customer
+    # that no longer exists is refused here, not after the money is half recorded).
+    await _link("payments", {**(await _split_target(doc, user)), "amount": doc["total_collected"]}, user)
     tenancy.stamp(doc, "finance_payments", user)
     await db.finance_payments.insert_one(dict(doc))
     doc.pop("_id", None)
@@ -23015,6 +23105,7 @@ async def create_split_payment(payload: SplitPaymentCreate, user: dict = Depends
     # touching any project float. Reuses cashbook_top_up's exact CASH_IN +
     # atomic $inc pattern so the two crediting paths can never drift.
     wallet_id = other.get("wallet_id") if other else None
+    other_entry_id = ""
     if other_amount > 0 and wallet_id:
         owned = tenancy.scope({"id": wallet_id}, "cashbooks", user)
         book = await db.cashbooks.find_one(owned, {"_id": 0})
@@ -23028,7 +23119,62 @@ async def create_split_payment(payload: SplitPaymentCreate, user: dict = Depends
             tenancy.stamp(entry, "cashbook_entries", user)
             await db.cashbook_entries.insert_one(dict(entry))
             await db.cashbooks.update_one(owned, {"$inc": {"current_balance": other_amount}})
+            other_entry_id = entry["id"]
+    doc["ledger_payment_ids"] = await _split_to_ledger(doc, user, other_entry_id=other_entry_id)
     return doc
+
+
+async def _split_target(split: dict, user: dict) -> dict:
+    """Who a split receipt is from and what it pays: its order (`deal_id` when it names one, else its project's
+    order), project and customer, as ledger fields."""
+    sale = None
+    if split.get("deal_id"):
+        sale = await db.sales.find_one(tenancy.scope({"id": split["deal_id"]}, "sales", user), {"_id": 0})
+    project = None
+    if split.get("project_id"):
+        project = await db.projects.find_one(tenancy.scope({"id": split["project_id"]}, "projects", user), {"_id": 0})
+    if not sale and project and project.get("sale_id"):
+        sale = await db.sales.find_one(tenancy.scope({"id": project["sale_id"]}, "sales", user), {"_id": 0})
+    src = sale or project or {}
+    return {"against_sale_id": (sale or {}).get("id", ""),
+            "project_id": (project or {}).get("id", "") or (sale or {}).get("project_id", ""),
+            "customer_id": split.get("customer_id") or src.get("customer_id", ""),
+            "phone": src.get("phone", ""), "division": src.get("division") or "Furniture"}
+
+
+async def _split_to_ledger(split: dict, user: dict, *, other_entry_id: str = "") -> list:
+    """A split receipt from Payments & Tax Invoices goes into the customer-receipt ledger (`payments`) as one row per
+    leg, the bank transfer (mode Bank, GST included) and the Other / Direct Settlement part (mode Other), each carrying
+    `finance_payment_id`. Order paid / balance, invoices, reminders, project payment status and P&L then count it,
+    exactly like Record payment (docs/DATA_MODEL_FIXES.md "One ledger for customer money"). The Other leg is linked
+    to the wallet entry the split already made, never banked a second time."""
+    target = await _split_target(split, user)
+    legs = []
+    bt = split.get("bank_transfer_component") or {}
+    if lc.money(bt.get("total_bt_amount")) > 0:
+        ref = str(bt.get("utr_reference") or "").strip()
+        legs.append(({"amount": lc.money(bt.get("total_bt_amount")), "mode": "Bank",
+                      "remarks": f"Bank transfer{' · UTR ' + ref if ref else ''} (Payments & Tax Invoices)"}, ""))
+    other = split.get("other_component") or {}
+    if lc.money(other.get("other_amount")) > 0:
+        legs.append(({"amount": lc.money(other.get("other_amount")), "mode": "Other",
+                      "remarks": "Direct settlement (Payments & Tax Invoices)"}, other_entry_id))
+    ids = []
+    for fields, entry_id in legs:
+        row = {**target, **fields, "date": str(split.get("receipt_date") or "")[:10] or lc.today_iso(),
+               "direction": "In", "kind": "Part", "received_by": user.get("name", ""),
+               "finance_payment_id": split.get("id", "")}
+        saved = await _record_receipt(row, user, bank=False)
+        if entry_id:
+            await db.payments.update_one(tenancy.scope({"id": saved["id"]}, "payments", user),
+                                         {"$set": {"cashbook_entry_id": entry_id}})
+            await db.cashbook_entries.update_one(tenancy.scope({"id": entry_id}, "cashbook_entries", user),
+                                                 {"$set": {"customer_payment_id": saved["id"]}})
+        ids.append(saved["id"])
+    if ids:
+        await db.finance_payments.update_one(tenancy.scope({"id": split.get("id", "")}, "finance_payments", user),
+                                             {"$set": {"ledger_payment_ids": ids}})
+    return ids
 
 
 @api.get("/finance/payments")
@@ -23050,6 +23196,89 @@ async def list_split_payments(mask_other: bool = True, user: dict = Depends(get_
     if mask_other:
         rows = [mask_settlement(r) for r in rows]
     return rows
+
+
+# Split receipts saved before they reached the ledger (docs/DATA_MODEL_FIXES.md "One ledger for customer money"):
+# an administrator previews them, ticks the ones not already recorded through Record payment, and adds them. Undo takes
+# the added rows out again.
+_SPLIT_NOT_IN_LEDGER = {"$or": [{"ledger_payment_ids": {"$exists": False}}, {"ledger_payment_ids": None},
+                                {"ledger_payment_ids": {"$size": 0}}]}
+
+
+async def _split_rows_waiting(user: dict) -> list:
+    rows = await db.finance_payments.find(tenancy.scope(dict(_SPLIT_NOT_IN_LEDGER), "finance_payments", user), {"_id": 0}).sort(lc.list_order("finance_payments")).to_list(None)
+    out = []
+    for r in rows:
+        r = normalize_settlement(r)
+        target = await _split_target(r, user)
+        bt = lc.money((r.get("bank_transfer_component") or {}).get("total_bt_amount"))
+        other = lc.money((r.get("other_component") or {}).get("other_amount"))
+        total = round(bt + other, 2)
+        day = lc.parse_date(str(r.get("receipt_date") or "")[:10])
+        # Already in the ledger by hand? A Record-payment row for the same order / project and one of these amounts,
+        # within a week of the receipt date.
+        maybe = False
+        link = ({"against_sale_id": target["against_sale_id"]} if target["against_sale_id"]
+                else {"project_id": target["project_id"]} if target["project_id"] else None)
+        if link and day:
+            near = await db.payments.find(tenancy.scope({**link, "finance_payment_id": {"$in": [None, ""]},
+                                                         "amount": {"$in": [a for a in (bt, other, total) if a > 0]}},
+                                                        "payments", user), {"_id": 0, "date": 1}).to_list(50)
+            maybe = any(abs(((lc.parse_date(str(p.get("date") or "")[:10]) or day) - day).days) <= 7 for p in near)
+        sale_no = ""
+        if target["against_sale_id"]:
+            sale_no = ((await db.sales.find_one(tenancy.scope({"id": target["against_sale_id"]}, "sales", user),
+                                                {"_id": 0, "sale_no": 1})) or {}).get("sale_no", "")
+        out.append({"id": r["id"], "date": r.get("receipt_date", ""), "project_id": target["project_id"],
+                    "sale_id": target["against_sale_id"], "sale_no": sale_no, "bank": bt, "other": other,
+                    "total": total, "may_be_recorded": maybe})
+    return out
+
+
+@api.get("/admin/finance-payments/ledger")
+async def split_ledger_preview(user: dict = Depends(require_admin)):
+    """Split receipts not yet in the customer-receipt ledger; `may_be_recorded` marks one that looks already entered
+    through Record payment (leave it unticked, or it is counted twice)."""
+    rows = await _split_rows_waiting(user)
+    return {"rows": rows, "count": len(rows), "total": round(sum(r["total"] for r in rows), 2)}
+
+
+@api.post("/admin/finance-payments/ledger")
+async def split_ledger_apply(body: dict, user: dict = Depends(require_admin)):
+    """Add the ticked split receipts (`ids`) to the ledger, one row per leg, exactly as a new one is."""
+    wanted = {str(i) for i in (body or {}).get("ids") or [] if i}
+    added = []
+    for r in await db.finance_payments.find(tenancy.scope({"id": {"$in": list(wanted)}, **_SPLIT_NOT_IN_LEDGER},
+                                                          "finance_payments", user), {"_id": 0}).to_list(None):
+        entry = await db.cashbook_entries.find_one(tenancy.scope({"finance_payment_id": r["id"]}, "cashbook_entries",
+                                                                 user), {"_id": 0, "id": 1})
+        ids = await _split_to_ledger(normalize_settlement(r), user, other_entry_id=(entry or {}).get("id", ""))
+        added.append({"id": r["id"], "payments": ids})
+    await _audit("finance.split_to_ledger", user, f"{len(added)} split receipt(s) added to the receipt ledger")
+    return {"added": added}
+
+
+@api.post("/admin/finance-payments/ledger/undo")
+async def split_ledger_undo(body: dict, user: dict = Depends(require_admin)):
+    """Take the ledger rows made for these split receipts (`ids`) out again: the order's paid and invoices follow."""
+    wanted = [str(i) for i in (body or {}).get("ids") or [] if i]
+    removed = 0
+    async for p in db.payments.find(tenancy.scope({"finance_payment_id": {"$in": wanted}}, "payments", user),
+                                    {"_id": 0}):
+        res = await db.payments.delete_one(tenancy.scope({"id": p["id"]}, "payments", user))
+        if not res.deleted_count:
+            continue
+        removed += 1
+        if p.get("cashbook_entry_id"):
+            await db.cashbook_entries.update_one(tenancy.scope({"id": p["cashbook_entry_id"]}, "cashbook_entries", user),
+                                                 {"$set": {"customer_payment_id": ""}})
+        if p.get("against_sale_id"):
+            await _sale_paid_adjust(p["against_sale_id"], -_sale_paid_effect(p), user)
+            await _sync_invoices(user, sale_id=p["against_sale_id"])
+    await db.finance_payments.update_many(tenancy.scope({"id": {"$in": wanted}}, "finance_payments", user),
+                                          {"$set": {"ledger_payment_ids": []}})
+    await _audit("finance.split_to_ledger_undone", user, f"{removed} ledger row(s) taken out")
+    return {"removed": removed}
 
 
 @api.post("/finance/set-privacy-pin")
@@ -24121,10 +24350,10 @@ async def start_project(lead_id: str, user: dict = Depends(get_current_user)):
     if existing:
         return existing
     existing_projects = await db.projects.find(
-        tenancy.scope({}, "projects", user), {"project_no": 1, "_id": 0}).to_list(5000)
+        tenancy.scope({}, "projects", user), {"project_no": 1, "_id": 0}).to_list(None)
     project = {
         "id": new_id(), "created_at": now_iso(),
-        "project_no": lc.next_project_no(existing_projects),
+        "project_no": await _claim_series_no("projects", "project_no", lc.next_project_no(existing_projects), user),
         "customer": lead.get("name", ""), "phone": lead.get("phone", ""),
         "division": (lead.get("division") or "Furniture"), "value": 0, "paid": 0,
         "stage": "Survey", "site_address": "", "assigned_engineer": "",
@@ -28293,7 +28522,8 @@ async def _project_for_sale(sale: dict, user: dict, numbers: list, stage: str) -
     customer and architect. `numbers` holds the company's project numbers (appended to)."""
     value = lc.money(sale.get("value"))
     project = {
-        "id": new_id(), "created_at": now_iso(), "project_no": lc.next_project_no(numbers),
+        "id": new_id(), "created_at": now_iso(),
+        "project_no": await _claim_series_no("projects", "project_no", lc.next_project_no(numbers), user),
         "customer": sale.get("customer", ""), "phone": sale.get("phone", ""),
         "division": sale.get("division") or "Furniture", "value": value, "paid": lc.money(sale.get("paid")),
         "tax_total": lc.money(sale.get("tax_total")),
@@ -29054,6 +29284,29 @@ async def grant_sales_walkin_edit() -> dict:
         tenant_cache.drop(tid, "roles")
         out[tid] = granted
     return out
+
+
+async def fill_owner_ids() -> dict:
+    """Every company's records get their owner's account id where the owner name belongs to one account
+    (record_owners.fill_ids; only empty ids are filled). Runs in the background at each start-up, so records saved by
+    routes that only write the name (conversions, imports) catch up."""
+    out = {}
+    tids = sorted({u.get("tenant_id") async for u in db.users.find({}, {"_id": 0, "tenant_id": 1}) if u.get("tenant_id")})  # tenant-safe: ids only
+    for tid in tids:
+        people = await db.users.find({"tenant_id": tid}, {"_id": 0, "id": 1, "name": 1}).to_list(2000)
+        done = await record_owners.fill_ids(db, tid, people)
+        if done:
+            out[tid] = done
+    return out
+
+
+async def _fill_owner_ids_later() -> None:
+    try:
+        done = await fill_owner_ids()
+        if done:
+            logger.info("Owner ids filled: %s", done)
+    except Exception as e:  # never take the server down over this
+        logger.warning(f"Owner ids not filled: {e}")
 
 
 ALL_DIVISIONS_RUN = "all-divisions-1"
@@ -31768,7 +32021,24 @@ INTEGRITY_INDEXES = (
     # Hybrid fulfilment (docs/HYBRID_FULFILMENT.md): a claim raises one PO; one open "raise POs" event per order.
     ("purchase_orders", "auto_key", "One claim of order lines makes one vendor PO"),
     ("fulfilment_outbox", "open_key", "One open \"raise vendor POs\" event per order"),
+    # Document numbers are handed out once (_claim_series_no, docs/DATA_MODEL_FIXES.md). A tax invoice number is
+    # unique among the CRM's own invoices; each Tally voucher keeps its own (the key includes tally_guid, which CRM
+    # invoices never carry).
+    ("invoices", "invoice_no", "A tax invoice number is used once", ("tally_guid",)),
+    ("credit_notes", "credit_note_no", "A credit note number is used once"),
+    ("sales", "sale_no", "A sales order number is used once"),
+    ("projects", "project_no", "A project number is used once"),
+    ("purchase_orders", "po_no", "A purchase order number is used once"),
+    ("manufacturer_orders", "order_code", "A vendor order number is used once"),
+    ("delivery_challans", "dc_no", "A delivery challan number is used once"),
+    ("service_tickets", "ticket_no", "A service ticket number is used once"),
 )
+
+
+def _integrity_rule(rule: tuple) -> tuple:
+    """(collection, field, label, extra key fields) for an INTEGRITY_INDEXES entry (extra is optional)."""
+    coll, field, label, *rest = rule
+    return coll, field, label, tuple(rest[0]) if rest else ()
 
 
 def _integrity_index_name(field: str) -> str:
@@ -31778,10 +32048,10 @@ def _integrity_index_name(field: str) -> str:
 async def ensure_integrity_indexes() -> dict:
     """Make each INTEGRITY_INDEXES index; {collection.field: "ok" | the database's reason}."""
     out = {}
-    for coll, field, _label in INTEGRITY_INDEXES:
+    for coll, field, _label, extra in map(_integrity_rule, INTEGRITY_INDEXES):
         try:
             await db[coll].create_index(
-                [("tenant_id", 1), (field, 1)], unique=True, name=_integrity_index_name(field),
+                [("tenant_id", 1), (field, 1), *[(f, 1) for f in extra]], unique=True, name=_integrity_index_name(field),
                 partialFilterExpression={field: {"$type": "string", "$gt": ""}})
             out[f"{coll}.{field}"] = "ok"
         except Exception as e:             # duplicates already stored, or a database that is away
@@ -31797,19 +32067,21 @@ async def admin_integrity(user: dict = Depends(require_admin)):
     then "Check again" builds the index."""
     names = set()
     rows = []
-    for coll, field, label in INTEGRITY_INDEXES:
+    for coll, field, label, extra in map(_integrity_rule, INTEGRITY_INDEXES):
         try:
             names = {ix.get("name") for ix in await db[coll].list_indexes().to_list(100)}
         except Exception:
             names = set()
+        group = {"v": f"${field}", **{f: f"${f}" for f in extra}} if extra else f"${field}"
         dupes = await db[coll].aggregate([
             {"$match": tenancy.scope({field: {"$type": "string", "$gt": ""}}, coll, user)},
-            {"$group": {"_id": f"${field}", "n": {"$sum": 1}, "ids": {"$push": "$id"}}},
+            {"$group": {"_id": group, "n": {"$sum": 1}, "ids": {"$push": "$id"}}},
             {"$match": {"n": {"$gt": 1}}}, {"$limit": 50},
         ]).to_list(50)
         rows.append({"collection": coll, "field": field, "rule": label,
                      "enforced": _integrity_index_name(field) in names,
-                     "duplicates": [{"value": d["_id"], "count": d["n"], "ids": d["ids"][:10]} for d in dupes]})
+                     "duplicates": [{"value": d["_id"]["v"] if extra else d["_id"], "count": d["n"],
+                                     "ids": d["ids"][:10]} for d in dupes]})
     return {"rules": rows}
 
 
@@ -32111,6 +32383,8 @@ async def startup():
         await seed_partner_analytics_set()
     except Exception as e:  # never take the server down over this
         logger.warning(f"Partner analytics permission set not made: {e}")
+    if "pytest" not in sys.modules:
+        asyncio.create_task(_fill_owner_ids_later())
 
     if "pytest" not in sys.modules:
         # Contacts on every record: existing leads / quotations / orders / projects linked once (in the background).
