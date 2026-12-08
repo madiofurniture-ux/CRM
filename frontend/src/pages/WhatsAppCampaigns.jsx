@@ -12,7 +12,7 @@ import { useTenantConfig } from "@/context/TenantConfigContext";
 import useWorkflow from "@/hooks/useWorkflow";
 import usePicklists from "@/hooks/usePicklists";
 import { toast } from "sonner";
-import { Megaphone, RefreshCw, Plus, Trash2, Ban, Repeat, Bot, FileText, UserX } from "lucide-react";
+import { Megaphone, RefreshCw, Plus, Trash2, Ban, Repeat, Bot, FileText, UserX, UserPlus } from "lucide-react";
 
 // WhatsApp campaigns (docs/WHATSAPP.md "Templates, broadcasts and auto-replies"): Meta-approved template messages,
 // broadcasts to a list of leads / customers / chats with delivery and read figures, auto-replies, and the opt-out list.
@@ -21,6 +21,7 @@ const TABS = [
   { id: "broadcasts", label: "Broadcasts", icon: Megaphone },
   { id: "templates", label: "Templates", icon: FileText },
   { id: "auto", label: "Auto-replies", icon: Bot },
+  { id: "leads", label: "Leads from WhatsApp", icon: UserPlus },
   { id: "optouts", label: "Opted out", icon: UserX },
 ];
 
@@ -101,6 +102,7 @@ export default function WhatsAppCampaigns() {
         {tab === "broadcasts" && <Broadcasts templates={tplData?.templates || []} sources={tplData?.sources || {}} canEdit={canEdit} />}
         {tab === "templates" && <Templates data={tplData} reload={loadTemplates} setData={setTplData} isAdmin={isAdmin} />}
         {tab === "auto" && <AutoReplies isAdmin={isAdmin} />}
+        {tab === "leads" && <LeadCapture isAdmin={isAdmin} />}
         {tab === "optouts" && <OptOuts canEdit={canEdit} />}
       </div>
     </>
@@ -603,6 +605,80 @@ function AutoReplies({ isAdmin }) {
 }
 
 // ───────────────────────────── Opt-outs ─────────────────────────────
+
+// ───────────────────────────── Leads from WhatsApp ─────────────────────────────
+
+/** Salesforce web-to-lead for WhatsApp: every new chat, the lead tag, or a contact card a staff member shares with the
+ * business number becomes a lead (source WhatsApp). Settings key whatsapp_lead_capture; admin only. */
+function LeadCapture({ isAdmin }) {
+  const { divisions } = useTenantConfig();
+  const [s, setS] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api.get("/whatsapp/lead-capture", { skipCache: true }).then(({ data }) => setS(data)).catch((e) => toast.error(err(e, "Could not load the settings")));
+  }, []);
+  if (!s) return <p className="text-sm">Loading…</p>;
+  const ro = !isAdmin;
+  const set = (k, v) => setS((x) => ({ ...x, [k]: v }));
+  const setRow = (i, patch) => set("forwarders", s.forwarders.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const save = async () => {
+    setBusy(true);
+    try { const { data } = await api.put("/whatsapp/lead-capture", s); setS(data); toast.success("Saved"); }
+    catch (e) { toast.error(err(e, "Could not save")); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="space-y-4 max-w-3xl" data-testid="wa-lead-capture">
+      <p className="text-sm text-[var(--color-text-muted)]">
+        People who message the business number can become leads on their own (source <b>WhatsApp</b>). A number that is
+        already a customer or has an open lead is never made twice: the chat joins what is there.
+      </p>
+      <div className="rounded border border-[var(--color-border)] p-3 space-y-2">
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-1" disabled={ro} checked={s.new_chats} onChange={(e) => set("new_chats", e.target.checked)} data-testid="wa-lead-new-chats" />
+          <span><b>Every new chat becomes a lead.</b> The first message from a number the CRM doesn't know makes a lead.</span>
+        </label>
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span><b>Tag that makes a lead:</b> #</span>
+          <input className={`${input} w-32`} disabled={ro} aria-label="Lead tag" value={s.tag} onChange={(e) => set("tag", e.target.value)} placeholder="lead" />
+          <span className="text-xs text-[var(--color-text-muted)]">Put it on a chat in the Inbox, or let an auto-reply add it (e.g. when someone asks "price"). Empty = off.</span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div><label className={label} htmlFor="lc-div">Division for these leads</label>
+            <select id="lc-div" className={input} disabled={ro} value={s.division} onChange={(e) => set("division", e.target.value)}>
+              <option value="">Leave blank</option>
+              {divisions.map((d) => <option key={d.id} value={d.slug}>{d.slug}</option>)}
+            </select></div>
+          <div><span className={label}>Hand them to</span>
+            {ro ? <div className="text-sm">{s.assign_to || "—"}</div> : <StaffPicker value={s.assign_to} onChange={(v) => set("assign_to", v)} placeholder="Whoever the chat is with" />}</div>
+        </div>
+      </div>
+
+      <div className="rounded border border-[var(--color-border)] p-3 space-y-2">
+        <div className="text-sm font-semibold">Staff who share contacts</div>
+        <p className="text-xs text-[var(--color-text-muted)]">
+          For people who wrote to a staff member's own WhatsApp: open the chat, tap their name → <b>Share contact</b>, and
+          send it to the business number. Each number on the card becomes a lead handled by that staff member, and the CRM
+          replies with what it did. (Forwarding a message doesn't work: WhatsApp doesn't say who first wrote it.)
+        </p>
+        {s.forwarders.map((r, i) => (
+          <div key={i} className="grid grid-cols-[1fr_1fr_auto] gap-2 items-center">
+            {ro ? <div className="text-sm">{r.name}</div> : <StaffPicker value={r.name} onChange={(v) => setRow(i, { name: v })} placeholder="Staff member" />}
+            <input className={input} disabled={ro} aria-label="Their WhatsApp number" value={r.phone} onChange={(e) => setRow(i, { phone: e.target.value })} placeholder="98480 12345" />
+            {!ro && <button type="button" aria-label="Remove" className="p-1 text-[var(--color-danger)]" onClick={() => set("forwarders", s.forwarders.filter((_, j) => j !== i))}><Trash2 size={15} /></button>}
+          </div>
+        ))}
+        {!ro && <Button variant="secondary" size="sm" icon={Plus} onClick={() => set("forwarders", [...s.forwarders, { name: "", phone: "" }])}>Add a staff number</Button>}
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" disabled={ro} checked={s.confirm_to_staff} onChange={(e) => set("confirm_to_staff", e.target.checked)} />
+          Reply to the staff member with what was added
+        </label>
+      </div>
+      {!ro ? <Button loading={busy} onClick={save} data-testid="wa-lead-save">Save</Button>
+        : <p className="text-xs text-[var(--color-text-muted)]">Only an administrator can change these.</p>}
+    </div>
+  );
+}
 
 function OptOuts({ canEdit }) {
   const [rows, setRows] = useState(null);

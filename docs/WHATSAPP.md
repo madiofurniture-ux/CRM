@@ -304,6 +304,27 @@ The AiSensy-style tools, built straight on Meta's Cloud API (no BSP; owner decis
 - **Click-to-WhatsApp ads**: a message's `referral` is kept; the conversation, its new walk-in and any lead made from
   it carry `ad_source` and the ad's name in remarks.
 
+## Leads from WhatsApp
+
+Salesforce web-to-lead, for WhatsApp (`backend/wa_lead_capture.py`, "WhatsApp → leads" block of `server.py`, Campaigns →
+Leads from WhatsApp; settings `whatsapp_lead_capture`, `GET|PUT /whatsapp/lead-capture`, admin saves). Every lead made
+this way has source WhatsApp and a `log` entry (kind `whatsapp`) saying how it was made, so it shows on the timeline.
+A number that already has an open lead never gets a second one (the chat joins it; a customer's chat is not a new lead).
+
+- **Every new chat becomes a lead** (`new_chats`, off by default): the first message from an unknown number (a new
+  walk-in) makes the lead through the same path as Make lead (`_wa_conversation_lead`).
+- **Tag a chat** (`tag`, default `lead`, any case): putting the tag on a conversation in the Inbox, or an auto-reply
+  rule that tags it, makes the lead once (`_wa_lead_from_tag`; needs the leads create grant, else silently skipped).
+- **Staff share a contact card** (`forwarders`: name + number): a staff member chatting on their own phone shares the
+  customer's contact card (Share contact) with the business number; each number on the card becomes a lead (or a note
+  on their open lead) handed to that staff member, and they get a reply listing what happened (`confirm_to_staff`).
+  The staff member's own chat never becomes a lead. Cards from other numbers are just messages.
+
+Forwarding a customer's *message* does not work: WhatsApp drops the original sender's number from a forwarded message,
+so the Cloud API only sees the staff member. All of this needs the number on the Cloud API; a number used only in the
+WhatsApp Business app must be brought onto the Cloud API first (Meta "coexistence" keeps the app working beside it).
+Optional settings: `division` and `assign_to` fill a new lead that has none.
+
 ## What's not built yet
 
 A per-number token for a second company on its own Meta business account, templates with a picture / document

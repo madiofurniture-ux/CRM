@@ -71,6 +71,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   need `WHATSAPP_WABA_ID`), Inbox Template button + 24 h window + tags + STOP; broadcasts (`whatsapp_broadcasts` +
   `_recipients`, sent by the dispatch loop, delivered / read / replied, send again to who didn't read); opt-outs
   (`whatsapp_optouts`, STOP / START); auto-replies (settings `whatsapp_auto_replies`); click-to-WhatsApp ad `ad_source`.
+  Leads from WhatsApp (`docs/WHATSAPP.md` "Leads from WhatsApp", `backend/wa_lead_capture.py`, settings `whatsapp_lead_capture`):
+  every new chat, the `#lead` tag, or a staff member's shared contact card (forwarded messages lose the number) makes a
+  source-WhatsApp lead, deduped against open leads by phone, logged on the lead.
 - Activity timeline (`docs/ACTIVITY_TIMELINE.md`): one `ActivityTimeline` on leads, quotations (Activity tab) and projects:
   notes (`log`), remarks, stage changes, calls, tasks (open ones under "Upcoming & overdue") and WhatsApp, from
   `GET /activity/{entity}/{id}` (`backend/activity.py`; record opened by `_timeline_record`, calls / tasks via

@@ -26674,6 +26674,9 @@ async def whatsapp_webhook_receive(request: Request):
                 media = next((v for k, v in msg.items()
                               if k in ("image", "document", "audio", "video", "sticker") and isinstance(v, dict)), None)
                 text = msg.get("text", {}).get("body", "")
+                cards = wlc.contact_cards(msg)
+                if cards and not text:
+                    text = wlc.cards_text(cards)
                 conversation = await _whatsapp_conversation_for(tenant_id, phone)
                 doc = {
                     "id": new_id(), "tenant_id": tenant_id,
@@ -26712,6 +26715,7 @@ async def whatsapp_webhook_receive(request: Request):
                 inbound_count = await db.whatsapp_messages.count_documents(
                     {"tenant_id": tenant_id, "conversation_id": conversation["id"], "direction": "inbound"})
                 await _wa_after_inbound(tenant_id, conversation, doc, inbound_count == 1)
+                await _wa_capture_after_inbound(tenant_id, conversation["id"], phone, cards, inbound_count == 1)
             for st in value.get("statuses", []):
                 wa_id = st.get("id", "")
                 new_status = st.get("status", "")
@@ -26812,7 +26816,12 @@ async def update_whatsapp_conversation(conv_id: str, payload: WhatsAppConversati
     if patch:
         await db.whatsapp_conversations.update_one(
             tenancy.scope({"id": conv_id}, "whatsapp_conversations", user), {"$set": patch})
-    return await _whatsapp_conversation_or_404(conv_id, user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    if "tags" in patch:
+        made = await _wa_lead_from_tag(conv, user)
+        if made:
+            conv = made
+    return conv
 
 
 @api.put("/whatsapp/conversations/{conv_id}/link")
@@ -27155,7 +27164,14 @@ async def whatsapp_conversation_to_lead(conv_id: str, payload: WhatsAppConvertTo
     await _require_permission("whatsapp", "edit", user)
     await _require_permission("leads", "create", user)
     conv = await _whatsapp_conversation_or_404(conv_id, user)
-    name = (payload.name or "").strip()[:200]
+    conv, lead = await _wa_conversation_lead(conv, (payload.name or "").strip()[:200], user)
+    return {"conversation": conv, "lead": _lead_out(lead, user)}
+
+
+async def _wa_conversation_lead(conv: dict, name: str, user: dict, *, how: str = "") -> tuple:
+    """The lead behind a conversation, made once (Make lead, the lead tag, or every new chat): (conversation, lead).
+    Same path every time, so the three ways never make two leads for one chat."""
+    conv_id = conv["id"]
     lead = None
     if conv.get("lead_id"):
         lead = await db.leads.find_one(tenancy.scope({"id": conv["lead_id"]}, "leads", user), {"_id": 0})
@@ -27177,8 +27193,11 @@ async def whatsapp_conversation_to_lead(conv_id: str, payload: WhatsAppConvertTo
         await record_activity("whatsapp_conversation", conv_id, "convert", user,
                               after={"customer_id": lead.get("customer_id", ""), "project_id": lead.get("project_id", "")},
                               note=f"To lead {lead['id']}")
+        entry = {"at": now_iso(), "by": user.get("name", ""), "kind": "whatsapp",
+                 "text": f"Lead made from a WhatsApp chat with +{conv['phone']}" + (f" ({how})" if how else "")}
+        await db.leads.update_one(tenancy.scope({"id": lead["id"]}, "leads", user), {"$push": {"log": entry}})
     conv = await _whatsapp_set_links(conv_id, conv, {"lead_id": lead["id"]}, user)
-    return {"conversation": conv, "lead": _lead_out(lead, user)}
+    return conv, lead
 
 
 @api.post("/whatsapp/conversations/{conv_id}/tasks")
@@ -27515,6 +27534,7 @@ async def public_quote_pdf(token: str, download: bool = False):
 # whatsapp view grant; sending a template in a conversation is whatsapp create; broadcasts and opt-out changes are
 # whatsapp edit; submitting / syncing templates and the auto-replies are admin.
 import wa_business as wab
+import wa_lead_capture as wlc
 
 _WA_BROADCAST_RUNS: set = set()          # broadcast ids being sent by this server right now
 _WA_BROADCAST_TASKS: set = set()         # their tasks (kept so they aren't garbage-collected)
@@ -28157,6 +28177,118 @@ async def _maybe_run_wa_broadcasts() -> None:
             _wa_start_broadcast(b["tenant_id"], b["id"])
     except Exception:
         logger.exception("WhatsApp broadcast check failed")
+
+
+# ═════════════ WhatsApp → leads (wa_lead_capture.py, docs/WHATSAPP.md "Leads from WhatsApp") ═════════════
+# Salesforce web-to-lead for WhatsApp: every new chat, the lead tag, or a contact card a staff member shares with the
+# business number becomes a lead (source WhatsApp), through the same conversion as the Inbox's Make lead, so a
+# number with an open lead or a customer card is never made twice.
+
+async def _wa_capture_settings(user: dict) -> dict:
+    return wlc.settings_or_default(await _wa_setting("whatsapp_lead_capture", user))
+
+
+@api.get("/whatsapp/lead-capture")
+async def whatsapp_lead_capture(user: dict = Depends(get_current_user)):
+    await _require_permission("whatsapp", "view", user)
+    return {**(await _wa_capture_settings(user)), "connected": notif.whatsapp_connected()}
+
+
+@api.put("/whatsapp/lead-capture")
+async def whatsapp_lead_capture_save(payload: dict, user: dict = Depends(require_admin)):
+    try:
+        doc = wlc.clean_settings(payload or {})
+    except wlc.CaptureError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await _wa_save_setting("whatsapp_lead_capture", doc, user)
+    await record_activity("whatsapp_lead_capture", "settings", "update", user,
+                          note=f"new chats {'on' if doc['new_chats'] else 'off'}, tag #{doc['tag'] or '-'}, "
+                               f"{len(doc['forwarders'])} staff numbers")
+    return await whatsapp_lead_capture(user)
+
+
+async def _wa_capture_conversation(conv: dict, how: str, settings: dict, user: dict) -> dict:
+    """Make the conversation's lead, then give it the company's defaults where it has none."""
+    conv, lead = await _wa_conversation_lead(conv, "", user, how=how)
+    fill = {}
+    if settings.get("assign_to") and not lead.get("assigned_to"):
+        fill["assigned_to"] = settings["assign_to"]
+    if settings.get("division") and not lead.get("division"):
+        fill.update({"division": settings["division"], "divisions": [settings["division"]]})
+    if fill:
+        await db.leads.update_one(tenancy.scope({"id": lead["id"]}, "leads", user), {"$set": fill})
+    return conv
+
+
+async def _wa_lead_from_tag(conv: dict, user: dict) -> Optional[dict]:
+    """A person put the lead tag on a chat: make its lead, when they may make leads (else the tag just stays)."""
+    settings = await _wa_capture_settings(user)
+    how = wlc.wants_lead({**settings, "new_chats": False}, conv, False)
+    if not how:
+        return None
+    try:
+        await _require_permission("leads", "create", user)
+    except HTTPException:
+        return None
+    return await _wa_capture_conversation(conv, f"{how} by {user.get('name', '')}".strip(), settings, user)
+
+
+async def _wa_lead_from_card(wa: str, name: str, who: dict, settings: dict, user: dict) -> dict:
+    """One number from a contact card a staff member shared: a new lead handled by them, or a note on the open lead
+    the number already has. A number with a customer card gets a lead linked to that customer (relations.link)."""
+    try:
+        code, phone = lc.split_phone("+" + wa)
+    except ValueError:
+        return {"name": name, "phone": wa, "result": "invalid"}
+    found = await _open_leads_by_phone(phone, user)
+    note = f"Contact shared on WhatsApp by {who['name']}"
+    if found:
+        entry = {"at": now_iso(), "by": who["name"], "kind": "whatsapp", "text": note + " (again)"}
+        await db.leads.update_one(tenancy.scope({"id": found[0]["id"]}, "leads", user), {"$push": {"log": entry}})
+        return {"name": name, "phone": wa, "result": "open", "lead_id": found[0]["id"]}
+    division = settings.get("division", "")
+    lead = {"id": new_id(), "created_at": now_iso(), "date": lc.today_iso(), "name": name or f"WhatsApp {phone[-4:]}",
+            "phone": phone, "phone_country_code": code, "source": "WhatsApp", "stage": "New", "follow_up_date": "",
+            "remarks": note, "assigned_to": who["name"] or settings.get("assign_to", ""), "value": 0,
+            "division": division, "divisions": [division] if division else [],
+            "log": [{"at": now_iso(), "by": who["name"], "kind": "whatsapp", "text": note}]}
+    await _link("leads", lead, user)
+    stamp_fy(lead, "leads")
+    tenancy.stamp(lead, "leads", user)
+    await db.leads.insert_one(dict(lead))
+    lead.pop("_id", None)
+    await record_activity("lead", lead["id"], "create", user, after={"customer_id": lead.get("customer_id", "")},
+                          note=note)
+    await run_stage_automation("leads", None, lead, user, created=True)
+    return {"name": name, "phone": wa, "result": "new", "lead_id": lead["id"]}
+
+
+async def _wa_capture_after_inbound(tenant_id: str, conv_id: str, phone: str, cards: list, first_message: bool) -> None:
+    """After a customer's (or staff member's) message is saved and the auto-replies have run. Never raises."""
+    try:
+        sys_user = _whatsapp_system_user(tenant_id)
+        settings = await _wa_capture_settings(sys_user)
+        who = wlc.forwarder_for(settings, phone)
+        if who:
+            # A staff number: their own chat is never a lead; a contact card they share makes one per number.
+            if not cards:
+                return
+            results = [await _wa_lead_from_card(wa, c["name"], who, settings, sys_user)
+                       for c in cards for wa in c["phones"]]
+            reply = wlc.reply_text(results)
+            if reply and settings.get("confirm_to_staff") and notif.whatsapp_connected():
+                meta: dict = {}
+                status, _ = await asyncio.to_thread(notif._send_whatsapp, phone, reply, meta)
+                if status == "Sent":
+                    await _wa_record_outbound(phone, reply, meta, sys_user, conv_id=conv_id, by="CRM")
+            return
+        conv = await db.whatsapp_conversations.find_one(
+            tenancy.scope({"id": conv_id}, "whatsapp_conversations", sys_user), {"_id": 0})
+        how = wlc.wants_lead(settings, conv or {}, first_message)
+        if conv and how:
+            await _wa_capture_conversation(conv, how, settings, sys_user)
+    except Exception:
+        logger.exception("WhatsApp lead capture failed")
 
 
 # ═════════════ Go-live data load (go_live_import.py) ═════════════
