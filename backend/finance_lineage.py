@@ -85,9 +85,19 @@ def petty_cost(vouchers: Iterable[dict]) -> tuple[float, float]:
     return approved, pending
 
 
+def counted_mos(pos: Iterable[dict], mos: Iterable[dict]) -> list:
+    """The vendor orders whose cost is counted. A vendor order linked to a purchase order (its `po_id`, 1-1 with the
+    PO's `manufacturer_order_id`) is one purchase seen from two screens: when that PO is committed it carries the cost
+    and the vendor order is left out, so the job is never costed twice. A vendor order whose PO is still a draft (or
+    has no PO) is counted itself."""
+    committed = {str(p.get("id")) for p in pos or () if p.get("id") and p.get("status") in PO_COMMITTED_STATUSES}
+    return [m for m in mos or () if not (m.get("po_id") and str(m.get("po_id")) in committed)]
+
+
 def vendor_cost(pos: Iterable[dict], mos: Iterable[dict]) -> float:
+    pos = list(pos or ())
     return round(sum(lc.po_net(p) for p in pos if p.get("status") in PO_COMMITTED_STATUSES)
-                 + sum(lc.mo_net(m) for m in mos if m.get("status") in MO_COMMITTED_STATUSES), 2)
+                 + sum(lc.mo_net(m) for m in counted_mos(pos, mos) if m.get("status") in MO_COMMITTED_STATUSES), 2)
 
 
 def _pct(part: float, whole: float) -> Optional[float]:
@@ -276,7 +286,7 @@ def company_pnl(*, sales: list, pos: list, mos: list, entries: list, petty: list
             vendor += v
             add(d, "vendor_cost", v)
             by_division[lc.norm_division(p.get("division"))]["vendor_cost"] += v
-    for m in mos:
+    for m in counted_mos(pos, mos):          # a vendor order costed through its committed PO is not counted again
         d = lc.parse_date(m.get("date"))
         if m.get("status") in MO_COMMITTED_STATUSES and _in(d, start, end) and div_ok(m.get("division")):
             v = lc.mo_net(m)

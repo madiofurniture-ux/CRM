@@ -188,7 +188,7 @@ def test_a_new_non_admin_account_must_have_a_real_role(world):
     assert asyncio.run(db.users.count_documents({"username": "newbie"})) == 0
     assert _do(client, "boss", "POST", "/api/auth/users", {**base, "role_id": "r-ok"}).status_code == 200
     # an administrator needs none
-    assert _do(client, "boss", "POST", "/api/auth/users", {**base, "username": "boss2", "role": "admin"}).status_code == 200
+    assert _do(client, "boss", "POST", "/api/auth/users", {**base, "username": "boss2", "name": "Newbie Two", "role": "admin"}).status_code == 200
 
 
 def test_a_role_cannot_be_taken_away_or_a_person_demoted_into_none(world):

@@ -529,6 +529,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`price-change`). One primary quotation per lead (`is_primary`, `POST /quotes/{id}/make-primary`); pipelines count `lc.one_per_lead`.
   Tally receipts naming a CRM invoice link to it and its order or confirm the CRM receipt (`tally_confirmed_row_key`); credit notes go
   to Tally (outbox kind `credit_note`); outbox collect claims atomically.
+- Go-live data model fixes (`docs/DATA_MODEL_FIXES.md`): Payments & Tax Invoices split receipts also write `payments`
+  rows (`_split_to_ledger` → `_record_receipt`, `finance_payment_id`; older ones via Data check `/admin/finance-payments/ledger`);
+  a vendor order costed through its committed PO counts once (`finance_lineage.counted_mos`); document numbers by
+  `_claim_series_no` (`record_counters`) + unique indexes in `INTEGRITY_INDEXES`; owner ids beside owner names
+  (`record_owners.py`, `_stamp_owner_id`), no two staff with one name, renames move records.
 - Every quotation belongs to a lead (`docs/QUOTE_LEADS.md`, Salesforce Quote → Opportunity): a quotation saved without `lead_id` joins its
   project's lead or the customer's open lead in its division, else one is made from it (`_quote_parent_lead` in `_link` on create,
   `quote_lead.py`; origin `quotation`); older ones by the admin run Data check → Quotations with no lead (`/admin/quote-leads`, undo, `quote_lead_runs`).
