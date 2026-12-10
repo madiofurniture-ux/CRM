@@ -56,6 +56,9 @@ const pickOption = async (testId, label) => {
 test("picking the architect as Reference moves Source to Architect, and back when it's taken off", async () => {
   await mount();
   expect($("[data-testid=vf-source]").textContent).toContain("Walk-in");
+  // The architect picker shows once the visitor type needs an architect (docs/FOOTFALL.md, Visitor type).
+  expect($("[data-testid=vf-ref]")).toBeNull();
+  await act(async () => { $("[data-testid=vf-type-architect_referral]").click(); });
   await pickOption("vf-ref", "Ar. Kiran");
   expect($("[data-testid=vf-source]").textContent).toContain("Architect");
   // Clearing the architect (the x on the picker) puts the default back.
