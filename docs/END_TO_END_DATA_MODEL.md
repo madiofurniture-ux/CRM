@@ -22,6 +22,7 @@ Customer (customer_id on every child; delete refused while children exist)
 |---|---|---|---|
 | Customer → Leads / Quotes / Orders / Projects / Invoices / Payments | 1 : many | `customer_id` | built, indexed, delete-guarded |
 | Lead → Quotations | 1 : many, one primary per division | `lead_id`, `primary_lead_id`+`primary_division` | built (fix 5) |
+| Lead → Opportunities → Quotations | 1 : one per division : many | `opportunities.lead_id`+`division_key`, `quotes.opportunity_id` | built (next phase 1) |
 | D&W Survey → Quotation | 1 : 1 | `dw_surveys.quote_id`, `quotes.survey_id` | built (fix 7) |
 | Opening → Quote line → Order line → PO line | 1 : 1 chain | `opening_id` | built (fix 7) |
 | Quotation (won) → Sales Order | 1 : 1 | `quote_id` | built |
@@ -38,7 +39,7 @@ Customer (customer_id on every child; delete refused while children exist)
 erDiagram
     CUSTOMER ||--o{ CONTACT : has
     CUSTOMER ||--o{ LEAD : raises
-    LEAD ||--o{ OPPORTUNITY : "one per division (future)"
+    LEAD ||--o{ OPPORTUNITY : "one per division"
     OPPORTUNITY ||--o{ QUOTATION : versions
     LEAD ||--o{ QUOTATION : "today: primary per division"
     DW_SURVEY ||--o{ OPENING : measures
@@ -61,10 +62,10 @@ erDiagram
     ASSET ||--o{ SERVICE_TICKET : "future"
 ```
 
-## Future phase (not built)
+## Future phase (item 1 built, the rest not yet)
 
-1. **Opportunity per division** — a real `opportunities` record per (lead, division) owning stage, value, owner and
-   close date; quotations hang off it. Today `lead_id|division` (`lc.deal_key`) plays that role.
+1. ~~**Opportunity per division**~~ — **built**: `opportunities`, one per (lead, division), owning stage, value, owner
+   and close date; quotations carry `opportunity_id`; pipelines read it (`docs/DATA_MODEL_FIXES.md` "Opportunities").
 2. **Payment allocation** — `payment_allocations` (payment_id, invoice_id, amount) so one receipt can settle many
    invoices and one invoice many receipts; outstanding = invoice − allocations.
 3. **Asset** — one row per installed item (window, wardrobe, finish area) from order lines, so tickets point at the item.

@@ -68,6 +68,7 @@ import price_tags
 import payment_reminders as pr
 import feedback as fbk
 import sales_dashboard as sdash
+import opportunities as opps
 import dashboard_charts as dash_charts
 import dashboard_scorecard as dash_score
 import tenant_cache
@@ -4290,6 +4291,85 @@ async def _quote_primary_follows_lead(doc: dict, user: dict) -> None:
     await _ensure_primary_quote(lead_id, user)
 
 
+# ── Opportunities: one deal per lead and division (docs/DATA_MODEL_FIXES.md "Opportunities") ──
+# `opportunities` hold each deal's stage, value, owner and close date; its quotations carry `opportunity_id`. The rows
+# are server-owned: re-planned from the lead and its quotations (opps.plan_lead) after every quotation save, line
+# change, revision, approval, conversion and lead save. Unique (tenant_id, lead_id, division_key) (INTEGRITY_INDEXES).
+_OPP_QUOTE_FIELDS = {"_id": 0, **{f: 1 for f in opps.QUOTE_FIELDS}}
+_OPP_LEAD_FIELDS = {"_id": 0, **{f: 1 for f in opps.LEAD_FIELDS}}
+
+
+async def _opportunity_plans(lead_id: str, user: dict, stages: tuple = None) -> list:
+    lead = await db.leads.find_one(tenancy.scope({"id": lead_id}, "leads", user), _OPP_LEAD_FIELDS) or {"id": lead_id}
+    quotes = await db.quotes.find(tenancy.scope({"lead_id": lead_id}, "quotes", user), _OPP_QUOTE_FIELDS).to_list(2000)
+    q_stages, l_stages = stages or ((await workflow_for("quote", user))[0], (await workflow_for("lead", user))[0])
+    return opps.plan_lead(lead, quotes, q_stages, l_stages)
+
+
+async def _sync_lead_opportunities(lead_id: str, user: dict, stages: tuple = None) -> dict:
+    """Write the lead's opportunities from its quotations: create, update what moved, remove a deal left with no
+    quotation, and point each quotation at its deal. Idempotent. {created, updated, removed, linked}."""
+    out = {"created": 0, "updated": 0, "removed": 0, "linked": 0}
+    if not lead_id:
+        return out
+    plans = await _opportunity_plans(lead_id, user, stages)
+    stored = await db.opportunities.find(tenancy.scope({"lead_id": lead_id}, "opportunities", user),
+                                         {"_id": 0}).to_list(200)
+    by_key = {str(o.get("division_key") or ""): o for o in stored}
+    now = now_iso()
+    for plan in plans:
+        old = by_key.pop(plan["division_key"], None)
+        if old is None:
+            doc = {"id": new_id(), "created_at": now, "updated_at": now, **plan}
+            tenancy.stamp(doc, "opportunities", user)
+            try:
+                await db.opportunities.insert_one(dict(doc))
+                out["created"] += 1
+            except DuplicateKeyError:                # another save made it in the same moment
+                old = await db.opportunities.find_one(tenancy.scope(
+                    {"lead_id": lead_id, "division_key": plan["division_key"]}, "opportunities", user), {"_id": 0})
+            opp_id = doc["id"] if old is None else old["id"]
+        else:
+            opp_id = old["id"]
+        if old is not None and opps.changed(old, plan):
+            await db.opportunities.update_one(tenancy.scope({"id": opp_id}, "opportunities", user),
+                                              {"$set": {**plan, "updated_at": now}})
+            out["updated"] += 1
+        res = await db.quotes.update_many(
+            tenancy.scope({"id": {"$in": plan["quote_ids"]}, "opportunity_id": {"$ne": opp_id}}, "quotes", user),
+            {"$set": {"opportunity_id": opp_id}})
+        out["linked"] += res.modified_count
+    for gone in by_key.values():                     # every quotation of that deal was deleted or moved
+        await db.opportunities.delete_one(tenancy.scope({"id": gone["id"]}, "opportunities", user))
+        out["removed"] += 1
+    return out
+
+
+async def _pipeline_opportunities(user: dict) -> list:
+    """The company's deals as the pipelines read them (lc.one_per_lead): deal key, status, primary quotation."""
+    return await db.opportunities.find(tenancy.scope({}, "opportunities", user),
+                                       {"_id": 0, "deal_key": 1, "status": 1, "primary_quote_id": 1}).to_list(100000)
+
+
+async def _sync_quote_opportunity(quote, user: dict) -> None:
+    """After a quotation changed: its lead's deals, and the lead its old deal was on when it moved."""
+    q = quote if isinstance(quote, dict) else None
+    if q is None or "opportunity_id" not in q:
+        qid = quote.get("id") if isinstance(quote, dict) else quote
+        q = await db.quotes.find_one(tenancy.scope({"id": qid}, "quotes", user),
+                                     {"_id": 0, "id": 1, "lead_id": 1, "opportunity_id": 1}) or q or {}
+    leads = {str(q.get("lead_id") or "")}
+    if q.get("opportunity_id"):
+        old = await db.opportunities.find_one(tenancy.scope({"id": q["opportunity_id"]}, "opportunities", user),
+                                              {"_id": 0, "lead_id": 1})
+        leads.add(str((old or {}).get("lead_id") or ""))
+    for lid in sorted(l for l in leads if l):
+        try:
+            await _sync_lead_opportunities(lid, user)
+        except Exception as e:                       # the save itself stands; the admin backfill repairs a miss
+            logger.warning("Opportunity for lead %s not synced: %s", lid, e)
+
+
 async def _notify_quote_created(doc: dict, user: dict):
     await notif.notify(db, user, "quote_created", to=doc.get("phone", ""),
                         customer_name=doc.get("customer", ""), ref_type="quote", ref_id=doc.get("quote_no", ""))
@@ -4371,7 +4451,8 @@ async def _lead_delete_guard(existing: dict, user: dict) -> None:
     sits on a lead, docs/QUOTE_LEADS.md). Move it to a lost stage instead, or delete those first."""
     lid = existing.get("id", "")
     found = []
-    for coll, label in (("quotes", "quotations"), ("sales", "orders"), ("projects", "projects")):
+    for coll, label in (("quotes", "quotations"), ("opportunities", "opportunities"), ("sales", "orders"),
+                        ("projects", "projects")):
         n = await db[coll].count_documents(tenancy.scope({"lead_id": lid}, coll, user))
         if n:
             found.append(f"{n} {label[:-1] if n == 1 else label}")
@@ -4380,7 +4461,16 @@ async def _lead_delete_guard(existing: dict, user: dict) -> None:
             f"This lead has {', '.join(found)}, so it can't be deleted. Mark it Lost instead: its history stays."))
 
 
-make_crud(api, "leads", "leads", LeadCreate, Lead, after_write=_sync_lead_followup_task,
+async def _lead_after_write(doc: dict, user: dict) -> None:
+    await _sync_lead_followup_task(doc, user)
+    # A lead won or lost closes its deals; a reopened one opens them (docs/DATA_MODEL_FIXES.md "Opportunities").
+    try:
+        await _sync_lead_opportunities(doc.get("id", ""), user)
+    except Exception as e:
+        logger.warning("Opportunities of lead %s not synced: %s", doc.get("id", ""), e)
+
+
+make_crud(api, "leads", "leads", LeadCreate, Lead, after_write=_lead_after_write,
           module="leads", owner_field="assigned_to", on_create=_schedule_lead_followup_reminder,
           normalize=normalize_lead_configured, redact=_lead_out, entity="lead", delete_guard=_lead_delete_guard)
 
@@ -5755,6 +5845,7 @@ async def _quote_after_write(doc: dict, user: dict) -> None:
     await _quote_primary_follows_lead(doc, user)
     # A changed division, GST rate or transport re-totals a line-priced quote.
     await _refresh_quote_totals(doc.get("id", ""), user)
+    await _sync_quote_opportunity(doc.get("id", ""), user)
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -5852,11 +5943,13 @@ async def _quote_delete_guard(existing: dict, user: dict) -> None:
 
 
 async def _quote_after_delete(existing: dict, user: dict) -> None:
-    """A deleted quotation lets its D&W survey be quoted again (fix 7): the survey forgets it and is a Draft again."""
+    """A deleted quotation lets its D&W survey be quoted again (fix 7): the survey forgets it and is a Draft again.
+    Its deal is re-planned (another quotation takes over, or a deal left with none is removed)."""
     qid = existing.get("id", "")
     if qid:
         await db.dw_surveys.update_many(tenancy.scope({"quote_id": qid}, "dw_surveys", user),
                                         {"$set": {"quote_id": "", "status": "Draft"}})
+    await _sync_quote_opportunity(existing, user)
 
 
 async def _sale_blockers(sale: dict, user: dict) -> list:
@@ -6012,6 +6105,9 @@ async def restore_recycle_bin_item(bin_id: str, user: dict = Depends(require_adm
             await _sync_invoices(user, invoice_id=record["against_invoice_id"])
     if coll == "sales":
         notes.append("The order is back. Stock it held before was let go when it was deleted.")
+    if coll == "quotes" and record.get("lead_id"):       # back in its deal (docs/DATA_MODEL_FIXES.md "Opportunities")
+        await db.quotes.update_one(tenancy.scope({"id": rid}, "quotes", user), {"$unset": {"opportunity_id": ""}})
+        await _sync_quote_opportunity(rid, user)
     await _audit("recycle_restore", user, f"{coll} {rid} {row.get('label', '')}")
     return {"ok": True, "collection": coll, "id": rid, "notes": notes}
 
@@ -16777,7 +16873,8 @@ async def analytics_tracker(division: str = "MAP", start: str = "", end: str = "
             if int(ln.get("version") or 1) == want.get(ln.get("quote_id")):
                 sft[ln["quote_id"]] = sft.get(ln["quote_id"], 0) + lc.money(ln.get("sft"))
     out = an.division_tracker(quotes, sales, projects, calls, sft, s, e, division=division, today=today,
-                              quote_stages=(await workflow_for("quote", user))[0])
+                              quote_stages=(await workflow_for("quote", user))[0],
+                              opportunities=await _pipeline_opportunities(user))
     return {"division": division, "start": s.isoformat(), "end": e.isoformat(),
             "scope": "all" if owners is None else ("mine" if len(owners) == 1 else "team"), **out}
 
@@ -21678,6 +21775,7 @@ async def _refresh_quote_totals(quote_id: str, user: dict) -> dict | None:
     if any(q.get(k) != v for k, v in upd.items()):
         await db.quotes.update_one(owned, {"$set": upd})
         q = {**q, **upd}
+        await _sync_quote_opportunity(q, user)       # the deal's value follows its lines
     return q
 
 
@@ -22354,6 +22452,7 @@ async def quote_make_primary(quote_id: str, user: dict = Depends(get_current_use
     if not lc.quote_is_open(q, stages):
         raise HTTPException(status_code=400, detail="Only an open quotation can be the primary one.")
     await _set_primary_quote(lead_id, quote_id, user)
+    await _sync_quote_opportunity(quote_id, user)
     await record_activity("quote", quote_id, "make_primary", user, note="Made the lead's primary quotation for its division")
     return {"id": quote_id, "lead_id": lead_id, "is_primary": True}
 
@@ -22471,6 +22570,7 @@ async def quote_save_total(quote_id: str, payload: dict,
     owned = tenancy.scope({"id": quote_id}, "quotes", user)
     await db.quotes.update_one(owned, {"$set": upd})
     out = await db.quotes.find_one(owned, {"_id": 0})
+    await _sync_quote_opportunity(out, user)
     out["derived_status"] = lc.quote_status(out)
     return out
 
@@ -22937,6 +23037,7 @@ async def quote_approve(quote_id: str, payload: dict,
         sale, project = await _generate_sales_order_and_project(out, user)
         result["sales_order"] = sale
         result["project"] = project
+    await _sync_quote_opportunity(quote_id, user)
     return result
 
 
@@ -22985,6 +23086,7 @@ async def quote_revise(quote_id: str, user: dict = Depends(get_current_user)):
         "revised_at": now_iso(),        # a revised offer is follow-up (Going Cold reads it; ordinary edits don't count)
     }})
     out = await _refresh_quote_totals(quote_id, user) or await db.quotes.find_one(owned, {"_id": 0})
+    await _sync_quote_opportunity(out, user)          # reopened as Sent: the deal is open again
     out["derived_status"] = lc.quote_status(out)
     await record_activity("quote", quote_id, "revise", user,
                           before={"version": cur}, after={"version": new_version})
@@ -24586,6 +24688,7 @@ async def lead_to_quote(lead_id: str, user: dict = Depends(get_current_user)):
         tenancy.scope({"id": lead_id}, "leads", user), {"$set": {"stage": "Quoted"}})
     await record_activity("quote", quote["id"], "convert", user, note=f"From lead {lead_id}")
     await _ensure_primary_quote(lead_id, user)
+    await _sync_quote_opportunity(quote["id"], user)
     await run_stage_automation("quotes", None, quote, user, created=True)
     await run_stage_automation("leads", lead.get("stage"), {**lead, "stage": "Quoted"}, user)
     return quote
@@ -24665,6 +24768,7 @@ async def quote_to_sale(quote_id: str, user: dict = Depends(get_current_user)):
     sale, _project = await _generate_sales_order_and_project(quote, user)
     await db.quotes.update_one(tenancy.scope({"id": quote_id}, "quotes", user),
                                {"$set": {"stage": "Adv Received", "status": "Won"}})
+    await _sync_quote_opportunity(quote_id, user)
     await record_activity("sale", sale["id"], "convert", user, note=f"From quote {quote_id}")
     return sale
 
@@ -24752,6 +24856,7 @@ async def survey_to_quote(survey_id: str, user: dict = Depends(get_current_user)
     if openings:
         await _refresh_quote_totals(quote["id"], user)
     await db.dw_surveys.update_one(owned_s, {"$set": {"status": "Quoted", "quote_id": quote["id"]}})
+    await _sync_quote_opportunity(quote["id"], user)
     await record_activity("quote", quote["id"], "convert", user, note=f"From survey {survey_id}")
     return quote
 
@@ -28363,6 +28468,104 @@ async def _quote_lead_plan(user: dict) -> tuple:
     return plan, {l["id"]: l for l in leads}, labels, sales
 
 
+# ── Opportunities: list, record and the admin backfill (docs/DATA_MODEL_FIXES.md "Opportunities") ──
+# Read with the Quotations grant (own / team scope by `owner`, divisions as the Role allows). There is no create, edit or
+# delete: a deal follows its quotations and lead (_sync_lead_opportunities).
+@api.get("/opportunities")
+async def list_opportunities(status: str = "", division: str = "", lead_id: str = "",
+                             user: dict = Depends(get_current_user)):
+    roles = await _require_permission("quotes", "view", user)
+    rows = await _visible_rows(user, roles, "opportunities", "quotes", "owner", {"_id": 0}, limit=50000)
+    want_div = lc.deal_division({"division": division})
+    rows = [o for o in rows if (not status or o.get("status") == status)
+            and (not division or o.get("division_key") == want_div) and (not lead_id or o.get("lead_id") == lead_id)]
+    return sorted(rows, key=lambda o: (str(o.get("close_date") or ""), str(o.get("updated_at") or "")), reverse=True)
+
+
+@api.get("/opportunities/{opp_id}")
+async def get_opportunity(opp_id: str, user: dict = Depends(get_current_user)):
+    roles = await _require_permission("quotes", "view", user)
+    query = await _in_scope(tenancy.scope({"id": opp_id}, "opportunities", user), user, roles, "quotes", "owner")
+    opp = await db.opportunities.find_one(query, {"_id": 0})
+    if not opp:
+        raise HTTPException(status_code=404, detail="Opportunity not found")
+    opp["quotes"] = await db.quotes.find(
+        tenancy.scope({"opportunity_id": opp_id}, "quotes", user),
+        {"_id": 0, "id": 1, "quote_no": 1, "date": 1, "stage": 1, "status": 1, "value": 1, "version": 1,
+         "is_primary": 1, "by_user": 1}).sort([("date", -1), ("quote_no", -1)]).to_list(500)
+    return opp
+
+
+_OPPORTUNITY_LOCKS: dict = {}
+
+
+async def _opportunity_backfill_plan(user: dict) -> dict:
+    """What the backfill would do, company-wide (nothing written): per lead with quotations, its planned deals against
+    the stored ones."""
+    stages = ((await workflow_for("quote", user))[0], (await workflow_for("lead", user))[0])
+    quotes = await db.quotes.find(tenancy.scope({}, "quotes", user), _OPP_QUOTE_FIELDS).to_list(200000)
+    lead_ids = sorted({str(q.get("lead_id") or "") for q in quotes} - {""})
+    leads = {l["id"]: l for l in await db.leads.find(tenancy.scope({"id": {"$in": lead_ids}}, "leads", user),
+                                                      _OPP_LEAD_FIELDS).to_list(200000)}
+    stored = {(o.get("lead_id"), o.get("division_key")): o
+              for o in await db.opportunities.find(tenancy.scope({}, "opportunities", user), {"_id": 0}).to_list(200000)}
+    by_lead: dict = {}
+    for q in quotes:
+        if q.get("lead_id"):
+            by_lead.setdefault(q["lead_id"], []).append(q)
+    out = {"leads": len(lead_ids), "deals": 0, "create": 0, "update": 0, "unchanged": 0, "quotes_to_link": 0,
+           "quotes_without_lead": sum(1 for q in quotes if not q.get("lead_id")),
+           "by_status": {k: 0 for k in opps.STATUSES}, "missing_leads": 0, "sample": []}
+    planned_keys = set()
+    for lid in lead_ids:
+        lead = leads.get(lid)
+        if lead is None:
+            out["missing_leads"] += 1
+        for plan in opps.plan_lead(lead or {"id": lid}, by_lead.get(lid, []), *stages):
+            out["deals"] += 1
+            out["by_status"][plan["status"]] += 1
+            key = (lid, plan["division_key"])
+            planned_keys.add(key)
+            old = stored.get(key)
+            kind = "create" if old is None else "update" if opps.changed(old, plan) else "unchanged"
+            out[kind] += 1
+            opp_id = (old or {}).get("id")
+            out["quotes_to_link"] += sum(1 for q in by_lead.get(lid, [])
+                                         if q["id"] in plan["quote_ids"] and (not opp_id or q.get("opportunity_id") != opp_id))
+            if kind != "unchanged" and len(out["sample"]) < 100:
+                out["sample"].append({"action": kind, "name": plan["name"], "division": plan["division"],
+                                      "status": plan["status"], "stage": plan["stage"], "value": plan["value"],
+                                      "quotes": plan["quote_count"]})
+    out["remove"] = sum(1 for k in stored if k not in planned_keys)
+    return out
+
+
+@api.get("/admin/opportunities")
+async def opportunities_backfill_preview(user: dict = Depends(require_admin)):
+    """Dry run: how many deals (lead + division) the company's quotations make, and what the backfill would create,
+    update, remove and link. Nothing is written. Quotations with no lead are counted, not touched (Data check →
+    Quotations with no lead puts them on one first)."""
+    return await _opportunity_backfill_plan(user)
+
+
+@api.post("/admin/opportunities")
+async def opportunities_backfill_apply(user: dict = Depends(require_admin)):
+    """Make or bring up to date one opportunity per lead and division from the stored quotations (lc.deal_key) and
+    stamp `opportunity_id` on each quotation. Safe to run again: an unchanged deal is not written."""
+    totals = {"leads": 0, "created": 0, "updated": 0, "removed": 0, "linked": 0}
+    async with _tenant_turn(_OPPORTUNITY_LOCKS, user):
+        stages = ((await workflow_for("quote", user))[0], (await workflow_for("lead", user))[0])
+        lead_ids = set(await db.quotes.distinct("lead_id", tenancy.scope({}, "quotes", user)))
+        lead_ids |= set(await db.opportunities.distinct("lead_id", tenancy.scope({}, "opportunities", user)))
+        for lid in sorted(str(l) for l in lead_ids if l):
+            got = await _sync_lead_opportunities(lid, user, stages)
+            totals["leads"] += 1
+            for k in ("created", "updated", "removed", "linked"):
+                totals[k] += got[k]
+    await _audit("opportunities_backfill", user, ", ".join(f"{k} {v}" for k, v in totals.items()))
+    return totals
+
+
 @api.get("/admin/quote-leads")
 async def quote_leads_preview(user: dict = Depends(require_admin)):
     """How many quotations have no lead and what the run would do (nothing is written)."""
@@ -31222,14 +31425,15 @@ async def sales_dashboard(period: str = "month", who: str = "me", user: dict = D
                        "division": 1, "value": 1, "budget": 1}, limit=50000),
         _visible_rows(user, roles, "quotes", "quotes", "by_user",
                       {"_id": 0, "id": 1, "quote_no": 1, "customer": 1, "phone": 1, "date": 1, "created_at": 1,
-                       "stage": 1, "status": 1, "by_user": 1, "value": 1, "division": 1, "next_follow_up": 1},
+                       "stage": 1, "status": 1, "by_user": 1, "value": 1, "division": 1, "next_follow_up": 1,
+                       "lead_id": 1, "is_primary": 1},
                       limit=50000),
         _visible_rows(user, roles, "sales", "sales", "by_user",
                       {"_id": 0, "id": 1, "date": 1, "created_at": 1, "stage": 1, "by_user": 1, "value": 1, "paid": 1,
                        "balance": 1, "division": 1}, limit=50000))
     mine = await _sales_owner_filter(user, who)
     out = sdash.build(visitors=visitors, leads=leads, quotes=quotes, sales=sales, today=date.today(),
-                      period=period, mine=mine)
+                      period=period, mine=mine, opportunities=await _pipeline_opportunities(user))
     out["who"] = who
     out["can_pick"] = wide
     if wide:
@@ -32362,6 +32566,8 @@ INTEGRITY_INDEXES = (
     ("service_tickets", "ticket_no", "A service ticket number is used once"),
     # Fix 9: a project has one stored warranty.
     ("warranties", "project_id", "A project has one warranty"),
+    # Opportunities (docs/DATA_MODEL_FIXES.md): one deal per lead and division.
+    ("opportunities", "lead_id", "A lead has one opportunity per division", ("division_key",)),
 )
 
 
@@ -32546,7 +32752,8 @@ EXTRA_INDEXES = (
         ("delivery_challans", "sale_id"), ("service_tickets", "project_id"), ("service_tickets", "customer_id"),
         ("dw_surveys", "project_id"), ("dw_surveys", "customer_id"), ("dw_openings", "survey_id"),
         ("site_surveys", "project_id"), ("sales_order_items", "sale_id"), ("sales_order_items", "opening_id"),
-        ("quote_lines", "opening_id"), ("tasks", "ref"), ("tasks", "project_id"), ("calls", "lead_id"),
+        ("quote_lines", "opening_id"), ("quotes", "opportunity_id"), ("opportunities", "customer_id"),
+        ("opportunities", "deal_key"), ("tasks", "ref"), ("tasks", "project_id"), ("calls", "lead_id"),
         ("stock_movements", "project_id"), ("documents", "entity_id"), ("activities", "entity_id"),
         ("warranties", "project_id"), ("warranties", "customer_id"),
     )],

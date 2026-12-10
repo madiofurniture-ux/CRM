@@ -618,8 +618,10 @@ def _last_note(q: dict) -> str:
 
 def division_tracker(quotes: list[dict], sales: list[dict], projects: list[dict], calls: list[dict],
                      sft_by_quote: dict, start: date, end: date, *, division: str = "",
-                     today: Optional[date] = None, quote_stages: Optional[list] = None) -> dict:
-    """Every sheet of the Paints Sales Tracker from CRM records.
+                     today: Optional[date] = None, quote_stages: Optional[list] = None,
+                     opportunities: Optional[list] = None) -> dict:
+    """Every sheet of the Paints Sales Tracker from CRM records. `opportunities` (one per lead and division,
+    docs/DATA_MODEL_FIXES.md "Opportunities") decide which quotation an open deal counts by.
 
     quotes / sales / calls are counted when dated inside [start, end];
     projects (the applicator / site schedule) when they overlap it or are
@@ -668,7 +670,7 @@ def division_tracker(quotes: list[dict], sales: list[dict], projects: list[dict]
     # The quotation a lead counts by is chosen from all its open ones, then the period applies: a primary dated before
     # the period keeps its newer alternatives from standing in for it.
     all_open = [q for q in quotes if tracker_category(q, won_ids, quote_stages) in ("Pending", "Active")]
-    counted = {q.get("id") for q in lc.one_per_lead(all_open, won_leads)}
+    counted = {q.get("id") for q in lc.one_per_lead(all_open, won_leads, opportunities)}
     for row in pipeline:
         row["alternate"] = row["category"] in ("Pending", "Active") and row["id"] not in counted
     open_value = sum(q_value(q) for q in open_rows if q.get("id") in counted)

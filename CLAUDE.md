@@ -538,6 +538,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   guarded (`CUSTOMER_CHILDREN`, `PROJECT_CHILDREN`, Recycle Bin); survey→quote once, `opening_id` on quote/order/PO lines;
   FK indexes in `EXTRA_INDEXES`; `warranties` written on Completion (terms per division, tickets carry `warranty_id`);
   `api_canonical` mounted only with `CANONICAL_CRM_API=1`. Next phase: `docs/END_TO_END_DATA_MODEL.md`.
+  Opportunities (next phase 1): one `opportunities` row per lead + division (`opportunities.py` `plan_lead`,
+  `_sync_lead_opportunities` after every quotation / lead save; unique tenant+lead+`division_key`); quotes carry
+  server-owned `opportunity_id`; `lc.one_per_lead(..., opportunities)` feeds the sales dashboard and Sales Tracker;
+  `GET /opportunities[/{id}]` (quotes grant), admin `GET|POST /admin/opportunities` (dry run / backfill).
 - Every quotation belongs to a lead (`docs/QUOTE_LEADS.md`, Salesforce Quote → Opportunity): a quotation saved without `lead_id` joins its
   project's lead or the customer's open lead in its division, else one is made from it (`_quote_parent_lead` in `_link` on create,
   `quote_lead.py`; origin `quotation`); older ones by the admin run Data check → Quotations with no lead (`/admin/quote-leads`, undo, `quote_lead_runs`).

@@ -64,9 +64,11 @@ def _pct(now: float, before: float) -> Optional[float]:
 
 
 def build(*, visitors: Iterable[dict], leads: Iterable[dict], quotes: Iterable[dict], sales: Iterable[dict],
-          today: date, period: str = "month", mine: Optional[Callable[[str, dict], bool]] = None) -> dict:
+          today: date, period: str = "month", mine: Optional[Callable[[str, dict], bool]] = None,
+          opportunities: Optional[Iterable[dict]] = None) -> dict:
     """Everything the dashboard shows. `mine(kind, row)` keeps the records that count (kind: visitor / lead / quote /
-    sale); None keeps all."""
+    sale); None keeps all. `opportunities` (one per lead and division) decide which quotation each deal counts by and
+    which deals are closed (docs/DATA_MODEL_FIXES.md "Opportunities")."""
     keep = mine or (lambda kind, row: True)
     # An architect who came in on their own is not a customer walk-in (docs/VISITOR_TO_LEAD.md).
     visitors = [v for v in visitors if keep("visitor", v) and str(v.get("visit_kind") or "").lower() != "architect"]
@@ -91,7 +93,7 @@ def build(*, visitors: Iterable[dict], leads: Iterable[dict], quotes: Iterable[d
     # Won per division (docs/DATA_MODEL_FIXES.md): a lead won in one division keeps its other divisions' deals open.
     closed_leads = lc.closed_deals([{**l, "stage": _stage(l)} for l in leads],
                                    [q for q in quotes if _stage(q) in WON], WON, LOST)
-    pipeline = lc.one_per_lead(open_quotes, closed_leads)
+    pipeline = lc.one_per_lead(open_quotes, closed_leads, opportunities)
     won_quotes = [q for q in q_now if _stage(q) in WON]
     converted = sum(1 for v in v_now if v.get("lead_id") or _stage(v) not in ("", "new"))
 
