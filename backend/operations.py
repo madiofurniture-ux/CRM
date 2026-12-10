@@ -279,6 +279,91 @@ def check_service_transition(ticket: dict) -> None:
         raise ValueError("visit_date must be a valid date (YYYY-MM-DD)")
 
 
+# ── Stored warranties (docs/DATA_MODEL_FIXES.md fix 9) ──
+# Ticking Completion writes one `warranties` record per project: start, end and terms from the division's preset
+# (settings key "warranty_terms", Master Data; these defaults until a company sets its own). Un-ticking a milestone
+# never changes it afterwards; an administrator voids or edits it on purpose.
+WARRANTY_DEFAULTS = {
+    "Furniture": {"months": 12, "terms": "12 months on manufacturing defects from handover."},
+    "D&W": {"months": 12, "terms": "12 months on fabrication and installation from handover. "
+                                   "Hardware and glass as per the manufacturer's own warranty."},
+    "MAP": {"months": 12, "terms": "12 months on application from completion. Substrate cracks, seepage and "
+                                   "damage by others are not covered."},
+}
+WARRANTY_STATUSES = ("Active", "Expired", "Void")
+
+
+def add_months(d: date, months: int) -> date:
+    y, mth = d.year + (d.month - 1 + months) // 12, (d.month - 1 + months) % 12 + 1
+    try:
+        return d.replace(year=y, month=mth)
+    except ValueError:  # 31st -> shorter month
+        return date(y, mth, 28)
+
+
+def warranty_terms(division: Any, saved: Optional[dict] = None) -> dict:
+    """{months, terms} for a division: the company's saved preset over the defaults."""
+    div = normalize_division(division)
+    base = dict(WARRANTY_DEFAULTS.get(div) or WARRANTY_DEFAULTS["Furniture"])
+    mine = (saved or {}).get(div) or {}
+    try:
+        months = int(mine.get("months") or base["months"])
+    except (TypeError, ValueError):
+        months = base["months"]
+    return {"months": max(0, min(months, 240)), "terms": str(mine.get("terms") or base["terms"]).strip()[:2000]}
+
+
+def clean_warranty_terms(payload: Any) -> dict:
+    """The saved preset, checked: only known divisions, months 0-240, terms text."""
+    if not isinstance(payload, dict):
+        raise ValueError("Send the terms per division")
+    out = {}
+    for div, row in payload.items():
+        key = normalize_division(div, default="")
+        if not key or not isinstance(row, dict):
+            raise ValueError(f"'{div}' is not a division")
+        try:
+            months = int(row.get("months"))
+        except (TypeError, ValueError):
+            raise ValueError(f"{key}: months must be a whole number")
+        if months < 0 or months > 240:
+            raise ValueError(f"{key}: months must be between 0 and 240")
+        out[key] = {"months": months, "terms": str(row.get("terms") or "").strip()[:2000]}
+    return out
+
+
+def completion_day(project: dict) -> Optional[date]:
+    done_at = str(project.get("completion_date") or "")
+    if not done_at:
+        for m in project.get("milestones") or []:
+            if m.get("name") == COMPLETION_STAGE and m.get("status") == "Done":
+                done_at = str(m.get("completed_at") or "")
+    return lc.parse_date(done_at[:10]) if done_at else None
+
+
+def warranty_for(project: dict, start: date, saved_terms: Optional[dict] = None) -> dict:
+    """The warranty record for a completed project (no id / tenant yet)."""
+    t = warranty_terms(project.get("division"), saved_terms)
+    return {"project_id": project.get("id", ""), "project_no": project.get("project_no", ""),
+            "customer_id": project.get("customer_id", ""), "customer": project.get("customer", ""),
+            "sale_id": project.get("sale_id", ""), "division": normalize_division(project.get("division")),
+            "start_date": start.isoformat(), "end_date": add_months(start, t["months"]).isoformat(),
+            "months": t["months"], "terms": t["terms"], "status": "Active"}
+
+
+def warranty_status(w: Optional[dict], today: Optional[date] = None) -> str:
+    if not w:
+        return ""
+    if w.get("status") == "Void":
+        return "Void"
+    end = lc.parse_date(str(w.get("end_date") or "")[:10])
+    return "Active" if end and (today or date.today()) <= end else "Expired"
+
+
+def warranty_covers(w: Optional[dict], today: Optional[date] = None) -> bool:
+    return warranty_status(w, today) == "Active"
+
+
 def warranty_active(project: dict, today: Optional[date] = None, months: int = 12) -> bool:
     """A project is under warranty for `months` after its Completion stage was
     ticked (or its completion_date, when set)."""

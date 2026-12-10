@@ -4219,51 +4219,74 @@ async def _sync_lead_followup_task(lead: dict, user: dict):
     await db.tasks.update_one(owned, {"$setOnInsert": {k: v for k, v in task.items() if k not in owned}}, upsert=True)
 
 
-# ── One primary quotation per lead (docs/LEAD_TO_CASH.md, Salesforce's synced quote) ──
+# ── One primary quotation per lead and division (docs/LEAD_TO_CASH.md, docs/DATA_MODEL_FIXES.md fix 5) ──
 # A lead (the deal) can hold several open quotations: options A / B, a Store Walk draft beside a workspace quotation. The
 # pipeline counts only the lead's primary one (lc.one_per_lead), so options never add up. A new quotation becomes primary
 # when its lead has none open; "Make primary" on the quotation page moves it. `is_primary` / `primary_lead_id` are
 # server-owned (not in the models), and quotes(tenant_id, primary_lead_id) is unique (INTEGRITY_INDEXES).
 async def _open_lead_quotes(lead_id: str, user: dict) -> list:
     rows = await db.quotes.find(tenancy.scope({"lead_id": lead_id}, "quotes", user),
-                                {"_id": 0, "id": 1, "lead_id": 1, "is_primary": 1, "primary_lead_id": 1, "stage": 1,
-                                 "status": 1, "date": 1, "created_at": 1, "stage_entered_at": 1, "revised_at": 1}
+                                {"_id": 0, "id": 1, "lead_id": 1, "division": 1, "is_primary": 1, "primary_lead_id": 1,
+                                 "primary_division": 1, "stage": 1, "status": 1, "date": 1, "created_at": 1,
+                                 "stage_entered_at": 1, "revised_at": 1}
                                 ).to_list(500)
     stages, _enforced = await workflow_for("quote", user)
     return [q for q in rows if lc.quote_is_open(q, stages)]
 
 
 async def _set_primary_quote(lead_id: str, quote_id: str, user: dict) -> None:
-    # Clear first, then set: the unique index never sees two primaries for one lead.
-    await db.quotes.update_many(tenancy.scope({"lead_id": lead_id, "id": {"$ne": quote_id}}, "quotes", user),
-                                {"$set": {"is_primary": False, "primary_lead_id": ""}})
-    await db.quotes.update_many(tenancy.scope({"primary_lead_id": lead_id, "id": {"$ne": quote_id}}, "quotes", user),
-                                {"$set": {"is_primary": False, "primary_lead_id": ""}})
+    """Make `quote_id` the primary quotation of its deal: its lead and its division (docs/DATA_MODEL_FIXES.md "One
+    primary quotation per lead and division"). The lead's quotations for other divisions keep their own primary."""
+    q = await db.quotes.find_one(tenancy.scope({"id": quote_id}, "quotes", user), {"_id": 0, "division": 1}) or {}
+    division = lc.deal_division(q)
+    siblings = await db.quotes.find(
+        tenancy.scope({"$or": [{"lead_id": lead_id}, {"primary_lead_id": lead_id}], "id": {"$ne": quote_id}}, "quotes",
+                      user), {"_id": 0, "id": 1, "division": 1, "lead_id": 1, "primary_lead_id": 1}).to_list(500)
+    # Clear first, then set: the unique index never sees two primaries for one deal. A sibling on another lead (it
+    # was moved) or in the same division gives the place up.
+    clear = [r["id"] for r in siblings if str(r.get("lead_id") or "") != lead_id or lc.deal_division(r) == division]
+    if clear:
+        await db.quotes.update_many(tenancy.scope({"id": {"$in": clear}}, "quotes", user),
+                                    {"$set": {"is_primary": False, "primary_lead_id": "", "primary_division": ""}})
     try:
         await db.quotes.update_one(tenancy.scope({"id": quote_id}, "quotes", user),
-                                   {"$set": {"is_primary": True, "primary_lead_id": lead_id}})
+                                   {"$set": {"is_primary": True, "primary_lead_id": lead_id,
+                                             "primary_division": division}})
     except DuplicateKeyError:
         pass                                     # another save made a primary in the same moment: it stands
 
 
 async def _ensure_primary_quote(lead_id: str, user: dict) -> None:
-    """The lead has an open primary quotation, or its newest open one becomes primary."""
+    """Each of the lead's deals (one per division) has an open primary quotation, or its newest open one becomes
+    primary."""
     if not lead_id:
         return
     rows = await _open_lead_quotes(lead_id, user)
-    if not rows or any(q.get("is_primary") for q in rows):
-        return
-    await _set_primary_quote(lead_id, lc.primary_quote_ids(rows)[lead_id], user)
+    by_deal: dict = {}
+    for q in rows:
+        by_deal.setdefault(lc.deal_key(q), []).append(q)
+    for key, group in by_deal.items():
+        marked = [q for q in group if q.get("is_primary")]
+        if any(q.get("primary_division") is not None and lc.deal_division(q) == str(q.get("primary_division") or "")
+               for q in marked):
+            continue
+        # A primary saved before divisions counted (no primary_division yet) keeps its place and gets it stamped.
+        legacy = [q for q in marked if q.get("primary_division") is None]
+        await _set_primary_quote(lead_id, legacy[0]["id"] if legacy else lc.primary_quote_ids(group)[key], user)
 
 
 async def _quote_primary_follows_lead(doc: dict, user: dict) -> None:
-    """After a save: a quotation moved to another lead stops being the old lead's primary; each lead keeps one."""
+    """After a save: a quotation moved to another lead (or another division) stops being the old deal's primary; each
+    deal keeps one."""
     lead_id = str(doc.get("lead_id") or "")
     old = str(doc.get("primary_lead_id") or "")
-    if old and old != lead_id:
+    moved_division = bool(doc.get("is_primary")) and doc.get("primary_division") is not None \
+        and lc.deal_division(doc) != str(doc.get("primary_division") or "")
+    if old and (old != lead_id or moved_division):
         await db.quotes.update_one(tenancy.scope({"id": doc.get("id")}, "quotes", user),
-                                   {"$set": {"is_primary": False, "primary_lead_id": ""}})
-        await _ensure_primary_quote(old, user)
+                                   {"$set": {"is_primary": False, "primary_lead_id": "", "primary_division": ""}})
+        if old != lead_id:
+            await _ensure_primary_quote(old, user)
     await _ensure_primary_quote(lead_id, user)
 
 
@@ -5828,6 +5851,14 @@ async def _quote_delete_guard(existing: dict, user: dict) -> None:
             "the deal is off."))
 
 
+async def _quote_after_delete(existing: dict, user: dict) -> None:
+    """A deleted quotation lets its D&W survey be quoted again (fix 7): the survey forgets it and is a Draft again."""
+    qid = existing.get("id", "")
+    if qid:
+        await db.dw_surveys.update_many(tenancy.scope({"quote_id": qid}, "dw_surveys", user),
+                                        {"$set": {"quote_id": "", "status": "Draft"}})
+
+
 async def _sale_blockers(sale: dict, user: dict) -> list:
     sid = sale.get("id", "")
     checks = (("payments", {"against_sale_id": sid}, "payments"),
@@ -5841,6 +5872,40 @@ async def _sale_blockers(sale: dict, user: dict) -> list:
     if lc.money(sale.get("paid")) > 0 and "payments" not in found:
         found.insert(0, "money received")
     return found
+
+
+# What hangs off a customer / project / D&W survey (docs/DATA_MODEL_FIXES.md fix 6). A record with any of these is not
+# deleted: its children would point at nothing and a restore from the recycle bin would not relink them.
+CUSTOMER_CHILDREN = (("leads", "customer_id", "leads"), ("quotes", "customer_id", "quotations"),
+                     ("sales", "customer_id", "sales orders"), ("projects", "customer_id", "projects"),
+                     ("invoices", "customer_id", "invoices"), ("payments", "customer_id", "payments"),
+                     ("service_tickets", "customer_id", "service tickets"), ("dw_surveys", "customer_id", "D&W surveys"),
+                     ("warranties", "customer_id", "warranties"))
+PROJECT_CHILDREN = (("sales", "project_id", "a sales order"), ("quotes", "project_id", "quotations"),
+                    ("invoices", "project_id", "invoices"), ("payments", "project_id", "payments"),
+                    ("purchase_orders", "project_id", "purchase orders"),
+                    ("manufacturer_orders", "project_id", "vendor orders"),
+                    ("delivery_challans", "project_id", "delivery challans"),
+                    ("service_tickets", "project_id", "service tickets"), ("dw_surveys", "project_id", "D&W surveys"),
+                    ("site_surveys", "project_id", "site surveys"), ("warranties", "project_id", "a warranty"),
+                    ("stock_movements", "project_id", "material issued"))
+
+
+async def _child_blockers(record_id: str, children: tuple, user: dict) -> list:
+    """Labels of the child kinds that still point at `record_id` ([] = nothing hangs off it)."""
+    if not record_id:
+        return []
+    counts = await asyncio.gather(*(db[c].count_documents(tenancy.scope({f: record_id}, c, user), limit=1)
+                                    for c, f, _ in children))
+    return [label for (_, _, label), n in zip(children, counts) if n]
+
+
+async def _customer_delete_guard(existing: dict, user: dict) -> None:
+    found = await _child_blockers(existing.get("id", ""), CUSTOMER_CHILDREN, user)
+    if found:
+        raise HTTPException(status_code=409, detail=(
+            f"{existing.get('name') or 'This customer'} has {', '.join(found)}, so the customer can't be deleted. "
+            "Mark the customer Inactive instead, or merge the duplicate into the right customer."))
 
 
 async def _sale_delete_guard(existing: dict, user: dict) -> None:
@@ -5898,7 +5963,8 @@ async def get_recycle_bin_item(bin_id: str, user: dict = Depends(require_admin))
 # What "Put back" may restore: records whose own collection is enough to make them whole again.
 _RESTORABLE = {"visitors", "leads", "calls", "architects", "customers", "quotes", "sales", "inventory", "tasks", "meets",
                "invoices", "payments", "vendors", "floors", "purchase_orders", "manufacturer_orders", "vendor_rfqs",
-               "petty_cash", "cashbooks", "sites", "commission_rules", "teams", "credit_notes"}
+               "petty_cash", "cashbooks", "sites", "commission_rules", "teams", "credit_notes", "projects",
+               "dw_surveys"}
 
 
 @api.post("/recycle-bin/{bin_id}/restore")
@@ -5924,10 +5990,20 @@ async def restore_recycle_bin_item(bin_id: str, user: dict = Depends(require_adm
                     tenancy.scope({"id": record[field]}, parent, user), {"_id": 1}):
                 raise HTTPException(status_code=409, detail=(
                     f"The {what} this payment belongs to isn't here. Put the {what} back first, then the payment."))
+    openings = record.pop("openings", None) if coll == "dw_surveys" else None
     tenancy.stamp(record, coll, user)
     await db[coll].insert_one(record)
     await db.recycle_bin.delete_one(owned)
     notes = []
+    # Fix 6 (docs/DATA_MODEL_FIXES.md): a restored record gets its links back.
+    if coll == "dw_surveys" and openings:
+        for o in openings:
+            o.pop("_id", None)
+            tenancy.stamp(o, "dw_openings", user)
+        await db.dw_openings.insert_many(openings)
+    if coll == "projects" and record.get("lead_id"):
+        await db.leads.update_one(tenancy.scope({"id": record["lead_id"], "project_id": {"$in": [None, ""]}}, "leads",
+                                                user), {"$set": {"project_id": rid}})
     if coll == "payments":
         if record.get("against_sale_id"):
             await _sale_paid_adjust(record["against_sale_id"], _sale_paid_effect(record), user)
@@ -5942,7 +6018,7 @@ async def restore_recycle_bin_item(bin_id: str, user: dict = Depends(require_adm
 
 make_crud(api, "quotes", "quotes", QuoteCreate, Quote, module="quotes", owner_field="by_user",
           on_create=_notify_quote_created, normalize=normalize_quote_template, entity="quote",
-          after_write=_quote_after_write, delete_guard=_quote_delete_guard)
+          after_write=_quote_after_write, delete_guard=_quote_delete_guard, after_delete=_quote_after_delete)
 async def _sale_after_write(doc: dict, user: dict):
     """A cancelled sales order lets go of the stock held for it."""
     if str(doc.get("stage") or "").lower() == "cancelled" and doc.get("id"):
@@ -17023,20 +17099,26 @@ async def update_project_stage(project_id: str, data: ProjectStageUpdate, user=D
 
 @api.delete("/projects/{project_id}")
 async def delete_project(project_id: str, user=Depends(require_admin)):
-    """Admin-only, and refused once commercial history hangs off the project
-    (a sales order, payments or service tickets) — that history must never be
-    erased from a normal UI action. Mark such a project Completed instead."""
+    """Admin-only, and refused once anything hangs off the project (order, quotations, invoices, payments, POs, vendor
+    orders, challans, surveys, tickets, warranty, material issued; docs/DATA_MODEL_FIXES.md fix 6) — that history
+    must never be erased from a normal UI action. Mark such a project Completed instead. A project that can go is kept
+    in the recycle bin first; its lead lets go of it and gets it back on restore."""
     owned_p = tenancy.scope({"id": project_id}, "projects", user)
     project = await db.projects.find_one(owned_p, {"_id": 0})
     if not project:
         raise HTTPException(404, "Project not found")
-    if project.get("sale_id"):
-        raise HTTPException(409, "This project has a sales order — it cannot be deleted")
-    if await db.service_tickets.count_documents(tenancy.scope({"project_id": project_id}, "service_tickets", user)):
-        raise HTTPException(409, "This project has service tickets — it cannot be deleted")
+    found = await _child_blockers(project_id, PROJECT_CHILDREN, user)
+    if project.get("sale_id") and "a sales order" not in found:
+        found.insert(0, "a sales order")
+    if found:
+        raise HTTPException(409, f"This project has {', '.join(found)} — it cannot be deleted. "
+                                 "Mark it Completed (or put it on hold) instead.")
+    await _to_recycle_bin("projects", project, user)
     res = await db.projects.delete_one(owned_p)
     if res.deleted_count == 0:
+        await _drop_from_recycle_bin("projects", project_id, user)
         raise HTTPException(404, "Project not found")
+    await db.leads.update_many(tenancy.scope({"project_id": project_id}, "leads", user), {"$set": {"project_id": ""}})
     await record_activity("project", project_id, "delete", user, before=project)
     return {"status": "deleted"}
 
@@ -17215,6 +17297,8 @@ async def toggle_project_milestone(project_id: str, payload: MilestoneToggle,
         patch["completion_date"] = lc.today_iso() if payload.done else ""
     owned = tenancy.scope({"id": project_id}, "projects", user)
     await db.projects.update_one(owned, {"$set": patch})
+    if name == ops.COMPLETION_STAGE and payload.done:
+        await _write_project_warranty({**project, **patch}, user)      # fix 9: stored once, never by un-ticking
     await record_activity("project", project_id, "stage_change", user,
                           before={"milestone": name}, after={"milestone": name, "done": payload.done},
                           note=f"{name} {'completed' if payload.done else 'reopened'}"
@@ -17314,7 +17398,8 @@ async def project_summary(project_id: str, user: dict = Depends(get_current_user
         "project": _shape_project(project, user, may_fin),
         "workflow": _project_workflow_view(project),
         "costing": _costing_view(project, received, may_fin, await _project_material_cost(project_id, user)),
-        "warranty_active": ops.warranty_active(project),
+        "warranty_active": await _project_under_warranty(project, user),
+        "warranty": await _project_warranty(project_id, user),
         "service_tickets": tickets,
         "site_surveys": site_surveys, "dw_surveys": dw,
         "quotes": quotes, "payments": payments,
@@ -17322,6 +17407,154 @@ async def project_summary(project_id: str, user: dict = Depends(get_current_user
             {"entity": "project", "action": "log", "note": e.get("text", ""),
              "by_user": e.get("by", ""), "at": e.get("at", "")} for e in project.get("log") or []],
     }
+
+
+# ------------------------------------------------------- stored warranties (docs/DATA_MODEL_FIXES.md fix 9)
+async def _warranty_terms_saved(user: dict) -> dict:
+    doc = await db.settings.find_one(tenancy.scope({"key": "warranty_terms"}, "settings", user), {"_id": 0})
+    return (doc or {}).get("value") or {}
+
+
+async def _project_warranty(project_id: str, user: dict) -> dict | None:
+    w = await db.warranties.find_one(tenancy.scope({"project_id": project_id}, "warranties", user), {"_id": 0})
+    if w:
+        w["status"] = ops.warranty_status(w)
+    return w
+
+
+async def _project_under_warranty(project: dict, user: dict) -> bool:
+    """The stored warranty decides; a project completed before warranties were stored falls back to the old 12-month
+    reckoning until Admin → Data check writes its record."""
+    w = await _project_warranty(project.get("id", ""), user)
+    return ops.warranty_covers(w) if w else ops.warranty_active(project)
+
+
+async def _write_project_warranty(project: dict, user: dict, start=None) -> dict | None:
+    """One warranty per project, written when Completion is ticked (idempotent: the unique index on
+    warranties.project_id keeps a second save from adding another)."""
+    if not project.get("id"):
+        return None
+    have = await _project_warranty(project["id"], user)
+    if have:
+        return have
+    start = start or ops.completion_day(project) or lc.parse_date(lc.today_iso())
+    doc = {"id": new_id(), "created_at": now_iso(), "created_by": user.get("name", ""),
+           **ops.warranty_for(project, start, await _warranty_terms_saved(user))}
+    tenancy.stamp(doc, "warranties", user)
+    try:
+        await db.warranties.insert_one(dict(doc))
+    except DuplicateKeyError:
+        return await _project_warranty(project["id"], user)
+    doc.pop("_id", None)
+    await record_activity("project", project["id"], "update", user,
+                          note=f"Warranty to {doc['end_date']} ({doc['months']} months)")
+    return doc
+
+
+@api.get("/warranties")
+async def list_warranties(project_id: str = "", customer_id: str = "", status: str = "",
+                          user: dict = Depends(get_current_user)):
+    await _require_permission("projects", "view", user)
+    q: dict = {}
+    if project_id:
+        q["project_id"] = project_id
+    if customer_id:
+        q["customer_id"] = customer_id
+    visible = await _visible_project_ids(user)
+    if visible is not None:
+        q = {"$and": [q, {"project_id": {"$in": visible}}]}
+    rows = await db.warranties.find(tenancy.scope(q, "warranties", user), {"_id": 0}).sort("end_date", 1).to_list(3000)
+    for w in rows:
+        w["status"] = ops.warranty_status(w)
+    return [w for w in rows if not status or w["status"] == status]
+
+
+@api.get("/projects/{project_id}/warranty")
+async def get_project_warranty(project_id: str, user: dict = Depends(get_current_user)):
+    await _require_permission("projects", "view", user)
+    project = await _project_or_404(project_id, user)
+    return {"warranty": await _project_warranty(project_id, user),
+            "under_warranty": await _project_under_warranty(project, user)}
+
+
+@api.put("/warranties/{warranty_id}")
+async def update_warranty(warranty_id: str, payload: dict, user: dict = Depends(require_admin)):
+    """An administrator corrects a warranty on purpose: end date, terms, or Void (with a reason)."""
+    owned = tenancy.scope({"id": warranty_id}, "warranties", user)
+    w = await db.warranties.find_one(owned, {"_id": 0})
+    if not w:
+        raise HTTPException(status_code=404, detail="Warranty not found")
+    patch = {}
+    if "end_date" in payload:
+        end = lc.parse_date(str(payload.get("end_date") or "")[:10])
+        if not end or end.isoformat() < str(w.get("start_date") or ""):
+            raise HTTPException(status_code=400, detail="End date must be a date on or after the start date")
+        patch["end_date"] = end.isoformat()
+    if "terms" in payload:
+        patch["terms"] = str(payload.get("terms") or "").strip()[:2000]
+    if "status" in payload:
+        st = str(payload.get("status") or "")
+        if st not in ("Active", "Void"):
+            raise HTTPException(status_code=400, detail="Status is Active or Void")
+        if st == "Void" and not str(payload.get("reason") or "").strip():
+            raise HTTPException(status_code=400, detail="Say why the warranty is void")
+        patch.update({"status": st, "void_reason": str(payload.get("reason") or "").strip()[:500] if st == "Void" else ""})
+    if not patch:
+        raise HTTPException(status_code=400, detail="Nothing to change")
+    patch["updated_at"] = now_iso()
+    await db.warranties.update_one(owned, {"$set": patch})
+    await record_activity("project", w.get("project_id", ""), "update", user, before={k: w.get(k) for k in patch},
+                          after=patch, note="Warranty changed")
+    out = await db.warranties.find_one(owned, {"_id": 0})
+    out["status"] = ops.warranty_status(out)
+    return out
+
+
+@api.get("/settings/warranty-terms")
+async def get_warranty_terms(user: dict = Depends(get_current_user)):
+    saved = await _warranty_terms_saved(user)
+    return {d: ops.warranty_terms(d, saved) for d in ops.DIVISIONS}
+
+
+@api.put("/settings/warranty-terms")
+async def put_warranty_terms(payload: dict, user: dict = Depends(require_admin)):
+    """Months and terms per division for warranties written from now on (existing ones keep theirs)."""
+    try:
+        value = ops.clean_warranty_terms(payload)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    doc = {"key": "warranty_terms", "value": {**(await _warranty_terms_saved(user)), **value}, "updated_at": now_iso()}
+    tenancy.stamp(doc, "settings", user)
+    await db.settings.update_one(tenancy.scope({"key": "warranty_terms"}, "settings", user), {"$set": doc}, upsert=True)
+    return {d: ops.warranty_terms(d, doc["value"]) for d in ops.DIVISIONS}
+
+
+@api.get("/admin/warranties/backfill")
+async def preview_warranty_backfill(user: dict = Depends(require_admin)):
+    """Completed projects that have no stored warranty yet (completed before fix 9)."""
+    have = {w["project_id"] for w in await db.warranties.find(tenancy.scope({}, "warranties", user),
+                                                              {"_id": 0, "project_id": 1}).to_list(None)}
+    rows = []
+    async for p in db.projects.find(tenancy.scope({}, "projects", user),
+                                    {"_id": 0, "id": 1, "project_no": 1, "customer": 1, "division": 1,
+                                     "completion_date": 1, "milestones": 1}):
+        day = ops.completion_day(p)
+        if day and p.get("id") not in have:
+            rows.append({"project_id": p["id"], "project_no": p.get("project_no", ""), "customer": p.get("customer", ""),
+                         "division": p.get("division", ""), "completed_on": day.isoformat()})
+    return {"missing": rows}
+
+
+@api.post("/admin/warranties/backfill")
+async def run_warranty_backfill(user: dict = Depends(require_admin)):
+    """Write the warranty of every completed project that has none, from its own completion date."""
+    made = 0
+    for row in (await preview_warranty_backfill(user))["missing"]:
+        project = await db.projects.find_one(tenancy.scope({"id": row["project_id"]}, "projects", user), {"_id": 0})
+        if project and await _write_project_warranty(project, user, lc.parse_date(row["completed_on"])):
+            made += 1
+    await _audit("warranties.backfill", user, f"{made} warranties written")
+    return {"written": made}
 
 
 # ------------------------------------------------------- service & warranty
@@ -17378,8 +17611,9 @@ async def create_service_ticket(payload: ServiceTicketCreate, user: dict = Depen
     try:
         doc["status"] = ops.normalize_service_status(doc.get("status") or "OPEN")
         doc["priority"] = ops.normalize_priority(doc.get("priority"))
+        covered = await _project_under_warranty(project, user)
         if doc.get("ticket_type") not in service_types:
-            doc["ticket_type"] = "Warranty" if ops.warranty_active(project) else "Complaint"
+            doc["ticket_type"] = "Warranty" if covered else "Complaint"
         ops.check_service_transition(doc)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -17394,7 +17628,8 @@ async def create_service_ticket(payload: ServiceTicketCreate, user: dict = Depen
         "customer_id": project.get("customer_id", ""), "phone": project.get("phone", ""),
         "division": ops.normalize_division(project.get("division")),
         "site_address": project.get("site_address", ""),
-        "under_warranty": ops.warranty_active(project),
+        "under_warranty": covered,
+        "warranty_id": (await _project_warranty(project["id"], user) or {}).get("id", ""),
         "history": [{"at": now, "by": user.get("name", ""), "status": doc["status"], "note": "Ticket raised"}],
     })
     if doc["status"] in ("RESOLVED", "CLOSED"):
@@ -18902,7 +19137,8 @@ async def people_upcoming_dates(start: str = "", days: int = 30, user: dict = De
 
 
 _CUSTOMER_CRUD = make_crud(api, "customers", "customers", CustomerCreate, Customer, module="customers",
-                           normalize=normalize_customer_configured, after_write=_customer_written, entity="customer")
+                           normalize=normalize_customer_configured, after_write=_customer_written, entity="customer",
+                           delete_guard=_customer_delete_guard)
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -22094,9 +22330,10 @@ async def quote_context(quote_id: str, user: dict = Depends(get_current_user)):
     primary = None
     if q.get("lead_id"):
         open_rows = await _open_lead_quotes(q["lead_id"], user)
-        effective = lc.primary_quote_ids(open_rows).get(q["lead_id"], "")
+        effective = lc.primary_quote_ids(open_rows).get(lc.deal_key(q), "")
         primary = {"is_primary": effective == quote_id, "open_on_lead": len(open_rows),
-                   "primary_id": effective}
+                   "open_in_division": sum(1 for r in open_rows if lc.deal_key(r) == lc.deal_key(q)),
+                   "division": q.get("division") or "", "primary_id": effective}
     return {**view, "sale": sale or None, "primary": primary,
             "customer": customer, "records": records, "deal": deal,
             "reference_link": reference_link, "trace": trace,
@@ -22117,7 +22354,7 @@ async def quote_make_primary(quote_id: str, user: dict = Depends(get_current_use
     if not lc.quote_is_open(q, stages):
         raise HTTPException(status_code=400, detail="Only an open quotation can be the primary one.")
     await _set_primary_quote(lead_id, quote_id, user)
-    await record_activity("quote", quote_id, "make_primary", user, note="Made the lead's primary quotation")
+    await record_activity("quote", quote_id, "make_primary", user, note="Made the lead's primary quotation for its division")
     return {"id": quote_id, "lead_id": lead_id, "is_primary": True}
 
 
@@ -22794,9 +23031,24 @@ async def update_dw_survey(item_id: str, payload: dict, user: dict = Depends(get
 
 @api.delete("/dw-surveys/{item_id}")
 async def delete_dw_survey(item_id: str, user: dict = Depends(get_current_user)):
+    """A survey that became a quotation keeps its openings: the quotation lines point at them (opening_id, fix 7).
+    Any other survey goes to the recycle bin with its openings, and Put back restores both."""
     await _require_permission("quotes", "delete", user)
-    res = await db.dw_surveys.delete_one(tenancy.scope({"id": item_id}, "dw_surveys", user))
+    owned = tenancy.scope({"id": item_id}, "dw_surveys", user)
+    survey = await db.dw_surveys.find_one(owned, {"_id": 0})
+    if not survey:
+        raise HTTPException(status_code=404, detail="Not found")
+    quote = await _survey_quote(survey, user)
+    if quote or str(survey.get("status") or "") == "Quoted":
+        raise HTTPException(status_code=409, detail=(
+            f"Survey {survey.get('survey_id') or ''} became quotation {(quote or {}).get('quote_no') or ''}, so it "
+            "can't be deleted: the quotation's lines point at its openings. Delete the quotation first."))
+    openings = await db.dw_openings.find(tenancy.scope({"survey_id": item_id}, "dw_openings", user),
+                                         {"_id": 0}).to_list(2000)
+    await _to_recycle_bin("dw_surveys", {**survey, "openings": openings}, user)
+    res = await db.dw_surveys.delete_one(owned)
     if res.deleted_count == 0:
+        await _drop_from_recycle_bin("dw_surveys", item_id, user)
         raise HTTPException(status_code=404, detail="Not found")
     await db.dw_openings.delete_many(tenancy.scope({"survey_id": item_id}, "dw_openings", user))
     return {"ok": True}
@@ -24417,18 +24669,46 @@ async def quote_to_sale(quote_id: str, user: dict = Depends(get_current_user)):
     return sale
 
 
+async def _survey_quote(survey: dict, user: dict) -> dict | None:
+    """The quotation a D&W survey became (its `quote_id`, else a quotation that names the survey), or None."""
+    q = {"$or": [{"survey_id": survey.get("id")}] + ([{"id": survey["quote_id"]}] if survey.get("quote_id") else [])}
+    return await db.quotes.find_one(tenancy.scope(q, "quotes", user), {"_id": 0})
+
+
 @api.post("/convert/survey-to-quote/{survey_id}")
 async def survey_to_quote(survey_id: str, user: dict = Depends(get_current_user)):
+    """One quotation per D&W survey (docs/DATA_MODEL_FIXES.md fix 7): a second click returns the quotation already made.
+    Each quote line keeps the opening it prices (`opening_id`); the survey keeps `quote_id`, the quotation
+    `survey_id`. The order lines and the vendor PO lines made from it carry `opening_id` on."""
     await _require_permission("quotes", "create", user)
-    survey = await db.dw_surveys.find_one(
-        tenancy.scope({"id": survey_id}, "dw_surveys", user), {"_id": 0})
+    owned_s = tenancy.scope({"id": survey_id}, "dw_surveys", user)
+    survey = await db.dw_surveys.find_one(owned_s, {"_id": 0})
     if not survey:
         raise HTTPException(status_code=404, detail="Survey not found")
+    made = await _survey_quote(survey, user)
+    if made:
+        return {**made, "already_quoted": True}
+    if str(survey.get("status") or "") == "Quoted":
+        raise HTTPException(status_code=409, detail=(
+            f"Survey {survey.get('survey_id') or ''} is already marked Quoted, from before quotations kept their "
+            "survey. Open that quotation from the customer's page, or set the survey back to Draft to quote "
+            "it again."))
+    quote_id = new_id()
+    # Claimed in one write: two clicks at once make one quotation, the second gets the first's.
+    claimed = await db.dw_surveys.update_one(
+        tenancy.scope({"id": survey_id, "quote_id": {"$in": [None, ""]}}, "dw_surveys", user),
+        {"$set": {"quote_id": quote_id}})
+    if not claimed.modified_count:
+        survey = await db.dw_surveys.find_one(owned_s, {"_id": 0}) or survey
+        made = await _survey_quote(survey, user)
+        if made:
+            return {**made, "already_quoted": True}
+        raise HTTPException(status_code=409, detail="This survey is being quoted right now. Open it again in a moment.")
     openings = await db.dw_openings.find(
         tenancy.scope({"survey_id": survey_id}, "dw_openings", user), {"_id": 0}).to_list(500)
     total_area = round(sum(lc.money(lc.calc_opening(dict(o))["area"]) for o in openings), 2)
     quote = {
-        "id": new_id(), "created_at": now_iso(),
+        "id": quote_id, "created_at": now_iso(), "survey_id": survey_id,
         "date": lc.today_iso(),            # quote_no: given by normalize_quote_template (_next_quote_no)
         "customer": survey.get("customer", ""), "phone": survey.get("phone", ""),
         "division": "D&W", "by_user": user.get("name", ""),
@@ -24462,6 +24742,7 @@ async def survey_to_quote(survey_id: str, user: dict = Depends(get_current_user)
             specs["location"] = o["room"]
         line = lc.calc_line({
             "id": new_id(), "created_at": now_iso(), "quote_id": quote["id"], "version": 1,
+            "opening_id": o.get("id", ""), "survey_id": survey_id,
             "description": desc, "dim_unit": "mm", "specs": specs, "group": str(o.get("room") or "").strip(),
             "w": round(lc.money(o.get("w")) * 25.4), "h": round(lc.money(o.get("h")) * 25.4),
             "qty": lc.money(o.get("qty")) or 1, "rate": 0,
@@ -24470,10 +24751,42 @@ async def survey_to_quote(survey_id: str, user: dict = Depends(get_current_user)
         await db.quote_lines.insert_one(line)
     if openings:
         await _refresh_quote_totals(quote["id"], user)
-    await db.dw_surveys.update_one(
-        tenancy.scope({"id": survey_id}, "dw_surveys", user), {"$set": {"status": "Quoted"}})
+    await db.dw_surveys.update_one(owned_s, {"$set": {"status": "Quoted", "quote_id": quote["id"]}})
     await record_activity("quote", quote["id"], "convert", user, note=f"From survey {survey_id}")
     return quote
+
+
+@api.get("/dw-surveys/{survey_id}/trail")
+async def dw_survey_trail(survey_id: str, user: dict = Depends(get_current_user)):
+    """Each opening of a D&W survey and where it went (fix 7): the quotation line that priced it, the order line that
+    sold it (with its fulfilment status) and the vendor PO that bought it. Read-only."""
+    await _require_permission("quotes", "view", user)
+    survey = await db.dw_surveys.find_one(tenancy.scope({"id": survey_id}, "dw_surveys", user), {"_id": 0})
+    if not survey:
+        raise HTTPException(status_code=404, detail="Survey not found")
+    openings = await db.dw_openings.find(tenancy.scope({"survey_id": survey_id}, "dw_openings", user),
+                                         {"_id": 0}).to_list(2000)
+    ids = [o.get("id") for o in openings if o.get("id")]
+    quote = await _survey_quote(survey, user)
+    lines = await db.quote_lines.find(tenancy.scope({"opening_id": {"$in": ids}}, "quote_lines", user),
+                                      {"_id": 0, "id": 1, "opening_id": 1, "version": 1, "quote_id": 1,
+                                       "amount": 1}).to_list(5000) if ids else []
+    items = await db.sales_order_items.find(tenancy.scope({"opening_id": {"$in": ids}}, "sales_order_items", user),
+                                            {"_id": 0, "id": 1, "opening_id": 1, "sale_id": 1, "sale_no": 1,
+                                             "status": 1, "purchase_order_id": 1, "po_no": 1}).to_list(5000) if ids else []
+    cur = int((quote or {}).get("version") or 1)
+    out = []
+    for o in openings:
+        mine = [ln for ln in lines if ln.get("opening_id") == o.get("id")]
+        line = next((ln for ln in mine if int(ln.get("version") or 1) == cur), mine[-1] if mine else None)
+        item = next((i for i in items if i.get("opening_id") == o.get("id")), None)
+        out.append({"opening_id": o.get("id"), "room": o.get("room", ""), "type": o.get("type", ""),
+                    "w": o.get("w"), "h": o.get("h"), "qty": o.get("qty"),
+                    "quote_line_id": (line or {}).get("id", ""),
+                    "order_item_id": (item or {}).get("id", ""), "sale_no": (item or {}).get("sale_no", ""),
+                    "status": (item or {}).get("status", ""), "po_no": (item or {}).get("po_no", "")})
+    return {"survey_id": survey_id, "quote_id": (quote or {}).get("id", ""), "quote_no": (quote or {}).get("quote_no", ""),
+            "openings": out}
 
 
 # ------- Attachments & photos (Documents) -------
@@ -31228,7 +31541,7 @@ async def _ensure_order_items(sale: dict, user: dict) -> list:
     for ln in lines:                       # vendor / agreed cost / type live on the quotation line (cost fields)
         src = quote_lines.get(str(ln.get("id") or "")) or {}
         for k in ("behavior", "vendor_id", "cost_rate", "markup", "sac", "hsn", "dim_unit", "w", "h", "sft",
-                  "typology", "specs", "wastage_pct"):
+                  "typology", "specs", "wastage_pct", "opening_id"):
             if src.get(k) not in (None, "") and ln.get(k) in (None, ""):
                 ln[k] = src[k]
     await _resolve_behaviors(lines, sale.get("division") or "", user)
@@ -31250,6 +31563,7 @@ async def _ensure_order_items(sale: dict, user: dict) -> list:
                    "sale_no": sale.get("sale_no", ""), "quote_id": sale.get("quote_id", ""), "line_id": line_id,
                    "division": sale.get("division", ""), "customer_id": sale.get("customer_id", ""),
                    "project_id": sale.get("project_id", ""), **live, "behavior": ln["behavior"],
+                   "opening_id": ln.get("opening_id") or "",          # the D&W opening it fabricates (fix 7)
                    "vendor_id": ln.get("vendor_id") or "", "unit_cost": ffl.agreed_unit_cost(ln),
                    "status": "", "ordered_qty": 0, "received_qty": 0, "actual_unit_cost": 0,
                    "vendor_invoice_nos": [], "purchase_order_id": "", "po_no": "", "po_line_index": None,
@@ -32030,7 +32344,8 @@ INTEGRITY_INDEXES = (
     ("payments", "tally_row_key", "A Tally receipt is one payment"),
     # A split receipt from Payments & Tax Invoices is one ledger row per leg (docs/DATA_MODEL_FIXES.md).
     ("payments", "finance_payment_id", "A split receipt's leg is one payment", ("split_leg",)),
-    ("quotes", "primary_lead_id", "A lead has one primary quotation"),
+    # One primary quotation per lead and division (docs/DATA_MODEL_FIXES.md, fix 5).
+    ("quotes", "primary_lead_id", "A lead has one primary quotation per division", ("primary_division",)),
     # Hybrid fulfilment (docs/HYBRID_FULFILMENT.md): a claim raises one PO; one open "raise POs" event per order.
     ("purchase_orders", "auto_key", "One claim of order lines makes one vendor PO"),
     ("fulfilment_outbox", "open_key", "One open \"raise vendor POs\" event per order"),
@@ -32045,6 +32360,8 @@ INTEGRITY_INDEXES = (
     ("manufacturer_orders", "order_code", "A vendor order number is used once"),
     ("delivery_challans", "dc_no", "A delivery challan number is used once"),
     ("service_tickets", "ticket_no", "A service ticket number is used once"),
+    # Fix 9: a project has one stored warranty.
+    ("warranties", "project_id", "A project has one warranty"),
 )
 
 
@@ -32058,11 +32375,24 @@ def _integrity_index_name(field: str) -> str:
     return f"uniq_tenant_{field}"
 
 
+async def _drop_outdated_integrity_index(coll: str, field: str, extra: tuple) -> None:
+    """A rule whose key grew (quotes.primary_lead_id gained primary_division, fix 5) replaces the index of the same
+    name built for the old key; MongoDB refuses a second index with one name and other keys."""
+    want = {"tenant_id": 1, field: 1, **{f: 1 for f in extra}}
+    try:
+        for ix in await db[coll].list_indexes().to_list(100):
+            if ix.get("name") == _integrity_index_name(field) and dict(ix.get("key") or {}) != want:
+                await db[coll].drop_index(ix["name"])
+    except Exception as e:
+        logger.warning("Index %s on %s not checked: %s", _integrity_index_name(field), coll, e)
+
+
 async def ensure_integrity_indexes() -> dict:
     """Make each INTEGRITY_INDEXES index; {collection.field: "ok" | the database's reason}."""
     out = {}
     for coll, field, _label, extra in map(_integrity_rule, INTEGRITY_INDEXES):
         try:
+            await _drop_outdated_integrity_index(coll, field, extra)
             await db[coll].create_index(
                 [("tenant_id", 1), (field, 1), *[(f, 1) for f in extra]], unique=True, name=_integrity_index_name(field),
                 partialFilterExpression={field: {"$type": "string", "$gt": ""}})
@@ -32108,7 +32438,13 @@ async def admin_integrity_check(user: dict = Depends(require_admin)):
 
 
 app.include_router(api)
-app.include_router(api_canonical.router)
+# Fix 10 (docs/DATA_MODEL_FIXES.md): the canonical /api/v1 CRM (crm_leads, crm_opportunities, crm_accounts …) is a second
+# model no screen, report or conversion reads; a script that found it would make records nobody sees. It stays in the
+# code for the merge (docs/ODOO_MADIO_DECISION.md) and is mounted only with CANONICAL_CRM_API=1. api_hr (Payroll,
+# Leave, Attendance logs) is used and stays mounted.
+CANONICAL_CRM_API = os.environ.get("CANONICAL_CRM_API", "").strip() == "1"
+if CANONICAL_CRM_API:
+    app.include_router(api_canonical.router)
 app.include_router(api_hr.router)
 app.include_router(api_wallets.router)
 app.include_router(api_budget.router)
@@ -32195,6 +32531,25 @@ EXTRA_INDEXES = (
     ("users", [("id", 1)]),                    # read on every request (auth.get_current_user), before a tenant is known
     ("sessions", [("id", 1)]),                 # the signed-in device, same moment
     ("sessions", [("user_id", 1)]),            # "signed-in devices" and sign out everywhere
+    # Foreign keys (docs/DATA_MODEL_FIXES.md fix 8): customer 360, project, quotation and order pages read their
+    # children by these on every open. Non-unique, so safe to build on a live database.
+    *[(c, [("tenant_id", 1), (f, 1)]) for c, f in (
+        ("leads", "customer_id"), ("leads", "visitor_id"), ("leads", "project_id"),
+        ("quotes", "customer_id"), ("quotes", "lead_id"), ("quotes", "project_id"), ("quotes", "survey_id"),
+        ("sales", "customer_id"), ("sales", "lead_id"), ("sales", "project_id"),
+        ("projects", "customer_id"), ("projects", "lead_id"), ("projects", "sale_id"),
+        ("invoices", "customer_id"), ("invoices", "sale_id"), ("invoices", "project_id"),
+        ("payments", "customer_id"), ("payments", "project_id"), ("payments", "against_sale_id"),
+        ("payments", "against_invoice_id"),
+        ("purchase_orders", "sale_id"), ("purchase_orders", "project_id"),
+        ("manufacturer_orders", "sale_id"), ("manufacturer_orders", "project_id"),
+        ("delivery_challans", "sale_id"), ("service_tickets", "project_id"), ("service_tickets", "customer_id"),
+        ("dw_surveys", "project_id"), ("dw_surveys", "customer_id"), ("dw_openings", "survey_id"),
+        ("site_surveys", "project_id"), ("sales_order_items", "sale_id"), ("sales_order_items", "opening_id"),
+        ("quote_lines", "opening_id"), ("tasks", "ref"), ("tasks", "project_id"), ("calls", "lead_id"),
+        ("stock_movements", "project_id"), ("documents", "entity_id"), ("activities", "entity_id"),
+        ("warranties", "project_id"), ("warranties", "customer_id"),
+    )],
 )
 
 

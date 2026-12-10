@@ -122,7 +122,7 @@ export default function DWSurvey() {
   };
 
   const convert = async () => {
-    try { const { data } = await api.post(`/convert/survey-to-quote/${openId}`); toast.success(`D&W quote ${data.quote_no} created`); loadList(); }
+    try { const { data } = await api.post(`/convert/survey-to-quote/${openId}`); toast.success(data.already_quoted ? `This survey is already quotation ${data.quote_no}` : `D&W quote ${data.quote_no} created`); loadList(); }
     catch { toast.error("Convert failed"); }
   };
 
