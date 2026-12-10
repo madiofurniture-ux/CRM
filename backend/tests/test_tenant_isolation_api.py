@@ -53,7 +53,7 @@ ENDPOINTS = [
     ("/api/visitors", None), ("/api/inventory", None), ("/api/architects", None),
     ("/api/tasks", None), ("/api/invoices", None), ("/api/meets", None),
     ("/api/petty-cash", None), ("/api/projects", None), ("/api/payments", None),
-    ("/api/stock-movements", None), ("/api/dw-surveys", None),
+    ("/api/stock-movements", None), ("/api/dw-surveys", None), ("/api/opportunities", None),
     ("/api/outstanding", "*"), ("/api/alerts", "*"), ("/api/analytics/inventory", "*"),
     # HR (backend/api_hr.py) — same tenant_id chokepoint. The canonical CRM v1 routes (api_canonical.py) are not
     # mounted (docs/DATA_MODEL_FIXES.md fix 10); RETIRED below proves they stay unreachable.

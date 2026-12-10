@@ -541,7 +541,7 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Opportunities (next phase 1): one `opportunities` row per lead + division (`opportunities.py` `plan_lead`,
   `_sync_lead_opportunities` after every quotation / lead save; unique tenant+lead+`division_key`); quotes carry
   server-owned `opportunity_id`; `lc.one_per_lead(..., opportunities)` feeds the sales dashboard and Sales Tracker;
-  `GET /opportunities[/{id}]` (quotes grant), admin `GET|POST /admin/opportunities` (dry run / backfill).
+  `GET /opportunities[/{id}]` (quotes grant), admin `GET|POST /admin/opportunities/backfill` (dry run / backfill); lead page `OpportunitiesCard`.
 - Every quotation belongs to a lead (`docs/QUOTE_LEADS.md`, Salesforce Quote → Opportunity): a quotation saved without `lead_id` joins its
   project's lead or the customer's open lead in its division, else one is made from it (`_quote_parent_lead` in `_link` on create,
   `quote_lead.py`; origin `quotation`); older ones by the admin run Data check → Quotations with no lead (`/admin/quote-leads`, undo, `quote_lead_runs`).
