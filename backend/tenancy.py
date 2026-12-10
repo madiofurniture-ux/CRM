@@ -111,6 +111,8 @@ TENANT_COLLECTIONS = {
     # Site visits (docs/DATA_MODEL_FIXES.md): work orders on site and their measurements.
     "site_visits",
     "measurements",
+    # Finish selections (docs/DATA_MODEL_FIXES.md): Madio Architectural Plasters shade / texture / sheen per area.
+    "finish_selections",
     # Hybrid fulfilment (docs/HYBRID_FULFILMENT.md): order lines with their fulfilment status, the "raise vendor POs"
     # outbox, vendor purchase bills recorded at goods receipt, and vendor payments against a PO.
     "sales_order_items", "fulfilment_outbox", "vendor_bills", "vendor_payments",

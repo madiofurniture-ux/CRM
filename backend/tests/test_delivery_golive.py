@@ -189,6 +189,9 @@ def test_map_inspection_sample_application_qc_completion():
         with pytest.raises(HTTPException):
             await server.update_site_survey(survey["id"], SiteSurveyUpdate(rows=[{"area_name": "x", "length": -1}]), user=ADMIN)
 
+        # Sample Approval needs a finish the customer approved (docs/DATA_MODEL_FIXES.md "Finish selections").
+        sel = await server.create_finish_selection({"project_id": project["id"], "shade": "ZZ Ivory"}, user=ADMIN)
+        await server.approve_finish_selection(sel["id"], {"approved_by_customer": "ZZ Client"}, user=ADMIN)
         out = await _tick(project["id"], "Inspection", "Sample", "Sample Approval", "Quotation", "Order",
                           "Material Planning", "Application", "QC", "Completion")
         assert out["progress"]["completed"] is True

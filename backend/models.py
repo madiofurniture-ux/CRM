@@ -2072,6 +2072,7 @@ class ProjectDailyLog(ProjectDailyLogBase):
 class QuoteLineBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
     quote_id: str
+    finish_selection_id: Optional[str] = ""   # Madio Architectural Plasters: the approved finish (finish_selections)
     version: int = 1
     description: str = ""
     w: float = 0

@@ -57,7 +57,9 @@ erDiagram
     SERVICE_TICKET ||--o{ SITE_VISIT : "service visit"
     SITE_VISIT ||--o{ DW_SURVEY : "survey visit"
     SITE_VISIT ||--o{ MEASUREMENT : measures
-    PROJECT ||--o{ SAMPLE_APPROVAL : "MAP finish (future)"
+    PROJECT ||--o{ FINISH_SELECTION : "Madio Architectural Plasters finish"
+    FINISH_SELECTION ||--o{ QUOTE_LINE : "approved finish"
+    FINISH_SELECTION ||--o{ ORDER_LINE : "approved finish"
     PROJECT ||--o| WARRANTY : "on completion"
     PROJECT ||--o{ ASSET : installed
     ORDER_LINE ||--o{ ASSET : "one per unit"
@@ -66,7 +68,7 @@ erDiagram
     ASSET ||--o{ SERVICE_TICKET : "about"
 ```
 
-## Future phase (items 1–4 built, the rest not yet)
+## Future phase (items 1–5 built, the rest not yet)
 
 1. ~~**Opportunity per division**~~ — **built**: `opportunities`, one per (lead, division), owning stage, value, owner
    and close date; quotations carry `opportunity_id`; pipelines read it (`docs/DATA_MODEL_FIXES.md` "Opportunities").
@@ -78,8 +80,9 @@ erDiagram
 4. ~~**Site visit / work order**~~ — **built**: `site_visits` (survey / measurement / install / application / snag /
    service, crew, check-in / out, photos) with `measurements`; surveys carry `visit_id`; Madio Architectural Plasters
    applicator jobs are "application" visits (`docs/DATA_MODEL_FIXES.md` "Site visits").
-5. **Finish selection for MAP** — sample → approval (shade, texture, sheen, area) before order; approved finish on the
-   order line.
+5. ~~**Finish selection for MAP**~~ — **built**: `finish_selections` (shade, texture, sheen, area; Proposed → Approved /
+   Rejected); Sample Approval and the order need an approved finish; lines carry `finish_selection_id`
+   (`docs/DATA_MODEL_FIXES.md` "Finish selections").
 6. **One purchasing object** — merge vendor orders into purchase orders.
 7. **Activities as records** — calls, meetings, WhatsApp, notes in one `activities` timeline linked to any record.
 8. **MongoDB `$jsonSchema` validators** on the core collections (tenant_id, division, required parent ids).
