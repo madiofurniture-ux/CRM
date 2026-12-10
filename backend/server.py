@@ -71,6 +71,7 @@ import sales_dashboard as sdash
 import opportunities as opps
 import allocations as alloc
 import assets as assetlib
+import site_visits as sv
 import dashboard_charts as dash_charts
 import dashboard_scorecard as dash_score
 import tenant_cache
@@ -4454,7 +4455,7 @@ async def _lead_delete_guard(existing: dict, user: dict) -> None:
     lid = existing.get("id", "")
     found = []
     for coll, label in (("quotes", "quotations"), ("opportunities", "opportunities"), ("sales", "orders"),
-                        ("projects", "projects")):
+                        ("projects", "projects"), ("site_visits", "site visits")):
         n = await db[coll].count_documents(tenancy.scope({"lead_id": lid}, coll, user))
         if n:
             found.append(f"{n} {label[:-1] if n == 1 else label}")
@@ -5984,7 +5985,8 @@ PROJECT_CHILDREN = (("sales", "project_id", "a sales order"), ("quotes", "projec
                     ("delivery_challans", "project_id", "delivery challans"),
                     ("service_tickets", "project_id", "service tickets"), ("dw_surveys", "project_id", "D&W surveys"),
                     ("site_surveys", "project_id", "site surveys"), ("warranties", "project_id", "a warranty"),
-                    ("stock_movements", "project_id", "material issued"), ("assets", "project_id", "installed items"))
+                    ("stock_movements", "project_id", "material issued"), ("assets", "project_id", "installed items"),
+                    ("site_visits", "project_id", "site visits"))
 
 
 async def _child_blockers(record_id: str, children: tuple, user: dict) -> list:
@@ -6062,7 +6064,7 @@ async def get_recycle_bin_item(bin_id: str, user: dict = Depends(require_admin))
 _RESTORABLE = {"visitors", "leads", "calls", "architects", "customers", "quotes", "sales", "inventory", "tasks", "meets",
                "invoices", "payments", "vendors", "floors", "purchase_orders", "manufacturer_orders", "vendor_rfqs",
                "petty_cash", "cashbooks", "sites", "commission_rules", "teams", "credit_notes", "projects",
-               "dw_surveys", "assets"}
+               "dw_surveys", "assets", "site_visits"}
 
 
 @api.post("/recycle-bin/{bin_id}/restore")
@@ -17687,6 +17689,354 @@ async def _asset_backfill_projects(user: dict) -> list:
                                   {"_id": 0, "id": 1, "project_no": 1, "division": 1, "customer_id": 1, "sale_id": 1,
                                    "milestones": 1, "customer": 1}).to_list(100000)
     return [p for p in rows if _installed_on(p)]
+
+
+# ── Site visits (work orders) and measurements (docs/DATA_MODEL_FIXES.md "Site visits") ──
+# One trip to a site: survey / measurement / install / application (Madio Architectural Plasters applicator job) /
+# snag / service; crew (user ids), Planned → In progress → Done (or Cancelled), check-in / out, photos, notes.
+# Measurements are its children. Existing surveys point at their visit (visit_id). Rides the projects grant (a visit
+# with only a lead rides the leads grant).
+_VISIT_LOCKS: dict = {}
+SITE_VISIT_CHILDREN = (("measurements", "visit_id", "measurements"), ("site_surveys", "visit_id", "a site survey"),
+                       ("dw_surveys", "visit_id", "a D&W survey"))
+
+
+async def _visit_module(visit: dict) -> str:
+    return "projects" if visit.get("project_id") or not visit.get("lead_id") else "leads"
+
+
+async def _visit_or_404(visit_id: str, user: dict, action: str = "view") -> dict:
+    visit = await db.site_visits.find_one(tenancy.scope({"id": visit_id}, "site_visits", user), {"_id": 0})
+    if not visit:
+        raise HTTPException(status_code=404, detail="Site visit not found")
+    await _require_permission(await _visit_module(visit), action, user)
+    if visit.get("project_id"):
+        await _project_or_404(visit["project_id"], user)
+    return visit
+
+
+async def _visit_crew(ids, user: dict) -> tuple:
+    ids = [str(i) for i in (ids or []) if str(i or "").strip()][:12]
+    if not ids:
+        return [], []
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    found = {u["id"]: u.get("name") or u.get("username") or "" for u in await db.users.find(
+        {"id": {"$in": ids}, "tenant_id": tid}, {"_id": 0, "id": 1, "name": 1, "username": 1}).to_list(50)}
+    missing = [i for i in ids if i not in found]
+    if missing:
+        raise HTTPException(status_code=400, detail="Crew must be staff of this company")
+    return ids, [found[i] for i in ids]
+
+
+async def _visit_parents(body: dict, user: dict) -> dict:
+    """project / lead / ticket links checked within the company; division and customer follow the project (else the
+    lead)."""
+    project_id, lead_id = str(body.get("project_id") or ""), str(body.get("lead_id") or "")
+    ticket_id = str(body.get("service_ticket_id") or "")
+    if not project_id and not lead_id:
+        raise HTTPException(status_code=400, detail="A visit is for a project or a lead")
+    out = {"project_id": project_id, "lead_id": lead_id, "service_ticket_id": ticket_id}
+    if project_id:
+        project = await _project_or_404(project_id, user)
+        out.update(division=ops.normalize_division(project.get("division")), customer_id=project.get("customer_id", ""),
+                   project_no=project.get("project_no", ""), customer=project.get("customer", ""),
+                   site_address=project.get("site_address", ""))
+        if not lead_id:
+            out["lead_id"] = project.get("lead_id", "") or ""
+    else:
+        lead = await db.leads.find_one(tenancy.scope({"id": lead_id}, "leads", user), {"_id": 0})
+        if not lead:
+            raise HTTPException(status_code=404, detail="Lead not found")
+        out.update(division=lead.get("division", ""), customer_id=lead.get("customer_id", ""),
+                   customer=lead.get("name", ""), project_no="", site_address=lead.get("location", ""))
+    if ticket_id:
+        ticket = await db.service_tickets.find_one(tenancy.scope({"id": ticket_id}, "service_tickets", user),
+                                                   {"_id": 0, "project_id": 1})
+        if not ticket or ticket.get("project_id") != project_id:
+            raise HTTPException(status_code=400, detail="That service ticket isn't on this visit's project")
+    return out
+
+
+@api.get("/site-visits")
+async def list_site_visits(project_id: str = "", lead_id: str = "", crew: str = "", status: str = "", type: str = "",
+                           date_from: str = "", date_to: str = "", service_ticket_id: str = "",
+                           user: dict = Depends(get_current_user)):
+    """The visits list / calendar: by project, lead, crew member (user id), status, type and an IST date window."""
+    await _require_any_permission(("projects", "leads"), "view", user)
+    q: dict = {}
+    for k, v in (("project_id", project_id), ("lead_id", lead_id), ("status", status), ("type", type),
+                 ("service_ticket_id", service_ticket_id)):
+        if v:
+            q[k] = v
+    if crew:
+        q["crew"] = crew
+    visible = await _visible_project_ids(user)
+    if visible is not None:
+        q = {"$and": [q, {"$or": [{"project_id": {"$in": visible}}, {"project_id": {"$in": [None, ""]}}]}]}
+    rows = await db.site_visits.find(tenancy.scope(q, "site_visits", user), {"_id": 0}).to_list(20000)
+    rows = [v for v in rows if sv.in_window(v, date_from, date_to)]
+    return sorted(rows, key=lambda v: (str(v.get("scheduled_at") or ""), str(v.get("visit_no") or "")))
+
+
+@api.get("/site-visits/{visit_id}")
+async def get_site_visit(visit_id: str, user: dict = Depends(get_current_user)):
+    visit = await _visit_or_404(visit_id, user)
+    visit["measurements"] = await db.measurements.find(
+        tenancy.scope({"visit_id": visit_id}, "measurements", user), {"_id": 0}).sort("created_at", 1).to_list(2000)
+    visit["surveys"] = [
+        {"kind": kind, **row} for kind, coll in (("site", "site_surveys"), ("dw", "dw_surveys"))
+        for row in await db[coll].find(tenancy.scope({"visit_id": visit_id}, coll, user),
+                                       {"_id": 0, "id": 1, "survey_no": 1, "survey_id": 1}).to_list(50)]
+    return visit
+
+
+def _visit_fields(body: dict) -> dict:
+    out = {}
+    if "type" in body:
+        if body["type"] not in sv.TYPES:
+            raise HTTPException(status_code=400, detail=f"Type is one of {', '.join(sv.TYPES)}")
+        out["type"] = body["type"]
+    if "scheduled_at" in body:
+        try:
+            out["scheduled_at"] = sv.clean_when(body["scheduled_at"])
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    if "notes" in body:
+        out["notes"] = str(body.get("notes") or "").strip()[:2000]
+    if "photos" in body:
+        out["photos"] = [str(x)[:300] for x in (body.get("photos") or []) if str(x or "").strip()][:30]
+    return out
+
+
+@api.post("/site-visits")
+async def create_site_visit(body: dict, user: dict = Depends(get_current_user)):
+    body = body or {}
+    await _require_permission("projects" if body.get("project_id") or not body.get("lead_id") else "leads",
+                              "create", user)
+    links = await _visit_parents(body, user)
+    fields = _visit_fields({"type": body.get("type") or "survey", "scheduled_at": body.get("scheduled_at"),
+                            "notes": body.get("notes", ""), "photos": body.get("photos") or []})
+    crew, names = await _visit_crew(body.get("crew"), user)
+    existing = await db.site_visits.find(tenancy.scope({}, "site_visits", user),
+                                         {"_id": 0, "visit_no": 1}).to_list(None)
+    now = now_iso()
+    doc = {"id": new_id(), "created_at": now, "updated_at": now, "created_by_id": user.get("id", ""),
+           "created_by": user.get("name", ""), **links, **fields, "crew": crew, "crew_names": names,
+           "status": sv.PLANNED, "check_in_at": "", "check_out_at": "",
+           "visit_no": await _claim_series_no("site_visits", "visit_no",
+                                              sv.next_no([v.get("visit_no") for v in existing], lc.today_iso()), user)}
+    tenancy.stamp(doc, "site_visits", user)
+    await db.site_visits.insert_one(dict(doc))
+    doc.pop("_id", None)
+    if doc.get("project_id"):
+        await record_activity("project", doc["project_id"], "update", user,
+                              note=f"Site visit {doc['visit_no']} ({doc['type']}) planned for {doc['scheduled_at']}")
+    return doc
+
+
+@api.put("/site-visits/{visit_id}")
+async def update_site_visit(visit_id: str, body: dict, user: dict = Depends(get_current_user)):
+    visit = await _visit_or_404(visit_id, user, "edit")
+    body = body or {}
+    patch = _visit_fields(body)
+    if "crew" in body:
+        patch["crew"], patch["crew_names"] = await _visit_crew(body.get("crew"), user)
+    if "status" in body:
+        try:
+            sv.check_move(visit.get("status") or sv.PLANNED, body["status"])
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        patch["status"] = body["status"]
+    if "service_ticket_id" in body:
+        patch["service_ticket_id"] = (await _visit_parents({**visit, "service_ticket_id": body["service_ticket_id"]},
+                                                           user))["service_ticket_id"]
+    if not patch:
+        raise HTTPException(status_code=400, detail="Nothing to change")
+    patch["updated_at"] = now_iso()
+    await db.site_visits.update_one(tenancy.scope({"id": visit_id}, "site_visits", user), {"$set": patch})
+    return {**visit, **patch}
+
+
+@api.post("/site-visits/{visit_id}/check-in")
+async def site_visit_check_in(visit_id: str, user: dict = Depends(get_current_user)):
+    visit = await _visit_or_404(visit_id, user, "edit")
+    try:
+        sv.check_move(visit.get("status") or sv.PLANNED, sv.IN_PROGRESS)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    patch = {"status": sv.IN_PROGRESS, "check_in_at": visit.get("check_in_at") or now_iso(), "updated_at": now_iso()}
+    await db.site_visits.update_one(tenancy.scope({"id": visit_id, "status": {"$in": [sv.PLANNED, sv.IN_PROGRESS]}},
+                                                  "site_visits", user), {"$set": patch})
+    return {**visit, **patch}
+
+
+@api.post("/site-visits/{visit_id}/check-out")
+async def site_visit_check_out(visit_id: str, body: Optional[dict] = None, user: dict = Depends(get_current_user)):
+    visit = await _visit_or_404(visit_id, user, "edit")
+    try:
+        sv.check_move(visit.get("status") or sv.PLANNED, sv.DONE)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    now = now_iso()
+    patch = {"status": sv.DONE, "check_in_at": visit.get("check_in_at") or now, "check_out_at": now,
+             "updated_at": now, **_visit_fields({k: v for k, v in (body or {}).items() if k in ("notes", "photos")})}
+    await db.site_visits.update_one(tenancy.scope({"id": visit_id}, "site_visits", user), {"$set": patch})
+    if visit.get("project_id"):
+        await record_activity("project", visit["project_id"], "update", user,
+                              note=f"Site visit {visit.get('visit_no')} ({visit.get('type')}) done")
+    return {**visit, **patch}
+
+
+@api.post("/site-visits/{visit_id}/measurements")
+async def add_measurement(visit_id: str, body: dict, user: dict = Depends(get_current_user)):
+    visit = await _visit_or_404(visit_id, user, "edit")
+    if visit.get("status") == sv.CANCELLED:
+        raise HTTPException(status_code=409, detail="That visit was cancelled")
+    try:
+        row = sv.measurement(body or {})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if row["opening_id"]:
+        opening = await db.dw_openings.find_one(tenancy.scope({"id": row["opening_id"]}, "dw_openings", user),
+                                                {"_id": 0, "survey_id": 1})
+        survey = await db.dw_surveys.find_one(tenancy.scope({"id": (opening or {}).get("survey_id", "")},
+                                                            "dw_surveys", user), {"_id": 0, "project_id": 1}) \
+            if opening else None
+        if not opening or (visit.get("project_id") and (survey or {}).get("project_id") not in ("", None,
+                                                                                           visit["project_id"])):
+            raise HTTPException(status_code=400, detail="That opening isn't on this visit's project")
+    doc = {"id": new_id(), "visit_id": visit_id, "project_id": visit.get("project_id", ""),
+           "division": visit.get("division", ""), "created_at": now_iso(), "created_by_id": user.get("id", ""), **row}
+    tenancy.stamp(doc, "measurements", user)
+    await db.measurements.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+@api.delete("/measurements/{measurement_id}")
+async def delete_measurement(measurement_id: str, user: dict = Depends(get_current_user)):
+    row = await db.measurements.find_one(tenancy.scope({"id": measurement_id}, "measurements", user), {"_id": 0})
+    if not row:
+        raise HTTPException(status_code=404, detail="Measurement not found")
+    await _visit_or_404(row.get("visit_id", ""), user, "edit")
+    await db.measurements.delete_one(tenancy.scope({"id": measurement_id}, "measurements", user))
+    return {"ok": True}
+
+
+@api.post("/site-visits/{visit_id}/link-survey")
+async def link_survey_to_visit(visit_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """Point an existing site survey (kind "site") or D&W survey (kind "dw") of the same project at this visit."""
+    visit = await _visit_or_404(visit_id, user, "edit")
+    kind = (body or {}).get("kind")
+    coll = {"site": "site_surveys", "dw": "dw_surveys"}.get(kind)
+    if not coll:
+        raise HTTPException(status_code=400, detail="kind is site or dw")
+    sid = str((body or {}).get("survey_id") or "")
+    survey = await db[coll].find_one(tenancy.scope({"id": sid}, coll, user), {"_id": 0, "project_id": 1, "visit_id": 1})
+    if not survey or (survey.get("project_id") or "") != (visit.get("project_id") or ""):
+        raise HTTPException(status_code=400, detail="That survey isn't on this visit's project")
+    if survey.get("visit_id") and survey["visit_id"] != visit_id:
+        raise HTTPException(status_code=409, detail="That survey already belongs to another visit")
+    await db[coll].update_one(tenancy.scope({"id": sid}, coll, user), {"$set": {"visit_id": visit_id}})
+    return {"ok": True, "kind": kind, "survey_id": sid, "visit_id": visit_id}
+
+
+@api.post("/service-tickets/{ticket_id}/visits")
+async def schedule_service_visit(ticket_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """A ticket books a "service" visit on its project; the ticket's visit date follows when it had none."""
+    await _require_permission("projects", "edit", user)
+    ticket = await _ticket_or_404(ticket_id, user)
+    visit = await create_site_visit({"project_id": ticket.get("project_id", ""), "type": "service",
+                                     "service_ticket_id": ticket_id, **{k: v for k, v in (body or {}).items()
+                                                                        if k in ("scheduled_at", "crew", "notes")}},
+                                    user)
+    if not ticket.get("visit_date"):
+        await db.service_tickets.update_one(tenancy.scope({"id": ticket_id}, "service_tickets", user),
+                                            {"$set": {"visit_date": visit["scheduled_at"][:10]}})
+    return visit
+
+
+@api.delete("/site-visits/{visit_id}")
+async def delete_site_visit(visit_id: str, user: dict = Depends(get_current_user)):
+    """Only a visit nothing hangs off (measurements, a linked survey); kept in the Recycle Bin. Cancel it instead."""
+    visit = await _visit_or_404(visit_id, user, "delete")
+    found = await _child_blockers(visit_id, SITE_VISIT_CHILDREN, user)
+    if found:
+        raise HTTPException(status_code=409, detail=(
+            f"Visit {visit.get('visit_no') or ''} has {', '.join(found)}, so it can't be deleted. Cancel it instead."))
+    await _to_recycle_bin("site_visits", visit, user)
+    await db.site_visits.delete_one(tenancy.scope({"id": visit_id}, "site_visits", user))
+    return {"ok": True}
+
+
+async def _visit_backfill_plan(user: dict) -> list:
+    out = []
+    for kind, coll in (("site", "site_surveys"), ("dw", "dw_surveys")):
+        rows = await db[coll].find(tenancy.scope({"visit_id": {"$in": [None, ""]}}, coll, user),
+                                   {"_id": 0}).to_list(100000)
+        out.extend((kind, coll, r) for r in rows if r.get("project_id") or r.get("lead_id"))
+    return out
+
+
+@api.get("/admin/site-visits/backfill")
+async def site_visits_backfill_preview(user: dict = Depends(require_admin)):
+    """Dry run: surveys with no visit, each of which would get one Done visit (D&W → measurement, else survey)."""
+    plan = await _visit_backfill_plan(user)
+    return {"site_surveys": sum(1 for k, _c, _r in plan if k == "site"),
+            "dw_surveys": sum(1 for k, _c, _r in plan if k == "dw"),
+            "sample": [{"kind": k, "survey": r.get("survey_no") or r.get("survey_id") or r.get("id"),
+                        "date": sv.from_survey(k, r)["scheduled_at"]} for k, _c, r in plan[:100]]}
+
+
+@api.post("/admin/site-visits/backfill")
+async def site_visits_backfill_apply(user: dict = Depends(require_admin)):
+    """Give every survey with no visit its Done visit, and point the survey at it. The run id undoes it
+    (POST /admin/site-visits/backfill/undo)."""
+    run_id, made = new_id(), 0
+    async with _tenant_turn(_VISIT_LOCKS, user):
+        existing = await db.site_visits.find(tenancy.scope({}, "site_visits", user),
+                                             {"_id": 0, "visit_no": 1}).to_list(None)
+        nos = [v.get("visit_no") for v in existing]
+        for kind, coll, survey in await _visit_backfill_plan(user):
+            fields = sv.from_survey(kind, survey)
+            try:
+                fields["scheduled_at"] = sv.clean_when(fields["scheduled_at"])
+            except ValueError:
+                fields["scheduled_at"] = lc.today_iso()
+            no = await _claim_series_no("site_visits", "visit_no", sv.next_no(nos, lc.today_iso()), user)
+            nos.append(no)
+            doc = {"id": new_id(), "visit_no": no, "created_at": now_iso(), "updated_at": now_iso(),
+                   "created_by_id": user.get("id", ""), "service_ticket_id": "", "backfill_run": run_id, **fields}
+            if not doc.get("division") and doc.get("project_id"):
+                p = await db.projects.find_one(tenancy.scope({"id": doc["project_id"]}, "projects", user),
+                                               {"_id": 0, "division": 1})
+                doc["division"] = ops.normalize_division((p or {}).get("division"))
+            tenancy.stamp(doc, "site_visits", user)
+            await db.site_visits.insert_one(dict(doc))
+            await db[coll].update_one(tenancy.scope({"id": survey["id"], "visit_id": {"$in": [None, ""]}}, coll, user),
+                                      {"$set": {"visit_id": doc["id"]}})
+            made += 1
+    await _audit("site_visits_backfill", user, f"run {run_id}: {made} visits")
+    return {"run_id": run_id, "visits": made}
+
+
+@api.post("/admin/site-visits/backfill/undo")
+async def site_visits_backfill_undo(body: dict, user: dict = Depends(require_admin)):
+    """Take a backfill run's visits out again (ones that have gained measurements since are kept)."""
+    run_id = str((body or {}).get("run_id") or "")
+    if not run_id:
+        raise HTTPException(status_code=400, detail="run_id is needed")
+    removed = kept = 0
+    async for v in db.site_visits.find(tenancy.scope({"backfill_run": run_id}, "site_visits", user), {"_id": 0}):
+        if await db.measurements.count_documents(tenancy.scope({"visit_id": v["id"]}, "measurements", user)):
+            kept += 1
+            continue
+        for coll in ("site_surveys", "dw_surveys"):
+            await db[coll].update_many(tenancy.scope({"visit_id": v["id"]}, coll, user), {"$set": {"visit_id": ""}})
+        await db.site_visits.delete_one(tenancy.scope({"id": v["id"]}, "site_visits", user))
+        removed += 1
+    await _audit("site_visits_backfill_undo", user, f"run {run_id}: removed {removed}, kept {kept}")
+    return {"removed": removed, "kept": kept}
 
 
 @api.get("/admin/assets/backfill")
@@ -33035,6 +33385,8 @@ INTEGRITY_INDEXES = (
     ("payment_allocations", "invoice_id", "A receipt is placed on an invoice once", ("payment_id",)),
     # Assets: one per order-line unit.
     ("assets", "order_line_id", "An order line's unit is installed once", ("unit_no",)),
+    # Site visits: numbers handed out once.
+    ("site_visits", "visit_no", "A visit number is used once"),
 )
 
 
@@ -33223,7 +33575,10 @@ EXTRA_INDEXES = (
         ("opportunities", "deal_key"), ("payment_allocations", "payment_id"), ("payment_allocations", "invoice_id"),
         ("payment_allocations", "sale_id"), ("payment_allocations", "customer_id"), ("assets", "project_id"),
         ("assets", "sale_id"), ("assets", "opening_id"), ("assets", "warranty_id"), ("assets", "customer_id"),
-        ("service_tickets", "asset_id"), ("tasks", "ref"), ("tasks", "project_id"), ("calls", "lead_id"),
+        ("service_tickets", "asset_id"), ("site_visits", "project_id"), ("site_visits", "lead_id"),
+        ("site_visits", "customer_id"), ("site_visits", "service_ticket_id"), ("site_visits", "crew"),
+        ("measurements", "visit_id"), ("measurements", "opening_id"), ("site_surveys", "visit_id"),
+        ("dw_surveys", "visit_id"), ("tasks", "ref"), ("tasks", "project_id"), ("calls", "lead_id"),
         ("stock_movements", "project_id"), ("documents", "entity_id"), ("activities", "entity_id"),
         ("warranties", "project_id"), ("warranties", "customer_id"),
     )],

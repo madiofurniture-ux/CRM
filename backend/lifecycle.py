@@ -1059,6 +1059,7 @@ LIST_ORDER = {
     "opportunities": [("expected_close", -1), ("updated_at", -1)],
     "payment_allocations": [("date", -1), ("created_at", -1)],
     "assets": [("installed_on", -1), ("created_at", -1)],
+    "site_visits": [("scheduled_at", -1), ("visit_no", -1)],
     "sales": [("date", -1), ("sale_no", -1)],
     "credit_notes": [("date", -1), ("credit_note_no", -1)],
     "recycle_bin": [("deleted_at", -1)],
