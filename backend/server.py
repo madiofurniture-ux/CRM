@@ -28701,7 +28701,8 @@ async def list_opportunities(status: str = "", division: str = "", lead_id: str 
     want_div = lc.deal_division({"division": division})
     rows = [o for o in rows if (not status or o.get("status") == status)
             and (not division or o.get("division_key") == want_div) and (not lead_id or o.get("lead_id") == lead_id)]
-    return sorted(rows, key=lambda o: (str(o.get("close_date") or ""), str(o.get("updated_at") or "")), reverse=True)
+    return sorted(rows, key=lambda o: (str(o.get("closed_at") or o.get("expected_close") or ""),
+                                       str(o.get("updated_at") or "")), reverse=True)
 
 
 @api.get("/opportunities/{opp_id}")
@@ -28818,7 +28819,7 @@ async def _opportunity_backfill_plan(user: dict) -> dict:
     return out
 
 
-@api.get("/admin/opportunities")
+@api.get("/admin/opportunities/backfill")
 async def opportunities_backfill_preview(user: dict = Depends(require_admin)):
     """Dry run: how many deals (lead + division) the company's quotations make, and what the backfill would create,
     update, remove and link. Nothing is written. Quotations with no lead are counted, not touched (Data check →
@@ -28826,7 +28827,7 @@ async def opportunities_backfill_preview(user: dict = Depends(require_admin)):
     return await _opportunity_backfill_plan(user)
 
 
-@api.post("/admin/opportunities")
+@api.post("/admin/opportunities/backfill")
 async def opportunities_backfill_apply(user: dict = Depends(require_admin)):
     """Make or bring up to date one opportunity per lead and division from the stored quotations (lc.deal_key) and
     stamp `opportunity_id` on each quotation. Safe to run again: an unchanged deal is not written."""

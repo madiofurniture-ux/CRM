@@ -8,8 +8,10 @@ import { HIDDEN_FROM_SIDEBAR, buildSections } from "@/lib/navModel";
 // highlight it and no page is orphaned. Reading App.js keeps this honest as routes are added.
 const routes = () => {
   const src = fs.readFileSync(path.join(__dirname, "..", "App.js"), "utf8");
-  return [...src.matchAll(/<Route path="([^"]+)" element=\{<ProtectedRoute page=(?:"([^"]+)"|\{(\[[^\]]*\])\})/g)]
-    .map((m) => ({ path: m[1], page: m[2] ? [m[2]] : JSON.parse(m[3]) }));
+  // A page list may be a named constant (`const SELLING = ["leads", ...]; ... page={SELLING}`): resolve it here.
+  const consts = Object.fromEntries([...src.matchAll(/^const ([A-Z_]+) = (\[[^\]]*\]);/gm)].map((m) => [m[1], m[2]]));
+  return [...src.matchAll(/<Route path="([^"]+)" element=\{<ProtectedRoute page=(?:"([^"]+)"|\{(\[[^\]]*\])\}|\{([A-Z_]+)\})/g)]
+    .map((m) => ({ path: m[1], page: m[2] ? [m[2]] : JSON.parse(m[3] || consts[m[4]]) }));
 };
 const concrete = (p) => p.replace(/:[A-Za-z]+/g, "abc123");
 

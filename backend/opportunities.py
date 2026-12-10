@@ -24,7 +24,7 @@ LEAD_WON_WORDS = {"won", "converted", "booked", "delivered", "completed"}
 LEAD_LOST_WORDS = {"lost", "rejected", "cancelled", "dropped", "closed lost"}
 
 # The quotation fields a plan reads (server.py projects these).
-QUOTE_FIELDS = ("id", "lead_id", "division", "is_primary", "stage", "status", "date", "created_at", "stage_entered_at",
+QUOTE_FIELDS = ("id", "quote_no", "lead_id", "division", "is_primary", "stage", "status", "date", "created_at", "stage_entered_at",
                 "revised_at", "value", "by_user", "by_user_id", "customer", "customer_id", "project_id", "valid_until",
                 "lost_at", "lost_reason", "confidence_level", "opportunity_id")
 LEAD_FIELDS = ("id", "name", "stage", "assigned_to", "assigned_to_id", "customer_id", "lost_at", "lost_reason",
@@ -97,15 +97,16 @@ def plan_lead(lead: Optional[dict], quotes: Iterable[dict], quote_stages: Option
             status, primary = LOST, max(lost, key=lc._quote_newest_key)
         else:                                   # only lapsed offers: the deal isn't lost, nothing is on offer
             status, primary = OPEN, _newest(group)
+        won_quote = primary["id"] if status == WON and primary.get("id") in {q["id"] for q in won} else ""
         if status == WON:
-            close = _day(primary.get("stage_entered_at")) or _day(primary.get("date"))
-            if primary.get("id") not in {q["id"] for q in won}:      # won at lead level
-                close = _day(lead.get("stage_entered_at")) or close
+            closed = _day(primary.get("stage_entered_at")) or _day(primary.get("date"))
+            if not won_quote:                                       # won at lead level
+                closed = _day(lead.get("stage_entered_at")) or closed
         elif status == LOST:
-            close = (_day(primary.get("lost_at")) or _day(lead.get("lost_at")) or _day(lead.get("stage_entered_at"))
-                     or _day(primary.get("date")))
+            closed = (_day(primary.get("lost_at")) or _day(lead.get("lost_at")) or _day(lead.get("stage_entered_at"))
+                      or _day(primary.get("date")))
         else:
-            close = _day(primary.get("valid_until"))              # expected close: the offer's validity
+            closed = ""
         division = str(primary.get("division") or "").strip()
         who = str(lead.get("name") or primary.get("customer") or "").strip()
         out.append({
@@ -118,7 +119,9 @@ def plan_lead(lead: Optional[dict], quotes: Iterable[dict], quote_stages: Option
             "owner": str(primary.get("by_user") or lead.get("assigned_to") or ""),
             "owner_id": str((primary.get("by_user_id") if primary.get("by_user") else lead.get("assigned_to_id"))
                             or ""),
-            "close_date": close, "primary_quote_id": primary["id"],
+            "expected_close": _day(primary.get("valid_until")),     # IST date: the offer's validity
+            "closed_at": closed, "primary_quote_id": primary["id"], "primary_quote_no": str(primary.get("quote_no") or ""),
+            "won_quote_id": won_quote,
             "quote_ids": sorted(q["id"] for q in group), "quote_count": len(group), "open_quotes": len(open_),
             "lost_reason": str(primary.get("lost_reason") or lead.get("lost_reason") or "") if status == LOST else "",
         })

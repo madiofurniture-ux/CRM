@@ -80,7 +80,8 @@ def test_plan_makes_one_deal_per_division_with_its_primary():
     assert set(plans) == {"furniture", "d&w"}
     f = plans["furniture"]
     assert f["primary_quote_id"] == "f2" and f["value"] == 150 and f["stage"] == "Negotiation"
-    assert f["owner"] == "Ravi" and f["close_date"] == "2027-01-02" and f["status"] == "Open"
+    assert f["owner"] == "Ravi" and f["expected_close"] == "2027-01-02" and f["status"] == "Open"
+    assert f["closed_at"] == "" and f["won_quote_id"] == "" and f["primary_quote_no"] == ""
     assert f["quote_ids"] == ["f1", "f2"] and f["deal_key"] == "L1|furniture" == lc.deal_key(quotes[0])
     assert plans["d&w"]["value"] == 900 and plans["d&w"]["owner"] == "Kiran"
 
@@ -91,11 +92,12 @@ def test_won_in_one_division_leaves_the_other_open_and_a_lost_lead_closes_all():
               {"id": "d1", "lead_id": "L1", "division": "D&W", "status": "Sent", "stage": "Quoted", "value": 80,
                "date": "2026-12-02"}]
     plans = {p["division_key"]: p for p in opps.plan_lead({"id": "L1", "stage": "Quoted"}, quotes)}
-    assert plans["furniture"]["status"] == "Won" and plans["furniture"]["close_date"] == "2026-12-05"
+    assert plans["furniture"]["status"] == "Won" and plans["furniture"]["closed_at"] == "2026-12-05"
+    assert plans["furniture"]["won_quote_id"] == "f1"
     assert plans["d&w"]["status"] == "Open"
     lost = opps.plan_lead({"id": "L1", "stage": "Lost", "lost_reason": "Price", "lost_at": "2026-12-09T01:00:00"},
                           [quotes[1]])
-    assert lost[0]["status"] == "Lost" and lost[0]["lost_reason"] == "Price" and lost[0]["close_date"] == "2026-12-09"
+    assert lost[0]["status"] == "Lost" and lost[0]["lost_reason"] == "Price" and lost[0]["closed_at"] == "2026-12-09"
     # A company workflow decides first: a terminal, not-won lead stage called "Parked" closes the deals as lost.
     stages = [{"key": "parked", "label": "Parked", "terminal": True, "won": False}]
     assert opps.plan_lead({"id": "L1", "stage": "Parked"}, [quotes[1]], lead_stages=stages)[0]["status"] == "Lost"
@@ -168,7 +170,8 @@ def test_conversion_wins_only_that_divisions_deal(ctx):
     status = {o["division"]: o["status"] for o in _opps(db, lead["id"])}
     assert status == {"Furniture": "Won", "D&W": "Open"}
     won = [o for o in _opps(db, lead["id"]) if o["status"] == "Won"][0]
-    assert won["close_date"] and won["value"] == 2500
+    assert won["closed_at"] and won["value"] == 2500 and won["won_quote_id"] == f1["id"]
+    assert won["primary_quote_no"] == f1["quote_no"]
 
 
 def test_a_lost_lead_closes_its_deals(ctx):
@@ -253,26 +256,26 @@ def test_backfill_dry_run_writes_nothing_then_apply_is_idempotent(ctx):
     c, db = ctx
     _old_quotes(db)
     _old_quotes(db, "zz-other-co")          # another company's: never touched by this company's run
-    preview = c.get("/api/admin/opportunities", headers=ADMIN)
+    preview = c.get("/api/admin/opportunities/backfill", headers=ADMIN)
     assert preview.status_code == 200, preview.text
     p = preview.json()
     assert (p["leads"], p["deals"], p["create"], p["quotes_to_link"], p["quotes_without_lead"]) == (2, 3, 3, 3, 1)
     assert p["by_status"] == {"Open": 2, "Won": 0, "Lost": 1}
     assert run(db.opportunities.count_documents({})) == 0
 
-    done = c.post("/api/admin/opportunities", headers=ADMIN).json()
+    done = c.post("/api/admin/opportunities/backfill", headers=ADMIN).json()
     assert (done["created"], done["linked"], done["removed"]) == (3, 3, 0)
     mine = run(db.opportunities.find({"tenant_id": T}, {"_id": 0}).to_list(10))
     assert len(mine) == 3 and run(db.opportunities.count_documents({"tenant_id": "zz-other-co"})) == 0
     assert run(db.quotes.find_one({"id": "oq4"})).get("opportunity_id") is None
     assert run(db.quotes.find_one({"id": "oq1", "tenant_id": "zz-other-co"})).get("opportunity_id") is None
 
-    again = c.post("/api/admin/opportunities", headers=ADMIN).json()
+    again = c.post("/api/admin/opportunities/backfill", headers=ADMIN).json()
     assert (again["created"], again["updated"], again["linked"], again["removed"]) == (0, 0, 0, 0)
-    assert c.get("/api/admin/opportunities", headers=ADMIN).json()["unchanged"] == 3
+    assert c.get("/api/admin/opportunities/backfill", headers=ADMIN).json()["unchanged"] == 3
 
 
 def test_backfill_is_admin_only(ctx):
     c, _db = ctx
-    assert c.get("/api/admin/opportunities", headers=CLERK).status_code == 403
-    assert c.post("/api/admin/opportunities", headers=CLERK).status_code == 403
+    assert c.get("/api/admin/opportunities/backfill", headers=CLERK).status_code == 403
+    assert c.post("/api/admin/opportunities/backfill", headers=CLERK).status_code == 403
