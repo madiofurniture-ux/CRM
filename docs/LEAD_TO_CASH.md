@@ -49,6 +49,9 @@ vendor costs reprice (the new selling rate only, never the landing price).
 
 ## One primary quotation per lead
 
+Since the go-live fixes the primary is chosen per lead **and division** (`primary_division`; a lead won in one
+division keeps its other divisions in the pipeline) — `docs/DATA_MODEL_FIXES.md`.
+
 A lead can carry several quotations (options, other divisions). Only one is primary, as in Salesforce's synced quote:
 
 - the first quotation on a lead becomes primary; when the primary closes or moves to another lead, the newest open one
