@@ -4,6 +4,7 @@ import { newRequestId } from "@/lib/requestId";
 import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
 import api from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 import { GST_DEFAULT, GST_SLABS } from "@/lib/constants";
 import { inrFull, fmtDate, amountInWords, todayIST } from "@/lib/format";
 import { toast } from "sonner";
@@ -38,6 +39,12 @@ const UNIT_OPTIONS = ["pcs", "sqft", "rft"];
 const emptyItem = () => ({ sku: "", description: "", hsn: "9403", qty: 1, rate: 0, unit: "pcs", discount_pct: 0, tax_pct: GST_DEFAULT });
 
 export default function Invoices() {
+  // Buttons follow the person's Role (docs/ROLE_ACCESS.md); the server refuses the rest anyway.
+  const { canDo } = useAuth();
+  const canCreate = canDo("invoice-gen", "create");
+  const canEdit = canDo("invoice-gen", "edit");
+  const canDelete = canDo("invoice-gen", "delete");
+  const canRecordReceipt = ["sales", "invoice-gen", "cashbook"].some((m) => canDo(m, "create"));
   const [rows, setRows] = useState([]);
   const [search, setSearch] = useState("");
   const [fStatus, setFStatus] = useState("All");
@@ -174,7 +181,7 @@ export default function Invoices() {
       <Topbar
         title="Tax Invoices"
         subtitle={`${filtered.length} invoices · ${inrFull(totals.total)} total · ${inrFull(totals.balance)} due`}
-        onAdd={openNew}
+        onAdd={canCreate ? openNew : undefined}
         addLabel="New Invoice"
       />
       <div className="p-4 md:p-6" data-testid="invoices-page">
@@ -222,17 +229,17 @@ export default function Invoices() {
                         : r.sale_id && <div className="text-[10px] text-[var(--ink-3)] mt-0.5">from sale</div>}</td>
                     <td className="px-2 py-3">
                       <div className="flex items-center gap-1">
-                        {r.balance > 0 && r.status !== "Cancelled" && r.source !== "tally" && (
+                        {canRecordReceipt && r.balance > 0 && r.status !== "Cancelled" && r.source !== "tally" && (
                           <button onClick={() => setPayFor(r)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--ink-2)]" title="Record payment" data-testid={`inv-pay-${r.id}`}><IndianRupee size={13} /></button>
                         )}
                         <button onClick={() => setPrintRow(r)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--ink-2)]" title="Print" data-testid={`inv-print-${r.id}`}><Printer size={13} /></button>
                         {r.source !== "tally" && (
                           <>
-                            {(issued(r) || r.credited > 0) && (
+                            {canCreate && (issued(r) || r.credited > 0) && (
                               <button onClick={() => setCreditFor(r)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--ink-2)]" title="Credit note / goods returned" data-testid={`inv-credit-${r.id}`}><Undo2 size={13} /></button>
                             )}
-                            <button onClick={() => openEdit(r)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--ink-2)]" title={issued(r) ? "Edit notes and due date" : "Edit"}><Edit2 size={13} /></button>
-                            {r.status === "Draft" && (
+                            {canEdit && <button onClick={() => openEdit(r)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--ink-2)]" title={issued(r) ? "Edit notes and due date" : "Edit"}><Edit2 size={13} /></button>}
+                            {canDelete && r.status === "Draft" && (
                               <button onClick={() => remove(r.id)} className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)]" title="Delete draft" data-testid={`inv-delete-${r.id}`}><Trash2 size={13} /></button>
                             )}
                           </>

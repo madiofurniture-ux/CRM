@@ -202,7 +202,7 @@ export default function QuotePage() {
       <ApprovalBar entity="quote" recordId={q.id} />
       {pending && (
         <p className="text-sm rounded border border-[var(--color-warning,#b45309)] bg-[var(--color-warning-soft,#fef3c7)] px-3 py-2" data-testid="quote-page-approval">
-          {q.approval === "rejected" ? "The discount was rejected. Change it and save, or ask an admin again." : "The discount needs an admin's approval before this quotation can become a sale."}
+          {q.approval === "rejected" ? "The discount was rejected. Change it and save, or ask for approval again." : "The discount needs approval (an admin, or a Role that approves quotations) before this quotation can become a sale."}
           {" "}<Link to={quoteEditPath(q)} className="text-[var(--color-primary)] hover:underline">Open the lines</Link>
         </p>
       )}

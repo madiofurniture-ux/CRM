@@ -296,13 +296,11 @@ def test_project_integrity_rules():
         assert {m["name"]: m["status"] for m in wf["milestones"]}["Inspection"] == "Done"  # kept, as legacy
         with pytest.raises(HTTPException):
             await server.update_project(p["id"], ProjectUpdate(start_date="2026-12-01", target_date="2026-11-01"), user=ADMIN)
-        # Delete is admin-only (the route depends on require_admin, which refuses
-        # a non-admin); an admin can delete a project with no commercial history.
-        import inspect
-        assert inspect.signature(server.delete_project).parameters["user"].default.dependency is server.require_admin
+        # Delete follows the Projects "delete" tick on the person's Role (admins always);
+        # a person without it is refused. An admin deletes a project with no commercial history.
         with pytest.raises(HTTPException) as e:
-            await server.require_admin(REP)
-        assert e.value.status_code == 403
+            await server.delete_project(p["id"], user=REP)
+        assert e.value.status_code in (403, 404)
         assert (await server.delete_project(p["id"], user=ADMIN))["status"] == "deleted"
     run(go())
 
