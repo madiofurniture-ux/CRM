@@ -14,6 +14,15 @@ jest.mock("react-router-dom", () => ({
   useNavigate: () => mockNavigate,
   useSearchParams: () => [mockSearch, mockSetSearch],
 }), { virtual: true });
+// react-router-dom 7 re-exports react-router: mock it too, so RecordPage's useSearchParams never reaches the real
+// router (CI sometimes resolved it there and the page failed with "useLocation() … outside a <Router>").
+jest.mock("react-router", () => ({
+  Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a>,
+  useParams: () => ({ id: "A1" }),
+  useNavigate: () => mockNavigate,
+  useSearchParams: () => [mockSearch, mockSetSearch],
+  useLocation: () => ({ pathname: "/architects/A1", search: "" }),
+}), { virtual: true });
 jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ canDo: (...a) => mockCan(...a) }) }));
 jest.mock("@/components/lightning/LightningShell", () => ({ ObjectTile: () => <span /> }));
 jest.mock("@/components/guide/GuideProvider", () => ({ HelpButton: () => null }));
