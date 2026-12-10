@@ -55,7 +55,8 @@ def test_first_quotation_is_primary_and_options_are_not(ctx):
     a, b = _quote(c, lead), _quote(c, lead)
     assert _primary(db, lead["id"]) == [a["id"]]
     ctx_a = c.get(f"/api/quotes/{a['id']}/context", headers=ADMIN).json()["primary"]
-    assert ctx_a == {"is_primary": True, "open_on_lead": 2, "primary_id": a["id"]}
+    assert ctx_a == {"is_primary": True, "open_on_lead": 2, "open_in_division": 2, "division": "Furniture",
+                     "primary_id": a["id"]}
     assert c.get(f"/api/quotes/{b['id']}/context", headers=ADMIN).json()["primary"]["is_primary"] is False
 
 
