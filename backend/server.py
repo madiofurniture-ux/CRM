@@ -73,6 +73,7 @@ import allocations as alloc
 import assets as assetlib
 import site_visits as sv
 import finishes as fin
+import timeline as tl
 import dashboard_charts as dash_charts
 import dashboard_scorecard as dash_score
 import tenant_cache
@@ -4861,8 +4862,13 @@ async def call_lookup(phone: str = "", user: dict = Depends(get_current_user)):
     return {"person": person, "lead": lead, "quote": quote, "visitor": visitor}
 
 
+async def _call_after_write(doc: dict, user: dict) -> None:
+    await _call_follow_up(doc, user)
+    await _timeline_touch_refs(doc, user)
+
+
 make_crud(api, "calls", "calls", CallCreate, Call, module="calls", owner_field="by_user",
-          normalize=normalize_call, after_write=_call_follow_up, list_filters=("division", "outcome", "by_user", "call_type"))
+          normalize=normalize_call, after_write=_call_after_write, list_filters=("division", "outcome", "by_user", "call_type"))
 
 
 @api.post("/calls/{call_id}/convert")
@@ -11384,7 +11390,7 @@ async def public_delivery_challan(token: str):
 
 
 make_crud(api, "tasks", "tasks", TaskCreate, Task, module="tasks", owner_field="assigned_to",
-          normalize=normalize_task, personal=True)
+          normalize=normalize_task, personal=True, after_write=lambda doc, user: _timeline_touch_refs(doc, user))
 make_crud(api, "invoices", "invoices", InvoiceCreate, Invoice, module="invoice-gen", owner_field="by_user",
           normalize=normalize_invoice, after_write=_invoice_after_write, delete_guard=_invoice_delete_guard)
 
@@ -14523,6 +14529,7 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
         due = _canon_date(str(payload["next_follow_up"]).strip(), "next_follow_up")
         update["$set"] = {"follow_up_date": due, "updated_at": now_iso()}
     await coll.update_one(owned, update)
+    await _timeline_touch(entity, record.get("id", ""), user)       # timeline_events write-through
     record["log"] = record.get("log", []) + [entry]
     record.update(update.get("$set", {}))
     if entity == "lead" and "follow_up_date" in update.get("$set", {}):
@@ -14534,15 +14541,8 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
     return record
 
 
-@api.get("/activity/{entity}/{item_id}")
-async def record_activity_timeline(entity: str, item_id: str, user: dict = Depends(get_current_user)):
-    """One activity timeline for a lead / quotation / project (docs/ACTIVITY_TIMELINE.md): its follow-up log,
-    remarks and stage changes, plus the calls, tasks and WhatsApp messages that belong to it. The record opens with
-    its own rights and scope; each other source is included only as far as the caller's Role opens it (calls: calls
-    grant and own/team scope; tasks: tasks grant and personal visibility; WhatsApp: the Inbox grant)."""
-    _, _, record = await _timeline_record(entity, item_id, user)
-    if entity == "lead":
-        record = _lead_out(record, user)        # an older lead's flat `remarks` shows as its first remark
+def _timeline_matches(entity: str, record: dict) -> tuple:
+    """(calls match, tasks match, WhatsApp conversation match) for a record's timeline."""
     rid = record["id"]
     cid = str(record.get("customer_id") or "")
     phone = activity.phone_suffix(record.get("phone"))
@@ -14561,21 +14561,152 @@ async def record_activity_timeline(entity: str, item_id: str, user: dict = Depen
     else:   # a project: its own calls, and the customer's calls not filed against another project
         call_match = {"$or": [{"project_id": rid}] + ([{"project_id": {"$in": [None, ""]}, "$or": who}] if who else [])}
     task_match = {"$or": [{"ref": rid}, {"project_id": rid}]} if entity == "project" else {"ref": rid}
-    records = await _context_records(lambda key: call_match if key == "calls" else task_match if key == "tasks" else None,
-                                     user)
-    messages: list = []
-    if perm.can(user, await _roles_for(user), "whatsapp", "view"):
-        conv_match = [{f"{entity}_id": rid}] if entity in ("lead", "project") else []
-        conv_match += who
-        if conv_match:
-            convs = await db.whatsapp_conversations.find(
-                tenancy.scope({"$or": conv_match}, "whatsapp_conversations", user), {"_id": 0, "id": 1}).to_list(50)
-            if convs:
-                rows = await db.whatsapp_messages.find(
-                    tenancy.scope({"conversation_id": {"$in": [c["id"] for c in convs]}}, "whatsapp_messages", user),
-                    {"_id": 0, "media_file_url": 0}).sort("created_at", -1).to_list(200)
-                messages = [_whatsapp_message_view(m) for m in rows]
-    return activity.build(record, calls=records.get("calls", []), tasks=records.get("tasks", []), whatsapp=messages)
+    conv_match = ([{f"{entity}_id": rid}] if entity in ("lead", "project") else []) + who
+    return call_match, task_match, conv_match
+
+
+async def _sync_timeline(entity: str, record: dict, user: dict) -> dict:
+    """Bring the record's `timeline_events` rows up to date with their sources (docs/DATA_MODEL_FIXES.md "Timeline
+    events"): every note, remark, stage change, call, task and WhatsApp message that belongs to it, whoever may see
+    it (the read applies the caller's grants). Writes only what changed. {written, removed}."""
+    call_match, task_match, conv_match = _timeline_matches(entity, record)
+    calls = await db.calls.find(tenancy.scope(call_match, "calls", user), {"_id": 0}).to_list(500) \
+        if call_match else []
+    tasks = await db.tasks.find(tenancy.scope(task_match, "tasks", user), {"_id": 0}).to_list(500)
+    messages = []
+    if conv_match:
+        convs = await db.whatsapp_conversations.find(
+            tenancy.scope({"$or": conv_match}, "whatsapp_conversations", user), {"_id": 0, "id": 1}).to_list(50)
+        if convs:
+            rows = await db.whatsapp_messages.find(
+                tenancy.scope({"conversation_id": {"$in": [c["id"] for c in convs]}}, "whatsapp_messages", user),
+                {"_id": 0, "media_file_url": 0}).sort("created_at", -1).to_list(200)
+            messages = [_whatsapp_message_view(m) for m in rows]
+    rec = _lead_out(record, user) if entity == "lead" else record
+    wanted = {e["source_key"]: e for e in (tl.to_event(entity, rec, it) for it in
+                                          tl.derive(rec, calls=calls, tasks=tasks, whatsapp=messages))}
+    owned = tenancy.scope({"entity": entity, "entity_id": record["id"]}, "timeline_events", user)
+    stored = {e["source_key"]: e for e in await db.timeline_events.find(owned, {"_id": 0}).to_list(5000)}
+    written = removed = 0
+    now = now_iso()
+    for key, ev in wanted.items():
+        old = stored.get(key)
+        if old is None:
+            doc = {"id": new_id(), "created_at": now, "synced_at": now, **ev}
+            tenancy.stamp(doc, "timeline_events", user)
+            try:
+                await db.timeline_events.insert_one(dict(doc))
+                written += 1
+            except DuplicateKeyError:
+                pass
+        elif tl.changed(old, ev):
+            await db.timeline_events.update_one(tenancy.scope({"id": old["id"]}, "timeline_events", user),
+                                                {"$set": {**ev, "synced_at": now}})
+            written += 1
+    gone = [e["id"] for k, e in stored.items() if k not in wanted]
+    if gone:
+        await db.timeline_events.delete_many(tenancy.scope({"id": {"$in": gone}}, "timeline_events", user))
+        removed = len(gone)
+    return {"written": written, "removed": removed}
+
+
+async def _timeline_touch(entity: str, record_id: str, user: dict) -> None:
+    """Write-through after a source changed (never fails the save)."""
+    if not record_id or entity not in tl.ENTITIES:
+        return
+    try:
+        collection = tenancy.ENTITY_COLLECTION[entity]
+        record = await db[collection].find_one(tenancy.scope({"id": record_id}, collection, user), {"_id": 0})
+        if record:
+            await _sync_timeline(entity, record, user)
+    except Exception as e:
+        logger.warning("Timeline of %s %s not refreshed: %s", entity, record_id, e)
+
+
+async def _timeline_touch_refs(doc: dict, user: dict) -> None:
+    """A call or task names the records whose timelines show it: refresh those."""
+    seen = set()
+    for entity, key in (("lead", "lead_id"), ("quote", "quote_id"), ("project", "project_id")):
+        if doc.get(key):
+            seen.add((entity, doc[key]))
+    rtype = {"lead": "lead", "quote": "quote", "project": "project", "sale": "sale",
+             "vendor_order": "vendor_order"}.get(str(doc.get("ref_type") or ""))
+    if rtype and doc.get("ref"):
+        seen.add((rtype, doc["ref"]))
+    for entity, rid in sorted(seen):
+        await _timeline_touch(entity, rid, user)
+
+
+@api.get("/activity/{entity}/{item_id}")
+async def record_activity_timeline(entity: str, item_id: str, user: dict = Depends(get_current_user)):
+    """One activity timeline for a lead / quotation / project (docs/ACTIVITY_TIMELINE.md), read from the
+    `timeline_events` store (docs/DATA_MODEL_FIXES.md "Timeline events"): its follow-up log, remarks and stage changes,
+    plus the calls, tasks and WhatsApp messages that belong to it. The record opens with its own rights and scope; each
+    other kind is included only as far as the caller's Role opens it (calls: calls grant and own/team scope; tasks:
+    tasks grant and personal visibility; WhatsApp: the Inbox grant), as before."""
+    _, _, record = await _timeline_record(entity, item_id, user)
+    await _sync_timeline(entity, record, user)
+    events = await db.timeline_events.find(
+        tenancy.scope({"entity": entity, "entity_id": record["id"]}, "timeline_events", user), {"_id": 0}).to_list(5000)
+    call_ids = [e["ref_id"] for e in events if e.get("kind") == "call" and e.get("ref_id")]
+    task_ids = [e["ref_id"] for e in events if e.get("kind") == "task" and e.get("ref_id")]
+    seen = await _context_records(
+        lambda key: {"id": {"$in": call_ids}} if key == "calls" else {"id": {"$in": task_ids}} if key == "tasks"
+        else None, user)
+    may_calls = {c["id"] for c in seen.get("calls", [])}
+    may_tasks = {t["id"] for t in seen.get("tasks", [])}
+    may_wa = perm.can(user, await _roles_for(user), "whatsapp", "view")
+    items = []
+    for e in events:
+        kind = e.get("kind")
+        if (kind == "call" and e.get("ref_id") not in may_calls) or (kind == "task" and e.get("ref_id") not in may_tasks):
+            continue
+        if kind == "whatsapp" and str(e.get("source_key") or "").startswith("wa-") and not may_wa:
+            continue
+        items.append(tl.to_item(e))
+    return tl.assemble(items)
+
+
+async def _timeline_backfill_records(user: dict) -> list:
+    out = []
+    for entity in ("lead", "quote", "project"):
+        coll = tenancy.ENTITY_COLLECTION[entity]
+        out.extend((entity, r) for r in await db[coll].find(tenancy.scope({}, coll, user), {"_id": 0}).to_list(200000))
+    return out
+
+
+@api.get("/admin/timeline-events/backfill")
+async def timeline_backfill_preview(user: dict = Depends(require_admin)):
+    """Dry run: leads, quotations and projects, how many already have stored timeline rows, and how many rows are
+    stored. Nothing is written."""
+    recs = await _timeline_backfill_records(user)
+    have = {(e["entity"], e["entity_id"]) for e in await db.timeline_events.find(
+        tenancy.scope({}, "timeline_events", user), {"_id": 0, "entity": 1, "entity_id": 1}).to_list(1000000)}
+    by = {}
+    for entity, r in recs:
+        row = by.setdefault(entity, {"records": 0, "with_rows": 0})
+        row["records"] += 1
+        row["with_rows"] += int((entity, r["id"]) in have)
+    return {"entities": by, "stored_rows": await db.timeline_events.count_documents(
+        tenancy.scope({}, "timeline_events", user))}
+
+
+@api.post("/admin/timeline-events/backfill")
+async def timeline_backfill_apply(user: dict = Depends(require_admin)):
+    """Write every lead's, quotation's and project's timeline rows from their sources. Safe to run again: unchanged
+    rows are not rewritten."""
+    written = removed = n = 0
+    async with _tenant_turn(_TIMELINE_LOCKS, user):
+        for entity, record in await _timeline_backfill_records(user):
+            got = await _sync_timeline(entity, record, user)
+            written += got["written"]
+            removed += got["removed"]
+            n += 1
+    await _audit("timeline_events_backfill", user, f"records {n}, written {written}, removed {removed}")
+    return {"records": n, "written": written, "removed": removed}
+
+
+_TIMELINE_LOCKS: dict = {}
 
 
 # ---------- CRM → Tally outbox (sales invoices, customer receipts) ----------
@@ -33597,6 +33728,8 @@ INTEGRITY_INDEXES = (
     ("assets", "order_line_id", "An order line's unit is installed once", ("unit_no",)),
     # Site visits: numbers handed out once.
     ("site_visits", "visit_no", "A visit number is used once"),
+    # Timeline events: one row per source item on a record's timeline.
+    ("timeline_events", "entity_id", "A timeline item is stored once", ("entity", "source_key")),
 )
 
 
@@ -33790,7 +33923,8 @@ EXTRA_INDEXES = (
         ("measurements", "visit_id"), ("measurements", "opening_id"), ("site_surveys", "visit_id"),
         ("dw_surveys", "visit_id"), ("finish_selections", "project_id"), ("finish_selections", "quote_id"),
         ("finish_selections", "sample_id"), ("quote_lines", "finish_selection_id"),
-        ("sales_order_items", "finish_selection_id"), ("tasks", "ref"), ("tasks", "project_id"), ("calls", "lead_id"),
+        ("sales_order_items", "finish_selection_id"), ("timeline_events", "entity_id"), ("timeline_events", "ref_id"),
+        ("tasks", "ref"), ("tasks", "project_id"), ("calls", "lead_id"),
         ("stock_movements", "project_id"), ("documents", "entity_id"), ("activities", "entity_id"),
         ("warranties", "project_id"), ("warranties", "customer_id"),
     )],
