@@ -1,0 +1,110 @@
+# End-to-end data model
+
+How one customer enquiry becomes cash, a finished site and a warranty, across Madio Furniture, Madio Doors & Windows
+(D&W) and Madio Architectural Plasters (MAP). Source: the December 2026 go-live data model audit (score 62/100) and
+`docs/DATA_MODEL_FIXES.md` (fixes 1–10, all built). Every collection carries `tenant_id` and `division`; reads go
+through `tenancy.scope`, writes through `tenancy.stamp`.
+
+## The record chain (built)
+
+```
+Visitor ─▶ Lead (one per enquiry; divisions[]) ─▶ Quotation (versions; one primary per lead+division)
+   │            │                                      │ quote_lines (opening_id for D&W)
+   │            └─ D&W Survey ─▶ Openings ──────────────┘
+   ▼
+Customer (customer_id on every child; delete refused while children exist)
+   └─▶ Sales Order (won quote) ─▶ order lines (opening_id) ─▶ Purchase Order / Vendor Order (counted once) ─▶ Challan
+          ├─▶ Tax Invoice ─▶ Payments (one receipt ledger)  ─▶ Credit Note
+          └─▶ Project (milestones) ─▶ Completion ─▶ Warranty (one per project) ─▶ Service Tickets (warranty_id)
+```
+
+| Link | Cardinality | Key | Status |
+|---|---|---|---|
+| Customer → Leads / Quotes / Orders / Projects / Invoices / Payments | 1 : many | `customer_id` | built, indexed, delete-guarded |
+| Lead → Quotations | 1 : many, one primary per division | `lead_id`, `primary_lead_id`+`primary_division` | built (fix 5) |
+| D&W Survey → Quotation | 1 : 1 | `dw_surveys.quote_id`, `quotes.survey_id` | built (fix 7) |
+| Opening → Quote line → Order line → PO line | 1 : 1 chain | `opening_id` | built (fix 7) |
+| Quotation (won) → Sales Order | 1 : 1 | `quote_id` | built |
+| Sales Order → Project | 1 : 1 | `sale_id` / `project_id` | built |
+| Order → Invoices → Payments | 1 : many | `sale_id`, `against_sale_id` | built (fix 1, one ledger) |
+| PO ↔ Vendor Order | 1 : 1, cost counted once | `po_id` / `manufacturer_order_id` | built (fix 2) |
+| Project → Warranty | 1 : 1 | `warranties.project_id` (unique) | built (fix 9) |
+| Warranty → Service Tickets | 1 : many | `warranty_id` | built (fix 9) |
+| Owner name → User | many : 1 | `*_id` beside owner names | built (fix 4) |
+
+## Target ERD
+
+```mermaid
+erDiagram
+    CUSTOMER ||--o{ CONTACT : has
+    CUSTOMER ||--o{ LEAD : raises
+    LEAD ||--o{ OPPORTUNITY : "one per division (future)"
+    OPPORTUNITY ||--o{ QUOTATION : versions
+    LEAD ||--o{ QUOTATION : "today: primary per division"
+    DW_SURVEY ||--o{ OPENING : measures
+    DW_SURVEY ||--o| QUOTATION : "quoted once"
+    OPENING ||--o| QUOTE_LINE : priced
+    QUOTATION ||--o{ QUOTE_LINE : contains
+    QUOTATION ||--o| SALES_ORDER : won
+    SALES_ORDER ||--o{ ORDER_LINE : contains
+    ORDER_LINE ||--o{ PO_LINE : sourced
+    SALES_ORDER ||--o{ INVOICE : billed
+    INVOICE ||--o{ PAYMENT_ALLOCATION : "future"
+    PAYMENT ||--o{ PAYMENT_ALLOCATION : "future"
+    SALES_ORDER ||--o| PROJECT : executes
+    PROJECT ||--o{ SITE_VISIT : "future"
+    SITE_VISIT ||--o{ MEASUREMENT : "future"
+    PROJECT ||--o{ SAMPLE_APPROVAL : "MAP finish (future)"
+    PROJECT ||--o| WARRANTY : "on completion"
+    PROJECT ||--o{ ASSET : "installed (future)"
+    WARRANTY ||--o{ SERVICE_TICKET : covers
+    ASSET ||--o{ SERVICE_TICKET : "future"
+```
+
+## Future phase (not built)
+
+1. **Opportunity per division** — a real `opportunities` record per (lead, division) owning stage, value, owner and
+   close date; quotations hang off it. Today `lead_id|division` (`lc.deal_key`) plays that role.
+2. **Payment allocation** — `payment_allocations` (payment_id, invoice_id, amount) so one receipt can settle many
+   invoices and one invoice many receipts; outstanding = invoice − allocations.
+3. **Asset** — one row per installed item (window, wardrobe, finish area) from order lines, so tickets point at the item.
+4. **Site visit / work order** — scheduled visits (survey, install, snag, service) with crew, check-in/out and photos;
+   D&W measurements and MAP applicator jobs become visit children.
+5. **Finish selection for MAP** — sample → approval (shade, texture, sheen, area) before order; approved finish on the
+   order line.
+6. **One purchasing object** — merge vendor orders into purchase orders.
+7. **Activities as records** — calls, meetings, WhatsApp, notes in one `activities` timeline linked to any record.
+8. **MongoDB `$jsonSchema` validators** on the core collections (tenant_id, division, required parent ids).
+
+## Claude prompt for the next phase
+
+```
+You are working in the MADIO CRM repo (FastAPI + MongoDB backend in backend/, React frontend in frontend/).
+Read CLAUDE.md, docs/DATA_MODEL_FIXES.md and docs/END_TO_END_DATA_MODEL.md first and follow their rules:
+every document carries tenant_id and division; every query goes through tenancy.scope and every write through
+tenancy.stamp; new collections go in tenancy.TENANT_COLLECTIONS; business dates are IST; no unscoped find({}).
+Divisions are Furniture, D&W and MAP — always call MAP "Madio Architectural Plasters".
+
+Build the "Future phase" items in this order, one PR each, each with tests under backend/tests (mongomock_motor,
+TestClient, synthetic data) and a section in docs/DATA_MODEL_FIXES.md:
+
+1. opportunities: one per (lead_id, division), unique index (tenant_id, lead_id, division). Backfill from existing
+   quotes using lifecycle.deal_key. Quotes get opportunity_id; stage/value/owner/close date live on the opportunity;
+   pipelines (lifecycle.one_per_lead, sales_dashboard, analytics) read opportunities. Keep primary_division working.
+2. payment_allocations (payment_id, invoice_id, sale_id, amount, date). A receipt may split across invoices;
+   outstanding = invoice total − allocations. Backfill one allocation per existing payment with against_sale_id.
+3. assets: one per installed order line (sale_id, order_line_id, project_id, opening_id, warranty_id, serial/location).
+   Written when the Installation milestone is ticked. Service tickets get asset_id.
+4. site_visits (project_id, type: survey|install|snag|service|applicator, scheduled_at, crew, status, photos) with
+   measurements as children; D&W openings link to the survey visit; MAP applicator jobs are visits.
+5. sample_approvals for Madio Architectural Plasters (project_id, shade, texture, sheen, area_sqft, approved_by,
+   approved_at); an order line for MAP needs an approved sample.
+6. Merge manufacturer_orders into purchase_orders (type field), keeping finance_lineage counting each cost once.
+7. activities as one timeline collection (entity, entity_id, type, at, by_user_id) used by lead, customer, project.
+8. $jsonSchema validators (validationLevel moderate) on customers, leads, quotes, sales, projects, payments,
+   invoices, warranties requiring tenant_id, division and parent ids.
+
+For each: add FK indexes to EXTRA_INDEXES, delete guards for new parents (pattern: CUSTOMER_CHILDREN /
+_child_blockers, Recycle Bin), and an admin backfill route with a dry-run GET and a POST. Run
+`python -m pytest tests -q` from backend/ before each commit.
+```

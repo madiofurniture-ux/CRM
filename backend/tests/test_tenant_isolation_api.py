@@ -55,14 +55,15 @@ ENDPOINTS = [
     ("/api/petty-cash", None), ("/api/projects", None), ("/api/payments", None),
     ("/api/stock-movements", None), ("/api/dw-surveys", None),
     ("/api/outstanding", "*"), ("/api/alerts", "*"), ("/api/analytics/inventory", "*"),
-    # Canonical CRM v1 + HR (backend/api_canonical.py, backend/api_hr.py) —
-    # same tenant_id chokepoint, added when those routers were built.
-    ("/api/v1/leads?brand_id=navaki", None),
+    # HR (backend/api_hr.py) — same tenant_id chokepoint. The canonical CRM v1 routes (api_canonical.py) are not
+    # mounted (docs/DATA_MODEL_FIXES.md fix 10); RETIRED below proves they stay unreachable.
     ("/api/v1/attendance", None),
     ("/api/v1/payroll", None),
-    ("/api/v1/accounts?brand_id=navaki", None),
-    ("/api/v1/contacts?brand_id=navaki", None),
 ]
+
+# Routes of the retired canonical CRM v1 model: must answer 404 (not mounted) for every signed-in tenant.
+RETIRED = ["/api/v1/leads?brand_id=navaki", "/api/v1/accounts?brand_id=navaki", "/api/v1/contacts?brand_id=navaki",
+           "/api/v1/opportunities?brand_id=navaki"]
 
 # Endpoints that return totals, not records, so "does B see A's rows" cannot judge them:
 # (path, dotted field). Tenant A is seeded with a sale and a quote that make each of these
@@ -156,27 +157,6 @@ WRITE_ENDPOINTS = {
         "create": "/api/stock-movements",
         "payload": lambda tag: {"product_id": f"ISO-{tag}", "qty": 1},
         "delete": lambda i: f"/api/stock-movements/{i}",
-    },
-    "crm_leads": {
-        # brand_id is a required query param on GET /api/v1/leads (used both
-        # to create below and to re-list for the write-safety check further
-        # down); harmless on POST, which reads brand_id from the JSON body.
-        "create": "/api/v1/leads?brand_id=navaki",
-        "payload": lambda tag: {"brand_id": "navaki", "name": f"Iso CRM Lead {tag}"},
-        "put": lambda i: f"/api/v1/leads/{i}",
-    },
-    "crm_accounts": {
-        "create": "/api/v1/accounts?brand_id=navaki",
-        "payload": lambda tag: {"brand_id": "navaki", "name": f"Iso CRM Account {tag}"},
-        "put": lambda i: f"/api/v1/accounts/{i}",
-    },
-    "crm_contacts": {
-        # account_id is intentionally omitted here — cross-tenant account_id
-        # rejection is proven separately below (own account, real; other
-        # tenant's account, must 400), not through this generic seed loop.
-        "create": "/api/v1/contacts?brand_id=navaki",
-        "payload": lambda tag: {"brand_id": "navaki", "name": f"Iso CRM Contact {tag}"},
-        "put": lambda i: f"/api/v1/contacts/{i}",
     },
     "hr_attendance_logs": {
         "create": "/api/v1/attendance",
@@ -423,26 +403,13 @@ def main():
         else:
             print(f"  cross-tenant payroll employee lookup correctly rejected (404)")
 
-    # ── chain-integrity: a record must never be creatable pointing at
-    #    another tenant's parent record (backend/api_canonical.py) ────────
-    a_account_id = created.get("crm_accounts")
-    if a_account_id:
-        s, body = call(base, "POST", "/api/v1/contacts",
-                        {"brand_id": "navaki", "account_id": a_account_id, "name": "Cross Tenant Contact"},
-                        token_b)
-        if s == 200:
-            write_fail.append(("chain_integrity", "contact created with another tenant's account_id", body))
+    # ── the retired canonical CRM v1 routes are not reachable (fix 10) ────────
+    for path in RETIRED:
+        s, body = call(base, "GET", path, None, token_b)
+        if s != 404:
+            write_fail.append(("retired_api", f"{path} answered {s}; it should not be mounted", body))
         else:
-            print(f"  cross-tenant Contact.account_id correctly rejected ({s})")
-
-        s, body = call(base, "POST", "/api/v1/activities",
-                        {"brand_id": "navaki", "related_entity": "account", "related_id": a_account_id,
-                         "type": "note", "subject": "Cross Tenant Activity"},
-                        token_b)
-        if s == 200:
-            write_fail.append(("chain_integrity", "activity created against another tenant's account", body))
-        else:
-            print(f"  cross-tenant Activity.related_id correctly rejected ({s})")
+            print(f"  retired route {path} not mounted (404)")
 
     if write_fail:
         for coll, op, s in write_fail:

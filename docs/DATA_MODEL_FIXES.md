@@ -1,6 +1,6 @@
 # Go-live data model fixes
 
-The first four critical fixes from the December 2026 go-live data model audit (score 62/100). The audit itself is
+The ten critical fixes from the December 2026 go-live data model audit (score 62/100). The audit itself is
 published as a page; this file records what the code now does.
 
 ## One ledger for customer money
@@ -63,3 +63,56 @@ Salesforce keeps OwnerId and shows the name. Records here name their owner (`by_
   only empty ids).
 
 Scope still matches the name, which now stays in step with the account.
+
+## One primary quotation per lead and division
+
+A lead that wants Furniture and D&W is two deals (Salesforce: two Opportunities under one Account). The primary
+quotation is now chosen per lead **and division**: each quote carries a server-owned `primary_division` beside
+`primary_lead_id`, and the unique index `uniq_tenant_primary_lead_id` is on `(tenant_id, primary_lead_id,
+primary_division)` ("A lead has one primary quotation per division"). The old single-key index is dropped and rebuilt at
+start-up (`_drop_outdated_integrity_index`). `_set_primary_quote`, `_ensure_primary_quote`, `_quote_primary_follows_lead`
+and **Make primary** work inside the quote's division; a legacy primary with no division keeps its place and is stamped.
+
+Pipelines count one quotation per deal (`lifecycle.deal_key` = `lead_id|division`, `lc.one_per_lead`). Winning a
+quotation closes that division only (`lc.closed_deals`): a lead won in Furniture still shows its open D&W quotation. A
+lead marked Won/Lost with no won quotation closes the whole lead, as before. The quote context returns `open_in_division`
+and `division` beside `open_on_lead`.
+
+## Deletes keep children linked
+
+- **Customers** (`DELETE /customers/{id}`) are refused (409) while leads, quotations, orders, projects, invoices, payments,
+  service tickets, D&W surveys or warranties point at them (`CUSTOMER_CHILDREN`, `_customer_delete_guard`, listing what blocks it).
+- **Projects** check every child (`PROJECT_CHILDREN`: orders, invoices, payments, POs, vendor orders, challans, tickets,
+  site surveys, D&W surveys, warranties, material issued), go to the Recycle Bin, and clear `leads.project_id`. Restoring relinks the lead.
+- **D&W surveys** that are quoted are refused (their openings are priced); an unquoted survey goes to the Recycle Bin
+  with its openings, and restore puts them back.
+
+## A D&W survey is quoted once
+
+`POST /convert/survey-to-quote/{id}` claims the survey atomically (`quote_id` set only when empty): a second call returns
+the existing quotation with `already_quoted: true` (the D&W Survey screen shows a toast). The quote keeps `survey_id`;
+each quote line keeps `opening_id` and `survey_id`, carried to order lines (`_ensure_order_items`) and PO lines
+(`fulfilment.po_line`). Deleting that quotation puts the survey back to Draft. `GET /dw-surveys/{id}/trail` shows each
+opening → quote line → order line.
+
+## Foreign keys are indexed
+
+About forty `(tenant_id, <parent>_id)` indexes were added to `EXTRA_INDEXES` (quotes, projects, sales, payments,
+invoices, leads, tickets, POs, challans, warranties …) so every child list and delete guard is an index read.
+
+## Warranties are records
+
+Ticking **Completion** on a project writes one `warranties` row (`_write_project_warranty`; tenant collection; unique
+per project): start = completion day, end = start + the division's months, terms text — from Settings
+(`GET|PUT /settings/warranty-terms`, key `warranty_terms`; defaults `operations.WARRANTY_DEFAULTS`, 12 months each,
+1–120 allowed). Un-ticking keeps it; ticking again does not make a second. Service tickets use the stored record
+(`under_warranty`, `warranty_id`). Admin: `GET /warranties`, `GET /projects/{id}/warranty`, `PUT /warranties/{id}`
+(Void needs a reason), and `GET|POST /admin/warranties/backfill` for projects completed before this change.
+
+## One CRM model
+
+`backend/api_canonical.py` (`/api/v1/leads|opportunities|accounts|contacts|activities|brands`, collections `crm_*`) was a
+second CRM no screen or report reads. It is no longer mounted unless `CANONICAL_CRM_API=1`; HR (`api_hr`, payroll,
+leave, attendance), wallets and budget stay. The tenant-isolation script checks the retired routes answer 404.
+
+Tests: `backend/tests/test_data_model_fixes_5_10.py`. What comes next: `docs/END_TO_END_DATA_MODEL.md`.

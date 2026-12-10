@@ -99,6 +99,8 @@ TENANT_COLLECTIONS = {
     "approval_processes", "approval_requests",
     # Goods receipts (docs/STOCK_FLOW.md): one per issued purchase order, Expected -> Received.
     "goods_receipts",
+    # Warranties (docs/DATA_MODEL_FIXES.md fix 9): one stored record per completed project, terms per division.
+    "warranties",
     # Hybrid fulfilment (docs/HYBRID_FULFILMENT.md): order lines with their fulfilment status, the "raise vendor POs"
     # outbox, vendor purchase bills recorded at goods receipt, and vendor payments against a PO.
     "sales_order_items", "fulfilment_outbox", "vendor_bills", "vendor_payments",

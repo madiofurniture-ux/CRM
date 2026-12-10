@@ -88,7 +88,9 @@ def build(*, visitors: Iterable[dict], leads: Iterable[dict], quotes: Iterable[d
     open_quotes = [q for q in quotes if _stage(q) not in WON | LOST]
     # The pipeline counts each deal once: one primary quotation per lead, none for a lead already won or lost
     # (docs/LEAD_TO_CASH.md "One primary quotation per lead"). Follow-ups still list every open quotation.
-    closed_leads = [l.get("id") for l in leads if _stage(l) in WON | LOST]
+    # Won per division (docs/DATA_MODEL_FIXES.md): a lead won in one division keeps its other divisions' deals open.
+    closed_leads = lc.closed_deals([{**l, "stage": _stage(l)} for l in leads],
+                                   [q for q in quotes if _stage(q) in WON], WON, LOST)
     pipeline = lc.one_per_lead(open_quotes, closed_leads)
     won_quotes = [q for q in q_now if _stage(q) in WON]
     converted = sum(1 for v in v_now if v.get("lead_id") or _stage(v) not in ("", "new"))

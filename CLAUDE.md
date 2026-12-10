@@ -533,7 +533,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   rows (`_split_to_ledger` → `_record_receipt`, `finance_payment_id`; older ones via Data check `/admin/finance-payments/ledger`);
   a vendor order costed through its committed PO counts once (`finance_lineage.counted_mos`); document numbers by
   `_claim_series_no` (`record_counters`) + unique indexes in `INTEGRITY_INDEXES`; owner ids beside owner names
-  (`record_owners.py`, `_stamp_owner_id`), no two staff with one name, renames move records.
+  (`record_owners.py`, `_stamp_owner_id`), no two staff with one name, renames move records. Fixes 5–10: one primary
+  quotation per lead+division (`primary_division`, `lc.deal_key`, `lc.closed_deals`); customer/project/D&W survey deletes
+  guarded (`CUSTOMER_CHILDREN`, `PROJECT_CHILDREN`, Recycle Bin); survey→quote once, `opening_id` on quote/order/PO lines;
+  FK indexes in `EXTRA_INDEXES`; `warranties` written on Completion (terms per division, tickets carry `warranty_id`);
+  `api_canonical` mounted only with `CANONICAL_CRM_API=1`. Next phase: `docs/END_TO_END_DATA_MODEL.md`.
 - Every quotation belongs to a lead (`docs/QUOTE_LEADS.md`, Salesforce Quote → Opportunity): a quotation saved without `lead_id` joins its
   project's lead or the customer's open lead in its division, else one is made from it (`_quote_parent_lead` in `_link` on create,
   `quote_lead.py`; origin `quotation`); older ones by the admin run Data check → Quotations with no lead (`/admin/quote-leads`, undo, `quote_lead_runs`).
