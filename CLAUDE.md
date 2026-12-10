@@ -545,6 +545,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Payment allocations (next phase 2): `payment_allocations` place each receipt on invoices (`allocations.py`; default =
   on its order, else its invoice; split via `allocations` on `POST /payments` or `PUT /payments/{id}/allocations`);
   invoice paid = placed + the order's unplaced money oldest first; admin `GET|POST /admin/payment-allocations/backfill`.
+  Assets (next phase 3): `assets` (`assets.py`), one per installed order-line unit (MAP: one per area), written when
+  Installation / Application is ticked (`_write_project_assets`), stamped with the warranty; tickets carry `asset_id`
+  (`AssetPicker`); `GET /projects/{id}/assets` (`AssetsCard`), admin `GET|POST /admin/assets/backfill`.
 - Every quotation belongs to a lead (`docs/QUOTE_LEADS.md`, Salesforce Quote → Opportunity): a quotation saved without `lead_id` joins its
   project's lead or the customer's open lead in its division, else one is made from it (`_quote_parent_lead` in `_link` on create,
   `quote_lead.py`; origin `quotation`); older ones by the admin run Data check → Quotations with no lead (`/admin/quote-leads`, undo, `quote_lead_runs`).

@@ -41,7 +41,7 @@ erDiagram
     CUSTOMER ||--o{ LEAD : raises
     LEAD ||--o{ OPPORTUNITY : "one per division"
     OPPORTUNITY ||--o{ QUOTATION : versions
-    LEAD ||--o{ QUOTATION : "today: primary per division"
+    LEAD ||--o{ QUOTATION : "primary per division (kept one release)"
     DW_SURVEY ||--o{ OPENING : measures
     DW_SURVEY ||--o| QUOTATION : "quoted once"
     OPENING ||--o| QUOTE_LINE : priced
@@ -50,26 +50,29 @@ erDiagram
     SALES_ORDER ||--o{ ORDER_LINE : contains
     ORDER_LINE ||--o{ PO_LINE : sourced
     SALES_ORDER ||--o{ INVOICE : billed
-    INVOICE ||--o{ PAYMENT_ALLOCATION : "future"
-    PAYMENT ||--o{ PAYMENT_ALLOCATION : "future"
+    INVOICE ||--o{ PAYMENT_ALLOCATION : "paid by"
+    PAYMENT ||--o{ PAYMENT_ALLOCATION : "split over"
     SALES_ORDER ||--o| PROJECT : executes
     PROJECT ||--o{ SITE_VISIT : "future"
     SITE_VISIT ||--o{ MEASUREMENT : "future"
     PROJECT ||--o{ SAMPLE_APPROVAL : "MAP finish (future)"
     PROJECT ||--o| WARRANTY : "on completion"
-    PROJECT ||--o{ ASSET : "installed (future)"
+    PROJECT ||--o{ ASSET : installed
+    ORDER_LINE ||--o{ ASSET : "one per unit"
+    WARRANTY ||--o{ ASSET : covers
     WARRANTY ||--o{ SERVICE_TICKET : covers
-    ASSET ||--o{ SERVICE_TICKET : "future"
+    ASSET ||--o{ SERVICE_TICKET : "about"
 ```
 
-## Future phase (items 1–2 built, the rest not yet)
+## Future phase (items 1–3 built, the rest not yet)
 
 1. ~~**Opportunity per division**~~ — **built**: `opportunities`, one per (lead, division), owning stage, value, owner
    and close date; quotations carry `opportunity_id`; pipelines read it (`docs/DATA_MODEL_FIXES.md` "Opportunities").
 2. ~~**Payment allocation**~~ — **built**: `payment_allocations` (payment, invoice, order, amount); one receipt settles
    many invoices and one invoice takes many receipts; outstanding = total − credit notes − allocated
    (`docs/DATA_MODEL_FIXES.md` "Payment allocations").
-3. **Asset** — one row per installed item (window, wardrobe, finish area) from order lines, so tickets point at the item.
+3. ~~**Asset**~~ — **built**: `assets`, one per installed order-line unit (window, piece, Madio Architectural Plasters
+   area), written on Installation / Application; tickets carry `asset_id` (`docs/DATA_MODEL_FIXES.md` "Assets").
 4. **Site visit / work order** — scheduled visits (survey, install, snag, service) with crew, check-in/out and photos;
    D&W measurements and MAP applicator jobs become visit children.
 5. **Finish selection for MAP** — sample → approval (shade, texture, sheen, area) before order; approved finish on the

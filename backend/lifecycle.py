@@ -1058,6 +1058,7 @@ LIST_ORDER = {
     "quotes": [("date", -1), ("quote_no", -1)],
     "opportunities": [("expected_close", -1), ("updated_at", -1)],
     "payment_allocations": [("date", -1), ("created_at", -1)],
+    "assets": [("installed_on", -1), ("created_at", -1)],
     "sales": [("date", -1), ("sale_no", -1)],
     "credit_notes": [("date", -1), ("credit_note_no", -1)],
     "recycle_bin": [("deleted_at", -1)],

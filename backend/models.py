@@ -2891,6 +2891,7 @@ class ServiceTicketCreate(BaseModel):
     customer_signed: Optional[bool] = False
     signed_by: Optional[str] = ""
     notes: Optional[str] = ""
+    asset_id: Optional[str] = ""          # the installed item it is about (one of its project's assets)
 
 
 class ServiceTicketUpdate(BaseModel):
@@ -2906,6 +2907,7 @@ class ServiceTicketUpdate(BaseModel):
     customer_signed: Optional[bool] = None
     signed_by: Optional[str] = None
     notes: Optional[str] = None
+    asset_id: Optional[str] = None
 
 
 # ------- Furniture / MAP site survey (D&W uses DWSurvey + openings) -------

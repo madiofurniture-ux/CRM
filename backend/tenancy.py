@@ -106,6 +106,8 @@ TENANT_COLLECTIONS = {
     "opportunities",
     # Payment allocations (docs/DATA_MODEL_FIXES.md): each receipt placed on invoices (payment_id, invoice_id, sale_id).
     "payment_allocations",
+    # Assets (docs/DATA_MODEL_FIXES.md): what was installed, one per order-line unit; tickets carry asset_id.
+    "assets",
     # Hybrid fulfilment (docs/HYBRID_FULFILMENT.md): order lines with their fulfilment status, the "raise vendor POs"
     # outbox, vendor purchase bills recorded at goods receipt, and vendor payments against a PO.
     "sales_order_items", "fulfilment_outbox", "vendor_bills", "vendor_payments",
