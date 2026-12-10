@@ -62,12 +62,13 @@ erDiagram
     ASSET ||--o{ SERVICE_TICKET : "future"
 ```
 
-## Future phase (item 1 built, the rest not yet)
+## Future phase (items 1–2 built, the rest not yet)
 
 1. ~~**Opportunity per division**~~ — **built**: `opportunities`, one per (lead, division), owning stage, value, owner
    and close date; quotations carry `opportunity_id`; pipelines read it (`docs/DATA_MODEL_FIXES.md` "Opportunities").
-2. **Payment allocation** — `payment_allocations` (payment_id, invoice_id, amount) so one receipt can settle many
-   invoices and one invoice many receipts; outstanding = invoice − allocations.
+2. ~~**Payment allocation**~~ — **built**: `payment_allocations` (payment, invoice, order, amount); one receipt settles
+   many invoices and one invoice takes many receipts; outstanding = total − credit notes − allocated
+   (`docs/DATA_MODEL_FIXES.md` "Payment allocations").
 3. **Asset** — one row per installed item (window, wardrobe, finish area) from order lines, so tickets point at the item.
 4. **Site visit / work order** — scheduled visits (survey, install, snag, service) with crew, check-in/out and photos;
    D&W measurements and MAP applicator jobs become visit children.

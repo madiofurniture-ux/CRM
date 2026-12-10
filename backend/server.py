@@ -69,6 +69,7 @@ import payment_reminders as pr
 import feedback as fbk
 import sales_dashboard as sdash
 import opportunities as opps
+import allocations as alloc
 import dashboard_charts as dash_charts
 import dashboard_scorecard as dash_score
 import tenant_cache
@@ -6026,6 +6027,8 @@ async def _invoice_delete_guard(existing: dict, user: dict) -> None:
             "(its stock comes back), or raise a credit note for part of it."))
     iid = existing.get("id", "")
     if await db.payments.count_documents(tenancy.scope({"against_invoice_id": iid}, "payments", user)) \
+            or await db.payment_allocations.count_documents(
+                tenancy.scope({"invoice_id": iid}, "payment_allocations", user)) \
             or await db.credit_notes.count_documents(tenancy.scope({"invoice_id": iid}, "credit_notes", user)):
         raise HTTPException(status_code=409, detail=(
             "This invoice has payments or credit notes against it, so it can't be deleted. Cancel it instead."))
@@ -10937,12 +10940,19 @@ async def _sync_invoices(user: dict, *, invoice_id: str = "", sale_id: str = "",
         sale = await db.sales.find_one(tenancy.scope({"id": sale_id}, "sales", user), {"_id": 0})
         invs = await db.invoices.find(tenancy.scope({"sale_id": sale_id}, "invoices", user),
                                       {"_id": 0}).to_list(100)
-        remaining = lc.money((sale or {}).get("paid"))
-        for inv in sorted(invs, key=lambda i: str(i.get("date") or "")):
+        # Payment allocations (docs/DATA_MODEL_FIXES.md): what is placed on each invoice, then the order's unplaced
+        # money (its stored paid less that) oldest invoice first. With nothing split this is the old waterfall.
+        pays = await db.payments.find(tenancy.scope({"against_sale_id": sale_id}, "payments", user),
+                                      _ALLOC_PAY_FIELDS).to_list(5000)
+        stored = await db.payment_allocations.find(
+            tenancy.scope({"payment_id": {"$in": [p["id"] for p in pays]}}, "payment_allocations", user),
+            {"_id": 0}).to_list(20000) if pays else []
+        paid_by = alloc.invoice_paid(invs, alloc.effective(pays, stored), sale_paid=lc.money((sale or {}).get("paid")))
+        for inv in invs:
             if inv.get("status") == "Cancelled":
                 continue
-            state = lc.invoice_payment_state(inv.get("total"), remaining, inv.get("status"), inv.get("credited"))
-            remaining = max(0.0, remaining - state["paid"])
+            state = lc.invoice_payment_state(inv.get("total"), paid_by.get(inv["id"], 0.0), inv.get("status"),
+                                             inv.get("credited"))
             await db.invoices.update_one(tenancy.scope({"id": inv["id"]}, "invoices", user), {"$set": state})
         return
     if not invoice_id:
@@ -10954,11 +10964,18 @@ async def _sync_invoices(user: dict, *, invoice_id: str = "", sale_id: str = "",
     if inv.get("sale_id"):
         await _sync_invoices(user, sale_id=inv["sale_id"])
         return
-    pays = await db.payments.find(tenancy.scope({"against_invoice_id": invoice_id}, "payments", user),
-                                  {"_id": 0, "amount": 1, "direction": 1}).to_list(1000)
+    # An invoice with no order: the receipts naming it, and any receipt split onto it (payment allocations).
+    placed = await db.payment_allocations.find(
+        tenancy.scope({"invoice_id": invoice_id}, "payment_allocations", user), {"_id": 0}).to_list(5000)
+    pays = await db.payments.find(tenancy.scope({"$or": [
+        {"against_invoice_id": invoice_id}, {"id": {"$in": sorted({a.get("payment_id") for a in placed})}}]},
+        "payments", user), _ALLOC_PAY_FIELDS).to_list(5000)
     if not pays and keep_manual:
         return  # older invoice with a typed-in paid amount and no payment records: leave it
-    paid = sum(lc.money(p.get("amount")) * (-1 if p.get("direction") == "Refund" else 1) for p in pays)
+    stored = await db.payment_allocations.find(
+        tenancy.scope({"payment_id": {"$in": [p["id"] for p in pays]}}, "payment_allocations", user),
+        {"_id": 0}).to_list(20000) if pays else []
+    paid = sum(lc.money(a.get("amount")) for a in alloc.effective(pays, stored) if a.get("invoice_id") == invoice_id)
     await db.invoices.update_one(owned, {"$set": lc.invoice_payment_state(inv.get("total"), paid, inv.get("status"),
                                                                           inv.get("credited"))})
 
@@ -23294,18 +23311,205 @@ async def _bank_receipt(doc: dict, book: dict | None, user: dict) -> None:
     doc["cashbook_entry_id"] = entry["id"]
 
 
+# ── Payment allocations (docs/DATA_MODEL_FIXES.md "Payment allocations") ──
+# `payment_allocations` place each receipt on invoices (allocations.py). A receipt with none stored counts as its default
+# one (on its order, else on the invoice it names), so balances only move when someone splits a receipt.
+_ALLOC_PAY_FIELDS = {"_id": 0, "id": 1, "amount": 1, "direction": 1, "against_sale_id": 1, "against_invoice_id": 1,
+                     "customer_id": 1, "date": 1, "division": 1}
+
+
+async def _allocation_division(payment: dict, user: dict) -> str:
+    if payment.get("against_sale_id"):
+        sale = await db.sales.find_one(tenancy.scope({"id": payment["against_sale_id"]}, "sales", user),
+                                       {"_id": 0, "division": 1})
+        if sale and sale.get("division"):
+            return sale["division"]
+    if payment.get("against_invoice_id"):
+        inv = await db.invoices.find_one(tenancy.scope({"id": payment["against_invoice_id"]}, "invoices", user),
+                                         {"_id": 0, "division": 1})
+        if inv and inv.get("division"):
+            return inv["division"]
+    return str(payment.get("division") or "")
+
+
+async def _write_allocations(payment: dict, rows: list, user: dict, source: str) -> list:
+    """Replace the receipt's stored allocations with `rows` (allocations.default_rows / split_rows)."""
+    await db.payment_allocations.delete_many(tenancy.scope({"payment_id": payment["id"]}, "payment_allocations", user))
+    division = await _allocation_division(payment, user)
+    now = now_iso()
+    docs = []
+    for r in rows:
+        d = {"id": new_id(), "payment_id": payment["id"], "invoice_id": r.get("invoice_id", ""),
+             "sale_id": r.get("sale_id", ""), "hint_invoice_id": r.get("hint_invoice_id", ""),
+             "customer_id": str(payment.get("customer_id") or ""), "amount": r["amount"],
+             "date": str(payment.get("date") or "")[:10], "division": division, "source": source, "created_at": now,
+             "created_by_id": str((user or {}).get("id") or "")}
+        tenancy.stamp(d, "payment_allocations", user)
+        docs.append(d)
+    if docs:
+        await db.payment_allocations.insert_many([dict(d) for d in docs])
+    return docs
+
+
+async def _drop_allocations(payment_ids: list, user: dict) -> None:
+    ids = [i for i in payment_ids if i]
+    if ids:
+        await db.payment_allocations.delete_many(
+            tenancy.scope({"payment_id": {"$in": ids}}, "payment_allocations", user))
+
+
+async def _allowed_invoices(payment: dict, user: dict) -> dict:
+    """The invoices a receipt may be split onto: its order's, else the customer's invoices with no order (and the
+    one it names)."""
+    if payment.get("against_sale_id"):
+        q = {"sale_id": payment["against_sale_id"]}
+    else:
+        ors = [{"id": payment.get("against_invoice_id") or "__none__"}]
+        if payment.get("customer_id"):
+            ors.append({"customer_id": payment["customer_id"], "sale_id": {"$in": [None, ""]}})
+        q = {"$or": ors}
+    rows = await db.invoices.find(tenancy.scope(q, "invoices", user), {"_id": 0}).to_list(500)
+    return {i["id"]: i for i in rows}
+
+
+async def _others_on(invoice_ids: list, payment_id: str, user: dict) -> dict:
+    """{invoice id: placed on it by every other receipt} (stored allocations, plus invoice-only receipts naming it)."""
+    stored = await db.payment_allocations.find(
+        tenancy.scope({"invoice_id": {"$in": invoice_ids}, "payment_id": {"$ne": payment_id}}, "payment_allocations",
+                      user), {"_id": 0}).to_list(20000)
+    named = await db.payments.find(tenancy.scope({"against_invoice_id": {"$in": invoice_ids},
+                                                  "id": {"$ne": payment_id}}, "payments", user),
+                                   _ALLOC_PAY_FIELDS).to_list(5000)
+    pay_ids = {a["payment_id"] for a in stored} | {p["id"] for p in named}
+    pays = await db.payments.find(tenancy.scope({"id": {"$in": sorted(pay_ids)}}, "payments", user),
+                                  _ALLOC_PAY_FIELDS).to_list(5000)
+    all_stored = await db.payment_allocations.find(
+        tenancy.scope({"payment_id": {"$in": sorted(pay_ids)}}, "payment_allocations", user), {"_id": 0}).to_list(20000)
+    out: dict = {}
+    for a in alloc.effective(pays, all_stored):
+        if a.get("invoice_id") in invoice_ids:
+            out[a["invoice_id"]] = out.get(a["invoice_id"], 0.0) + lc.money(a.get("amount"))
+    return out
+
+
+async def _resync_after_allocation(payment: dict, invoice_ids, user: dict) -> None:
+    if payment.get("against_sale_id"):
+        await _sync_invoices(user, sale_id=payment["against_sale_id"])
+    for iid in sorted({i for i in invoice_ids if i}):
+        await _sync_invoices(user, invoice_id=iid)
+
+
+async def _set_payment_allocations(payment: dict, rows: list, user: dict) -> list:
+    """Check and store a split of `payment` over invoices ([] = back to its default), then bring every invoice it
+    touched up to date. 400 with every problem when the split doesn't fit."""
+    async with _tenant_turn(_ALLOCATION_LOCKS, user):     # one split at a time per company: the checks hold
+        return await _set_payment_allocations_now(payment, rows, user)
+
+
+async def _set_payment_allocations_now(payment: dict, rows: list, user: dict) -> list:
+    rows = [{"invoice_id": str(r.get("invoice_id") or ""), "amount": lc.money(r.get("amount"))} for r in rows or []]
+    old = await db.payment_allocations.find(tenancy.scope({"payment_id": payment["id"]}, "payment_allocations", user),
+                                            {"_id": 0, "invoice_id": 1}).to_list(200)
+    if rows:
+        allowed = await _allowed_invoices(payment, user)
+        others = await _others_on([r["invoice_id"] for r in rows], payment["id"], user)
+        problems = alloc.check_split(payment, rows, allowed, others)
+        if problems:
+            raise HTTPException(status_code=400, detail=" ".join(problems))
+        written = await _write_allocations(payment, alloc.split_rows(payment, rows), user, "split")
+    else:
+        written = await _write_allocations(payment, alloc.default_rows(payment), user, "default")
+    touched = {a.get("invoice_id") for a in old} | {a.get("invoice_id") for a in written}
+    touched.add(payment.get("against_invoice_id") or "")
+    await _resync_after_allocation(payment, touched, user)
+    return written
+
+
 @api.post("/payments")
 async def create_payment(payload: PaymentCreate, user: dict = Depends(get_current_user)):
     await _require_receipt_access("create", user, payload.against_sale_id or "")
     await _check_payment_links(payload.model_dump(), user)
     doc = payload.model_dump()
+    split = doc.pop("allocations", None) or []
     doc["request_id"] = str(doc.get("request_id") or "").strip()[:64]
     if doc["request_id"]:
         # A double click or a retry after a timeout: the payment is already saved, return it rather than record it twice.
         again = await db.payments.find_one(tenancy.scope({"request_id": doc["request_id"]}, "payments", user), {"_id": 0})
         if again:
             return again
-    return await _record_receipt(doc, user, bank=True)
+    if split:                                     # check the split before any money is recorded
+        probe = {**doc, "id": "__new__"}
+        if not probe.get("customer_id") and probe.get("against_sale_id"):
+            sale = await db.sales.find_one(tenancy.scope({"id": probe["against_sale_id"]}, "sales", user),
+                                           {"_id": 0, "customer_id": 1})
+            probe["customer_id"] = (sale or {}).get("customer_id", "")
+        rows = [{"invoice_id": str(r.get("invoice_id") or ""), "amount": lc.money(r.get("amount"))} for r in split]
+        problems = alloc.check_split(probe, rows, await _allowed_invoices(probe, user),
+                                     await _others_on([r["invoice_id"] for r in rows], "__new__", user))
+        if problems:
+            raise HTTPException(status_code=400, detail=" ".join(problems))
+    out = await _record_receipt(doc, user, bank=True)
+    if split:
+        out["allocations"] = await _set_payment_allocations(out, split, user)
+    return out
+
+
+@api.get("/payments/{payment_id}/allocations")
+async def get_payment_allocations(payment_id: str, user: dict = Depends(get_current_user)):
+    """Where this receipt is placed: its stored allocations, or the default one it counts as."""
+    await _require_any_permission(RECEIPT_MODULES, "view", user)
+    payment = await db.payments.find_one(tenancy.scope({"id": payment_id}, "payments", user), _ALLOC_PAY_FIELDS)
+    if not payment:
+        raise HTTPException(status_code=404, detail="Payment not found")
+    stored = await db.payment_allocations.find(
+        tenancy.scope({"payment_id": payment_id}, "payment_allocations", user), {"_id": 0}).to_list(200)
+    rows = alloc.effective([payment], stored)
+    nos = {i["id"]: i.get("invoice_no", "") for i in await db.invoices.find(
+        tenancy.scope({"id": {"$in": [r.get("invoice_id") for r in rows if r.get("invoice_id")]}}, "invoices", user),
+        {"_id": 0, "id": 1, "invoice_no": 1}).to_list(200)}
+    return {"payment_id": payment_id, "split": any(r.get("source") == "split" for r in rows),
+            "allocations": [{**r, "invoice_no": nos.get(r.get("invoice_id"), "")} for r in rows]}
+
+
+@api.put("/payments/{payment_id}/allocations")
+async def put_payment_allocations(payment_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """Split a receipt over invoices: {"allocations": [{invoice_id, amount}]} (an empty list puts it back on its order
+    / named invoice). Invoices of the receipt's order only (else the customer's invoices with no order); the parts
+    can't add up to more than the receipt, nor put more on an invoice than it still owes."""
+    payment = await db.payments.find_one(tenancy.scope({"id": payment_id}, "payments", user), {"_id": 0})
+    if not payment:
+        raise HTTPException(status_code=404, detail="Payment not found")
+    await _require_receipt_access("create", user, payment.get("against_sale_id") or "")
+    written = await _set_payment_allocations(payment, (body or {}).get("allocations") or [], user)
+    await _audit("payment_allocations", user, f"{payment.get('payment_id') or payment_id}: {len(written)} rows")
+    return {"payment_id": payment_id, "allocations": written}
+
+
+@api.get("/invoices/{invoice_id}/allocations")
+async def get_invoice_allocations(invoice_id: str, user: dict = Depends(get_current_user)):
+    """The receipts placed on an invoice (stored allocations, and invoice-only receipts naming it) and its
+    outstanding; what its order's unplaced receipts cover is `from_order`."""
+    await _require_permission("invoice-gen", "view", user)
+    inv = await db.invoices.find_one(tenancy.scope({"id": invoice_id}, "invoices", user), {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    stored = await db.payment_allocations.find(
+        tenancy.scope({"invoice_id": invoice_id}, "payment_allocations", user), {"_id": 0}).to_list(5000)
+    pays = await db.payments.find(tenancy.scope({"$or": [
+        {"id": {"$in": sorted({a["payment_id"] for a in stored})}},
+        {"against_invoice_id": invoice_id, "against_sale_id": {"$in": [None, ""]}}]}, "payments", user),
+        {"_id": 0}).to_list(5000)
+    all_stored = await db.payment_allocations.find(
+        tenancy.scope({"payment_id": {"$in": [p["id"] for p in pays]}}, "payment_allocations", user),
+        {"_id": 0}).to_list(20000)
+    by_pay = {p["id"]: p for p in pays}
+    rows = [{**a, "payment_no": by_pay[a["payment_id"]].get("payment_id", ""),
+             "mode": by_pay[a["payment_id"]].get("mode", "")}
+            for a in alloc.effective(pays, all_stored) if a.get("invoice_id") == invoice_id]
+    direct = round(sum(lc.money(r["amount"]) for r in rows), 2)
+    return {"invoice_id": invoice_id, "total": lc.money(inv.get("total")), "credited": lc.money(inv.get("credited")),
+            "paid": lc.money(inv.get("paid")), "outstanding": lc.money(inv.get("balance")), "allocations": rows,
+            "placed": direct, "from_order": round(max(0.0, lc.money(inv.get("paid")) - direct), 2)}
 
 
 async def _record_receipt(doc: dict, user: dict, *, bank: bool) -> dict:
@@ -23334,6 +23538,7 @@ async def _record_receipt(doc: dict, user: dict, *, bank: bool) -> dict:
     tenancy.stamp(doc, "payments", user)
     await db.payments.insert_one(doc)
     doc.pop("_id", None)
+    await _write_allocations(doc, alloc.default_rows(doc), user, "default")
     await _bank_receipt(doc, book, user)
     # Roll the amount into the sale/invoice it is against and re-derive the
     # balance. The increment itself is atomic ($inc), so two payments landing
@@ -23398,15 +23603,30 @@ async def delete_payment(item_id: str, user: dict = Depends(get_current_user)):
     if payment.get("cashbook_entry_id"):
         raise HTTPException(status_code=409, detail=(
             "This receipt is banked in a wallet. Delete its Cashbook entry first, then the receipt."))
+    split = await db.payment_allocations.find(
+        tenancy.scope({"payment_id": item_id, "source": "split"}, "payment_allocations", user),
+        {"_id": 0, "invoice_id": 1}).to_list(200)
+    if split:
+        nos = [i.get("invoice_no") or i["id"] for i in await db.invoices.find(tenancy.scope(
+            {"id": {"$in": [a["invoice_id"] for a in split if a.get("invoice_id")]}}, "invoices", user),
+            {"_id": 0, "id": 1, "invoice_no": 1}).to_list(200)]
+        raise HTTPException(status_code=409, detail=(
+            f"This receipt is split over invoices {', '.join(nos)}. Put it back on its order first "
+            "(Payment allocations → undo the split), then delete it."))
     await _to_recycle_bin("payments", payment, user)
     res = await db.payments.delete_one(owned)
     if res.deleted_count == 0:
         await _drop_from_recycle_bin("payments", item_id, user)
         raise HTTPException(status_code=404, detail="Not found")
+    placed = await db.payment_allocations.find(tenancy.scope({"payment_id": item_id}, "payment_allocations", user),
+                                               {"_id": 0, "invoice_id": 1}).to_list(200)
+    await _drop_allocations([item_id], user)
     if payment.get("against_sale_id"):
         await _sale_paid_adjust(payment["against_sale_id"], -_sale_paid_effect(payment), user)
     if payment.get("against_invoice_id"):
         await _sync_invoices(user, invoice_id=payment["against_invoice_id"])
+    for iid in sorted({a.get("invoice_id") for a in placed} - {"", payment.get("against_invoice_id")}):
+        await _sync_invoices(user, invoice_id=iid)
     if payment.get("against_sale_id"):
         await _sync_invoices(user, sale_id=payment["against_sale_id"])
     return {"ok": True}
@@ -23634,6 +23854,7 @@ async def split_ledger_undo(body: dict, user: dict = Depends(require_admin)):
         if not res.deleted_count:
             continue
         removed += 1
+        await _drop_allocations([p["id"]], user)
         if p.get("cashbook_entry_id"):
             await db.cashbook_entries.update_one(tenancy.scope({"id": p["cashbook_entry_id"]}, "cashbook_entries", user),
                                                  {"$set": {"customer_payment_id": ""}})
@@ -23698,6 +23919,7 @@ async def create_order_payment(payload: PaymentCreate, user: dict = Depends(get_
     tenancy.stamp(doc, "payments", user)
     await db.payments.insert_one(doc)
     doc.pop("_id", None)
+    await _write_allocations(doc, alloc.default_rows(doc), user, "default")
     await _bank_receipt(doc, book, user)
 
     # $inc is atomic, so two payments landing at once (see create_payment's
@@ -28497,6 +28719,62 @@ async def get_opportunity(opp_id: str, user: dict = Depends(get_current_user)):
 
 
 _OPPORTUNITY_LOCKS: dict = {}
+_ALLOCATION_LOCKS: dict = {}
+
+
+async def _allocation_backfill_plan(user: dict) -> dict:
+    """Receipts with no stored allocation (each gets its default one), and orders whose stored paid differs from their
+    receipts (go-live amounts typed in without a receipt; reported, never changed)."""
+    pays = await db.payments.find(tenancy.scope({}, "payments", user),
+                                  {**_ALLOC_PAY_FIELDS, "sale_paid_applied": 1, "payment_id": 1}).to_list(500000)
+    have = set(await db.payment_allocations.distinct("payment_id", tenancy.scope({}, "payment_allocations", user)))
+    todo = [p for p in pays if p["id"] not in have]
+    kinds = {"order": 0, "invoice_only": 0, "on_account": 0}
+    for p in todo:
+        kinds["order" if p.get("against_sale_id") else "invoice_only" if p.get("against_invoice_id")
+              else "on_account"] += 1
+    receipts: dict = {}
+    for p in pays:
+        if p.get("against_sale_id"):
+            receipts[p["against_sale_id"]] = receipts.get(p["against_sale_id"], 0.0) + _sale_paid_effect(p)
+    gaps = []
+    async for s in db.sales.find(tenancy.scope({}, "sales", user),
+                                 {"_id": 0, "id": 1, "sale_no": 1, "customer": 1, "paid": 1, "division": 1}):
+        got = round(receipts.get(s["id"], 0.0), 2)
+        if abs(lc.money(s.get("paid")) - got) > 0.5:
+            gaps.append({"sale_id": s["id"], "sale_no": s.get("sale_no", ""), "customer": s.get("customer", ""),
+                         "division": s.get("division", ""), "paid": lc.money(s.get("paid")), "receipts": got,
+                         "gap": round(lc.money(s.get("paid")) - got, 2)})
+    gaps.sort(key=lambda g: -abs(g["gap"]))
+    return {"payments": len(pays), "already": len(pays) - len(todo), "to_write": sum(kinds[k] for k in
+                                                                                    ("order", "invoice_only")),
+            "by_kind": kinds, "orders_paid_not_matching_receipts": len(gaps), "gaps": gaps[:200]}
+
+
+@api.get("/admin/payment-allocations/backfill")
+async def payment_allocations_preview(user: dict = Depends(require_admin)):
+    """Dry run: receipts that would get their default allocation (on their order, else the invoice they name; ones on
+    account get none), and orders whose stored paid differs from their receipts. Nothing is written."""
+    return await _allocation_backfill_plan(user)
+
+
+@api.post("/admin/payment-allocations/backfill")
+async def payment_allocations_apply(user: dict = Depends(require_admin)):
+    """Give every receipt with no stored allocation its default one. Balances don't move (that is what each receipt
+    already counted as). Safe to run again: a receipt with allocations is skipped."""
+    written = receipts = 0
+    async with _tenant_turn(_ALLOCATION_LOCKS, user):
+        have = set(await db.payment_allocations.distinct("payment_id",
+                                                         tenancy.scope({}, "payment_allocations", user)))
+        async for p in db.payments.find(tenancy.scope({}, "payments", user), {"_id": 0}):
+            if p["id"] in have:
+                continue
+            rows = alloc.default_rows(p)
+            if rows:
+                written += len(await _write_allocations(p, rows, user, "backfill"))
+                receipts += 1
+    await _audit("payment_allocations_backfill", user, f"receipts {receipts}, rows {written}")
+    return {"receipts": receipts, "written": written}
 
 
 async def _opportunity_backfill_plan(user: dict) -> dict:
@@ -32568,6 +32846,8 @@ INTEGRITY_INDEXES = (
     ("warranties", "project_id", "A project has one warranty"),
     # Opportunities (docs/DATA_MODEL_FIXES.md): one deal per lead and division.
     ("opportunities", "lead_id", "A lead has one opportunity per division", ("division_key",)),
+    # Payment allocations: a receipt is placed on an invoice once.
+    ("payment_allocations", "invoice_id", "A receipt is placed on an invoice once", ("payment_id",)),
 )
 
 
@@ -32753,7 +33033,8 @@ EXTRA_INDEXES = (
         ("dw_surveys", "project_id"), ("dw_surveys", "customer_id"), ("dw_openings", "survey_id"),
         ("site_surveys", "project_id"), ("sales_order_items", "sale_id"), ("sales_order_items", "opening_id"),
         ("quote_lines", "opening_id"), ("quotes", "opportunity_id"), ("opportunities", "customer_id"),
-        ("opportunities", "deal_key"), ("tasks", "ref"), ("tasks", "project_id"), ("calls", "lead_id"),
+        ("opportunities", "deal_key"), ("payment_allocations", "payment_id"), ("payment_allocations", "invoice_id"),
+        ("payment_allocations", "sale_id"), ("payment_allocations", "customer_id"), ("tasks", "ref"), ("tasks", "project_id"), ("calls", "lead_id"),
         ("stock_movements", "project_id"), ("documents", "entity_id"), ("activities", "entity_id"),
         ("warranties", "project_id"), ("warranties", "customer_id"),
     )],

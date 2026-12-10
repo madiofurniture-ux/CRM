@@ -2227,6 +2227,7 @@ class PaymentBase(BaseModel):
 
 class PaymentCreate(PaymentBase):
     wallet_id: Optional[str] = ""       # bank this receipt into a Cashbook wallet (request-only)
+    allocations: Optional[list] = None  # split over invoices [{invoice_id, amount}] (request-only, payment_allocations)
 
 class Payment(PaymentBase):
     id: str
