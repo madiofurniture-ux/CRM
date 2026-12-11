@@ -14,6 +14,9 @@ import ProjectMaterialsCard from "@/components/materials/ProjectMaterialsCard";
 import ContactRolesCard from "@/components/record/ContactRolesCard";
 import { SamplesCard } from "@/components/samples/sampleKit";
 import ExpensesCard from "@/components/finance/ExpensesCard";
+import AssetsCard from "@/components/record/AssetsCard";
+import SiteVisitsCard from "@/components/visits/SiteVisitsCard";
+import FinishSelectionsCard from "@/components/finishes/FinishSelectionsCard";
 import { telHref, displayPhone } from "@/lib/phone";
 
 const TABS = ["timeline", "quotes", "sales", "payments", "invoices", "meets", "tasks", "purchase_orders",
@@ -156,6 +159,9 @@ export default function ProjectPage() {
               <ContactRolesCard entity="project" id={p.id} testid="project-contacts" />
               <SamplesCard refType="project" refId={p.id} name={p.customer_name} testid="project-samples" />
               <ExpensesCard entity="project" id={p.id} label={[p.project_no, p.customer].filter(Boolean).join(" · ")} testid="project-expenses" />
+              <AssetsCard projectId={p.id} testid="project-assets" />
+              <SiteVisitsCard projectId={p.id} division={p.division} testid="project-visits" />
+              {/map|plaster/i.test(p.division || "") && <FinishSelectionsCard projectId={p.id} testid="project-finishes" />}
             </div>
 
             <ProjectFeedback projectId={p.id} stage={p.stage} />

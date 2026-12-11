@@ -68,6 +68,14 @@ import price_tags
 import payment_reminders as pr
 import feedback as fbk
 import sales_dashboard as sdash
+import opportunities as opps
+import allocations as alloc
+import assets as assetlib
+import site_visits as sv
+import finishes as fin
+import timeline as tl
+import validators as schema_rules
+import po_store
 import dashboard_charts as dash_charts
 import dashboard_scorecard as dash_score
 import tenant_cache
@@ -192,7 +200,9 @@ if APP_ENV == "staging" and "staging" not in db_name.lower():
 # readable in this public repo into the environment, and auth.py could no longer
 # tell that it was missing. See auth._secret().
 client = AsyncIOMotorClient(mongo_url)
-db = client[db_name]
+# Vendor orders are stored in purchase_orders (po_store.py, docs/DATA_MODEL_FIXES.md "Vendor orders in purchase_orders"):
+# db.manufacturer_orders reads and writes those rows, db.purchase_orders the POs only.
+db = po_store.merged(client[db_name])
 
 def _json_safe(value):
     """NaN/±inf -> None, recursively. Imported rows can carry NaN floats, and
@@ -4290,6 +4300,85 @@ async def _quote_primary_follows_lead(doc: dict, user: dict) -> None:
     await _ensure_primary_quote(lead_id, user)
 
 
+# ── Opportunities: one deal per lead and division (docs/DATA_MODEL_FIXES.md "Opportunities") ──
+# `opportunities` hold each deal's stage, value, owner and close date; its quotations carry `opportunity_id`. The rows
+# are server-owned: re-planned from the lead and its quotations (opps.plan_lead) after every quotation save, line
+# change, revision, approval, conversion and lead save. Unique (tenant_id, lead_id, division_key) (INTEGRITY_INDEXES).
+_OPP_QUOTE_FIELDS = {"_id": 0, **{f: 1 for f in opps.QUOTE_FIELDS}}
+_OPP_LEAD_FIELDS = {"_id": 0, **{f: 1 for f in opps.LEAD_FIELDS}}
+
+
+async def _opportunity_plans(lead_id: str, user: dict, stages: tuple = None) -> list:
+    lead = await db.leads.find_one(tenancy.scope({"id": lead_id}, "leads", user), _OPP_LEAD_FIELDS) or {"id": lead_id}
+    quotes = await db.quotes.find(tenancy.scope({"lead_id": lead_id}, "quotes", user), _OPP_QUOTE_FIELDS).to_list(2000)
+    q_stages, l_stages = stages or ((await workflow_for("quote", user))[0], (await workflow_for("lead", user))[0])
+    return opps.plan_lead(lead, quotes, q_stages, l_stages)
+
+
+async def _sync_lead_opportunities(lead_id: str, user: dict, stages: tuple = None) -> dict:
+    """Write the lead's opportunities from its quotations: create, update what moved, remove a deal left with no
+    quotation, and point each quotation at its deal. Idempotent. {created, updated, removed, linked}."""
+    out = {"created": 0, "updated": 0, "removed": 0, "linked": 0}
+    if not lead_id:
+        return out
+    plans = await _opportunity_plans(lead_id, user, stages)
+    stored = await db.opportunities.find(tenancy.scope({"lead_id": lead_id}, "opportunities", user),
+                                         {"_id": 0}).to_list(200)
+    by_key = {str(o.get("division_key") or ""): o for o in stored}
+    now = now_iso()
+    for plan in plans:
+        old = by_key.pop(plan["division_key"], None)
+        if old is None:
+            doc = {"id": new_id(), "created_at": now, "updated_at": now, **plan}
+            tenancy.stamp(doc, "opportunities", user)
+            try:
+                await db.opportunities.insert_one(dict(doc))
+                out["created"] += 1
+            except DuplicateKeyError:                # another save made it in the same moment
+                old = await db.opportunities.find_one(tenancy.scope(
+                    {"lead_id": lead_id, "division_key": plan["division_key"]}, "opportunities", user), {"_id": 0})
+            opp_id = doc["id"] if old is None else old["id"]
+        else:
+            opp_id = old["id"]
+        if old is not None and opps.changed(old, plan):
+            await db.opportunities.update_one(tenancy.scope({"id": opp_id}, "opportunities", user),
+                                              {"$set": {**plan, "updated_at": now}})
+            out["updated"] += 1
+        res = await db.quotes.update_many(
+            tenancy.scope({"id": {"$in": plan["quote_ids"]}, "opportunity_id": {"$ne": opp_id}}, "quotes", user),
+            {"$set": {"opportunity_id": opp_id}})
+        out["linked"] += res.modified_count
+    for gone in by_key.values():                     # every quotation of that deal was deleted or moved
+        await db.opportunities.delete_one(tenancy.scope({"id": gone["id"]}, "opportunities", user))
+        out["removed"] += 1
+    return out
+
+
+async def _pipeline_opportunities(user: dict) -> list:
+    """The company's deals as the pipelines read them (lc.one_per_lead): deal key, status, primary quotation."""
+    return await db.opportunities.find(tenancy.scope({}, "opportunities", user),
+                                       {"_id": 0, "deal_key": 1, "status": 1, "primary_quote_id": 1}).to_list(100000)
+
+
+async def _sync_quote_opportunity(quote, user: dict) -> None:
+    """After a quotation changed: its lead's deals, and the lead its old deal was on when it moved."""
+    q = quote if isinstance(quote, dict) else None
+    if q is None or "opportunity_id" not in q:
+        qid = quote.get("id") if isinstance(quote, dict) else quote
+        q = await db.quotes.find_one(tenancy.scope({"id": qid}, "quotes", user),
+                                     {"_id": 0, "id": 1, "lead_id": 1, "opportunity_id": 1}) or q or {}
+    leads = {str(q.get("lead_id") or "")}
+    if q.get("opportunity_id"):
+        old = await db.opportunities.find_one(tenancy.scope({"id": q["opportunity_id"]}, "opportunities", user),
+                                              {"_id": 0, "lead_id": 1})
+        leads.add(str((old or {}).get("lead_id") or ""))
+    for lid in sorted(l for l in leads if l):
+        try:
+            await _sync_lead_opportunities(lid, user)
+        except Exception as e:                       # the save itself stands; the admin backfill repairs a miss
+            logger.warning("Opportunity for lead %s not synced: %s", lid, e)
+
+
 async def _notify_quote_created(doc: dict, user: dict):
     await notif.notify(db, user, "quote_created", to=doc.get("phone", ""),
                         customer_name=doc.get("customer", ""), ref_type="quote", ref_id=doc.get("quote_no", ""))
@@ -4371,7 +4460,8 @@ async def _lead_delete_guard(existing: dict, user: dict) -> None:
     sits on a lead, docs/QUOTE_LEADS.md). Move it to a lost stage instead, or delete those first."""
     lid = existing.get("id", "")
     found = []
-    for coll, label in (("quotes", "quotations"), ("sales", "orders"), ("projects", "projects")):
+    for coll, label in (("quotes", "quotations"), ("opportunities", "opportunities"), ("sales", "orders"),
+                        ("projects", "projects"), ("site_visits", "site visits")):
         n = await db[coll].count_documents(tenancy.scope({"lead_id": lid}, coll, user))
         if n:
             found.append(f"{n} {label[:-1] if n == 1 else label}")
@@ -4380,7 +4470,16 @@ async def _lead_delete_guard(existing: dict, user: dict) -> None:
             f"This lead has {', '.join(found)}, so it can't be deleted. Mark it Lost instead: its history stays."))
 
 
-make_crud(api, "leads", "leads", LeadCreate, Lead, after_write=_sync_lead_followup_task,
+async def _lead_after_write(doc: dict, user: dict) -> None:
+    await _sync_lead_followup_task(doc, user)
+    # A lead won or lost closes its deals; a reopened one opens them (docs/DATA_MODEL_FIXES.md "Opportunities").
+    try:
+        await _sync_lead_opportunities(doc.get("id", ""), user)
+    except Exception as e:
+        logger.warning("Opportunities of lead %s not synced: %s", doc.get("id", ""), e)
+
+
+make_crud(api, "leads", "leads", LeadCreate, Lead, after_write=_lead_after_write,
           module="leads", owner_field="assigned_to", on_create=_schedule_lead_followup_reminder,
           normalize=normalize_lead_configured, redact=_lead_out, entity="lead", delete_guard=_lead_delete_guard)
 
@@ -4767,8 +4866,13 @@ async def call_lookup(phone: str = "", user: dict = Depends(get_current_user)):
     return {"person": person, "lead": lead, "quote": quote, "visitor": visitor}
 
 
+async def _call_after_write(doc: dict, user: dict) -> None:
+    await _call_follow_up(doc, user)
+    await _timeline_touch_refs(doc, user)
+
+
 make_crud(api, "calls", "calls", CallCreate, Call, module="calls", owner_field="by_user",
-          normalize=normalize_call, after_write=_call_follow_up, list_filters=("division", "outcome", "by_user", "call_type"))
+          normalize=normalize_call, after_write=_call_after_write, list_filters=("division", "outcome", "by_user", "call_type"))
 
 
 @api.post("/calls/{call_id}/convert")
@@ -5755,6 +5859,7 @@ async def _quote_after_write(doc: dict, user: dict) -> None:
     await _quote_primary_follows_lead(doc, user)
     # A changed division, GST rate or transport re-totals a line-priced quote.
     await _refresh_quote_totals(doc.get("id", ""), user)
+    await _sync_quote_opportunity(doc.get("id", ""), user)
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -5852,11 +5957,13 @@ async def _quote_delete_guard(existing: dict, user: dict) -> None:
 
 
 async def _quote_after_delete(existing: dict, user: dict) -> None:
-    """A deleted quotation lets its D&W survey be quoted again (fix 7): the survey forgets it and is a Draft again."""
+    """A deleted quotation lets its D&W survey be quoted again (fix 7): the survey forgets it and is a Draft again.
+    Its deal is re-planned (another quotation takes over, or a deal left with none is removed)."""
     qid = existing.get("id", "")
     if qid:
         await db.dw_surveys.update_many(tenancy.scope({"quote_id": qid}, "dw_surveys", user),
                                         {"$set": {"quote_id": "", "status": "Draft"}})
+    await _sync_quote_opportunity(existing, user)
 
 
 async def _sale_blockers(sale: dict, user: dict) -> list:
@@ -5866,7 +5973,8 @@ async def _sale_blockers(sale: dict, user: dict) -> list:
               ("purchase_orders", {"sale_id": sid}, "purchase orders"),
               ("manufacturer_orders", {"sale_id": sid}, "vendor orders"),
               ("delivery_challans", {"sale_id": sid}, "delivery challans"),
-              ("projects", {"sale_id": sid}, "a project"))
+              ("projects", {"sale_id": sid}, "a project"),
+              ("assets", {"sale_id": sid}, "installed items"))
     counts = await asyncio.gather(*(db[c].count_documents(tenancy.scope(q, c, user)) for c, q, _ in checks))
     found = [label for (_, _, label), n in zip(checks, counts) if n]
     if lc.money(sale.get("paid")) > 0 and "payments" not in found:
@@ -5888,7 +5996,9 @@ PROJECT_CHILDREN = (("sales", "project_id", "a sales order"), ("quotes", "projec
                     ("delivery_challans", "project_id", "delivery challans"),
                     ("service_tickets", "project_id", "service tickets"), ("dw_surveys", "project_id", "D&W surveys"),
                     ("site_surveys", "project_id", "site surveys"), ("warranties", "project_id", "a warranty"),
-                    ("stock_movements", "project_id", "material issued"))
+                    ("stock_movements", "project_id", "material issued"), ("assets", "project_id", "installed items"),
+                    ("site_visits", "project_id", "site visits"),
+                    ("finish_selections", "project_id", "finish selections"))
 
 
 async def _child_blockers(record_id: str, children: tuple, user: dict) -> list:
@@ -5933,6 +6043,8 @@ async def _invoice_delete_guard(existing: dict, user: dict) -> None:
             "(its stock comes back), or raise a credit note for part of it."))
     iid = existing.get("id", "")
     if await db.payments.count_documents(tenancy.scope({"against_invoice_id": iid}, "payments", user)) \
+            or await db.payment_allocations.count_documents(
+                tenancy.scope({"invoice_id": iid}, "payment_allocations", user)) \
             or await db.credit_notes.count_documents(tenancy.scope({"invoice_id": iid}, "credit_notes", user)):
         raise HTTPException(status_code=409, detail=(
             "This invoice has payments or credit notes against it, so it can't be deleted. Cancel it instead."))
@@ -5964,7 +6076,7 @@ async def get_recycle_bin_item(bin_id: str, user: dict = Depends(require_admin))
 _RESTORABLE = {"visitors", "leads", "calls", "architects", "customers", "quotes", "sales", "inventory", "tasks", "meets",
                "invoices", "payments", "vendors", "floors", "purchase_orders", "manufacturer_orders", "vendor_rfqs",
                "petty_cash", "cashbooks", "sites", "commission_rules", "teams", "credit_notes", "projects",
-               "dw_surveys"}
+               "dw_surveys", "assets", "site_visits", "finish_selections"}
 
 
 @api.post("/recycle-bin/{bin_id}/restore")
@@ -6012,6 +6124,9 @@ async def restore_recycle_bin_item(bin_id: str, user: dict = Depends(require_adm
             await _sync_invoices(user, invoice_id=record["against_invoice_id"])
     if coll == "sales":
         notes.append("The order is back. Stock it held before was let go when it was deleted.")
+    if coll == "quotes" and record.get("lead_id"):       # back in its deal (docs/DATA_MODEL_FIXES.md "Opportunities")
+        await db.quotes.update_one(tenancy.scope({"id": rid}, "quotes", user), {"$unset": {"opportunity_id": ""}})
+        await _sync_quote_opportunity(rid, user)
     await _audit("recycle_restore", user, f"{coll} {rid} {row.get('label', '')}")
     return {"ok": True, "collection": coll, "id": rid, "notes": notes}
 
@@ -10841,12 +10956,19 @@ async def _sync_invoices(user: dict, *, invoice_id: str = "", sale_id: str = "",
         sale = await db.sales.find_one(tenancy.scope({"id": sale_id}, "sales", user), {"_id": 0})
         invs = await db.invoices.find(tenancy.scope({"sale_id": sale_id}, "invoices", user),
                                       {"_id": 0}).to_list(100)
-        remaining = lc.money((sale or {}).get("paid"))
-        for inv in sorted(invs, key=lambda i: str(i.get("date") or "")):
+        # Payment allocations (docs/DATA_MODEL_FIXES.md): what is placed on each invoice, then the order's unplaced
+        # money (its stored paid less that) oldest invoice first. With nothing split this is the old waterfall.
+        pays = await db.payments.find(tenancy.scope({"against_sale_id": sale_id}, "payments", user),
+                                      _ALLOC_PAY_FIELDS).to_list(5000)
+        stored = await db.payment_allocations.find(
+            tenancy.scope({"payment_id": {"$in": [p["id"] for p in pays]}}, "payment_allocations", user),
+            {"_id": 0}).to_list(20000) if pays else []
+        paid_by = alloc.invoice_paid(invs, alloc.effective(pays, stored), sale_paid=lc.money((sale or {}).get("paid")))
+        for inv in invs:
             if inv.get("status") == "Cancelled":
                 continue
-            state = lc.invoice_payment_state(inv.get("total"), remaining, inv.get("status"), inv.get("credited"))
-            remaining = max(0.0, remaining - state["paid"])
+            state = lc.invoice_payment_state(inv.get("total"), paid_by.get(inv["id"], 0.0), inv.get("status"),
+                                             inv.get("credited"))
             await db.invoices.update_one(tenancy.scope({"id": inv["id"]}, "invoices", user), {"$set": state})
         return
     if not invoice_id:
@@ -10858,11 +10980,18 @@ async def _sync_invoices(user: dict, *, invoice_id: str = "", sale_id: str = "",
     if inv.get("sale_id"):
         await _sync_invoices(user, sale_id=inv["sale_id"])
         return
-    pays = await db.payments.find(tenancy.scope({"against_invoice_id": invoice_id}, "payments", user),
-                                  {"_id": 0, "amount": 1, "direction": 1}).to_list(1000)
+    # An invoice with no order: the receipts naming it, and any receipt split onto it (payment allocations).
+    placed = await db.payment_allocations.find(
+        tenancy.scope({"invoice_id": invoice_id}, "payment_allocations", user), {"_id": 0}).to_list(5000)
+    pays = await db.payments.find(tenancy.scope({"$or": [
+        {"against_invoice_id": invoice_id}, {"id": {"$in": sorted({a.get("payment_id") for a in placed})}}]},
+        "payments", user), _ALLOC_PAY_FIELDS).to_list(5000)
     if not pays and keep_manual:
         return  # older invoice with a typed-in paid amount and no payment records: leave it
-    paid = sum(lc.money(p.get("amount")) * (-1 if p.get("direction") == "Refund" else 1) for p in pays)
+    stored = await db.payment_allocations.find(
+        tenancy.scope({"payment_id": {"$in": [p["id"] for p in pays]}}, "payment_allocations", user),
+        {"_id": 0}).to_list(20000) if pays else []
+    paid = sum(lc.money(a.get("amount")) for a in alloc.effective(pays, stored) if a.get("invoice_id") == invoice_id)
     await db.invoices.update_one(owned, {"$set": lc.invoice_payment_state(inv.get("total"), paid, inv.get("status"),
                                                                           inv.get("credited"))})
 
@@ -11265,7 +11394,7 @@ async def public_delivery_challan(token: str):
 
 
 make_crud(api, "tasks", "tasks", TaskCreate, Task, module="tasks", owner_field="assigned_to",
-          normalize=normalize_task, personal=True)
+          normalize=normalize_task, personal=True, after_write=lambda doc, user: _timeline_touch_refs(doc, user))
 make_crud(api, "invoices", "invoices", InvoiceCreate, Invoice, module="invoice-gen", owner_field="by_user",
           normalize=normalize_invoice, after_write=_invoice_after_write, delete_guard=_invoice_delete_guard)
 
@@ -14404,6 +14533,7 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
         due = _canon_date(str(payload["next_follow_up"]).strip(), "next_follow_up")
         update["$set"] = {"follow_up_date": due, "updated_at": now_iso()}
     await coll.update_one(owned, update)
+    await _timeline_touch(entity, record.get("id", ""), user)       # timeline_events write-through
     record["log"] = record.get("log", []) + [entry]
     record.update(update.get("$set", {}))
     if entity == "lead" and "follow_up_date" in update.get("$set", {}):
@@ -14415,15 +14545,8 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
     return record
 
 
-@api.get("/activity/{entity}/{item_id}")
-async def record_activity_timeline(entity: str, item_id: str, user: dict = Depends(get_current_user)):
-    """One activity timeline for a lead / quotation / project (docs/ACTIVITY_TIMELINE.md): its follow-up log,
-    remarks and stage changes, plus the calls, tasks and WhatsApp messages that belong to it. The record opens with
-    its own rights and scope; each other source is included only as far as the caller's Role opens it (calls: calls
-    grant and own/team scope; tasks: tasks grant and personal visibility; WhatsApp: the Inbox grant)."""
-    _, _, record = await _timeline_record(entity, item_id, user)
-    if entity == "lead":
-        record = _lead_out(record, user)        # an older lead's flat `remarks` shows as its first remark
+def _timeline_matches(entity: str, record: dict) -> tuple:
+    """(calls match, tasks match, WhatsApp conversation match) for a record's timeline."""
     rid = record["id"]
     cid = str(record.get("customer_id") or "")
     phone = activity.phone_suffix(record.get("phone"))
@@ -14442,21 +14565,152 @@ async def record_activity_timeline(entity: str, item_id: str, user: dict = Depen
     else:   # a project: its own calls, and the customer's calls not filed against another project
         call_match = {"$or": [{"project_id": rid}] + ([{"project_id": {"$in": [None, ""]}, "$or": who}] if who else [])}
     task_match = {"$or": [{"ref": rid}, {"project_id": rid}]} if entity == "project" else {"ref": rid}
-    records = await _context_records(lambda key: call_match if key == "calls" else task_match if key == "tasks" else None,
-                                     user)
-    messages: list = []
-    if perm.can(user, await _roles_for(user), "whatsapp", "view"):
-        conv_match = [{f"{entity}_id": rid}] if entity in ("lead", "project") else []
-        conv_match += who
-        if conv_match:
-            convs = await db.whatsapp_conversations.find(
-                tenancy.scope({"$or": conv_match}, "whatsapp_conversations", user), {"_id": 0, "id": 1}).to_list(50)
-            if convs:
-                rows = await db.whatsapp_messages.find(
-                    tenancy.scope({"conversation_id": {"$in": [c["id"] for c in convs]}}, "whatsapp_messages", user),
-                    {"_id": 0, "media_file_url": 0}).sort("created_at", -1).to_list(200)
-                messages = [_whatsapp_message_view(m) for m in rows]
-    return activity.build(record, calls=records.get("calls", []), tasks=records.get("tasks", []), whatsapp=messages)
+    conv_match = ([{f"{entity}_id": rid}] if entity in ("lead", "project") else []) + who
+    return call_match, task_match, conv_match
+
+
+async def _sync_timeline(entity: str, record: dict, user: dict) -> dict:
+    """Bring the record's `timeline_events` rows up to date with their sources (docs/DATA_MODEL_FIXES.md "Timeline
+    events"): every note, remark, stage change, call, task and WhatsApp message that belongs to it, whoever may see
+    it (the read applies the caller's grants). Writes only what changed. {written, removed}."""
+    call_match, task_match, conv_match = _timeline_matches(entity, record)
+    calls = await db.calls.find(tenancy.scope(call_match, "calls", user), {"_id": 0}).to_list(500) \
+        if call_match else []
+    tasks = await db.tasks.find(tenancy.scope(task_match, "tasks", user), {"_id": 0}).to_list(500)
+    messages = []
+    if conv_match:
+        convs = await db.whatsapp_conversations.find(
+            tenancy.scope({"$or": conv_match}, "whatsapp_conversations", user), {"_id": 0, "id": 1}).to_list(50)
+        if convs:
+            rows = await db.whatsapp_messages.find(
+                tenancy.scope({"conversation_id": {"$in": [c["id"] for c in convs]}}, "whatsapp_messages", user),
+                {"_id": 0, "media_file_url": 0}).sort("created_at", -1).to_list(200)
+            messages = [_whatsapp_message_view(m) for m in rows]
+    rec = _lead_out(record, user) if entity == "lead" else record
+    wanted = {e["source_key"]: e for e in (tl.to_event(entity, rec, it) for it in
+                                          tl.derive(rec, calls=calls, tasks=tasks, whatsapp=messages))}
+    owned = tenancy.scope({"entity": entity, "entity_id": record["id"]}, "timeline_events", user)
+    stored = {e["source_key"]: e for e in await db.timeline_events.find(owned, {"_id": 0}).to_list(5000)}
+    written = removed = 0
+    now = now_iso()
+    for key, ev in wanted.items():
+        old = stored.get(key)
+        if old is None:
+            doc = {"id": new_id(), "created_at": now, "synced_at": now, **ev}
+            tenancy.stamp(doc, "timeline_events", user)
+            try:
+                await db.timeline_events.insert_one(dict(doc))
+                written += 1
+            except DuplicateKeyError:
+                pass
+        elif tl.changed(old, ev):
+            await db.timeline_events.update_one(tenancy.scope({"id": old["id"]}, "timeline_events", user),
+                                                {"$set": {**ev, "synced_at": now}})
+            written += 1
+    gone = [e["id"] for k, e in stored.items() if k not in wanted]
+    if gone:
+        await db.timeline_events.delete_many(tenancy.scope({"id": {"$in": gone}}, "timeline_events", user))
+        removed = len(gone)
+    return {"written": written, "removed": removed}
+
+
+async def _timeline_touch(entity: str, record_id: str, user: dict) -> None:
+    """Write-through after a source changed (never fails the save)."""
+    if not record_id or entity not in tl.ENTITIES:
+        return
+    try:
+        collection = tenancy.ENTITY_COLLECTION[entity]
+        record = await db[collection].find_one(tenancy.scope({"id": record_id}, collection, user), {"_id": 0})
+        if record:
+            await _sync_timeline(entity, record, user)
+    except Exception as e:
+        logger.warning("Timeline of %s %s not refreshed: %s", entity, record_id, e)
+
+
+async def _timeline_touch_refs(doc: dict, user: dict) -> None:
+    """A call or task names the records whose timelines show it: refresh those."""
+    seen = set()
+    for entity, key in (("lead", "lead_id"), ("quote", "quote_id"), ("project", "project_id")):
+        if doc.get(key):
+            seen.add((entity, doc[key]))
+    rtype = {"lead": "lead", "quote": "quote", "project": "project", "sale": "sale",
+             "vendor_order": "vendor_order"}.get(str(doc.get("ref_type") or ""))
+    if rtype and doc.get("ref"):
+        seen.add((rtype, doc["ref"]))
+    for entity, rid in sorted(seen):
+        await _timeline_touch(entity, rid, user)
+
+
+@api.get("/activity/{entity}/{item_id}")
+async def record_activity_timeline(entity: str, item_id: str, user: dict = Depends(get_current_user)):
+    """One activity timeline for a lead / quotation / project (docs/ACTIVITY_TIMELINE.md), read from the
+    `timeline_events` store (docs/DATA_MODEL_FIXES.md "Timeline events"): its follow-up log, remarks and stage changes,
+    plus the calls, tasks and WhatsApp messages that belong to it. The record opens with its own rights and scope; each
+    other kind is included only as far as the caller's Role opens it (calls: calls grant and own/team scope; tasks:
+    tasks grant and personal visibility; WhatsApp: the Inbox grant), as before."""
+    _, _, record = await _timeline_record(entity, item_id, user)
+    await _sync_timeline(entity, record, user)
+    events = await db.timeline_events.find(
+        tenancy.scope({"entity": entity, "entity_id": record["id"]}, "timeline_events", user), {"_id": 0}).to_list(5000)
+    call_ids = [e["ref_id"] for e in events if e.get("kind") == "call" and e.get("ref_id")]
+    task_ids = [e["ref_id"] for e in events if e.get("kind") == "task" and e.get("ref_id")]
+    seen = await _context_records(
+        lambda key: {"id": {"$in": call_ids}} if key == "calls" else {"id": {"$in": task_ids}} if key == "tasks"
+        else None, user)
+    may_calls = {c["id"] for c in seen.get("calls", [])}
+    may_tasks = {t["id"] for t in seen.get("tasks", [])}
+    may_wa = perm.can(user, await _roles_for(user), "whatsapp", "view")
+    items = []
+    for e in events:
+        kind = e.get("kind")
+        if (kind == "call" and e.get("ref_id") not in may_calls) or (kind == "task" and e.get("ref_id") not in may_tasks):
+            continue
+        if kind == "whatsapp" and str(e.get("source_key") or "").startswith("wa-") and not may_wa:
+            continue
+        items.append(tl.to_item(e))
+    return tl.assemble(items)
+
+
+async def _timeline_backfill_records(user: dict) -> list:
+    out = []
+    for entity in ("lead", "quote", "project"):
+        coll = tenancy.ENTITY_COLLECTION[entity]
+        out.extend((entity, r) for r in await db[coll].find(tenancy.scope({}, coll, user), {"_id": 0}).to_list(200000))
+    return out
+
+
+@api.get("/admin/timeline-events/backfill")
+async def timeline_backfill_preview(user: dict = Depends(require_admin)):
+    """Dry run: leads, quotations and projects, how many already have stored timeline rows, and how many rows are
+    stored. Nothing is written."""
+    recs = await _timeline_backfill_records(user)
+    have = {(e["entity"], e["entity_id"]) for e in await db.timeline_events.find(
+        tenancy.scope({}, "timeline_events", user), {"_id": 0, "entity": 1, "entity_id": 1}).to_list(1000000)}
+    by = {}
+    for entity, r in recs:
+        row = by.setdefault(entity, {"records": 0, "with_rows": 0})
+        row["records"] += 1
+        row["with_rows"] += int((entity, r["id"]) in have)
+    return {"entities": by, "stored_rows": await db.timeline_events.count_documents(
+        tenancy.scope({}, "timeline_events", user))}
+
+
+@api.post("/admin/timeline-events/backfill")
+async def timeline_backfill_apply(user: dict = Depends(require_admin)):
+    """Write every lead's, quotation's and project's timeline rows from their sources. Safe to run again: unchanged
+    rows are not rewritten."""
+    written = removed = n = 0
+    async with _tenant_turn(_TIMELINE_LOCKS, user):
+        for entity, record in await _timeline_backfill_records(user):
+            got = await _sync_timeline(entity, record, user)
+            written += got["written"]
+            removed += got["removed"]
+            n += 1
+    await _audit("timeline_events_backfill", user, f"records {n}, written {written}, removed {removed}")
+    return {"records": n, "written": written, "removed": removed}
+
+
+_TIMELINE_LOCKS: dict = {}
 
 
 # ---------- CRM → Tally outbox (sales invoices, customer receipts) ----------
@@ -16777,7 +17031,8 @@ async def analytics_tracker(division: str = "MAP", start: str = "", end: str = "
             if int(ln.get("version") or 1) == want.get(ln.get("quote_id")):
                 sft[ln["quote_id"]] = sft.get(ln["quote_id"], 0) + lc.money(ln.get("sft"))
     out = an.division_tracker(quotes, sales, projects, calls, sft, s, e, division=division, today=today,
-                              quote_stages=(await workflow_for("quote", user))[0])
+                              quote_stages=(await workflow_for("quote", user))[0],
+                              opportunities=await _pipeline_opportunities(user))
     return {"division": division, "start": s.isoformat(), "end": e.isoformat(),
             "scope": "all" if owners is None else ("mine" if len(owners) == 1 else "team"), **out}
 
@@ -17290,6 +17545,10 @@ async def toggle_project_milestone(project_id: str, payload: MilestoneToggle,
         if unsigned:
             raise HTTPException(status_code=400, detail=(
                 f"D&W survey(s) {unsigned} need client sign-off before release to production"))
+    if name == fin.SAMPLE_APPROVAL_STAGE and payload.done and not await db.finish_selections.count_documents(
+            tenancy.scope({"project_id": project_id, "status": fin.APPROVED}, "finish_selections", user), limit=1):
+        raise HTTPException(status_code=400, detail=(
+            "Sample Approval needs at least one finish the customer approved. Record it under Finish selections."))
     try:
         milestones = ops.set_milestone(milestones, name, payload.done, user.get("name", ""),
                                        now_iso(), payload.note or "")
@@ -17304,6 +17563,8 @@ async def toggle_project_milestone(project_id: str, payload: MilestoneToggle,
     await db.projects.update_one(owned, {"$set": patch})
     if name == ops.COMPLETION_STAGE and payload.done:
         await _write_project_warranty({**project, **patch}, user)      # fix 9: stored once, never by un-ticking
+    if name in ops.INSTALLATION_EQUIVALENTS and payload.done:
+        await _write_project_assets({**project, **patch}, user, lc.today_iso())   # assets: never by un-ticking
     await record_activity("project", project_id, "stage_change", user,
                           before={"milestone": name}, after={"milestone": name, "done": payload.done},
                           note=f"{name} {'completed' if payload.done else 'reopened'}"
@@ -17451,9 +17712,727 @@ async def _write_project_warranty(project: dict, user: dict, start=None) -> dict
     except DuplicateKeyError:
         return await _project_warranty(project["id"], user)
     doc.pop("_id", None)
+    await db.assets.update_many(tenancy.scope({"project_id": project["id"], "warranty_id": {"$in": [None, ""]}},
+                                              "assets", user), {"$set": {"warranty_id": doc["id"]}})
     await record_activity("project", project["id"], "update", user,
                           note=f"Warranty to {doc['end_date']} ({doc['months']} months)")
     return doc
+
+
+# ── Assets: what was installed (docs/DATA_MODEL_FIXES.md "Assets") ──
+# Written from the project's order lines when Installation (Application for Madio Architectural Plasters) is ticked;
+# one per unit where units are told apart, else one per line (assets.py). Unique (tenant, order line, unit).
+async def _project_order_items(project: dict, user: dict) -> list:
+    sale_ids = {project.get("sale_id") or ""} | {
+        s["id"] async for s in db.sales.find(tenancy.scope({"project_id": project.get("id", "")}, "sales", user),
+                                             {"_id": 0, "id": 1})}
+    sale_ids.discard("")
+    items = []
+    for sid in sorted(sale_ids):
+        rows = await db.sales_order_items.find(tenancy.scope({"sale_id": sid}, "sales_order_items", user),
+                                               {"_id": 0}).to_list(2000)
+        if not rows:                        # an older order: make its lines first (idempotent)
+            sale = await db.sales.find_one(tenancy.scope({"id": sid}, "sales", user), {"_id": 0})
+            if sale:
+                await _ensure_order_items(sale, user)
+                rows = await db.sales_order_items.find(tenancy.scope({"sale_id": sid}, "sales_order_items", user),
+                                                       {"_id": 0}).to_list(2000)
+        items.extend(rows)
+    return items
+
+
+async def _asset_plan(project: dict, user: dict, installed_on: str) -> list:
+    items = await _project_order_items(project, user)
+    opening_ids = sorted({i.get("opening_id") for i in items if i.get("opening_id")})
+    openings = {o["id"]: o for o in await db.dw_openings.find(
+        tenancy.scope({"id": {"$in": opening_ids}}, "dw_openings", user), {"_id": 0}).to_list(2000)} \
+        if opening_ids else {}
+    existing = await db.assets.find(tenancy.scope({"project_id": project.get("id", "")}, "assets", user),
+                                    {"_id": 0, "order_line_id": 1, "unit_no": 1}).to_list(10000)
+    warranty = await _project_warranty(project.get("id", ""), user) or {}
+    return assetlib.plan(project, items, openings, existing, installed_on, warranty.get("id", ""))
+
+
+async def _write_project_assets(project: dict, user: dict, installed_on: str) -> list:
+    """Write the installed items a project doesn't have yet (idempotent: unique per order line + unit)."""
+    made = []
+    for row in await _asset_plan(project, user, installed_on):
+        doc = {"id": new_id(), "created_at": now_iso(), "created_by_id": user.get("id", ""), **row}
+        tenancy.stamp(doc, "assets", user)
+        try:
+            await db.assets.insert_one(dict(doc))
+            made.append(doc)
+        except DuplicateKeyError:
+            continue
+    if made:
+        await record_activity("project", project.get("id", ""), "update", user,
+                              note=f"{len(made)} installed item(s) recorded")
+    return made
+
+
+def _installed_on(project: dict) -> str:
+    for m in project.get("milestones") or []:
+        if m.get("name") in ops.INSTALLATION_EQUIVALENTS and m.get("status") == "Done":
+            return str(m.get("completed_at") or "")[:10]
+    return ""
+
+
+@api.get("/projects/{project_id}/assets")
+async def project_assets(project_id: str, user: dict = Depends(get_current_user)):
+    """The project's installed items, each with a label for pickers (service ticket form)."""
+    await _require_permission("projects", "view", user)
+    await _project_or_404(project_id, user)
+    rows = await db.assets.find(tenancy.scope({"project_id": project_id}, "assets", user),
+                                {"_id": 0}).to_list(5000)
+    rows.sort(key=lambda a: (str(a.get("sale_id") or ""), str(a.get("description") or ""), int(a.get("unit_no") or 1)))
+    tickets = await db.service_tickets.find(tenancy.scope({"project_id": project_id, "asset_id": {"$nin": [None, ""]}},
+                                                          "service_tickets", user),
+                                            {"_id": 0, "asset_id": 1}).to_list(5000)
+    per = {}
+    for t in tickets:
+        per[t["asset_id"]] = per.get(t["asset_id"], 0) + 1
+    return [{**a, "label": assetlib.label(a), "tickets": per.get(a["id"], 0)} for a in rows]
+
+
+_ASSET_EDITABLE = ("serial_no", "location", "notes", "status")
+
+
+@api.put("/assets/{asset_id}")
+async def update_asset(asset_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """Serial number, room / location, notes, status (Installed / Replaced / Removed). Links are server-owned."""
+    await _require_permission("projects", "edit", user)
+    asset = await db.assets.find_one(tenancy.scope({"id": asset_id}, "assets", user), {"_id": 0})
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    await _project_or_404(asset.get("project_id", ""), user)
+    patch = {k: str((body or {}).get(k) or "").strip()[:300] for k in _ASSET_EDITABLE if k in (body or {})}
+    if "status" in patch and patch["status"] not in ("Installed", "Replaced", "Removed"):
+        raise HTTPException(status_code=400, detail="Status is Installed, Replaced or Removed")
+    if not patch:
+        raise HTTPException(status_code=400, detail="Nothing to change")
+    patch["updated_at"] = now_iso()
+    await db.assets.update_one(tenancy.scope({"id": asset_id}, "assets", user), {"$set": patch})
+    return {**asset, **patch, "label": assetlib.label({**asset, **patch})}
+
+
+@api.delete("/assets/{asset_id}")
+async def delete_asset(asset_id: str, user: dict = Depends(require_admin)):
+    """Admin only, and only an item no service ticket is about; kept in the Recycle Bin."""
+    asset = await db.assets.find_one(tenancy.scope({"id": asset_id}, "assets", user), {"_id": 0})
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    found = await _child_blockers(asset_id, (("service_tickets", "asset_id", "service tickets"),), user)
+    if found:
+        raise HTTPException(status_code=409, detail=(
+            f"{assetlib.label(asset)} has {', '.join(found)}, so it can't be deleted. Mark it Removed instead."))
+    await _to_recycle_bin("assets", asset, user)
+    await db.assets.delete_one(tenancy.scope({"id": asset_id}, "assets", user))
+    return {"ok": True}
+
+
+async def _asset_backfill_projects(user: dict) -> list:
+    rows = await db.projects.find(tenancy.scope({}, "projects", user),
+                                  {"_id": 0, "id": 1, "project_no": 1, "division": 1, "customer_id": 1, "sale_id": 1,
+                                   "milestones": 1, "customer": 1}).to_list(100000)
+    return [p for p in rows if _installed_on(p)]
+
+
+# ── Site visits (work orders) and measurements (docs/DATA_MODEL_FIXES.md "Site visits") ──
+# One trip to a site: survey / measurement / install / application (Madio Architectural Plasters applicator job) /
+# snag / service; crew (user ids), Planned → In progress → Done (or Cancelled), check-in / out, photos, notes.
+# Measurements are its children. Existing surveys point at their visit (visit_id). Rides the projects grant (a visit
+# with only a lead rides the leads grant).
+_VISIT_LOCKS: dict = {}
+SITE_VISIT_CHILDREN = (("measurements", "visit_id", "measurements"), ("site_surveys", "visit_id", "a site survey"),
+                       ("dw_surveys", "visit_id", "a D&W survey"))
+
+
+async def _visit_module(visit: dict) -> str:
+    return "projects" if visit.get("project_id") or not visit.get("lead_id") else "leads"
+
+
+async def _visit_or_404(visit_id: str, user: dict, action: str = "view") -> dict:
+    visit = await db.site_visits.find_one(tenancy.scope({"id": visit_id}, "site_visits", user), {"_id": 0})
+    if not visit:
+        raise HTTPException(status_code=404, detail="Site visit not found")
+    await _require_permission(await _visit_module(visit), action, user)
+    if visit.get("project_id"):
+        await _project_or_404(visit["project_id"], user)
+    return visit
+
+
+async def _visit_crew(ids, user: dict) -> tuple:
+    ids = [str(i) for i in (ids or []) if str(i or "").strip()][:12]
+    if not ids:
+        return [], []
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    found = {u["id"]: u.get("name") or u.get("username") or "" for u in await db.users.find(
+        {"id": {"$in": ids}, "tenant_id": tid}, {"_id": 0, "id": 1, "name": 1, "username": 1}).to_list(50)}
+    missing = [i for i in ids if i not in found]
+    if missing:
+        raise HTTPException(status_code=400, detail="Crew must be staff of this company")
+    return ids, [found[i] for i in ids]
+
+
+async def _visit_parents(body: dict, user: dict) -> dict:
+    """project / lead / ticket links checked within the company; division and customer follow the project (else the
+    lead)."""
+    project_id, lead_id = str(body.get("project_id") or ""), str(body.get("lead_id") or "")
+    ticket_id = str(body.get("service_ticket_id") or "")
+    if not project_id and not lead_id:
+        raise HTTPException(status_code=400, detail="A visit is for a project or a lead")
+    out = {"project_id": project_id, "lead_id": lead_id, "service_ticket_id": ticket_id}
+    if project_id:
+        project = await _project_or_404(project_id, user)
+        out.update(division=ops.normalize_division(project.get("division")), customer_id=project.get("customer_id", ""),
+                   project_no=project.get("project_no", ""), customer=project.get("customer", ""),
+                   site_address=project.get("site_address", ""))
+        if not lead_id:
+            out["lead_id"] = project.get("lead_id", "") or ""
+    else:
+        lead = await db.leads.find_one(tenancy.scope({"id": lead_id}, "leads", user), {"_id": 0})
+        if not lead:
+            raise HTTPException(status_code=404, detail="Lead not found")
+        out.update(division=lead.get("division", ""), customer_id=lead.get("customer_id", ""),
+                   customer=lead.get("name", ""), project_no="", site_address=lead.get("location", ""))
+    if ticket_id:
+        ticket = await db.service_tickets.find_one(tenancy.scope({"id": ticket_id}, "service_tickets", user),
+                                                   {"_id": 0, "project_id": 1})
+        if not ticket or ticket.get("project_id") != project_id:
+            raise HTTPException(status_code=400, detail="That service ticket isn't on this visit's project")
+    return out
+
+
+@api.get("/site-visits")
+async def list_site_visits(project_id: str = "", lead_id: str = "", crew: str = "", status: str = "", type: str = "",
+                           date_from: str = "", date_to: str = "", service_ticket_id: str = "",
+                           user: dict = Depends(get_current_user)):
+    """The visits list / calendar: by project, lead, crew member (user id), status, type and an IST date window."""
+    await _require_any_permission(("projects", "leads"), "view", user)
+    q: dict = {}
+    for k, v in (("project_id", project_id), ("lead_id", lead_id), ("status", status), ("type", type),
+                 ("service_ticket_id", service_ticket_id)):
+        if v:
+            q[k] = v
+    if crew:
+        q["crew"] = crew
+    visible = await _visible_project_ids(user)
+    if visible is not None:
+        q = {"$and": [q, {"$or": [{"project_id": {"$in": visible}}, {"project_id": {"$in": [None, ""]}}]}]}
+    rows = await db.site_visits.find(tenancy.scope(q, "site_visits", user), {"_id": 0}).to_list(20000)
+    rows = [v for v in rows if sv.in_window(v, date_from, date_to)]
+    return sorted(rows, key=lambda v: (str(v.get("scheduled_at") or ""), str(v.get("visit_no") or "")))
+
+
+@api.get("/site-visits/{visit_id}")
+async def get_site_visit(visit_id: str, user: dict = Depends(get_current_user)):
+    visit = await _visit_or_404(visit_id, user)
+    visit["measurements"] = await db.measurements.find(
+        tenancy.scope({"visit_id": visit_id}, "measurements", user), {"_id": 0}).sort("created_at", 1).to_list(2000)
+    visit["surveys"] = [
+        {"kind": kind, **row} for kind, coll in (("site", "site_surveys"), ("dw", "dw_surveys"))
+        for row in await db[coll].find(tenancy.scope({"visit_id": visit_id}, coll, user),
+                                       {"_id": 0, "id": 1, "survey_no": 1, "survey_id": 1}).to_list(50)]
+    return visit
+
+
+def _visit_fields(body: dict) -> dict:
+    out = {}
+    if "type" in body:
+        if body["type"] not in sv.TYPES:
+            raise HTTPException(status_code=400, detail=f"Type is one of {', '.join(sv.TYPES)}")
+        out["type"] = body["type"]
+    if "scheduled_at" in body:
+        try:
+            out["scheduled_at"] = sv.clean_when(body["scheduled_at"])
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    if "notes" in body:
+        out["notes"] = str(body.get("notes") or "").strip()[:2000]
+    if "photos" in body:
+        out["photos"] = [str(x)[:300] for x in (body.get("photos") or []) if str(x or "").strip()][:30]
+    return out
+
+
+@api.post("/site-visits")
+async def create_site_visit(body: dict, user: dict = Depends(get_current_user)):
+    body = body or {}
+    await _require_permission("projects" if body.get("project_id") or not body.get("lead_id") else "leads",
+                              "create", user)
+    links = await _visit_parents(body, user)
+    fields = _visit_fields({"type": body.get("type") or "survey", "scheduled_at": body.get("scheduled_at"),
+                            "notes": body.get("notes", ""), "photos": body.get("photos") or []})
+    crew, names = await _visit_crew(body.get("crew"), user)
+    existing = await db.site_visits.find(tenancy.scope({}, "site_visits", user),
+                                         {"_id": 0, "visit_no": 1}).to_list(None)
+    now = now_iso()
+    doc = {"id": new_id(), "created_at": now, "updated_at": now, "created_by_id": user.get("id", ""),
+           "created_by": user.get("name", ""), **links, **fields, "crew": crew, "crew_names": names,
+           "status": sv.PLANNED, "check_in_at": "", "check_out_at": "",
+           "visit_no": await _claim_series_no("site_visits", "visit_no",
+                                              sv.next_no([v.get("visit_no") for v in existing], lc.today_iso()), user)}
+    tenancy.stamp(doc, "site_visits", user)
+    await db.site_visits.insert_one(dict(doc))
+    doc.pop("_id", None)
+    if doc.get("project_id"):
+        await record_activity("project", doc["project_id"], "update", user,
+                              note=f"Site visit {doc['visit_no']} ({doc['type']}) planned for {doc['scheduled_at']}")
+    return doc
+
+
+@api.put("/site-visits/{visit_id}")
+async def update_site_visit(visit_id: str, body: dict, user: dict = Depends(get_current_user)):
+    visit = await _visit_or_404(visit_id, user, "edit")
+    body = body or {}
+    patch = _visit_fields(body)
+    if "crew" in body:
+        patch["crew"], patch["crew_names"] = await _visit_crew(body.get("crew"), user)
+    if "status" in body:
+        try:
+            sv.check_move(visit.get("status") or sv.PLANNED, body["status"])
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        patch["status"] = body["status"]
+    if "service_ticket_id" in body:
+        patch["service_ticket_id"] = (await _visit_parents({**visit, "service_ticket_id": body["service_ticket_id"]},
+                                                           user))["service_ticket_id"]
+    if not patch:
+        raise HTTPException(status_code=400, detail="Nothing to change")
+    patch["updated_at"] = now_iso()
+    await db.site_visits.update_one(tenancy.scope({"id": visit_id}, "site_visits", user), {"$set": patch})
+    return {**visit, **patch}
+
+
+@api.post("/site-visits/{visit_id}/check-in")
+async def site_visit_check_in(visit_id: str, user: dict = Depends(get_current_user)):
+    visit = await _visit_or_404(visit_id, user, "edit")
+    try:
+        sv.check_move(visit.get("status") or sv.PLANNED, sv.IN_PROGRESS)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    patch = {"status": sv.IN_PROGRESS, "check_in_at": visit.get("check_in_at") or now_iso(), "updated_at": now_iso()}
+    await db.site_visits.update_one(tenancy.scope({"id": visit_id, "status": {"$in": [sv.PLANNED, sv.IN_PROGRESS]}},
+                                                  "site_visits", user), {"$set": patch})
+    return {**visit, **patch}
+
+
+@api.post("/site-visits/{visit_id}/check-out")
+async def site_visit_check_out(visit_id: str, body: Optional[dict] = None, user: dict = Depends(get_current_user)):
+    visit = await _visit_or_404(visit_id, user, "edit")
+    try:
+        sv.check_move(visit.get("status") or sv.PLANNED, sv.DONE)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    now = now_iso()
+    patch = {"status": sv.DONE, "check_in_at": visit.get("check_in_at") or now, "check_out_at": now,
+             "updated_at": now, **_visit_fields({k: v for k, v in (body or {}).items() if k in ("notes", "photos")})}
+    await db.site_visits.update_one(tenancy.scope({"id": visit_id}, "site_visits", user), {"$set": patch})
+    if visit.get("project_id"):
+        await record_activity("project", visit["project_id"], "update", user,
+                              note=f"Site visit {visit.get('visit_no')} ({visit.get('type')}) done")
+    return {**visit, **patch}
+
+
+@api.post("/site-visits/{visit_id}/measurements")
+async def add_measurement(visit_id: str, body: dict, user: dict = Depends(get_current_user)):
+    visit = await _visit_or_404(visit_id, user, "edit")
+    if visit.get("status") == sv.CANCELLED:
+        raise HTTPException(status_code=409, detail="That visit was cancelled")
+    try:
+        row = sv.measurement(body or {})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if row["opening_id"]:
+        opening = await db.dw_openings.find_one(tenancy.scope({"id": row["opening_id"]}, "dw_openings", user),
+                                                {"_id": 0, "survey_id": 1})
+        survey = await db.dw_surveys.find_one(tenancy.scope({"id": (opening or {}).get("survey_id", "")},
+                                                            "dw_surveys", user), {"_id": 0, "project_id": 1}) \
+            if opening else None
+        if not opening or (visit.get("project_id") and (survey or {}).get("project_id") not in ("", None,
+                                                                                           visit["project_id"])):
+            raise HTTPException(status_code=400, detail="That opening isn't on this visit's project")
+    doc = {"id": new_id(), "visit_id": visit_id, "project_id": visit.get("project_id", ""),
+           "division": visit.get("division", ""), "created_at": now_iso(), "created_by_id": user.get("id", ""), **row}
+    tenancy.stamp(doc, "measurements", user)
+    await db.measurements.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+@api.delete("/measurements/{measurement_id}")
+async def delete_measurement(measurement_id: str, user: dict = Depends(get_current_user)):
+    row = await db.measurements.find_one(tenancy.scope({"id": measurement_id}, "measurements", user), {"_id": 0})
+    if not row:
+        raise HTTPException(status_code=404, detail="Measurement not found")
+    await _visit_or_404(row.get("visit_id", ""), user, "edit")
+    await db.measurements.delete_one(tenancy.scope({"id": measurement_id}, "measurements", user))
+    return {"ok": True}
+
+
+@api.post("/site-visits/{visit_id}/link-survey")
+async def link_survey_to_visit(visit_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """Point an existing site survey (kind "site") or D&W survey (kind "dw") of the same project at this visit."""
+    visit = await _visit_or_404(visit_id, user, "edit")
+    kind = (body or {}).get("kind")
+    coll = {"site": "site_surveys", "dw": "dw_surveys"}.get(kind)
+    if not coll:
+        raise HTTPException(status_code=400, detail="kind is site or dw")
+    sid = str((body or {}).get("survey_id") or "")
+    survey = await db[coll].find_one(tenancy.scope({"id": sid}, coll, user), {"_id": 0, "project_id": 1, "visit_id": 1})
+    if not survey or (survey.get("project_id") or "") != (visit.get("project_id") or ""):
+        raise HTTPException(status_code=400, detail="That survey isn't on this visit's project")
+    if survey.get("visit_id") and survey["visit_id"] != visit_id:
+        raise HTTPException(status_code=409, detail="That survey already belongs to another visit")
+    await db[coll].update_one(tenancy.scope({"id": sid}, coll, user), {"$set": {"visit_id": visit_id}})
+    return {"ok": True, "kind": kind, "survey_id": sid, "visit_id": visit_id}
+
+
+@api.post("/service-tickets/{ticket_id}/visits")
+async def schedule_service_visit(ticket_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """A ticket books a "service" visit on its project; the ticket's visit date follows when it had none."""
+    await _require_permission("projects", "edit", user)
+    ticket = await _ticket_or_404(ticket_id, user)
+    visit = await create_site_visit({"project_id": ticket.get("project_id", ""), "type": "service",
+                                     "service_ticket_id": ticket_id, **{k: v for k, v in (body or {}).items()
+                                                                        if k in ("scheduled_at", "crew", "notes")}},
+                                    user)
+    if not ticket.get("visit_date"):
+        await db.service_tickets.update_one(tenancy.scope({"id": ticket_id}, "service_tickets", user),
+                                            {"$set": {"visit_date": visit["scheduled_at"][:10]}})
+    return visit
+
+
+@api.delete("/site-visits/{visit_id}")
+async def delete_site_visit(visit_id: str, user: dict = Depends(get_current_user)):
+    """Only a visit nothing hangs off (measurements, a linked survey); kept in the Recycle Bin. Cancel it instead."""
+    visit = await _visit_or_404(visit_id, user, "delete")
+    found = await _child_blockers(visit_id, SITE_VISIT_CHILDREN, user)
+    if found:
+        raise HTTPException(status_code=409, detail=(
+            f"Visit {visit.get('visit_no') or ''} has {', '.join(found)}, so it can't be deleted. Cancel it instead."))
+    await _to_recycle_bin("site_visits", visit, user)
+    await db.site_visits.delete_one(tenancy.scope({"id": visit_id}, "site_visits", user))
+    return {"ok": True}
+
+
+async def _visit_backfill_plan(user: dict) -> list:
+    out = []
+    for kind, coll in (("site", "site_surveys"), ("dw", "dw_surveys")):
+        rows = await db[coll].find(tenancy.scope({"visit_id": {"$in": [None, ""]}}, coll, user),
+                                   {"_id": 0}).to_list(100000)
+        out.extend((kind, coll, r) for r in rows if r.get("project_id") or r.get("lead_id"))
+    return out
+
+
+@api.get("/admin/site-visits/backfill")
+async def site_visits_backfill_preview(user: dict = Depends(require_admin)):
+    """Dry run: surveys with no visit, each of which would get one Done visit (D&W → measurement, else survey)."""
+    plan = await _visit_backfill_plan(user)
+    return {"site_surveys": sum(1 for k, _c, _r in plan if k == "site"),
+            "dw_surveys": sum(1 for k, _c, _r in plan if k == "dw"),
+            "sample": [{"kind": k, "survey": r.get("survey_no") or r.get("survey_id") or r.get("id"),
+                        "date": sv.from_survey(k, r)["scheduled_at"]} for k, _c, r in plan[:100]]}
+
+
+@api.post("/admin/site-visits/backfill")
+async def site_visits_backfill_apply(user: dict = Depends(require_admin)):
+    """Give every survey with no visit its Done visit, and point the survey at it. The run id undoes it
+    (POST /admin/site-visits/backfill/undo)."""
+    run_id, made = new_id(), 0
+    async with _tenant_turn(_VISIT_LOCKS, user):
+        existing = await db.site_visits.find(tenancy.scope({}, "site_visits", user),
+                                             {"_id": 0, "visit_no": 1}).to_list(None)
+        nos = [v.get("visit_no") for v in existing]
+        for kind, coll, survey in await _visit_backfill_plan(user):
+            fields = sv.from_survey(kind, survey)
+            try:
+                fields["scheduled_at"] = sv.clean_when(fields["scheduled_at"])
+            except ValueError:
+                fields["scheduled_at"] = lc.today_iso()
+            no = await _claim_series_no("site_visits", "visit_no", sv.next_no(nos, lc.today_iso()), user)
+            nos.append(no)
+            doc = {"id": new_id(), "visit_no": no, "created_at": now_iso(), "updated_at": now_iso(),
+                   "created_by_id": user.get("id", ""), "service_ticket_id": "", "backfill_run": run_id, **fields}
+            if not doc.get("division") and doc.get("project_id"):
+                p = await db.projects.find_one(tenancy.scope({"id": doc["project_id"]}, "projects", user),
+                                               {"_id": 0, "division": 1})
+                doc["division"] = ops.normalize_division((p or {}).get("division"))
+            tenancy.stamp(doc, "site_visits", user)
+            await db.site_visits.insert_one(dict(doc))
+            await db[coll].update_one(tenancy.scope({"id": survey["id"], "visit_id": {"$in": [None, ""]}}, coll, user),
+                                      {"$set": {"visit_id": doc["id"]}})
+            made += 1
+    await _audit("site_visits_backfill", user, f"run {run_id}: {made} visits")
+    return {"run_id": run_id, "visits": made}
+
+
+@api.post("/admin/site-visits/backfill/undo")
+async def site_visits_backfill_undo(body: dict, user: dict = Depends(require_admin)):
+    """Take a backfill run's visits out again (ones that have gained measurements since are kept)."""
+    run_id = str((body or {}).get("run_id") or "")
+    if not run_id:
+        raise HTTPException(status_code=400, detail="run_id is needed")
+    removed = kept = 0
+    async for v in db.site_visits.find(tenancy.scope({"backfill_run": run_id}, "site_visits", user), {"_id": 0}):
+        if await db.measurements.count_documents(tenancy.scope({"visit_id": v["id"]}, "measurements", user)):
+            kept += 1
+            continue
+        for coll in ("site_surveys", "dw_surveys"):
+            await db[coll].update_many(tenancy.scope({"visit_id": v["id"]}, coll, user), {"$set": {"visit_id": ""}})
+        await db.site_visits.delete_one(tenancy.scope({"id": v["id"]}, "site_visits", user))
+        removed += 1
+    await _audit("site_visits_backfill_undo", user, f"run {run_id}: removed {removed}, kept {kept}")
+    return {"removed": removed, "kept": kept}
+
+
+# ── Finish selections for Madio Architectural Plasters (docs/DATA_MODEL_FIXES.md "Finish selections") ──
+# shade / texture / sheen per area, Proposed → Approved (customer, when, photo) or Rejected; Sample Approval needs one
+# Approved; quotation / order lines carry finish_selection_id; such a quotation becomes an order only with every line's
+# finish approved (setting finish_selection.required, on by default). Rides the projects grant.
+async def _finish_settings(user: dict) -> dict:
+    row = await db.settings.find_one(tenancy.scope({"key": "finish_selection"}, "settings", user), {"_id": 0}) or {}
+    value = row.get("value") or {}
+    return {"required": value.get("required", True) is not False}
+
+
+@api.get("/settings/finish-selections")
+async def get_finish_settings(user: dict = Depends(get_current_user)):
+    return await _finish_settings(user)
+
+
+@api.put("/settings/finish-selections")
+async def put_finish_settings(body: dict, user: dict = Depends(require_admin)):
+    value = {"required": bool((body or {}).get("required", True))}
+    await db.settings.update_one(tenancy.scope({"key": "finish_selection"}, "settings", user),
+                                 {"$set": {**tenancy.stamp({}, "settings", user), "key": "finish_selection",
+                                           "value": value}}, upsert=True)
+    await _audit("finish_selection_settings", user, f"required {value['required']}")
+    return value
+
+
+async def _check_finishes_for_order(quote: dict, user: dict) -> None:
+    """A Madio Architectural Plasters quotation becomes an order only when every line names a finish of its project
+    that the customer approved (409 listing the lines). An order already made from it is never re-checked."""
+    if not fin.is_map(quote.get("division")) or not (await _finish_settings(user))["required"]:
+        return
+    if await db.sales.find_one(tenancy.scope({"quote_id": quote.get("id", "")}, "sales", user), {"_id": 1}):
+        return
+    lines = [l for l in await _quote_lines(quote.get("id", ""), user)
+             if int(l.get("version") or 1) == int(quote.get("version") or 1)]
+    scope_q = [{"quote_id": quote.get("id", "")}]
+    if quote.get("project_id"):
+        scope_q.append({"project_id": quote["project_id"]})
+    selections = {s["id"]: s for s in await db.finish_selections.find(
+        tenancy.scope({"$or": scope_q}, "finish_selections", user), {"_id": 0}).to_list(2000)}
+    if lines:
+        problems = fin.line_problems(lines, selections)
+    else:
+        problems = [] if any(s.get("status") == fin.APPROVED for s in selections.values()) else \
+            ["no approved finish on this quotation or its project"]
+    if problems:
+        raise HTTPException(status_code=409, detail=(
+            "This Madio Architectural Plasters quotation can't become an order until the customer approves each "
+            "finish: " + "; ".join(problems[:10])))
+
+
+async def _finish_or_404(sel_id: str, user: dict) -> dict:
+    sel = await db.finish_selections.find_one(tenancy.scope({"id": sel_id}, "finish_selections", user), {"_id": 0})
+    if not sel:
+        raise HTTPException(status_code=404, detail="Finish selection not found")
+    await _project_or_404(sel.get("project_id", ""), user)
+    return sel
+
+
+@api.get("/finish-selections")
+async def list_finish_selections(project_id: str = "", quote_id: str = "", status: str = "",
+                                 user: dict = Depends(get_current_user)):
+    await _require_permission("projects", "view", user)
+    q: dict = {k: v for k, v in (("project_id", project_id), ("quote_id", quote_id), ("status", status)) if v}
+    visible = await _visible_project_ids(user)
+    if visible is not None:
+        q = {"$and": [q, {"project_id": {"$in": visible}}]}
+    return await db.finish_selections.find(tenancy.scope(q, "finish_selections", user), {"_id": 0}) \
+        .sort("created_at", 1).to_list(2000)
+
+
+@api.post("/finish-selections")
+async def create_finish_selection(body: dict, user: dict = Depends(get_current_user)):
+    await _require_permission("projects", "create", user)
+    body = body or {}
+    project = await _project_or_404(str(body.get("project_id") or ""), user)
+    if not fin.is_map(project.get("division")):
+        raise HTTPException(status_code=400, detail="Finish selections are for Madio Architectural Plasters projects")
+    quote_id = str(body.get("quote_id") or "")
+    if quote_id and not await db.quotes.find_one(
+            tenancy.scope({"id": quote_id, "$or": [{"project_id": project["id"]}, {"lead_id": project.get("lead_id")
+                                                                                   or "__none__"}]}, "quotes", user),
+            {"_id": 1}):
+        raise HTTPException(status_code=400, detail="That quotation isn't this project's")
+    sample_id = str(body.get("sample_id") or "")
+    if sample_id and not await db.samples.find_one(tenancy.scope({"id": sample_id}, "samples", user), {"_id": 1}):
+        raise HTTPException(status_code=400, detail="That sample isn't in the Sample Library")
+    try:
+        fields = fin.clean(body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    now = now_iso()
+    doc = {"id": new_id(), "created_at": now, "updated_at": now, "created_by_id": user.get("id", ""),
+           "project_id": project["id"], "quote_id": quote_id, "sample_id": sample_id,
+           "customer_id": project.get("customer_id", ""), "division": ops.normalize_division(project.get("division")),
+           "shade": "", "code": "", "texture": "", "sheen": "", "area_name": "", "area_sqft": 0.0, "notes": "",
+           **fields, "status": fin.PROPOSED, "approved_by_customer": "", "approved_at": "", "approved_by_id": "",
+           "approval_photo": "", "rejected_reason": ""}
+    tenancy.stamp(doc, "finish_selections", user)
+    await db.finish_selections.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+@api.put("/finish-selections/{sel_id}")
+async def update_finish_selection(sel_id: str, body: dict, user: dict = Depends(get_current_user)):
+    await _require_permission("projects", "edit", user)
+    sel = await _finish_or_404(sel_id, user)
+    try:
+        patch = fin.clean(body or {}, sel)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not patch:
+        raise HTTPException(status_code=400, detail="Nothing to change")
+    patch["updated_at"] = now_iso()
+    await db.finish_selections.update_one(tenancy.scope({"id": sel_id}, "finish_selections", user), {"$set": patch})
+    return {**sel, **patch}
+
+
+@api.post("/finish-selections/{sel_id}/approve")
+async def approve_finish_selection(sel_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """The customer approved this finish: their name, and a photo of the signed board (a document id) if there is one."""
+    await _require_permission("projects", "edit", user)
+    sel = await _finish_or_404(sel_id, user)
+    who = str((body or {}).get("approved_by_customer") or "").strip()[:120]
+    if not who:
+        raise HTTPException(status_code=400, detail="Who approved it? Give the customer's name")
+    patch = {"status": fin.APPROVED, "approved_by_customer": who, "approved_at": now_iso(),
+             "approved_by_id": user.get("id", ""), "rejected_reason": "",
+             "approval_photo": str((body or {}).get("approval_photo") or "")[:300], "updated_at": now_iso()}
+    await db.finish_selections.update_one(tenancy.scope({"id": sel_id}, "finish_selections", user), {"$set": patch})
+    await record_activity("project", sel.get("project_id", ""), "update", user,
+                          note=f"Finish {sel.get('shade') or sel.get('code')} approved by {who}")
+    return {**sel, **patch}
+
+
+@api.post("/finish-selections/{sel_id}/reject")
+async def reject_finish_selection(sel_id: str, body: Optional[dict] = None, user: dict = Depends(get_current_user)):
+    await _require_permission("projects", "edit", user)
+    sel = await _finish_or_404(sel_id, user)
+    patch = {"status": fin.REJECTED, "approved_by_customer": "", "approved_at": "", "approved_by_id": "",
+             "rejected_reason": str((body or {}).get("reason") or "").strip()[:300], "updated_at": now_iso()}
+    await db.finish_selections.update_one(tenancy.scope({"id": sel_id}, "finish_selections", user), {"$set": patch})
+    return {**sel, **patch}
+
+
+FINISH_CHILDREN = (("quote_lines", "finish_selection_id", "quotation lines"),
+                   ("sales_order_items", "finish_selection_id", "order lines"))
+
+
+@api.delete("/finish-selections/{sel_id}")
+async def delete_finish_selection(sel_id: str, user: dict = Depends(get_current_user)):
+    await _require_permission("projects", "delete", user)
+    sel = await _finish_or_404(sel_id, user)
+    found = await _child_blockers(sel_id, FINISH_CHILDREN, user)
+    if found:
+        raise HTTPException(status_code=409, detail=f"This finish is on {', '.join(found)}, so it can't be deleted.")
+    await _to_recycle_bin("finish_selections", sel, user)
+    await db.finish_selections.delete_one(tenancy.scope({"id": sel_id}, "finish_selections", user))
+    return {"ok": True}
+
+
+async def _finish_backfill_plan(user: dict) -> list:
+    samples = await db.samples.find(tenancy.scope({"record_type": "finish", "project_id": {"$nin": [None, ""]}},
+                                                  "samples", user), {"_id": 0}).to_list(20000)
+    have = {(r.get("project_id"), r.get("sample_id")) for r in await db.finish_selections.find(
+        tenancy.scope({"sample_id": {"$nin": [None, ""]}}, "finish_selections", user),
+        {"_id": 0, "project_id": 1, "sample_id": 1}).to_list(50000)}
+    out = []
+    for s in samples:
+        row = fin.from_sample(s)
+        if row and (row["project_id"], row["sample_id"]) not in have:
+            out.append(row)
+    return out
+
+
+@api.get("/admin/finish-selections/backfill")
+async def finish_selections_backfill_preview(user: dict = Depends(require_admin)):
+    """Dry run: Madio Architectural Plasters finish samples made for a project that have no selection yet; each would
+    become one (its approval carried over). Nothing is written."""
+    plan = await _finish_backfill_plan(user)
+    return {"selections": len(plan), "approved": sum(1 for r in plan if r["status"] == fin.APPROVED),
+            "sample": plan[:100]}
+
+
+@api.post("/admin/finish-selections/backfill")
+async def finish_selections_backfill_apply(user: dict = Depends(require_admin)):
+    made = 0
+    for row in await _finish_backfill_plan(user):
+        project = await db.projects.find_one(tenancy.scope({"id": row["project_id"]}, "projects", user), {"_id": 0})
+        if not project:
+            continue
+        doc = {"id": new_id(), "created_at": now_iso(), "updated_at": now_iso(), "created_by_id": user.get("id", ""),
+               "quote_id": "", "customer_id": project.get("customer_id", ""),
+               "division": ops.normalize_division(project.get("division")), "approved_by_id": "",
+               "rejected_reason": "", **row}
+        tenancy.stamp(doc, "finish_selections", user)
+        await db.finish_selections.insert_one(dict(doc))
+        made += 1
+    await _audit("finish_selections_backfill", user, f"{made} selections")
+    return {"selections": made}
+
+
+@api.get("/admin/assets/backfill")
+async def assets_backfill_preview(user: dict = Depends(require_admin)):
+    """Dry run: projects whose Installation / Application is ticked, and the installed items each would get. Nothing
+    is written (an older order's lines are not made either: they are counted from the order)."""
+    out = {"projects": 0, "assets": 0, "sample": []}
+    for p in await _asset_backfill_projects(user):
+        items = []
+        sale_ids = {p.get("sale_id") or ""} | {
+            s["id"] async for s in db.sales.find(tenancy.scope({"project_id": p["id"]}, "sales", user),
+                                                 {"_id": 0, "id": 1})}
+        for sid in sorted(sale_ids - {""}):
+            got = await db.sales_order_items.find(tenancy.scope({"sale_id": sid}, "sales_order_items", user),
+                                                  {"_id": 0}).to_list(2000)
+            if not got:
+                sale = await db.sales.find_one(tenancy.scope({"id": sid}, "sales", user), {"_id": 0}) or {}
+                got = [{"id": f"{sid}:{i}", "sale_id": sid, "qty": ln.get("qty"), "description": ln.get("description"),
+                        "division": sale.get("division")} for i, ln in enumerate(sale.get("line_items") or [])]
+            items.extend(got)
+        existing = await db.assets.find(tenancy.scope({"project_id": p["id"]}, "assets", user),
+                                        {"_id": 0, "order_line_id": 1, "unit_no": 1}).to_list(10000)
+        planned = assetlib.plan(p, items, {}, existing, _installed_on(p))
+        if planned:
+            out["projects"] += 1
+            out["assets"] += len(planned)
+            if len(out["sample"]) < 100:
+                out["sample"].append({"project_id": p["id"], "project_no": p.get("project_no", ""),
+                                      "division": p.get("division", ""), "assets": len(planned)})
+    return out
+
+
+@api.post("/admin/assets/backfill")
+async def assets_backfill_apply(user: dict = Depends(require_admin)):
+    """Write the installed items of every project whose Installation / Application is already ticked, dated that day.
+    Safe to run again."""
+    projects = made = 0
+    async with _tenant_turn(_ASSET_LOCKS, user):
+        for p in await _asset_backfill_projects(user):
+            got = await _write_project_assets(p, user, _installed_on(p))
+            if got:
+                projects += 1
+                made += len(got)
+    await _audit("assets_backfill", user, f"projects {projects}, assets {made}")
+    return {"projects": projects, "assets": made}
+
+
+_ASSET_LOCKS: dict = {}
 
 
 @api.get("/warranties")
@@ -17603,6 +18582,15 @@ async def get_service_ticket(ticket_id: str, user: dict = Depends(get_current_us
     return await _ticket_or_404(ticket_id, user)
 
 
+async def _ticket_asset(asset_id, project_id: str, user: dict) -> str:
+    """A ticket's asset must be one of its own project's installed items ("" = none)."""
+    asset_id = str(asset_id or "").strip()
+    if asset_id and not await db.assets.find_one(
+            tenancy.scope({"id": asset_id, "project_id": project_id}, "assets", user), {"_id": 1}):
+        raise HTTPException(status_code=400, detail="That installed item isn't on this ticket's project")
+    return asset_id
+
+
 @api.post("/service-tickets")
 async def create_service_ticket(payload: ServiceTicketCreate, user: dict = Depends(get_current_user)):
     await _require_permission("projects", "create", user)
@@ -17611,6 +18599,7 @@ async def create_service_ticket(payload: ServiceTicketCreate, user: dict = Depen
     doc["complaint"] = str(doc.get("complaint") or "").strip()
     if not doc["complaint"]:
         raise HTTPException(status_code=400, detail="Describe the complaint")
+    doc["asset_id"] = await _ticket_asset(doc.get("asset_id"), project["id"], user)
     await _check_picklists("service_tickets", doc, None, user)
     service_types = (await _picklists(user))["service_types"]["values"] or list(ops.SERVICE_TYPES)
     try:
@@ -17656,6 +18645,8 @@ async def update_service_ticket(ticket_id: str, payload: ServiceTicketUpdate,
     patch = {k: v for k, v in payload.model_dump().items() if v is not None}
     if not patch:
         raise HTTPException(status_code=400, detail="No fields to update")
+    if "asset_id" in patch:
+        patch["asset_id"] = await _ticket_asset(patch["asset_id"], ticket.get("project_id", ""), user)
     await _check_picklists("service_tickets", patch, ticket, user)
     try:
         if "status" in patch:
@@ -21683,6 +22674,7 @@ async def _refresh_quote_totals(quote_id: str, user: dict) -> dict | None:
     if any(q.get(k) != v for k, v in upd.items()):
         await db.quotes.update_one(owned, {"$set": upd})
         q = {**q, **upd}
+        await _sync_quote_opportunity(q, user)       # the deal's value follows its lines
     return q
 
 
@@ -22359,6 +23351,7 @@ async def quote_make_primary(quote_id: str, user: dict = Depends(get_current_use
     if not lc.quote_is_open(q, stages):
         raise HTTPException(status_code=400, detail="Only an open quotation can be the primary one.")
     await _set_primary_quote(lead_id, quote_id, user)
+    await _sync_quote_opportunity(quote_id, user)
     await record_activity("quote", quote_id, "make_primary", user, note="Made the lead's primary quotation for its division")
     return {"id": quote_id, "lead_id": lead_id, "is_primary": True}
 
@@ -22476,6 +23469,7 @@ async def quote_save_total(quote_id: str, payload: dict,
     owned = tenancy.scope({"id": quote_id}, "quotes", user)
     await db.quotes.update_one(owned, {"$set": upd})
     out = await db.quotes.find_one(owned, {"_id": 0})
+    await _sync_quote_opportunity(out, user)
     out["derived_status"] = lc.quote_status(out)
     return out
 
@@ -22708,6 +23702,7 @@ async def _generate_sales_order_and_project(quote: dict, user: dict) -> tuple[di
     passed the first and both made an order, with the same order number. This process serves
     every request of the deployment's single instance, so a lock here closes that gap. A
     second instance would need a unique index on sales(tenant_id, quote_id) as well."""
+    await _check_finishes_for_order(quote, user)
     key = tenancy.tenant_of(user) or "__no_tenant__"
     entry = _ORDER_LOCKS.setdefault(key, [asyncio.Lock(), 0])
     entry[1] += 1
@@ -22955,6 +23950,7 @@ async def quote_approve(quote_id: str, payload: dict,
         sale, project = await _generate_sales_order_and_project(out, user)
         result["sales_order"] = sale
         result["project"] = project
+    await _sync_quote_opportunity(quote_id, user)
     return result
 
 
@@ -23003,6 +23999,7 @@ async def quote_revise(quote_id: str, user: dict = Depends(get_current_user)):
         "revised_at": now_iso(),        # a revised offer is follow-up (Going Cold reads it; ordinary edits don't count)
     }})
     out = await _refresh_quote_totals(quote_id, user) or await db.quotes.find_one(owned, {"_id": 0})
+    await _sync_quote_opportunity(out, user)          # reopened as Sent: the deal is open again
     out["derived_status"] = lc.quote_status(out)
     await record_activity("quote", quote_id, "revise", user,
                           before={"version": cur}, after={"version": new_version})
@@ -23210,18 +24207,205 @@ async def _bank_receipt(doc: dict, book: dict | None, user: dict) -> None:
     doc["cashbook_entry_id"] = entry["id"]
 
 
+# ── Payment allocations (docs/DATA_MODEL_FIXES.md "Payment allocations") ──
+# `payment_allocations` place each receipt on invoices (allocations.py). A receipt with none stored counts as its default
+# one (on its order, else on the invoice it names), so balances only move when someone splits a receipt.
+_ALLOC_PAY_FIELDS = {"_id": 0, "id": 1, "amount": 1, "direction": 1, "against_sale_id": 1, "against_invoice_id": 1,
+                     "customer_id": 1, "date": 1, "division": 1}
+
+
+async def _allocation_division(payment: dict, user: dict) -> str:
+    if payment.get("against_sale_id"):
+        sale = await db.sales.find_one(tenancy.scope({"id": payment["against_sale_id"]}, "sales", user),
+                                       {"_id": 0, "division": 1})
+        if sale and sale.get("division"):
+            return sale["division"]
+    if payment.get("against_invoice_id"):
+        inv = await db.invoices.find_one(tenancy.scope({"id": payment["against_invoice_id"]}, "invoices", user),
+                                         {"_id": 0, "division": 1})
+        if inv and inv.get("division"):
+            return inv["division"]
+    return str(payment.get("division") or "")
+
+
+async def _write_allocations(payment: dict, rows: list, user: dict, source: str) -> list:
+    """Replace the receipt's stored allocations with `rows` (allocations.default_rows / split_rows)."""
+    await db.payment_allocations.delete_many(tenancy.scope({"payment_id": payment["id"]}, "payment_allocations", user))
+    division = await _allocation_division(payment, user)
+    now = now_iso()
+    docs = []
+    for r in rows:
+        d = {"id": new_id(), "payment_id": payment["id"], "invoice_id": r.get("invoice_id", ""),
+             "sale_id": r.get("sale_id", ""), "hint_invoice_id": r.get("hint_invoice_id", ""),
+             "customer_id": str(payment.get("customer_id") or ""), "amount": r["amount"],
+             "date": str(payment.get("date") or "")[:10], "division": division, "source": source, "created_at": now,
+             "created_by_id": str((user or {}).get("id") or "")}
+        tenancy.stamp(d, "payment_allocations", user)
+        docs.append(d)
+    if docs:
+        await db.payment_allocations.insert_many([dict(d) for d in docs])
+    return docs
+
+
+async def _drop_allocations(payment_ids: list, user: dict) -> None:
+    ids = [i for i in payment_ids if i]
+    if ids:
+        await db.payment_allocations.delete_many(
+            tenancy.scope({"payment_id": {"$in": ids}}, "payment_allocations", user))
+
+
+async def _allowed_invoices(payment: dict, user: dict) -> dict:
+    """The invoices a receipt may be split onto: its order's, else the customer's invoices with no order (and the
+    one it names)."""
+    if payment.get("against_sale_id"):
+        q = {"sale_id": payment["against_sale_id"]}
+    else:
+        ors = [{"id": payment.get("against_invoice_id") or "__none__"}]
+        if payment.get("customer_id"):
+            ors.append({"customer_id": payment["customer_id"], "sale_id": {"$in": [None, ""]}})
+        q = {"$or": ors}
+    rows = await db.invoices.find(tenancy.scope(q, "invoices", user), {"_id": 0}).to_list(500)
+    return {i["id"]: i for i in rows}
+
+
+async def _others_on(invoice_ids: list, payment_id: str, user: dict) -> dict:
+    """{invoice id: placed on it by every other receipt} (stored allocations, plus invoice-only receipts naming it)."""
+    stored = await db.payment_allocations.find(
+        tenancy.scope({"invoice_id": {"$in": invoice_ids}, "payment_id": {"$ne": payment_id}}, "payment_allocations",
+                      user), {"_id": 0}).to_list(20000)
+    named = await db.payments.find(tenancy.scope({"against_invoice_id": {"$in": invoice_ids},
+                                                  "id": {"$ne": payment_id}}, "payments", user),
+                                   _ALLOC_PAY_FIELDS).to_list(5000)
+    pay_ids = {a["payment_id"] for a in stored} | {p["id"] for p in named}
+    pays = await db.payments.find(tenancy.scope({"id": {"$in": sorted(pay_ids)}}, "payments", user),
+                                  _ALLOC_PAY_FIELDS).to_list(5000)
+    all_stored = await db.payment_allocations.find(
+        tenancy.scope({"payment_id": {"$in": sorted(pay_ids)}}, "payment_allocations", user), {"_id": 0}).to_list(20000)
+    out: dict = {}
+    for a in alloc.effective(pays, all_stored):
+        if a.get("invoice_id") in invoice_ids:
+            out[a["invoice_id"]] = out.get(a["invoice_id"], 0.0) + lc.money(a.get("amount"))
+    return out
+
+
+async def _resync_after_allocation(payment: dict, invoice_ids, user: dict) -> None:
+    if payment.get("against_sale_id"):
+        await _sync_invoices(user, sale_id=payment["against_sale_id"])
+    for iid in sorted({i for i in invoice_ids if i}):
+        await _sync_invoices(user, invoice_id=iid)
+
+
+async def _set_payment_allocations(payment: dict, rows: list, user: dict) -> list:
+    """Check and store a split of `payment` over invoices ([] = back to its default), then bring every invoice it
+    touched up to date. 400 with every problem when the split doesn't fit."""
+    async with _tenant_turn(_ALLOCATION_LOCKS, user):     # one split at a time per company: the checks hold
+        return await _set_payment_allocations_now(payment, rows, user)
+
+
+async def _set_payment_allocations_now(payment: dict, rows: list, user: dict) -> list:
+    rows = [{"invoice_id": str(r.get("invoice_id") or ""), "amount": lc.money(r.get("amount"))} for r in rows or []]
+    old = await db.payment_allocations.find(tenancy.scope({"payment_id": payment["id"]}, "payment_allocations", user),
+                                            {"_id": 0, "invoice_id": 1}).to_list(200)
+    if rows:
+        allowed = await _allowed_invoices(payment, user)
+        others = await _others_on([r["invoice_id"] for r in rows], payment["id"], user)
+        problems = alloc.check_split(payment, rows, allowed, others)
+        if problems:
+            raise HTTPException(status_code=400, detail=" ".join(problems))
+        written = await _write_allocations(payment, alloc.split_rows(payment, rows), user, "split")
+    else:
+        written = await _write_allocations(payment, alloc.default_rows(payment), user, "default")
+    touched = {a.get("invoice_id") for a in old} | {a.get("invoice_id") for a in written}
+    touched.add(payment.get("against_invoice_id") or "")
+    await _resync_after_allocation(payment, touched, user)
+    return written
+
+
 @api.post("/payments")
 async def create_payment(payload: PaymentCreate, user: dict = Depends(get_current_user)):
     await _require_receipt_access("create", user, payload.against_sale_id or "")
     await _check_payment_links(payload.model_dump(), user)
     doc = payload.model_dump()
+    split = doc.pop("allocations", None) or []
     doc["request_id"] = str(doc.get("request_id") or "").strip()[:64]
     if doc["request_id"]:
         # A double click or a retry after a timeout: the payment is already saved, return it rather than record it twice.
         again = await db.payments.find_one(tenancy.scope({"request_id": doc["request_id"]}, "payments", user), {"_id": 0})
         if again:
             return again
-    return await _record_receipt(doc, user, bank=True)
+    if split:                                     # check the split before any money is recorded
+        probe = {**doc, "id": "__new__"}
+        if not probe.get("customer_id") and probe.get("against_sale_id"):
+            sale = await db.sales.find_one(tenancy.scope({"id": probe["against_sale_id"]}, "sales", user),
+                                           {"_id": 0, "customer_id": 1})
+            probe["customer_id"] = (sale or {}).get("customer_id", "")
+        rows = [{"invoice_id": str(r.get("invoice_id") or ""), "amount": lc.money(r.get("amount"))} for r in split]
+        problems = alloc.check_split(probe, rows, await _allowed_invoices(probe, user),
+                                     await _others_on([r["invoice_id"] for r in rows], "__new__", user))
+        if problems:
+            raise HTTPException(status_code=400, detail=" ".join(problems))
+    out = await _record_receipt(doc, user, bank=True)
+    if split:
+        out["allocations"] = await _set_payment_allocations(out, split, user)
+    return out
+
+
+@api.get("/payments/{payment_id}/allocations")
+async def get_payment_allocations(payment_id: str, user: dict = Depends(get_current_user)):
+    """Where this receipt is placed: its stored allocations, or the default one it counts as."""
+    await _require_any_permission(RECEIPT_MODULES, "view", user)
+    payment = await db.payments.find_one(tenancy.scope({"id": payment_id}, "payments", user), _ALLOC_PAY_FIELDS)
+    if not payment:
+        raise HTTPException(status_code=404, detail="Payment not found")
+    stored = await db.payment_allocations.find(
+        tenancy.scope({"payment_id": payment_id}, "payment_allocations", user), {"_id": 0}).to_list(200)
+    rows = alloc.effective([payment], stored)
+    nos = {i["id"]: i.get("invoice_no", "") for i in await db.invoices.find(
+        tenancy.scope({"id": {"$in": [r.get("invoice_id") for r in rows if r.get("invoice_id")]}}, "invoices", user),
+        {"_id": 0, "id": 1, "invoice_no": 1}).to_list(200)}
+    return {"payment_id": payment_id, "split": any(r.get("source") == "split" for r in rows),
+            "allocations": [{**r, "invoice_no": nos.get(r.get("invoice_id"), "")} for r in rows]}
+
+
+@api.put("/payments/{payment_id}/allocations")
+async def put_payment_allocations(payment_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """Split a receipt over invoices: {"allocations": [{invoice_id, amount}]} (an empty list puts it back on its order
+    / named invoice). Invoices of the receipt's order only (else the customer's invoices with no order); the parts
+    can't add up to more than the receipt, nor put more on an invoice than it still owes."""
+    payment = await db.payments.find_one(tenancy.scope({"id": payment_id}, "payments", user), {"_id": 0})
+    if not payment:
+        raise HTTPException(status_code=404, detail="Payment not found")
+    await _require_receipt_access("create", user, payment.get("against_sale_id") or "")
+    written = await _set_payment_allocations(payment, (body or {}).get("allocations") or [], user)
+    await _audit("payment_allocations", user, f"{payment.get('payment_id') or payment_id}: {len(written)} rows")
+    return {"payment_id": payment_id, "allocations": written}
+
+
+@api.get("/invoices/{invoice_id}/allocations")
+async def get_invoice_allocations(invoice_id: str, user: dict = Depends(get_current_user)):
+    """The receipts placed on an invoice (stored allocations, and invoice-only receipts naming it) and its
+    outstanding; what its order's unplaced receipts cover is `from_order`."""
+    await _require_permission("invoice-gen", "view", user)
+    inv = await db.invoices.find_one(tenancy.scope({"id": invoice_id}, "invoices", user), {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    stored = await db.payment_allocations.find(
+        tenancy.scope({"invoice_id": invoice_id}, "payment_allocations", user), {"_id": 0}).to_list(5000)
+    pays = await db.payments.find(tenancy.scope({"$or": [
+        {"id": {"$in": sorted({a["payment_id"] for a in stored})}},
+        {"against_invoice_id": invoice_id, "against_sale_id": {"$in": [None, ""]}}]}, "payments", user),
+        {"_id": 0}).to_list(5000)
+    all_stored = await db.payment_allocations.find(
+        tenancy.scope({"payment_id": {"$in": [p["id"] for p in pays]}}, "payment_allocations", user),
+        {"_id": 0}).to_list(20000)
+    by_pay = {p["id"]: p for p in pays}
+    rows = [{**a, "payment_no": by_pay[a["payment_id"]].get("payment_id", ""),
+             "mode": by_pay[a["payment_id"]].get("mode", "")}
+            for a in alloc.effective(pays, all_stored) if a.get("invoice_id") == invoice_id]
+    direct = round(sum(lc.money(r["amount"]) for r in rows), 2)
+    return {"invoice_id": invoice_id, "total": lc.money(inv.get("total")), "credited": lc.money(inv.get("credited")),
+            "paid": lc.money(inv.get("paid")), "outstanding": lc.money(inv.get("balance")), "allocations": rows,
+            "placed": direct, "from_order": round(max(0.0, lc.money(inv.get("paid")) - direct), 2)}
 
 
 async def _record_receipt(doc: dict, user: dict, *, bank: bool) -> dict:
@@ -23250,6 +24434,7 @@ async def _record_receipt(doc: dict, user: dict, *, bank: bool) -> dict:
     tenancy.stamp(doc, "payments", user)
     await db.payments.insert_one(doc)
     doc.pop("_id", None)
+    await _write_allocations(doc, alloc.default_rows(doc), user, "default")
     await _bank_receipt(doc, book, user)
     # Roll the amount into the sale/invoice it is against and re-derive the
     # balance. The increment itself is atomic ($inc), so two payments landing
@@ -23314,15 +24499,30 @@ async def delete_payment(item_id: str, user: dict = Depends(get_current_user)):
     if payment.get("cashbook_entry_id"):
         raise HTTPException(status_code=409, detail=(
             "This receipt is banked in a wallet. Delete its Cashbook entry first, then the receipt."))
+    split = await db.payment_allocations.find(
+        tenancy.scope({"payment_id": item_id, "source": "split"}, "payment_allocations", user),
+        {"_id": 0, "invoice_id": 1}).to_list(200)
+    if split:
+        nos = [i.get("invoice_no") or i["id"] for i in await db.invoices.find(tenancy.scope(
+            {"id": {"$in": [a["invoice_id"] for a in split if a.get("invoice_id")]}}, "invoices", user),
+            {"_id": 0, "id": 1, "invoice_no": 1}).to_list(200)]
+        raise HTTPException(status_code=409, detail=(
+            f"This receipt is split over invoices {', '.join(nos)}. Put it back on its order first "
+            "(Payment allocations → undo the split), then delete it."))
     await _to_recycle_bin("payments", payment, user)
     res = await db.payments.delete_one(owned)
     if res.deleted_count == 0:
         await _drop_from_recycle_bin("payments", item_id, user)
         raise HTTPException(status_code=404, detail="Not found")
+    placed = await db.payment_allocations.find(tenancy.scope({"payment_id": item_id}, "payment_allocations", user),
+                                               {"_id": 0, "invoice_id": 1}).to_list(200)
+    await _drop_allocations([item_id], user)
     if payment.get("against_sale_id"):
         await _sale_paid_adjust(payment["against_sale_id"], -_sale_paid_effect(payment), user)
     if payment.get("against_invoice_id"):
         await _sync_invoices(user, invoice_id=payment["against_invoice_id"])
+    for iid in sorted({a.get("invoice_id") for a in placed} - {"", payment.get("against_invoice_id")}):
+        await _sync_invoices(user, invoice_id=iid)
     if payment.get("against_sale_id"):
         await _sync_invoices(user, sale_id=payment["against_sale_id"])
     return {"ok": True}
@@ -23550,6 +24750,7 @@ async def split_ledger_undo(body: dict, user: dict = Depends(require_admin)):
         if not res.deleted_count:
             continue
         removed += 1
+        await _drop_allocations([p["id"]], user)
         if p.get("cashbook_entry_id"):
             await db.cashbook_entries.update_one(tenancy.scope({"id": p["cashbook_entry_id"]}, "cashbook_entries", user),
                                                  {"$set": {"customer_payment_id": ""}})
@@ -23614,6 +24815,7 @@ async def create_order_payment(payload: PaymentCreate, user: dict = Depends(get_
     tenancy.stamp(doc, "payments", user)
     await db.payments.insert_one(doc)
     doc.pop("_id", None)
+    await _write_allocations(doc, alloc.default_rows(doc), user, "default")
     await _bank_receipt(doc, book, user)
 
     # $inc is atomic, so two payments landing at once (see create_payment's
@@ -24604,6 +25806,7 @@ async def lead_to_quote(lead_id: str, user: dict = Depends(get_current_user)):
         tenancy.scope({"id": lead_id}, "leads", user), {"$set": {"stage": "Quoted"}})
     await record_activity("quote", quote["id"], "convert", user, note=f"From lead {lead_id}")
     await _ensure_primary_quote(lead_id, user)
+    await _sync_quote_opportunity(quote["id"], user)
     await run_stage_automation("quotes", None, quote, user, created=True)
     await run_stage_automation("leads", lead.get("stage"), {**lead, "stage": "Quoted"}, user)
     return quote
@@ -24683,6 +25886,7 @@ async def quote_to_sale(quote_id: str, user: dict = Depends(get_current_user)):
     sale, _project = await _generate_sales_order_and_project(quote, user)
     await db.quotes.update_one(tenancy.scope({"id": quote_id}, "quotes", user),
                                {"$set": {"stage": "Adv Received", "status": "Won"}})
+    await _sync_quote_opportunity(quote_id, user)
     await record_activity("sale", sale["id"], "convert", user, note=f"From quote {quote_id}")
     return sale
 
@@ -24770,6 +25974,7 @@ async def survey_to_quote(survey_id: str, user: dict = Depends(get_current_user)
     if openings:
         await _refresh_quote_totals(quote["id"], user)
     await db.dw_surveys.update_one(owned_s, {"$set": {"status": "Quoted", "quote_id": quote["id"]}})
+    await _sync_quote_opportunity(quote["id"], user)
     await record_activity("quote", quote["id"], "convert", user, note=f"From survey {survey_id}")
     return quote
 
@@ -28381,6 +29586,161 @@ async def _quote_lead_plan(user: dict) -> tuple:
     return plan, {l["id"]: l for l in leads}, labels, sales
 
 
+# ── Opportunities: list, record and the admin backfill (docs/DATA_MODEL_FIXES.md "Opportunities") ──
+# Read with the Quotations grant (own / team scope by `owner`, divisions as the Role allows). There is no create, edit or
+# delete: a deal follows its quotations and lead (_sync_lead_opportunities).
+@api.get("/opportunities")
+async def list_opportunities(status: str = "", division: str = "", lead_id: str = "",
+                             user: dict = Depends(get_current_user)):
+    roles = await _require_permission("quotes", "view", user)
+    rows = await _visible_rows(user, roles, "opportunities", "quotes", "owner", {"_id": 0}, limit=50000)
+    want_div = lc.deal_division({"division": division})
+    rows = [o for o in rows if (not status or o.get("status") == status)
+            and (not division or o.get("division_key") == want_div) and (not lead_id or o.get("lead_id") == lead_id)]
+    return sorted(rows, key=lambda o: (str(o.get("closed_at") or o.get("expected_close") or ""),
+                                       str(o.get("updated_at") or "")), reverse=True)
+
+
+@api.get("/opportunities/{opp_id}")
+async def get_opportunity(opp_id: str, user: dict = Depends(get_current_user)):
+    roles = await _require_permission("quotes", "view", user)
+    query = await _in_scope(tenancy.scope({"id": opp_id}, "opportunities", user), user, roles, "quotes", "owner")
+    opp = await db.opportunities.find_one(query, {"_id": 0})
+    if not opp:
+        raise HTTPException(status_code=404, detail="Opportunity not found")
+    opp["quotes"] = await db.quotes.find(
+        tenancy.scope({"opportunity_id": opp_id}, "quotes", user),
+        {"_id": 0, "id": 1, "quote_no": 1, "date": 1, "stage": 1, "status": 1, "value": 1, "version": 1,
+         "is_primary": 1, "by_user": 1}).sort([("date", -1), ("quote_no", -1)]).to_list(500)
+    return opp
+
+
+_OPPORTUNITY_LOCKS: dict = {}
+_ALLOCATION_LOCKS: dict = {}
+
+
+async def _allocation_backfill_plan(user: dict) -> dict:
+    """Receipts with no stored allocation (each gets its default one), and orders whose stored paid differs from their
+    receipts (go-live amounts typed in without a receipt; reported, never changed)."""
+    pays = await db.payments.find(tenancy.scope({}, "payments", user),
+                                  {**_ALLOC_PAY_FIELDS, "sale_paid_applied": 1, "payment_id": 1}).to_list(500000)
+    have = set(await db.payment_allocations.distinct("payment_id", tenancy.scope({}, "payment_allocations", user)))
+    todo = [p for p in pays if p["id"] not in have]
+    kinds = {"order": 0, "invoice_only": 0, "on_account": 0}
+    for p in todo:
+        kinds["order" if p.get("against_sale_id") else "invoice_only" if p.get("against_invoice_id")
+              else "on_account"] += 1
+    receipts: dict = {}
+    for p in pays:
+        if p.get("against_sale_id"):
+            receipts[p["against_sale_id"]] = receipts.get(p["against_sale_id"], 0.0) + _sale_paid_effect(p)
+    gaps = []
+    async for s in db.sales.find(tenancy.scope({}, "sales", user),
+                                 {"_id": 0, "id": 1, "sale_no": 1, "customer": 1, "paid": 1, "division": 1}):
+        got = round(receipts.get(s["id"], 0.0), 2)
+        if abs(lc.money(s.get("paid")) - got) > 0.5:
+            gaps.append({"sale_id": s["id"], "sale_no": s.get("sale_no", ""), "customer": s.get("customer", ""),
+                         "division": s.get("division", ""), "paid": lc.money(s.get("paid")), "receipts": got,
+                         "gap": round(lc.money(s.get("paid")) - got, 2)})
+    gaps.sort(key=lambda g: -abs(g["gap"]))
+    return {"payments": len(pays), "already": len(pays) - len(todo), "to_write": sum(kinds[k] for k in
+                                                                                    ("order", "invoice_only")),
+            "by_kind": kinds, "orders_paid_not_matching_receipts": len(gaps), "gaps": gaps[:200]}
+
+
+@api.get("/admin/payment-allocations/backfill")
+async def payment_allocations_preview(user: dict = Depends(require_admin)):
+    """Dry run: receipts that would get their default allocation (on their order, else the invoice they name; ones on
+    account get none), and orders whose stored paid differs from their receipts. Nothing is written."""
+    return await _allocation_backfill_plan(user)
+
+
+@api.post("/admin/payment-allocations/backfill")
+async def payment_allocations_apply(user: dict = Depends(require_admin)):
+    """Give every receipt with no stored allocation its default one. Balances don't move (that is what each receipt
+    already counted as). Safe to run again: a receipt with allocations is skipped."""
+    written = receipts = 0
+    async with _tenant_turn(_ALLOCATION_LOCKS, user):
+        have = set(await db.payment_allocations.distinct("payment_id",
+                                                         tenancy.scope({}, "payment_allocations", user)))
+        async for p in db.payments.find(tenancy.scope({}, "payments", user), {"_id": 0}):
+            if p["id"] in have:
+                continue
+            rows = alloc.default_rows(p)
+            if rows:
+                written += len(await _write_allocations(p, rows, user, "backfill"))
+                receipts += 1
+    await _audit("payment_allocations_backfill", user, f"receipts {receipts}, rows {written}")
+    return {"receipts": receipts, "written": written}
+
+
+async def _opportunity_backfill_plan(user: dict) -> dict:
+    """What the backfill would do, company-wide (nothing written): per lead with quotations, its planned deals against
+    the stored ones."""
+    stages = ((await workflow_for("quote", user))[0], (await workflow_for("lead", user))[0])
+    quotes = await db.quotes.find(tenancy.scope({}, "quotes", user), _OPP_QUOTE_FIELDS).to_list(200000)
+    lead_ids = sorted({str(q.get("lead_id") or "") for q in quotes} - {""})
+    leads = {l["id"]: l for l in await db.leads.find(tenancy.scope({"id": {"$in": lead_ids}}, "leads", user),
+                                                      _OPP_LEAD_FIELDS).to_list(200000)}
+    stored = {(o.get("lead_id"), o.get("division_key")): o
+              for o in await db.opportunities.find(tenancy.scope({}, "opportunities", user), {"_id": 0}).to_list(200000)}
+    by_lead: dict = {}
+    for q in quotes:
+        if q.get("lead_id"):
+            by_lead.setdefault(q["lead_id"], []).append(q)
+    out = {"leads": len(lead_ids), "deals": 0, "create": 0, "update": 0, "unchanged": 0, "quotes_to_link": 0,
+           "quotes_without_lead": sum(1 for q in quotes if not q.get("lead_id")),
+           "by_status": {k: 0 for k in opps.STATUSES}, "missing_leads": 0, "sample": []}
+    planned_keys = set()
+    for lid in lead_ids:
+        lead = leads.get(lid)
+        if lead is None:
+            out["missing_leads"] += 1
+        for plan in opps.plan_lead(lead or {"id": lid}, by_lead.get(lid, []), *stages):
+            out["deals"] += 1
+            out["by_status"][plan["status"]] += 1
+            key = (lid, plan["division_key"])
+            planned_keys.add(key)
+            old = stored.get(key)
+            kind = "create" if old is None else "update" if opps.changed(old, plan) else "unchanged"
+            out[kind] += 1
+            opp_id = (old or {}).get("id")
+            out["quotes_to_link"] += sum(1 for q in by_lead.get(lid, [])
+                                         if q["id"] in plan["quote_ids"] and (not opp_id or q.get("opportunity_id") != opp_id))
+            if kind != "unchanged" and len(out["sample"]) < 100:
+                out["sample"].append({"action": kind, "name": plan["name"], "division": plan["division"],
+                                      "status": plan["status"], "stage": plan["stage"], "value": plan["value"],
+                                      "quotes": plan["quote_count"]})
+    out["remove"] = sum(1 for k in stored if k not in planned_keys)
+    return out
+
+
+@api.get("/admin/opportunities/backfill")
+async def opportunities_backfill_preview(user: dict = Depends(require_admin)):
+    """Dry run: how many deals (lead + division) the company's quotations make, and what the backfill would create,
+    update, remove and link. Nothing is written. Quotations with no lead are counted, not touched (Data check →
+    Quotations with no lead puts them on one first)."""
+    return await _opportunity_backfill_plan(user)
+
+
+@api.post("/admin/opportunities/backfill")
+async def opportunities_backfill_apply(user: dict = Depends(require_admin)):
+    """Make or bring up to date one opportunity per lead and division from the stored quotations (lc.deal_key) and
+    stamp `opportunity_id` on each quotation. Safe to run again: an unchanged deal is not written."""
+    totals = {"leads": 0, "created": 0, "updated": 0, "removed": 0, "linked": 0}
+    async with _tenant_turn(_OPPORTUNITY_LOCKS, user):
+        stages = ((await workflow_for("quote", user))[0], (await workflow_for("lead", user))[0])
+        lead_ids = set(await db.quotes.distinct("lead_id", tenancy.scope({}, "quotes", user)))
+        lead_ids |= set(await db.opportunities.distinct("lead_id", tenancy.scope({}, "opportunities", user)))
+        for lid in sorted(str(l) for l in lead_ids if l):
+            got = await _sync_lead_opportunities(lid, user, stages)
+            totals["leads"] += 1
+            for k in ("created", "updated", "removed", "linked"):
+                totals[k] += got[k]
+    await _audit("opportunities_backfill", user, ", ".join(f"{k} {v}" for k, v in totals.items()))
+    return totals
+
+
 @api.get("/admin/quote-leads")
 async def quote_leads_preview(user: dict = Depends(require_admin)):
     """How many quotations have no lead and what the run would do (nothing is written)."""
@@ -31240,14 +32600,15 @@ async def sales_dashboard(period: str = "month", who: str = "me", user: dict = D
                        "division": 1, "value": 1, "budget": 1}, limit=50000),
         _visible_rows(user, roles, "quotes", "quotes", "by_user",
                       {"_id": 0, "id": 1, "quote_no": 1, "customer": 1, "phone": 1, "date": 1, "created_at": 1,
-                       "stage": 1, "status": 1, "by_user": 1, "value": 1, "division": 1, "next_follow_up": 1},
+                       "stage": 1, "status": 1, "by_user": 1, "value": 1, "division": 1, "next_follow_up": 1,
+                       "lead_id": 1, "is_primary": 1},
                       limit=50000),
         _visible_rows(user, roles, "sales", "sales", "by_user",
                       {"_id": 0, "id": 1, "date": 1, "created_at": 1, "stage": 1, "by_user": 1, "value": 1, "paid": 1,
                        "balance": 1, "division": 1}, limit=50000))
     mine = await _sales_owner_filter(user, who)
     out = sdash.build(visitors=visitors, leads=leads, quotes=quotes, sales=sales, today=date.today(),
-                      period=period, mine=mine)
+                      period=period, mine=mine, opportunities=await _pipeline_opportunities(user))
     out["who"] = who
     out["can_pick"] = wide
     if wide:
@@ -31559,7 +32920,7 @@ async def _ensure_order_items(sale: dict, user: dict) -> list:
     for ln in lines:                       # vendor / agreed cost / type live on the quotation line (cost fields)
         src = quote_lines.get(str(ln.get("id") or "")) or {}
         for k in ("behavior", "vendor_id", "cost_rate", "markup", "sac", "hsn", "dim_unit", "w", "h", "sft",
-                  "typology", "specs", "wastage_pct", "opening_id"):
+                  "typology", "specs", "wastage_pct", "opening_id", "finish_selection_id"):
             if src.get(k) not in (None, "") and ln.get(k) in (None, ""):
                 ln[k] = src[k]
     await _resolve_behaviors(lines, sale.get("division") or "", user)
@@ -31582,6 +32943,7 @@ async def _ensure_order_items(sale: dict, user: dict) -> list:
                    "division": sale.get("division", ""), "customer_id": sale.get("customer_id", ""),
                    "project_id": sale.get("project_id", ""), **live, "behavior": ln["behavior"],
                    "opening_id": ln.get("opening_id") or "",          # the D&W opening it fabricates (fix 7)
+                   "finish_selection_id": ln.get("finish_selection_id") or "",   # the approved finish (MAP)
                    "vendor_id": ln.get("vendor_id") or "", "unit_cost": ffl.agreed_unit_cost(ln),
                    "status": "", "ordered_qty": 0, "received_qty": 0, "actual_unit_cost": 0,
                    "vendor_invoice_nos": [], "purchase_order_id": "", "po_no": "", "po_line_index": None,
@@ -32380,6 +33742,16 @@ INTEGRITY_INDEXES = (
     ("service_tickets", "ticket_no", "A service ticket number is used once"),
     # Fix 9: a project has one stored warranty.
     ("warranties", "project_id", "A project has one warranty"),
+    # Opportunities (docs/DATA_MODEL_FIXES.md): one deal per lead and division.
+    ("opportunities", "lead_id", "A lead has one opportunity per division", ("division_key",)),
+    # Payment allocations: a receipt is placed on an invoice once.
+    ("payment_allocations", "invoice_id", "A receipt is placed on an invoice once", ("payment_id",)),
+    # Assets: one per order-line unit.
+    ("assets", "order_line_id", "An order line's unit is installed once", ("unit_no",)),
+    # Site visits: numbers handed out once.
+    ("site_visits", "visit_no", "A visit number is used once"),
+    # Timeline events: one row per source item on a record's timeline.
+    ("timeline_events", "entity_id", "A timeline item is stored once", ("entity", "source_key")),
 )
 
 
@@ -32453,6 +33825,145 @@ async def admin_integrity_check(user: dict = Depends(require_admin)):
     await _audit("integrity.indexes_checked", user, ", ".join(f"{k}: {'ok' if v == 'ok' else 'not built'}"
                                                             for k, v in result.items()))
     return {"result": result, **(await admin_integrity(user))}
+
+
+# ── Schema validators (next phase 8, docs/DATA_MODEL_FIXES.md "Schema validators"): the database refuses a write that
+# drops tenant_id, division (where required) or a parent id, or stores one as something other than text. Put on at
+# start-up next to the unique indexes, only on a collection whose stored rows all pass (validationLevel moderate);
+# a collection held back is reported on Admin → Data check with this company's rows to fix.
+_VALIDATOR_STATUS: dict = {}
+
+
+async def ensure_validators() -> dict:
+    """Put each validator on, or hold it back; {collection: {state, failing, reason}}. Never stops start-up."""
+    out = {}
+    for coll in schema_rules.collections():
+        try:
+            # A count only, across every company, because a validator covers the whole collection.
+            failing = await db[coll].count_documents(schema_rules.failing_filter(coll))
+        except Exception as e:
+            out[coll] = {"state": "error", "failing": None, "reason": str(e)[:300]}
+            continue
+        if failing:
+            out[coll] = {"state": "skipped", "failing": failing,
+                         "reason": f"{failing} stored row(s) would fail; fix them, then Check again"}
+            continue
+        try:
+            await _apply_validator(coll)
+            out[coll] = {"state": "applied", "failing": 0, "reason": ""}
+        except Exception as e:             # a database (or the test fake) that can't take validators
+            out[coll] = {"state": "error", "failing": 0, "reason": str(e)[:300]}
+            logger.warning("Validator on %s not applied: %s", coll, e)
+    _VALIDATOR_STATUS.clear()
+    _VALIDATOR_STATUS.update(out)
+    return out
+
+
+async def _apply_validator(coll: str) -> None:
+    try:
+        await db.command(schema_rules.command(coll))
+    except Exception as e:
+        if getattr(e, "code", None) != 26:     # NamespaceNotFound: the collection doesn't exist yet
+            raise
+        await db.create_collection(coll, validator={"$jsonSchema": schema_rules.schema(coll)},
+                                   validationLevel=schema_rules.LEVEL, validationAction=schema_rules.ACTION)
+
+
+@api.get("/admin/validators")
+async def admin_validators(user: dict = Depends(require_admin)):
+    """Each collection's rule, whether the database enforces it, and this company's rows that would fail it."""
+    owner = user.get("role") == "admin" and tenancy.tenant_of(user) == DEFAULT_TENANT
+    rows = []
+    for coll in schema_rules.collections():
+        bad = await db[coll].find(tenancy.scope(schema_rules.failing_filter(coll), coll, user),
+                                  {"_id": 0, "id": 1, **{f: 1 for f in schema_rules.RULES[coll]}}).to_list(20)
+        mine = await db[coll].count_documents(tenancy.scope(schema_rules.failing_filter(coll), coll, user))
+        status = _VALIDATOR_STATUS.get(coll) or {"state": "not checked", "failing": None, "reason": ""}
+        row = {"collection": coll, "rules": schema_rules.RULES[coll], "state": status["state"],
+               "reason": status["reason"] if owner or status["state"] != "skipped" else
+               ("held back by stored rows" + ("" if mine else " in other companies")),
+               "failing_here": mine,
+               "examples": [{"id": d.get("id") or "", "problems": schema_rules.problems(coll, d)} for d in bad]}
+        if owner:
+            row["failing_all"] = status.get("failing")
+        rows.append(row)
+    return {"level": schema_rules.LEVEL, "action": schema_rules.ACTION, "collections": rows}
+
+
+@api.post("/admin/validators/check")
+async def admin_validators_check(user: dict = Depends(require_admin)):
+    """Check again: put on every validator whose collection now passes."""
+    result = await ensure_validators()
+    await _audit("validators.checked", user, ", ".join(f"{k}: {v['state']}" for k, v in result.items()))
+    return await admin_validators(user)
+
+
+# ── Vendor orders in purchase_orders (next phase 6, po_store.py, docs/DATA_MODEL_FIXES.md) ──
+async def _merge_vendor_orders(when: str) -> dict:
+    """Copy manufacturer_orders rows into purchase_orders (every company; a system step, rows never shown)."""
+    try:
+        result = await po_store.migrate(po_store.raw_of(db))
+        if (result["copied"] or result["refreshed"] or result["id_clashes"] or result["changed_in_both"]
+                or result["refused"]):
+            logger.warning("Vendor orders merged (%s): %s", when, result)
+        return result
+    except Exception as e:
+        logger.warning("Vendor orders not merged (%s): %s", when, e)
+        return {"error": str(e)[:300]}
+
+
+async def _merge_vendor_orders_later(seconds: int):
+    await asyncio.sleep(seconds)
+    await _merge_vendor_orders("after deploy")
+
+
+async def _vendor_merge_check(user: dict) -> dict:
+    """This company's originals vs the merged rows: counts, ids missing either way, money before GST on each side."""
+    tid = tenancy.tenant_of(user)
+    if not tid:
+        raise HTTPException(status_code=403, detail="No company")
+    originals = await po_store.raw_of(db).manufacturer_orders.find({"tenant_id": tid}, {"_id": 0}).to_list(None)
+    merged_rows = await db.manufacturer_orders.find(tenancy.scope({}, "manufacturer_orders", user),
+                                                    {"_id": 0}).to_list(None)
+    o_ids, m_ids = {o.get("id") for o in originals}, {m.get("id") for m in merged_rows}
+    pos = await db.purchase_orders.find(tenancy.scope({}, "purchase_orders", user), {"_id": 0}).to_list(None)
+
+    def cost(mos):
+        return round(sum(lc.mo_net(m) for m in fl.counted_mos(pos, mos)), 2)
+    return {"originals": len(originals), "merged": len(merged_rows),
+            "missing_from_merged": sorted(i for i in o_ids - m_ids if i)[:50],
+            "only_in_merged": len(m_ids - o_ids),
+            "vendor_order_cost_originals": cost(originals), "vendor_order_cost_merged": cost(merged_rows),
+            "purchase_orders": len(pos)}
+
+
+@api.get("/admin/vendor-orders/merge")
+async def admin_vendor_merge_preview(user: dict = Depends(require_admin)):
+    """Dry run for this company: what would be copied or refreshed, and the before / after check."""
+    p = await po_store.plan(po_store.raw_of(db), tenancy.tenant_of(user) or "__no_tenant__")
+    return {"plan": po_store.summary(p), "check": await _vendor_merge_check(user)}
+
+
+@api.post("/admin/vendor-orders/merge")
+async def admin_vendor_merge_run(user: dict = Depends(require_admin)):
+    """Copy this company's vendor orders not yet merged (start-up already does this for everyone)."""
+    async with _tenant_turn(_VENDOR_MERGE_LOCKS, user):
+        result = await po_store.migrate(po_store.raw_of(db), tenancy.tenant_of(user) or "__no_tenant__")
+    await _audit("vendor_orders.merged", user, f"Vendor orders merged: {result}")
+    return {"result": result, "check": await _vendor_merge_check(user)}
+
+
+@api.post("/admin/vendor-orders/merge/copy-back")
+async def admin_vendor_merge_copy_back(user: dict = Depends(require_admin)):
+    """Rollback aid: write this company's vendor orders, as they are now, back to the old manufacturer_orders store
+    (only useful with the previous code version deployed)."""
+    async with _tenant_turn(_VENDOR_MERGE_LOCKS, user):
+        n = await po_store.copy_back(po_store.raw_of(db), tenancy.tenant_of(user) or "__no_tenant__")
+    await _audit("vendor_orders.copied_back", user, f"{n} vendor order(s) written back to manufacturer_orders")
+    return {"written_back": n}
+
+
+_VENDOR_MERGE_LOCKS: dict = {}
 
 
 app.include_router(api)
@@ -32564,7 +34075,17 @@ EXTRA_INDEXES = (
         ("delivery_challans", "sale_id"), ("service_tickets", "project_id"), ("service_tickets", "customer_id"),
         ("dw_surveys", "project_id"), ("dw_surveys", "customer_id"), ("dw_openings", "survey_id"),
         ("site_surveys", "project_id"), ("sales_order_items", "sale_id"), ("sales_order_items", "opening_id"),
-        ("quote_lines", "opening_id"), ("tasks", "ref"), ("tasks", "project_id"), ("calls", "lead_id"),
+        ("quote_lines", "opening_id"), ("quotes", "opportunity_id"), ("opportunities", "customer_id"),
+        ("opportunities", "deal_key"), ("payment_allocations", "payment_id"), ("payment_allocations", "invoice_id"),
+        ("payment_allocations", "sale_id"), ("payment_allocations", "customer_id"), ("assets", "project_id"),
+        ("assets", "sale_id"), ("assets", "opening_id"), ("assets", "warranty_id"), ("assets", "customer_id"),
+        ("service_tickets", "asset_id"), ("site_visits", "project_id"), ("site_visits", "lead_id"),
+        ("site_visits", "customer_id"), ("site_visits", "service_ticket_id"), ("site_visits", "crew"),
+        ("measurements", "visit_id"), ("measurements", "opening_id"), ("site_surveys", "visit_id"),
+        ("dw_surveys", "visit_id"), ("finish_selections", "project_id"), ("finish_selections", "quote_id"),
+        ("finish_selections", "sample_id"), ("quote_lines", "finish_selection_id"),
+        ("sales_order_items", "finish_selection_id"), ("timeline_events", "entity_id"), ("timeline_events", "ref_id"),
+        ("tasks", "ref"), ("tasks", "project_id"), ("calls", "lead_id"),
         ("stock_movements", "project_id"), ("documents", "entity_id"), ("activities", "entity_id"),
         ("warranties", "project_id"), ("warranties", "customer_id"),
     )],
@@ -32612,6 +34133,10 @@ async def startup():
     problem = storage.persistence_problem()
     if problem:
         logger.error("File uploads are switched off: %s", problem)
+    # Vendor orders into purchase_orders before anything reads them; again in 15 minutes for edits the old server
+    # made during the deploy (po_store.migrate refreshes only copies nobody has changed since).
+    await _merge_vendor_orders("start-up")
+    asyncio.create_task(_merge_vendor_orders_later(900))
     if perm.ROLELESS_ACCESS:
         logger.warning("ALLOW_ROLELESS_ACCOUNTS is on: accounts with no Role keep unrestricted module access. "
                        "Assign Roles (Admin > Role migration) and remove this setting.")
@@ -32666,6 +34191,12 @@ async def startup():
         await ensure_integrity_indexes()
     except Exception as e:
         logger.warning(f"Lead-to-Cash unique indexes not checked: {e}")
+
+    # Schema validators (docs/DATA_MODEL_FIXES.md "Schema validators"): held back, not forced, where stored rows fail.
+    try:
+        await ensure_validators()
+    except Exception as e:
+        logger.warning(f"Schema validators not checked: {e}")
 
     # Non-unique lookups behind /customers/search and /search — regex-prefix
     # queries can use these; phone/SKU/vendor_code are the ones people type

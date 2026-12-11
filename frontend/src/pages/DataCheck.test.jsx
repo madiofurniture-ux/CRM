@@ -129,3 +129,49 @@ test("integrity check lists rules waiting on duplicates and checks again", async
   expect(api.post).toHaveBeenCalledWith("/admin/integrity/check", {}, { timeout: 300000 });
   expect($("[data-testid=integrity-summary]").textContent).toContain("All 1 rules are on");
 });
+
+test("shape rules list waiting collections with this company's records and check again", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/admin/validators"
+    ? { level: "moderate", action: "error", collections: [
+        { collection: "opportunities", rules: { tenant_id: "id", lead_id: "id" }, state: "applied", failing_here: 0, examples: [] },
+        { collection: "quotes", rules: { tenant_id: "id", lead_id: "id?" }, state: "skipped", reason: "held back",
+          failing_here: 3, examples: [{ id: "q9", problems: ["lead_id is not text"] }] }] }
+    : REPORT }));
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<DataCheck />); });
+  await act(async () => { $("[data-testid=validators-look]").click(); });
+  expect($("[data-testid=validators-summary]").textContent).toContain("1 of 2 rules are on");
+  const row = $("[data-testid=validator-quotes]");
+  expect(row.textContent).toContain("Waiting");
+  expect(row.textContent).toContain("3 records, first 1");
+  expect(row.textContent).toContain("lead_id is not text");
+  expect(row.querySelector("a").getAttribute("href")).toBe("/quotes/q9");
+  api.post.mockResolvedValue({ data: { collections: [
+    { collection: "quotes", rules: { tenant_id: "id" }, state: "applied", failing_here: 0, examples: [] }] } });
+  await act(async () => { $("[data-testid=validators-recheck]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/admin/validators/check", {}, { timeout: 300000 });
+  expect($("[data-testid=validators-summary]").textContent).toContain("All 1 rules are on");
+});
+
+test("vendor order move shows before and after and moves what is missing", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/admin/vendor-orders/merge"
+    ? { plan: { to_copy: 1, to_refresh: 0, already_copied: 2, changed_in_both: [], id_clashes: [] },
+        check: { originals: 3, merged: 2, missing_from_merged: ["MO-9"], only_in_merged: 0,
+          vendor_order_cost_originals: 30000, vendor_order_cost_merged: 20000, purchase_orders: 4 } }
+    : REPORT }));
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<DataCheck />); });
+  await act(async () => { $("[data-testid=vo-merge-look]").click(); });
+  expect($("[data-testid=vo-merge-summary]").textContent).toContain("Before: 3 orders");
+  expect($("[data-testid=vo-merge-missing]").textContent).toContain("MO-9");
+  api.post.mockResolvedValue({ data: { result: { copied: 1, refreshed: 0, changed_in_both: [], id_clashes: [] },
+    check: { originals: 3, merged: 3, missing_from_merged: [], only_in_merged: 0,
+      vendor_order_cost_originals: 30000, vendor_order_cost_merged: 30000, purchase_orders: 4 } } });
+  await act(async () => { $("[data-testid=vo-merge-run]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/admin/vendor-orders/merge", {}, { timeout: 300000 });
+  expect($("[data-testid=vo-merge-summary]").textContent).toContain("All 3 vendor orders are in place");
+});

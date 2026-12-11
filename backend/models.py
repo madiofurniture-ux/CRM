@@ -2072,6 +2072,7 @@ class ProjectDailyLog(ProjectDailyLogBase):
 class QuoteLineBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
     quote_id: str
+    finish_selection_id: Optional[str] = ""   # Madio Architectural Plasters: the approved finish (finish_selections)
     version: int = 1
     description: str = ""
     w: float = 0
@@ -2227,6 +2228,7 @@ class PaymentBase(BaseModel):
 
 class PaymentCreate(PaymentBase):
     wallet_id: Optional[str] = ""       # bank this receipt into a Cashbook wallet (request-only)
+    allocations: Optional[list] = None  # split over invoices [{invoice_id, amount}] (request-only, payment_allocations)
 
 class Payment(PaymentBase):
     id: str
@@ -2890,6 +2892,7 @@ class ServiceTicketCreate(BaseModel):
     customer_signed: Optional[bool] = False
     signed_by: Optional[str] = ""
     notes: Optional[str] = ""
+    asset_id: Optional[str] = ""          # the installed item it is about (one of its project's assets)
 
 
 class ServiceTicketUpdate(BaseModel):
@@ -2905,6 +2908,7 @@ class ServiceTicketUpdate(BaseModel):
     customer_signed: Optional[bool] = None
     signed_by: Optional[str] = None
     notes: Optional[str] = None
+    asset_id: Optional[str] = None
 
 
 # ------- Furniture / MAP site survey (D&W uses DWSurvey + openings) -------

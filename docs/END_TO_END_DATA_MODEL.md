@@ -22,6 +22,7 @@ Customer (customer_id on every child; delete refused while children exist)
 |---|---|---|---|
 | Customer → Leads / Quotes / Orders / Projects / Invoices / Payments | 1 : many | `customer_id` | built, indexed, delete-guarded |
 | Lead → Quotations | 1 : many, one primary per division | `lead_id`, `primary_lead_id`+`primary_division` | built (fix 5) |
+| Lead → Opportunities → Quotations | 1 : one per division : many | `opportunities.lead_id`+`division_key`, `quotes.opportunity_id` | built (next phase 1) |
 | D&W Survey → Quotation | 1 : 1 | `dw_surveys.quote_id`, `quotes.survey_id` | built (fix 7) |
 | Opening → Quote line → Order line → PO line | 1 : 1 chain | `opening_id` | built (fix 7) |
 | Quotation (won) → Sales Order | 1 : 1 | `quote_id` | built |
@@ -38,9 +39,9 @@ Customer (customer_id on every child; delete refused while children exist)
 erDiagram
     CUSTOMER ||--o{ CONTACT : has
     CUSTOMER ||--o{ LEAD : raises
-    LEAD ||--o{ OPPORTUNITY : "one per division (future)"
+    LEAD ||--o{ OPPORTUNITY : "one per division"
     OPPORTUNITY ||--o{ QUOTATION : versions
-    LEAD ||--o{ QUOTATION : "today: primary per division"
+    LEAD ||--o{ QUOTATION : "primary per division (kept one release)"
     DW_SURVEY ||--o{ OPENING : measures
     DW_SURVEY ||--o| QUOTATION : "quoted once"
     OPENING ||--o| QUOTE_LINE : priced
@@ -49,32 +50,45 @@ erDiagram
     SALES_ORDER ||--o{ ORDER_LINE : contains
     ORDER_LINE ||--o{ PO_LINE : sourced
     SALES_ORDER ||--o{ INVOICE : billed
-    INVOICE ||--o{ PAYMENT_ALLOCATION : "future"
-    PAYMENT ||--o{ PAYMENT_ALLOCATION : "future"
+    INVOICE ||--o{ PAYMENT_ALLOCATION : "paid by"
+    PAYMENT ||--o{ PAYMENT_ALLOCATION : "split over"
     SALES_ORDER ||--o| PROJECT : executes
-    PROJECT ||--o{ SITE_VISIT : "future"
-    SITE_VISIT ||--o{ MEASUREMENT : "future"
-    PROJECT ||--o{ SAMPLE_APPROVAL : "MAP finish (future)"
+    PROJECT ||--o{ SITE_VISIT : "work orders"
+    SERVICE_TICKET ||--o{ SITE_VISIT : "service visit"
+    SITE_VISIT ||--o{ DW_SURVEY : "survey visit"
+    SITE_VISIT ||--o{ MEASUREMENT : measures
+    PROJECT ||--o{ FINISH_SELECTION : "Madio Architectural Plasters finish"
+    FINISH_SELECTION ||--o{ QUOTE_LINE : "approved finish"
+    FINISH_SELECTION ||--o{ ORDER_LINE : "approved finish"
     PROJECT ||--o| WARRANTY : "on completion"
-    PROJECT ||--o{ ASSET : "installed (future)"
+    PROJECT ||--o{ ASSET : installed
+    ORDER_LINE ||--o{ ASSET : "one per unit"
+    WARRANTY ||--o{ ASSET : covers
     WARRANTY ||--o{ SERVICE_TICKET : covers
-    ASSET ||--o{ SERVICE_TICKET : "future"
+    ASSET ||--o{ SERVICE_TICKET : "about"
 ```
 
-## Future phase (not built)
+## Future phase (all eight items built)
 
-1. **Opportunity per division** — a real `opportunities` record per (lead, division) owning stage, value, owner and
-   close date; quotations hang off it. Today `lead_id|division` (`lc.deal_key`) plays that role.
-2. **Payment allocation** — `payment_allocations` (payment_id, invoice_id, amount) so one receipt can settle many
-   invoices and one invoice many receipts; outstanding = invoice − allocations.
-3. **Asset** — one row per installed item (window, wardrobe, finish area) from order lines, so tickets point at the item.
-4. **Site visit / work order** — scheduled visits (survey, install, snag, service) with crew, check-in/out and photos;
-   D&W measurements and MAP applicator jobs become visit children.
-5. **Finish selection for MAP** — sample → approval (shade, texture, sheen, area) before order; approved finish on the
-   order line.
-6. **One purchasing object** — merge vendor orders into purchase orders.
-7. **Activities as records** — calls, meetings, WhatsApp, notes in one `activities` timeline linked to any record.
-8. **MongoDB `$jsonSchema` validators** on the core collections (tenant_id, division, required parent ids).
+1. ~~**Opportunity per division**~~ — **built**: `opportunities`, one per (lead, division), owning stage, value, owner
+   and close date; quotations carry `opportunity_id`; pipelines read it (`docs/DATA_MODEL_FIXES.md` "Opportunities").
+2. ~~**Payment allocation**~~ — **built**: `payment_allocations` (payment, invoice, order, amount); one receipt settles
+   many invoices and one invoice takes many receipts; outstanding = total − credit notes − allocated
+   (`docs/DATA_MODEL_FIXES.md` "Payment allocations").
+3. ~~**Asset**~~ — **built**: `assets`, one per installed order-line unit (window, piece, Madio Architectural Plasters
+   area), written on Installation / Application; tickets carry `asset_id` (`docs/DATA_MODEL_FIXES.md` "Assets").
+4. ~~**Site visit / work order**~~ — **built**: `site_visits` (survey / measurement / install / application / snag /
+   service, crew, check-in / out, photos) with `measurements`; surveys carry `visit_id`; Madio Architectural Plasters
+   applicator jobs are "application" visits (`docs/DATA_MODEL_FIXES.md` "Site visits").
+5. ~~**Finish selection for MAP**~~ — **built**: `finish_selections` (shade, texture, sheen, area; Proposed → Approved /
+   Rejected); Sample Approval and the order need an approved finish; lines carry `finish_selection_id`
+   (`docs/DATA_MODEL_FIXES.md` "Finish selections").
+6. ~~**One purchasing object**~~ — **built**: vendor orders are `purchase_orders` rows with `type: "vendor_order"`
+   (`po_store.py`), migrated at start-up with the originals kept (`docs/DATA_MODEL_FIXES.md` "Vendor orders in purchase_orders").
+7. ~~**Activities as records**~~ — **built**: `timeline_events`, one store for a record's notes, remarks, stages, calls,
+   tasks and WhatsApp, read by the Activity timeline in its existing shape (`docs/DATA_MODEL_FIXES.md` "Timeline events").
+8. ~~**MongoDB `$jsonSchema` validators**~~ — **built**: twelve collections, held back where stored rows fail, reported on
+   Admin → Data check (`docs/DATA_MODEL_FIXES.md` "Schema validators").
 
 ## Claude prompt for the next phase
 
