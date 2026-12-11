@@ -59,6 +59,9 @@ SPECIAL_ACCESS = {
     # Salesforce-style custom permission: closing a quotation into a sales order (POST /convert/quote-to-sale) was
     # administrator-only; a Role or permission set can now carry it (MADIO: the Sales Manager Role).
     "convert_quotes": "Convert quotations to sales orders",
+    # Changing a converted order's lines, quantities, prices and terms (POST /sales/{id}/amend,
+    # docs/SALE_AMENDMENTS.md). Whoever may convert quotations may amend the orders too.
+    "amend_sales": "Amend sales orders after conversion (lines, quantities, prices)",
     # The promoters / partners (docs/SALES_DASHBOARDS.md "Partner analytics"): the dashboards read the whole company,
     # every division and person, with sales and collections, read-only. Never opens a record or a list by itself.
     "view_company_analytics": "Partner analytics: company-wide dashboards with sales and collections (read-only)",

@@ -76,6 +76,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   version compare `GET /quotes/{id}/versions/compare` (`backend/quote_versions.py`; revise stamps `origin_line_id`).
   Sales orders: `/sales/:id` (`pages/SalesOrderPage.jsx`, `GET /sales/{id}/context`, `docs/SALES_ORDERS.md`): order products, challans,
   invoices, payments, POs, money, Activity (`LOG_ENTITIES` has `sale`), Contacts and Expenses.
+  Amend order (`docs/SALE_AMENDMENTS.md`, `sale_amendments.py`, `components/AmendOrderDialog.jsx`): a converted order's lines,
+  quantities, prices and terms change through `POST /sales/{id}/amend` only (special access `amend_sales` or `convert_quotes`),
+  each kept in `sale_amendments`; value/GST/balance, stock held, order items, a draft invoice, project value and Earned
+  incentives follow. Issued invoice, challan quantities, money received beyond the new value: 409.
   Architects: `/architects/:id` (`pages/ArchitectPage.jsx`, architect 360, `docs/ARCHITECT_360.md`): `GET /architects/{id}/context`
   (`backend/architect_360.py`): walk-ins by type, referred customers, leads, quotations, sales, OC payments (`commission_payouts`, `commissions` grant).
 - Lead assistant (`docs/LEAD_ASSISTANT.md`, Leads → Lead assistant, `/leads/assistant`, `pages/LeadAssistant.jsx`): a chat (typed or spoken; browser speech-to-text en / hi / te)

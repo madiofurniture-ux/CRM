@@ -38,7 +38,9 @@ A quotation that became a sales order is the record of what was sold:
   and vendor costs from Procurement or a price list.
 
 Lines of an older version are locked too: a revision makes a new version and keeps the old one as it was. Changes after
-the sale are made on the order. The workspace hides Revise and shows a note once an order exists.
+the sale are made on the order with **Amend order** (`docs/SALE_AMENDMENTS.md`): lines, quantities, prices and the
+order's discount and transport, each amendment kept with who, when and why. The workspace hides Revise and shows a note,
+with a link to amend the order, once an order exists.
 
 ## Price changes are logged
 

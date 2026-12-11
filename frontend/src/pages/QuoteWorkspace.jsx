@@ -345,7 +345,9 @@ export default function QuoteWorkspace() {
         </div>
         {ws.sale && (
           <div className="rounded border border-[var(--border)] bg-[var(--surface-2,#f7f7f7)] px-3 py-2 text-sm text-[var(--ink-2)]" data-testid="quote-locked-note">
-            This quotation became order {ws.sale.sale_no}, so its lines and prices are locked. Make any change on the order.
+            This quotation became order {ws.sale.sale_no}, so its lines and prices are locked as offered. To change
+            what the customer is buying, <Link to={`/sales/${ws.sale.id}?amend=1`} className="text-[var(--brand)] font-semibold hover:underline"
+                                               data-testid="quote-amend-order">amend the order</Link>; each change is recorded there.
           </div>
         )}
         {!ws.sale && !canConvert && !pending && (
