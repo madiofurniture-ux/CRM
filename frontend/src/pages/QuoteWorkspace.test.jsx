@@ -9,8 +9,9 @@ jest.mock("react-router-dom", () => ({
   useParams: () => ({ id: "Q1" }),
   useNavigate: () => jest.fn(),
 }));
-jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1", role: "admin" } }) }));
-jest.mock("@/components/Topbar", () => ({ __esModule: true, default: ({ title }) => <h1>{title}</h1> }));
+let mockAuth = { user: { id: "u1", role: "admin" } };
+jest.mock("@/context/AuthContext", () => ({ useAuth: () => mockAuth }));
+jest.mock("@/components/Topbar", () => ({ __esModule: true, default: ({ title, actions }) => <><h1>{title}</h1>{actions}</> }));
 jest.mock("@/components/BrandLogo", () => ({ DivisionLogo: () => null }));
 jest.mock("@/components/StageProgressBar", () => ({ __esModule: true, default: () => null }));
 jest.mock("@/components/ApprovalBar", () => ({ __esModule: true, default: () => null }));
@@ -46,10 +47,10 @@ const WS = {
 };
 
 let root;
-const mount = async (phone) => {
+const mount = async (phone, ws = WS) => {
   window.matchMedia = jest.fn().mockImplementation(() => ({ matches: phone, addEventListener: jest.fn(), removeEventListener: jest.fn() }));
   api.get.mockImplementation((url) => {
-    if (url.startsWith("/quotes/Q1/workspace")) return Promise.resolve({ data: WS });
+    if (url.startsWith("/quotes/Q1/workspace")) return Promise.resolve({ data: ws });
     if (url.startsWith("/inventory/lookup")) return Promise.resolve({ data: [{ sku: "MF-0505", cost: 7219, price_tiers: [] }] });
     return Promise.resolve({ data: {} });
   });
@@ -62,7 +63,7 @@ const mount = async (phone) => {
 const $ = (id) => document.querySelector(`[data-testid="${id}"]`);
 const click = (node) => act(async () => { node.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
 
-afterEach(() => { if (root) act(() => root.unmount()); document.body.innerHTML = ""; root = undefined; jest.clearAllMocks(); localStorage.clear(); });
+afterEach(() => { if (root) act(() => root.unmount()); document.body.innerHTML = ""; root = undefined; jest.clearAllMocks(); localStorage.clear(); mockAuth = { user: { id: "u1", role: "admin" } }; });
 
 test("phone: lines are compact rows that open one at a time into the editor", async () => {
   await mount(true);
@@ -96,4 +97,49 @@ test("desktop: details row opens from the line, totals are pinned", async () => 
   await click($("quote-line-more-l1"));
   expect($("quote-line-details-l1")).not.toBeNull();
   expect($("quote-sticky-total").textContent).toContain("74,930");
+});
+
+const SOLD = { ...WS, sale: { id: "S9", sale_no: "SO-9" } };
+const fieldsIn = (id) => [...$(id).querySelectorAll("input, select, textarea, button")];
+
+test("an open quotation keeps its lines editable and shows no amend button", async () => {
+  await mount(false);
+  expect($("quote-lines-fieldset").disabled).toBe(false);
+  expect($("quote-add-line")).not.toBeNull();
+  expect($("quote-lines-locked")).toBeNull();
+  expect($("quote-header-amend")).toBeNull();
+});
+
+test("a converted quotation shows its lines read-only and sends the change to Amend order", async () => {
+  mockAuth = { user: { id: "u1", role: "admin" }, canDo: () => true, hasSpecial: () => false };
+  await mount(false, SOLD);
+  expect($("quote-lines-fieldset").disabled).toBe(true);
+  expect($("quote-totals-fieldset").disabled).toBe(true);
+  // The line and totals fields sit inside the disabled fieldsets, so the browser disables every one of them.
+  expect(fieldsIn("quote-lines-fieldset").length).toBeGreaterThan(0);
+  expect($("quote-save-totals").closest("fieldset")).toBe($("quote-totals-fieldset"));
+  expect($("quote-add-line")).toBeNull();                    // no way to add a line
+  expect($("quote-product-picker")).toBeNull();
+  expect($("quote-row-l1")).not.toBeNull();                  // ...but the lines still show
+  expect($("quote-lines-locked").textContent).toContain("SO-9");
+  expect($("quote-lines-amend").getAttribute("href")).toBe("/sales/S9?amend=1");
+  expect($("quote-amend-order").getAttribute("href")).toBe("/sales/S9?amend=1");
+  expect($("quote-header-amend")).not.toBeNull();
+});
+
+test("a Sales Manager (convert access) gets Amend order on a converted quotation", async () => {
+  mockAuth = { user: { id: "u2", role: "staff", role_id: "r1" }, canDo: (m, a) => m === "sales" && a === "edit",
+               hasSpecial: (k) => k === "convert_quotes" };
+  await mount(true, SOLD);
+  expect($("quote-lines-amend").getAttribute("href")).toBe("/sales/S9?amend=1");
+});
+
+test("someone who can't amend sees the lines read-only and who to ask, with no amend button", async () => {
+  mockAuth = { user: { id: "u3", role: "staff", role_id: "r2" }, canDo: () => false, hasSpecial: () => false };
+  await mount(false, SOLD);
+  expect($("quote-lines-fieldset").disabled).toBe(true);
+  expect($("quote-lines-amend")).toBeNull();
+  expect($("quote-header-amend")).toBeNull();
+  expect($("quote-amend-order")).toBeNull();
+  expect($("quote-locked-note").textContent).toContain("ask an admin or a Sales Manager to amend order SO-9");
 });

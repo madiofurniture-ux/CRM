@@ -22,7 +22,7 @@ import usePicklists from "@/hooks/usePicklists";
 import { useAuth } from "@/context/AuthContext";
 import StaffPicker from "@/components/StaffPicker";
 import { toast } from "sonner";
-import { ChevronLeft, ChevronDown, Plus, Trash2, ArrowRightCircle, GitBranch, FileDown, SlidersHorizontal, FolderPlus, ImagePlus, X, LayoutGrid, Paperclip, Eye, EyeOff, Package } from "lucide-react";
+import { ChevronLeft, ChevronDown, Plus, Trash2, ArrowRightCircle, GitBranch, FileDown, SlidersHorizontal, FolderPlus, ImagePlus, X, LayoutGrid, Paperclip, Eye, EyeOff, Package, PencilLine } from "lucide-react";
 import { displayPhone } from "@/lib/phone";
 
 // Landing prices and margins are shown only when the person asks (they can be on screen in front of a customer);
@@ -147,6 +147,11 @@ export default function QuoteWorkspace() {
   const canApproveDiscount = isAdmin || (canDo?.("quotes", "approve") && !ownsQuote);
   // Convert to Sale: an admin, or a Role / permission set with "Convert quotations to sales" (the Sales Manager).
   const canConvert = isAdmin || !!hasSpecial?.("convert_quotes");
+  // Once the quotation is an order its lines and prices are locked (the server refuses the change), so the
+  // screen shows them read-only and sends the change to the order's Amend order (docs/SALE_AMENDMENTS.md).
+  const locked = !!ws.sale;
+  const canAmend = locked && !!canDo?.("sales", "edit") && (isAdmin || !!hasSpecial?.("amend_sales") || !!hasSpecial?.("convert_quotes"));
+  const amendTo = locked ? `/sales/${ws.sale.id}?amend=1` : "";
   const rejected = q.approval === "rejected";
   // Rejected must block conversion too — checking only "pending" meant a
   // refused discount unlocked the Convert button instead of holding it.
@@ -314,8 +319,15 @@ export default function QuoteWorkspace() {
                     title="Preview the quotation, then download it as PDF or Excel"><FileDown size={14} /><span className="hidden sm:inline"> Preview / Export</span></button>
             {!ws.sale && <button onClick={revise} disabled={busy} className="btn-ghost disabled:opacity-60" aria-label="Revise"><GitBranch size={14} /><span className="hidden sm:inline"> Revise</span></button>}
             {ws.sale ? (
-              <button onClick={() => nav(`/sales?q=${encodeURIComponent(ws.sale.sale_no || "")}`)} className="btn-primary" data-testid="quote-open-sale"
-                      aria-label={`Open sale ${ws.sale.sale_no}`}><ArrowRightCircle size={15} /><span className="hidden sm:inline"> Sale {ws.sale.sale_no}</span></button>
+              <>
+                <button onClick={() => nav(`/sales?q=${encodeURIComponent(ws.sale.sale_no || "")}`)} className={canAmend ? "btn-ghost" : "btn-primary"} data-testid="quote-open-sale"
+                        aria-label={`Open sale ${ws.sale.sale_no}`}><ArrowRightCircle size={15} /><span className="hidden sm:inline"> Sale {ws.sale.sale_no}</span></button>
+                {canAmend && (
+                  <button onClick={() => nav(amendTo)} className="btn-primary" data-testid="quote-header-amend"
+                          aria-label={`Amend order ${ws.sale.sale_no}`} title="Change the order's lines; each change is recorded on the order">
+                    <PencilLine size={15} /><span className="hidden sm:inline"> Amend order</span></button>
+                )}
+              </>
             ) : (
               <button onClick={convert} disabled={pending || busy || !canConvert} aria-label="Convert to Sale" data-testid="quote-convert"
                 title={!canConvert ? "Ask an admin to convert this quotation to a sale" : undefined}
@@ -345,9 +357,11 @@ export default function QuoteWorkspace() {
         </div>
         {ws.sale && (
           <div className="rounded border border-[var(--border)] bg-[var(--surface-2,#f7f7f7)] px-3 py-2 text-sm text-[var(--ink-2)]" data-testid="quote-locked-note">
-            This quotation became order {ws.sale.sale_no}, so its lines and prices are locked as offered. To change
-            what the customer is buying, <Link to={`/sales/${ws.sale.id}?amend=1`} className="text-[var(--brand)] font-semibold hover:underline"
-                                               data-testid="quote-amend-order">amend the order</Link>; each change is recorded there.
+            This quotation became order {ws.sale.sale_no}, so its lines and prices are locked as offered and can't be
+            edited here. {canAmend
+              ? <>To change what the customer is buying, <Link to={amendTo} className="text-[var(--brand)] font-semibold hover:underline"
+                                                              data-testid="quote-amend-order">amend the order</Link>; each change is recorded there.</>
+              : <>To change what the customer is buying, ask an admin or a Sales Manager to amend order {ws.sale.sale_no}.</>}
           </div>
         )}
         {!ws.sale && !canConvert && !pending && (
@@ -416,7 +430,7 @@ export default function QuoteWorkspace() {
 
         {tab === "lines" && (
           <>
-            {canCost && mm && ws.costing && (
+            {canCost && mm && ws.costing && !locked && (
               <VendorPricingBar quoteId={id} costing={ws.costing} preset={preset} onChanged={load} />
             )}
             <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl overflow-hidden">
@@ -441,6 +455,14 @@ export default function QuoteWorkspace() {
                     )}
                   </div>
                 </div>
+                {locked ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-3)]" data-testid="quote-lines-locked">
+                    <span>Read-only: this quotation is order {ws.sale.sale_no}.</span>
+                    {canAmend && (
+                      <Link to={amendTo} className="btn-primary text-sm" data-testid="quote-lines-amend"><PencilLine size={14} /> Amend order</Link>
+                    )}
+                  </div>
+                ) : (<>
                 {/* Quick add: search a product (the main way in), add by picture, or a blank line typed by hand. */}
                 <div className="flex items-center gap-2">
                   <ProductPicker onPick={addProduct} className="flex-1 min-w-0" testId="quote-product-picker" division={q.division} />
@@ -460,7 +482,10 @@ export default function QuoteWorkspace() {
                   </select>
                   <button onClick={addGroup} className="text-[var(--brand)] inline-flex items-center gap-1" data-testid="quote-add-group"><FolderPlus size={13} /> New group</button>
                 </div>
+                </>)}
               </div>
+              {/* A locked quotation's lines stay visible but every field and button in them is disabled. */}
+              <fieldset disabled={locked} className="min-w-0 border-0 p-0 m-0" data-testid="quote-lines-fieldset">
               {phone ? (
               <div data-testid="quote-line-cards">
                 {lineGroups.map((g) => (
@@ -620,6 +645,7 @@ export default function QuoteWorkspace() {
                 </table>
               </div>
               )}
+              </fieldset>
             </div>
             {ws.summary?.sft > 0 && (
               <div className="text-xs text-[var(--ink-2)] flex flex-wrap gap-4" data-testid="quote-summary">
@@ -628,9 +654,9 @@ export default function QuoteWorkspace() {
                 <span title="Value after discount ÷ total area, as the quotation's project summary states it">Average rate: <b>{inrFull(ws.summary.avg_rate)} / sft</b></span>
               </div>
             )}
-            <div ref={totalsRef} className="scroll-mt-4">
+            <fieldset ref={totalsRef} disabled={locked} className="scroll-mt-4 min-w-0 border-0 p-0 m-0" data-testid="quote-totals-fieldset">
               <TotalsBar ws={ws} preset={preset} onSave={saveTotal} busy={busy} transportLabel={`${preset.transport_label || "Transport"} ₹`} />
-            </div>
+            </fieldset>
             <StickyTotals ws={ws} preset={preset} target={totalsRef} />
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
               {(ws.payment_schedule || []).length > 0 && (
