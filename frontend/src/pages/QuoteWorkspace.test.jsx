@@ -8,7 +8,7 @@ jest.mock("react-router-dom", () => ({
   Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a>,
   useParams: () => ({ id: "Q1" }),
   useNavigate: () => jest.fn(),
-}), { virtual: true });
+}));
 jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1", role: "admin" } }) }));
 jest.mock("@/components/Topbar", () => ({ __esModule: true, default: ({ title }) => <h1>{title}</h1> }));
 jest.mock("@/components/BrandLogo", () => ({ DivisionLogo: () => null }));

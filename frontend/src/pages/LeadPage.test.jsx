@@ -12,7 +12,7 @@ jest.mock("react-router-dom", () => ({
   useParams: () => ({ id: "L1" }),
   useNavigate: () => mockNavigate,
   useSearchParams: () => [mockSearch, mockSetSearch],
-}), { virtual: true });
+}));
 jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1", name: "ZZ Rep" }, canDo: () => true }) }));
 jest.mock("@/context/TenantConfigContext", () => ({ useTenantConfig: () => ({ divisionLabel: "Division" }) }));
 jest.mock("@/hooks/useWorkflow", () => ({

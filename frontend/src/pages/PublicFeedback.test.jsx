@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import PublicFeedback from "./PublicFeedback";
 
 jest.mock("@/lib/api", () => ({ __esModule: true, API: "/api", default: {} }));
-jest.mock("react-router-dom", () => ({ useParams: () => ({ token: "fb_abcdefghijklmnopqrstu" }) }), { virtual: true });
+jest.mock("react-router-dom", () => ({ useParams: () => ({ token: "fb_abcdefghijklmnopqrstu" }) }));
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
 let root;
