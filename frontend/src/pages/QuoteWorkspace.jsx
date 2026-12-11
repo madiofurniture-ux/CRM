@@ -34,7 +34,7 @@ function readShowCost() { try { return localStorage.getItem(SHOW_COST_KEY) === "
 export default function QuoteWorkspace() {
   const { id } = useParams();
   const nav = useNavigate();
-  const { user, hasSpecial } = useAuth();
+  const { user, canDo, hasSpecial } = useAuth();
   const [ws, setWs] = useState(null);
   // Preview first: the quotation is shown as it will print, then saved as a PDF or an Excel workbook.
   const [exporting, setExporting] = useState(false);
@@ -141,6 +141,10 @@ export default function QuoteWorkspace() {
   const discounts = ws.discounts || { over: [], limit: 100, saved: 0, list_total: 0 };
   const overLimit = (l) => Number(l.discount_pct) > Number(discounts.limit);
   const isAdmin = user?.role === "admin";
+  // Discount sign-off: an admin, or a Role / permission set ticking Quotations "approve" — never on a quotation the person
+  // owns (the server refuses it too; docs/ROLE_ACCESS.md "Role ticks the server honours").
+  const ownsQuote = !!user && (q.by_user_id === user.id || q.created_by_id === user.id || (!q.by_user_id && !!user.name && q.by_user === user.name));
+  const canApproveDiscount = isAdmin || (canDo?.("quotes", "approve") && !ownsQuote);
   // Convert to Sale: an admin, or a Role / permission set with "Convert quotations to sales" (the Sales Manager).
   const canConvert = isAdmin || !!hasSpecial?.("convert_quotes");
   const rejected = q.approval === "rejected";
@@ -393,9 +397,9 @@ export default function QuoteWorkspace() {
             <span className="text-sm text-[var(--ink)]">
               {approvalNote({ rejected, discounts, discount: q.discount })}
             </span>
-            {isAdmin
+            {canApproveDiscount
               ? <div className="flex gap-2"><button onClick={() => approve(true)} className="btn-primary">Approve</button><button onClick={() => approve(false)} className="btn-ghost text-[var(--danger)]">Reject</button></div>
-              : <span className="text-xs text-[var(--ink-3)]">Awaiting an admin</span>}
+              : <span className="text-xs text-[var(--ink-3)]">{ownsQuote && canDo?.("quotes", "approve") ? "Someone else approves your own quotation" : "Awaiting approval"}</span>}
           </div>
         )}
         {q.approval === "approved" && <div className="text-xs text-[var(--moss)]">✓ Discount approved</div>}

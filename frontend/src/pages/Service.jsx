@@ -4,6 +4,7 @@ import Topbar from "@/components/Topbar";
 import EmptyState from "@/components/EmptyState";
 import AttachmentPanel from "@/components/AttachmentPanel";
 import api from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 import { fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import ColumnFilters from "@/components/ColumnFilters";
@@ -45,6 +46,9 @@ const detail = (e, fallback) => {
 const wa = (phone) => `https://wa.me/91${String(phone || "").replace(/\D/g, "").slice(-10)}`;
 
 export default function Service() {
+  // Buttons follow the person's Role (docs/ROLE_ACCESS.md); the server refuses the rest anyway.
+  const { canDo } = useAuth();
+  const canRaise = canDo("projects", "create");
   const [rows, setRows] = useState([]);
   const [projects, setProjects] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -92,7 +96,7 @@ export default function Service() {
   return (
     <>
       <Topbar title="Service & Warranty" subtitle={`${counts.open} open · ${rows.length} total`}
-        onAdd={() => setCreating(true)} addLabel="New Ticket"
+        onAdd={canRaise ? () => setCreating(true) : undefined} addLabel="New Ticket"
         actions={<Link to="/service/visits" className="btn-ghost text-sm" data-testid="service-visits-link">Site visits</Link>} />
       <div className="p-3 sm:p-6" data-testid="service-page">
         <div className="flex gap-2 overflow-x-auto pb-2 mb-3">
@@ -255,6 +259,8 @@ function NewTicket({ projects, onClose, onSaved }) {
 }
 
 function TicketDetail({ ticket, onClose, onSaved }) {
+  const { canDo } = useAuth();
+  const canUpdate = canDo("projects", "edit");
   const [form, setForm] = useState(ticket);
   const [saving, setSaving] = useState(false);
   useEffect(() => setForm(ticket), [ticket]);
@@ -320,8 +326,8 @@ function TicketDetail({ ticket, onClose, onSaved }) {
       </label>
       {form.customer_signed && <Field label="Signed by"><input className={inputCls} value={form.signed_by || ""} onChange={(e) => setForm({ ...form, signed_by: e.target.value })} /></Field>}
       <div className="flex flex-wrap justify-end gap-2">
-        {next && <button className="btn-ghost" disabled={saving} onClick={() => save({ status: next })} data-testid="ticket-advance">Mark {next.toLowerCase()}</button>}
-        <button className="btn-primary" disabled={saving} onClick={() => save()} data-testid="ticket-update">{saving ? "Saving…" : "Save"}</button>
+        {canUpdate && next && <button className="btn-ghost" disabled={saving} onClick={() => save({ status: next })} data-testid="ticket-advance">Mark {next.toLowerCase()}</button>}
+        {canUpdate && <button className="btn-primary" disabled={saving} onClick={() => save()} data-testid="ticket-update">{saving ? "Saving…" : "Save"}</button>}
       </div>
       <AttachmentPanel entity="service_ticket" itemId={ticket.id} defaultCategory="Site Photo" />
       {(ticket.history || []).length > 0 && (

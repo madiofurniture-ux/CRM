@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo } from "react";
 import Topbar from "@/components/Topbar";
 import api from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 import { fmtDate } from "@/lib/format";
 import { toast } from "sonner";
 import { X, Trash2, Plus, ChevronLeft, FileText, Camera, ImageOff } from "lucide-react";
@@ -17,6 +18,9 @@ const area = (o) => {
 };
 
 export default function DWSurvey() {
+  // Buttons follow the person's Role (docs/ROLE_ACCESS.md); the server refuses the rest anyway.
+  const { canDo } = useAuth();
+  const canCreate = canDo("quotes", "create"), canEdit = canDo("quotes", "edit"), canDelete = canDo("quotes", "delete");
   const { values: pick } = usePicklists();
   const [surveys, setSurveys] = useState([]);
   const [openId, setOpenId] = useState(null);   // survey.id being edited, null = list
@@ -132,17 +136,17 @@ export default function DWSurvey() {
     return (
       <>
         <Topbar title={`Site Survey · ${current.survey_id}`} subtitle={`${openings.length} openings · ${totalArea.toFixed(2)} sqft`}
-          actions={<button onClick={convert} className="btn-ghost"><FileText size={14} /> Convert to Quote</button>} />
+          actions={canCreate ? <button onClick={convert} className="btn-ghost"><FileText size={14} /> Convert to Quote</button> : null} />
         <div className="p-6 space-y-5" data-testid="dwsurvey-detail">
           <div className="flex items-center justify-between">
             <button onClick={() => { setOpenId(null); loadList(); }} className="text-sm text-[var(--ink-2)] inline-flex items-center gap-1"><ChevronLeft size={14} /> All surveys</button>
-            <button
+            {canDelete && <button
               onClick={(e) => removeSurvey(current, e)}
               className="text-sm text-[var(--danger)] inline-flex items-center gap-1 hover:bg-[var(--danger-soft)] px-2 py-1 rounded-lg"
               data-testid="dws-delete-survey"
             >
               <Trash2 size={14} /> Delete survey
-            </button>
+            </button>}
           </div>
 
           <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl p-5 grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -226,7 +230,7 @@ export default function DWSurvey() {
           <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl overflow-hidden">
             <div className="p-4 border-b border-[var(--border-light)] flex items-center justify-between">
               <div className="font-heading font-semibold">Openings</div>
-              <button onClick={addOpening} disabled={addingOpening} className="btn-ghost disabled:opacity-60"><Plus size={14} /> {addingOpening ? "Adding…" : "Add opening"}</button>
+              {canEdit && <button onClick={addOpening} disabled={addingOpening} className="btn-ghost disabled:opacity-60"><Plus size={14} /> {addingOpening ? "Adding…" : "Add opening"}</button>}
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -290,7 +294,7 @@ export default function DWSurvey() {
                           </label>
                         )}
                       </td>
-                      <td className="px-2 py-2"><button onClick={() => removeOpening(o.id)} className="p-1 rounded hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={13} /></button></td>
+                      <td className="px-2 py-2">{canEdit && <button onClick={() => removeOpening(o.id)} className="p-1 rounded hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={13} /></button>}</td>
                     </tr>
                   ))}
                   {openings.length === 0 && <tr><td colSpan="13" className="text-center py-8 text-[var(--ink-3)]">No openings yet — add the first.</td></tr>}
@@ -312,7 +316,7 @@ export default function DWSurvey() {
 
   return (
     <>
-      <Topbar title="D&W Site Surveys" subtitle={`${surveys.length} surveys`} onAdd={newSurvey} addLabel="New Survey" />
+      <Topbar title="D&W Site Surveys" subtitle={`${surveys.length} surveys`} onAdd={canCreate ? newSurvey : undefined} addLabel="New Survey" />
       <div className="p-6" data-testid="dwsurvey-page">
         <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl overflow-hidden">
           <div className="overflow-x-auto">
@@ -334,14 +338,14 @@ export default function DWSurvey() {
                     <td className="px-4 py-3 text-[var(--ink-2)]">{fmtDate(s.date)}</td>
                     <td className="px-4 py-3 text-[var(--ink-2)]">{s.status}</td>
                     <td className="px-2 py-3">
-                      <button
+                      {canDelete && <button
                         onClick={(e) => removeSurvey(s, e)}
                         className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)]"
                         title="Delete survey"
                         data-testid={`dws-delete-${s.id}`}
                       >
                         <Trash2 size={13} />
-                      </button>
+                      </button>}
                     </td>
                   </tr>
                 ))}

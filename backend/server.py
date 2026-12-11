@@ -17216,13 +17216,18 @@ async def update_project_stage(project_id: str, data: ProjectStageUpdate, user=D
 
 
 @api.delete("/projects/{project_id}")
-async def delete_project(project_id: str, user=Depends(require_admin)):
-    """Admin-only, and refused once anything hangs off the project (order, quotations, invoices, payments, POs, vendor
+async def delete_project(project_id: str, user=Depends(get_current_user)):
+    """Needs Projects "delete" on the person's Role (administrators always; docs/ROLE_ACCESS.md "Role ticks the server
+    honours"), within the projects they can open, and refused once anything hangs off the project (order, quotations, invoices, payments, POs, vendor
     orders, challans, surveys, tickets, warranty, material issued; docs/DATA_MODEL_FIXES.md fix 6) — that history
     must never be erased from a normal UI action. Mark such a project Completed instead. A project that can go is kept
     in the recycle bin first; its lead lets go of it and gets it back on restore."""
+    if user.get("role") != "admin" and not user.get("role_id"):
+        # A person with no Role (legacy access) never deletes a project: the tick must be given on a Role.
+        raise HTTPException(status_code=403, detail="Deleting a project needs the Projects delete tick on your Role.")
+    roles = await _require_permission("projects", "delete", user)
     owned_p = tenancy.scope({"id": project_id}, "projects", user)
-    project = await db.projects.find_one(owned_p, {"_id": 0})
+    project = await db.projects.find_one(await _projects_scoped(dict(owned_p), user, roles), {"_id": 0})
     if not project:
         raise HTTPException(404, "Project not found")
     found = await _child_blockers(project_id, PROJECT_CHILDREN, user)
@@ -23557,18 +23562,31 @@ async def _ensure_project_artifacts(project: dict, user: dict) -> dict:
     return project
 
 
+def _owns_quote(quote: dict, user: dict) -> bool:
+    """The quotation is this person's: they are its owner (by_user / by_user_id) or made it (created_by_id)."""
+    uid, name = str(user.get("id") or ""), str(user.get("name") or "").strip()
+    if uid and uid in (str(quote.get("by_user_id") or ""), str(quote.get("created_by_id") or "")):
+        return True
+    return bool(name) and not quote.get("by_user_id") and str(quote.get("by_user") or "").strip() == name
+
+
 @api.post("/quotes/{quote_id}/approve")
 async def quote_approve(quote_id: str, payload: dict,
-                        user: dict = Depends(require_admin)):
+                        user: dict = Depends(get_current_user)):
     """
-    Admin-only sign-off on a discount that exceeds the policy threshold.
+    Sign-off on a discount that exceeds the policy threshold: administrators, or anyone whose Role (or a permission
+    set) ticks Quotations "approve", for the quotations that grant shows them (scope and divisions; others read as not
+    found). Nobody but an administrator approves a quotation they own (docs/ROLE_ACCESS.md "Role ticks the server
+    honours"), as with purchase orders and stock counts.
 
     On approval this also drives the conversion pipeline: a sales order and
     an execution Project (with default milestones) are generated from the
     quote automatically, so approval is the single trigger for "this deal is
     won and ready to execute" rather than a separate manual conversion step.
     """
-    quote = await _quote_or_404(quote_id, user)
+    quote = await _quote_or_404(quote_id, user, "approve")
+    if user.get("role") != "admin" and _owns_quote(quote, user):
+        raise HTTPException(status_code=403, detail="You own this quotation, so someone else approves its discount.")
     ok = bool(payload.get("approved", True))
     if not ok:
         sale = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user), {"_id": 0, "sale_no": 1})

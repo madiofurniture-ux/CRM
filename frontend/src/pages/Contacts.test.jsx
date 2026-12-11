@@ -9,7 +9,7 @@ let mockParams = {};
 jest.mock("react-router-dom", () => ({
   Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a>,
   useNavigate: () => mockNav, useParams: () => mockParams,
-}), { virtual: true });
+}));
 jest.mock("@/components/Topbar", () => ({ onAdd, addLabel }) => (onAdd ? <button data-testid="topbar-add" onClick={onAdd}>{addLabel}</button> : null));
 jest.mock("@/components/SectionTabs", () => () => null);
 jest.mock("@/components/PersonProfilePanel", () => ({ kind, id }) => <div data-testid="profile-mock">{kind}:{id}</div>);

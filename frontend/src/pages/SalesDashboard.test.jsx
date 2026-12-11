@@ -5,7 +5,7 @@ import api from "@/lib/api";
 
 jest.mock("@/components/home/DashboardTabs", () => ({ __esModule: true, default: () => <nav data-testid="dashboard-tabs" /> }));
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn() } }));
-jest.mock("react-router-dom", () => ({ Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a> }), { virtual: true });
+jest.mock("react-router-dom", () => ({ Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a> }));
 jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ user: { id: "s1", name: "ZZ Ravi" } }) }));
 jest.mock("@/components/PageHeader", () => ({ __esModule: true, default: ({ title, actions }) => <div><h1>{title}</h1>{actions}</div> }));
 jest.mock("@/components/MetricCard", () => ({ __esModule: true, default: ({ label, value, sub }) => <div data-testid="tile">{label}|{value}|{sub}</div> }));

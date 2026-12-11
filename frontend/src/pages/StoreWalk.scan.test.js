@@ -1,7 +1,7 @@
 import { codeFromScan } from "./StoreWalk";
 
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn() } }));
-jest.mock("react-router-dom", () => ({ Link: () => null }), { virtual: true });
+jest.mock("react-router-dom", () => ({ Link: () => null }));
 jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({}) }));
 jest.mock("@/context/TenantConfigContext", () => ({ useTenantConfig: () => ({}) }));
 jest.mock("@/components/CustomerProjectPicker", () => () => null);

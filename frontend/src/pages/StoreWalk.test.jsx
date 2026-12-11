@@ -4,7 +4,7 @@ import StoreWalk from "./StoreWalk";
 import api from "@/lib/api";
 
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn() } }));
-jest.mock("react-router-dom", () => ({ Link: ({ children }) => <a>{children}</a> }), { virtual: true });
+jest.mock("react-router-dom", () => ({ Link: ({ children }) => <a>{children}</a> }));
 jest.mock("sonner", () => { const toast = jest.fn(); toast.success = jest.fn(); toast.error = jest.fn(); return { toast }; });
 jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1" }, canDo: () => true }) }));
 jest.mock("@/context/TenantConfigContext", () => ({ useTenantConfig: () => ({ divisions: [] }) }));

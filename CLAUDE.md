@@ -572,6 +572,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`permissions.SPECIAL_ACCESS` on Roles / sets: view_cost, view_supplier_names, view_project_money, run_payroll, manage_attendance, convert_quotes (Convert to sale; given to the "Sales Manager" Role once at start-up);
   read via `perm.has_special(user, key)`, the signed-in user carries `special_access`). One module list: `frontend/src/lib/access.js`
   = `server.ROLE_MODULES`. Setup strip `AccessTabs` (Users · Roles & permission sets · Teams). A permission set is never anyone's Role.
+- Role ticks are honoured (`docs/ROLE_ACCESS.md` "Role ticks the server honours"): quotes approve = discount approval (never your own quote),
+  projects delete = delete a project; screens hide write buttons via `canDo(module, action)` using the same module as the server guard.
 - Sales access (`docs/ROLE_ACCESS.md`): the sales Roles (Sales Executive / Associate / Manager / Salesperson / Sales Manager) can be opened so the
   sales team sees everyone's sales records plus Stock (view), Catalogues and the WhatsApp Inbox: Roles & Permissions → Open up sales access
   (`backend/role_access.py`, admin routes `/admin/role-access/sales[/apply]`); only widens, never delete/approve/export, tasks stay personal. New

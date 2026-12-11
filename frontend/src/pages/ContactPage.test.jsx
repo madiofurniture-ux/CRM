@@ -8,7 +8,7 @@ const mockNav = jest.fn();
 jest.mock("react-router-dom", () => ({
   Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a>,
   useNavigate: () => mockNav, useParams: () => ({ id: "c1" }),
-}), { virtual: true });
+}));
 // The record layout is drawn flat: every tab's content and the side column at once.
 jest.mock("@/components/record/RecordPage", () => ({
   __esModule: true,

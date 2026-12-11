@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo } from "react";
 import Topbar from "@/components/Topbar";
 import api from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 import { fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import { X, Trash2, ArrowDownCircle, ArrowUpCircle, Repeat, SlidersHorizontal } from "lucide-react";
@@ -20,6 +21,9 @@ const TYPE_COLOR = {
 const MOVES_SORT = { movement_no: { first: "desc" }, date: { first: "desc" }, qty: { first: "desc" } };
 
 export default function StockLedger() {
+  // Buttons follow the person's Role (docs/ROLE_ACCESS.md); the server refuses the rest anyway.
+  const { canDo } = useAuth();
+  const canMove = canDo("inventory", "edit"), canDelete = canDo("inventory", "delete");
   const [moves, setMoves] = useState([]);
   const [summary, setSummary] = useState(null);
   const [inventory, setInventory] = useState([]);
@@ -68,7 +72,7 @@ export default function StockLedger() {
 
   return (
     <>
-      <Topbar title="Stock Ledger" subtitle={`${summary?.total_movements || 0} movements · ${summary?.products?.length || 0} products tracked`} onAdd={() => { setForm({ ...empty, request_id: newRequestId() }); setShow(true); }} addLabel="New Movement" />
+      <Topbar title="Stock Ledger" subtitle={`${summary?.total_movements || 0} movements · ${summary?.products?.length || 0} products tracked`} onAdd={canMove ? () => { setForm({ ...empty, request_id: newRequestId() }); setShow(true); } : undefined} addLabel="New Movement" />
       <div className="p-6" data-testid="stock-ledger-page">
         <div className="flex items-center justify-between border-b border-[var(--border)] mb-4">
           <div className="flex gap-1">
@@ -163,7 +167,7 @@ export default function StockLedger() {
                           </div>
                         </td>
                         <td className="px-4 py-2.5 text-[var(--ink-3)] text-xs">{m.reason}</td>
-                        <td className="px-2 py-2.5"><button onClick={() => remove(m.id)} className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={13} /></button></td>
+                        <td className="px-2 py-2.5">{canDelete && <button onClick={() => remove(m.id)} className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={13} /></button>}</td>
                       </tr>
                     );
                   })}
