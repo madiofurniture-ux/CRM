@@ -19,6 +19,7 @@ import ErrorState from "@/components/ErrorState";
 import { useAuth } from "@/context/AuthContext";
 import { Skeleton } from "@/components/ui/skeleton";
 import useCustomFields from "@/hooks/useCustomFields";
+import { latestOnly, peopleSearchUrl } from "@/lib/peopleSearch";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, inr, inrFull, todayIST } from "@/lib/format";
 import { validateIndianPhone, validatePhoneForCountry, COUNTRY_CODES, telHref, displayPhone, phoneMatches } from "@/lib/phone";
@@ -229,6 +230,8 @@ export default function Leads() {
   const [nameMatches, setNameMatches] = useState([]);
   const [showNameMatches, setShowNameMatches] = useState(false);
   const nameTimer = useRef(null);
+  const nameLine = useRef(null);                 // newest name search only, quietly (lib/peopleSearch.js)
+  if (!nameLine.current) nameLine.current = latestOnly();
   useEffect(() => {
     if (!show) return;
     const q = `${form.first_name} ${form.surname}`.trim();
@@ -236,11 +239,12 @@ export default function Leads() {
     if (q.length < 2) { setNameMatches([]); setShowNameMatches(false); return; }
     nameTimer.current = setTimeout(async () => {
       try {
-        const { data } = await api.get(`/customers/search?q=${encodeURIComponent(q)}`);
-        setNameMatches(data);
-        setShowNameMatches(data.length > 0);
+        const { data, stale } = await nameLine.current.run(peopleSearchUrl(q));
+        if (stale) return;
+        setNameMatches(data || []);
+        setShowNameMatches((data || []).length > 0);
       } catch { setNameMatches([]); setShowNameMatches(false); }
-    }, 350);
+    }, 300);
     return () => clearTimeout(nameTimer.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form.first_name, form.surname, show]);
@@ -255,6 +259,8 @@ export default function Leads() {
   // suggests that name — it never overwrites what the rep typed on its own.
   const [phoneSuggestion, setPhoneSuggestion] = useState(null);
   const phoneTimer = useRef(null);
+  const phoneLine = useRef(null);                // newest number check only, quietly (lib/peopleSearch.js)
+  if (!phoneLine.current) phoneLine.current = latestOnly();
   useEffect(() => {
     setPhoneSuggestion(null);
     if (!show) return;
@@ -265,7 +271,8 @@ export default function Leads() {
       try {
         const params = new URLSearchParams({ phone: raw, country_code: form.phone_country_code || "+91" });
         if (editing?.id) params.set("exclude_id", editing.id);
-        const { data } = await api.get(`/leads/phone-lookup?${params.toString()}`);
+        const { data, stale } = await phoneLine.current.run(`/leads/phone-lookup?${params.toString()}`);
+        if (stale) return;
         if (data?.found) {
           const typedName = `${form.first_name} ${form.surname}`.trim();
           if (data.name && data.name.toLowerCase() !== typedName.toLowerCase()) setPhoneSuggestion(data);

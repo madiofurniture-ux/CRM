@@ -71,6 +71,19 @@ view. Names match every word as the start of a word, in any order. Log Visitor c
 Phone the same way and offers "Use this customer". The header search (`GET /search`) finds customers, leads,
 quotations, projects and architects by number in any typing, plus walk-ins and contact cards.
 
+## Searching as you type
+
+Every box that looks someone up by mobile number or name (Log Visitor, Calls, Leads, the customer/project picker, linking people on a profile) follows the same rules, in `frontend/src/lib/peopleSearch.js`:
+
+- **Wait for enough to go on.** A number is searched from 4 digits, a name from 2 letters. Fewer than that matches half the book and only slows the screen.
+- **A short pause before searching** (250 ms), so typing a whole number sends one search, not ten.
+- **Only the newest answer counts.** When a newer search starts, the older one is cancelled, and an answer that still arrives late is thrown away. Before this, typing "9885", pausing, and finishing the number could show the "9885" list over the right one, because the shorter search came back last.
+- **No full-screen loader.** Searches run in the background and show a small "Searching…" note under the box, so the form stays usable.
+
+On the server, `/customers/search` reads each collection once for the whole list of up to 20 customers, instead of twice per customer for counts and twice more for their latest visit. A partial number or a name went from about 81 database round trips to 5. A full number still costs about 12. The answers are the same as before.
+
+Next step if it is still slow on a big book: an indexed, normalized `phone_key` (last ten digits) on every collection that holds a number, so the match no longer scans each collection with a pattern.
+
 ## Fixing older numbers
 
 Admin → Data check → Phone numbers (`GET|POST /admin/phone-numbers`, `/admin/phone-numbers/undo`,

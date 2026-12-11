@@ -22219,7 +22219,7 @@ async def customer_resolver(q: str = "", include_walkins: bool = False, people: 
     # For walk-ins / leads without a customer: the same name and phone matching.
     person_clauses = [{"name": c["name"]} for c in clauses if "name" in c] + [{"phone": phone_clause}]
     rows = await db.customers.find(
-        tenancy.scope({"$or": clauses}, "customers", user), {"_id": 0}).to_list(20)
+        tenancy.scope({"$or": clauses}, "customers", user), {"_id": 0}).limit(20).to_list(20)
     found = {c.get("id") for c in rows}
     for c in rows:
         c["kind"] = "customer"
@@ -22260,12 +22260,15 @@ async def customer_resolver(q: str = "", include_walkins: bool = False, people: 
                 rows.append(c)
                 found.add(c.get("id"))
     recent = await _customers_recent([c["id"] for c in rows if c.get("id")], user)
+    # Projects and quotations per customer: one read of each list for every customer found, not two counts per
+    # customer (docs/PHONE_NUMBERS.md "Searching as you type": 20 customers used to cost 40 round trips).
+    projects = await _count_per_customer("projects", rows, user)
+    quotes = await _count_per_customer("quotes", rows, user)
     out = []
     for c in rows:
-        match = _customer_match(c)
-        projects = await db.projects.count_documents(tenancy.scope(match, "projects", user))
-        quotes = await db.quotes.count_documents(tenancy.scope(match, "quotes", user))
-        out.append({**c, "project_count": projects, "quote_count": quotes, "recent": recent.get(c.get("id")) or {}})
+        cid = c.get("id")
+        out.append({**c, "project_count": projects.get(cid, 0), "quote_count": quotes.get(cid, 0),
+                    "recent": recent.get(cid) or {}})
     if (include_walkins or people) and len(out) < 20:
         out += await _people_without_customer(person_clauses, {_last10(c.get("phone")) for c in rows},
                                               user, 20 - len(out))
@@ -22274,6 +22277,37 @@ async def customer_resolver(q: str = "", include_walkins: bool = False, people: 
 
 def _last10(phone) -> str:
     return re.sub(r"\D", "", str(phone or ""))[-10:]
+
+
+async def _count_per_customer(coll: str, customers: list, user: dict) -> dict:
+    """{customer id: how many `coll` records are theirs}, in one read for all of them. "Theirs" is what
+    _customer_match says for one customer: linked to them, or not linked yet and on their number (the record's
+    digits end with the customer's ten)."""
+    ids = [c["id"] for c in customers if c.get("id")]
+    if not ids:
+        return {}
+    by_phone: dict = {}
+    for c in customers:
+        p = rel.norm_phone(c.get("phone"))
+        if c.get("id") and p:
+            by_phone.setdefault(p, []).append(c["id"])
+    ors: list = [{"customer_id": {"$in": ids}}]
+    if by_phone:
+        ors.append({"customer_id": {"$in": [None, ""]},
+                    "phone": {"$regex": "|".join("(?:" + lc.phone_regex(p) + ")" for p in by_phone)}})
+    counts: dict = {}
+    async for r in db[coll].find(tenancy.scope({"$or": ors}, coll, user), {"_id": 0, "customer_id": 1, "phone": 1}):
+        cid = r.get("customer_id") or ""
+        if cid:
+            if cid in ids:
+                counts[cid] = counts.get(cid, 0) + 1
+            continue
+        digits = re.sub(r"\D", "", str(r.get("phone") or ""))
+        for p, owners in by_phone.items():
+            if digits.endswith(p):
+                for o in owners:
+                    counts[o] = counts.get(o, 0) + 1
+    return counts
 
 
 async def _people_without_customer(or_clauses: list, known: set, user: dict, limit: int) -> list:
@@ -22339,10 +22373,18 @@ async def _customers_recent(ids: list, user: dict) -> dict:
     newest = [("date", -1), ("created_at", -1)]
 
     async def latest(coll: str, base: dict, projection: dict) -> list:
-        out = []
-        for cid in ids:
-            out += await db[coll].find(tenancy.scope({**base, "customer_id": cid}, coll, user),
-                                       projection).sort(newest).limit(1).to_list(1)
+        # One read for all the customers, newest first; the first row seen per customer is their newest. (One read per
+        # customer used to cost 40 round trips for a 20-customer search.)
+        out, seen = [], set()
+        async for r in db[coll].find(tenancy.scope({**base, "customer_id": {"$in": list(ids)}}, coll, user),
+                                     projection).sort(newest):
+            cid = r.get("customer_id")
+            if cid in seen:
+                continue
+            seen.add(cid)
+            out.append(r)
+            if len(seen) == len(ids):
+                break
         return out
 
     lead_roles = await roles_for("leads")
