@@ -10,6 +10,7 @@ table, a better price, transport added), the change is made **on the order** as 
    On the quotation builder a converted quotation's lines, totals and quick-add are read-only (a disabled fieldset;
    the server refuses the change anyway), and **Amend order** sits in its header and above its lines. Someone without
    amend access sees the lines read-only and is told to ask an admin or a Sales Manager.
+   A line's details (picture, specification, model no.) still open from its row, read-only, on a computer and a phone.
 2. Press **Amend order**.
 3. Change quantities and rates, edit a line's name, take a line off (bin icon), **Add product** from stock or
    **Add typed line**. The order's discount (₹ or %), transport and deal price can change too.

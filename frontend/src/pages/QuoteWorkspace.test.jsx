@@ -127,6 +127,20 @@ test("a converted quotation shows its lines read-only and sends the change to Am
   expect($("quote-header-amend")).not.toBeNull();
 });
 
+test("desktop: a converted quotation's line details still open, read-only", async () => {
+  mockAuth = { user: { id: "u1", role: "admin" }, canDo: () => true, hasSpecial: () => false };
+  await mount(false, SOLD);
+  const more = $("quote-line-more-l1");
+  // The toggle is not a form control, so the disabled lines fieldset doesn't switch it off.
+  expect(more.matches("button, input, select, textarea")).toBe(false);
+  expect(more.getAttribute("role")).toBe("button");
+  await click(more);
+  expect($("quote-line-details-l1")).not.toBeNull();
+  expect($("quote-line-details-l1").closest("fieldset")).toBe($("quote-lines-fieldset"));   // its fields stay disabled
+  await act(async () => { more.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  expect($("quote-line-details-l1")).toBeNull();             // the keyboard closes it again
+});
+
 test("a Sales Manager (convert access) gets Amend order on a converted quotation", async () => {
   mockAuth = { user: { id: "u2", role: "staff", role_id: "r1" }, canDo: (m, a) => m === "sales" && a === "edit",
                hasSpecial: (k) => k === "convert_quotes" };

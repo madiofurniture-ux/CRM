@@ -629,10 +629,13 @@ export default function QuoteWorkspace() {
                           {inrFull(l.amount)}
                         </td>
                         <td className="px-2 py-2 whitespace-nowrap">
-                          <button type="button" onClick={() => toggleLine(l.id)} aria-expanded={openLine === l.id} data-testid={`quote-line-more-${l.id}`}
-                                  title="Picture, specification, group and more" aria-label="Line details"
-                                  className={`p-1 rounded hover:bg-[var(--surface-2)] ${openLine === l.id ? "text-[var(--brand)]" : "text-[var(--ink-3)]"}`}>
-                            <SlidersHorizontal size={13} /></button>
+                          {/* Not a <button>: the lines fieldset disables every form control on a converted quotation,
+                              and the details (picture, specs, model no.) should still open there, read-only. */}
+                          <span role="button" tabIndex={0} onClick={() => toggleLine(l.id)} aria-expanded={openLine === l.id} data-testid={`quote-line-more-${l.id}`}
+                                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleLine(l.id); } }}
+                                title="Picture, specification, group and more" aria-label="Line details"
+                                className={`inline-flex p-1 rounded cursor-pointer hover:bg-[var(--surface-2)] ${openLine === l.id ? "text-[var(--brand)]" : "text-[var(--ink-3)]"}`}>
+                            <SlidersHorizontal size={13} /></span>
                           <button onClick={() => removeLine(l.id)} aria-label="Remove line" className="p-1 rounded hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={13} /></button>
                         </td>
                       </tr>
