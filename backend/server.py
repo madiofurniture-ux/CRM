@@ -72,6 +72,7 @@ import opportunities as opps
 import allocations as alloc
 import assets as assetlib
 import site_visits as sv
+import finishes as fin
 import dashboard_charts as dash_charts
 import dashboard_scorecard as dash_score
 import tenant_cache
@@ -5986,7 +5987,8 @@ PROJECT_CHILDREN = (("sales", "project_id", "a sales order"), ("quotes", "projec
                     ("service_tickets", "project_id", "service tickets"), ("dw_surveys", "project_id", "D&W surveys"),
                     ("site_surveys", "project_id", "site surveys"), ("warranties", "project_id", "a warranty"),
                     ("stock_movements", "project_id", "material issued"), ("assets", "project_id", "installed items"),
-                    ("site_visits", "project_id", "site visits"))
+                    ("site_visits", "project_id", "site visits"),
+                    ("finish_selections", "project_id", "finish selections"))
 
 
 async def _child_blockers(record_id: str, children: tuple, user: dict) -> list:
@@ -6064,7 +6066,7 @@ async def get_recycle_bin_item(bin_id: str, user: dict = Depends(require_admin))
 _RESTORABLE = {"visitors", "leads", "calls", "architects", "customers", "quotes", "sales", "inventory", "tasks", "meets",
                "invoices", "payments", "vendors", "floors", "purchase_orders", "manufacturer_orders", "vendor_rfqs",
                "petty_cash", "cashbooks", "sites", "commission_rules", "teams", "credit_notes", "projects",
-               "dw_surveys", "assets", "site_visits"}
+               "dw_surveys", "assets", "site_visits", "finish_selections"}
 
 
 @api.post("/recycle-bin/{bin_id}/restore")
@@ -17408,6 +17410,10 @@ async def toggle_project_milestone(project_id: str, payload: MilestoneToggle,
         if unsigned:
             raise HTTPException(status_code=400, detail=(
                 f"D&W survey(s) {unsigned} need client sign-off before release to production"))
+    if name == fin.SAMPLE_APPROVAL_STAGE and payload.done and not await db.finish_selections.count_documents(
+            tenancy.scope({"project_id": project_id, "status": fin.APPROVED}, "finish_selections", user), limit=1):
+        raise HTTPException(status_code=400, detail=(
+            "Sample Approval needs at least one finish the customer approved. Record it under Finish selections."))
     try:
         milestones = ops.set_milestone(milestones, name, payload.done, user.get("name", ""),
                                        now_iso(), payload.note or "")
@@ -18042,6 +18048,208 @@ async def site_visits_backfill_undo(body: dict, user: dict = Depends(require_adm
         removed += 1
     await _audit("site_visits_backfill_undo", user, f"run {run_id}: removed {removed}, kept {kept}")
     return {"removed": removed, "kept": kept}
+
+
+# ── Finish selections for Madio Architectural Plasters (docs/DATA_MODEL_FIXES.md "Finish selections") ──
+# shade / texture / sheen per area, Proposed → Approved (customer, when, photo) or Rejected; Sample Approval needs one
+# Approved; quotation / order lines carry finish_selection_id; such a quotation becomes an order only with every line's
+# finish approved (setting finish_selection.required, on by default). Rides the projects grant.
+async def _finish_settings(user: dict) -> dict:
+    row = await db.settings.find_one(tenancy.scope({"key": "finish_selection"}, "settings", user), {"_id": 0}) or {}
+    value = row.get("value") or {}
+    return {"required": value.get("required", True) is not False}
+
+
+@api.get("/settings/finish-selections")
+async def get_finish_settings(user: dict = Depends(get_current_user)):
+    return await _finish_settings(user)
+
+
+@api.put("/settings/finish-selections")
+async def put_finish_settings(body: dict, user: dict = Depends(require_admin)):
+    value = {"required": bool((body or {}).get("required", True))}
+    await db.settings.update_one(tenancy.scope({"key": "finish_selection"}, "settings", user),
+                                 {"$set": {**tenancy.stamp({}, "settings", user), "key": "finish_selection",
+                                           "value": value}}, upsert=True)
+    await _audit("finish_selection_settings", user, f"required {value['required']}")
+    return value
+
+
+async def _check_finishes_for_order(quote: dict, user: dict) -> None:
+    """A Madio Architectural Plasters quotation becomes an order only when every line names a finish of its project
+    that the customer approved (409 listing the lines). An order already made from it is never re-checked."""
+    if not fin.is_map(quote.get("division")) or not (await _finish_settings(user))["required"]:
+        return
+    if await db.sales.find_one(tenancy.scope({"quote_id": quote.get("id", "")}, "sales", user), {"_id": 1}):
+        return
+    lines = [l for l in await _quote_lines(quote.get("id", ""), user)
+             if int(l.get("version") or 1) == int(quote.get("version") or 1)]
+    scope_q = [{"quote_id": quote.get("id", "")}]
+    if quote.get("project_id"):
+        scope_q.append({"project_id": quote["project_id"]})
+    selections = {s["id"]: s for s in await db.finish_selections.find(
+        tenancy.scope({"$or": scope_q}, "finish_selections", user), {"_id": 0}).to_list(2000)}
+    if lines:
+        problems = fin.line_problems(lines, selections)
+    else:
+        problems = [] if any(s.get("status") == fin.APPROVED for s in selections.values()) else \
+            ["no approved finish on this quotation or its project"]
+    if problems:
+        raise HTTPException(status_code=409, detail=(
+            "This Madio Architectural Plasters quotation can't become an order until the customer approves each "
+            "finish: " + "; ".join(problems[:10])))
+
+
+async def _finish_or_404(sel_id: str, user: dict) -> dict:
+    sel = await db.finish_selections.find_one(tenancy.scope({"id": sel_id}, "finish_selections", user), {"_id": 0})
+    if not sel:
+        raise HTTPException(status_code=404, detail="Finish selection not found")
+    await _project_or_404(sel.get("project_id", ""), user)
+    return sel
+
+
+@api.get("/finish-selections")
+async def list_finish_selections(project_id: str = "", quote_id: str = "", status: str = "",
+                                 user: dict = Depends(get_current_user)):
+    await _require_permission("projects", "view", user)
+    q: dict = {k: v for k, v in (("project_id", project_id), ("quote_id", quote_id), ("status", status)) if v}
+    visible = await _visible_project_ids(user)
+    if visible is not None:
+        q = {"$and": [q, {"project_id": {"$in": visible}}]}
+    return await db.finish_selections.find(tenancy.scope(q, "finish_selections", user), {"_id": 0}) \
+        .sort("created_at", 1).to_list(2000)
+
+
+@api.post("/finish-selections")
+async def create_finish_selection(body: dict, user: dict = Depends(get_current_user)):
+    await _require_permission("projects", "create", user)
+    body = body or {}
+    project = await _project_or_404(str(body.get("project_id") or ""), user)
+    if not fin.is_map(project.get("division")):
+        raise HTTPException(status_code=400, detail="Finish selections are for Madio Architectural Plasters projects")
+    quote_id = str(body.get("quote_id") or "")
+    if quote_id and not await db.quotes.find_one(
+            tenancy.scope({"id": quote_id, "$or": [{"project_id": project["id"]}, {"lead_id": project.get("lead_id")
+                                                                                   or "__none__"}]}, "quotes", user),
+            {"_id": 1}):
+        raise HTTPException(status_code=400, detail="That quotation isn't this project's")
+    sample_id = str(body.get("sample_id") or "")
+    if sample_id and not await db.samples.find_one(tenancy.scope({"id": sample_id}, "samples", user), {"_id": 1}):
+        raise HTTPException(status_code=400, detail="That sample isn't in the Sample Library")
+    try:
+        fields = fin.clean(body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    now = now_iso()
+    doc = {"id": new_id(), "created_at": now, "updated_at": now, "created_by_id": user.get("id", ""),
+           "project_id": project["id"], "quote_id": quote_id, "sample_id": sample_id,
+           "customer_id": project.get("customer_id", ""), "division": ops.normalize_division(project.get("division")),
+           "shade": "", "code": "", "texture": "", "sheen": "", "area_name": "", "area_sqft": 0.0, "notes": "",
+           **fields, "status": fin.PROPOSED, "approved_by_customer": "", "approved_at": "", "approved_by_id": "",
+           "approval_photo": "", "rejected_reason": ""}
+    tenancy.stamp(doc, "finish_selections", user)
+    await db.finish_selections.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+@api.put("/finish-selections/{sel_id}")
+async def update_finish_selection(sel_id: str, body: dict, user: dict = Depends(get_current_user)):
+    await _require_permission("projects", "edit", user)
+    sel = await _finish_or_404(sel_id, user)
+    try:
+        patch = fin.clean(body or {}, sel)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not patch:
+        raise HTTPException(status_code=400, detail="Nothing to change")
+    patch["updated_at"] = now_iso()
+    await db.finish_selections.update_one(tenancy.scope({"id": sel_id}, "finish_selections", user), {"$set": patch})
+    return {**sel, **patch}
+
+
+@api.post("/finish-selections/{sel_id}/approve")
+async def approve_finish_selection(sel_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """The customer approved this finish: their name, and a photo of the signed board (a document id) if there is one."""
+    await _require_permission("projects", "edit", user)
+    sel = await _finish_or_404(sel_id, user)
+    who = str((body or {}).get("approved_by_customer") or "").strip()[:120]
+    if not who:
+        raise HTTPException(status_code=400, detail="Who approved it? Give the customer's name")
+    patch = {"status": fin.APPROVED, "approved_by_customer": who, "approved_at": now_iso(),
+             "approved_by_id": user.get("id", ""), "rejected_reason": "",
+             "approval_photo": str((body or {}).get("approval_photo") or "")[:300], "updated_at": now_iso()}
+    await db.finish_selections.update_one(tenancy.scope({"id": sel_id}, "finish_selections", user), {"$set": patch})
+    await record_activity("project", sel.get("project_id", ""), "update", user,
+                          note=f"Finish {sel.get('shade') or sel.get('code')} approved by {who}")
+    return {**sel, **patch}
+
+
+@api.post("/finish-selections/{sel_id}/reject")
+async def reject_finish_selection(sel_id: str, body: Optional[dict] = None, user: dict = Depends(get_current_user)):
+    await _require_permission("projects", "edit", user)
+    sel = await _finish_or_404(sel_id, user)
+    patch = {"status": fin.REJECTED, "approved_by_customer": "", "approved_at": "", "approved_by_id": "",
+             "rejected_reason": str((body or {}).get("reason") or "").strip()[:300], "updated_at": now_iso()}
+    await db.finish_selections.update_one(tenancy.scope({"id": sel_id}, "finish_selections", user), {"$set": patch})
+    return {**sel, **patch}
+
+
+FINISH_CHILDREN = (("quote_lines", "finish_selection_id", "quotation lines"),
+                   ("sales_order_items", "finish_selection_id", "order lines"))
+
+
+@api.delete("/finish-selections/{sel_id}")
+async def delete_finish_selection(sel_id: str, user: dict = Depends(get_current_user)):
+    await _require_permission("projects", "delete", user)
+    sel = await _finish_or_404(sel_id, user)
+    found = await _child_blockers(sel_id, FINISH_CHILDREN, user)
+    if found:
+        raise HTTPException(status_code=409, detail=f"This finish is on {', '.join(found)}, so it can't be deleted.")
+    await _to_recycle_bin("finish_selections", sel, user)
+    await db.finish_selections.delete_one(tenancy.scope({"id": sel_id}, "finish_selections", user))
+    return {"ok": True}
+
+
+async def _finish_backfill_plan(user: dict) -> list:
+    samples = await db.samples.find(tenancy.scope({"record_type": "finish", "project_id": {"$nin": [None, ""]}},
+                                                  "samples", user), {"_id": 0}).to_list(20000)
+    have = {(r.get("project_id"), r.get("sample_id")) for r in await db.finish_selections.find(
+        tenancy.scope({"sample_id": {"$nin": [None, ""]}}, "finish_selections", user),
+        {"_id": 0, "project_id": 1, "sample_id": 1}).to_list(50000)}
+    out = []
+    for s in samples:
+        row = fin.from_sample(s)
+        if row and (row["project_id"], row["sample_id"]) not in have:
+            out.append(row)
+    return out
+
+
+@api.get("/admin/finish-selections/backfill")
+async def finish_selections_backfill_preview(user: dict = Depends(require_admin)):
+    """Dry run: Madio Architectural Plasters finish samples made for a project that have no selection yet; each would
+    become one (its approval carried over). Nothing is written."""
+    plan = await _finish_backfill_plan(user)
+    return {"selections": len(plan), "approved": sum(1 for r in plan if r["status"] == fin.APPROVED),
+            "sample": plan[:100]}
+
+
+@api.post("/admin/finish-selections/backfill")
+async def finish_selections_backfill_apply(user: dict = Depends(require_admin)):
+    made = 0
+    for row in await _finish_backfill_plan(user):
+        project = await db.projects.find_one(tenancy.scope({"id": row["project_id"]}, "projects", user), {"_id": 0})
+        if not project:
+            continue
+        doc = {"id": new_id(), "created_at": now_iso(), "updated_at": now_iso(), "created_by_id": user.get("id", ""),
+               "quote_id": "", "customer_id": project.get("customer_id", ""),
+               "division": ops.normalize_division(project.get("division")), "approved_by_id": "",
+               "rejected_reason": "", **row}
+        tenancy.stamp(doc, "finish_selections", user)
+        await db.finish_selections.insert_one(dict(doc))
+        made += 1
+    await _audit("finish_selections_backfill", user, f"{made} selections")
+    return {"selections": made}
 
 
 @api.get("/admin/assets/backfill")
@@ -23359,6 +23567,7 @@ async def _generate_sales_order_and_project(quote: dict, user: dict) -> tuple[di
     passed the first and both made an order, with the same order number. This process serves
     every request of the deployment's single instance, so a lock here closes that gap. A
     second instance would need a unique index on sales(tenant_id, quote_id) as well."""
+    await _check_finishes_for_order(quote, user)
     key = tenancy.tenant_of(user) or "__no_tenant__"
     entry = _ORDER_LOCKS.setdefault(key, [asyncio.Lock(), 0])
     entry[1] += 1
@@ -32576,7 +32785,7 @@ async def _ensure_order_items(sale: dict, user: dict) -> list:
     for ln in lines:                       # vendor / agreed cost / type live on the quotation line (cost fields)
         src = quote_lines.get(str(ln.get("id") or "")) or {}
         for k in ("behavior", "vendor_id", "cost_rate", "markup", "sac", "hsn", "dim_unit", "w", "h", "sft",
-                  "typology", "specs", "wastage_pct", "opening_id"):
+                  "typology", "specs", "wastage_pct", "opening_id", "finish_selection_id"):
             if src.get(k) not in (None, "") and ln.get(k) in (None, ""):
                 ln[k] = src[k]
     await _resolve_behaviors(lines, sale.get("division") or "", user)
@@ -32599,6 +32808,7 @@ async def _ensure_order_items(sale: dict, user: dict) -> list:
                    "division": sale.get("division", ""), "customer_id": sale.get("customer_id", ""),
                    "project_id": sale.get("project_id", ""), **live, "behavior": ln["behavior"],
                    "opening_id": ln.get("opening_id") or "",          # the D&W opening it fabricates (fix 7)
+                   "finish_selection_id": ln.get("finish_selection_id") or "",   # the approved finish (MAP)
                    "vendor_id": ln.get("vendor_id") or "", "unit_cost": ffl.agreed_unit_cost(ln),
                    "status": "", "ordered_qty": 0, "received_qty": 0, "actual_unit_cost": 0,
                    "vendor_invoice_nos": [], "purchase_order_id": "", "po_no": "", "po_line_index": None,
@@ -33596,7 +33806,9 @@ EXTRA_INDEXES = (
         ("service_tickets", "asset_id"), ("site_visits", "project_id"), ("site_visits", "lead_id"),
         ("site_visits", "customer_id"), ("site_visits", "service_ticket_id"), ("site_visits", "crew"),
         ("measurements", "visit_id"), ("measurements", "opening_id"), ("site_surveys", "visit_id"),
-        ("dw_surveys", "visit_id"), ("tasks", "ref"), ("tasks", "project_id"), ("calls", "lead_id"),
+        ("dw_surveys", "visit_id"), ("finish_selections", "project_id"), ("finish_selections", "quote_id"),
+        ("finish_selections", "sample_id"), ("quote_lines", "finish_selection_id"),
+        ("sales_order_items", "finish_selection_id"), ("tasks", "ref"), ("tasks", "project_id"), ("calls", "lead_id"),
         ("stock_movements", "project_id"), ("documents", "entity_id"), ("activities", "entity_id"),
         ("warranties", "project_id"), ("warranties", "customer_id"),
     )],

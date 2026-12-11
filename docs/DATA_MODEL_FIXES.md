@@ -279,3 +279,39 @@ Next phase, item 4. A trip to a site is a record, with a crew, a time, a check-i
 
 Tests: `backend/tests/test_site_visits.py`; frontend `pages/SiteVisits.test.jsx`, `visits/SiteVisitsCard.test.jsx`,
 `lib/siteVisits.test.js`.
+
+## Finish selections for Madio Architectural Plasters
+
+Next phase, item 5. The customer approves a finish before the order is made.
+
+- **Collection** `finish_selections` (tenant collection): `project_id`, `quote_id`, `sample_id` (Sample Library),
+  `customer_id`, `division` (MAP), `shade`, `code`, `texture`, `sheen`, `area_name`, `area_sqft`, `notes`, and
+  `status` Proposed | Approved | Rejected with `approved_by_customer` (name), `approved_at`, `approved_by_id` (staff),
+  `approval_photo` (document id) and `rejected_reason`.
+  - Only on a Madio Architectural Plasters project. A quotation must be the project's own, and a sample must be in
+    the library.
+  - Changing the shade / code / texture / sheen / area of an Approved or Rejected finish puts it back to Proposed:
+    the customer approved something else (`finishes.clean`).
+- **Sample Approval:** ticking that milestone needs at least one Approved selection on the project (400 otherwise).
+- **Order lines:** quotation lines take `finish_selection_id` (`QuoteLineBase`), and it is copied to the order's
+  `line_items` and `sales_order_items`. Converting a Madio Architectural Plasters quotation (Convert to sale and the
+  approve pipeline, `_generate_sales_order_and_project` → `_check_finishes_for_order`) is refused with 409 while a
+  line has no finish, names one of another project, or names one not Approved. A quotation with no lines needs one
+  Approved finish on it or its project. An order already made is never re-checked.
+  - Company setting `finish_selection.required` (on by default; admin `GET|PUT /settings/finish-selections`) can
+    switch the order rule off, for example during the first weeks.
+- **Routes** (projects grant, project visibility):
+  - `GET /finish-selections` (`?project_id=&quote_id=&status=`), `POST`, `PUT /finish-selections/{id}`;
+  - `POST …/approve` (customer's name required, photo optional) and `POST …/reject`;
+  - `DELETE`: refused while a quotation or order line names it, else to the Recycle Bin.
+- **Screen:** a "Finish selections" card on Madio Architectural Plasters project pages (add, approve with the
+  customer's name, reject), `components/finishes/FinishSelectionsCard.jsx`. Choosing the finish on a quotation line
+  is API-only for now (`finish_selection_id` on `PUT /quote-lines/{id}`).
+- **Guards and indexes:** a project with finish selections isn't deleted. FK indexes on project / quote / sample,
+  and on `quote_lines` / `sales_order_items.finish_selection_id`.
+- **Backfill (admin):** `GET /admin/finish-selections/backfill` is the dry run: Madio Architectural Plasters finish
+  samples made for a project with no selection yet. `POST` makes one each, carrying the sample's approval (Approved,
+  with the name it was made for / Rejected / else Proposed). It's audited, and running it again adds nothing.
+
+Tests: `backend/tests/test_finish_selections.py` (and the MAP milestone test in `test_delivery_golive.py` now approves a
+finish first); frontend `finishes/FinishSelectionsCard.test.jsx`.
