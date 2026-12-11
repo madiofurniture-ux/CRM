@@ -78,7 +78,8 @@ export default function SalesOrderPage() {
     try {
       const { data: inv } = await api.post(`/invoices/from-sale/${s.id}`);
       toast.success(`Invoice ${inv.invoice_no} ready`);
-      nav("/invoices");
+      // Straight to the new invoice (the list opens searched for it), not the whole list.
+      nav(inv.invoice_no ? `/invoices?q=${encodeURIComponent(inv.invoice_no)}` : "/invoices");
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't create the invoice"); }
     finally { setBusy(false); }
   };

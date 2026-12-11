@@ -1,6 +1,6 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import SalesOrderPage from "./SalesOrderPage";
 import api from "@/lib/api";
 
@@ -70,4 +70,24 @@ test("the Amendments tab lists each amendment with who, why and what changed", a
   expect(text).toContain("Discount: 0 → 1,000");
   expect(document.querySelector("[data-testid=so-amend]")).toBeNull();        // no Amend button without the access
   expect(document.querySelector("[data-testid=amend-stub]")).toBeNull();
+});
+
+function InvoicesProbe() {
+  const loc = useLocation();
+  return <div data-testid="invoices-probe">{loc.pathname}{loc.search}</div>;
+}
+
+test("Tax invoice lands on the invoice it made, not the whole invoice list", async () => {
+  api.get.mockResolvedValue({ data: CONTEXT });
+  api.post.mockImplementation((url) => Promise.resolve({ data: url.startsWith("/invoices/from-sale/") ? { id: "I2", invoice_no: "INV/26-27/007" } : {} }));
+  host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host);
+  await act(async () => {
+    root.render(<MemoryRouter initialEntries={["/sales/S1"]}><Routes>
+      <Route path="/sales/:id" element={<SalesOrderPage />} />
+      <Route path="/invoices" element={<InvoicesProbe />} />
+    </Routes></MemoryRouter>);
+  });
+  await act(async () => { document.querySelector("[data-testid=so-invoice]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/invoices/from-sale/S1");
+  expect(document.querySelector("[data-testid=invoices-probe]").textContent).toBe("/invoices?q=INV%2F26-27%2F007");
 });
