@@ -7,7 +7,7 @@ let mockCan = () => true;
 jest.mock("react-router-dom", () => ({
   NavLink: ({ to, children, className, ...p }) => <a href={to} className={typeof className === "function" ? className({ isActive: false }) : className} {...p}>{children}</a>,
   useLocation: () => ({ pathname: mockPath }),
-}), { virtual: true });
+}));
 jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ canAccess: (p) => mockCan(p) }) }));
 global.IS_REACT_ACT_ENVIRONMENT = true;
 

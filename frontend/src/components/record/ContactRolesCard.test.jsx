@@ -4,7 +4,7 @@ import ContactRolesCard from "./ContactRolesCard";
 import api from "@/lib/api";
 
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn(), delete: jest.fn() }, formatApiError: (d) => (typeof d === "string" ? d : "") }));
-jest.mock("react-router-dom", () => ({ Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a> }), { virtual: true });
+jest.mock("react-router-dom", () => ({ Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a> }));
 jest.mock("@/components/record/RecordPage", () => ({
   RelatedCard: ({ title, count, action, children, testid }) => <div data-testid={testid}>{title} ({count}){action}{children}</div>,
 }));

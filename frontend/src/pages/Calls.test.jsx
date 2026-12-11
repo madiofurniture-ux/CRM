@@ -7,7 +7,7 @@ import api from "@/lib/api";
 // (docs/ANALYTICS_AND_CALLS.md "Calls on the deal").
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
   formatApiError: (d) => (typeof d === "string" ? d : "") }));
-jest.mock("react-router-dom", () => ({ useNavigate: () => jest.fn() }), { virtual: true });
+jest.mock("react-router-dom", () => ({ useNavigate: () => jest.fn() }));
 jest.mock("@/components/Topbar", () => () => null);
 jest.mock("@/components/SectionTabs", () => () => null);
 jest.mock("@/components/ColumnFilters", () => () => null);

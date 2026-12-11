@@ -7,7 +7,7 @@ import api from "@/lib/api";
 // returning customer brings their last architect and location (docs/VISITOR_TO_LEAD.md "Enter the architect once").
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
   formatApiError: (d) => (typeof d === "string" ? d : "") }));
-jest.mock("react-router-dom", () => ({ useNavigate: () => jest.fn() }), { virtual: true });
+jest.mock("react-router-dom", () => ({ useNavigate: () => jest.fn() }));
 jest.mock("@/components/Topbar", () => ({ onAdd, addLabel }) => (onAdd ? <button data-testid="topbar-add" onClick={onAdd}>{addLabel}</button> : null));
 jest.mock("@/components/guide/GuideProvider", () => ({ EmptyTip: () => null }));
 jest.mock("@/components/ColumnFilters", () => () => null);

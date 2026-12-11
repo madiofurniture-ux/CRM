@@ -6,7 +6,7 @@ import api from "@/lib/api";
 // Quotation screens find a person known only from an earlier walk-in (any year) and open "New customer" filled from
 // it; nothing is saved until "Add customer" (docs/VISITOR_TO_LEAD.md "Returning walk-ins").
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn() } }));
-jest.mock("react-router-dom", () => ({ Link: ({ children }) => <a>{children}</a> }), { virtual: true });
+jest.mock("react-router-dom", () => ({ Link: ({ children }) => <a>{children}</a> }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
