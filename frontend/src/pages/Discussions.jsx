@@ -9,7 +9,9 @@ import { usePresence, PresenceDot, STATUS, MY_CHOICES, setMyStatus, lastSeenText
 const POLL_MS = 15000;
 
 export default function Discussions() {
-  const { user } = useAuth();
+  const { user, canDo } = useAuth();
+  // Posting in a channel needs the Discussions "create" tick; direct messages stay open.
+  const canPost = canDo("discussions", "create");
   const { rows: team } = usePresence();
   const statusOf = (id) => team.find((r) => r.user_id === id);
   const myManual = team.find((r) => r.me)?.manual || "";
@@ -225,12 +227,13 @@ export default function Discussions() {
                 <input
                   value={text}
                   onChange={(e) => onTextChange(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
-                  placeholder={`Message #${channel}`}
+                  onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (canPost) send(); } }}
+                  placeholder={canPost ? `Message #${channel}` : "Read only for your Role"}
+                  disabled={!canPost}
                   className="flex-1 border border-[var(--border)] rounded-lg px-3 py-2 text-sm"
                   data-testid="discussion-input"
                 />
-                <button onClick={send} className="btn-primary px-3" data-testid="discussion-send"><Send size={15} /></button>
+                <button onClick={send} disabled={!canPost} title={canPost ? "Send" : "Your Role can read channels but not post"} className="btn-primary px-3 disabled:opacity-50" data-testid="discussion-send"><Send size={15} /></button>
               </div>
             </div>
           </div>

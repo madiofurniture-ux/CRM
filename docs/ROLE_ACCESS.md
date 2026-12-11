@@ -29,13 +29,31 @@ ignored), which `_can_see_cost_prices`, `_can_see_vendor_names`, `_can_run_payro
 **Nobody's access narrows.** Every existing person keeps their Role, account type, page ticks and "Can see landing
 price"; the accountant keeps all five special accesses; sets and special access can only add. No data migration runs.
 
+## Role ticks the server honours (2026-12-11)
+
+Before this, some ticks on the Role matrix did nothing and some screens showed buttons the server then refused:
+
+| Tick | Before | Now |
+|---|---|---|
+| Quotations → approve | Discount approval (`POST /quotes/{id}/approve`) was admin-only; the screen said "Awaiting an admin". | An admin, or a Role with Quotations "approve", approves within the quotes it can see (scope and divisions). Nobody but an admin approves a quotation they own (`_owns_quote`: `by_user_id`, `created_by_id`, or `by_user` name when no id). Default Roles with it: Sales Manager, Management. |
+| Projects → delete | `DELETE /projects/{id}` was admin-only. | A Role with Projects "delete", within its project scope. The child-record guards and recycle bin are unchanged. Only Administrator has it by default. |
+| Leads / Customers → export | Export CSV showed to everyone and failed for most. | The button shows only with the module's "export" tick (the server already required it). |
+
+Screens now hide add / edit / delete buttons the person's Role does not allow (`canDo(module, action)`), matching the
+server's guard for each call: Projects (projects; also the stage path and Move to stage), Service tickets (projects
+create / edit), Invoices (invoice-gen; Record payment needs a create tick on sales, invoice-gen or cashbook), Tasks
+(tasks), Stock Ledger (inventory edit to record a movement, delete to remove), D&W Site Surveys (quotes), Discussions
+(channel posts need discussions create; direct messages stay open). Admin-only screens stay route-gated. Catalogue and
+virtual-item delete stay admin-only on both sides. Tests: `tests/test_role_ticks_honoured.py`.
+
 ## Convert quotations to sales (2026-11-29)
 
 "Convert to sale" (`POST /convert/quote-to-sale/{id}`) was administrator-only, so a Sales Manager saw the button greyed
 out with "Admin approval required". It is now a custom permission, special access `convert_quotes`, ticked on a Role or a
 permission set (Roles & permission sets → Special access → "Convert quotations to sales"). The person converts only
 quotations their quotes grant shows them (scope and divisions; others read as not found); a discount awaiting sign-off
-still needs an admin's Approve. Admins are unchanged. The Role named exactly "Sales Manager" (not "Manager", never a
+needs an Approve from an admin or from someone whose Role has the Quotations "approve" tick, never on a quotation
+they own (see "Role ticks the server honours"). Admins are unchanged. The Role named exactly "Sales Manager" (not "Manager", never a
 permission set) gets it once per company at start-up (`grant_sales_manager_convert_quotes`, run key
 `sales-manager-convert-quotes-1`), and `DEFAULT_ROLES` seeds it for new companies; untick it on the Role and it stays off.
 Screens: `QuotePage.jsx` / `QuoteWorkspace.jsx` show the button on `hasSpecial("convert_quotes")`. Tests:
