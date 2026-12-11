@@ -315,3 +315,35 @@ Next phase, item 5. The customer approves a finish before the order is made.
 
 Tests: `backend/tests/test_finish_selections.py` (and the MAP milestone test in `test_delivery_golive.py` now approves a
 finish first); frontend `finishes/FinishSelectionsCard.test.jsx`.
+
+## Timeline events: one timeline store
+
+Next phase, item 7. A record's timeline is stored as rows. It is no longer only assembled each time from five places.
+
+- **Collection** `timeline_events` (tenant collection): `entity` (lead | quote | project | sale | vendor_order),
+  `entity_id`, `division`, `kind` (note | remark | stage | call | task | whatsapp; visit and email are reserved),
+  `at`, `by`, `by_user_id`, `summary`, `text`, `ref_id` (the call / task / WhatsApp message id), `source_key` (the
+  item's id on the timeline), `meta`, `created_at`, `synced_at`.
+  - Unique `(tenant_id, entity_id, entity, source_key)` (`INTEGRITY_INDEXES`). Indexes on `entity_id` and `ref_id`.
+- **Written from the sources** (`timeline.derive`: the same items `activity.py` always showed), by
+  `_sync_timeline(entity, record)`, which writes only what changed and removes rows whose source is gone:
+  - when a note is added (`POST /log/{entity}/{id}`);
+  - when a call or task is saved (`make_crud` after-write on `calls` / `tasks`: the lead / quotation / project it
+    names);
+  - by the admin backfill;
+  - each time the timeline is opened, so a writer that doesn't write through yet (WhatsApp inbound, automatic
+    follow-up tasks, stage moves) is caught up before it is read.
+- **The Activity timeline reads the store:** `GET /activity/{entity}/{id}` reads the rows (`timeline.assemble`), in
+  the same response shape (`items`, `upcoming`, `counts`). The screens don't change.
+  - The caller's grants are applied to the stored rows exactly as before: calls only as far as the calls grant and
+    own / team scope open them, tasks only as far as the tasks grant and personal visibility do (both by
+    `_context_records` on the rows' ids), WhatsApp only with the Inbox grant.
+  - A test proves that stored rows give the same timeline as building it from the sources.
+- **Not touched:** the `activities` audit log.
+- **Backfill (admin):** `GET /admin/timeline-events/backfill` is the dry run: leads / quotations / projects, how many
+  already have rows, rows stored. `POST` writes every one's rows. It's audited, and running it again rewrites
+  nothing.
+- **Follow-ups:** write-through from the remaining writers (stage moves, WhatsApp, system tasks) so the read no longer
+  needs to sync first; `visit` rows from site visits; customer and ticket timelines.
+
+Tests: `backend/tests/test_timeline_events.py`.

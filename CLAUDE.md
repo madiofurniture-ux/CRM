@@ -556,6 +556,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Proposed → Approved / Rejected; Sample Approval needs one Approved; quote / order lines carry `finish_selection_id`
   and conversion refuses unapproved finishes (`_check_finishes_for_order`, setting `finish_selection.required`);
   project `FinishSelectionsCard`; admin `GET|POST /admin/finish-selections/backfill` (from finish samples).
+  Timeline events (next phase 7): `timeline_events` (`timeline.py`) store each lead / quotation / project timeline item
+  (unique tenant+entity+entity_id+source_key); `_sync_timeline` writes them (note route, calls / tasks after-write, on
+  open, admin `GET|POST /admin/timeline-events/backfill`); `GET /activity/{entity}/{id}` reads them with the same grants.
 - Every quotation belongs to a lead (`docs/QUOTE_LEADS.md`, Salesforce Quote → Opportunity): a quotation saved without `lead_id` joins its
   project's lead or the customer's open lead in its division, else one is made from it (`_quote_parent_lead` in `_link` on create,
   `quote_lead.py`; origin `quotation`); older ones by the admin run Data check → Quotations with no lead (`/admin/quote-leads`, undo, `quote_lead_runs`).
