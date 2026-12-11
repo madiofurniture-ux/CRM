@@ -629,10 +629,13 @@ export default function QuoteWorkspace() {
                           {inrFull(l.amount)}
                         </td>
                         <td className="px-2 py-2 whitespace-nowrap">
-                          <button type="button" onClick={() => toggleLine(l.id)} aria-expanded={openLine === l.id} data-testid={`quote-line-more-${l.id}`}
-                                  title="Picture, specification, group and more" aria-label="Line details"
-                                  className={`p-1 rounded hover:bg-[var(--surface-2)] ${openLine === l.id ? "text-[var(--brand)]" : "text-[var(--ink-3)]"}`}>
-                            <SlidersHorizontal size={13} /></button>
+                          {/* Not a <button>: the lines fieldset disables every form control on a converted quotation,
+                              and the details (picture, specs, model no.) should still open there, read-only. */}
+                          <span role="button" tabIndex={0} onClick={() => toggleLine(l.id)} aria-expanded={openLine === l.id} data-testid={`quote-line-more-${l.id}`}
+                                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleLine(l.id); } }}
+                                title="Picture, specification, group and more" aria-label="Line details"
+                                className={`inline-flex p-1 rounded cursor-pointer hover:bg-[var(--surface-2)] ${openLine === l.id ? "text-[var(--brand)]" : "text-[var(--ink-3)]"}`}>
+                            <SlidersHorizontal size={13} /></span>
                           <button onClick={() => removeLine(l.id)} aria-label="Remove line" className="p-1 rounded hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={13} /></button>
                         </td>
                       </tr>
@@ -941,10 +944,12 @@ function LineDetails({ line, mm, specFields, patchLine, groups, onPicture, showM
               </>
             )}
             {specFields.length > 0 && (
-              <button type="button" onClick={() => setOpen((v) => !v)} className="text-[var(--brand)] inline-flex items-center gap-1"
-                      data-testid={`quote-line-specs-${line.id}`}>
+              // Not a <button>, so it still opens on a converted quotation, whose lines fieldset is disabled.
+              <span role="button" tabIndex={0} onClick={() => setOpen((v) => !v)} aria-expanded={open}
+                    onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen((v) => !v); } }}
+                    className="text-[var(--brand)] inline-flex items-center gap-1 cursor-pointer" data-testid={`quote-line-specs-${line.id}`}>
                 <SlidersHorizontal size={12} /> Specification ({filled}/{specFields.length})
-              </button>
+              </span>
             )}
             {line.image_url ? (
               <span className="inline-flex items-center gap-1">
@@ -1015,7 +1020,7 @@ function LineDetails({ line, mm, specFields, patchLine, groups, onPicture, showM
             )}
           </div>
           {open && (
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-2 mt-2">
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-2 mt-2" data-testid={`quote-line-spec-fields-${line.id}`}>
               {specFields.map((f) => (
                 <label key={f.key} className="text-[11px] text-[var(--ink-3)]">
                   {f.label}
