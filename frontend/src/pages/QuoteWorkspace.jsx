@@ -944,10 +944,12 @@ function LineDetails({ line, mm, specFields, patchLine, groups, onPicture, showM
               </>
             )}
             {specFields.length > 0 && (
-              <button type="button" onClick={() => setOpen((v) => !v)} className="text-[var(--brand)] inline-flex items-center gap-1"
-                      data-testid={`quote-line-specs-${line.id}`}>
+              // Not a <button>, so it still opens on a converted quotation, whose lines fieldset is disabled.
+              <span role="button" tabIndex={0} onClick={() => setOpen((v) => !v)} aria-expanded={open}
+                    onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen((v) => !v); } }}
+                    className="text-[var(--brand)] inline-flex items-center gap-1 cursor-pointer" data-testid={`quote-line-specs-${line.id}`}>
                 <SlidersHorizontal size={12} /> Specification ({filled}/{specFields.length})
-              </button>
+              </span>
             )}
             {line.image_url ? (
               <span className="inline-flex items-center gap-1">
@@ -1018,7 +1020,7 @@ function LineDetails({ line, mm, specFields, patchLine, groups, onPicture, showM
             )}
           </div>
           {open && (
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-2 mt-2">
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-2 mt-2" data-testid={`quote-line-spec-fields-${line.id}`}>
               {specFields.map((f) => (
                 <label key={f.key} className="text-[11px] text-[var(--ink-3)]">
                   {f.label}

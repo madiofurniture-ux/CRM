@@ -141,6 +141,17 @@ test("desktop: a converted quotation's line details still open, read-only", asyn
   expect($("quote-line-details-l1")).toBeNull();             // the keyboard closes it again
 });
 
+test("phone: a converted quotation's specification still opens, with its fields disabled", async () => {
+  mockAuth = { user: { id: "u1", role: "admin" }, canDo: () => true, hasSpecial: () => false };
+  await mount(true, SOLD);
+  await click($("quote-card-toggle-l1"));
+  const specs = $("quote-line-specs-l1");
+  expect(specs.matches("button, input, select, textarea")).toBe(false);
+  await click(specs);
+  expect($("quote-line-spec-fields-l1")).not.toBeNull();
+  expect($("quote-line-spec-fields-l1").closest("fieldset")).toBe($("quote-lines-fieldset"));
+});
+
 test("a Sales Manager (convert access) gets Amend order on a converted quotation", async () => {
   mockAuth = { user: { id: "u2", role: "staff", role_id: "r1" }, canDo: (m, a) => m === "sales" && a === "edit",
                hasSpecial: (k) => k === "convert_quotes" };
