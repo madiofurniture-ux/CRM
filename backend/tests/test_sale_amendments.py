@@ -297,6 +297,20 @@ def test_edit_form_cannot_change_a_converted_orders_value(_db):
     doc = {"value": lc.money(existing.get("value")) + 1000}
     run(server.normalize_sale(doc, typed_in, REP))
     assert doc["value"] == lc.money(existing.get("value")) + 1000
+    no_lines = {**existing, "line_items": []}                              # nothing to amend, so Edit stays the way
+    doc = {"value": lc.money(existing.get("value")) + 1000}
+    run(server.normalize_sale(doc, no_lines, REP))
+    assert doc["value"] == lc.money(existing.get("value")) + 1000
+
+
+def test_edit_form_cannot_unlink_a_converted_order_from_its_quotation(_db):
+    existing = run(_db.sales.find_one({"id": "S1"}, {"_id": 0}))
+    assert existing.get("quote_id")
+    for new in ("", "Q-OTHER"):                                             # clearing it would lift the locks
+        with pytest.raises(HTTPException) as e:
+            run(server.normalize_sale({"quote_id": new}, existing, ADMIN))
+        assert e.value.status_code == 409
+    run(server.normalize_sale({"quote_id": existing["quote_id"]}, existing, REP))   # resent unchanged: fine
 
 
 def test_a_cancelled_order_cannot_be_amended(_db):

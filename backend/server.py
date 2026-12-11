@@ -6176,9 +6176,16 @@ async def normalize_sale(doc: dict, existing: dict | None, user: dict) -> None:
         raise HTTPException(status_code=409, detail=(
             "This order's lines came from its quotation. Change them with Amend order on the order's page, "
             "so the change is recorded and the totals, stock and invoice follow."))
+    # The link to the quotation is what marks an order as converted, so it stays as it was: clearing it would lift the
+    # locks here and let the lines or value be changed in a second edit.
+    if existing is not None and prev.get("quote_id") and "quote_id" in doc \
+            and str(doc.get("quote_id") or "") != str(prev.get("quote_id")):
+        raise HTTPException(status_code=409, detail=(
+            "This order was converted from a quotation, and that link can't be changed or removed."))
     # The same holds for the order's value and the GST in it: on a converted (or already amended) order they move only
-    # with an amendment, which records who, when and why. A value typed straight in skipped all of that.
-    if existing is not None and (prev.get("quote_id") or prev.get("amendment_count")):
+    # with an amendment, which records who, when and why. A value typed straight in skipped all of that. An order with
+    # no lines of its own (a section-based quotation converts that way) can't be amended, so its value stays editable.
+    if existing is not None and (prev.get("quote_id") or prev.get("amendment_count")) and prev.get("line_items"):
         for f in ("value", "tax_total"):
             if f in doc and lc.money(doc[f]) != lc.money(prev.get(f)):
                 raise HTTPException(status_code=409, detail=(

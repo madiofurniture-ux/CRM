@@ -53,8 +53,9 @@ special access **Amend sales orders** (`amend_sales`). Whoever has **Convert quo
 - Someone else amended the order while you were working (reload and try again).
 
 An edit form can't change a converted (or amended) order's lines, its value or the GST in it (`value`, `tax_total`) any more:
-`normalize_sale` returns 409 and points to Amend order, for administrators too. An order typed in by hand (no quotation)
-keeps its editable value.
+`normalize_sale` returns 409 and points to Amend order, for administrators too. An order typed in by hand (no quotation),
+or one with no lines of its own (nothing to amend), keeps its editable value. The order's link to its quotation
+(`quote_id`) can't be changed or cleared by an edit either, since clearing it would lift these locks.
 
 ## API
 
