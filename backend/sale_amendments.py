@@ -48,13 +48,13 @@ def line_key(line: dict, idx: int, sale_id: str) -> str:
 
 
 def line_keys(lines: Any) -> list:
-    """What makes two versions of an order's lines the same order: each line's id, name, code, quantity, rate and
-    size. An edit form that sends the lines back unchanged passes; any real change goes through an amendment."""
+    """What makes two versions of an order's lines the same order: each line's id, name, code, quantity, rate, unit
+    and size. An edit form that sends the lines back unchanged passes; any real change goes through an amendment."""
     out = []
     for ln in lines if isinstance(lines, list) else []:
         if isinstance(ln, dict):
             out.append((_text(ln.get("id")), _text(ln.get("description")), _text(ln.get("sku")), _num(ln.get("qty")),
-                        _num(ln.get("rate")), _num(ln.get("w")), _num(ln.get("h"))))
+                        _num(ln.get("rate")), _text(ln.get("unit")), _num(ln.get("w")), _num(ln.get("h"))))
     return out
 
 

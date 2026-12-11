@@ -132,6 +132,7 @@ def test_problems_name_delivered_quantities_and_money_received():
 def test_line_keys_ignore_what_the_form_resends_unchanged():
     assert amx.line_keys([dict(l) for l in LINES]) == amx.line_keys(LINES)
     assert amx.line_keys([{**LINES[0], "qty": 3}, LINES[1]]) != amx.line_keys(LINES)
+    assert amx.line_keys([{**LINES[0], "unit": "Set"}, LINES[1]]) != amx.line_keys(LINES)
 
 
 # ---------------------------------------------------------------- the routes
