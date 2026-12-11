@@ -1600,6 +1600,26 @@ async def _stamp_owner_id(collection: str, doc: dict, user: dict, existing: dict
             record_owners.stamp(collection, doc, await _company_people(user), user, existing)
 
 
+async def _lean_list_rows(collection: str, scoped: dict, stages: list, limit: int = 3000) -> list:
+    """A lean list's rows in list order, sorted on the sort fields alone.
+
+    The database sorts in at most 32 MB of memory. Sorting the lean rows themselves (a stock list keeps every item's
+    gallery thumbnail) went past that once the stock list grew, the read failed, and the fallback read every item's
+    full-size pictures into the 512 MB server, which then ran out of memory and restarted. So the order is worked out
+    from the id and the sort fields only, and the lean rows are read for those rows and put in that order."""
+    order = lc.list_order(collection)
+    keep = {"_id": 1, **{field: 1 for field, _ in order}}
+    keys = [r["_id"] for r in await db[collection].aggregate(
+        [{"$match": scoped}, {"$project": keep}, {"$sort": dict(order)}, {"$limit": limit}]).to_list(limit)]
+    if not keys:
+        return []
+    rows = await db[collection].aggregate(
+        [{"$match": {"$and": [scoped, {"_id": {"$in": keys}}]}}, {"$addFields": {"_lean_key": "$_id"}}, *stages]
+    ).to_list(limit)
+    by_key = {r.pop("_lean_key", None): r for r in rows}
+    return [by_key[k] for k in keys if k in by_key]
+
+
 def make_crud(router: APIRouter, base: str, collection: str, create_model, out_model,
               after_write=None, module: str = None, owner_field: str = None, on_create=None,
               normalize=None, redact=None, mask=None, personal: bool = False,
@@ -1725,9 +1745,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             # leave it (a stock list used to read every item's full-size pictures only to throw them away).
             stages, row_fn = lean_list
             try:
-                items = [row_fn(r) for r in await db[collection].aggregate(
-                    [{"$match": tenancy.scope(q, collection, user)}, *stages,
-                     {"$sort": dict(lc.list_order(collection))}, {"$limit": 3000}]).to_list(3000)]
+                items = [row_fn(r) for r in await _lean_list_rows(collection, tenancy.scope(q, collection, user), stages)]
             except PyMongoError:
                 # Never let the faster read be the reason a list does not open: read the full rows as before.
                 logger.warning("lean list of %s failed; reading full rows", collection, exc_info=True)
