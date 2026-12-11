@@ -116,3 +116,51 @@ second CRM no screen or report reads. It is no longer mounted unless `CANONICAL_
 leave, attendance), wallets and budget stay. The tenant-isolation script checks the retired routes answer 404.
 
 Tests: `backend/tests/test_data_model_fixes_5_10.py`. What comes next: `docs/END_TO_END_DATA_MODEL.md`.
+
+## Opportunities: one deal per lead and division
+
+Next phase, item 1 (`docs/END_TO_END_DATA_MODEL.md`). Salesforce's Opportunity: a lead is one enquiry, and each division
+it wants is one deal. A walk-in who wants Furniture and Madio Architectural Plasters is one lead with two opportunities.
+
+- **Collection** `opportunities` (tenant collection): `lead_id`, `division` (as the quotation spells it) and
+  `division_key` (`lc.deal_division`: trimmed, lower case), `deal_key` (`lc.deal_key`: `lead_id|division_key`),
+  `customer_id`, `project_id`, `name`, and the fields the deal owns: `status` (Open / Won / Lost), `stage`, `value`,
+  `probability`, `owner` + `owner_id`, `expected_close`, `closed_at`, `lost_reason`, `won_quote_id`, plus
+  `primary_quote_id` + `primary_quote_no`, `quote_ids`,
+  `quote_count`, `open_quotes`. Unique `(tenant_id, lead_id, division_key)` (`INTEGRITY_INDEXES`). Quotations carry
+  `opportunity_id` (server-owned: not in the models, a client can't set it).
+- **The opportunity owns the deal; its quotations keep it in step.** `opportunities.plan_lead` (pure) works the lead's
+  deals out from its quotations, and `server._sync_lead_opportunities` writes them. A deal shows its primary
+  quotation's stage, value and owner: the won one, else the deal's primary open one (`is_primary`, else the newest).
+  - Won: a quotation of that deal is won. A lead won in Furniture keeps its D&W deal open.
+  - Lost: the lead is lost, or nothing is open and a quotation was lost.
+  - Won as well when the lead itself is won and no quotation says in which division (the same rule as
+    `lc.closed_deals`).
+  - `expected_close` is the primary offer's `valid_until`; `closed_at` is the win or loss day (IST dates).
+    `won_quote_id` is the won quotation, empty when the lead itself was marked won.
+- **When it re-syncs:** every quotation save (`_quote_after_write`), line change (`_refresh_quote_totals` when the total
+  moves), Save total, Make primary, Revise, Approve, Convert to sale, lead → quotation, D&W survey → quotation,
+  quotation delete and Recycle Bin restore, and every lead save (won / lost / reopened). A quotation moved to another
+  lead leaves its old deal, and a deal left with no quotation is removed. A failed sync never fails the save; the
+  backfill repairs it.
+- **Pipelines read opportunities:** `lc.one_per_lead(open_quotes, closed, opportunities)`. A Won / Lost opportunity
+  closes its deal, and an open one counts its `primary_quote_id`. A deal with no opportunity yet, or whose primary the
+  caller can't see, is worked out from its quotations as before. Used by the sales dashboard
+  (`sales_dashboard.build`) and the Sales Tracker (`analytics.division_tracker`). `primary_division` / `is_primary`
+  still choose the primary; nothing on the quotation screens changed.
+  - The sales dashboard's quotations now carry `lead_id` and `is_primary`. Before this they were read without them, so
+    every option of a lead was counted in the open pipeline.
+- **Lead page:** an Opportunities card, one row per division with stage, value and the primary quotation
+  (`components/record/OpportunitiesCard.jsx`).
+- **Read:** `GET /opportunities` (`?status=&division=&lead_id=`) and `GET /opportunities/{id}` (with its quotations).
+  Both need the Quotations view grant, and own / team scope goes by `owner` with the Role's divisions. There are no
+  create, edit or delete routes: a deal follows its quotations. A lead with an opportunity is not deleted
+  (`_lead_delete_guard`). These are not the retired canonical `/api/v1/opportunities` (`crm_opportunities`, unmounted).
+- **Indexes:** `quotes.opportunity_id`, `opportunities.customer_id` and `opportunities.deal_key` in `EXTRA_INDEXES`.
+- **Backfill (admin):** `GET /admin/opportunities/backfill` is a dry run that writes nothing. It shows the leads and deals, what
+  would be created / updated / removed / unchanged, quotations to link, quotations with no lead (Data check →
+  Quotations with no lead puts them on one first) and a sample. `POST /admin/opportunities/backfill` runs the sync for every lead
+  that has quotations or opportunities, one company at a time (`_OPPORTUNITY_LOCKS`), and is audited. Running it again
+  writes nothing.
+
+Tests: `backend/tests/test_opportunities.py`.

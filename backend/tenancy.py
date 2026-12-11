@@ -101,6 +101,9 @@ TENANT_COLLECTIONS = {
     "goods_receipts",
     # Warranties (docs/DATA_MODEL_FIXES.md fix 9): one stored record per completed project, terms per division.
     "warranties",
+    # Opportunities (docs/DATA_MODEL_FIXES.md "Opportunities"): one deal per lead and division, owning stage / value /
+    # owner / close date; quotations carry opportunity_id.
+    "opportunities",
     # Hybrid fulfilment (docs/HYBRID_FULFILMENT.md): order lines with their fulfilment status, the "raise vendor POs"
     # outbox, vendor purchase bills recorded at goods receipt, and vendor payments against a PO.
     "sales_order_items", "fulfilment_outbox", "vendor_bills", "vendor_payments",

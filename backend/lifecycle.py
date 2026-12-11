@@ -828,13 +828,28 @@ def closed_deals(leads: Iterable[dict], won_quotes: Iterable[dict], won_stages=(
     return sorted(out)
 
 
-def one_per_lead(open_quotes: Iterable[dict], closed_leads: Iterable[str] = ()) -> list:
+def one_per_lead(open_quotes: Iterable[dict], closed_leads: Iterable[str] = (),
+                 opportunities: Optional[Iterable[dict]] = None) -> list:
     """Of the OPEN quotations given, the ones the pipeline counts: each deal's (lead + division) primary quotation (its
     alternatives and older options left out), none for a deal already closed (`closed_leads`: lead ids and / or deal
-    keys, see `closed_deals`), and every quotation with no lead. Keeps the order."""
+    keys, see `closed_deals`), and every quotation with no lead. Keeps the order.
+
+    `opportunities` (docs/DATA_MODEL_FIXES.md "Opportunities"): when given, a deal's opportunity decides: a Won / Lost
+    one is closed, an open one counts its `primary_quote_id` (when that quotation is among those given). A deal with no
+    opportunity yet (saved before the backfill) is worked out from its quotations as before."""
     rows = list(open_quotes or ())
     closed = {str(x) for x in closed_leads or () if x}
     primary = primary_quote_ids(rows)
+    if opportunities is not None:
+        ids = {q.get("id") for q in rows}
+        for o in opportunities:
+            key = str(o.get("deal_key") or "")
+            if not key:
+                continue
+            if o.get("status") in ("Won", "Lost"):
+                closed.add(key)
+            elif o.get("primary_quote_id") in ids:
+                primary[key] = o["primary_quote_id"]
     return [q for q in rows if not q.get("lead_id")
             or (not deal_closed(q, closed) and primary.get(deal_key(q)) == q.get("id"))]
 
@@ -1041,6 +1056,7 @@ LIST_ORDER = {
     "leads": [("date", -1), ("lead_id", -1)],
     "calls": [("date", -1)],
     "quotes": [("date", -1), ("quote_no", -1)],
+    "opportunities": [("expected_close", -1), ("updated_at", -1)],
     "sales": [("date", -1), ("sale_no", -1)],
     "credit_notes": [("date", -1), ("credit_note_no", -1)],
     "recycle_bin": [("deleted_at", -1)],
