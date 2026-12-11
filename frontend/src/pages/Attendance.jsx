@@ -496,7 +496,7 @@ export default function Attendance() {
                     className={`hover:bg-[var(--color-surface-muted)]/50 transition ${isException(r) ? "cursor-pointer focus-visible:bg-[var(--color-surface-muted)]" : ""}`}
                     data-testid={`attendance-row-${r.id}`}>
                     <td className="px-4 py-3 font-semibold text-[var(--color-text)]">{r.name}</td>
-                    <td className="px-4 py-3 font-mono text-xs text-[var(--color-text-muted)]">{r.date}</td>
+                    <td className="px-4 py-3 text-xs text-[var(--color-text-muted)] whitespace-nowrap">{fmtDate(r.date)}</td>
                     <td className="px-4 py-3 font-mono text-xs">
                       {r.check_in_at ? istTime(r.check_in_at) : "-"}
                     </td>

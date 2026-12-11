@@ -713,3 +713,117 @@ body {
 @media (pointer: coarse) {
   .touch-target { min-height: 44px; }
 }
+
+/* ── Device baseline (docs/UI_BASELINE.md) ──────────────────────────────────────────────────────────────────────
+   One layout for phones, tablets and computers, in the spirit of Salesforce Lightning and Dynamics 365:
+   phone = card lists, bottom menu, bottom sheets, thumb-reach "New"; tablet = the desktop layout with touch-sized
+   controls; computer = dense tables and the full tab row. Input type is read from the pointer, not the width, so a
+   touch laptop gets touch-sized controls and an iPad with a trackpad keeps the compact ones. */
+
+/* Phones with a notch or home bar: content never sits under them. */
+.lx-header { padding-top: env(safe-area-inset-top, 0px); }
+body { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
+
+/* Numbers in lists line up (amounts, quantities, dates); a phone number never breaks over lines, and on a tablet
+   the record's name column keeps room for a name. */
+main td, main th { font-variant-numeric: tabular-nums; }
+main table td a[href^="tel:"] { white-space: nowrap; }
+@media (min-width: 640px) and (max-width: 1279px) { main table.rt-stack td[data-title] { min-width: 9.5rem; } }
+
+/* Touch screens: controls are big enough for a finger, and typing never zooms the page (iOS zooms any field
+   under 16px). */
+@media (pointer: coarse) {
+  input:not([type=checkbox]):not([type=radio]):not([type=range]), select, textarea { font-size: 16px !important; }
+  .lx-btn { height: 40px; padding: 0 14px; }
+  .lx-icon-btn { width: 44px; height: 44px; }
+  .lx-tab { min-height: 44px; }
+  main table td button, main table td a[href]:has(> svg:only-child) {
+    min-width: 40px; min-height: 40px; display: inline-flex; align-items: center; justify-content: center;
+  }
+}
+
+/* Tab strips that do not fit scroll sideways with a soft edge, instead of being cut off. */
+[data-testid^="section-tabs-"], .rec-tabs, [role="tablist"] {
+  scrollbar-width: none; -webkit-overflow-scrolling: touch; scroll-snap-type: x proximity;
+}
+[data-testid^="section-tabs-"]::-webkit-scrollbar, .rec-tabs::-webkit-scrollbar, [role="tablist"]::-webkit-scrollbar { display: none; }
+[data-testid^="section-tabs-"] > *, .rec-tabs > *, [role="tablist"] > * { scroll-snap-align: start; }
+@media (max-width: 1023px) {
+  [data-testid^="section-tabs-"] {
+    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
+            mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
+  }
+}
+
+/* Phone (under 640px). */
+@media (max-width: 639px) {
+  /* Page header: title on its own line, the page's actions on one line that scrolls, "New" moves to the thumb. */
+  .lx-page-header { margin: 8px 8px 0; padding: 10px 12px; gap: 8px; border-radius: 8px; }
+  .lx-page-header > .lx-page-actions {
+    flex: 1 0 100%; flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; scrollbar-width: none;
+    margin: 0 -12px; padding: 2px 12px;
+  }
+  .lx-page-header > .lx-page-actions::-webkit-scrollbar { display: none; }
+  .lx-page-header > .lx-page-actions > * { flex-shrink: 0; }
+  /* Record pages: the actions on one line that scrolls (Salesforce mobile's action bar), not three wrapped rows. */
+  .rec-actions {
+    flex: 1 0 100%; flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .rec-actions::-webkit-scrollbar { display: none; }
+  .rec-actions > * { flex-shrink: 0; }
+  .lx-fab {
+    position: fixed; z-index: 45; right: max(16px, env(safe-area-inset-right, 0px));
+    bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+    height: 52px; padding: 0 20px; border-radius: 26px; font-size: 15px;
+    box-shadow: 0 6px 16px rgba(1, 68, 134, 0.28), 0 2px 4px rgba(24, 24, 24, 0.12);
+  }
+
+  /* Pop-up forms open as a bottom sheet the full width of the phone, the native pattern on iOS and Android. */
+  .fixed.inset-0.flex.items-center.justify-center { align-items: flex-end; padding: 0 !important; }
+  .fixed.inset-0.flex.items-center.justify-center > :first-child {
+    width: 100%; max-width: none; max-height: 92dvh; border-radius: 16px 16px 0 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  /* Lists: each row is a card (lib/responsiveTables.js labels the cells). */
+  main table.rt-stack, main table.rt-stack tbody { display: block; width: 100%; min-width: 0 !important; }
+  main table.rt-stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  main table.rt-stack tbody tr {
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; padding: 12px 14px; margin: 0 0 8px;
+    background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 10px;
+  }
+  main table.rt-stack tbody tr:hover td { background: transparent; }
+  main table.rt-stack tbody td {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+    padding: 3px 0 !important; border: 0 !important; text-align: right; min-width: 0; white-space: normal;
+  }
+  main table.rt-stack tbody td::before {
+    content: attr(data-label); flex-shrink: 0; max-width: 45%; text-align: left;
+    font-size: 12px; color: var(--color-text-muted); font-weight: 500;
+    font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, sans-serif; letter-spacing: 0;
+  }
+  main table.rt-stack tbody td[data-title] {
+    order: -2; display: block; text-align: left; font-size: 15px; font-weight: 600; padding-bottom: 6px !important;
+  }
+  main table.rt-stack tbody td[data-title]::before,
+  main table.rt-stack tbody td[data-label=""]::before,
+  main table.rt-stack tbody td[data-full-row]::before { content: none; }
+  main table.rt-stack tbody td[data-label=""] { justify-content: flex-start; text-align: left; }
+  main table.rt-stack tbody td:empty { display: none; }
+  main table.rt-stack tbody td[data-full-row] { display: block; text-align: center; }
+  main table.rt-stack tbody td[data-actions] {
+    order: 99; justify-content: flex-end; flex-wrap: wrap; gap: 4px;
+    margin-top: 6px; padding-top: 8px !important; border-top: 1px solid var(--color-border) !important;
+  }
+  main table.rt-stack tbody td[data-actions]::before { content: none; }
+  main table.rt-stack tbody td[data-actions] > div { justify-content: flex-end; flex-wrap: wrap; }
+  /* The scroll box a page puts round its table is no longer needed, nor its card frame. */
+  main .overflow-x-auto:has(> table.rt-stack) { overflow: visible; }
+  main :has(> .overflow-x-auto > table.rt-stack), main :has(> table.rt-stack) { border-color: transparent; background: transparent; box-shadow: none; }
+  main table.rt-stack tfoot { display: block; }
+}
+/* Room for the bottom menu (shown under 1024px, MobileTabBar). */
+@media (max-width: 1023px) {
+  .has-mobile-tabbar main { padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
+}

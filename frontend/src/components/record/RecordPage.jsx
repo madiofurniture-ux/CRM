@@ -83,7 +83,7 @@ export default function RecordPage({
             )}
             {subtitle && !loading && <div className="text-xs text-[var(--color-text-muted)] mt-0.5">{subtitle}</div>}
           </div>
-          <div className="flex items-center gap-2 flex-wrap justify-end" data-testid={`${testid}-actions`}>
+          <div className="rec-actions flex items-center gap-2 flex-wrap justify-end" data-testid={`${testid}-actions`}>
             {!loading && actions}
             <HelpButton />
           </div>

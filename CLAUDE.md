@@ -587,6 +587,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`permissions.SPECIAL_ACCESS` on Roles / sets: view_cost, view_supplier_names, view_project_money, run_payroll, manage_attendance, convert_quotes (Convert to sale; given to the "Sales Manager" Role once at start-up);
   read via `perm.has_special(user, key)`, the signed-in user carries `special_access`). One module list: `frontend/src/lib/access.js`
   = `server.ROLE_MODULES`. Setup strip `AccessTabs` (Users · Roles & permission sets · Teams). A permission set is never anyone's Role.
+- UI baseline (`docs/UI_BASELINE.md`): Salesforce Lightning layout on every device. Phone = card lists (`lib/responsiveTables.js`; `data-no-stack` opts out),
+  bottom menu, bottom-sheet forms, floating "New"; touch sizes by `pointer: coarse`; dates via `fmtDate`; page headers via `Topbar`, records via `RecordPage`.
 - Role ticks are honoured (`docs/ROLE_ACCESS.md` "Role ticks the server honours"): quotes approve = discount approval (never your own quote),
   projects delete = delete a project; screens hide write buttons via `canDo(module, action)` using the same module as the server guard.
 - Sales access (`docs/ROLE_ACCESS.md`): the sales Roles (Sales Executive / Associate / Manager / Salesperson / Sales Manager) can be opened so the
