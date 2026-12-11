@@ -559,6 +559,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Timeline events (next phase 7): `timeline_events` (`timeline.py`) store each lead / quotation / project timeline item
   (unique tenant+entity+entity_id+source_key); `_sync_timeline` writes them (note route, calls / tasks after-write, on
   open, admin `GET|POST /admin/timeline-events/backfill`); `GET /activity/{entity}/{id}` reads them with the same grants.
+  Schema validators (next phase 8): `validators.py` `RULES` → `$jsonSchema` (moderate, error) on 12 collections, put on at
+  start-up by `ensure_validators` only where no stored row fails (`failing_filter`), else held back and listed on Data check
+  (`GET /admin/validators`, `POST /admin/validators/check`). A new field rule there needs every writer to set it.
 - Every quotation belongs to a lead (`docs/QUOTE_LEADS.md`, Salesforce Quote → Opportunity): a quotation saved without `lead_id` joins its
   project's lead or the customer's open lead in its division, else one is made from it (`_quote_parent_lead` in `_link` on create,
   `quote_lead.py`; origin `quotation`); older ones by the admin run Data check → Quotations with no lead (`/admin/quote-leads`, undo, `quote_lead_runs`).

@@ -347,3 +347,48 @@ Next phase, item 7. A record's timeline is stored as rows. It is no longer only 
   needs to sync first; `visit` rows from site visits; customer and ticket timelines.
 
 Tests: `backend/tests/test_timeline_events.py`.
+
+## Schema validators: the database checks a record's shape
+
+Next phase, item 8. MongoDB `$jsonSchema` validators (validationLevel **moderate**, validationAction **error**) on
+twelve collections:
+
+- customers, leads, quotes, sales, projects, payments, invoices;
+- warranties, opportunities, payment_allocations, assets, site_visits.
+
+**One rule list** (`backend/validators.py` `RULES`) gives three things that can't drift apart:
+
+- the schema (`schema`, `command`);
+- a plain query for stored rows the schema would refuse (`failing_filter`);
+- the same check in Python (`problems`).
+
+A test proves the query and the Python check agree.
+
+| Collections | Rules |
+|---|---|
+| All twelve | `tenant_id` must be non-blank text. |
+| Warranties, opportunities, payment allocations, assets, site visits (the next phase's own) | `division` must be text. The parent must be non-blank text: `project_id`, `lead_id`, `payment_id`. |
+| Site visits | `project_id` and `lead_id` may be missing or null, otherwise text (a visit hangs on a project or a lead). |
+| Customers, leads, quotes, sales, projects, payments, invoices (the older core collections) | `division` and parent ids may be missing or null, otherwise text. They aren't required: invoices have no division field yet, and the Recycle Bin and contact-dedupe undo put older records back as they were. A full-suite run with every write checked showed exactly those paths would break. |
+
+**Start-up** (`ensure_validators`, next to `ensure_integrity_indexes`):
+
+- For each collection it counts the stored rows that would fail, across every company. It reads only a count, because
+  a validator covers the whole collection.
+- If any row would fail, the validator is **held back** (state `skipped`), never forced.
+- Otherwise it is put on with `collMod`, or the collection is made with the validator when it doesn't exist yet.
+- A database that refuses validators is reported as `error`, and start-up carries on.
+
+**Admin → Data check → Record shape rules:**
+
+- `GET /admin/validators` shows each collection's rules, state and reason. It also lists **this company's** failing
+  rows: their count, the first 20 ids, and what is wrong with each.
+- Only the platform owner sees the count across all companies. Another company's ids are never listed.
+- `POST /admin/validators/check` runs the start-up step again after the rows are fixed. It's audited.
+
+**Follow-ups:**
+
+- Give invoices a `division` (from their order).
+- Require `division` on the core collections once their stored rows pass and the restore paths fill it.
+
+Tests: `backend/tests/test_schema_validators.py`, plus the Data check panel test.

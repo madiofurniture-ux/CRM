@@ -74,6 +74,7 @@ import assets as assetlib
 import site_visits as sv
 import finishes as fin
 import timeline as tl
+import validators as schema_rules
 import dashboard_charts as dash_charts
 import dashboard_scorecard as dash_score
 import tenant_cache
@@ -33823,6 +33824,77 @@ async def admin_integrity_check(user: dict = Depends(require_admin)):
     return {"result": result, **(await admin_integrity(user))}
 
 
+# ── Schema validators (next phase 8, docs/DATA_MODEL_FIXES.md "Schema validators"): the database refuses a write that
+# drops tenant_id, division (where required) or a parent id, or stores one as something other than text. Put on at
+# start-up next to the unique indexes, only on a collection whose stored rows all pass (validationLevel moderate);
+# a collection held back is reported on Admin → Data check with this company's rows to fix.
+_VALIDATOR_STATUS: dict = {}
+
+
+async def ensure_validators() -> dict:
+    """Put each validator on, or hold it back; {collection: {state, failing, reason}}. Never stops start-up."""
+    out = {}
+    for coll in schema_rules.collections():
+        try:
+            # A count only, across every company, because a validator covers the whole collection.
+            failing = await db[coll].count_documents(schema_rules.failing_filter(coll))
+        except Exception as e:
+            out[coll] = {"state": "error", "failing": None, "reason": str(e)[:300]}
+            continue
+        if failing:
+            out[coll] = {"state": "skipped", "failing": failing,
+                         "reason": f"{failing} stored row(s) would fail; fix them, then Check again"}
+            continue
+        try:
+            await _apply_validator(coll)
+            out[coll] = {"state": "applied", "failing": 0, "reason": ""}
+        except Exception as e:             # a database (or the test fake) that can't take validators
+            out[coll] = {"state": "error", "failing": 0, "reason": str(e)[:300]}
+            logger.warning("Validator on %s not applied: %s", coll, e)
+    _VALIDATOR_STATUS.clear()
+    _VALIDATOR_STATUS.update(out)
+    return out
+
+
+async def _apply_validator(coll: str) -> None:
+    try:
+        await db.command(schema_rules.command(coll))
+    except Exception as e:
+        if getattr(e, "code", None) != 26:     # NamespaceNotFound: the collection doesn't exist yet
+            raise
+        await db.create_collection(coll, validator={"$jsonSchema": schema_rules.schema(coll)},
+                                   validationLevel=schema_rules.LEVEL, validationAction=schema_rules.ACTION)
+
+
+@api.get("/admin/validators")
+async def admin_validators(user: dict = Depends(require_admin)):
+    """Each collection's rule, whether the database enforces it, and this company's rows that would fail it."""
+    owner = user.get("role") == "admin" and tenancy.tenant_of(user) == DEFAULT_TENANT
+    rows = []
+    for coll in schema_rules.collections():
+        bad = await db[coll].find(tenancy.scope(schema_rules.failing_filter(coll), coll, user),
+                                  {"_id": 0, "id": 1, **{f: 1 for f in schema_rules.RULES[coll]}}).to_list(20)
+        mine = await db[coll].count_documents(tenancy.scope(schema_rules.failing_filter(coll), coll, user))
+        status = _VALIDATOR_STATUS.get(coll) or {"state": "not checked", "failing": None, "reason": ""}
+        row = {"collection": coll, "rules": schema_rules.RULES[coll], "state": status["state"],
+               "reason": status["reason"] if owner or status["state"] != "skipped" else
+               ("held back by stored rows" + ("" if mine else " in other companies")),
+               "failing_here": mine,
+               "examples": [{"id": d.get("id") or "", "problems": schema_rules.problems(coll, d)} for d in bad]}
+        if owner:
+            row["failing_all"] = status.get("failing")
+        rows.append(row)
+    return {"level": schema_rules.LEVEL, "action": schema_rules.ACTION, "collections": rows}
+
+
+@api.post("/admin/validators/check")
+async def admin_validators_check(user: dict = Depends(require_admin)):
+    """Check again: put on every validator whose collection now passes."""
+    result = await ensure_validators()
+    await _audit("validators.checked", user, ", ".join(f"{k}: {v['state']}" for k, v in result.items()))
+    return await admin_validators(user)
+
+
 app.include_router(api)
 # Fix 10 (docs/DATA_MODEL_FIXES.md): the canonical /api/v1 CRM (crm_leads, crm_opportunities, crm_accounts …) is a second
 # model no screen, report or conversion reads; a script that found it would make records nobody sees. It stays in the
@@ -34044,6 +34116,12 @@ async def startup():
         await ensure_integrity_indexes()
     except Exception as e:
         logger.warning(f"Lead-to-Cash unique indexes not checked: {e}")
+
+    # Schema validators (docs/DATA_MODEL_FIXES.md "Schema validators"): held back, not forced, where stored rows fail.
+    try:
+        await ensure_validators()
+    except Exception as e:
+        logger.warning(f"Schema validators not checked: {e}")
 
     # Non-unique lookups behind /customers/search and /search — regex-prefix
     # queries can use these; phone/SKU/vendor_code are the ones people type

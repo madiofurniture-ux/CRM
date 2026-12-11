@@ -70,6 +70,7 @@ export default function DataCheck() {
             <QuoteLeadsTool />
             <SplitReceiptsTool />
             <IntegrityTool />
+            <ValidatorsTool />
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               <Stat label="Leads with a customer card" value={`${s.leads.with_customer} / ${s.leads.total}`}
                 sub={[s.leads.linkable_now ? `${s.leads.linkable_now} can be linked now` : "all linkable ones are linked",
@@ -470,6 +471,83 @@ function IntegrityTool() {
             </table>
           </div>
           <button type="button" className="btn-ghost text-sm" onClick={() => setRules(null)}>Close</button>
+        </>
+      )}
+    </section>
+  );
+}
+
+const VALIDATOR_NAMES = { ...OBJECT_NAMES, customers: "Customers", warranties: "Warranties", opportunities: "Opportunities",
+  payment_allocations: "Payment allocations", assets: "Installed assets", site_visits: "Site visits" };
+const FIELD_RULE = { id: "required", text: "required (blank allowed)", "id?": "text when filled", "text?": "text when filled" };
+
+/** Shape rules (GET /admin/validators): the database refuses a record that loses its company, division or parent link.
+ *  A rule waits while stored records would fail it; this company's ones are listed to fix, then Check again. */
+function ValidatorsTool() {
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const call = async (fn) => {
+    setBusy(true);
+    try { await fn(); }
+    catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't check"); }
+    finally { setBusy(false); }
+  };
+  const look = () => call(async () => setData((await api.get("/admin/validators", { skipCache: true })).data));
+  const recheck = () => call(async () => {
+    const { data: res } = await api.post("/admin/validators/check", {}, { timeout: 300000 });
+    setData(res);
+    const off = (res.collections || []).filter((c) => c.state !== "applied").length;
+    toast.success(off ? `${off} still waiting` : "Every shape rule is on");
+  });
+  const rows = data?.collections || [];
+  const on = rows.filter((c) => c.state === "applied").length;
+  return (
+    <section className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-4 text-sm space-y-2" data-testid="validators-tool">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="font-heading font-semibold text-sm">Record shape rules</h2>
+          <p className="text-xs text-[var(--ink-3)]">The database refuses a record saved without its company, its division or the record it belongs to (an opportunity without its lead, an asset without its project). A rule switches on only when no stored record would break it.</p>
+        </div>
+        {!data && <button type="button" className="btn-ghost text-sm" onClick={look} disabled={busy} data-testid="validators-look">{busy ? "Checking…" : "Check"}</button>}
+        {data && <button type="button" className="btn-ghost text-sm" onClick={recheck} disabled={busy} data-testid="validators-recheck">{busy ? "Checking…" : "Check again"}</button>}
+      </div>
+      {data && (
+        <>
+          <p data-testid="validators-summary">
+            {on === rows.length ? <>All {rows.length} rules are on.</>
+              : <><b>{on}</b> of {rows.length} rules are on. Fix the records listed below, then press Check again.</>}
+          </p>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead><tr className="text-left text-[var(--ink-3)]"><th className="py-1 pr-2">Object</th><th className="pr-2">Fields</th><th className="pr-2">Status</th><th>Records to fix</th></tr></thead>
+              <tbody>
+                {rows.map((c) => (
+                  <tr key={c.collection} className="border-t border-[var(--border)] align-top" data-testid={`validator-${c.collection}`}>
+                    <td className="py-1 pr-2 whitespace-nowrap">{VALIDATOR_NAMES[c.collection] || c.collection}</td>
+                    <td className="pr-2">{Object.entries(c.rules || {}).map(([f, k]) => `${f}: ${FIELD_RULE[k] || k}`).join(" · ")}</td>
+                    <td className="pr-2 whitespace-nowrap">{c.state === "applied"
+                      ? <span className="tone-pill--won px-1.5 py-0.5 rounded">On</span>
+                      : <span className="tone-pill--closing px-1.5 py-0.5 rounded" title={c.reason}>{c.state === "skipped" ? "Waiting" : c.state === "error" ? "Not available" : "Not checked"}</span>}</td>
+                    <td>
+                      {!c.failing_here ? <span className="text-[var(--ink-3)]">None</span> : (
+                        <ul className="space-y-1">
+                          <li>{c.failing_here} record{c.failing_here === 1 ? "" : "s"}{c.failing_here > c.examples.length ? `, first ${c.examples.length}` : ""}:</li>
+                          {c.examples.map((e) => (
+                            <li key={e.id || e.problems.join()}>
+                              {RECORD_PAGES[c.collection] && e.id
+                                ? <a href={`${RECORD_PAGES[c.collection]}${e.id}`} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline">{e.id}</a>
+                                : <b>{e.id || "no id"}</b>}: {e.problems.join(", ")}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <button type="button" className="btn-ghost text-sm" onClick={() => setData(null)}>Close</button>
         </>
       )}
     </section>
