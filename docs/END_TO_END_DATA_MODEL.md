@@ -53,8 +53,10 @@ erDiagram
     INVOICE ||--o{ PAYMENT_ALLOCATION : "paid by"
     PAYMENT ||--o{ PAYMENT_ALLOCATION : "split over"
     SALES_ORDER ||--o| PROJECT : executes
-    PROJECT ||--o{ SITE_VISIT : "future"
-    SITE_VISIT ||--o{ MEASUREMENT : "future"
+    PROJECT ||--o{ SITE_VISIT : "work orders"
+    SERVICE_TICKET ||--o{ SITE_VISIT : "service visit"
+    SITE_VISIT ||--o{ DW_SURVEY : "survey visit"
+    SITE_VISIT ||--o{ MEASUREMENT : measures
     PROJECT ||--o{ SAMPLE_APPROVAL : "MAP finish (future)"
     PROJECT ||--o| WARRANTY : "on completion"
     PROJECT ||--o{ ASSET : installed
@@ -64,7 +66,7 @@ erDiagram
     ASSET ||--o{ SERVICE_TICKET : "about"
 ```
 
-## Future phase (items 1–3 built, the rest not yet)
+## Future phase (items 1–4 built, the rest not yet)
 
 1. ~~**Opportunity per division**~~ — **built**: `opportunities`, one per (lead, division), owning stage, value, owner
    and close date; quotations carry `opportunity_id`; pipelines read it (`docs/DATA_MODEL_FIXES.md` "Opportunities").
@@ -73,8 +75,9 @@ erDiagram
    (`docs/DATA_MODEL_FIXES.md` "Payment allocations").
 3. ~~**Asset**~~ — **built**: `assets`, one per installed order-line unit (window, piece, Madio Architectural Plasters
    area), written on Installation / Application; tickets carry `asset_id` (`docs/DATA_MODEL_FIXES.md` "Assets").
-4. **Site visit / work order** — scheduled visits (survey, install, snag, service) with crew, check-in/out and photos;
-   D&W measurements and MAP applicator jobs become visit children.
+4. ~~**Site visit / work order**~~ — **built**: `site_visits` (survey / measurement / install / application / snag /
+   service, crew, check-in / out, photos) with `measurements`; surveys carry `visit_id`; Madio Architectural Plasters
+   applicator jobs are "application" visits (`docs/DATA_MODEL_FIXES.md` "Site visits").
 5. **Finish selection for MAP** — sample → approval (shade, texture, sheen, area) before order; approved finish on the
    order line.
 6. **One purchasing object** — merge vendor orders into purchase orders.

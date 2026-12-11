@@ -96,7 +96,8 @@ export default function Service() {
   return (
     <>
       <Topbar title="Service & Warranty" subtitle={`${counts.open} open · ${rows.length} total`}
-        onAdd={canRaise ? () => setCreating(true) : undefined} addLabel="New Ticket" />
+        onAdd={canRaise ? () => setCreating(true) : undefined} addLabel="New Ticket"
+        actions={<Link to="/service/visits" className="btn-ghost text-sm" data-testid="service-visits-link">Site visits</Link>} />
       <div className="p-3 sm:p-6" data-testid="service-page">
         <div className="flex gap-2 overflow-x-auto pb-2 mb-3">
           {[["open", `Open (${counts.open})`], ...STATUSES.slice(5).map((s) => [s, `${s} (${counts[s] || 0})`]), ["all", "All"]].map(([k, label]) => (

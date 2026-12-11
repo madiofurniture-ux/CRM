@@ -548,6 +548,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Assets (next phase 3): `assets` (`assets.py`), one per installed order-line unit (MAP: one per area), written when
   Installation / Application is ticked (`_write_project_assets`), stamped with the warranty; tickets carry `asset_id`
   (`AssetPicker`); `GET /projects/{id}/assets` (`AssetsCard`), admin `GET|POST /admin/assets/backfill`.
+  Site visits (next phase 4): `site_visits` (`site_visits.py`, VIS-YYMM-NNN, type survey|measurement|install|application|
+  snag|service, crew user ids, Planned → In progress → Done / Cancelled) + `measurements`; surveys carry `visit_id`;
+  Service → Site visits `/service/visits` (`pages/SiteVisits.jsx`), project `SiteVisitsCard`, ticket
+  `POST /service-tickets/{id}/visits`; admin `GET|POST /admin/site-visits/backfill` (+ `/undo` by run id).
 - Every quotation belongs to a lead (`docs/QUOTE_LEADS.md`, Salesforce Quote → Opportunity): a quotation saved without `lead_id` joins its
   project's lead or the customer's open lead in its division, else one is made from it (`_quote_parent_lead` in `_link` on create,
   `quote_lead.py`; origin `quotation`); older ones by the admin run Data check → Quotations with no lead (`/admin/quote-leads`, undo, `quote_lead_runs`).

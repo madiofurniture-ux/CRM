@@ -238,3 +238,44 @@ Next phase, item 3. Service tickets point at the item they're about, not just th
   - `POST` writes them, dated the day the milestone was ticked. It's audited, and running it again adds nothing.
 
 Tests: `backend/tests/test_assets.py`; frontend `AssetPicker.test.jsx`, `record/AssetsCard.test.jsx`.
+
+## Site visits (work orders) with measurements
+
+Next phase, item 4. A trip to a site is a record, with a crew, a time, a check-in and a check-out.
+
+- **Collection** `site_visits` (tenant collection):
+  - Number: `visit_no` VIS-YYMM-NNN, given out by `_claim_series_no` and unique in `INTEGRITY_INDEXES`.
+  - Links: `project_id`, `lead_id`, `customer_id`, `service_ticket_id`. `division`, `project_no` and `customer`
+    come from the project, else the lead.
+  - `type`: survey | measurement | install | application | snag | service. A Madio Architectural Plasters
+    applicator job is a visit of type "application".
+  - Time and crew: `scheduled_at` (IST "YYYY-MM-DDTHH:MM" or a date), `crew` (user ids, staff of this company only)
+    and `crew_names`.
+  - `status`: Planned → In progress → Done, or Cancelled. Done and Cancelled are final (`site_visits.check_move`).
+  - Also `check_in_at`, `check_out_at` (UTC timestamps), `photos` (document ids), `notes` and `created_by_id`.
+- **Child collection** `measurements`: `visit_id`, `opening_id` (a D&W opening of the visit's project, checked) or
+  `area_name`, `w` / `h` in mm, `sqft` (worked out from the sizes, else as typed), `notes`.
+- **Link, don't replace:** `site_surveys.visit_id` and `dw_surveys.visit_id` point at their visit
+  (`POST /site-visits/{id}/link-survey`, same project only, one visit per survey). D&W openings reach the survey
+  visit through their survey.
+- **Routes:**
+  - `GET /site-visits`: by project, lead, crew (user id), status, type and an IST date window. This is the calendar
+    / list, Service → Site visits `/service/visits` (`pages/SiteVisits.jsx`), with check-in / Done buttons.
+  - `GET /site-visits/{id}`: with its measurements and linked surveys.
+  - `POST`, `PUT`, `POST …/check-in`, `POST …/check-out`, `POST …/measurements`, `DELETE /measurements/{id}`.
+  - `POST /service-tickets/{id}/visits` books a service visit, and the ticket's visit date follows when it had none.
+  - Project page "Site visits" card with "Plan a visit" (`components/visits/SiteVisitsCard.jsx`).
+  - Rides the projects grant; a visit with only a lead rides the leads grant. Project visibility applies.
+- **Guards:**
+  - A visit with measurements or a linked survey isn't deleted (409; cancel it instead). Others go to the Recycle
+    Bin (`_RESTORABLE`).
+  - A project or lead with visits isn't deleted.
+- **Indexes:** project, lead, customer, ticket and crew on visits; visit and opening on measurements; `visit_id` on
+  both survey collections.
+- **Backfill (admin):** `GET /admin/site-visits/backfill` is the dry run: surveys with no visit. `POST` gives each one
+  Done visit dated its survey day (D&W → measurement, else survey; crew name from the surveyor) and links it. The
+  run id is returned and audited. `POST /admin/site-visits/backfill/undo {run_id}` takes the run's visits out again,
+  keeping any that have gained measurements.
+
+Tests: `backend/tests/test_site_visits.py`; frontend `pages/SiteVisits.test.jsx`, `visits/SiteVisitsCard.test.jsx`,
+`lib/siteVisits.test.js`.
