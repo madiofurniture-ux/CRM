@@ -6176,6 +6176,14 @@ async def normalize_sale(doc: dict, existing: dict | None, user: dict) -> None:
         raise HTTPException(status_code=409, detail=(
             "This order's lines came from its quotation. Change them with Amend order on the order's page, "
             "so the change is recorded and the totals, stock and invoice follow."))
+    # The same holds for the order's value and the GST in it: on a converted (or already amended) order they move only
+    # with an amendment, which records who, when and why. A value typed straight in skipped all of that.
+    if existing is not None and (prev.get("quote_id") or prev.get("amendment_count")):
+        for f in ("value", "tax_total"):
+            if f in doc and lc.money(doc[f]) != lc.money(prev.get(f)):
+                raise HTTPException(status_code=409, detail=(
+                    "This order's value came from its quotation. Change it with Amend order on the order's page, "
+                    "so the change is recorded and the balance, stock and invoice follow."))
     doc.pop("delivery_status", None)          # follows the order's delivery challans (server-owned)
     doc.pop("fulfilment_status", None)        # rolled up from the order's lines (docs/HYBRID_FULFILMENT.md)
     is_admin = (user or {}).get("role") == "admin"

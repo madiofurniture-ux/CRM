@@ -52,7 +52,9 @@ special access **Amend sales orders** (`amend_sales`). Whoever has **Convert quo
 - A cancelled order, or one typed in as a total with no lines (change its value with Edit).
 - Someone else amended the order while you were working (reload and try again).
 
-An edit form can't change a converted order's lines any more (`normalize_sale` returns 409 and points to Amend order).
+An edit form can't change a converted (or amended) order's lines, its value or the GST in it (`value`, `tax_total`) any more:
+`normalize_sale` returns 409 and points to Amend order, for administrators too. An order typed in by hand (no quotation)
+keeps its editable value.
 
 ## API
 

@@ -283,6 +283,22 @@ def test_edit_form_cannot_change_a_converted_orders_lines(_db):
     assert doc == {}                                                        # amendment fields are server-owned
 
 
+def test_edit_form_cannot_change_a_converted_orders_value(_db):
+    existing = run(_db.sales.find_one({"id": "S1"}, {"_id": 0}))
+    for user in (REP, ADMIN):                                               # even an administrator amends instead
+        for field in ("value", "tax_total"):
+            doc = {field: lc.money(existing.get(field)) + 1000}
+            with pytest.raises(HTTPException) as e:
+                run(server.normalize_sale(doc, existing, user))
+            assert e.value.status_code == 409 and "Amend order" in e.value.detail
+    doc = {"value": existing.get("value"), "tax_total": existing.get("tax_total"), "remarks": "call first"}
+    run(server.normalize_sale(doc, existing, REP))                         # resent unchanged: fine
+    typed_in = {**existing, "quote_id": "", "amendment_count": 0}           # an order typed in by hand: still editable
+    doc = {"value": lc.money(existing.get("value")) + 1000}
+    run(server.normalize_sale(doc, typed_in, REP))
+    assert doc["value"] == lc.money(existing.get("value")) + 1000
+
+
 def test_a_cancelled_order_cannot_be_amended(_db):
     run(_db.sales.update_one({"id": "S1"}, {"$set": {"stage": "Cancelled"}}))
     with pytest.raises(HTTPException) as e:
