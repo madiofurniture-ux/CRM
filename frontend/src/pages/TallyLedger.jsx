@@ -9,7 +9,7 @@ import TallyPettyPanel from "@/components/finance/TallyPettyPanel";
 import TallyBalancesPanel from "@/components/finance/TallyBalancesPanel";
 import { useAuth } from "@/context/AuthContext";
 import api, { formatApiError } from "@/lib/api";
-import { inrFull, todayIST } from "@/lib/format";
+import { inrFull, fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import {
   ArrowLeftRight, RefreshCw, CheckCircle2, AlertCircle, Loader2,
@@ -234,7 +234,7 @@ export default function TallyLedger() {
               <tbody className="divide-y divide-[var(--border-light)]">
                 {visible.map((r) => (
                   <tr key={r.id} className="hover:bg-[var(--surface-2)]/50 transition">
-                    <td className="px-3 py-2 font-mono text-xs text-[var(--ink-2)]">{r.date}</td>
+                    <td className="px-3 py-2 text-xs text-[var(--ink-2)] whitespace-nowrap">{fmtDate(r.date)}</td>
                     <td className="px-3 py-2">
                       <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${
                         r.type === "IN" ? "bg-emerald-50 text-emerald-700" : "bg-orange-50 text-orange-700"

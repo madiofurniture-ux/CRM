@@ -126,12 +126,13 @@ export default function Topbar({ title, subtitle, onAdd, addLabel = "New", actio
           <h1 className="font-heading text-[18px] sm:text-[20px] font-bold text-[var(--color-text)] leading-tight truncate">{title}</h1>
           {subtitle && <div className="text-xs text-[var(--color-text-muted)] mt-0.5 truncate">{subtitle}</div>}
         </div>
-        <div className="flex items-center gap-2 flex-wrap justify-end">
+        {/* On a phone the actions sit on one scrolling line and "New" floats at thumb height (docs/UI_BASELINE.md). */}
+        <div className="lx-page-actions flex items-center gap-2 flex-wrap justify-end">
           {actions}
           <HelpButton />
           {privacyButton}
           {onAdd && (
-            <button onClick={onAdd} className="lx-btn lx-btn-brand" data-testid="topbar-add-btn">
+            <button onClick={onAdd} className="lx-btn lx-btn-brand lx-fab" data-testid="topbar-add-btn">
               <Plus size={15} strokeWidth={2} /> {addLabel}
             </button>
           )}

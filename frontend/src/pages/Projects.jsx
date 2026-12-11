@@ -267,7 +267,7 @@ export default function Projects() {
         <div className="flex items-center gap-2 mb-6 overflow-x-auto pb-2">
           <button
             onClick={() => setActiveStage("All")}
-            className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition border ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition border ${
               activeStage === "All"
                 ? "bg-[var(--ink)] text-white border-[var(--ink)] shadow-sm"
                 : "bg-white text-[var(--ink-2)] border-[var(--border)] hover:bg-[var(--surface-hover)]"
@@ -285,7 +285,7 @@ export default function Projects() {
               <button
                 key={s.id}
                 onClick={() => setActiveStage(s.id)}
-                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition border ${
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition border ${
                   isActive
                     ? "bg-white text-[var(--ink)] border-[var(--brand)] shadow-sm ring-1 ring-[var(--brand)]"
                     : "bg-white text-[var(--ink-2)] border-[var(--border)] hover:bg-[var(--surface-hover)]"

@@ -11,6 +11,7 @@ import ReminderCenter from "@/components/lightning/ReminderCenter";
 import TeamPanel from "@/components/team/TeamPanel";
 import OrgSwitcher from "@/components/OrgSwitcher";
 import MenuLayoutSwitch from "@/components/MenuLayoutSwitch";
+import MobileTabBar, { showsTabBar } from "@/components/modern/MobileTabBar";
 
 // Same reversible module gating as the sidebar shell (featureFlags.js).
 const ITEM_FLAG = {
@@ -76,7 +77,7 @@ export default function LightningShell({ children }) {
   const initials = (user?.name || "?").split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
 
   return (
-    <div className="min-h-screen flex flex-col bg-[var(--color-bg)]" data-testid="lightning-shell">
+    <div className={`min-h-screen min-h-[100dvh] flex flex-col bg-[var(--color-bg)] ${showsTabBar(pathname) ? "has-mobile-tabbar" : ""}`} data-testid="lightning-shell">
       <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[90] lx-btn">Skip to content</a>
       <header className="lx-header" data-testid="lx-header">
         <div className="lx-divisions" aria-hidden="true"><span /><span /><span /></div>
@@ -133,6 +134,10 @@ export default function LightningShell({ children }) {
       <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 outline-none overflow-x-hidden">
         {children}
       </main>
+
+      {/* Phones and portrait tablets: the person's most-used pages along the bottom, as in the Salesforce and
+          Dynamics 365 mobile apps; Menu opens the App Launcher with everything else. */}
+      <MobileTabBar onMenu={() => setLauncher(true)} />
 
       {launcher && <AppLauncher apps={apps} onClose={() => setLauncher(false)} onApp={chooseApp}
                                  onItem={(i) => { setLauncher(false); nav(i.to); }} />}
@@ -241,17 +246,19 @@ function AppLauncher({ apps, onClose, onApp, onItem }) {
   const items = term ? all.filter((i) => i.label.toLowerCase().includes(term)) : all;
   const shownApps = term ? apps.filter((a) => a.label.toLowerCase().includes(term) || a.blurb.toLowerCase().includes(term)) : apps;
   return (
-    <div className="fixed inset-0 z-[70] bg-black/40 flex items-start justify-center p-3 sm:p-8" onClick={onClose}>
+    <div className="lx-launcher-wrap fixed inset-0 z-[70] bg-black/40 flex items-start justify-center p-0 sm:p-8" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-label="App Launcher" onClick={(e) => e.stopPropagation()}
-           className="bg-[var(--color-surface)] rounded-[var(--radius-lg)] shadow-2xl w-full max-w-4xl max-h-[88vh] overflow-y-auto" data-testid="app-launcher-panel">
-        <div className="flex items-center gap-3 px-5 py-4 border-b border-[var(--color-border)]">
-          <h2 className="font-heading font-bold text-lg">App Launcher</h2>
-          <div className="lx-search flex-1 max-w-sm ml-auto">
+           className="bg-[var(--color-surface)] sm:rounded-[var(--radius-lg)] shadow-2xl w-full max-w-4xl h-[100dvh] sm:h-auto sm:max-h-[88vh] overflow-y-auto" data-testid="app-launcher-panel">
+        {/* On a phone the launcher fills the screen and the search drops to its own line, so Close stays in reach. */}
+        <div className="sticky top-0 z-10 bg-[var(--color-surface)] flex flex-wrap items-center gap-3 px-4 sm:px-5 py-3 sm:py-4 border-b border-[var(--color-border)]"
+             style={{ paddingTop: "max(12px, env(safe-area-inset-top, 0px))" }}>
+          <h2 className="font-heading font-bold text-lg whitespace-nowrap">App Launcher</h2>
+          <div className="lx-search order-last sm:order-none basis-full sm:basis-auto flex-1 sm:max-w-sm sm:ml-auto">
             <Search size={15} className="text-[var(--color-text-muted)]" />
             <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search apps and pages"
                    className="bg-transparent outline-none text-sm flex-1" aria-label="Search apps and pages" />
           </div>
-          <button type="button" onClick={onClose} aria-label="Close" className="lx-icon-btn"><X size={18} /></button>
+          <button type="button" onClick={onClose} aria-label="Close" className="lx-icon-btn ml-auto sm:ml-0"><X size={18} /></button>
         </div>
         {shownApps.length > 0 && (
           <section className="p-5">
