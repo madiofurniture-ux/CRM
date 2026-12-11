@@ -392,3 +392,58 @@ A test proves the query and the Python check agree.
 - Require `division` on the core collections once their stored rows pass and the restore paths fill it.
 
 Tests: `backend/tests/test_schema_validators.py`, plus the Data check panel test.
+
+## Vendor orders in purchase_orders
+
+Next phase, item 6. Everything bought from a vendor is in one collection, `purchase_orders`. Each row's `type` says
+which kind it is: `"purchase"` (a PO) or `"vendor_order"` (what used to be a `manufacturer_orders` row). A vendor order
+keeps its id and repeats it in `manufacturer_order_id`, so every link stays valid, including
+`purchase_orders.manufacturer_order_id`, `vendor_rfqs.manufacturer_order_id`, recent views and Recycle Bin copies.
+
+**How the code reaches it** (`backend/po_store.py`): `server.db` is `po_store.merged(...)`.
+
+- `db.manufacturer_orders` / `db["manufacturer_orders"]` reads and writes purchase_orders rows with
+  `type: "vendor_order"`. Every filter gets the type, and every insert is stamped with it and the alias.
+- `db.purchase_orders` sees the POs only. A query that names `type` itself decides for itself.
+
+So nothing that reads either kind changed:
+
+- the vendor-order and PO screens and APIs (`/manufacturer-orders`, `/purchase-orders`);
+- Deal and Company P&L (`finance_lineage.counted_mos` still sees POs and vendor orders apart, so a vendor order
+  costed through its committed PO counts once);
+- Recycle Bin, go-live reset, CSV, relations, Tally and analytics.
+
+`db.raw` is the plain database, used by the migration only.
+
+**Proof:**
+
+- The whole backend suite runs on the merged layout: `tests/conftest.py` gives every mock database the same wrapper.
+- `tests/test_po_store.py` runs the Company P&L (statement, by division, monthly series) and both lists on the old
+  layout, migrates, and runs them again on the new one. They are identical, and each company still sees only its own.
+
+**Migration** (`po_store.migrate`):
+
+- It copies `manufacturer_orders` rows into purchase_orders. **The originals are left as they are**, as the backup.
+- It runs at start-up before anything reads vendor orders, and again 15 minutes later. During a deploy the old server
+  can still save a vendor order. The second pass refreshes a copy from its changed original **only while nobody has
+  changed the copy**. If both changed, the copy (the live one) is kept and the id is reported.
+- An id already used by a PO is reported and never overwritten. A stray `po_no` on an old vendor order moves to
+  `po_ref`, so it can't take a PO's number. A copy the database refuses (a unique rule) is reported, not fatal.
+
+**Admin routes** (this company only):
+
+- `GET /admin/vendor-orders/merge` is the dry run, plus a check: originals vs merged rows, ids not yet moved, and
+  vendor-order cost before GST on both sides. It is shown on Admin → Data check → "Vendor orders kept with purchase
+  orders".
+- `POST` moves what is missing. It's audited.
+
+**Rollback:**
+
+1. `POST /admin/vendor-orders/merge/copy-back` writes the company's vendor orders, as they are now, back to
+   `manufacturer_orders`. It's audited.
+2. Then deploy the previous version.
+
+**Follow-up:** once production has run on this for a while, the old `manufacturer_orders` collection can be archived
+(after a backup). The `/manufacturer-orders` API paths and screen names stay as they are.
+
+Tests: `backend/tests/test_po_store.py`, plus the Data check panel test.

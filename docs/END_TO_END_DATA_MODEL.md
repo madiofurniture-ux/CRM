@@ -68,7 +68,7 @@ erDiagram
     ASSET ||--o{ SERVICE_TICKET : "about"
 ```
 
-## Future phase (items 1–5, 7 and 8 built; 6 not yet)
+## Future phase (all eight items built)
 
 1. ~~**Opportunity per division**~~ — **built**: `opportunities`, one per (lead, division), owning stage, value, owner
    and close date; quotations carry `opportunity_id`; pipelines read it (`docs/DATA_MODEL_FIXES.md` "Opportunities").
@@ -83,7 +83,8 @@ erDiagram
 5. ~~**Finish selection for MAP**~~ — **built**: `finish_selections` (shade, texture, sheen, area; Proposed → Approved /
    Rejected); Sample Approval and the order need an approved finish; lines carry `finish_selection_id`
    (`docs/DATA_MODEL_FIXES.md` "Finish selections").
-6. **One purchasing object** — merge vendor orders into purchase orders.
+6. ~~**One purchasing object**~~ — **built**: vendor orders are `purchase_orders` rows with `type: "vendor_order"`
+   (`po_store.py`), migrated at start-up with the originals kept (`docs/DATA_MODEL_FIXES.md` "Vendor orders in purchase_orders").
 7. ~~**Activities as records**~~ — **built**: `timeline_events`, one store for a record's notes, remarks, stages, calls,
    tasks and WhatsApp, read by the Activity timeline in its existing shape (`docs/DATA_MODEL_FIXES.md` "Timeline events").
 8. ~~**MongoDB `$jsonSchema` validators**~~ — **built**: twelve collections, held back where stored rows fail, reported on
