@@ -118,6 +118,8 @@ TENANT_COLLECTIONS = {
     # Hybrid fulfilment (docs/HYBRID_FULFILMENT.md): order lines with their fulfilment status, the "raise vendor POs"
     # outbox, vendor purchase bills recorded at goods receipt, and vendor payments against a PO.
     "sales_order_items", "fulfilment_outbox", "vendor_bills", "vendor_payments",
+    # Amendments to a sales order after conversion (sale_amendments.py, docs/SALE_AMENDMENTS.md).
+    "sale_amendments",
     # Stock counts (stock_counts.py, docs/STOCK_FLOW.md): Draft -> Counted -> Approved, variances to the ledger.
     "stock_counts",
     # Sold-out batches (stock_sold_out.py): what each "Mark sold out" changed, so it can be undone.

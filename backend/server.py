@@ -118,6 +118,7 @@ import tally_import as ti
 import quote_pdf as qpdf
 import quote_xlsx as qxlsx
 import delivery_challans as dcx
+import sale_amendments as amx
 import hashlib
 import hmac
 import secrets
@@ -6150,6 +6151,13 @@ async def normalize_sale(doc: dict, existing: dict | None, user: dict) -> None:
     Nothing is recomputed unless the value or `paid` changes, so an unrelated edit leaves the
     stored figures alone."""
     prev = existing or {}
+    for f in amx.SERVER_OWNED:                # set only by an amendment (POST /sales/{id}/amend)
+        doc.pop(f, None)
+    if existing is not None and "line_items" in doc and (prev.get("quote_id") or prev.get("amendment_count")) \
+            and amx.line_keys(doc.get("line_items")) != amx.line_keys(prev.get("line_items")):
+        raise HTTPException(status_code=409, detail=(
+            "This order's lines came from its quotation. Change them with Amend order on the order's page, "
+            "so the change is recorded and the totals, stock and invoice follow."))
     doc.pop("delivery_status", None)          # follows the order's delivery challans (server-owned)
     doc.pop("fulfilment_status", None)        # rolled up from the order's lines (docs/HYBRID_FULFILMENT.md)
     is_admin = (user or {}).get("role") == "admin"
@@ -11027,10 +11035,14 @@ async def invoice_from_sale(sale_id: str, user: dict = Depends(get_current_user)
         version = int(quote.get("version") or 1)
         sale_lines = [l for l in await _quote_lines(quote["id"], user) if int(l.get("version") or 1) == version]
     preset = await _quote_preset_for(quote, user) if quote.get("id") else {}
+    # An amended order (docs/SALE_AMENDMENTS.md) is invoiced on its own discount and transport, not the quotation's.
+    terms = sale.get("amend_totals") if sale.get("amend_totals") and sale.get("line_items") else quote
+    if sale.get("amend_totals") and not quote.get("id"):
+        preset = await _quote_preset_for({"division": sale.get("division")}, user)
     lines = lc.invoice_lines_from_sale(
-        sale_lines, quote.get("discount") if sale_lines else 0, tax_pct,
+        sale_lines, terms.get("discount") if sale_lines else 0, tax_pct,
         sale.get("value"), f"As per {sale.get('sale_no') or 'order'} {sale.get('quote_ref') or ''}".strip(),
-        transport=quote.get("transport") if sale_lines else 0,
+        transport=terms.get("transport") if sale_lines else 0,
         transport_tax_pct=tax_pct if preset.get("tax_transport") else 0)
     project = await db.projects.find_one(tenancy.scope({"sale_id": sale_id}, "projects", user),
                                          {"_id": 0, "id": 1, "site_address": 1})
@@ -33333,6 +33345,369 @@ async def sale_context(sale_id: str, user: dict = Depends(get_current_user)):
             "timeline": _with_record_events(timeline, {**records, "sales": [sale]})}
 
 
+# ------- Sale amendments (sale_amendments.py; docs/SALE_AMENDMENTS.md) -------
+# A converted quotation stays locked as what was offered; what the customer changes afterwards is made on the order as
+# an amendment: its lines, quantities, prices and order terms. Each one is kept in `sale_amendments` (who, when, why,
+# what changed, the order before and after). The order's value, GST, payment balance, stock held for it, its lines'
+# fulfilment, a draft tax invoice, its project's value and the sales incentives still to be approved follow.
+# Who: an administrator, or someone with Sales edit on the order and the "Amend sales orders" (or "Convert quotations
+# to sales orders") special access.
+
+def _can_amend_sales(user: dict) -> bool:
+    return (user or {}).get("role") == "admin" or perm.has_special(user, "amend_sales") \
+        or perm.has_special(user, "convert_quotes")
+
+
+async def _sale_for_amending(sale_id: str, user: dict) -> dict:
+    sale = await _sale_or_404(sale_id, user, "edit")
+    if not _can_amend_sales(user):
+        raise HTTPException(status_code=403, detail=(
+            "Amending a sales order needs the “Amend sales orders” access on your Role. "
+            "Ask an administrator to add it."))
+    return sale
+
+
+async def _sale_amend_context(sale: dict, user: dict) -> dict:
+    """What an amendment is worked out against: the order's lines (each with its id), its terms (the last amendment's,
+    else the quotation's), GST % and rounding, its invoices, what its delivery challans hold per line and which lines
+    are on vendor POs."""
+    quote = {}
+    if sale.get("quote_id"):
+        quote = await db.quotes.find_one(tenancy.scope({"id": sale["quote_id"]}, "quotes", user), {"_id": 0}) or {}
+    terms = amx.clean_terms(None, sale.get("amend_terms") or {k: quote.get(k) for k in amx.TERM_KEYS})
+    tax_pct = quote.get("tax_pct") if quote.get("tax_pct") not in (None, "") else 18.0
+    preset = await _quote_preset_for(quote if quote.get("id") else {"division": sale.get("division")}, user)
+    raw_lines = [ln for ln in (sale.get("line_items") or []) if isinstance(ln, dict)]
+    lines = amx.keyed_lines(raw_lines, sale["id"])
+    legacy = amx.legacy_challan_keys(raw_lines, sale["id"])
+    challans = await _dc_of_sale(sale["id"], user)
+    on_challans = {}
+    for key, qty in dcx.held(challans).items():
+        lid = legacy.get(key, key)
+        on_challans[lid] = round(on_challans.get(lid, 0) + lc.money(qty), 3)
+    invoices = await db.invoices.find(tenancy.scope({"sale_id": sale["id"], "status": {"$ne": "Cancelled"}},
+                                                    "invoices", user), {"_id": 0}).to_list(100)
+    items = await db.sales_order_items.find(tenancy.scope({"sale_id": sale["id"]}, "sales_order_items", user),
+                                            {"_id": 0, "line_id": 1, "purchase_order_id": 1, "po_no": 1}).to_list(2000)
+    on_po = {i["line_id"]: i.get("po_no") or "a vendor PO" for i in items if i.get("purchase_order_id")}
+    return {"quote": quote, "terms": terms, "tax_pct": lc.money(tax_pct), "preset": preset, "lines": lines,
+            "legacy": legacy, "on_challans": on_challans, "invoices": invoices, "on_po": on_po}
+
+
+def _sale_amend_totals(ctx: dict, lines: list, terms: dict) -> dict:
+    preset = ctx["preset"]
+    pct = lc.money(terms.get("discount_pct"))
+    return lc.quote_total(lc.lines_subtotal(lines), terms.get("discount") or 0, ctx["tax_pct"],
+                          transport=terms.get("transport") or 0, round_to=preset.get("round_to") or 0,
+                          round_mode=preset.get("round_mode") or "nearest",
+                          tax_transport=bool(preset.get("tax_transport")),
+                          discount_pct=pct if pct > 0 else None, deal_price=terms.get("deal_price") or None,
+                          deal_basis=terms.get("deal_price_basis") or "incl")
+
+
+def _sale_amend_blockers(sale: dict, ctx: dict) -> list:
+    """Why this order can't be amended at all (409)."""
+    out = []
+    if str(sale.get("stage") or "").strip().lower() == "cancelled":
+        out.append("This order is cancelled, so it can't be amended.")
+    if not ctx["lines"]:
+        out.append("This order has no lines of its own (it was typed in as a total), so there is nothing to amend. "
+                   "Change its value with Edit instead.")
+    issued = [i for i in ctx["invoices"] if i.get("status") in credit_notes.ISSUED]
+    if issued:
+        nos = ", ".join(i.get("invoice_no") or "an invoice" for i in issued)
+        out.append(f"Tax invoice {nos} has already been issued for this order. Raise a credit note for anything taken "
+                   "off, or cancel the invoice first (its stock comes back), then amend the order.")
+    return out
+
+
+def _sale_amend_plan(sale: dict, ctx: dict, payload: dict) -> dict:
+    """The amended order worked out from what the screen sent; nothing saved. Raises AmendError for unreadable input."""
+    terms = amx.clean_terms((payload or {}).get("terms"), ctx["terms"])
+    after = amx.clean_lines((payload or {}).get("lines"), ctx["lines"], new_id)
+    before_totals = _sale_amend_totals(ctx, ctx["lines"], ctx["terms"])
+    totals = _sale_amend_totals(ctx, after, terms)
+    changes = amx.diff_lines(ctx["lines"], after)
+    term_changes = amx.diff_terms(ctx["terms"], terms)
+    value_before, value_after = lc.money(sale.get("value")), lc.money(totals.get("grand_total"))
+    removed = [c["line_id"] for c in changes if c["kind"] == "removed"]
+    problems = amx.problems(after=after, removed_ids=removed, on_challans=ctx["on_challans"],
+                            paid=sale.get("paid"), value_after=value_after, deal_met=totals.get("deal_met", True),
+                            before=ctx["lines"])
+    if not changes and not term_changes:
+        problems.append("Nothing has changed yet.")
+    warnings = []
+    if abs(lc.money(before_totals.get("grand_total")) - value_before) >= 1:
+        warnings.append(f"The order's value (₹{amx._fmt(value_before)}) didn't follow its lines "
+                        f"(₹{amx._fmt(before_totals.get('grand_total'))}). After this amendment it will.")
+    touched = {c["line_id"] for c in changes if c["kind"] == "removed"
+               or (c["kind"] == "changed" and ({"qty", "description", "w", "h"} & set(c.get("fields") or {})))}
+    for c in changes:
+        if c["line_id"] in touched and c["line_id"] in ctx["on_po"]:
+            what = "taken off" if c["kind"] == "removed" else "changed"
+            warnings.append(f"{c['label']} is already on {ctx['on_po'][c['line_id']]} and was {what}. The PO isn't "
+                            "changed: agree it with the vendor, then change or cancel the PO.")
+    drafts = [i for i in ctx["invoices"] if i.get("status") == "Draft"]
+    if drafts:
+        warnings.append(f"Draft invoice {', '.join(i.get('invoice_no') or '' for i in drafts).strip(', ')} will be "
+                        "updated to match the amended order.")
+    paid = lc.money(sale.get("paid"))
+    balance, status = lc.sale_payment_state(value_after, paid)
+    return {"lines": after, "terms": terms, "totals": totals, "changes": changes, "term_changes": term_changes,
+            "value_before": value_before, "value_after": value_after, "paid": paid, "balance": balance,
+            "status": status, "problems": problems, "warnings": warnings,
+            "summary": amx.summary(changes, term_changes, value_before, value_after)}
+
+
+def _amend_plan_out(plan: dict, user: dict) -> dict:
+    t = plan["totals"]
+    return {"lines": [_redact_quote_line(dict(ln), user) for ln in plan["lines"]], "terms": plan["terms"],
+            "totals": {k: t.get(k) for k in ("subtotal", "discount", "discount_pct", "tax_total", "transport",
+                                             "round_off", "grand_total", "deal_met")},
+            "changes": plan["changes"], "term_changes": plan["term_changes"], "value_before": plan["value_before"],
+            "value_after": plan["value_after"], "paid": plan["paid"], "balance": plan["balance"],
+            "problems": plan["problems"], "warnings": plan["warnings"], "summary": plan["summary"]}
+
+
+@api.get("/sales/{sale_id}/amend")
+async def sale_amend_form(sale_id: str, user: dict = Depends(get_current_user)):
+    """What the Amend order screen starts from: the order's lines (no landing prices), its terms, what is already on
+    delivery challans and vendor POs per line, its money, and anything that stops an amendment."""
+    sale = await _sale_for_amending(sale_id, user)
+    ctx = await _sale_amend_context(sale, user)
+    lines = []
+    for ln in ctx["lines"]:
+        row = _redact_quote_line(lc.calc_line(dict(ln)), user)
+        row["on_challans"] = ctx["on_challans"].get(ln["id"], 0.0)
+        row["on_po"] = ctx["on_po"].get(ln["id"], "")
+        lines.append(row)
+    totals = _sale_amend_totals(ctx, ctx["lines"], ctx["terms"])
+    return {"sale": {k: sale.get(k) for k in ("id", "sale_no", "customer", "stage", "value", "paid", "balance",
+                                              "tax_total", "quote_ref", "division", "amendment_count")},
+            "lines": lines, "terms": ctx["terms"], "tax_pct": ctx["tax_pct"],
+            "tax_transport": bool(ctx["preset"].get("tax_transport")),
+            "totals": {k: totals.get(k) for k in ("subtotal", "discount", "tax_total", "transport", "round_off",
+                                                  "grand_total")},
+            "blockers": _sale_amend_blockers(sale, ctx),
+            "draft_invoices": [i.get("invoice_no") or "" for i in ctx["invoices"] if i.get("status") == "Draft"]}
+
+
+@api.post("/sales/{sale_id}/amend/preview")
+async def sale_amend_preview(sale_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """The amended order's totals, what changed and anything that stops it, without saving."""
+    sale = await _sale_for_amending(sale_id, user)
+    ctx = await _sale_amend_context(sale, user)
+    blockers = _sale_amend_blockers(sale, ctx)
+    if blockers:
+        raise HTTPException(status_code=409, detail=blockers[0])
+    try:
+        plan = _sale_amend_plan(sale, ctx, payload)
+    except amx.AmendError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return _amend_plan_out(plan, user)
+
+
+@api.post("/sales/{sale_id}/amend")
+async def sale_amend(sale_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Save an amendment: {lines, terms?, reason, base_amendment_count?}. The order's lines, value, GST and payment
+    balance change; the amendment (before, after, what changed, who, when, why) is kept; stock held for the order,
+    its fulfilment lines, a draft invoice, its project's value and unapproved incentives follow."""
+    await _sale_for_amending(sale_id, user)
+    reason = str((payload or {}).get("reason") or "").strip()[:amx.REASON_MAX]
+    if not reason:
+        raise HTTPException(status_code=400, detail="Say why the order is being amended (the customer's request, say).")
+    async with _sale_turn(sale_id, user):
+        sale = await _sale_or_404(sale_id, user, "edit")        # read again inside the turn
+        count = int(sale.get("amendment_count") or 0)
+        base = (payload or {}).get("base_amendment_count")
+        if base not in (None, "") and int(base) != count:
+            raise HTTPException(status_code=409, detail=(
+                "Someone else amended this order while you were working on it. Reload it and make your change again."))
+        ctx = await _sale_amend_context(sale, user)
+        blockers = _sale_amend_blockers(sale, ctx)
+        if blockers:
+            raise HTTPException(status_code=409, detail=blockers[0])
+        try:
+            plan = _sale_amend_plan(sale, ctx, payload)
+        except amx.AmendError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if plan["problems"]:
+            raise HTTPException(status_code=409, detail=" ".join(plan["problems"]))
+        await _resolve_behaviors(plan["lines"], sale.get("division") or "", user)
+        new_lines = [{k: v for k, v in ln.items() if k not in ("_id", "rate_auto")} for ln in plan["lines"]]
+        totals, now = plan["totals"], now_iso()
+        number = count + 1
+        amendment = {
+            "id": new_id(), "created_at": now, "sale_id": sale_id, "sale_no": sale.get("sale_no", ""),
+            "quote_id": sale.get("quote_id", ""), "amendment_no": number, "at": now,
+            "by": user.get("name", ""), "by_id": user.get("id", ""), "reason": reason,
+            "before": {"line_items": ctx["lines"], "value": plan["value_before"],
+                       "tax_total": lc.money(sale.get("tax_total")), "terms": ctx["terms"]},
+            "after": {"line_items": new_lines, "value": plan["value_after"],
+                      "tax_total": lc.money(totals.get("tax_total")), "terms": plan["terms"]},
+            "changes": plan["changes"], "term_changes": plan["term_changes"], "summary": plan["summary"],
+            "warnings": plan["warnings"],
+        }
+        tenancy.stamp(amendment, "sale_amendments", user)
+        await db.sale_amendments.insert_one(dict(amendment))
+        updates = {"line_items": new_lines, "value": plan["value_after"],
+                   "tax_total": lc.money(totals.get("tax_total")), "paid": plan["paid"], "balance": plan["balance"],
+                   "status": plan["status"], "amend_terms": plan["terms"],
+                   "amend_totals": {"discount": lc.money(totals.get("discount")),
+                                    "transport": lc.money(totals.get("transport"))},
+                   "amendment_count": number, "amended_at": now, "amended_by": user.get("name", ""),
+                   "updated_at": now}
+        entry = {"at": now, "by": user.get("name", ""), "by_id": user.get("id", ""),
+                 "text": f"Amendment {number}: {plan['summary']}. Reason: {reason}"[:2000], "kind": "amendment"}
+        await db.sales.update_one(tenancy.scope({"id": sale_id}, "sales", user),
+                                  {"$set": updates, "$push": {"log": entry}})
+        # Challans knew a line with no id by its place ("L<n>"); it has an id now.
+        if ctx["legacy"]:
+            for dc in await _dc_of_sale(sale_id, user):
+                moved = [{**l, "key": ctx["legacy"].get(l.get("key"), l.get("key"))} for l in dc.get("lines") or []]
+                if moved != (dc.get("lines") or []):
+                    await db.delivery_challans.update_one(
+                        tenancy.scope({"id": dc["id"]}, "delivery_challans", user), {"$set": {"lines": moved}})
+    fresh = await db.sales.find_one(tenancy.scope({"id": sale_id}, "sales", user), {"_id": 0})
+    await record_activity("sale", sale_id, "amend", user,
+                          before={"value": plan["value_before"], "tax_total": amendment["before"]["tax_total"]},
+                          after={"value": plan["value_after"], "tax_total": amendment["after"]["tax_total"]},
+                          note=f"Amendment {number}: {plan['summary']}. Reason: {reason}"[:1000])
+    await _sale_amend_follow_on(fresh, plan, ctx, user, number, reason)
+    fresh = await db.sales.find_one(tenancy.scope({"id": sale_id}, "sales", user), {"_id": 0})
+    fresh["line_items"] = [_redact_quote_line(dict(l), user) for l in (fresh.get("line_items") or [])]
+    return {"sale": fresh, "amendment": _amendment_out(amendment, user)}
+
+
+async def _sale_amend_follow_on(sale: dict, plan: dict, ctx: dict, user: dict, number: int, reason: str) -> None:
+    """After an amendment is saved: everything that hangs off the order follows it. Each step logs and carries on if
+    it fails, so the saved amendment always stands."""
+    label = f"{sale.get('sale_no', 'Order')} amendment {number}"
+    steps = [("stock", _resync_sale_reservation(sale, user, why=label)),
+             ("draft invoices", _rebuild_draft_invoices(sale, ctx, user)),
+             ("project", _amend_follow_project(sale, plan, user)),
+             ("quotation log", _amend_note_on_quote(sale, plan, user, number, reason))]
+    for name, step in steps:
+        try:
+            await step
+        except Exception as e:                       # noqa: BLE001 - the amendment is saved; report and go on
+            logger.warning("%s: %s not updated after amendment: %s", sale.get("sale_no"), name, e)
+    await _order_fulfilment_kick(sale, user, "amended")
+
+
+async def _resync_sale_reservation(sale: dict, user: dict, *, why: str) -> None:
+    """Stock held for the order follows its amended lines: more is held for a line that grew or was added, and what a
+    removed or smaller line no longer needs goes back on sale. What issued invoices took out counts as held."""
+    lines = sale.get("line_items") or []
+    sets = await _sets_by_sku([ln.get("sku") for ln in lines], user)
+    want: dict = {}
+    for ln in lines:
+        sku, qty = str(ln.get("sku") or ""), lc.money(ln.get("qty"))
+        if not sku or qty <= 0 or ln.get("behavior") in ffl.PROCURED:
+            continue
+        for psku, pqty in ([(c["sku"], qty * int(c.get("qty") or 1)) for c in sets[sku]] if sku in sets
+                           else [(sku, qty)]):
+            want[psku] = want.get(psku, 0) + pqty
+    reserved = lc.stock_reserved(await db.stock_movements.find(tenancy.scope(
+        {"type": "Reservation", "ref_sale_id": sale["id"]}, "stock_movements", user), {"_id": 0}).to_list(5000))
+    held = await _held_for_sale(sale["id"], user)
+    stocked = {i["sku"] for i in await db.inventory.find(
+        tenancy.scope({"sku": {"$in": list(want)}}, "inventory", user), {"_id": 0, "sku": 1}).to_list(2000)}
+    touched = []
+    for sku in set(want) | set(reserved):
+        diff = round(want.get(sku, 0) - held.get(sku, 0), 3)
+        if diff > 0 and sku in stocked:
+            await _post_stock_move({"type": "Reservation", "product_id": sku, "qty": diff, "warehouse": "Main",
+                                    "source_doc": sale.get("sale_no", ""), "ref_sale_id": sale["id"],
+                                    "reason": f"Reserved for {why}"}, user)
+            touched.append(sku)
+        elif diff < 0 and reserved.get(sku, 0) > 0:
+            release = min(-diff, reserved[sku])
+            await _post_stock_move({"type": "Reservation", "product_id": sku, "qty": -release, "warehouse": "Main",
+                                    "source_doc": sale.get("sale_no", ""), "ref_sale_id": sale["id"],
+                                    "reason": f"Released by {why}"}, user)
+            touched.append(sku)
+    await _sync_sold_by_orders(touched, user, why=why)
+
+
+async def _rebuild_draft_invoices(sale: dict, ctx: dict, user: dict) -> None:
+    """A draft tax invoice for the order is made again from the amended lines (an issued one stops the amendment)."""
+    drafts = [i for i in ctx["invoices"] if i.get("status") == "Draft" and i.get("source") != "tally"]
+    if not drafts:
+        return
+    amended = sale.get("amend_totals") or {}
+    lines = lc.invoice_lines_from_sale(
+        sale.get("line_items") or [], amended.get("discount", 0), ctx["tax_pct"], sale.get("value"),
+        f"As per {sale.get('sale_no') or 'order'} {sale.get('quote_ref') or ''}".strip(),
+        transport=amended.get("transport", 0),
+        transport_tax_pct=ctx["tax_pct"] if ctx["preset"].get("tax_transport") else 0)
+    for inv in drafts:
+        doc = {"line_items": [dict(l) for l in lines]}
+        await normalize_invoice(doc, inv, user)
+        doc["updated_at"] = now_iso()
+        await db.invoices.update_one(tenancy.scope({"id": inv["id"], "status": "Draft"}, "invoices", user),
+                                     {"$set": doc})
+        await record_activity("invoice", inv["id"], "update", user, before={"total": inv.get("total")},
+                              after={"total": doc.get("total")},
+                              note=f"Updated to match {sale.get('sale_no', 'the order')} as amended")
+    await _sync_invoices(user, sale_id=sale["id"])
+
+
+async def _amend_follow_project(sale: dict, plan: dict, user: dict) -> None:
+    """The order's project carries its value (and GST); incentives still Earned (not yet approved or paid) are worked
+    out again on the new value. A project whose value was set apart from the order is left as it is."""
+    before, after = plan["value_before"], plan["value_after"]
+    projects = await db.projects.find(tenancy.scope({"sale_id": sale["id"]}, "projects", user),
+                                      {"_id": 0, "id": 1, "value": 1}).to_list(10)
+    for project in projects:
+        if abs(lc.money(project.get("value")) - before) >= 1:
+            continue
+        owned = tenancy.scope({"id": project["id"]}, "projects", user)
+        await db.projects.update_one(owned, {"$set": {"value": after, "tax_total": lc.money(sale.get("tax_total")),
+                                                      "updated_at": now_iso()}})
+        payouts = await db.commission_payouts.find(
+            tenancy.scope({"project_id": project["id"]}, "commission_payouts", user), {"_id": 0}).to_list(50)
+        total = 0.0
+        for p in payouts:
+            amount = lc.money(p.get("commission_amount"))
+            if p.get("status") == "Earned" and abs(lc.money(p.get("base_amount")) - before) < 1:
+                amount = round(after * lc.money(p.get("rate_pct")) / 100 + lc.money(p.get("flat_amount")), 2)
+                await db.commission_payouts.update_one(
+                    tenancy.scope({"id": p["id"]}, "commission_payouts", user),
+                    {"$set": {"base_amount": after, "commission_amount": amount, "updated_at": now_iso()}})
+            total += amount
+        if payouts:
+            await db.projects.update_one(owned, {"$set": {"incentive_total": round(total, 2)}})
+
+
+async def _amend_note_on_quote(sale: dict, plan: dict, user: dict, number: int, reason: str) -> None:
+    """The quotation it came from says the order was amended (the quotation itself stays as offered)."""
+    if not sale.get("quote_id"):
+        return
+    entry = {"at": now_iso(), "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "amendment",
+             "text": (f"Order {sale.get('sale_no', '')} amended (amendment {number}): {plan['summary']}. "
+                      f"Reason: {reason}")[:2000]}
+    await db.quotes.update_one(tenancy.scope({"id": sale["quote_id"]}, "quotes", user), {"$push": {"log": entry}})
+
+
+def _amendment_out(a: dict, user: dict) -> dict:
+    out = {k: v for k, v in a.items() if k not in ("_id", "tenant_id")}
+    for side in ("before", "after"):
+        if isinstance(out.get(side), dict):
+            out[side] = {**out[side], "line_items": [_redact_quote_line(dict(l), user)
+                                                     for l in out[side].get("line_items") or []]}
+    return out
+
+
+@api.get("/sales/{sale_id}/amendments")
+async def sale_amendments_list(sale_id: str, user: dict = Depends(get_current_user)):
+    """Every amendment of the order, newest first: who, when, why, what changed, and the order before and after."""
+    await _sale_or_404(sale_id, user)
+    rows = await db.sale_amendments.find(tenancy.scope({"sale_id": sale_id}, "sale_amendments", user),
+                                         {"_id": 0}).sort("amendment_no", -1).to_list(200)
+    return {"amendments": [_amendment_out(a, user) for a in rows], "can_amend": _can_amend_sales(user)}
+
+
 @api.post("/sales/{sale_id}/generate-pos")
 async def sale_generate_pos(sale_id: str, user: dict = Depends(get_current_user)):
     """"Generate Vendor POs": the same idempotent run the order's confirmation starts, on demand (an older order,
@@ -34087,7 +34462,7 @@ EXTRA_INDEXES = (
         ("sales_order_items", "finish_selection_id"), ("timeline_events", "entity_id"), ("timeline_events", "ref_id"),
         ("tasks", "ref"), ("tasks", "project_id"), ("calls", "lead_id"),
         ("stock_movements", "project_id"), ("documents", "entity_id"), ("activities", "entity_id"),
-        ("warranties", "project_id"), ("warranties", "customer_id"),
+        ("warranties", "project_id"), ("warranties", "customer_id"), ("sale_amendments", "sale_id"),
     )],
 )
 

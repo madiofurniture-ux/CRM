@@ -41,6 +41,7 @@ export const SPECIAL_ACCESS = [
   { id: "run_payroll", label: "Run payroll", hint: "Everyone's salary" },
   { id: "manage_attendance", label: "Manage attendance", hint: "Everyone's board, muster and routes" },
   { id: "convert_quotes", label: "Convert quotations to sales", hint: "Convert to sale on a quotation (admins always can)" },
+  { id: "amend_sales", label: "Amend sales orders", hint: "Change a converted order's lines, quantities and prices, with a record of each change (admins always can)" },
   { id: "view_company_analytics", label: "Partner analytics", hint: "Company-wide dashboards with sales and collections, read-only (promoters / partners)" },
 ];
 export const SPECIAL_LABELS = Object.fromEntries(SPECIAL_ACCESS.map((s) => [s.id, s.label]));

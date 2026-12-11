@@ -32,6 +32,11 @@ order or one outside the person's scope reads as not found.
 - Notes on the order: `POST /log/sale/{id}` (`LOG_ENTITIES` now has `sale`); the timeline `GET /activity/sale/{id}`.
 - Opening it is remembered for Recently viewed (`recent_views` entity `sales`).
 
+## Amend order
+
+**Amend order** (an action on the page; `?amend=1` opens it) changes a converted order's lines, quantities, prices and
+terms with a reason, and the **Amendments** tab lists each amendment. See `docs/SALE_AMENDMENTS.md`.
+
 ## Where
 
 - Backend: `server.sale_context`, `_timeline_record` (sale), `LOG_ENTITIES`, `RECENT_VIEW_ENTITIES`.
