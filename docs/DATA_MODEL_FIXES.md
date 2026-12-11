@@ -253,6 +253,14 @@ Next phase, item 4. A trip to a site is a record, with a crew, a time, a check-i
     and `crew_names`.
   - `status`: Planned → In progress → Done, or Cancelled. Done and Cancelled are final (`site_visits.check_move`).
   - Also `check_in_at`, `check_out_at` (UTC timestamps), `photos` (document ids), `notes` and `created_by_id`.
+  - `visited_on` ("YYYY-MM-DD", IST): the day a Done visit actually happened. Visits are often marked done a day or
+    more later, so the day is picked on check-out (`visited_on` in the body; else the check-in day, else the planned
+    day once it has come, else today) and changed afterwards with `PUT /site-visits/{id}` `{"visited_on": …}` (Done
+    visits only, never after today). `check_in_at`, `check_out_at` and `created_at` stay the real times.
+    `site_visits.visit_day` is the day a visit is listed, filtered and sorted on (also returned as `visit_day`): a
+    Done visit's `visited_on`, or for older Done visits without one their check-in day, else check-out day, else the
+    planned day; any other visit's planned day. Nothing is rewritten in the database for older visits. The visits
+    page shows "Visited on" with a date box on each Done visit.
 - **Child collection** `measurements`: `visit_id`, `opening_id` (a D&W opening of the visit's project, checked) or
   `area_name`, `w` / `h` in mm, `sqft` (worked out from the sizes, else as typed), `notes`.
 - **Link, don't replace:** `site_surveys.visit_id` and `dw_surveys.visit_id` point at their visit

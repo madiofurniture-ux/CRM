@@ -3713,8 +3713,31 @@ async def _shape_visit_type(doc: dict, existing: dict | None, user: dict) -> Non
         doc["visit_type"] = visit_types.derive({**(existing or {}), **doc})
 
 
+def _shape_visit_date(doc: dict, existing: dict | None) -> None:
+    """A walk-in's `date` is the day they came to the store, which staff can set when they log the visit a day or more
+    later (docs/VISITOR_TO_LEAD.md "Visit date"). It is stored as YYYY-MM-DD (lists, reports, dashboards and the
+    financial year all read it) and can't be after today in India. `created_at` is when it was entered and never
+    changes: a save that sends it back is ignored."""
+    if existing is not None:
+        doc.pop("created_at", None)
+    if existing is None and not str(doc.get("date") or "").strip():
+        doc["date"] = _ist_today().isoformat()
+        return
+    if "date" not in doc:
+        return
+    if existing is not None and doc["date"] == existing.get("date"):
+        return                          # untouched (an old row's date is left as it stands)
+    day = _canon_date(str(doc.get("date") or "").strip(), "Visit date")
+    if not day:
+        raise HTTPException(status_code=400, detail="Pick the date of the visit")
+    if day > _ist_today().isoformat():
+        raise HTTPException(status_code=400, detail="The visit date can't be after today")
+    doc["date"] = day
+
+
 async def normalize_visitor(doc: dict, existing: dict | None, user: dict) -> None:
     doc.pop("shortlist", None)          # server-owned: /shortlist routes only
+    _shape_visit_date(doc, existing)
     await _shape_visit_type(doc, existing, user)
     await _shape_architect_visit(doc, existing, user)
     architect_visit = visitor_lead.is_architect_visit({**(existing or {}), **doc})
@@ -17950,8 +17973,9 @@ async def list_site_visits(project_id: str = "", lead_id: str = "", crew: str = 
     if visible is not None:
         q = {"$and": [q, {"$or": [{"project_id": {"$in": visible}}, {"project_id": {"$in": [None, ""]}}]}]}
     rows = await db.site_visits.find(tenancy.scope(q, "site_visits", user), {"_id": 0}).to_list(20000)
-    rows = [v for v in rows if sv.in_window(v, date_from, date_to)]
-    return sorted(rows, key=lambda v: (str(v.get("scheduled_at") or ""), str(v.get("visit_no") or "")))
+    rows = [{**v, "visit_day": sv.visit_day(v)} for v in rows if sv.in_window(v, date_from, date_to)]
+    return sorted(rows, key=lambda v: (v["visit_day"], str(v.get("scheduled_at") or "")[11:16],
+                                       str(v.get("visit_no") or "")))
 
 
 @api.get("/site-visits/{visit_id}")
@@ -17963,6 +17987,7 @@ async def get_site_visit(visit_id: str, user: dict = Depends(get_current_user)):
         {"kind": kind, **row} for kind, coll in (("site", "site_surveys"), ("dw", "dw_surveys"))
         for row in await db[coll].find(tenancy.scope({"visit_id": visit_id}, coll, user),
                                        {"_id": 0, "id": 1, "survey_no": 1, "survey_id": 1}).to_list(50)]
+    visit["visit_day"] = sv.visit_day(visit)
     return visit
 
 
@@ -18026,11 +18051,23 @@ async def update_site_visit(visit_id: str, body: dict, user: dict = Depends(get_
     if "service_ticket_id" in body:
         patch["service_ticket_id"] = (await _visit_parents({**visit, "service_ticket_id": body["service_ticket_id"]},
                                                            user))["service_ticket_id"]
+    if "visited_on" in body:
+        # The day a Done visit actually happened, changed when it was marked done a day or more later. Its check-in /
+        # check-out times and created_at stay as they were recorded.
+        if patch.get("status", visit.get("status")) != sv.DONE:
+            raise HTTPException(status_code=400, detail="Mark the visit done before setting the day it happened")
+        try:
+            patch["visited_on"] = sv.clean_visited_on(body["visited_on"], _ist_today().isoformat())
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    elif patch.get("status") == sv.DONE and visit.get("status") != sv.DONE:
+        patch["visited_on"] = sv.default_visited_on(visit, _ist_today().isoformat())
     if not patch:
         raise HTTPException(status_code=400, detail="Nothing to change")
     patch["updated_at"] = now_iso()
     await db.site_visits.update_one(tenancy.scope({"id": visit_id}, "site_visits", user), {"$set": patch})
-    return {**visit, **patch}
+    out = {**visit, **patch}
+    return {**out, "visit_day": sv.visit_day(out)}
 
 
 @api.post("/site-visits/{visit_id}/check-in")
@@ -18053,14 +18090,23 @@ async def site_visit_check_out(visit_id: str, body: Optional[dict] = None, user:
         sv.check_move(visit.get("status") or sv.PLANNED, sv.DONE)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
-    now = now_iso()
+    now, today = now_iso(), _ist_today().isoformat()
+    # The day it actually happened: picked by whoever marks it done (it may be logged a day or more later), else the
+    # check-in day, else the planned day once that has come, else today. check_in_at / check_out_at stay the real times.
+    try:
+        visited_on = (sv.clean_visited_on(body["visited_on"], today) if (body or {}).get("visited_on")
+                      else sv.default_visited_on(visit, today))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     patch = {"status": sv.DONE, "check_in_at": visit.get("check_in_at") or now, "check_out_at": now,
-             "updated_at": now, **_visit_fields({k: v for k, v in (body or {}).items() if k in ("notes", "photos")})}
+             "visited_on": visited_on, "updated_at": now,
+             **_visit_fields({k: v for k, v in (body or {}).items() if k in ("notes", "photos")})}
     await db.site_visits.update_one(tenancy.scope({"id": visit_id}, "site_visits", user), {"$set": patch})
     if visit.get("project_id"):
         await record_activity("project", visit["project_id"], "update", user,
-                              note=f"Site visit {visit.get('visit_no')} ({visit.get('type')}) done")
-    return {**visit, **patch}
+                              note=f"Site visit {visit.get('visit_no')} ({visit.get('type')}) done on {visited_on}")
+    out = {**visit, **patch}
+    return {**out, "visit_day": sv.visit_day(out)}
 
 
 @api.post("/site-visits/{visit_id}/measurements")

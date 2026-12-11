@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import SiteVisits from "./SiteVisits";
 import api from "@/lib/api";
 
-jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn() }, formatApiError: (d) => String(d || "") }));
+jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn(), put: jest.fn() }, formatApiError: (d) => String(d || "") }));
 jest.mock("react-router-dom", () => ({ Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a> }));
 jest.mock("@/components/Topbar", () => ({ __esModule: true, default: ({ title }) => <h1>{title}</h1> }));
 jest.mock("@/components/StaffPicker", () => ({ __esModule: true,
@@ -36,4 +36,25 @@ test("lists visits by day, filters by crew and checks in", async () => {
   await act(async () => el.querySelector("[data-testid=visit-check-in]").click());
   await flush();
   expect(api.post).toHaveBeenCalledWith("/site-visits/v2/check-in", {});
+});
+
+// A Done visit is listed on the day it actually happened, which can be changed when it was marked done later.
+test("a done visit shows the day it happened and can be moved to another day", async () => {
+  api.get.mockResolvedValue({ data: [
+    { id: "v3", visit_no: "VIS-2612-003", type: "survey", scheduled_at: "2026-12-12T10:00", visit_day: "2026-12-10",
+      visited_on: "2026-12-10", status: "Done", project_id: "P1", project_no: "PRJ-1", crew_names: [] },
+    ...VISITS] });
+  api.put.mockResolvedValue({ data: {} });
+  await act(async () => root.render(<SiteVisits />));
+  await flush();
+  const days = [...el.querySelectorAll("section")].map((s) => s.dataset.testid);
+  expect(days).toEqual(["visits-day-2026-12-10", "visits-day-2026-12-15", "visits-day-2026-12-16"]);
+  const input = el.querySelector("[data-testid=visit-visited-on]");
+  expect(input.value).toBe("2026-12-10");
+  expect(el.querySelectorAll("[data-testid=visit-visited-on]")).toHaveLength(1);   // only the Done one
+  expect(el.querySelector("[data-testid=visits-day-2026-12-10]").textContent).toContain("planned");
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+  await act(async () => { setter.call(input, "2026-12-09"); input.dispatchEvent(new Event("input", { bubbles: true })); });
+  await flush();
+  expect(api.put).toHaveBeenCalledWith("/site-visits/v3", { visited_on: "2026-12-09" });
 });

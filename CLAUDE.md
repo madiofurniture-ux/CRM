@@ -556,6 +556,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   snag|service, crew user ids, Planned → In progress → Done / Cancelled) + `measurements`; surveys carry `visit_id`;
   Service → Site visits `/service/visits` (`pages/SiteVisits.jsx`), project `SiteVisitsCard`, ticket
   `POST /service-tickets/{id}/visits`; admin `GET|POST /admin/site-visits/backfill` (+ `/undo` by run id).
+  Visit dates (logged later): a walk-in's `date` is editable on Log Visitor ("Visit date", not after today, `_shape_visit_date`;
+  `created_at` never changes); a Done site visit's `visited_on` (picked on check-out, editable, `sv.visit_day` lists / sorts by it).
+  See docs/VISITOR_TO_LEAD.md "Visit date", docs/DATA_MODEL_FIXES.md "Site visits".
   Finish selections (next phase 5): `finish_selections` (`finishes.py`) for Madio Architectural Plasters projects,
   Proposed → Approved / Rejected; Sample Approval needs one Approved; quote / order lines carry `finish_selection_id`
   and conversion refuses unapproved finishes (`_check_finishes_for_order`, setting `finish_selection.required`);
