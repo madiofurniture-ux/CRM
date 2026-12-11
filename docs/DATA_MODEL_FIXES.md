@@ -164,3 +164,43 @@ it wants is one deal. A walk-in who wants Furniture and Madio Architectural Plas
   writes nothing.
 
 Tests: `backend/tests/test_opportunities.py`.
+
+## Payment allocations: which invoice each receipt pays
+
+Next phase, item 2. One receipt can settle several invoices, and one invoice can take several receipts.
+
+- **Collection** `payment_allocations` (tenant collection): `payment_id`, `invoice_id` (empty = money on the order, not
+  yet placed on an invoice), `sale_id`, `customer_id`, `amount` (a refund's is negative), `date`, `division` (the
+  order's or invoice's), `source` (default / split / backfill), `hint_invoice_id` (the invoice an order receipt named,
+  kept for reference), `created_by_id`. Unique `(tenant_id, invoice_id, payment_id)` for rows with an invoice
+  (`INTEGRITY_INDEXES`). FK indexes on payment, invoice, sale and customer.
+- **Rules** (`backend/allocations.py`, pure):
+  - An invoice's paid is what is placed on it, plus its order's unplaced money spread oldest invoice first. The
+    unplaced money is the order's stored `paid` less what is placed on its invoices.
+  - Outstanding = total − credit notes − paid (`lc.invoice_payment_state`). Invoice `paid` / `balance` / `status`
+    stay stored, so Accounts Desk, ageing, payment reminders and P&L read them as before.
+  - The order's own `paid` is unchanged, typed-in go-live amounts included (owner's decision, 2026-12-11). The dry
+    run lists orders whose `paid` differs from their receipts.
+- **Nothing moves until someone splits.** Every new receipt (`_record_receipt`, order payments, split-receipt ledger
+  rows) gets one default allocation: on its order when it has one, else on the invoice it names. A receipt with no
+  stored allocation (older ones, Tally ingest) counts as that same default. So existing balances don't change.
+  `against_invoice_id` stays on the receipt for old readers.
+- **Split a receipt:** send `allocations: [{invoice_id, amount}]` on `POST /payments` (checked before anything is
+  saved), or use `PUT /payments/{id}/allocations` later (an empty list puts it back on its default).
+  - Allowed invoices: the receipt's order's, else the customer's invoices with no order.
+  - The parts can't add up to more than the receipt, and none can put more on an invoice than it still owes after
+    the other receipts. Otherwise the answer is 400, listing every problem.
+  - Any rest of a split receipt stays on its order. Splits take turns per company (`_ALLOCATION_LOCKS`), so the
+    checks hold.
+  - Reads: `GET /payments/{id}/allocations` and `GET /invoices/{id}/allocations` (placed, from the order,
+    outstanding).
+- **Delete guards:** a split receipt can't be deleted until it is put back on its order (409 naming the invoices).
+  A receipt's default allocation goes with it, and the Recycle Bin restore gives it back by default. An invoice with
+  allocations on it can't be deleted.
+- **Backfill (admin):** `GET /admin/payment-allocations/backfill` is the dry run. It shows receipts to give a default
+  allocation by kind (order / invoice only / on account, which gets none) and orders whose stored paid ≠ their
+  receipts, largest gap first. `POST` writes the default allocations, is audited, and running it again does
+  nothing. Balances don't move.
+- No screen yet: splitting is through the API until the receipt form gets an "Allocate to invoices" step.
+
+Tests: `backend/tests/test_payment_allocations.py`.
