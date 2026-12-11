@@ -110,7 +110,7 @@ def test_money_and_screens_are_the_same_before_and_after_the_merge(monkeypatch):
 
     # Before: the code on the old layout (plain database, vendor orders in manufacturer_orders).
     monkeypatch.setattr(server, "db", raw)
-    monkeypatch.setattr(server.app.state, "db", raw)
+    server.app.state.db = raw                                # conftest puts it back after the test
     before = _money_and_lists(client, ADMIN)
     assert before[0]["statement"]["vendor_cost"] == 70000.0                   # PO-A 50000 + MO-B 20000 (MO-A left to its PO)
     assert before[1] == ["MO-A", "MO-B", "MO-C"] and before[2] == ["PO-A", "PO-B"]
@@ -119,7 +119,7 @@ def test_money_and_screens_are_the_same_before_and_after_the_merge(monkeypatch):
     done = run(po_store.migrate(raw))
     assert (done["copied"], done["refreshed"], done["id_clashes"]) == (4, 0, [])
     monkeypatch.setattr(server, "db", merged)
-    monkeypatch.setattr(server.app.state, "db", merged)
+    server.app.state.db = merged                                # conftest puts it back after the test
     assert _money_and_lists(client, ADMIN) == before
     assert _money_and_lists(client, OTHER)[1] == ["MO-Z"]            # each company still sees only its own
 
@@ -181,7 +181,7 @@ def test_admin_run_is_per_company_and_copy_back_restores_the_old_store(monkeypat
     raw = merged.raw
     _seed_old_layout(raw)
     monkeypatch.setattr(server, "db", merged)
-    monkeypatch.setattr(server.app.state, "db", merged)
+    server.app.state.db = merged                                # conftest puts it back after the test
     c = TestClient(server.app)
     out = c.post("/api/admin/vendor-orders/merge", headers=ADMIN).json()
     assert out["result"]["copied"] == 3                                   # this company only
