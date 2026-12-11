@@ -562,6 +562,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Schema validators (next phase 8): `validators.py` `RULES` → `$jsonSchema` (moderate, error) on 12 collections, put on at
   start-up by `ensure_validators` only where no stored row fails (`failing_filter`), else held back and listed on Data check
   (`GET /admin/validators`, `POST /admin/validators/check`). A new field rule there needs every writer to set it.
+  Vendor orders in purchase_orders (next phase 6, `po_store.py`): rows with `type: "vendor_order"` (id kept, alias
+  `manufacturer_order_id`); `server.db` is `po_store.merged(...)`, so `db.manufacturer_orders` = those rows and
+  `db.purchase_orders` = POs only (a query naming `type` sees both). Start-up `po_store.migrate` copies the old
+  collection (originals kept; again after 15 min); admin `GET|POST /admin/vendor-orders/merge`, `/merge/copy-back` (rollback).
+  Tests: conftest makes every mock database merged; `db.raw` is the plain one.
 - Every quotation belongs to a lead (`docs/QUOTE_LEADS.md`, Salesforce Quote → Opportunity): a quotation saved without `lead_id` joins its
   project's lead or the customer's open lead in its division, else one is made from it (`_quote_parent_lead` in `_link` on create,
   `quote_lead.py`; origin `quotation`); older ones by the admin run Data check → Quotations with no lead (`/admin/quote-leads`, undo, `quote_lead_runs`).
@@ -682,7 +687,7 @@ Finance (customer receipts, vendor payments, ledger), Attendance.
 ## Vendor module (critical)
 - Vendor partners master (per division), collection `vendors`
 - Vendor PO linked to a Sales Order (one SO can have multiple POs), collection
-  `purchase_orders`
+  `purchase_orders` (vendor orders are stored there too, `type: "vendor_order"`, `po_store.py`)
 - PO status: Raised → Confirmed → In Production → Dispatched → Delivered → Installed
   (vendor orders are `manufacturer_orders`: Quoted → … → Installed, with
   `promised_date` / `delivered_date`, stamped on first Delivered)

@@ -75,6 +75,7 @@ import site_visits as sv
 import finishes as fin
 import timeline as tl
 import validators as schema_rules
+import po_store
 import dashboard_charts as dash_charts
 import dashboard_scorecard as dash_score
 import tenant_cache
@@ -199,7 +200,9 @@ if APP_ENV == "staging" and "staging" not in db_name.lower():
 # readable in this public repo into the environment, and auth.py could no longer
 # tell that it was missing. See auth._secret().
 client = AsyncIOMotorClient(mongo_url)
-db = client[db_name]
+# Vendor orders are stored in purchase_orders (po_store.py, docs/DATA_MODEL_FIXES.md "Vendor orders in purchase_orders"):
+# db.manufacturer_orders reads and writes those rows, db.purchase_orders the POs only.
+db = po_store.merged(client[db_name])
 
 def _json_safe(value):
     """NaN/±inf -> None, recursively. Imported rows can carry NaN floats, and
@@ -33895,6 +33898,74 @@ async def admin_validators_check(user: dict = Depends(require_admin)):
     return await admin_validators(user)
 
 
+# ── Vendor orders in purchase_orders (next phase 6, po_store.py, docs/DATA_MODEL_FIXES.md) ──
+async def _merge_vendor_orders(when: str) -> dict:
+    """Copy manufacturer_orders rows into purchase_orders (every company; a system step, rows never shown)."""
+    try:
+        result = await po_store.migrate(po_store.raw_of(db))
+        if (result["copied"] or result["refreshed"] or result["id_clashes"] or result["changed_in_both"]
+                or result["refused"]):
+            logger.warning("Vendor orders merged (%s): %s", when, result)
+        return result
+    except Exception as e:
+        logger.warning("Vendor orders not merged (%s): %s", when, e)
+        return {"error": str(e)[:300]}
+
+
+async def _merge_vendor_orders_later(seconds: int):
+    await asyncio.sleep(seconds)
+    await _merge_vendor_orders("after deploy")
+
+
+async def _vendor_merge_check(user: dict) -> dict:
+    """This company's originals vs the merged rows: counts, ids missing either way, money before GST on each side."""
+    tid = tenancy.tenant_of(user)
+    if not tid:
+        raise HTTPException(status_code=403, detail="No company")
+    originals = await po_store.raw_of(db).manufacturer_orders.find({"tenant_id": tid}, {"_id": 0}).to_list(None)
+    merged_rows = await db.manufacturer_orders.find(tenancy.scope({}, "manufacturer_orders", user),
+                                                    {"_id": 0}).to_list(None)
+    o_ids, m_ids = {o.get("id") for o in originals}, {m.get("id") for m in merged_rows}
+    pos = await db.purchase_orders.find(tenancy.scope({}, "purchase_orders", user), {"_id": 0}).to_list(None)
+
+    def cost(mos):
+        return round(sum(lc.mo_net(m) for m in fl.counted_mos(pos, mos)), 2)
+    return {"originals": len(originals), "merged": len(merged_rows),
+            "missing_from_merged": sorted(i for i in o_ids - m_ids if i)[:50],
+            "only_in_merged": len(m_ids - o_ids),
+            "vendor_order_cost_originals": cost(originals), "vendor_order_cost_merged": cost(merged_rows),
+            "purchase_orders": len(pos)}
+
+
+@api.get("/admin/vendor-orders/merge")
+async def admin_vendor_merge_preview(user: dict = Depends(require_admin)):
+    """Dry run for this company: what would be copied or refreshed, and the before / after check."""
+    p = await po_store.plan(po_store.raw_of(db), tenancy.tenant_of(user) or "__no_tenant__")
+    return {"plan": po_store.summary(p), "check": await _vendor_merge_check(user)}
+
+
+@api.post("/admin/vendor-orders/merge")
+async def admin_vendor_merge_run(user: dict = Depends(require_admin)):
+    """Copy this company's vendor orders not yet merged (start-up already does this for everyone)."""
+    async with _tenant_turn(_VENDOR_MERGE_LOCKS, user):
+        result = await po_store.migrate(po_store.raw_of(db), tenancy.tenant_of(user) or "__no_tenant__")
+    await _audit("vendor_orders.merged", user, f"Vendor orders merged: {result}")
+    return {"result": result, "check": await _vendor_merge_check(user)}
+
+
+@api.post("/admin/vendor-orders/merge/copy-back")
+async def admin_vendor_merge_copy_back(user: dict = Depends(require_admin)):
+    """Rollback aid: write this company's vendor orders, as they are now, back to the old manufacturer_orders store
+    (only useful with the previous code version deployed)."""
+    async with _tenant_turn(_VENDOR_MERGE_LOCKS, user):
+        n = await po_store.copy_back(po_store.raw_of(db), tenancy.tenant_of(user) or "__no_tenant__")
+    await _audit("vendor_orders.copied_back", user, f"{n} vendor order(s) written back to manufacturer_orders")
+    return {"written_back": n}
+
+
+_VENDOR_MERGE_LOCKS: dict = {}
+
+
 app.include_router(api)
 # Fix 10 (docs/DATA_MODEL_FIXES.md): the canonical /api/v1 CRM (crm_leads, crm_opportunities, crm_accounts …) is a second
 # model no screen, report or conversion reads; a script that found it would make records nobody sees. It stays in the
@@ -34062,6 +34133,10 @@ async def startup():
     problem = storage.persistence_problem()
     if problem:
         logger.error("File uploads are switched off: %s", problem)
+    # Vendor orders into purchase_orders before anything reads them; again in 15 minutes for edits the old server
+    # made during the deploy (po_store.migrate refreshes only copies nobody has changed since).
+    await _merge_vendor_orders("start-up")
+    asyncio.create_task(_merge_vendor_orders_later(900))
     if perm.ROLELESS_ACCESS:
         logger.warning("ALLOW_ROLELESS_ACCOUNTS is on: accounts with no Role keep unrestricted module access. "
                        "Assign Roles (Admin > Role migration) and remove this setting.")

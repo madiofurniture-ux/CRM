@@ -71,6 +71,7 @@ export default function DataCheck() {
             <SplitReceiptsTool />
             <IntegrityTool />
             <ValidatorsTool />
+            <VendorOrderMergeTool />
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               <Stat label="Leads with a customer card" value={`${s.leads.with_customer} / ${s.leads.total}`}
                 sub={[s.leads.linkable_now ? `${s.leads.linkable_now} can be linked now` : "all linkable ones are linked",
@@ -548,6 +549,56 @@ function ValidatorsTool() {
             </table>
           </div>
           <button type="button" className="btn-ghost text-sm" onClick={() => setData(null)}>Close</button>
+        </>
+      )}
+    </section>
+  );
+}
+
+/** Vendor orders kept in purchase orders (GET|POST /admin/vendor-orders/merge): this company's vendor orders before and
+ *  after the move, side by side, and a button that copies any still missing (start-up already does this). */
+function VendorOrderMergeTool() {
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const call = async (fn) => {
+    setBusy(true);
+    try { await fn(); }
+    catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't check"); }
+    finally { setBusy(false); }
+  };
+  const look = () => call(async () => setData((await api.get("/admin/vendor-orders/merge", { skipCache: true })).data));
+  const run = () => call(async () => {
+    const { data: res } = await api.post("/admin/vendor-orders/merge", {}, { timeout: 300000 });
+    setData({ plan: { to_copy: 0, to_refresh: 0, already_copied: res.check.merged, changed_in_both: res.result.changed_in_both,
+      id_clashes: res.result.id_clashes }, check: res.check });
+    toast.success(`${res.result.copied} copied, ${res.result.refreshed} brought up to date`);
+  });
+  const c = data?.check;
+  const same = c && c.missing_from_merged.length === 0 && c.vendor_order_cost_originals === c.vendor_order_cost_merged;
+  const waiting = data ? data.plan.to_copy + data.plan.to_refresh : 0;
+  return (
+    <section className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-4 text-sm space-y-2" data-testid="vo-merge-tool">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="font-heading font-semibold text-sm">Vendor orders kept with purchase orders</h2>
+          <p className="text-xs text-[var(--ink-3)]">Vendor orders are now stored with purchase orders. This compares your vendor orders before and after the move: how many, and their cost before GST.</p>
+        </div>
+        {!data && <button type="button" className="btn-ghost text-sm" onClick={look} disabled={busy} data-testid="vo-merge-look">{busy ? "Checking…" : "Check"}</button>}
+      </div>
+      {c && (
+        <>
+          <p data-testid="vo-merge-summary">
+            {same ? <>All {c.originals} vendor orders are in place, cost {inrFull(c.vendor_order_cost_merged)} both before and after.</>
+              : <>Before: <b>{c.originals}</b> orders, {inrFull(c.vendor_order_cost_originals)}. After: <b>{c.merged}</b> orders, {inrFull(c.vendor_order_cost_merged)}.</>}
+            {c.only_in_merged > 0 && <> {c.only_in_merged} made since the move.</>}
+          </p>
+          {c.missing_from_merged.length > 0 && <p className="text-xs" data-testid="vo-merge-missing">Not moved yet: {c.missing_from_merged.join(", ")}</p>}
+          {(data.plan.id_clashes || []).length > 0 && <p className="text-xs" data-testid="vo-merge-clashes">Held back (a purchase order already uses the id): {data.plan.id_clashes.join(", ")}</p>}
+          {(data.plan.changed_in_both || []).length > 0 && <p className="text-xs">Changed in both places, the newer copy kept: {data.plan.changed_in_both.join(", ")}</p>}
+          <div className="flex gap-2">
+            {waiting > 0 && <button type="button" className="btn-primary text-sm" onClick={run} disabled={busy} data-testid="vo-merge-run">{busy ? "Working…" : `Move ${waiting} now`}</button>}
+            <button type="button" className="btn-ghost text-sm" onClick={() => setData(null)}>Close</button>
+          </div>
         </>
       )}
     </section>

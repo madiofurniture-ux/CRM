@@ -5,7 +5,7 @@ import api from "@/lib/api";
 
 let mockCan = true;
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn() } }));
-jest.mock("react-router-dom", () => ({ Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a> }), { virtual: true });
+jest.mock("react-router-dom", () => ({ Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a> }));
 jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ canDo: () => mockCan }) }));
 jest.mock("@/components/StageBadge", () => ({ __esModule: true, default: ({ stage }) => <span data-testid="stage">{stage}</span> }));
 jest.mock("@/components/record/RecordPage", () => ({
