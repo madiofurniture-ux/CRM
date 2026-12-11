@@ -28,6 +28,11 @@ feature branch ──PR──▶ preview ──(backend tests green)──▶ de
 4. Tests run on `main`; when green, **deploy production** runs on that exact commit.
 5. Hotfix: pull request straight into `main`, then merge `main` back into `preview` so they don't drift apart.
 
+"backend tests" runs once per change (Dec 2026): on pushes to `main` and `preview`, and on pull requests. A push to
+any other branch runs nothing until it has a pull request (it used to run twice, once for the push and once for the
+pull request). A newer commit on a pull request cancels the older run; runs on `main` and `preview` are never
+cancelled, because the deploy gate needs a passed run on the commit it deploys. pip downloads are cached.
+
 Each deploy run:
 
 1. **gate**: the commit is on the right branch, "backend tests" passed on it, staging's API URL contains
