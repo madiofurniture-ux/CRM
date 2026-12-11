@@ -204,3 +204,37 @@ Next phase, item 2. One receipt can settle several invoices, and one invoice can
 - No screen yet: splitting is through the API until the receipt form gets an "Allocate to invoices" step.
 
 Tests: `backend/tests/test_payment_allocations.py`.
+
+## Assets: what was installed
+
+Next phase, item 3. Service tickets point at the item they're about, not just the project.
+
+- **Collection** `assets` (tenant collection): `project_id`, `sale_id`, `order_line_id` (a `sales_order_items` row),
+  `unit_no` / `units`, `opening_id` (D&W), `sku`, `description`, `qty` + `unit`, `location` (the opening's room),
+  `serial_no`, `installed_on` (IST date), `warranty_id`, `customer_id`, `division`, `status`
+  (Installed / Replaced / Removed), `notes`, `created_by_id`. Unique `(tenant_id, order_line_id, unit_no)`
+  (`INTEGRITY_INDEXES`). FK indexes on project, sale, opening, warranty and customer, and on `service_tickets.asset_id`.
+- **Written when Installation is ticked** (Application for Madio Architectural Plasters; `ops.INSTALLATION_EQUIVALENTS`),
+  from the project's order lines (`_project_order_items`; an older order's lines are made first by
+  `_ensure_order_items`):
+  - Furniture and D&W: one asset per unit for a whole-number quantity up to 50 (each window, each chair).
+  - Madio Architectural Plasters: one asset per finished area (line).
+  - Quantities in sq ft / metres: one per line.
+  - Cancelled lines and lines taken off the order make none (`assets.plan`).
+  - Ticking again adds only what's missing. Unticking never deletes.
+- **Warranty:** ticking Completion writes the warranty, and the project's assets get its `warranty_id`. Items
+  installed after that take it straight away.
+- **Service tickets** take an optional `asset_id`, which must be one of the ticket's own project's assets (400
+  otherwise). The ticket form has an "Installed item" picker (`components/AssetPicker.jsx`).
+- **Routes:**
+  - `GET /projects/{id}/assets` (projects view; with a label and ticket count; "Installed items" card on the project
+    page, `components/record/AssetsCard.jsx`);
+  - `PUT /assets/{id}`: serial, location, notes, status only; the links are server-owned;
+  - `DELETE /assets/{id}`: admin, refused while a ticket points at it, kept in the Recycle Bin (`_RESTORABLE`).
+- **Guards:** a project or sales order with installed items isn't deleted (`PROJECT_CHILDREN`, `_sale_blockers`).
+- **Backfill (admin):**
+  - `GET /admin/assets/backfill` is a dry run: projects whose Installation / Application is already ticked, and how
+    many items each would get. Nothing is written, not even order lines.
+  - `POST` writes them, dated the day the milestone was ticked. It's audited, and running it again adds nothing.
+
+Tests: `backend/tests/test_assets.py`; frontend `AssetPicker.test.jsx`, `record/AssetsCard.test.jsx`.

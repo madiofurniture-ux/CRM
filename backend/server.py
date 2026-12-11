@@ -70,6 +70,7 @@ import feedback as fbk
 import sales_dashboard as sdash
 import opportunities as opps
 import allocations as alloc
+import assets as assetlib
 import dashboard_charts as dash_charts
 import dashboard_scorecard as dash_score
 import tenant_cache
@@ -5960,7 +5961,8 @@ async def _sale_blockers(sale: dict, user: dict) -> list:
               ("purchase_orders", {"sale_id": sid}, "purchase orders"),
               ("manufacturer_orders", {"sale_id": sid}, "vendor orders"),
               ("delivery_challans", {"sale_id": sid}, "delivery challans"),
-              ("projects", {"sale_id": sid}, "a project"))
+              ("projects", {"sale_id": sid}, "a project"),
+              ("assets", {"sale_id": sid}, "installed items"))
     counts = await asyncio.gather(*(db[c].count_documents(tenancy.scope(q, c, user)) for c, q, _ in checks))
     found = [label for (_, _, label), n in zip(checks, counts) if n]
     if lc.money(sale.get("paid")) > 0 and "payments" not in found:
@@ -5982,7 +5984,7 @@ PROJECT_CHILDREN = (("sales", "project_id", "a sales order"), ("quotes", "projec
                     ("delivery_challans", "project_id", "delivery challans"),
                     ("service_tickets", "project_id", "service tickets"), ("dw_surveys", "project_id", "D&W surveys"),
                     ("site_surveys", "project_id", "site surveys"), ("warranties", "project_id", "a warranty"),
-                    ("stock_movements", "project_id", "material issued"))
+                    ("stock_movements", "project_id", "material issued"), ("assets", "project_id", "installed items"))
 
 
 async def _child_blockers(record_id: str, children: tuple, user: dict) -> list:
@@ -6060,7 +6062,7 @@ async def get_recycle_bin_item(bin_id: str, user: dict = Depends(require_admin))
 _RESTORABLE = {"visitors", "leads", "calls", "architects", "customers", "quotes", "sales", "inventory", "tasks", "meets",
                "invoices", "payments", "vendors", "floors", "purchase_orders", "manufacturer_orders", "vendor_rfqs",
                "petty_cash", "cashbooks", "sites", "commission_rules", "teams", "credit_notes", "projects",
-               "dw_surveys"}
+               "dw_surveys", "assets"}
 
 
 @api.post("/recycle-bin/{bin_id}/restore")
@@ -17418,6 +17420,8 @@ async def toggle_project_milestone(project_id: str, payload: MilestoneToggle,
     await db.projects.update_one(owned, {"$set": patch})
     if name == ops.COMPLETION_STAGE and payload.done:
         await _write_project_warranty({**project, **patch}, user)      # fix 9: stored once, never by un-ticking
+    if name in ops.INSTALLATION_EQUIVALENTS and payload.done:
+        await _write_project_assets({**project, **patch}, user, lc.today_iso())   # assets: never by un-ticking
     await record_activity("project", project_id, "stage_change", user,
                           before={"milestone": name}, after={"milestone": name, "done": payload.done},
                           note=f"{name} {'completed' if payload.done else 'reopened'}"
@@ -17565,9 +17569,177 @@ async def _write_project_warranty(project: dict, user: dict, start=None) -> dict
     except DuplicateKeyError:
         return await _project_warranty(project["id"], user)
     doc.pop("_id", None)
+    await db.assets.update_many(tenancy.scope({"project_id": project["id"], "warranty_id": {"$in": [None, ""]}},
+                                              "assets", user), {"$set": {"warranty_id": doc["id"]}})
     await record_activity("project", project["id"], "update", user,
                           note=f"Warranty to {doc['end_date']} ({doc['months']} months)")
     return doc
+
+
+# ── Assets: what was installed (docs/DATA_MODEL_FIXES.md "Assets") ──
+# Written from the project's order lines when Installation (Application for Madio Architectural Plasters) is ticked;
+# one per unit where units are told apart, else one per line (assets.py). Unique (tenant, order line, unit).
+async def _project_order_items(project: dict, user: dict) -> list:
+    sale_ids = {project.get("sale_id") or ""} | {
+        s["id"] async for s in db.sales.find(tenancy.scope({"project_id": project.get("id", "")}, "sales", user),
+                                             {"_id": 0, "id": 1})}
+    sale_ids.discard("")
+    items = []
+    for sid in sorted(sale_ids):
+        rows = await db.sales_order_items.find(tenancy.scope({"sale_id": sid}, "sales_order_items", user),
+                                               {"_id": 0}).to_list(2000)
+        if not rows:                        # an older order: make its lines first (idempotent)
+            sale = await db.sales.find_one(tenancy.scope({"id": sid}, "sales", user), {"_id": 0})
+            if sale:
+                await _ensure_order_items(sale, user)
+                rows = await db.sales_order_items.find(tenancy.scope({"sale_id": sid}, "sales_order_items", user),
+                                                       {"_id": 0}).to_list(2000)
+        items.extend(rows)
+    return items
+
+
+async def _asset_plan(project: dict, user: dict, installed_on: str) -> list:
+    items = await _project_order_items(project, user)
+    opening_ids = sorted({i.get("opening_id") for i in items if i.get("opening_id")})
+    openings = {o["id"]: o for o in await db.dw_openings.find(
+        tenancy.scope({"id": {"$in": opening_ids}}, "dw_openings", user), {"_id": 0}).to_list(2000)} \
+        if opening_ids else {}
+    existing = await db.assets.find(tenancy.scope({"project_id": project.get("id", "")}, "assets", user),
+                                    {"_id": 0, "order_line_id": 1, "unit_no": 1}).to_list(10000)
+    warranty = await _project_warranty(project.get("id", ""), user) or {}
+    return assetlib.plan(project, items, openings, existing, installed_on, warranty.get("id", ""))
+
+
+async def _write_project_assets(project: dict, user: dict, installed_on: str) -> list:
+    """Write the installed items a project doesn't have yet (idempotent: unique per order line + unit)."""
+    made = []
+    for row in await _asset_plan(project, user, installed_on):
+        doc = {"id": new_id(), "created_at": now_iso(), "created_by_id": user.get("id", ""), **row}
+        tenancy.stamp(doc, "assets", user)
+        try:
+            await db.assets.insert_one(dict(doc))
+            made.append(doc)
+        except DuplicateKeyError:
+            continue
+    if made:
+        await record_activity("project", project.get("id", ""), "update", user,
+                              note=f"{len(made)} installed item(s) recorded")
+    return made
+
+
+def _installed_on(project: dict) -> str:
+    for m in project.get("milestones") or []:
+        if m.get("name") in ops.INSTALLATION_EQUIVALENTS and m.get("status") == "Done":
+            return str(m.get("completed_at") or "")[:10]
+    return ""
+
+
+@api.get("/projects/{project_id}/assets")
+async def project_assets(project_id: str, user: dict = Depends(get_current_user)):
+    """The project's installed items, each with a label for pickers (service ticket form)."""
+    await _require_permission("projects", "view", user)
+    await _project_or_404(project_id, user)
+    rows = await db.assets.find(tenancy.scope({"project_id": project_id}, "assets", user),
+                                {"_id": 0}).to_list(5000)
+    rows.sort(key=lambda a: (str(a.get("sale_id") or ""), str(a.get("description") or ""), int(a.get("unit_no") or 1)))
+    tickets = await db.service_tickets.find(tenancy.scope({"project_id": project_id, "asset_id": {"$nin": [None, ""]}},
+                                                          "service_tickets", user),
+                                            {"_id": 0, "asset_id": 1}).to_list(5000)
+    per = {}
+    for t in tickets:
+        per[t["asset_id"]] = per.get(t["asset_id"], 0) + 1
+    return [{**a, "label": assetlib.label(a), "tickets": per.get(a["id"], 0)} for a in rows]
+
+
+_ASSET_EDITABLE = ("serial_no", "location", "notes", "status")
+
+
+@api.put("/assets/{asset_id}")
+async def update_asset(asset_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """Serial number, room / location, notes, status (Installed / Replaced / Removed). Links are server-owned."""
+    await _require_permission("projects", "edit", user)
+    asset = await db.assets.find_one(tenancy.scope({"id": asset_id}, "assets", user), {"_id": 0})
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    await _project_or_404(asset.get("project_id", ""), user)
+    patch = {k: str((body or {}).get(k) or "").strip()[:300] for k in _ASSET_EDITABLE if k in (body or {})}
+    if "status" in patch and patch["status"] not in ("Installed", "Replaced", "Removed"):
+        raise HTTPException(status_code=400, detail="Status is Installed, Replaced or Removed")
+    if not patch:
+        raise HTTPException(status_code=400, detail="Nothing to change")
+    patch["updated_at"] = now_iso()
+    await db.assets.update_one(tenancy.scope({"id": asset_id}, "assets", user), {"$set": patch})
+    return {**asset, **patch, "label": assetlib.label({**asset, **patch})}
+
+
+@api.delete("/assets/{asset_id}")
+async def delete_asset(asset_id: str, user: dict = Depends(require_admin)):
+    """Admin only, and only an item no service ticket is about; kept in the Recycle Bin."""
+    asset = await db.assets.find_one(tenancy.scope({"id": asset_id}, "assets", user), {"_id": 0})
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    found = await _child_blockers(asset_id, (("service_tickets", "asset_id", "service tickets"),), user)
+    if found:
+        raise HTTPException(status_code=409, detail=(
+            f"{assetlib.label(asset)} has {', '.join(found)}, so it can't be deleted. Mark it Removed instead."))
+    await _to_recycle_bin("assets", asset, user)
+    await db.assets.delete_one(tenancy.scope({"id": asset_id}, "assets", user))
+    return {"ok": True}
+
+
+async def _asset_backfill_projects(user: dict) -> list:
+    rows = await db.projects.find(tenancy.scope({}, "projects", user),
+                                  {"_id": 0, "id": 1, "project_no": 1, "division": 1, "customer_id": 1, "sale_id": 1,
+                                   "milestones": 1, "customer": 1}).to_list(100000)
+    return [p for p in rows if _installed_on(p)]
+
+
+@api.get("/admin/assets/backfill")
+async def assets_backfill_preview(user: dict = Depends(require_admin)):
+    """Dry run: projects whose Installation / Application is ticked, and the installed items each would get. Nothing
+    is written (an older order's lines are not made either: they are counted from the order)."""
+    out = {"projects": 0, "assets": 0, "sample": []}
+    for p in await _asset_backfill_projects(user):
+        items = []
+        sale_ids = {p.get("sale_id") or ""} | {
+            s["id"] async for s in db.sales.find(tenancy.scope({"project_id": p["id"]}, "sales", user),
+                                                 {"_id": 0, "id": 1})}
+        for sid in sorted(sale_ids - {""}):
+            got = await db.sales_order_items.find(tenancy.scope({"sale_id": sid}, "sales_order_items", user),
+                                                  {"_id": 0}).to_list(2000)
+            if not got:
+                sale = await db.sales.find_one(tenancy.scope({"id": sid}, "sales", user), {"_id": 0}) or {}
+                got = [{"id": f"{sid}:{i}", "sale_id": sid, "qty": ln.get("qty"), "description": ln.get("description"),
+                        "division": sale.get("division")} for i, ln in enumerate(sale.get("line_items") or [])]
+            items.extend(got)
+        existing = await db.assets.find(tenancy.scope({"project_id": p["id"]}, "assets", user),
+                                        {"_id": 0, "order_line_id": 1, "unit_no": 1}).to_list(10000)
+        planned = assetlib.plan(p, items, {}, existing, _installed_on(p))
+        if planned:
+            out["projects"] += 1
+            out["assets"] += len(planned)
+            if len(out["sample"]) < 100:
+                out["sample"].append({"project_id": p["id"], "project_no": p.get("project_no", ""),
+                                      "division": p.get("division", ""), "assets": len(planned)})
+    return out
+
+
+@api.post("/admin/assets/backfill")
+async def assets_backfill_apply(user: dict = Depends(require_admin)):
+    """Write the installed items of every project whose Installation / Application is already ticked, dated that day.
+    Safe to run again."""
+    projects = made = 0
+    async with _tenant_turn(_ASSET_LOCKS, user):
+        for p in await _asset_backfill_projects(user):
+            got = await _write_project_assets(p, user, _installed_on(p))
+            if got:
+                projects += 1
+                made += len(got)
+    await _audit("assets_backfill", user, f"projects {projects}, assets {made}")
+    return {"projects": projects, "assets": made}
+
+
+_ASSET_LOCKS: dict = {}
 
 
 @api.get("/warranties")
@@ -17717,6 +17889,15 @@ async def get_service_ticket(ticket_id: str, user: dict = Depends(get_current_us
     return await _ticket_or_404(ticket_id, user)
 
 
+async def _ticket_asset(asset_id, project_id: str, user: dict) -> str:
+    """A ticket's asset must be one of its own project's installed items ("" = none)."""
+    asset_id = str(asset_id or "").strip()
+    if asset_id and not await db.assets.find_one(
+            tenancy.scope({"id": asset_id, "project_id": project_id}, "assets", user), {"_id": 1}):
+        raise HTTPException(status_code=400, detail="That installed item isn't on this ticket's project")
+    return asset_id
+
+
 @api.post("/service-tickets")
 async def create_service_ticket(payload: ServiceTicketCreate, user: dict = Depends(get_current_user)):
     await _require_permission("projects", "create", user)
@@ -17725,6 +17906,7 @@ async def create_service_ticket(payload: ServiceTicketCreate, user: dict = Depen
     doc["complaint"] = str(doc.get("complaint") or "").strip()
     if not doc["complaint"]:
         raise HTTPException(status_code=400, detail="Describe the complaint")
+    doc["asset_id"] = await _ticket_asset(doc.get("asset_id"), project["id"], user)
     await _check_picklists("service_tickets", doc, None, user)
     service_types = (await _picklists(user))["service_types"]["values"] or list(ops.SERVICE_TYPES)
     try:
@@ -17770,6 +17952,8 @@ async def update_service_ticket(ticket_id: str, payload: ServiceTicketUpdate,
     patch = {k: v for k, v in payload.model_dump().items() if v is not None}
     if not patch:
         raise HTTPException(status_code=400, detail="No fields to update")
+    if "asset_id" in patch:
+        patch["asset_id"] = await _ticket_asset(patch["asset_id"], ticket.get("project_id", ""), user)
     await _check_picklists("service_tickets", patch, ticket, user)
     try:
         if "status" in patch:
@@ -32867,6 +33051,8 @@ INTEGRITY_INDEXES = (
     ("opportunities", "lead_id", "A lead has one opportunity per division", ("division_key",)),
     # Payment allocations: a receipt is placed on an invoice once.
     ("payment_allocations", "invoice_id", "A receipt is placed on an invoice once", ("payment_id",)),
+    # Assets: one per order-line unit.
+    ("assets", "order_line_id", "An order line's unit is installed once", ("unit_no",)),
 )
 
 
@@ -33053,7 +33239,9 @@ EXTRA_INDEXES = (
         ("site_surveys", "project_id"), ("sales_order_items", "sale_id"), ("sales_order_items", "opening_id"),
         ("quote_lines", "opening_id"), ("quotes", "opportunity_id"), ("opportunities", "customer_id"),
         ("opportunities", "deal_key"), ("payment_allocations", "payment_id"), ("payment_allocations", "invoice_id"),
-        ("payment_allocations", "sale_id"), ("payment_allocations", "customer_id"), ("tasks", "ref"), ("tasks", "project_id"), ("calls", "lead_id"),
+        ("payment_allocations", "sale_id"), ("payment_allocations", "customer_id"), ("assets", "project_id"),
+        ("assets", "sale_id"), ("assets", "opening_id"), ("assets", "warranty_id"), ("assets", "customer_id"),
+        ("service_tickets", "asset_id"), ("tasks", "ref"), ("tasks", "project_id"), ("calls", "lead_id"),
         ("stock_movements", "project_id"), ("documents", "entity_id"), ("activities", "entity_id"),
         ("warranties", "project_id"), ("warranties", "customer_id"),
     )],
