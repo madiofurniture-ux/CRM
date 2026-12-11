@@ -4,7 +4,7 @@ import SiteVisits from "./SiteVisits";
 import api from "@/lib/api";
 
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn() }, formatApiError: (d) => String(d || "") }));
-jest.mock("react-router-dom", () => ({ Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a> }), { virtual: true });
+jest.mock("react-router-dom", () => ({ Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a> }));
 jest.mock("@/components/Topbar", () => ({ __esModule: true, default: ({ title }) => <h1>{title}</h1> }));
 jest.mock("@/components/StaffPicker", () => ({ __esModule: true,
   default: ({ onChange, testId }) => <button data-testid={testId} onClick={() => onChange("ZZ Fitter", { id: "f1" })}>crew</button> }));
