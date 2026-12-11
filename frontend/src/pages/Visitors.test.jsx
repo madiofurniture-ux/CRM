@@ -71,6 +71,9 @@ test("a returning customer brings their last architect and location", async () =
   jest.useFakeTimers();
   try {
     await mount();
+    // The name search opens on request: the mobile number is the first way a returning customer is found.
+    expect($("[data-testid=customer-resolver-input]")).toBeNull();
+    await act(async () => { $("[data-testid=vf-find-by-name]").click(); });
     const input = $("[data-testid=customer-resolver-input]");
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
     await act(async () => { setter.call(input, "Latha"); input.dispatchEvent(new Event("input", { bubbles: true })); });
@@ -129,4 +132,17 @@ test("Save & make lead saves the walk-in, makes its lead, and says why when it c
   expect(api.post).toHaveBeenCalledWith("/visitors", expect.objectContaining({ name: "ZZ Ravi" }));
   expect(api.post).toHaveBeenCalledWith("/convert/visitor-to-lead/v9");
   expect(require("sonner").toast.error).toHaveBeenCalledWith("Not permitted: create leads");
+});
+
+// docs/UI_BASELINE.md "Visitors": the number comes first, and Source, Stage and Remarks fold under "More details".
+test("Log Visitor starts with the mobile number and folds the rarely changed fields away", async () => {
+  await mount();
+  const form = $("[data-testid=visitor-form]");
+  const order = [...form.querySelectorAll("[data-testid=vf-phone], [data-testid=vf-first-name], [data-testid=vf-location], [data-testid=vf-req]")]
+    .map((el) => el.dataset.testid);
+  expect(order).toEqual(["vf-phone", "vf-first-name", "vf-location", "vf-req"]);
+  const more = $("[data-testid=vf-more]");
+  expect(more.open).toBe(false);
+  for (const id of ["vf-source", "vf-stage"]) expect(more.contains($(`[data-testid=${id}]`))).toBe(true);
+  expect(more.querySelector("summary").textContent).toContain("Walk-in");
 });

@@ -37,6 +37,22 @@ Phones with a notch or home bar: the header, bottom menu, floating "New" and bot
 * **Dates:** always `fmtDate` / `fmtDateTime` from `lib/format.js` (11 Dec 26), never a raw `2026-12-11`.
 * **Numbers:** list cells use tabular figures, so amounts line up.
 
+## Entry forms: Visitors as the pattern
+
+`pages/Visitors.jsx` (Log Visitor) is the model for a quick shop-floor entry form:
+
+1. **One tap first:** what kind of record it is (here "Who came in"), as compact chips.
+2. **The key that finds an existing record:** the mobile number, full width. A known number offers "Use this
+   customer"; the name search opens only on request ("Find them by name").
+3. **Only what's needed now:** name, area, interest, what they need, who attended (filled with the person logging it).
+4. **"More details" folded away** (a `<details>`): fields that rarely change on the floor or follow from the choices
+   above (Source, Stage, Remarks). Its summary line shows their current values. It opens by itself when editing.
+5. **Footer:** the main save action plus at most one other. On a phone, Cancel is hidden (the X closes the form) so both
+   buttons fit on one line.
+
+In the list, the phone number sits under the name as a tap-to-call link rather than in a column of its own, and views
+use plain words ("No lead yet", "Lead made") while keeping their stored keys.
+
 ## Checking a change
 
 Run the in-memory server (`backend/tests/run_local_server.py`) with a production build of the front end and look at
