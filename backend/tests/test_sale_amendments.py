@@ -36,7 +36,7 @@ def run(c):
 
 LINES = [
     {"id": "ln1", "description": "Sofa 3 seater", "sku": "SOFA-1", "qty": 2, "rate": 40000, "unit": "Nos",
-     "behavior": "STOCKED", "amount": 80000},
+     "behavior": "stocked_furniture", "amount": 80000},
     {"id": "ln2", "description": "Coffee table", "qty": 1, "rate": 20000, "unit": "Nos", "amount": 20000},
 ]
 
@@ -159,7 +159,7 @@ def test_admin_amends_a_converted_order_and_everything_follows(_db):
     assert sale["paid"] == 20000 and sale["balance"] == 133400               # the payment stays, the balance follows
     assert sale["amendment_count"] == 1 and sale["amended_by"] == "Admin"
     assert [l["description"] for l in sale["line_items"]] == ["Sofa 3 seater", "Accent chair"]
-    assert sale["line_items"][0]["amount"] == 120000 and sale["line_items"][0]["behavior"] == "STOCKED"
+    assert sale["line_items"][0]["amount"] == 120000 and sale["line_items"][0]["behavior"] == "stocked_furniture"
 
     a = out["amendment"]
     assert a["amendment_no"] == 1 and a["reason"] == "Customer asked" and a["by"] == "Admin"
@@ -171,9 +171,10 @@ def test_admin_amends_a_converted_order_and_everything_follows(_db):
     assert [x["amendment_no"] for x in hist["amendments"]] == [1] and hist["can_amend"] is True
 
     stored = run(db.sales.find_one({"id": "S1"}))
-    assert stored["log"][-1]["kind"] == "amendment" and "Reason: Customer asked" in stored["log"][-1]["text"]
+    noted = [e for e in stored.get("log") or [] if e.get("kind") == "amendment"]
+    assert len(noted) == 1 and "Reason: Customer asked" in noted[0]["text"]
     quote = run(db.quotes.find_one({"id": "Q1"}))
-    assert quote["log"][-1]["kind"] == "amendment"                       # the quotation says so; its lines stay
+    assert [e["kind"] for e in quote.get("log") or []].count("amendment") == 1   # the quotation says so; its lines stay
     assert quote["grand_total"] == 118000
 
     # one more sofa held for the order
