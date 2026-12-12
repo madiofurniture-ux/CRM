@@ -5,7 +5,7 @@ import { RelatedCard } from "@/components/record/RecordPage";
 import StaffPicker from "@/components/StaffPicker";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate } from "@/lib/format";
-import { VISIT_TYPES, typeLabel, visitTime } from "@/lib/siteVisits";
+import { VISIT_TYPES, typeLabel, visitDay, visitTime } from "@/lib/siteVisits";
 import { toast } from "sonner";
 
 /** "Site visits" on a project page: its visits and a short form to plan one (POST /site-visits). */
@@ -55,7 +55,8 @@ export default function SiteVisitsCard({ projectId, division = "", testid = "pro
       <ul className="divide-y divide-[var(--color-border)]">
         {list.slice(0, 10).map((v) => (
           <li key={v.id} className="py-1.5 px-1 text-sm flex justify-between gap-2" data-testid={`${testid}-row`}>
-            <span className="min-w-0 truncate">{typeLabel(v.type)} · {fmtDate(v.scheduled_at)} {visitTime(v)}</span>
+            <span className="min-w-0 truncate">{typeLabel(v.type)} · {v.status === "Done"
+              ? `visited ${fmtDate(visitDay(v))}` : `${fmtDate(v.scheduled_at)} ${visitTime(v)}`}</span>
             <span className="text-xs text-[var(--color-text-muted)] shrink-0">{v.status}</span>
           </li>
         ))}

@@ -10,6 +10,7 @@ writes the database.
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
 import lifecycle as lc
@@ -78,6 +79,55 @@ def from_survey(kind: str, survey: dict) -> dict:
             "photos": [], "check_in_at": "", "check_out_at": ""}
 
 
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def ist_day(stamp) -> str:
+    """The IST day ("YYYY-MM-DD") of a stored timestamp such as check_in_at; "" when there is none."""
+    v = str(stamp or "").strip()
+    if not v:
+        return ""
+    try:
+        when = datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        return v[:10] if lc.parse_date(v[:10]) else ""
+    if when.tzinfo is None:
+        return when.date().isoformat()
+    return when.astimezone(IST).date().isoformat()
+
+
+def visit_day(visit: dict) -> str:
+    """The day a visit is listed, sorted and counted on. A Done visit: the day it actually happened (`visited_on`, which
+    staff can change when it was marked done later; older visits without one read the day they were checked in, else
+    out, else the planned day). Any other visit: the day it is planned for."""
+    planned = str(visit.get("scheduled_at") or "")[:10]
+    if visit.get("status") != DONE:
+        return planned
+    return (str(visit.get("visited_on") or "")[:10] or ist_day(visit.get("check_in_at"))
+            or ist_day(visit.get("check_out_at")) or planned)
+
+
+def default_visited_on(visit: dict, today: str) -> str:
+    """The day a visit being marked done is recorded against when nobody picks one: the day it was checked in, else the
+    planned day if that has come, else today."""
+    planned = str(visit.get("scheduled_at") or "")[:10]
+    checked_in = ist_day(visit.get("check_in_at"))
+    if checked_in and checked_in <= today:
+        return checked_in
+    return planned if planned and planned <= today else today
+
+
+def clean_visited_on(value, today: str) -> str:
+    """The day a visit actually happened, "YYYY-MM-DD", not after today (IST); ValueError otherwise."""
+    v = str(value or "").strip()[:10]
+    parsed = lc.parse_date(v) if v else None
+    if not parsed or not re.match(r"^\d{4}-\d{2}-\d{2}$", v):
+        raise ValueError("Pick the day the visit happened (YYYY-MM-DD)")
+    if parsed.isoformat() > today:
+        raise ValueError("The visit date can't be after today")
+    return parsed.isoformat()
+
+
 def in_window(visit: dict, date_from: Optional[str], date_to: Optional[str]) -> bool:
-    day = str(visit.get("scheduled_at") or "")[:10]
+    day = visit_day(visit)
     return (not date_from or day >= date_from) and (not date_to or day <= date_to)

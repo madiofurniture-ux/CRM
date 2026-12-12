@@ -6,7 +6,7 @@ import SearchSelect from "@/components/SearchSelect";
 import RemarksEditor, { toRemarksArray } from "@/components/RemarksEditor";
 import api, { formatApiError } from "@/lib/api";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
-import { fmtDate, inrFull, todayIST } from "@/lib/format";
+import { fmtDate, inrFull, isoDateIST, todayIST } from "@/lib/format";
 import { toneOf } from "@/lib/statusColors";
 import { validatePhoneForCountry, displayPhone, phoneMatches, splitPhone } from "@/lib/phone";
 import PhoneField from "@/components/PhoneField";
@@ -284,7 +284,7 @@ export default function Visitors() {
     setForm({
       ...empty, ...v, customer_type: v.customer_type || "Male",
       first_name: v.first_name || legacy.first_name, surname: v.surname || legacy.surname,
-      divisions: divisionsOf(v), visit_type: visitTypeOf(v),
+      divisions: divisionsOf(v), visit_type: visitTypeOf(v), date: isoDay(v.date),
     });
     setCreateNewCustomer(false);
     setFindByName(false);
@@ -318,6 +318,8 @@ export default function Visitors() {
 
   const save = async ({ makeLead = false } = {}) => {
     if (saving) return;
+    const dateProblem = visitDateProblem(form.date);
+    if (dateProblem) { toast.error(dateProblem); return; }
     if (archVisit) return saveArchitectVisit();
     if (!phoneCheck.valid) { toast.error(phoneCheck.message); return; }
     if (!form.first_name.trim()) { toast.error(isCompany ? "Company name is required" : "First name is required"); return; }
@@ -607,6 +609,19 @@ export default function Visitors() {
                   log the customer instead as “Visitor with architect”.
                 </div>
               )}
+              {/* The day they came to the store: today unless the visit is being logged later. created_at keeps when it was entered. */}
+              <div className="mt-3 flex flex-wrap items-end gap-3">
+                <label className="block">
+                  <span className={LBL}>Visit date *</span>
+                  <input type="date" value={form.date || ""} max={todayIST()} aria-label="Visit date"
+                         onChange={(e) => setForm({ ...form, date: e.target.value })}
+                         className="px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)]"
+                         data-testid="vf-date" />
+                </label>
+                {editing?.created_at && enteredDay(editing.created_at) !== String(form.date || "") && (
+                  <span className="text-xs text-[var(--ink-3)] pb-2" data-testid="vf-entered-on">Entered on {fmtDate(editing.created_at)}</span>
+                )}
+              </div>
             </div>
 
             <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -834,6 +849,24 @@ function VFld({ l, v, oc, testId, autoFocus = false }) {
     </div>
   );
 }
+
+// The visit date (docs/VISITOR_TO_LEAD.md "Visit date"): required, and not after today; the server checks the same.
+const visitDateProblem = (day) => {
+  if (!day) return "Pick the date of the visit";
+  if (String(day) > todayIST()) return "The visit date can't be after today";
+  return "";
+};
+// An older row's day-first date ("09-12-2026", "09/12/2026") read as YYYY-MM-DD for the date box.
+const isoDay = (value) => {
+  const v = String(value || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v.slice(0, 10))) return v.slice(0, 10);
+  const m = v.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : v;
+};
+const enteredDay = (stamp) => {
+  const d = new Date(stamp);
+  return isNaN(d.getTime()) ? String(stamp || "").slice(0, 10) : isoDateIST(d);
+};
 
 function Fld({ l, v, oc, t = "text", cls = "", t2, ph }) {
   return (

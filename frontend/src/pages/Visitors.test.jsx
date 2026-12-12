@@ -146,3 +146,56 @@ test("Log Visitor starts with the mobile number and folds the rarely changed fie
   for (const id of ["vf-source", "vf-stage"]) expect(more.contains($(`[data-testid=${id}]`))).toBe(true);
   expect(more.querySelector("summary").textContent).toContain("Walk-in");
 });
+
+// docs/VISITOR_TO_LEAD.md "Visit date": a walk-in can be logged a day or more after the visit, so its date is editable.
+describe("visit date", () => {
+  const set = (sel, v) => {
+    const el = $(sel);
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(el, v);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const fill = async () => {
+    await act(async () => { set("[data-testid=vf-first-name]", "ZZ Ravi"); set("[data-testid=vf-location]", "Kondapur");
+                            set("[data-testid=vf-phone]", "9000000077"); });
+  };
+
+  test("defaults to today and saves the day the visit happened", async () => {
+    await mount();
+    const { todayIST } = require("@/lib/format");
+    expect($("[data-testid=vf-date]").value).toBe(todayIST());
+    expect($("[data-testid=vf-date]").getAttribute("max")).toBe(todayIST());
+    await fill();
+    await act(async () => { set("[data-testid=vf-date]", "2026-12-01"); });
+    api.post.mockResolvedValue({ data: { id: "v9" } });
+    await act(async () => { $("[data-testid=visitor-save]").click(); });
+    expect(api.post).toHaveBeenCalledWith("/visitors", expect.objectContaining({ date: "2026-12-01", name: "ZZ Ravi" }));
+  });
+
+  test("a date after today is not saved", async () => {
+    await mount();
+    await fill();
+    await act(async () => { set("[data-testid=vf-date]", "2999-01-01"); });
+    await act(async () => { $("[data-testid=visitor-save]").click(); });
+    expect(api.post).not.toHaveBeenCalledWith("/visitors", expect.anything());
+    expect(require("sonner").toast.error).toHaveBeenCalledWith("The visit date can't be after today");
+  });
+
+  test("editing a walk-in changes its date and shows when it was entered", async () => {
+    DATA["/visitors"] = [{ id: "v1", date: "2026-12-09", created_at: "2026-12-10T06:00:00+00:00", name: "Asha Rao",
+                           first_name: "Asha", surname: "Rao", phone: "9000000001", location: "Kondapur", stage: "New" }];
+    try {
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => { root.render(<Visitors />); });
+      await act(async () => {});
+      await act(async () => { $("[data-testid=visitor-name-v1]").click(); });
+      expect($("[data-testid=vf-date]").value).toBe("2026-12-09");
+      expect($("[data-testid=vf-entered-on]").textContent).toContain("Entered on");
+      await act(async () => { set("[data-testid=vf-date]", "2026-12-08"); });
+      api.put.mockResolvedValue({ data: { id: "v1" } });
+      await act(async () => { $("[data-testid=visitor-save]").click(); });
+      expect(api.put).toHaveBeenCalledWith("/visitors/v1", expect.objectContaining({ date: "2026-12-08" }));
+    } finally { DATA["/visitors"] = []; }
+  });
+});

@@ -8,3 +8,9 @@ test("visits group by day in time order", () => {
   expect(typeLabel("application")).toMatch(/Madio Architectural Plasters/);
   expect(typeLabel("other")).toBe("other");
 });
+
+test("a done visit groups on the day it happened", () => {
+  const rows = [{ id: "p", scheduled_at: "2026-12-15T09:00" },
+    { id: "d", scheduled_at: "2026-12-16T10:00", status: "Done", visit_day: "2026-12-14" }];
+  expect(byDay(rows).map(([d, vs]) => [d, vs.map((v) => v.id)])).toEqual([["2026-12-14", ["d"]], ["2026-12-15", ["p"]]]);
+});
