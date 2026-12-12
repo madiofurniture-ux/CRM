@@ -37,7 +37,7 @@ test("lists an earlier walk-in and opens New customer filled from it, saving not
   api.get.mockImplementation((url) => Promise.resolve({ data: url.startsWith("/customers/search") ? [WALKIN] : [] }));
   const div = await render({ includeWalkIns: true });
   await type(div, "9000000021");
-  expect(api.get).toHaveBeenCalledWith("/customers/search?q=9000000021&include_walkins=true");
+  expect(api.get).toHaveBeenCalledWith("/customers/search?q=9000000021&include_walkins=true", expect.anything());
   const row = div.querySelector('[data-testid="cpp-walkin-v9"]');
   expect(row.textContent).toContain("ZZ Old Walkin");
   await act(async () => { row.click(); });
@@ -50,5 +50,5 @@ test("other screens ask for customers only", async () => {
   api.get.mockResolvedValue({ data: [] });
   const div = await render({});
   await type(div, "Ravi");
-  expect(api.get).toHaveBeenCalledWith("/customers/search?q=Ravi");
+  expect(api.get).toHaveBeenCalledWith("/customers/search?q=Ravi", expect.anything());
 });
