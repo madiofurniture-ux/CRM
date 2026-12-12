@@ -29206,12 +29206,18 @@ async def whatsapp_webhook_receive(request: Request):
                 await db.whatsapp_conversations.update_one(
                     {"id": conversation["id"], "tenant_id": tenant_id},
                     {"$set": conv_set, "$inc": {"unread_count": 1}})
+                # Waiting on us from their first unanswered message (kept if an earlier one already waits).
+                await db.whatsapp_conversations.update_one(
+                    {"id": conversation["id"], "tenant_id": tenant_id,
+                     "$or": [{"awaiting_since": {"$exists": False}}, {"awaiting_since": {"$in": ["", None]}}]},
+                    {"$set": {"awaiting_since": doc["created_at"]}})
                 if doc["media_id"]:
                     _whatsapp_keep_media_later(tenant_id, doc["id"])
                 inbound_count = await db.whatsapp_messages.count_documents(
                     {"tenant_id": tenant_id, "conversation_id": conversation["id"], "direction": "inbound"})
                 await _wa_after_inbound(tenant_id, conversation, doc, inbound_count == 1)
                 await _wa_capture_after_inbound(tenant_id, conversation["id"], phone, cards, inbound_count == 1)
+                await _wa_route_new(tenant_id, conversation["id"])
             for st in value.get("statuses", []):
                 wa_id = st.get("id", "")
                 new_status = st.get("status", "")
@@ -29253,8 +29259,23 @@ async def remove_whatsapp_number(number_id: str, user: dict = Depends(require_ad
 WHATSAPP_CONVERSATION_STATUSES = ("open", "pending", "resolved")
 
 
-async def _whatsapp_conversation_or_404(conv_id: str, user: dict) -> dict:
-    row = await db.whatsapp_conversations.find_one(tenancy.scope({"id": conv_id}, "whatsapp_conversations", user), {"_id": 0})
+async def _wa_visible(query: dict, user: dict, roles: Optional[list] = None) -> dict:
+    """The conversations this person may see (jags, 2026-12-12: "team should be able to see the chats only tagged
+    to them"): the whatsapp grant's scope on `assigned_to`, like a lead's owner. Own = chats given to me, team = my
+    team's, all (and administrators) = every chat, including ones not given to anyone yet. Salesforce record
+    ownership / Dynamics "user" access level."""
+    roles = roles if roles is not None else await _roles_for(user)
+    owners = await _scope_owners(user, roles, "whatsapp")
+    if owners is not None:
+        query = {"$and": [query, {"assigned_to": {"$in": owners}}]} if query else {"assigned_to": {"$in": owners}}
+    return tenancy.scope(query, "whatsapp_conversations", user)
+
+
+async def _whatsapp_conversation_or_404(conv_id: str, user: dict, *, scoped: bool = True) -> dict:
+    """A chat outside the caller's scope reads exactly as one that does not exist."""
+    q = await _wa_visible({"id": conv_id}, user) if scoped else \
+        tenancy.scope({"id": conv_id}, "whatsapp_conversations", user)
+    row = await db.whatsapp_conversations.find_one(q, {"_id": 0})
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
     return row
@@ -29262,9 +29283,12 @@ async def _whatsapp_conversation_or_404(conv_id: str, user: dict) -> dict:
 
 @api.get("/whatsapp/conversations")
 async def list_whatsapp_conversations(status: str = "", assigned_to: str = "", division: str = "",
-                                      search: str = "", tag: str = "", user: dict = Depends(get_current_user)):
-    await _require_permission("whatsapp", "view", user)
+                                      search: str = "", tag: str = "", waiting: str = "",
+                                      user: dict = Depends(get_current_user)):
+    roles = await _require_permission("whatsapp", "view", user)
     q: dict = {}
+    if waiting:
+        q["awaiting_since"] = {"$exists": True, "$nin": ["", None]}
     if tag:
         q["tags"] = tag
     if status:
@@ -29276,9 +29300,11 @@ async def list_whatsapp_conversations(status: str = "", assigned_to: str = "", d
     if search:
         q["$or"] = [{"contact_name": {"$regex": re.escape(search), "$options": "i"}},
                     {"phone": {"$regex": re.escape(search)}}]
-    rows = await db.whatsapp_conversations.find(tenancy.scope(q, "whatsapp_conversations", user), {"_id": 0}) \
+    rows = await db.whatsapp_conversations.find(await _wa_visible(q, user, roles), {"_id": 0}) \
         .sort("last_message_at", -1).to_list(500)
-    return [{**r, "window_open": wab.window_open(r.get("last_inbound_at"))} for r in rows]
+    within = (await _wa_routing(user))["reply_within_minutes"]
+    return [{**r, "window_open": wab.window_open(r.get("last_inbound_at")),
+             **wib.reply_view(r.get("awaiting_since"), within)} for r in rows]
 
 
 @api.get("/whatsapp/conversations/{conv_id}")
@@ -29312,7 +29338,7 @@ async def update_whatsapp_conversation(conv_id: str, payload: WhatsAppConversati
     if patch:
         await db.whatsapp_conversations.update_one(
             tenancy.scope({"id": conv_id}, "whatsapp_conversations", user), {"$set": patch})
-    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user, scoped=False)
     if "tags" in patch:
         made = await _wa_lead_from_tag(conv, user)
         if made:
@@ -29383,6 +29409,7 @@ async def send_whatsapp_reply(conv_id: str, payload: WhatsAppReplyCreate, user: 
         await db.whatsapp_conversations.update_one(
             tenancy.scope({"id": conv_id}, "whatsapp_conversations", user),
             {"$set": {"last_message_at": doc["created_at"], "last_message_text": payload.text}})
+        await _wa_person_replied(conv_id, user, doc["created_at"])
         doc.pop("_id", None)
         return doc
     raise HTTPException(status_code=502, detail=error or "Could not send the message")
@@ -29513,6 +29540,8 @@ async def whatsapp_message_media(message_id: str, user: dict = Depends(get_curre
     msg = await db.whatsapp_messages.find_one(owned, {"_id": 0})
     if not msg or not msg.get("media_type"):
         raise HTTPException(status_code=404, detail="Not found")
+    if msg.get("conversation_id"):
+        await _whatsapp_conversation_or_404(msg["conversation_id"], user)
     if not msg.get("media_file_url") and msg.get("direction") == "inbound" and msg.get("media_id"):
         async with _whatsapp_media_turn(message_id):
             msg = await db.whatsapp_messages.find_one(owned, {"_id": 0}) or msg
@@ -29546,6 +29575,7 @@ async def _whatsapp_send_file(conv: dict, data: bytes, mime: str, file_name: str
     await db.whatsapp_conversations.update_one(
         tenancy.scope({"id": conv["id"]}, "whatsapp_conversations", user),
         {"$set": {"last_message_at": doc["created_at"], "last_message_text": f"📎 {file_name}"}})
+    await _wa_person_replied(conv["id"], user, doc["created_at"])
     return _whatsapp_message_view(doc)
 
 
@@ -30031,6 +30061,7 @@ async def public_quote_pdf(token: str, download: bool = False):
 # whatsapp edit; submitting / syncing templates and the auto-replies are admin.
 import wa_business as wab
 import wa_lead_capture as wlc
+import wa_inbox as wib
 
 _WA_BROADCAST_RUNS: set = set()          # broadcast ids being sent by this server right now
 _WA_BROADCAST_TASKS: set = set()         # their tasks (kept so they aren't garbage-collected)
@@ -30102,6 +30133,8 @@ async def _wa_record_outbound(phone: str, text: str, meta: dict, user: dict, *, 
         await db.whatsapp_conversations.update_one(
             tenancy.scope({"id": conv_id}, "whatsapp_conversations", user),
             {"$set": {"last_message_at": doc["created_at"], "last_message_text": text[:200]}})
+        if wib.is_person_reply(by or user.get("name", ""), extra):
+            await _wa_person_replied(conv_id, user, doc["created_at"])
     doc.pop("_id", None)
     return doc
 
@@ -30285,6 +30318,114 @@ async def whatsapp_auto_replies_save(payload: dict, user: dict = Depends(require
     return await whatsapp_auto_replies(user)
 
 
+# ---------- Team inbox (wa_inbox.py; docs/WHATSAPP.md "Team inbox") ----------
+# Settings key whatsapp_routing: {enabled, by_owner, pools {division: [names]}, general [names], reply_within_minutes,
+# turns {pool: last name given a chat}}. Settings key whatsapp_quick_replies: {rows [{id, title, text, division}]}.
+
+async def _wa_routing(user: dict) -> dict:
+    row = await _wa_setting("whatsapp_routing", user)
+    return {**wib.clean_routing(row), "turns": row.get("turns") or {}}
+
+
+async def _wa_available_staff(user: dict) -> set:
+    """People a chat can go to: current staff with a name, not shared role logins or deactivated accounts."""
+    rows = await db.users.find({"tenant_id": tenancy.tenant_of(user) or "__no_tenant__"},
+                               {"_id": 0, "name": 1, "active": 1, "shared_login": 1}).to_list(2000)
+    return {r["name"] for r in rows if r.get("name") and r.get("active") is not False and not r.get("shared_login")}
+
+
+async def _wa_person_replied(conv_id: str, user: dict, at: str) -> None:
+    """A person answered: the chat stops waiting, and its first reply time is kept the first time."""
+    owned = tenancy.scope({"id": conv_id}, "whatsapp_conversations", user)
+    await db.whatsapp_conversations.update_one(owned, {"$set": {"awaiting_since": ""}})
+    await db.whatsapp_conversations.update_one(
+        {**owned, "$or": [{"first_response_at": {"$exists": False}}, {"first_response_at": {"$in": ["", None]}}]},
+        {"$set": {"first_response_at": at, "first_response_by": user.get("name", "")}})
+
+
+async def _wa_route_new(tenant_id: str, conv_id: str) -> None:
+    """Gives a chat no one has yet to the owner of the customer's lead, else to the next person in turn in its
+    division (or the general list). Runs after auto-replies and lead capture, so a rule's "give the chat to" and a
+    lead just made both win. Never raises: Meta's delivery must not fail because of it."""
+    try:
+        sys_user = _whatsapp_system_user(tenant_id)
+        routing = await _wa_routing(sys_user)
+        if not routing["enabled"]:
+            return
+        owned = tenancy.scope({"id": conv_id}, "whatsapp_conversations", sys_user)
+        conv = await db.whatsapp_conversations.find_one(owned, {"_id": 0})
+        if not conv or conv.get("assigned_to"):
+            return
+        lead = None
+        if conv.get("lead_id"):
+            lead = await db.leads.find_one(tenancy.scope({"id": conv["lead_id"]}, "leads", sys_user), {"_id": 0})
+        elif conv.get("customer_id"):
+            lead = await db.leads.find_one(tenancy.scope({"customer_id": conv["customer_id"]}, "leads", sys_user),
+                                           {"_id": 0}, sort=[("created_at", -1)])
+        division = conv.get("division") or (lead or {}).get("division", "")
+        if not division and conv.get("customer_id"):
+            cust = await db.customers.find_one(tenancy.scope({"id": conv["customer_id"]}, "customers", sys_user),
+                                               {"_id": 0, "division": 1})
+            division = (cust or {}).get("division", "")
+        name, pool = wib.pick_assignee(routing, owner=(lead or {}).get("assigned_to", ""), division=division,
+                                       available=await _wa_available_staff(sys_user), turns=routing["turns"])
+        if not name:
+            return
+        patch = {"assigned_to": name, "assigned_at": now_iso(), "assigned_by": "Routing"}
+        res = await db.whatsapp_conversations.update_one({**owned, "assigned_to": {"$in": ["", None]}}, {"$set": patch})
+        if res.modified_count and pool:
+            await db.settings.update_one(tenancy.scope({"key": "whatsapp_routing"}, "settings", sys_user),
+                                         {"$set": {f"turns.{pool}": name}})
+    except Exception:
+        logger.exception("WhatsApp chat routing failed")
+
+
+@api.get("/whatsapp/routing")
+async def whatsapp_routing(user: dict = Depends(get_current_user)):
+    await _require_permission("whatsapp", "view", user)
+    r = await _wa_routing(user)
+    r.pop("turns", None)
+    return r
+
+
+@api.put("/whatsapp/routing")
+async def whatsapp_routing_save(payload: dict, user: dict = Depends(require_admin)):
+    doc = wib.clean_routing(payload)
+    await _wa_save_setting("whatsapp_routing", doc, user)
+    await record_activity("whatsapp_routing", "settings", "update", user,
+                          note="Chats handed out " + ("on" if doc["enabled"] else "off"))
+    return await whatsapp_routing(user)
+
+
+@api.get("/whatsapp/quick-replies")
+async def whatsapp_quick_replies(user: dict = Depends(get_current_user)):
+    await _require_permission("whatsapp", "view", user)
+    return {"rows": wib.clean_quick_replies((await _wa_setting("whatsapp_quick_replies", user)).get("rows"))}
+
+
+@api.put("/whatsapp/quick-replies")
+async def whatsapp_quick_replies_save(payload: dict, user: dict = Depends(require_admin)):
+    rows = wib.clean_quick_replies((payload or {}).get("rows"))
+    await _wa_save_setting("whatsapp_quick_replies", {"rows": rows}, user)
+    await record_activity("whatsapp_quick_replies", "settings", "update", user, note=f"{len(rows)} saved replies")
+    return {"rows": rows}
+
+
+@api.get("/whatsapp/conversations/{conv_id}/quick-replies")
+async def whatsapp_quick_replies_for(conv_id: str, user: dict = Depends(get_current_user)):
+    """The saved replies for this chat, filled in: {first_name}, {company} (its division's name), {staff} (me).
+    A reply kept for one division is offered only on that division's chats (and on chats with no division)."""
+    await _require_permission("whatsapp", "view", user)
+    conv = await _whatsapp_conversation_or_404(conv_id, user)
+    rows = wib.clean_quick_replies((await _wa_setting("whatsapp_quick_replies", user)).get("rows"))
+    known = "" if str(conv.get("contact_name", "")).startswith(("WhatsApp ", conv["phone"])) else conv.get("contact_name")
+    values = {"first_name": wac.first_name(known or ""), "name": known or "", "company": await _wa_brand(user, conv.get("division")),
+              "staff": wac.first_name(user.get("name", "")), "group": await _wa_company_name(user)}
+    div = conv.get("division", "")
+    return {"rows": [{**r, "filled": wab.fill_reply(r["text"], values)} for r in rows
+                     if not r["division"] or not div or r["division"] == div]}
+
+
 async def _wa_after_inbound(tenant_id: str, conv: dict, msg: dict, first_message: bool) -> None:
     """What the CRM does on its own after a customer's message: STOP / START, a reply to a broadcast, then the
     company's auto-replies (welcome, keyword, away). Never raises: Meta's delivery must not fail because of it."""
@@ -30427,7 +30568,7 @@ async def _wa_audience(a: WhatsAppAudience, user: dict) -> list:
             q["assigned_to"] = a.assigned_to
         if a.division:
             q["division"] = a.division
-        rows = await db.whatsapp_conversations.find(tenancy.scope(q, "whatsapp_conversations", user), {"_id": 0}) \
+        rows = await db.whatsapp_conversations.find(await _wa_visible(q, user), {"_id": 0}) \
             .sort("last_message_at", -1).to_list(wab.MAX_RECIPIENTS * 2)
         people = [{"name": "" if str(r.get("contact_name", "")).startswith(("WhatsApp ", r["phone"])) else r.get("contact_name", ""),
                    "phone": r["phone"], "phone_country_code": "", "ref_type": "lead" if r.get("lead_id") else

@@ -12,7 +12,7 @@ import { useTenantConfig } from "@/context/TenantConfigContext";
 import useWorkflow from "@/hooks/useWorkflow";
 import usePicklists from "@/hooks/usePicklists";
 import { toast } from "sonner";
-import { Megaphone, RefreshCw, Plus, Trash2, Ban, Repeat, Bot, FileText, UserX, UserPlus } from "lucide-react";
+import { Megaphone, RefreshCw, Plus, Trash2, Ban, Repeat, Bot, FileText, UserX, UserPlus, Users } from "lucide-react";
 
 // WhatsApp campaigns (docs/WHATSAPP.md "Templates, broadcasts and auto-replies"): Meta-approved template messages,
 // broadcasts to a list of leads / customers / chats with delivery and read figures, auto-replies, and the opt-out list.
@@ -22,6 +22,7 @@ const TABS = [
   { id: "templates", label: "Templates", icon: FileText },
   { id: "auto", label: "Auto-replies", icon: Bot },
   { id: "leads", label: "Leads from WhatsApp", icon: UserPlus },
+  { id: "team", label: "Team inbox", icon: Users },
   { id: "optouts", label: "Opted out", icon: UserX },
 ];
 
@@ -103,6 +104,7 @@ export default function WhatsAppCampaigns() {
         {tab === "templates" && <Templates data={tplData} reload={loadTemplates} setData={setTplData} isAdmin={isAdmin} />}
         {tab === "auto" && <AutoReplies isAdmin={isAdmin} />}
         {tab === "leads" && <LeadCapture isAdmin={isAdmin} />}
+        {tab === "team" && <TeamInbox isAdmin={isAdmin} />}
         {tab === "optouts" && <OptOuts canEdit={canEdit} />}
       </div>
     </>
@@ -605,6 +607,120 @@ function AutoReplies({ isAdmin }) {
 }
 
 // ───────────────────────────── Opt-outs ─────────────────────────────
+
+// ───────────────────────────── Team inbox ─────────────────────────────
+
+/** Names picked one at a time with the staff picker, shown as chips. */
+function NamesPicker({ names, onChange, ro }) {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap gap-1.5">
+        {names.length === 0 && <span className="text-xs text-[var(--color-text-muted)]">Nobody yet</span>}
+        {names.map((n) => (
+          <span key={n} className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-full bg-[var(--color-surface-2,#f3f4f6)]">
+            {n}
+            {!ro && <button type="button" aria-label={`Remove ${n}`} onClick={() => onChange(names.filter((x) => x !== n))}>×</button>}
+          </span>
+        ))}
+      </div>
+      {!ro && <StaffPicker value="" onChange={(v) => v && !names.includes(v) && onChange([...names, v])} placeholder="Add a person…" />}
+    </div>
+  );
+}
+
+/** Who gets a new chat (lead owner first, then in turn by division), the reply target, and saved replies.
+ * Settings keys whatsapp_routing and whatsapp_quick_replies; admin only. docs/WHATSAPP.md "Team inbox". */
+function TeamInbox({ isAdmin }) {
+  const { divisions } = useTenantConfig();
+  const [r, setR] = useState(null);
+  const [quick, setQuick] = useState(null);
+  const [busy, setBusy] = useState("");
+  useEffect(() => {
+    api.get("/whatsapp/routing", { skipCache: true }).then(({ data }) => setR(data)).catch((e) => toast.error(err(e, "Could not load the settings")));
+    api.get("/whatsapp/quick-replies", { skipCache: true }).then(({ data }) => setQuick(data.rows || [])).catch(() => setQuick([]));
+  }, []);
+  if (!r || !quick) return <p className="text-sm">Loading…</p>;
+  const ro = !isAdmin;
+  const set = (k, v) => setR((x) => ({ ...x, [k]: v }));
+  const setPool = (div, names) => set("pools", { ...r.pools, [div]: names });
+  const setQ = (i, patch) => setQuick((q) => q.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  const saveRouting = async () => {
+    setBusy("routing");
+    try { const { data } = await api.put("/whatsapp/routing", r); setR(data); toast.success("Saved"); }
+    catch (e) { toast.error(err(e, "Could not save")); }
+    finally { setBusy(""); }
+  };
+  const saveQuick = async () => {
+    setBusy("quick");
+    try { const { data } = await api.put("/whatsapp/quick-replies", { rows: quick }); setQuick(data.rows || []); toast.success("Saved replies saved"); }
+    catch (e) { toast.error(err(e, "Could not save")); }
+    finally { setBusy(""); }
+  };
+  return (
+    <div className="space-y-4 max-w-3xl" data-testid="wa-team-inbox">
+      <p className="text-sm text-[var(--color-text-muted)]">
+        Each person sees the chats given to them. Whether a Role sees only its own chats, its team's or all of them is set
+        in Role Manager under <b>WhatsApp Inbox</b>. Administrators always see every chat.
+      </p>
+      <div className="rounded border border-[var(--color-border)] p-3 space-y-3">
+        <label className="flex items-center gap-2 text-sm font-semibold">
+          <input type="checkbox" disabled={ro} checked={r.enabled} onChange={(e) => set("enabled", e.target.checked)} data-testid="wa-routing-enabled" />
+          Hand out new chats on their own
+        </label>
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-1" disabled={ro} checked={r.by_owner} onChange={(e) => set("by_owner", e.target.checked)} />
+          <span>Give a chat to whoever handles the customer's lead first</span>
+        </label>
+        <p className="text-xs text-[var(--color-text-muted)]">
+          Otherwise it goes to the next person in turn for its division. When the division isn't known (a new number),
+          it goes to the next person in the general list. Deactivated staff are skipped. An auto-reply that gives the chat
+          to someone comes first.
+        </p>
+        {divisions.map((d) => (
+          <div key={d.id}><span className={label}>{d.slug}</span>
+            <NamesPicker ro={ro} names={r.pools[d.slug] || []} onChange={(n) => setPool(d.slug, n)} /></div>
+        ))}
+        <div><span className={label}>General list (division not known)</span>
+          <NamesPicker ro={ro} names={r.general || []} onChange={(n) => set("general", n)} /></div>
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <label htmlFor="wa-reply-within">Reply target: within</label>
+          <input id="wa-reply-within" type="number" min={5} max={1440} disabled={ro} className={`${input} w-24`}
+                 value={r.reply_within_minutes} onChange={(e) => set("reply_within_minutes", Number(e.target.value))} />
+          <span>minutes. A chat waiting longer shows in red in the Inbox.</span>
+        </div>
+        {!ro && <Button loading={busy === "routing"} onClick={saveRouting} data-testid="wa-routing-save">Save</Button>}
+      </div>
+
+      <div className="rounded border border-[var(--color-border)] p-3 space-y-2">
+        <div className="text-sm font-semibold">Saved replies</div>
+        <p className="text-xs text-[var(--color-text-muted)]">
+          Staff pick these from the ⚡ button in the Inbox. They can use {"{first_name}"}, {"{company}"} (the division's
+          name) and {"{staff}"} (the person replying). A reply kept for one division is only offered on its chats.
+        </p>
+        {quick.map((q, i) => (
+          <div key={q.id} className="rounded border border-[var(--color-border)] p-2 space-y-1.5">
+            <div className="grid grid-cols-[1fr_10rem_auto] gap-2 items-center">
+              <input className={input} disabled={ro} aria-label="Name" placeholder="Showroom address" value={q.title} onChange={(e) => setQ(i, { title: e.target.value })} />
+              <select className={input} disabled={ro} aria-label="Division" value={q.division || ""} onChange={(e) => setQ(i, { division: e.target.value })}>
+                <option value="">Every division</option>
+                {divisions.map((d) => <option key={d.id} value={d.slug}>{d.slug}</option>)}
+              </select>
+              {!ro && <button type="button" aria-label="Remove saved reply" className="p-1 text-[var(--color-danger)]" onClick={() => setQuick(quick.filter((_, j) => j !== i))}><Trash2 size={15} /></button>}
+            </div>
+            <textarea rows={2} disabled={ro} className={`${input} py-2`} aria-label="Reply" value={q.text} onChange={(e) => setQ(i, { text: e.target.value })} />
+          </div>
+        ))}
+        {!ro && (
+          <div className="flex gap-2">
+            <Button variant="secondary" size="sm" icon={Plus} onClick={() => setQuick([...quick, { id: `new${Date.now()}`, title: "", text: "", division: "" }])}>Add a saved reply</Button>
+            <Button className="ml-auto" loading={busy === "quick"} onClick={saveQuick} data-testid="wa-quick-save">Save</Button>
+          </div>
+        )}
+      </div>
+      {ro && <p className="text-xs text-[var(--color-text-muted)]">Only an administrator can change these.</p>}
+    </div>
+  );
+}
 
 // ───────────────────────────── Leads from WhatsApp ─────────────────────────────
 

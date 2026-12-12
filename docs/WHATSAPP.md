@@ -325,6 +325,30 @@ so the Cloud API only sees the staff member. All of this needs the number on the
 WhatsApp Business app must be brought onto the Cloud API first (Meta "coexistence" keeps the app working beside it).
 Optional settings: `division` and `assign_to` fill a new lead that has none.
 
+## Team inbox
+
+Salesforce Omni-Channel / Dynamics 365 unified routing, cut to what a small sales team needs (`backend/wa_inbox.py`,
+"Team inbox" block of `server.py`, Campaigns → Team inbox; Inbox Mine / Waiting on us / ⚡ saved replies).
+
+- **Who sees which chats** (jags, 2026-12-12: "team should be able to see the chats only tagged to them"): the
+  `whatsapp` grant's scope applies to `assigned_to`, like a lead's owner (`_wa_visible`). Own = chats given to me, team
+  = my team's, all (and administrators) = every chat, including ones nobody has yet. A chat outside your scope reads
+  as not found everywhere: list, open, reply, files, quotations, tasks, its media, and the broadcast "chats" audience.
+  Set each Role's WhatsApp Inbox scope in Role Manager; a grant saved with no scope counts as own.
+- **Handing out new chats** (settings `whatsapp_routing`, `GET|PUT /whatsapp/routing`, admin saves; off by default):
+  a chat nobody has goes to the owner of the customer's lead (`by_owner`), else to the next person in turn in its
+  division's list (`pools`), else (division not known, e.g. a new number) to the next in the `general` list.
+  Deactivated staff and shared logins are skipped; `turns` remembers who had the last one per list. Runs after
+  auto-replies and lead capture (`_wa_route_new`), so an auto-reply's "give the chat to" and a new lead's owner win.
+  Unassigned chats are visible only to all-scope users, so turn this on when Roles are set to own.
+- **Waiting on us**: `awaiting_since` is set by a customer's first unanswered message and cleared by a person's reply
+  (text, file, quotation or template; not auto-replies, staff-card confirmations or broadcasts). `first_response_at` /
+  `first_response_by` keep the first reply. The list returns `waiting_minutes` and `overdue` (past
+  `reply_within_minutes`, default 30) and filters `waiting=1`.
+- **Saved replies** (settings `whatsapp_quick_replies`, `GET|PUT /whatsapp/quick-replies`, admin saves): title, text
+  and an optional division; `GET /whatsapp/conversations/{id}/quick-replies` returns them filled for the chat
+  (`{first_name}`, `{name}`, `{company}`, `{staff}`, `{group}`).
+
 ## What's not built yet
 
 A per-number token for a second company on its own Meta business account, templates with a picture / document
@@ -403,7 +427,8 @@ inbound message.
   identity — never touched by relations.py's "live copy" propagation),
   `contact_name`, `status` (open/pending/resolved), `assigned_to`,
   `division`, `customer_id`/`lead_id`/`project_id`/`visitor_id`,
-  `unread_count`, `last_message_at`, `last_message_text`, `created_at`.
+  `unread_count`, `last_message_at`, `last_message_text`, `created_at`; team inbox: `assigned_at`, `assigned_by`
+  ("Routing" when handed out), `awaiting_since`, `first_response_at`, `first_response_by`.
   Registered in `relations.DISPLAY` (live, name only — see above) so
   `relations.link()` fills `customer_id` from a linked lead/project and
   `propagate_customer()` keeps `contact_name` current.
