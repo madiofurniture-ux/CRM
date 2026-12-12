@@ -8,6 +8,7 @@ import DivisionsManager from "@/components/DivisionsManager";
 import VendorsManager from "@/components/VendorsManager";
 import PicklistsManager from "@/components/PicklistsManager";
 import QuoteSettingsManager from "@/components/QuoteSettingsManager";
+import CompanyGstManager from "@/components/CompanyGstManager";
 import FeatureFlagsManager from "@/components/FeatureFlagsManager";
 import WhatsAppTemplatesManager from "@/components/WhatsAppTemplatesManager";
 
@@ -37,6 +38,7 @@ export default function MasterData() {
     <>
       <Topbar title="Master Data" subtitle="Reference lists shared across screens" />
       <div className="p-6 max-w-3xl space-y-6" data-testid="master-data-page">
+        <CompanyGstManager />
         {floors === null
           ? <div className="text-sm text-[var(--ink-3)]">Loading…</div>
           : <LocationsManager floors={floors} onChange={setFloors} />}

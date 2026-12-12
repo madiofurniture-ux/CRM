@@ -207,3 +207,8 @@ buckets add up to the total. Shown on the Outstanding page; reconciles with its 
 ## Recording a payment twice
 `POST /payments` accepts `request_id` (one per "Record payment" attempt, kept across retries). The same id again returns the
 saved payment instead of recording a second one. Without an id the old behaviour stands. The id is per company.
+
+## E-way bills and company GST details
+
+See `docs/EWAY_BILL.md`: Master Data → Company & GST (GSTIN, dispatch places, bank and UPI on the invoice) and the
+e-way bill on each issued tax invoice.

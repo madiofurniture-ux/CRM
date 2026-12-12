@@ -1833,6 +1833,23 @@ class OfficeSettings(BaseModel):
     invoice_prefix: Optional[str] = "MAD"
     # GST registration state: a place of supply outside it is interstate (IGST).
     home_state: Optional[str] = "Telangana"
+    # Company & GST (Master Data, docs/EWAY_BILL.md): printed on tax invoices and filled into e-way bill Part A.
+    legal_name: Optional[str] = ""          # name as on the GST registration
+    pincode: Optional[str] = ""
+    phone: Optional[str] = ""
+    email: Optional[str] = ""
+    bank_name: Optional[str] = ""
+    bank_account_name: Optional[str] = ""
+    bank_account_no: Optional[str] = ""
+    bank_ifsc: Optional[str] = ""
+    bank_branch: Optional[str] = ""
+    upi_id: Optional[str] = ""
+    signatory: Optional[str] = ""           # "Authorised signatory" line on the invoice
+    # Places goods leave from (Main Store, Bollaram Godown): [{id, name, address1, address2, place, pincode, state,
+    # gstin}] (eway_bill.clean_dispatch_places). Empty until the company fills them in.
+    dispatch_places: List[dict] = Field(default_factory=list)
+    # An invoice moving goods worth more than this needs an e-way bill (₹50,000 by law).
+    eway_threshold: float = 50000
 
 
 # ------- Tenant business profile: per-tenant division roster, so a sister

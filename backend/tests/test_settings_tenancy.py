@@ -49,10 +49,10 @@ def test_original_company_keeps_its_office_and_a_new_company_starts_clean():
         assert (madio["gstin"], madio["invoice_prefix"], madio["address"]) == ("36ABCDE1234F1Z5", "MAD", "Kondapur, Hyderabad")
         studio = await server.get_office_settings(user=PARTNER)
         assert studio["name"] == "Studio Interiors" and studio["gstin"] == "" and studio["invoice_prefix"] == "INV"
-        await server.update_office_settings(OfficeSettings(name="Studio Interiors", gstin="29XYZ", invoice_prefix="SI",
+        await server.update_office_settings(OfficeSettings(name="Studio Interiors", gstin="29AABCS1234F1ZN", invoice_prefix="SI",
                                                            home_state="Karnataka"), user=PARTNER)
         assert (await server.get_office_settings(user=MADIO))["gstin"] == "36ABCDE1234F1Z5"   # untouched
-        assert (await server.get_office_settings(user=PARTNER))["gstin"] == "29XYZ"
+        assert (await server.get_office_settings(user=PARTNER))["gstin"] == "29AABCS1234F1ZN"
     run(go())
 
 
