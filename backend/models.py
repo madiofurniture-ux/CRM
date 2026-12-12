@@ -2246,6 +2246,7 @@ class PaymentBase(BaseModel):
     direction: str = "In"               # In / Out / Refund
     amount: float = 0
     mode: str = "Other"                 # Other (Direct Settlement) / Bank / UPI / Cheque
+    utr: Optional[str] = ""             # UTR / UPI reference / cheque no. for a bank receipt (docs/PAYMENT_SPLIT.md)
     kind: Optional[str] = "Advance"     # Advance / Part / Final / Refund
     received_by: Optional[str] = ""
     against_sale_id: Optional[str] = ""

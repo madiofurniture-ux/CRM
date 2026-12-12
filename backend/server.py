@@ -103,6 +103,7 @@ import activity
 import lifecycle as lc
 import credit_notes
 import eway_bill
+import payment_split as psplit
 import permissions as perm
 import feature_flags as ff
 import notifications as notif
@@ -6258,6 +6259,7 @@ async def normalize_sale(doc: dict, existing: dict | None, user: dict) -> None:
     prev = existing or {}
     for f in amx.SERVER_OWNED:                # set only by an amendment (POST /sales/{id}/amend)
         doc.pop(f, None)
+    doc.pop("payment_split", None)            # set only by PUT /sales/{id}/payment-split (docs/PAYMENT_SPLIT.md)
     if existing is not None and "line_items" in doc and (prev.get("quote_id") or prev.get("amendment_count")) \
             and amx.line_keys(doc.get("line_items")) != amx.line_keys(prev.get("line_items")):
         raise HTTPException(status_code=409, detail=(
@@ -24796,9 +24798,13 @@ async def create_payment(payload: PaymentCreate, user: dict = Depends(get_curren
                                      await _others_on([r["invoice_id"] for r in rows], "__new__", user))
         if problems:
             raise HTTPException(status_code=400, detail=" ".join(problems))
+    doc["utr"] = re.sub(r"\s+", "", str(doc.get("utr") or "")).upper()[:40]
     out = await _record_receipt(doc, user, bank=True)
     if split:
         out["allocations"] = await _set_payment_allocations(out, split, user)
+    warnings = await _cash_receipt_warnings(out, user)
+    if warnings:
+        out = {**out, "warnings": warnings}
     return out
 
 
@@ -24978,6 +24984,78 @@ async def delete_payment(item_id: str, user: dict = Depends(get_current_user)):
     if payment.get("against_sale_id"):
         await _sync_invoices(user, sale_id=payment["against_sale_id"])
     return {"ok": True}
+
+
+# ------- PAYMENT SPLIT: how a sales order's full value (GST included) is to be paid, by bank and in cash
+# (payment_split.py, docs/PAYMENT_SPLIT.md). The split is two figures on the order that add up to its value exactly;
+# it never changes the value, the taxable value or the GST. Setting it is the owner's and the accountant's (special
+# access split_payments); anyone who can open the order sees it. -------
+class PaymentSplitIn(BaseModel):
+    bank: float
+    cash: float
+
+
+async def _split_view(sale: dict, user: dict) -> dict:
+    pays = await db.payments.find(tenancy.scope({"against_sale_id": sale["id"]}, "payments", user),
+                                  {"_id": 0, "amount": 1, "mode": 1, "direction": 1}).to_list(5000)
+    out = psplit.summary(sale, pays)
+    out["can_edit"] = perm.has_special(user, "split_payments")
+    return out
+
+
+async def _sale_for_split(sale_id: str, user: dict) -> dict:
+    """The order, for whoever may set splits (every order in the company, as their job is the money on all of them),
+    else within the person's Sales grant and scope."""
+    if not perm.has_special(user, "split_payments"):
+        return await _sale_or_404(sale_id, user)
+    sale = await db.sales.find_one(tenancy.scope({"id": sale_id}, "sales", user), {"_id": 0})
+    if not sale:
+        raise HTTPException(status_code=404, detail="Sales order not found")
+    return sale
+
+
+async def _cash_receipt_warnings(payment: dict, user: dict) -> list:
+    """The s.269ST warning when a cash receipt takes an order's cash to ₹2 lakh or more."""
+    sale_id = payment.get("against_sale_id") or ""
+    if psplit.leg_of(payment.get("mode")) != "cash" or str(payment.get("direction") or "In") != "In":
+        return []
+    if not sale_id:
+        return psplit.cash_warnings(None, payment.get("amount"))
+    pays = await db.payments.find(tenancy.scope({"against_sale_id": sale_id}, "payments", user),
+                                  {"_id": 0, "amount": 1, "mode": 1, "direction": 1}).to_list(5000)
+    return psplit.cash_warnings(None, psplit.received(pays)["cash"])
+
+
+@api.get("/sales/{sale_id}/payment-split")
+async def get_payment_split(sale_id: str, user: dict = Depends(get_current_user)):
+    return await _split_view(await _sale_for_split(sale_id, user), user)
+
+
+@api.put("/sales/{sale_id}/payment-split")
+async def set_payment_split(sale_id: str, payload: PaymentSplitIn, user: dict = Depends(get_current_user)):
+    if not perm.has_special(user, "split_payments"):
+        raise HTTPException(status_code=403, detail="Only the owner and the accountant can set the payment split.")
+    sale = await _sale_for_split(sale_id, user)
+    try:
+        plan = psplit.clean_plan(payload.bank, payload.cash, sale.get("value"))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    plan.update(set_by=user.get("name", ""), set_at=now_iso())
+    await db.sales.update_one(tenancy.scope({"id": sale_id}, "sales", user), {"$set": {"payment_split": plan}})
+    await _audit("payment_split_set", user,
+                 f"{sale.get('sale_no', sale_id)}: bank {psplit.inr(plan['bank'])}, cash {psplit.inr(plan['cash'])}")
+    return await _split_view({**sale, "payment_split": plan}, user)
+
+
+@api.delete("/sales/{sale_id}/payment-split")
+async def clear_payment_split(sale_id: str, user: dict = Depends(get_current_user)):
+    if not perm.has_special(user, "split_payments"):
+        raise HTTPException(status_code=403, detail="Only the owner and the accountant can change the payment split.")
+    sale = await _sale_for_split(sale_id, user)
+    await db.sales.update_one(tenancy.scope({"id": sale_id}, "sales", user), {"$unset": {"payment_split": ""}})
+    await _audit("payment_split_cleared", user, sale.get("sale_no", sale_id))
+    sale.pop("payment_split", None)
+    return await _split_view(sale, user)
 
 
 # ------- Finance: split Other/bank-transfer payments with GST, and the

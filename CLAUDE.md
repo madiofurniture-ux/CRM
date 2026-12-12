@@ -302,6 +302,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - E-way bills and company GST (`docs/EWAY_BILL.md`, `backend/eway_bill.py`, Invoices → truck, Master Data → Company & GST):
   one per issued invoice in `eway_bills`; NIC bulk JSON from `POST /invoices/{id}/eway-bill/export`; office settings carry
   legal name, PIN, bank/UPI, signatory, `dispatch_places`, `eway_threshold`; `PUT /settings/office` merges and validates.
+- Payment split (`docs/PAYMENT_SPLIT.md`, `backend/payment_split.py`, sales order → Payment split): planned bank and cash
+  parts of the full order value with GST (must add up to `value`), `sales.payment_split`, special access `split_payments`;
+  receipts carry `utr`; s.269ST cash warnings (₹2 lakh) on the card and in `POST /payments` `warnings`.
 - Credit notes (`docs/CREDIT_NOTES.md`, `backend/credit_notes.py`, Invoices → ↶): against a Sent / Paid invoice, CN/FY/NNNN; returned pieces
   back on the shelf (`Return`, `ref_credit_note_id`), invoice `credited` (balance = total − credited − paid), the order's `value` /
   `tax_total` lowered; refund due paid back as a Refund payment, which now takes money off the order (`sale_paid_applied`). Issued

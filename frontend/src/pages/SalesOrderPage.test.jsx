@@ -16,6 +16,7 @@ jest.mock("@/components/finance/ExpensesCard", () => (p) => <div data-testid="ex
 jest.mock("@/components/lightning/LightningShell", () => ({ ObjectTile: () => <span /> }));
 jest.mock("@/components/guide/GuideProvider", () => ({ HelpButton: () => null }));
 jest.mock("@/components/AmendOrderDialog", () => (p) => <div data-testid="amend-stub">{p.saleId}</div>);
+jest.mock("@/components/record/PaymentSplitCard", () => (p) => <div data-testid="split-stub">{p.saleId}</div>);
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
 let root, host;
