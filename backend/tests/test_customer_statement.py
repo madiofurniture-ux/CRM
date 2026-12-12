@@ -13,8 +13,23 @@ import customer_statement as cs  # noqa: E402
 import server  # noqa: E402
 import tenancy  # noqa: E402
 
+# The production role rule (tests/conftest.py): an account with no Role gets nothing.
+STRICT_ROLES = True
+ACTIONS = ("view", "create", "edit", "delete", "approve", "export")
+
+
+def grant(module, *actions, scope="all"):
+    return {"module": module, **{a: a in actions for a in ACTIONS}, "scope": scope}
+
+
+ROLES = {"accounts": [grant("cashbook", "view", "create")],
+         "sales-own": [grant("sales", "view", "create", "edit", scope="own")]}
+
 ADMIN = {"id": "u1", "tenant_id": "madio", "name": "Admin", "role": "admin", "username": "admin"}
-STAFF = {"id": "u3", "tenant_id": "madio", "name": "Ravi", "role": "staff", "username": "ravi"}
+ACCOUNTS = {"id": "u2", "tenant_id": "madio", "name": "Asha", "role": "user", "role_id": "role-accounts",
+            "username": "asha"}
+REP = {"id": "u3", "tenant_id": "madio", "name": "Ravi", "role": "user", "role_id": "role-sales-own", "username": "ravi"}
+ROLELESS = {"id": "u4", "tenant_id": "madio", "name": "New", "role": "user", "username": "new"}
 OTHER = {"id": "u9", "tenant_id": "studio", "name": "S", "role": "admin", "username": "s"}
 
 
@@ -127,6 +142,8 @@ def test_paise_is_exact():
 # ---- route ----
 
 async def _seed():
+    await server.db.roles.insert_many([{"id": f"role-{k}", "tenant_id": "madio", "name": k, "permissions": v}
+                                       for k, v in ROLES.items()])
     await server.db.customers.insert_one(tenancy.stamp({"id": "C-1", "public_id": "pub1", "name": "Rao", "phone": "9"},
                                                        "customers", ADMIN))
     for s in SALES:
@@ -170,7 +187,12 @@ def test_route_checks_dates_and_access():
         with pytest.raises(HTTPException) as e:
             await statement(customer_id="C-1", user=OTHER)
         assert e.value.status_code == 404
-        with pytest.raises(HTTPException) as e:
-            await statement(customer_id="C-1", user=STAFF)
-        assert e.value.status_code == 403
+        # A Role limited to its own sales may not see a whole customer's account, nor may an account with no Role.
+        for who in (REP, ROLELESS):
+            with pytest.raises(HTTPException) as e:
+                await statement(customer_id="C-1", user=who)
+            assert e.value.status_code == 403
+        # The accounts team's cashbook grant is enough.
+        out = await statement(customer_id="C-1", start="2026-04-01", end="2026-06-30", user=ACCOUNTS)
+        assert out["closing"] == "87000.00"
     run(go())
