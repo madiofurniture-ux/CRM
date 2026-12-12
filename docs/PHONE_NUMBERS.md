@@ -82,7 +82,7 @@ Every box that looks someone up by mobile number or name (Log Visitor, Calls, Le
 
 On the server, `/customers/search` reads each collection once for the whole list of up to 20 customers, instead of twice per customer for counts and twice more for their latest visit. A partial number or a name went from about 81 database round trips to 5. A full number still costs about 12. The answers are the same as before.
 
-Next step if it is still slow on a big book: an indexed, normalized `phone_key` (last ten digits) on every collection that holds a number, so the match no longer scans each collection with a pattern.
+Next step if it is still slow on a big book: an indexed, normalized `phone_key` (last ten digits) on every collection that holds a number, so the match no longer scans each collection with a pattern. See `docs/PHONE_KEY_INDEX_PLAN.md`.
 
 ## Fixing older numbers
 
