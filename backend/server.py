@@ -104,6 +104,7 @@ import lifecycle as lc
 import credit_notes
 import eway_bill
 import payment_split as psplit
+import customer_statement as cstmt
 import permissions as perm
 import feature_flags as ff
 import notifications as notif
@@ -15658,6 +15659,41 @@ async def receivables_ageing(basis: str = "due", as_of: str = "", user: dict = D
             "customers": [as_r(c) for c in customers], "invoices": sorted(items, key=lambda i: -i["days_overdue"]),
             "definition": "Issued invoices (Sent or Paid) with a balance; Draft and Cancelled excluded. Amounts are actuals "
                           "from recorded payments, not estimates."}
+
+
+# ---------- Customer statement ----------
+@api.get("/finance/customer-statement")
+async def customer_statement(customer_id: str, start: str = "", end: str = "", user: dict = Depends(get_current_user)):
+    """One customer's account for a period, as Tally prints a party ledger (docs/CUSTOMER_STATEMENT.md): opening
+    balance, every sales order, invoice, credit note, receipt and refund with a running balance, then the closing
+    balance. Gated like Receivables ageing: it totals the customer's money whoever raised each record."""
+    await _require_any_permission(RECEIPT_MODULES, "view", user, company_wide=True)
+    customer = await _resolve_customer(customer_id, user)
+    cid = customer["id"]
+    start_s = _canon_date(start, "start") if start else ""
+    end_s = _canon_date(end, "end") if end else ""
+    if start_s and end_s and start_s > end_s:
+        raise HTTPException(status_code=400, detail="The start date is after the end date.")
+    sales = await db.sales.find(tenancy.scope({"customer_id": cid}, "sales", user),
+                                {"_id": 0, "id": 1, "sale_no": 1, "date": 1, "value": 1, "credited": 1}).to_list(20000)
+    sale_ids = [s["id"] for s in sales if s.get("id")]
+    invoices = await db.invoices.find(tenancy.scope({"$or": [{"customer_id": cid}, {"sale_id": {"$in": sale_ids}}]},
+                                                    "invoices", user),
+                                      {"_id": 0, "id": 1, "invoice_no": 1, "date": 1, "sale_id": 1, "status": 1,
+                                       "total": 1, "paid": 1, "source": 1}).to_list(20000)
+    inv_ids = [i["id"] for i in invoices if i.get("id")]
+    notes = await db.credit_notes.find(tenancy.scope({"$or": [{"customer_id": cid}, {"invoice_id": {"$in": inv_ids}}]},
+                                                     "credit_notes", user),
+                                       {"_id": 0, "id": 1, "credit_note_no": 1, "date": 1, "status": 1, "total": 1,
+                                        "invoice_no": 1}).to_list(20000)
+    pays = await db.payments.find(tenancy.scope({"$or": [{"customer_id": cid}, {"against_sale_id": {"$in": sale_ids}},
+                                                         {"against_invoice_id": {"$in": inv_ids}}]}, "payments", user),
+                                  {"_id": 0, "id": 1, "payment_id": 1, "date": 1, "direction": 1, "amount": 1,
+                                   "mode": 1, "utr": 1, "against_invoice_id": 1}).to_list(50000)
+    out = cstmt.build(cstmt.entries(sales, invoices, notes, pays), start_s, end_s)
+    out["customer"] = {k: customer.get(k, "") for k in ("id", "public_id", "name", "code", "phone", "address", "gstin")}
+    out["as_of"] = lc.today_iso()
+    return out
 
 
 # ---------- Outstanding report ----------
