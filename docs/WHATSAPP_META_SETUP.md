@@ -76,10 +76,13 @@ Only after all three work is WhatsApp "live" (docs/WHATSAPP.md).
 
 ## What it costs
 
-Meta charges per message, not per month. Replies to a customer within 24 hours of their last message are free.
-Messages the business starts (a template message: a reminder, an offer) are charged by type: marketing costs the
-most, utility (order and payment updates) much less. Rates change; check Meta's current rate card for India in
-WhatsApp Manager before turning on anything automatic.
+There is no monthly fee on Meta's own Cloud API: Meta charges per delivered message. Messages customers send are
+free. Since 1 October 2026 each business number gets 1,000 free service messages (replies to a customer) a month,
+then each reply is charged; a utility template (order or payment update) is charged even inside the 24-hour window.
+Messages the business starts are charged by type: marketing costs the most (about Rs 1 each in India), utility and
+authentication much less (about 15 paise each), as published in December 2026. Rates change; check Meta's current
+rate card for India in WhatsApp Manager before turning on anything automatic. Without a payment method on the
+WhatsApp account, templates can't be sent and replies past the free 1,000 may not be delivered.
 
 ## Templates and broadcasts
 
