@@ -32,7 +32,7 @@ export const GROUPS = {
   },
   payments: {
     label: "Payments", to: () => "/payments",
-    title: (r) => `${r.direction === "Refund" ? "Refund" : "Received"} ${inrFull(r.amount)}`, sub: (r) => [fmtDate(r.date), r.mode, r.reference || r.payment_id].filter(Boolean).join(" · "),
+    title: (r) => `${r.direction === "Refund" ? "Refund" : "Received"} ${inrFull(r.amount)}`, sub: (r) => [fmtDate(r.date), r.mode, r.utr ? `Ref ${r.utr}` : "", r.reference || r.payment_id].filter(Boolean).join(" · "),
     amount: (r) => (r.direction === "Refund" ? -1 : 1) * (Number(r.amount) || 0),
   },
   meets: {

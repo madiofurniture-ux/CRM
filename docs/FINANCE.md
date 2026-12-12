@@ -212,3 +212,8 @@ saved payment instead of recording a second one. Without an id the old behaviour
 
 See `docs/EWAY_BILL.md`: Master Data → Company & GST (GSTIN, dispatch places, bank and UPI on the invoice) and the
 e-way bill on each issued tax invoice.
+
+## Bank / cash payment split
+
+See `docs/PAYMENT_SPLIT.md`: on a sales order, how its full value with GST is to be paid by bank and in cash, with the
+received and due on each part, UTR on bank receipts (shown on the order's payment rows) and the cash-limit warning (section 186 of the Income-tax Act, 2025, old section 269ST).

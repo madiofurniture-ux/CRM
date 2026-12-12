@@ -65,12 +65,17 @@ SPECIAL_ACCESS = {
     # The promoters / partners (docs/SALES_DASHBOARDS.md "Partner analytics"): the dashboards read the whole company,
     # every division and person, with sales and collections, read-only. Never opens a record or a list by itself.
     "view_company_analytics": "Partner analytics: company-wide dashboards with sales and collections (read-only)",
+    # How a sales order's full value is to be paid, by bank and in cash (PUT /sales/{id}/payment-split,
+    # docs/PAYMENT_SPLIT.md). The owner asked for this to be his and the accountant's alone.
+    "split_payments": "Set a sales order's bank / cash payment split",
 }
 # The account types that carry special access of their own, unchanged from before (never configurable away, so the
 # accounts login keeps exactly what it had). Everything else comes from a Role or a permission set.
 ACCOUNT_TYPE_SPECIAL = {
     # What the accounts login had before convert_quotes existed; new special access is never added here by itself.
-    "accountant": frozenset({"view_cost", "view_supplier_names", "view_project_money", "run_payroll", "manage_attendance"}),
+    # split_payments added Dec 2026 at the owner's request: the payment split is the owner's and the accountant's.
+    "accountant": frozenset({"view_cost", "view_supplier_names", "view_project_money", "run_payroll", "manage_attendance",
+                             "split_payments"}),
 }
 
 
