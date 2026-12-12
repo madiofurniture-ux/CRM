@@ -308,6 +308,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Customer statement (`docs/CUSTOMER_STATEMENT.md`, `backend/customer_statement.py`, customer page → Statement): Tally-style
   party ledger for a period; sale debited at value + credited (its invoice not counted again), standalone Sent/Paid invoices,
   credit notes and receipts credited, refunds debited; paise sums; gated like receivables ageing (company-wide RECEIPT_MODULES).
+- Year end (`docs/ANNUAL_REPORT.md`, `backend/annual_report.py`, Profit & Loss → Year end): two runs of
+  finance_lineage.company_pnl (chosen FY, and the year before; a year in progress against the same dates a year earlier),
+  lined up per P&L line with change; collected = payments In − Out/Refund by date; Cashbook view on all records.
 - Creditors (`docs/PAYABLES.md`, `backend/payables.py`, Outstanding → Creditors): committed POs (po_payable) and counted vendor
   orders (finance_lineage rule: one linked to a committed PO is on the PO), paid = vendor payments + cashbook outs naming the PO
   without vendor_payment_id / manufacturer_order_id + vendor-order payments; aged from first bill date, unbilled = on order,

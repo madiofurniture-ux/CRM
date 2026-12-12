@@ -60,6 +60,12 @@ the **Statement** button on the customer page: `docs/CUSTOMER_STATEMENT.md`.
 What MADIO owes each vendor by age (billed, not billed yet, advances) and a
 vendor's statement, on the Outstanding page: `docs/PAYABLES.md`.
 
+## Year end
+
+One financial year's P&L beside the year before, with the change, by
+division and overhead category, printable and as CSV, on Profit & Loss →
+Year end: `docs/ANNUAL_REPORT.md`.
+
 ## Wallets and older ledgers
 
 - **Wallets & Cashbooks** (`/cashbook`) are the wallets: bank accounts, site
