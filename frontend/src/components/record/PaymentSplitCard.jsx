@@ -95,7 +95,7 @@ export default function PaymentSplitCard({ saleId, refreshKey, testid = "payment
           </div>
           {cash >= (view.cash_limit || 200000) && (
             <p className="flex gap-1.5 text-xs text-[var(--color-warning,#b45309)]">
-              <AlertTriangle size={13} className="shrink-0 mt-0.5" /> Cash of ₹2 lakh or more from one customer for one order isn't allowed (Income Tax Act section 269ST).
+              <AlertTriangle size={13} className="shrink-0 mt-0.5" /> Cash of ₹2 lakh or more from one customer for one order isn't allowed (section 186 of the Income-tax Act, 2025, old section 269ST).
             </p>
           )}
           <div className="flex gap-2 pt-1">

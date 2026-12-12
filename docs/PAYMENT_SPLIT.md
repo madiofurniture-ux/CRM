@@ -28,9 +28,12 @@ figures on the order, and each receipt keeps its own mode and reference.
   sees the card. Typing the bank part fills the cash part with the rest of the order value.
 - **Record payment** takes a UTR / UPI reference or cheque number for a bank receipt (`payments.utr`). "Other" is shown
   as "Other (cash)", which is what this CRM calls cash (Direct Settlement).
-- **Section 269ST** (Income Tax Act: no ₹2 lakh or more in cash from one person for one transaction): the card warns
-  when the cash part, or the cash received on the order, reaches ₹2 lakh, and `POST /payments` returns `warnings` when a
-  cash receipt takes the order's cash to ₹2 lakh or more (the form shows them). It warns; it doesn't block.
+- The UTR / reference shows on the order's payment rows ("Ref ...") for reconciliation.
+- **Cash limit**: section 186 of the Income-tax Act, 2025 (section 269ST of the 1961 Act before 1 April 2026) allows no
+  ₹2 lakh or more in cash from one person in a day, for one transaction, or for one event. The card warns when the cash
+  part, or the cash received on the order, reaches ₹2 lakh. `POST /payments` returns `warnings` when a cash receipt
+  takes the order's cash, or the customer's cash for that day across all orders, to ₹2 lakh or more (the form shows
+  them). It warns; it doesn't block.
 - If the order's value changes later (an amendment), the card says the split no longer adds up and asks for it again.
 
 ## API

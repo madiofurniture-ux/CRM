@@ -216,4 +216,4 @@ e-way bill on each issued tax invoice.
 ## Bank / cash payment split
 
 See `docs/PAYMENT_SPLIT.md`: on a sales order, how its full value with GST is to be paid by bank and in cash, with the
-received and due on each part, UTR on bank receipts and the section 269ST cash warning.
+received and due on each part, UTR on bank receipts (shown on the order's payment rows) and the cash-limit warning (section 186 of the Income-tax Act, 2025, old section 269ST).

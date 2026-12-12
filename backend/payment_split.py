@@ -8,8 +8,9 @@ Dynamics 365 Finance records one customer payment journal per payment method aga
 invoice from all of them; Salesforce Revenue Cloud does the same with Payment records of different types applied to
 one invoice. This follows that model: the plan is two figures on the order, and each receipt keeps its own mode.
 
-Section 269ST of the Income Tax Act stops anyone receiving ₹2 lakh or more in cash from one person for one
-transaction, so a cash part (planned or received) of that size is flagged on the order.
+Section 186 of the Income-tax Act, 2025 (section 269ST of the 1961 Act before 1 April 2026) stops anyone receiving
+₹2 lakh or more in cash from one person in a day, for one transaction, or for one event. So a cash part (planned or
+received) of that size is flagged on the order, and a cash receipt is also checked against the customer's day total.
 
 Pure rules here; the routes are in server.py ("PAYMENT SPLIT").
 """
@@ -20,7 +21,8 @@ from typing import Optional
 # Receipt modes (models.PaymentBase.mode). "Other" is what this CRM calls cash (Direct Settlement).
 BANK_MODES = ("Bank", "UPI", "Cheque", "NEFT", "RTGS", "IMPS", "Card")
 CASH_MODES = ("Other", "Cash")
-CASH_LIMIT = 200000.0        # Income Tax Act s.269ST: ₹2 lakh or more in cash from one person for one transaction
+CASH_LIMIT = 200000.0        # Income-tax Act 2025 s.186 (old s.269ST): ₹2 lakh or more in cash from one person
+CASH_LAW = "Section 186 of the Income-tax Act, 2025 (old section 269ST)"
 
 
 def money(v) -> float:
@@ -81,13 +83,21 @@ def clean_plan(bank, cash, value) -> dict:
 def cash_warnings(planned_cash: Optional[float], received_cash: float) -> list:
     out = []
     if planned_cash is not None and money(planned_cash) >= CASH_LIMIT:
-        out.append(f"The cash part is {inr(planned_cash)}. Section 269ST of the Income Tax Act doesn't allow receiving "
-                   f"₹2 lakh or more in cash from one customer for one order; take it by bank instead.")
+        out.append(f"The cash part is {inr(planned_cash)}. {CASH_LAW} doesn't allow receiving ₹2 lakh or more in "
+                   f"cash from one customer for one order; take it by bank instead.")
     if money(received_cash) >= CASH_LIMIT:
-        out.append(f"{inr(received_cash)} has been received in cash on this order. Section 269ST of the Income Tax "
-                   f"Act doesn't allow ₹2 lakh or more in cash from one customer for one order, and the receiver can "
-                   f"be fined the same amount.")
+        out.append(f"{inr(received_cash)} has been received in cash on this order. {CASH_LAW} doesn't allow ₹2 lakh "
+                   f"or more in cash from one customer for one order, and the receiver can be fined the same amount.")
     return out
+
+
+def daily_cash_warning(day_cash: float, day: str) -> Optional[str]:
+    """The same limit counts all cash taken from one person in a day, across every order."""
+    if money(day_cash) < CASH_LIMIT:
+        return None
+    return (f"{inr(day_cash)} has been received in cash from this customer on {day or 'this day'}, across all their "
+            f"orders. {CASH_LAW} doesn't allow ₹2 lakh or more in cash from one person in a day, and the receiver "
+            f"can be fined the same amount.")
 
 
 def summary(sale: dict, payments: list) -> dict:

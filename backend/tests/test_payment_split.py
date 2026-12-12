@@ -156,6 +156,25 @@ def test_cash_receipt_warning_at_two_lakh():
     run(_seed(payments=[{"amount": 150000, "mode": "Other"}, {"amount": 60000, "mode": "Other"}]))
     w = run(server._cash_receipt_warnings({"against_sale_id": "S1", "mode": "Other", "direction": "In",
                                            "amount": 60000}, ADMIN))
-    assert w and "269ST" in w[0]
+    assert w and "269ST" in w[0] and "Section 186 of the Income-tax Act, 2025" in w[0]
     assert run(server._cash_receipt_warnings({"against_sale_id": "S1", "mode": "Bank", "direction": "In",
                                               "amount": 60000}, ADMIN)) == []
+
+
+def test_cash_from_one_customer_in_a_day_is_added_up_across_orders():
+    run(_seed())
+    for i, (sale, amt) in enumerate((("S1", 120000), ("S2", 90000))):
+        run(server.db.payments.insert_one(tenancy.stamp({"id": f"D{i}", "against_sale_id": sale, "customer_id": "C1",
+                                                          "date": "2026-12-12", "direction": "In", "mode": "Other",
+                                                          "amount": amt}, "payments", ADMIN)))
+    w = run(server._cash_receipt_warnings({"against_sale_id": "S2", "customer_id": "C1", "date": "2026-12-12",
+                                           "mode": "Other", "direction": "In", "amount": 90000}, ADMIN))
+    assert w and "in a day" in w[0] and "₹2,10,000" in w[0]
+    # a different day stays under the limit
+    assert run(server._cash_receipt_warnings({"against_sale_id": "S2", "customer_id": "C1", "date": "2026-12-13",
+                                              "mode": "Other", "direction": "In", "amount": 90000}, ADMIN)) == []
+
+
+def test_daily_cash_warning_rule():
+    assert ps.daily_cash_warning(199999.99, "2026-12-12") is None
+    assert "Section 186" in ps.daily_cash_warning(200000, "2026-12-12")

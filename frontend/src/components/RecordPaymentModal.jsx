@@ -57,7 +57,7 @@ export default function RecordPaymentModal({ target, onClose, onSaved }) {
       else payload.against_invoice_id = target.record.id;
       const { data: saved } = await api.post("/payments", payload);
       toast.success("Payment recorded");
-      (saved?.warnings || []).forEach((w) => toast.warning(w, { duration: 10000 }));   // e.g. cash of ₹2 lakh or more (s.269ST)
+      (saved?.warnings || []).forEach((w) => toast.warning(w, { duration: 10000 }));   // e.g. cash of ₹2 lakh or more (Income-tax Act 2025 s.186)
       onSaved?.();
       onClose();
     } catch (err) {

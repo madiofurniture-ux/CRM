@@ -25015,15 +25015,31 @@ async def _sale_for_split(sale_id: str, user: dict) -> dict:
 
 
 async def _cash_receipt_warnings(payment: dict, user: dict) -> list:
-    """The s.269ST warning when a cash receipt takes an order's cash to ₹2 lakh or more."""
+    """Cash-limit warnings (Income-tax Act 2025 s.186, old s.269ST) when a cash receipt takes the order's cash, or the
+    customer's cash for that day across all orders, to ₹2 lakh or more."""
     sale_id = payment.get("against_sale_id") or ""
     if psplit.leg_of(payment.get("mode")) != "cash" or str(payment.get("direction") or "In") != "In":
         return []
-    if not sale_id:
-        return psplit.cash_warnings(None, payment.get("amount"))
-    pays = await db.payments.find(tenancy.scope({"against_sale_id": sale_id}, "payments", user),
-                                  {"_id": 0, "amount": 1, "mode": 1, "direction": 1}).to_list(5000)
-    return psplit.cash_warnings(None, psplit.received(pays)["cash"])
+    fields = {"_id": 0, "amount": 1, "mode": 1, "direction": 1}
+    if sale_id:
+        pays = await db.payments.find(tenancy.scope({"against_sale_id": sale_id}, "payments", user), fields).to_list(5000)
+        out = psplit.cash_warnings(None, psplit.received(pays)["cash"])
+    else:
+        out = psplit.cash_warnings(None, payment.get("amount"))
+    customer_id = payment.get("customer_id") or ""
+    if not customer_id and sale_id:
+        sale = await db.sales.find_one(tenancy.scope({"id": sale_id}, "sales", user), {"_id": 0, "customer_id": 1})
+        customer_id = (sale or {}).get("customer_id") or ""
+    day = str(payment.get("date") or "")[:10]
+    if customer_id and day:
+        same_day = await db.payments.find(tenancy.scope(
+            {"customer_id": customer_id, "date": {"$regex": f"^{re.escape(day)}"}}, "payments", user), fields).to_list(5000)
+        if payment.get("customer_id") != customer_id:
+            same_day.append(payment)       # a receipt saved without the customer on it still counts for its day
+        w = psplit.daily_cash_warning(psplit.received(same_day)["cash"], day)
+        if w and not out:
+            out.append(w)
+    return out
 
 
 @api.get("/sales/{sale_id}/payment-split")
