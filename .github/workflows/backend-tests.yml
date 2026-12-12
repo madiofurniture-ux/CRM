@@ -4,9 +4,21 @@ name: backend tests
 # reads frontend/src, a frontend-only change must still get its production build, and a change
 # to this file or to render.yaml should be checked too. (The old backend/**-only filter let all
 # of those ship without a single check.)
+#
+# A branch with an open pull request used to run this whole workflow twice for every commit (once for the push,
+# once for the pull request): about 7 minutes each, billed as Actions minutes on this private repository. Pushes
+# now run it only on main and preview (the deploy pipelines, deploy-production.yml and deploy-staging.yml, wait for
+# exactly those runs); every other branch is checked through its pull request.
 on:
   push:
+    branches: [main, preview]
   pull_request:
+
+# A newer commit on the same pull request makes the older run pointless, so it is stopped. Runs on main and preview
+# are never cancelled: the deploy gate looks for a passed run on the exact commit it deploys.
+concurrency:
+  group: backend-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -17,6 +29,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
 
       - name: Install dependencies
         working-directory: backend
