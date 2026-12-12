@@ -41,6 +41,7 @@ export const OBJECT_COLOR = {
   roles: "#706E6B", workflows: "#706E6B", flows: "#706E6B", forms: "#706E6B", "data-centre": "#706E6B", "audit-trail": "#706E6B",
   "go-live": "#706E6B",
   "data-check": "#706E6B", "recycle-bin": "#706E6B", "start-here": "#0B827C",
+  whatsapp: "#25D366", "whatsapp-campaigns": "#25D366",
 };
 
 export const NAV_BY_ID = Object.fromEntries(NAV.map((n) => [n.id, n]));
@@ -57,6 +58,7 @@ export const TAB_GROUPS = {
   // column filters, custom fields) stay one click away on its strip.
   contacts: ["customers", "architects"],
   catalogues: ["virtual-catalogue", "architect-studio", "vendor-brochures", "samples"],
+  whatsapp: ["whatsapp-campaigns"],
 };
 export const PLANNER_FOLDED = TAB_GROUPS["daily-planner"];
 const LEAD_OF = Object.fromEntries(Object.entries(TAB_GROUPS).flatMap(([lead, pages]) => pages.map((p) => [p, lead])));

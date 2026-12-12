@@ -51,6 +51,7 @@ On the production service (`madio-crm-api`) → Environment, add:
 | `WHATSAPP_APP_SECRET` | the App Secret from step 2 |
 | `WHATSAPP_VERIFY_TOKEN` | any phrase you make up, e.g. `madio-wa-2026` |
 | `WHATSAPP_TENANT_ID` | MADIO's company id (Admin → Business Settings shows it) |
+| `WHATSAPP_WABA_ID` | the WhatsApp Business Account ID (WhatsApp Manager → Account tools, or the app's API Setup page) |
 
 Save; Render restarts the service. Try it on staging (`madio-crm-api-staging`) first with Meta's test number.
 
@@ -75,13 +76,19 @@ Only after all three work is WhatsApp "live" (docs/WHATSAPP.md).
 
 ## What it costs
 
-Meta charges per message, not per month. Replies to a customer within 24 hours of their last message are free.
-Messages the business starts (a template message: a reminder, an offer) are charged by type: marketing costs the
-most, utility (order and payment updates) much less. Rates change; check Meta's current rate card for India in
-WhatsApp Manager before turning on anything automatic.
+There is no monthly fee on Meta's own Cloud API: Meta charges per delivered message. Messages customers send are
+free. Since 1 October 2026 each business number gets 1,000 free service messages (replies to a customer) a month,
+then each reply is charged; a utility template (order or payment update) is charged even inside the 24-hour window.
+Messages the business starts are charged by type: marketing costs the most (about Rs 1 each in India), utility and
+authentication much less (about 15 paise each), as published in December 2026. Rates change; check Meta's current
+rate card for India in WhatsApp Manager before turning on anything automatic. Without a payment method on the
+WhatsApp account, templates can't be sent and replies past the free 1,000 may not be delivered.
 
-## What comes next in the CRM
+## Templates and broadcasts
 
-Approved **template messages** are what let the CRM write first, or after 24 hours of silence (payment reminders,
-quotation follow-ups sent automatically). They need the steps above done first, because each template is approved by
-Meta on this account. That is the next piece to build once the Inbox is live.
+With `WHATSAPP_WABA_ID` set, an administrator opens **WhatsApp Campaigns → Templates**, presses **Read from Meta** to
+bring in templates already made in WhatsApp Manager, or **New template** to send one for approval (usually minutes).
+Press Read from Meta again to see Meta's answer. Approved templates can then be sent from the Inbox (Template button)
+and in broadcasts. Start broadcasts small: Meta limits how many new people a number can message a day (it rises as
+the number keeps a good quality rating), and many STOP replies or blocks lower it. Only message people who agreed to
+hear from MADIO.

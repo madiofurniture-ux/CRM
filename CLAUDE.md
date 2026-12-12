@@ -66,6 +66,14 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   settings `whatsapp_templates`), logged on the record's `log` (kind `whatsapp`); quotation links
   `quote_shares` → public `/q/<token>` (`/public/quotes/{token}[/pdf]`), opens counted and logged as
   `quote-viewed` (not follow-up). Meta Cloud API chosen (no BSP): owner setup in `docs/WHATSAPP_META_SETUP.md`.
+  Campaigns (AiSensy-style, `docs/WHATSAPP.md` "Templates, broadcasts and auto-replies"; `backend/wa_business.py`,
+  `pages/WhatsAppCampaigns.jsx` `/whatsapp/campaigns`): Meta template messages (`whatsapp_wa_templates`, sync / submit
+  need `WHATSAPP_WABA_ID`), Inbox Template button + 24 h window + tags + STOP; broadcasts (`whatsapp_broadcasts` +
+  `_recipients`, sent by the dispatch loop, delivered / read / replied, send again to who didn't read); opt-outs
+  (`whatsapp_optouts`, STOP / START); auto-replies (settings `whatsapp_auto_replies`); click-to-WhatsApp ad `ad_source`.
+  Leads from WhatsApp (`docs/WHATSAPP.md` "Leads from WhatsApp", `backend/wa_lead_capture.py`, settings `whatsapp_lead_capture`):
+  every new chat, the `#lead` tag, or a staff member's shared contact card (forwarded messages lose the number) makes a
+  source-WhatsApp lead, deduped against open leads by phone, logged on the lead.
 - Activity timeline (`docs/ACTIVITY_TIMELINE.md`): one `ActivityTimeline` on leads, quotations (Activity tab) and projects:
   notes (`log`), remarks, stage changes, calls, tasks (open ones under "Upcoming & overdue") and WhatsApp, from
   `GET /activity/{entity}/{id}` (`backend/activity.py`; record opened by `_timeline_record`, calls / tasks via

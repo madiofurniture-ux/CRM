@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import Topbar from "@/components/Topbar";
+import SectionTabs from "@/components/SectionTabs";
 import StaffPicker from "@/components/StaffPicker";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import PdfPreviewModal from "@/components/PdfPreviewModal";
@@ -13,6 +14,7 @@ import { toast } from "sonner";
 import { displayPhone, matchesSearch } from "@/lib/phone";
 import {
   Send, Link2, Unlink, Search, X, ExternalLink, ChevronLeft, UserPlus, ListTodo, Paperclip, FileText, Mic, Download,
+  MessageSquareText, Clock, BellOff, Bell, Tag, Megaphone,
 } from "lucide-react";
 
 const POLL_MS = 15000;
@@ -63,11 +65,12 @@ export default function WhatsAppInbox() {
   const [fStatus, setFStatus] = useState("");
   const [fDivision, setFDivision] = useState("");
   const [fAssignee, setFAssignee] = useState("");
+  const [fTag, setFTag] = useState("");
   const [activeId, setActiveId] = useState(null);
   const [detail, setDetail] = useState(null); // { conversation, messages }
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
-  const [panel, setPanel] = useState(null); // null | "link" | "lead" | "task" | "quote"
+  const [panel, setPanel] = useState(null); // null | "link" | "lead" | "task" | "quote" | "template"
   const [attachment, setAttachment] = useState(null); // a File picked to send with the next reply
   const [pdfView, setPdfView] = useState(null); // a message whose PDF is open in the preview
   const bottomRef = useRef(null);
@@ -78,6 +81,7 @@ export default function WhatsAppInbox() {
     if (fStatus) params.status = fStatus;
     if (fDivision) params.division = fDivision;
     if (fAssignee) params.assigned_to = fAssignee;
+    if (fTag) params.tag = fTag;
     if (search) params.search = search;
     try {
       const { data } = await api.get("/whatsapp/conversations", { params, skipCache: true });
@@ -104,7 +108,7 @@ export default function WhatsAppInbox() {
     const t = setInterval(loadRows, POLL_MS);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fStatus, fDivision, fAssignee, search]);
+  }, [fStatus, fDivision, fAssignee, fTag, search]);
 
   useEffect(() => {
     if (!activeId) { setDetail(null); return; }
@@ -117,6 +121,7 @@ export default function WhatsAppInbox() {
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [detail?.messages?.length]);
 
   const assignees = useMemo(() => [...new Set(rows.map((r) => r.assigned_to).filter(Boolean))].sort(), [rows]);
+  const tagsSeen = useMemo(() => [...new Set([...rows.flatMap((r) => r.tags || []), fTag].filter(Boolean))].sort(), [rows, fTag]);
 
   const openConversation = (id) => { setActiveId(id); setPanel(null); setAttachment(null); setText(""); };
   const togglePanel = (name) => setPanel((p) => (p === name ? null : name));
@@ -129,7 +134,7 @@ export default function WhatsAppInbox() {
     if (!activeId) return;
     try {
       const { data } = await api.put(`/whatsapp/conversations/${activeId}`, patch);
-      setDetail((d) => (d ? { ...d, conversation: data } : d));
+      setDetail((d) => (d ? { ...d, conversation: { ...d.conversation, ...data } } : d));
       setRows((p) => p.map((r) => (r.id === activeId ? { ...r, ...data } : r)));
     } catch (e) {
       toast.error(formatApiError(e.response?.data?.detail) || "Could not update the conversation");
@@ -175,9 +180,23 @@ export default function WhatsAppInbox() {
 
   const conv = detail?.conversation;
 
+  // STOP list: offers (broadcasts, Marketing templates) never go to an opted-out number.
+  const toggleOptOut = async () => {
+    if (!conv) return;
+    try {
+      if (conv.opted_out) await api.delete(`/whatsapp/optouts/${encodeURIComponent(conv.phone)}`);
+      else await api.post("/whatsapp/optouts", { phone: conv.phone, phone_country_code: "", reason: "From the Inbox" });
+      setDetail((d) => (d ? { ...d, conversation: { ...d.conversation, opted_out: !conv.opted_out } } : d));
+      toast.success(conv.opted_out ? "Back on offers" : "Taken off offers");
+    } catch (e) {
+      toast.error(formatApiError(e.response?.data?.detail) || "Could not change it");
+    }
+  };
+
   return (
     <div className="flex flex-col h-screen">
       <Topbar title="WhatsApp Inbox" subtitle={`${rows.length} conversation${rows.length === 1 ? "" : "s"}`} />
+      <SectionTabs group="whatsapp" />
 
       <div className="flex flex-1 min-h-0">
         {/* Conversation list */}
@@ -207,6 +226,13 @@ export default function WhatsAppInbox() {
                 {assignees.map((a) => <option key={a} value={a}>{a}</option>)}
               </select>
             )}
+            {tagsSeen.length > 0 && (
+              <select value={fTag} onChange={(e) => setFTag(e.target.value)} aria-label="Filter by tag"
+                className="w-full px-1.5 py-1 text-xs border border-[var(--border)] rounded-md bg-white" data-testid="whatsapp-filter-tag">
+                <option value="">Any tag</option>
+                {tagsSeen.map((t) => <option key={t} value={t}>#{t}</option>)}
+              </select>
+            )}
           </div>
 
           <div className="flex-1 overflow-y-auto">
@@ -234,7 +260,13 @@ export default function WhatsAppInbox() {
                     <StatusPill status={r.status} />
                     {r.division && <span className="text-[10px] text-[var(--ink-3)]">{r.division}</span>}
                     {r.assigned_to && <span className="text-[10px] text-[var(--ink-3)] truncate">· {r.assigned_to}</span>}
+                    {r.window_open && <span className="text-[10px] text-[var(--color-success,#0a8a4a)]" title="They wrote in the last 24 hours: a free reply can go">● live</span>}
                   </div>
+                  {r.tags?.length > 0 && (
+                    <div className="flex flex-wrap gap-1 mt-1">
+                      {r.tags.slice(0, 3).map((t) => <span key={t} className="text-[10px] px-1 rounded bg-[var(--surface-2)] text-[var(--ink-2)]">#{t}</span>)}
+                    </div>
+                  )}
                 </div>
               </button>
             ))}
@@ -267,6 +299,20 @@ export default function WhatsAppInbox() {
                       </Link>
                     )}
                   </div>
+                  <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                    <WindowBadge conv={conv} />
+                    {conv.opted_out && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-red-50 text-red-700" data-testid="whatsapp-opted-out">
+                        <BellOff size={10} /> No offers (STOP)
+                      </span>
+                    )}
+                    {conv.ad_label && (
+                      <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-[var(--brand-soft)] text-[var(--brand)]" title="They came from a click-to-WhatsApp ad">
+                        <Megaphone size={10} /> {conv.ad_label}
+                      </span>
+                    )}
+                    <TagEditor tags={conv.tags || []} disabled={!canEdit} onChange={(tags) => patchConversation({ tags })} />
+                  </div>
                 </div>
                 <div className="ml-auto flex flex-wrap items-center gap-1.5">
                   <select value={conv.status || "open"} onChange={(e) => patchConversation({ status: e.target.value })}
@@ -290,6 +336,20 @@ export default function WhatsAppInbox() {
                       className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-[var(--border)] hover:bg-[var(--surface-2)]"
                       data-testid="whatsapp-lead-toggle">
                       <UserPlus size={12} /> Make lead
+                    </button>
+                  )}
+                  {canReply && (
+                    <button onClick={() => togglePanel("template")}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-[var(--border)] hover:bg-[var(--surface-2)]"
+                      data-testid="whatsapp-template-toggle">
+                      <MessageSquareText size={12} /> Template
+                    </button>
+                  )}
+                  {canEdit && (
+                    <button onClick={toggleOptOut} title={conv.opted_out ? "Send them offers again" : "Stop offers to this number"}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-[var(--border)] hover:bg-[var(--surface-2)]"
+                      data-testid="whatsapp-optout-toggle">
+                      {conv.opted_out ? <><Bell size={12} /> Offers on</> : <><BellOff size={12} /> No offers</>}
                     </button>
                   )}
                   {canSendQuote && (
@@ -317,6 +377,10 @@ export default function WhatsAppInbox() {
               )}
               {panel === "task" && canMakeTask && (
                 <TaskPanel key={conv.id} conv={conv} onClose={() => setPanel(null)} />
+              )}
+              {panel === "template" && canReply && (
+                <TemplatePanel key={conv.id} conv={conv} onClose={() => setPanel(null)}
+                  onSent={(msg) => { addSent(msg, msg.text); setPanel(null); }} />
               )}
               {panel === "quote" && canSendQuote && (
                 <QuotePanel key={conv.id} conv={conv} onClose={() => setPanel(null)}
@@ -352,6 +416,12 @@ export default function WhatsAppInbox() {
               <div className="border-t border-[var(--border)] p-3">
                 {canReply ? (
                   <>
+                    {conv.window_open === false && (
+                      <div className="mb-2 text-xs text-amber-800 bg-amber-50 rounded-md px-2 py-1.5" data-testid="whatsapp-window-closed">
+                        They haven't written in the last 24 hours, so WhatsApp only lets an approved template through.{" "}
+                        <button className="underline font-medium" onClick={() => setPanel("template")}>Send a template</button>
+                      </div>
+                    )}
                     {attachment && (
                       <div className="mb-2 inline-flex max-w-full items-center gap-1.5 px-2 py-1 rounded-md bg-[var(--surface-2)] text-xs text-[var(--ink-2)]"
                         data-testid="whatsapp-attachment">
@@ -742,6 +812,136 @@ function TaskPanel({ conv, onClose }) {
           {saving ? "Saving…" : "Add task"}
         </button>
       </div>
+    </div>
+  );
+}
+
+/** WhatsApp's 24-hour rule: a free reply can go only within 24 hours of the customer's last message; after that,
+ * only an approved template. */
+function WindowBadge({ conv }) {
+  if (conv.window_open === undefined) return null;
+  if (!conv.window_open) {
+    return (
+      <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700" data-testid="whatsapp-window">
+        <Clock size={10} /> Template only
+      </span>
+    );
+  }
+  const left = Math.max(0, new Date(conv.window_closes_at).getTime() - Date.now());
+  const hours = Math.floor(left / 3600000);
+  const mins = Math.floor((left % 3600000) / 60000);
+  return (
+    <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--moss-soft,#eafaf1)] text-[var(--color-success,#0a8a4a)]"
+      title="A free reply can go until the 24 hours since their last message run out" data-testid="whatsapp-window">
+      <Clock size={10} /> Reply window {hours ? `${hours}h ` : ""}{mins}m left
+    </span>
+  );
+}
+
+/** Labels on a conversation (sofa, site-visit, hot …), used to filter the Inbox and to pick a broadcast list. */
+function TagEditor({ tags, disabled, onChange }) {
+  const [adding, setAdding] = useState(false);
+  const [text, setText] = useState("");
+  const add = () => {
+    const t = text.trim().toLowerCase().replace(/^#/, "").replace(/\s+/g, "-");
+    setText("");
+    setAdding(false);
+    if (t && !tags.includes(t)) onChange([...tags, t]);
+  };
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1" data-testid="whatsapp-tags">
+      {tags.map((t) => (
+        <span key={t} className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--ink-2)]">
+          #{t}
+          {!disabled && (
+            <button onClick={() => onChange(tags.filter((x) => x !== t))} aria-label={`Remove tag ${t}`} className="hover:text-red-600"><X size={9} /></button>
+          )}
+        </span>
+      ))}
+      {!disabled && (adding ? (
+        <input autoFocus value={text} onChange={(e) => setText(e.target.value)} onBlur={add} maxLength={30}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } if (e.key === "Escape") { setText(""); setAdding(false); } }}
+          className="w-24 px-1 py-0 text-[11px] border border-[var(--border)] rounded" aria-label="New tag" data-testid="whatsapp-tag-input" />
+      ) : (
+        <button onClick={() => setAdding(true)} className="inline-flex items-center gap-0.5 text-[10px] text-[var(--ink-3)] hover:text-[var(--brand)]"
+          data-testid="whatsapp-tag-add">
+          <Tag size={10} /> Tag
+        </button>
+      ))}
+    </span>
+  );
+}
+
+/** Send an approved template message: the way to write first, or after the 24-hour reply window has closed. */
+function TemplatePanel({ conv, onClose, onSent }) {
+  const [data, setData] = useState(null);
+  const [templateId, setTemplateId] = useState("");
+  const [values, setValues] = useState([]);
+  const [sending, setSending] = useState(false);
+
+  useEffect(() => {
+    api.get("/whatsapp/wa-templates").then(({ data: d }) => {
+      setData(d);
+      const first = (d.templates || []).find((t) => t.usable && (!conv.opted_out || t.category !== "MARKETING"));
+      if (first) setTemplateId(first.id);
+    }).catch(() => setData({ templates: [] }));
+  }, [conv.opted_out]);
+
+  const usable = (data?.templates || []).filter((t) => t.usable);
+  const tpl = usable.find((t) => t.id === templateId);
+  useEffect(() => {
+    const who = knownName(conv);
+    setValues(Array.from({ length: tpl?.params || 0 }, (_, i) => (i === 0 && who ? who.split(" ")[0] : "")));
+  }, [tpl, conv]);
+  const blocked = tpl && conv.opted_out && tpl.category === "MARKETING";
+  const preview = tpl ? String(tpl.body || "").replace(/\{\{\s*(\d+)\s*\}\}/g, (m, n) => values[Number(n) - 1] || m) : "";
+
+  const send = async () => {
+    if (!tpl || sending || blocked) return;
+    if (values.some((v) => !v.trim())) { toast.error("Fill every field of the template"); return; }
+    setSending(true);
+    try {
+      const { data: msg } = await api.post(`/whatsapp/conversations/${conv.id}/template`, { template_id: tpl.id, values });
+      toast.success("Template sent");
+      onSent(msg);
+    } catch (e) {
+      toast.error(formatApiError(e.response?.data?.detail) || "Could not send the template");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div className="border-b border-[var(--border)] bg-[var(--surface)] p-3 space-y-2" data-testid="whatsapp-template-panel">
+      <div className="flex items-center justify-between">
+        <div className="text-xs font-semibold text-[var(--ink-2)]">Send a template message</div>
+        <button onClick={onClose} className="p-1 rounded-md hover:bg-[var(--surface-2)]" aria-label="Close"><X size={14} /></button>
+      </div>
+      {!data ? <div className="text-xs text-[var(--ink-3)]">Loading…</div> : usable.length === 0 ? (
+        <div className="text-xs text-[var(--ink-3)]">
+          No approved templates yet. An administrator adds them under <Link to="/whatsapp/campaigns?tab=templates" className="text-[var(--brand)] underline">WhatsApp Campaigns → Templates</Link>.
+        </div>
+      ) : (
+        <>
+          <select value={templateId} onChange={(e) => setTemplateId(e.target.value)} aria-label="Template"
+            className="w-full px-2 py-1.5 text-sm border border-[var(--border)] rounded-lg bg-white" data-testid="whatsapp-template-select">
+            {usable.map((t) => <option key={t.id} value={t.id}>{t.name} · {String(t.category || "").toLowerCase()} · {t.language}</option>)}
+          </select>
+          {values.map((v, i) => (
+            <input key={i} value={v} onChange={(e) => setValues((all) => all.map((x, j) => (j === i ? e.target.value : x)))}
+              placeholder={`{{${i + 1}}}`} aria-label={`Field ${i + 1}`}
+              className="w-full px-2.5 py-1.5 text-sm border border-[var(--border)] rounded-lg" data-testid={`whatsapp-template-field-${i}`} />
+          ))}
+          {tpl && <div className="rounded-lg bg-[#e7fbe6] px-3 py-2 text-sm whitespace-pre-wrap">{preview}</div>}
+          {blocked && <div className="text-xs text-red-700">They replied STOP, so offers (Marketing) can't go to them. Pick a Utility template.</div>}
+          <div className="flex justify-end">
+            <button onClick={send} disabled={sending || !tpl || blocked} className="btn-primary px-3 py-1.5 text-sm disabled:opacity-60"
+              data-testid="whatsapp-template-send">
+              {sending ? "Sending…" : "Send template"}
+            </button>
+          </div>
+        </>
+      )}
     </div>
   );
 }

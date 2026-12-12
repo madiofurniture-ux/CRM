@@ -13,6 +13,7 @@ import { useAuth } from "@/context/AuthContext";
 const LABELS = {
   leads: { followups: "Follow-ups" },
   quotes: { quotes: "Quotes", pipeline: "Pipeline board", "quote-followups": "Follow-ups" },
+  whatsapp: { whatsapp: "Inbox", "whatsapp-campaigns": "Campaigns" },
 };
 
 // Screens whose own record pages (/contacts/:id) should keep their tab lit.

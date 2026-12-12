@@ -87,6 +87,7 @@ REVIEWED = {
     ("server.py", "_shared_catalogue", "catalogue_shares", "find_one"): "unguessable share token names its company",
     ("server.py", "public_delivery_challan", "delivery_challans", "find_one"): "unguessable share token names its company",
     ("server.py", "_shared_quote", "quote_shares", "find_one"): "unguessable share token names its company",
+    ("server.py", "_maybe_run_wa_broadcasts", "whatsapp_broadcasts", "find"): "scheduler: every row found is then sent as its own tenant_id",
     ("server.py", "_feedback_by_token", "feedback_requests", "find_one"): "unguessable feedback token names its company",
     ("server.py", "run_payment_reminders", "settings", "find"): "scheduler: which companies switched automatic reminders on; each then runs inside its own tenant",
     # Meta's webhook is unauthenticated and company-agnostic: phone_number_id itself names the

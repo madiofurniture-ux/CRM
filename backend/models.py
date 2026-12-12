@@ -3004,6 +3004,7 @@ class WhatsAppConversationUpdate(BaseModel):
     status: Optional[str] = None          # open / pending / resolved
     assigned_to: Optional[str] = None     # a user's display name, same convention as Lead.assigned_to
     division: Optional[str] = None        # never guessed — set by a person, or left blank
+    tags: Optional[list] = Field(None, max_length=20)   # labels staff put on a conversation (wa_business.clean_tags)
 
 
 class WhatsAppConversationLink(BaseModel):

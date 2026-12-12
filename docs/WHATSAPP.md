@@ -171,7 +171,8 @@ Both are written to the activity trail (`record_activity`, entity
   invoice is sent by attaching its saved PDF.
 - **The 24-hour rule.** WhatsApp lets a business send a free-form message or
   file only within 24 hours of the customer's last message; after that only
-  an approved template message is allowed, which the Inbox does not send yet.
+  an approved template message is allowed: the Inbox's **Template** button sends one
+  (see "Templates, broadcasts and auto-replies").
   WhatsApp's refusal (error 131047) is shown to staff in plain words
   (`notifications.OUTSIDE_WINDOW_TEXT`).
 - **One token.** Files are sent and fetched with the deployment's
@@ -269,18 +270,68 @@ each; the sent bubble links back to the quotation.
   `VIEW_LOG_GAP_HOURS` (12), is written on the quotation's timeline as "Customer opened the quotation" (kind
   `quote-viewed`, which Going cold does **not** count as follow-up: it is a reason to call them).
 
+## Templates, broadcasts and auto-replies
+
+The AiSensy-style tools, built straight on Meta's Cloud API (no BSP; owner decision 2026-11-24). Pure rules in
+`backend/wa_business.py`; routes in server.py's "WhatsApp campaigns" block; screen `pages/WhatsAppCampaigns.jsx`
+(`/whatsapp/campaigns`, Sales → WhatsApp Campaigns, on the Inbox's strip; `whatsapp` grant); tests
+`tests/test_whatsapp_campaigns.py`.
+
+- **Template messages** (`whatsapp_wa_templates`). Admin: "Read from Meta" (`POST /whatsapp/wa-templates/sync`,
+  pages through `/{WABA}/message_templates`; one Meta no longer lists becomes Deleted, a Pending one is kept) and
+  "New template" (`POST /whatsapp/wa-templates`, checked by `wab.check_new_template` the way Meta checks: name, kind
+  Marketing / Utility, language, numbered `{{n}}` fields not at the start or end, an example per field, heading,
+  footer, up to 3 quick replies, one https link button). Both need `WHATSAPP_WABA_ID`. Only `APPROVED` ones are used.
+- **Inbox**: Template button (`POST /whatsapp/conversations/{id}/template`, create grant), a reply-window badge
+  (`window_open` / `window_closes_at` from `last_inbound_at`, 24 h), STOP badge and "No offers" toggle, tags
+  (`tags` on the conversation, `wab.clean_tags`; list filter `?tag=`), and the ad a chat came from.
+- **Broadcasts** (`whatsapp_broadcasts` + `whatsapp_broadcast_recipients`). Audience: leads (division, stages, lead
+  source, handled by, lead date; the Role's own scope via `_in_scope`), customers, WhatsApp chats (status, tag,
+  handled by), pasted numbers, or an earlier broadcast's people who didn't read / reply / whose send failed
+  (`wab.retarget`). `POST /whatsapp/broadcasts/audience` counts first (left out: opted out, no usable number,
+  repeated). Each template field is filled per person (first name, name, division's company name via `_wa_brands`,
+  division, person handling) or a fixed text. Send now or scheduled; at most 5,000 people. The dispatch loop
+  (`_maybe_run_wa_broadcasts`, every 15 s) sends 50 at a time, re-checking opt-outs; Meta's delivery reports move each
+  person sent → delivered → read (`wab.next_state`, never backwards), a message back within 7 days marks them replied.
+  A lead who got one has it on their timeline (`log` kind `whatsapp-broadcast`, not counted as follow-up). Stop
+  (`…/cancel`) halts the rest.
+- **Opt-out** (`whatsapp_optouts`, one row per number). A customer replying STOP / unsubscribe / opt out is taken off;
+  START puts them back (confirmation reply unless switched off). Staff add / remove numbers (Opted out tab, Inbox
+  toggle). Opted-out numbers get no broadcast and no Marketing template; replies and Utility templates still go.
+- **Auto-replies** (settings `whatsapp_auto_replies`, admin): welcome (first message), keyword (has / is / starts
+  with), away (outside business hours, IST); each can also give the chat to a person and tag it; at most once per
+  person per wait time (`auto_fired`). Run in the webhook after the message is saved (`_wa_after_inbound`).
+- **Click-to-WhatsApp ads**: a message's `referral` is kept; the conversation, its new walk-in and any lead made from
+  it carry `ad_source` and the ad's name in remarks.
+
+## Leads from WhatsApp
+
+Salesforce web-to-lead, for WhatsApp (`backend/wa_lead_capture.py`, "WhatsApp → leads" block of `server.py`, Campaigns →
+Leads from WhatsApp; settings `whatsapp_lead_capture`, `GET|PUT /whatsapp/lead-capture`, admin saves). Every lead made
+this way has source WhatsApp and a `log` entry (kind `whatsapp`) saying how it was made, so it shows on the timeline.
+A number that already has an open lead never gets a second one (the chat joins it; a customer's chat is not a new lead).
+
+- **Every new chat becomes a lead** (`new_chats`, off by default): the first message from an unknown number (a new
+  walk-in) makes the lead through the same path as Make lead (`_wa_conversation_lead`).
+- **Tag a chat** (`tag`, default `lead`, any case): putting the tag on a conversation in the Inbox, or an auto-reply
+  rule that tags it, makes the lead once (`_wa_lead_from_tag`; needs the leads create grant, else silently skipped).
+- **Staff share a contact card** (`forwarders`: name + number): a staff member chatting on their own phone shares the
+  customer's contact card (Share contact) with the business number; each number on the card becomes a lead (or a note
+  on their open lead) handed to that staff member, and they get a reply listing what happened (`confirm_to_staff`).
+  The staff member's own chat never becomes a lead. Cards from other numbers are just messages.
+
+Forwarding a customer's *message* does not work: WhatsApp drops the original sender's number from a forwarded message,
+so the Cloud API only sees the staff member. All of this needs the number on the Cloud API; a number used only in the
+WhatsApp Business app must be brought onto the Cloud API first (Meta "coexistence" keeps the app working beside it).
+Optional settings: `division` and `assign_to` fill a new lead that has none.
+
 ## What's not built yet
 
-Approved template messages (needed to write first, or after the 24-hour
-window, including a template that carries a document), a per-number token
-for a second company on its own Meta business account, a server-built
-invoice PDF to send in one click, linking a conversation to a quotation,
-historical `.txt` import, the AI-readiness fields, and showing a
-conversation's thread inline on the customer/lead 360 pages. The outbound bridge added in Phase 4 only fires
-for `notify()` (templated CRM events sent over the whatsapp channel) —
-`WhatsAppButton`'s click-to-chat path still never touches `whatsapp_messages`
-or a conversation at all. These are later phases of the same feature — ask
-for the current plan rather than assuming any of it exists.
+A per-number token for a second company on its own Meta business account, templates with a picture / document
+heading, a server-built invoice PDF to send in one click, linking a conversation to a quotation, historical `.txt`
+import, the AI-readiness fields, multi-step chatbot flows (auto-replies are single-step), and showing a
+conversation's thread inline on the customer/lead 360 pages. `WhatsAppButton`'s click-to-chat path still never
+touches `whatsapp_messages` or a conversation. Ask for the current plan rather than assuming any of it exists.
 
 ## Setting it up
 
@@ -323,6 +374,7 @@ is deployed.
 | `WHATSAPP_VERIFY_TOKEN` | inbound webhook | any string; re-entered in Meta's webhook setup |
 | `WHATSAPP_APP_SECRET` | inbound webhook | Meta App Secret; verifies every delivery's signature |
 | `WHATSAPP_TENANT_ID` | inbound webhook | this deployment's default tenant; other tenants register their own number instead |
+| `WHATSAPP_WABA_ID` | templates | the WhatsApp Business Account ID; reading and adding templates from the CRM |
 
 ## Database
 
