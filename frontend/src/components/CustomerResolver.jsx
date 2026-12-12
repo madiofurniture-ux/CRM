@@ -1,5 +1,5 @@
-import { useState, useRef } from "react";
-import api from "@/lib/api";
+import { useState, useRef, useEffect } from "react";
+import { latestOnly, peopleSearchUrl, searchReady } from "@/lib/peopleSearch";
 import { Search, UserCheck } from "lucide-react";
 import { displayPhone } from "@/lib/phone";
 
@@ -17,22 +17,29 @@ export default function CustomerResolver({ onSelect, onCreateNew, placeholder = 
   const [q, setQ] = useState("");
   const [results, setResults] = useState([]);
   const [open, setOpen] = useState(false);
+  const [searching, setSearching] = useState(false);
   const timer = useRef(null);
+  // Newest search only (lib/peopleSearch.js): an older, slower answer never replaces the list for what's typed now.
+  const line = useRef(null);
+  if (!line.current) line.current = latestOnly();
+  useEffect(() => () => { clearTimeout(timer.current); line.current.cancel(); }, []);
 
   const onChange = (v) => {
     setQ(v);
     clearTimeout(timer.current);
-    if (v.trim().length < 1) { setResults([]); setOpen(false); return; }
+    if (!searchReady(v)) { line.current.cancel(); setResults([]); setOpen(false); setSearching(false); return; }
+    setSearching(true);
     timer.current = setTimeout(async () => {
       try {
-        // The literal query string is part of the cache key in lib/api.js's
-        // GET cache — using axios's `params` instead would make every
-        // search collide on the same cache entry ("/customers/search").
-        const { data } = await api.get(`/customers/search?q=${encodeURIComponent(v.trim())}${includeWalkIns ? "&include_walkins=true" : ""}`);
-        setResults(data);
+        // The literal query string is part of the cache key in lib/api.js's GET cache, so the same search typed again
+        // is answered at once.
+        const { data, stale } = await line.current.run(peopleSearchUrl(v, { includeWalkIns }));
+        if (stale) return;
+        setResults(data || []);
         setOpen(true);
-      } catch { setResults([]); }
-    }, 300);
+        setSearching(false);
+      } catch { setResults([]); setSearching(false); }
+    }, 250);
   };
 
   return (
@@ -43,8 +50,9 @@ export default function CustomerResolver({ onSelect, onCreateNew, placeholder = 
           value={q} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}
           className="flex-1 outline-none text-sm bg-transparent"
           onFocus={() => results.length && setOpen(true)}
-          data-testid="customer-resolver-input"
+          data-testid="customer-resolver-input" autoComplete="off"
         />
+        {searching && <span className="text-[11px] text-[var(--ink-3)] shrink-0" aria-live="polite" data-testid="customer-resolver-searching">Searching…</span>}
       </div>
       {open && (
         <div className="absolute z-20 mt-1 w-full bg-white border border-[var(--border)] rounded-lg shadow-lg max-h-64 overflow-y-auto">

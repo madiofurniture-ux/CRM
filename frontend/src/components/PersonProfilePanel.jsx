@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Cake, Heart, Star, Plus, Trash2, Camera, Link2, X } from "lucide-react";
 import { toast } from "sonner";
+import { peopleSearchUrl } from "@/lib/peopleSearch";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, todayIST } from "@/lib/format";
 import { daysUntil } from "@/lib/specialDates";
@@ -177,13 +178,15 @@ function LinkForm({ kind, id, relations, onDone, testid }) {
   useEffect(() => {
     const term = q.trim();
     if (term.length < 2 || chosen) { setRows([]); return undefined; }
+    let live = true;                             // a newer search (or closing) drops this answer
     const t = setTimeout(() => {
       const req = otherKind === "customer"
-        ? api.get(`/customers/search?q=${encodeURIComponent(term)}`).then((r) => r.data || [])
-        : api.get("/architects").then((r) => (r.data || []).filter((a) => matchesSearch(term, [a.name, a.firm, a.phone], [a.phone])));
-      req.then((list) => setRows(list.filter((x) => !(otherKind === kind && x.id === id)).slice(0, 8))).catch(() => setRows([]));
+        ? api.get(peopleSearchUrl(term), { background: true }).then((r) => r.data || [])
+        : api.get("/architects", { background: true }).then((r) => (r.data || []).filter((a) => matchesSearch(term, [a.name, a.firm, a.phone], [a.phone])));
+      req.then((list) => { if (live) setRows(list.filter((x) => !(otherKind === kind && x.id === id)).slice(0, 8)); })
+        .catch(() => { if (live) setRows([]); });
     }, 250);
-    return () => clearTimeout(t);
+    return () => { live = false; clearTimeout(t); };
   }, [q, otherKind, chosen, kind, id]);
 
   const save = async () => {

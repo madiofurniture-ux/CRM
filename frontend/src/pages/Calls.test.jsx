@@ -43,7 +43,7 @@ test("a known number fills name, area, division and shows the lead, quotation an
   jest.useRealTimers();
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 
-  expect(api.get).toHaveBeenCalledWith("/calls/lookup?phone=9000000041", { skipCache: true });
+  expect(api.get).toHaveBeenCalledWith("/calls/lookup?phone=9000000041", { skipCache: true, background: true });
   expect(div.querySelector('[data-testid="call-name"]').value).toBe("ZZ Known");
   expect(div.querySelector('[aria-label="Company or area"]').value).toBe("Kondapur");
   expect(div.querySelector('[aria-label="Division"]').value).toBe("MAP");

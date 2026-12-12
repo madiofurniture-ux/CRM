@@ -246,7 +246,7 @@ export default function Visitors() {
     let current = true;              // a reply for a number since changed (or a customer since picked) is dropped
     ownerTimer.current = setTimeout(async () => {
       try {
-        const { data } = await api.get(`/customers/search?q=${encodeURIComponent(digits)}&include_walkins=true`, { skipCache: true });
+        const { data } = await api.get(`/customers/search?q=${encodeURIComponent(digits)}&include_walkins=true`, { skipCache: true, background: true });
         if (!current) return;
         const same = (data || []).filter((c) => phoneMatches(c.phone, digits) || phoneMatches(c.alt_phone, digits) || c.matched_by);
         setPhoneOwner(same.find((c) => c.id) || same[0] || null);

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { AlertTriangle, Building2, ExternalLink, FolderKanban, Plus, Search, UserPlus, X } from "lucide-react";
 import api from "@/lib/api";
+import { latestOnly, peopleSearchUrl, searchReady } from "@/lib/peopleSearch";
 import { validatePhoneForCountry, displayPhone } from "@/lib/phone";
 import PhoneField from "@/components/PhoneField";
 
@@ -45,6 +46,10 @@ export default function CustomerProjectPicker({
   const [prefill, setPrefill] = useState(null); // a walk-in picked from the search, for "New customer"
   const timer = useRef(null);
   const rootRef = useRef(null);
+  // Newest search only, and quietly (lib/peopleSearch.js): a slower answer for what was typed earlier never wins.
+  const lines = useRef(null);
+  if (!lines.current) lines.current = { people: latestOnly(), projects: latestOnly() };
+  useEffect(() => () => { clearTimeout(timer.current); lines.current.people.cancel(); lines.current.projects.cancel(); }, []);
 
   // Load the linked customer (editing an existing record).
   useEffect(() => {
@@ -81,15 +86,22 @@ export default function CustomerProjectPicker({
   const search = (v) => {
     setQ(v);
     clearTimeout(timer.current);
-    if (!v.trim()) { setResults({ customers: [], projects: [] }); setOpen(false); return; }
+    if (!v.trim() || !searchReady(v)) {
+      lines.current.people.cancel(); lines.current.projects.cancel(); setSearching(false);
+      if (!v.trim()) { setResults({ customers: [], projects: [] }); setOpen(false); }
+      return;
+    }
+    setSearching(true);
     timer.current = setTimeout(async () => {
-      setSearching(true);
       const term = encodeURIComponent(v.trim());
+      const none = { data: [], stale: false };
       const [c, p] = await Promise.all([
-        api.get(`/customers/search?q=${term}${includeWalkIns ? "&include_walkins=true" : ""}`).then((r) => r.data || []).catch(() => []),
-        withProject ? api.get(`/projects/search?q=${term}`).then((r) => r.data || []).catch(() => []) : [],
+        lines.current.people.run(peopleSearchUrl(v, { includeWalkIns })).catch(() => none),
+        withProject ? lines.current.projects.run(`/projects/search?q=${term}`).catch(() => none) : Promise.resolve(none),
       ]);
-      setResults({ customers: c.filter((x) => x.id), walkIns: c.filter((x) => !x.id), projects: p.slice(0, 8) });
+      if (c.stale || p.stale) return;
+      const people = c.data || [];
+      setResults({ customers: people.filter((x) => x.id), walkIns: people.filter((x) => !x.id), projects: (p.data || []).slice(0, 8) });
       setSearching(false);
       setOpen(true);
     }, 250);

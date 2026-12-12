@@ -22,6 +22,7 @@ import EmptyState from "@/components/EmptyState";
 import ErrorState from "@/components/ErrorState";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/context/AuthContext";
+import { latestOnly, peopleSearchUrl } from "@/lib/peopleSearch";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, todayIST, isoDateIST } from "@/lib/format";
 import { toast } from "sonner";
@@ -99,6 +100,8 @@ export default function Calls() {
   const [nameHits, setNameHits] = useState([]);
   const lookupTimer = useRef(null);
   const nameTimer = useRef(null);
+  const nameLine = useRef(null);                 // newest name search only, quietly (lib/peopleSearch.js)
+  if (!nameLine.current) nameLine.current = latestOnly();
   const phoneDigits = form.phone.replace(/\D/g, "");
   useEffect(() => {
     clearTimeout(lookupTimer.current);
@@ -106,7 +109,7 @@ export default function Calls() {
     let live = true;
     lookupTimer.current = setTimeout(async () => {
       try {
-        const { data } = await api.get(`/calls/lookup?phone=${phoneDigits.slice(-10)}`, { skipCache: true });
+        const { data } = await api.get(`/calls/lookup?phone=${phoneDigits.slice(-10)}`, { skipCache: true, background: true });
         if (!live) return;
         setWho(data);
         const p = data?.person;
@@ -131,10 +134,10 @@ export default function Calls() {
     if (phoneDigits.length >= 10 || v.trim().length < 3) { setNameHits([]); return; }
     nameTimer.current = setTimeout(async () => {
       try {
-        const { data } = await api.get(`/customers/search?q=${encodeURIComponent(v.trim())}&include_walkins=true`);
-        setNameHits((data || []).filter((c) => c.phone).slice(0, 6));
+        const { data, stale } = await nameLine.current.run(peopleSearchUrl(v, { includeWalkIns: true }));
+        if (!stale) setNameHits((data || []).filter((c) => c.phone).slice(0, 6));
       } catch { setNameHits([]); }
-    }, 300);
+    }, 250);
   };
   const pickName = (c) => {
     setNameHits([]);
