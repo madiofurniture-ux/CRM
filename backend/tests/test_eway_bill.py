@@ -207,3 +207,16 @@ def test_an_old_gstin_does_not_block_an_unrelated_office_change():
     run(put_office(server.OfficeSettings(radius_m=300), user=ADMIN))          # geofence only: no GST checks
     saved = run(server.db.settings.find_one({"key": "office", "tenant_id": "madio"}, {"_id": 0}))
     assert saved["radius_m"] == 300 and saved["gstin"] == "36ABCDE1234F1Z5"
+
+
+def test_list_keeps_to_the_invoices_an_own_scope_user_can_see(monkeypatch):
+    async def own(user, roles, module):
+        return ["Asha"]
+    run(_seed(_invoice(id="I1", by_user="Asha")))
+    run(server.db.invoices.insert_one(tenancy.stamp(_invoice(id="I2", invoice_no="MAD/26-27/0008", by_user="Ravi"),
+                                                    "invoices", ADMIN)))
+    for iid in ("I1", "I2"):
+        run(server.db.eway_bills.insert_one(tenancy.stamp({"invoice_id": iid, "status": "Draft"}, "eway_bills", ADMIN)))
+    assert len(run(list_e(user=ADMIN))) == 2
+    monkeypatch.setattr(server, "_scope_owners", own)
+    assert [r["invoice_id"] for r in run(list_e(user=ADMIN))] == ["I1"]

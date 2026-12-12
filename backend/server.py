@@ -12934,10 +12934,18 @@ async def _eway_save(ewb: dict, user: dict, event: str, detail: str = "") -> dic
 @api.get("/eway-bills")
 async def list_eway_bills(user: dict = Depends(get_current_user)):
     """Every saved e-way bill with its invoice number, for the e-way bill column on Tax Invoices."""
-    await _require_permission("invoice-gen", "view", user)
+    roles = await _require_permission("invoice-gen", "view", user)
     rows = await db.eway_bills.find(tenancy.scope({}, "eway_bills", user),
                                     {"_id": 0, "invoice_id": 1, "status": 1, "ewb_no": 1, "valid_until": 1}).to_list(5000)
-    return rows
+    owners = await _scope_owners(user, roles, "invoice-gen")
+    if owners is None or not rows:
+        return rows
+    # Own / team scope: only the e-way bills of invoices this person can see.
+    seen = await db.invoices.find(tenancy.scope({"id": {"$in": [r["invoice_id"] for r in rows]},
+                                                 "by_user": {"$in": owners}}, "invoices", user),
+                                  {"_id": 0, "id": 1}).to_list(5000)
+    ids = {i["id"] for i in seen}
+    return [r for r in rows if r["invoice_id"] in ids]
 
 
 @api.get("/invoices/{invoice_id}/eway-bill")
