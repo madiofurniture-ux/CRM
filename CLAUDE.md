@@ -308,6 +308,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Customer statement (`docs/CUSTOMER_STATEMENT.md`, `backend/customer_statement.py`, customer page → Statement): Tally-style
   party ledger for a period; sale debited at value + credited (its invoice not counted again), standalone Sent/Paid invoices,
   credit notes and receipts credited, refunds debited; paise sums; gated like receivables ageing (company-wide RECEIPT_MODULES).
+- Creditors (`docs/PAYABLES.md`, `backend/payables.py`, Outstanding → Creditors): committed POs (po_payable) and counted vendor
+  orders (finance_lineage rule: one linked to a committed PO is on the PO), paid = vendor payments + cashbook outs naming the PO
+  without vendor_payment_id / manufacturer_order_id + vendor-order payments; aged from first bill date, unbilled = on order,
+  paid ahead = advance; vendor statement reuses customer_statement.build; cashbook view company-wide; mask_other hides vendor
+  orders and linked POs, no view_cost hides POs with a cash part (both counted as `hidden`).
 - Credit notes (`docs/CREDIT_NOTES.md`, `backend/credit_notes.py`, Invoices → ↶): against a Sent / Paid invoice, CN/FY/NNNN; returned pieces
   back on the shelf (`Return`, `ref_credit_note_id`), invoice `credited` (balance = total − credited − paid), the order's `value` /
   `tax_total` lowered; refund due paid back as a Refund payment, which now takes money off the order (`sale_paid_applied`). Issued
