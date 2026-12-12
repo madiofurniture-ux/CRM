@@ -19,7 +19,7 @@ right GSTIN and split the GST correctly: CGST + SGST inside the home state, IGST
 | `gst_type` | Unregistered (default), Registered, Composition, SEZ, Export |
 | `gstin` | 15 characters, checked for shape, state code and the mod-36 check character |
 | `gst_legal_name` | Name as per GST registration, when it differs from the customer name (max 120) |
-| `place_of_supply` | GST state name (e.g. `Telangana`); defaults to the GSTIN's state, `Other Country` for export |
+| `place_of_supply` | GST state name (e.g. `Telangana`); blank means the GSTIN's state (the card offers it as "Same as GSTIN"), the home state without a GSTIN, `Other Country` for export |
 | `is_igst` | Worked out on save: place of supply ≠ home state, or SEZ / Export |
 
 The home state is `settings.home_state` (default Telangana, code 36). Rules live in `backend/gst_details.py`
@@ -39,6 +39,7 @@ The home state is `settings.home_state` (default Telangana, code 36). Rules live
    what was issued.
 5. **Invoice** (`POST /invoices/from-sale/{id}`): GSTIN and place of supply come from the order (or its quotation, or
    the customer card), so an interstate buyer is billed IGST.
+5a. **Issued invoice**: GSTIN, place of supply, GST type and name as per GST stay as issued (409 on a change).
 6. **PDF / Excel quotation**: the GST row splits into CGST + SGST or IGST once the quotation has a GSTIN or place of
    supply; "GST No." shows the quotation's GSTIN, with "Place of Supply : 36-Telangana" and "Name as per GST".
 

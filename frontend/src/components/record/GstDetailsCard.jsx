@@ -111,7 +111,8 @@ export default function GstDetailsCard({ entity, record, taxTotal, canEdit, lock
           <label className="block">
             <span className="text-xs text-[var(--color-text-muted)]">Place of supply (where the goods are delivered)</span>
             <select className={inputCls} value={form.place_of_supply} onChange={(e) => set("place_of_supply", e.target.value)} data-testid={`${testid}-pos-input`}>
-              <option value="">Home state</option>
+              {/* Blank means the GSTIN's state when there is a GSTIN (backend gst_details.shape), else the home state. */}
+              <option value="">{stateOfGstin(form.gstin) && !gstinProblem(form.gstin) ? `Same as GSTIN (${stateOfGstin(form.gstin)})` : "Home state"}</option>
               {STATES.filter(([, n]) => form.gst_type === "Export" || n !== "Other Country").map(([c, n]) => <option key={c} value={n}>{c}-{n}</option>)}
             </select>
           </label>

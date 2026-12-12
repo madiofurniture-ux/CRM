@@ -10989,7 +10989,7 @@ async def _next_invoice_no(date_str: str, user: dict) -> str:
 # details and lines. Notes, due date, phone, address and who handled it can still be corrected; anything else is
 # put right with a credit note, or by cancelling the invoice and raising a new one.
 _ISSUED_INVOICE_LOCKED = ("invoice_no", "date", "customer", "customer_id", "gstin", "place_of_supply", "sale_id",
-                          "gst_type")
+                          "gst_type", "gst_legal_name")
 
 
 def _invoice_line_keys(lines) -> list:
@@ -11035,7 +11035,7 @@ async def normalize_invoice(doc: dict, existing: dict | None, user: dict) -> Non
         await _refuse_issued_invoice_change(doc, prev, user)
         # Unchanged, so leave them exactly as issued: no re-pricing of stock lines at today's MRP, no GST split
         # worked out again against today's home state, no totals taken from the form.
-        for f in ("line_items", "place_of_supply", "gst_type", "is_igst", "subtotal", "discount_total", "cgst", "sgst", "igst",
+        for f in ("line_items", "place_of_supply", "gst_type", "gst_legal_name", "is_igst", "subtotal", "discount_total", "cgst", "sgst", "igst",
                   "round_off", "total", "tax_breakup"):
             doc.pop(f, None)
     no = str(doc.get("invoice_no") or "").strip()

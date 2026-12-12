@@ -235,3 +235,26 @@ def test_an_sez_invoice_is_igst_even_in_the_home_state(_db):
            "line_items": [{"qty": 1, "rate": 1000, "tax_pct": 18}]}
     run(server.normalize_invoice(doc, None, ADMIN))
     assert doc["is_igst"] is True and doc["igst"] == 180
+
+
+def test_an_issued_invoices_name_as_per_gst_stays_as_issued(_db):
+    sale = _converted(_db, gst_type="Registered", gstin=MH, gst_legal_name="Rao Interiors LLP")
+    inv = run(server.invoice_from_sale(sale["id"], user=ADMIN))
+    run(_db.invoices.update_one({"id": inv["id"]}, {"$set": {"status": "Sent"}}))
+    issued = run(_db.invoices.find_one({"id": inv["id"]}, {"_id": 0}))
+    with pytest.raises(HTTPException) as e:
+        run(server.normalize_invoice({"gst_legal_name": "Someone Else Pvt Ltd"}, issued, ADMIN))
+    assert e.value.status_code == 409
+    resend = {"gst_legal_name": "Rao Interiors LLP"}                         # resending it unchanged is fine
+    run(server.normalize_invoice(resend, issued, ADMIN))
+    assert "gst_legal_name" not in resend
+
+
+def test_a_blank_place_of_supply_means_the_gstins_state():
+    # The card offers blank as "Same as GSTIN (state)" when there is a GSTIN, "Home state" when there isn't.
+    doc = {"gstin": MH, "place_of_supply": ""}
+    gstd.shape(doc, {}, "Telangana")
+    assert doc["place_of_supply"] == "Maharashtra" and doc["is_igst"] is True
+    doc = {"gstin": MH, "place_of_supply": "Telangana"}                      # billed there, delivered here
+    gstd.shape(doc, {}, "Telangana")
+    assert doc["is_igst"] is False
