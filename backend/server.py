@@ -106,6 +106,7 @@ import eway_bill
 import payment_split as psplit
 import customer_statement as cstmt
 import payables
+import annual_report
 import permissions as perm
 import feature_flags as ff
 import notifications as notif
@@ -13684,6 +13685,49 @@ async def company_pnl(start: str = "", end: str = "", division: str = "", mask_o
              "purchase_order_id": 1}).to_list(50000))
     out.update(start=s_.isoformat(), end=e_.isoformat(), division=division)
     return fl.mask_company(out) if mask_other else out
+
+
+@api.get("/finance/annual-report")
+async def annual_report_view(fy: int = 0, division: str = "", mask_other: bool = True,
+                             user: dict = Depends(get_current_user)):
+    """One financial year's P&L beside the year before (docs/ANNUAL_REPORT.md). The same rules as
+    the Company P&L (/finance/pnl): both years are built by finance_lineage.company_pnl. A whole-company report, so
+    it needs Cashbook view on all records, like the creditors report."""
+    await _require_any_permission(("cashbook",), "view", user, company_wide=True)
+    today = _ist_today()
+    if division and division not in lc.DIVISIONS + ["Other"]:
+        raise HTTPException(status_code=400, detail=f"Unknown division '{division}'")
+    try:
+        period = annual_report.periods(fy or annual_report.fy_start_year(today), today)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    data = await _lineage_data(user)
+    payroll = await db.payroll_periods.find(
+        tenancy.scope({"status": "Paid"}, "payroll_periods", user),
+        {"_id": 0, "status": 1, "paid_at": 1, "period_end": 1, "gross_pay": 1, "bonuses": 1,
+         "employer_contributions": 1}).to_list(50000)
+    receipts = await db.material_receipts.find(
+        tenancy.scope({"status": {"$ne": "Undone"}}, "material_receipts", user),
+        {"_id": 0, "status": 1, "date": 1, "invoice_date": 1, "division": 1, "subtotal": 1,
+         "purchase_order_id": 1}).to_list(50000)
+    projects = {p["id"]: p for p in data["projects"] if p.get("id")}
+
+    def pnl(s_, e_):
+        out = fl.company_pnl(
+            sales=data["sales"], pos=data["purchase_orders"], mos=data["manufacturer_orders"],
+            entries=data["cashbook_entries"], petty=data["petty_cash"], payouts=data["commission_payouts"],
+            book_project=data["book_project"], projects=projects, start=s_, end=e_, division=division,
+            payroll=payroll, material_receipts=receipts)
+        return fl.mask_company(out) if mask_other else out
+
+    out = annual_report.build(
+        pnl(period["start"], period["end"]), pnl(period["prev_start"], period["prev_end"]), period,
+        annual_report.collected(data["payments"], period["start"], period["end"], division),
+        annual_report.collected(data["payments"], period["prev_start"], period["prev_end"], division))
+    this_fy = annual_report.fy_start_year(today)
+    out.update(fy=period["start"].year, division=division,
+               years=[{"fy": y, "label": annual_report.fy_label(y)} for y in range(this_fy, this_fy - 6, -1)])
+    return out
 
 
 @api.get("/projects/{project_id}/petty-cash/summary")

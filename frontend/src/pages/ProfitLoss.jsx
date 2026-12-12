@@ -7,6 +7,7 @@ import EmptyState from "@/components/EmptyState";
 import { Skeleton } from "@/components/ui/skeleton";
 import { usePrivacyMode } from "@/context/PrivacyModeContext";
 import api, { formatApiError } from "@/lib/api";
+import AnnualReport from "@/components/finance/AnnualReport";
 import { inr, inrFull, fmtDate, todayIST, isoDateIST } from "@/lib/format";
 import {
   UserPlus, Sparkles, FileText, Receipt, Factory, Hammer, Wallet, IndianRupee, TrendingUp,
@@ -54,7 +55,7 @@ export default function ProfitLoss() {
       <Topbar title="Profit & Loss" subtitle="Company profit, and every deal traced from first visit to profit · all figures before GST" />
       <div className="p-4 md:p-6 space-y-5" data-testid="pnl-page">
         <div role="tablist" aria-label="Profit and loss view" className="flex gap-1 border-b border-[var(--color-border)]">
-          {[["company", "Company P&L"], ["deals", "Deals"]].map(([k, l]) => (
+          {[["company", "Company P&L"], ["year", "Year end"], ["deals", "Deals"]].map(([k, l]) => (
             <button key={k} role="tab" aria-selected={view === k}
                     onClick={() => { setView(k); if (anchor) nav("/finance/pnl"); }}
                     className={`px-3 py-2 text-sm -mb-px border-b-2 ${view === k
@@ -66,7 +67,7 @@ export default function ProfitLoss() {
         </div>
         <GstNote />
         <PrivacyNote />
-        {view === "company" ? <CompanyPnl /> : anchor
+        {view === "company" ? <CompanyPnl /> : view === "year" ? <AnnualReport /> : anchor
           ? <DealDetail query={`${anchor}=${encodeURIComponent(params.get(anchor))}`} onBack={() => nav("/finance/pnl")} />
           : <DealList onOpen={(r) => nav(`/finance/pnl?${r.kind === "sale" ? "sale_id" : "project_id"}=${r.id}`)} />}
       </div>
