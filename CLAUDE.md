@@ -305,6 +305,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Payment split (`docs/PAYMENT_SPLIT.md`, `backend/payment_split.py`, sales order → Payment split): planned bank and cash
   parts of the full order value with GST (must add up to `value`), `sales.payment_split`, special access `split_payments`;
   receipts carry `utr` (shown on the order's payment rows); cash-limit warnings (₹2 lakh, Income-tax Act 2025 s.186, old s.269ST: per order and per customer per day) on the card and in `POST /payments` `warnings`.
+- Customer statement (`docs/CUSTOMER_STATEMENT.md`, `backend/customer_statement.py`, customer page → Statement): Tally-style
+  party ledger for a period; sale debited at value + credited (its invoice not counted again), standalone Sent/Paid invoices,
+  credit notes and receipts credited, refunds debited; paise sums; gated like receivables ageing (company-wide RECEIPT_MODULES).
 - Credit notes (`docs/CREDIT_NOTES.md`, `backend/credit_notes.py`, Invoices → ↶): against a Sent / Paid invoice, CN/FY/NNNN; returned pieces
   back on the shelf (`Return`, `ref_credit_note_id`), invoice `credited` (balance = total − credited − paid), the order's `value` /
   `tax_total` lowered; refund due paid back as a Refund payment, which now takes money off the order (`sale_paid_applied`). Issued

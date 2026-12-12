@@ -49,6 +49,12 @@ API: `GET/POST /api/money-requests`, `PUT /api/money-requests/{id}`,
 `GET /api/money-requests/summary`, `GET/PUT /api/finance/expense-policy`.
 Logic: `backend/expenses.py`. Tests: `backend/tests/test_money_requests.py`.
 
+## Customer statement
+
+A customer's statement of account (opening balance, orders, invoices, credit
+notes, receipts and refunds with a running balance, closing balance), from
+the **Statement** button on the customer page: `docs/CUSTOMER_STATEMENT.md`.
+
 ## Wallets and older ledgers
 
 - **Wallets & Cashbooks** (`/cashbook`) are the wallets: bank accounts, site

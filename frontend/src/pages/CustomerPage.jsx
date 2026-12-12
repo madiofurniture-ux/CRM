@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { BookOpen, ChevronRight, FilePlus2, Sparkles, FolderPlus, CalendarPlus, ListPlus, Pencil, Phone, MessageCircle, Mail, Contact, Compass, ListChecks, Ruler } from "lucide-react";
+import { BookOpen, ChevronRight, FilePlus2, Sparkles, FolderPlus, CalendarPlus, ListPlus, Pencil, Phone, MessageCircle, Mail, Contact, Compass, ListChecks, Ruler, ScrollText } from "lucide-react";
 import Topbar from "@/components/Topbar";
 import ErrorState from "@/components/ErrorState";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -11,6 +11,7 @@ import WhatsAppComposer from "@/components/WhatsAppComposer";
 import PersonProfilePanel from "@/components/PersonProfilePanel";
 import JourneyDrawer from "@/components/JourneyDrawer";
 import ChangeToArchitectDialog from "@/components/ChangeToArchitectDialog";
+import CustomerStatement from "@/components/finance/CustomerStatement";
 import { useAuth } from "@/context/AuthContext";
 import api from "@/lib/api";
 import { inrFull } from "@/lib/format";
@@ -32,6 +33,7 @@ export default function CustomerPage() {
   const [sharing, setSharing] = useState(false);
   const [composing, setComposing] = useState(false);
   const [journey, setJourney] = useState(false);
+  const [statement, setStatement] = useState(false);   // the customer's statement of account (Tally ledger style)
   const [toArchitect, setToArchitect] = useState(false);   // Change record type: customer → architect   // Customer 360 drawer (notification log, agent chats)
   const [shares, setShares] = useState(null);
   const canCatalogues = canDo("quotes", "view");
@@ -142,6 +144,9 @@ export default function CustomerPage() {
                   {canDo("meetplan", "create") && <button className={btn} onClick={() => nav(`/meets?new=1&customer_id=${c.id}`)} data-testid="customer-new-meet"><CalendarPlus size={14} /> New meeting</button>}
                   {canDo("tasks", "create") && <button className={btn} onClick={() => nav(`/tasks?new=1&customer_id=${c.id}`)} data-testid="customer-new-task"><ListPlus size={14} /> New task</button>}
                   {canCatalogues && <button className={btn} onClick={() => setSharing(true)} data-testid="customer-share-catalogue"><BookOpen size={14} /> Share catalogue</button>}
+                  {(canDo("sales", "view") || canDo("invoice-gen", "view") || canDo("cashbook", "view")) && (
+                    <button className={btn} onClick={() => setStatement(true)} data-testid="customer-statement-open"><ScrollText size={14} /> Statement</button>
+                  )}
                 </div>
                 {addingProject && (
                   <NewProjectForm customer={c} division={c.division || "Furniture"} testid="customer-np"
@@ -197,6 +202,7 @@ export default function CustomerPage() {
         <ChangeToArchitectDialog customer={c} onClose={() => setToArchitect(false)}
                                  onDone={() => { setToArchitect(false); load(); }} />
       )}
+      {statement && c && <CustomerStatement customerId={c.public_id || c.id} onClose={() => setStatement(false)} />}
       {journey && c && <JourneyDrawer phone={c.phone} name={c.name} onClose={() => setJourney(false)} />}
       {composing && c && <WhatsAppComposer recordType="customer" recordId={c.id} onClose={() => setComposing(false)} onSent={load} />}
       {sharing && c && <ShareDialog customer={c} onClose={() => { setSharing(false); loadShares(); load(); }} />}
