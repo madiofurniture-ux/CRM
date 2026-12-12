@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
-  FileText, IndianRupee, Truck, FolderKanban, UserRound, ClipboardList, Receipt, Factory, Target, FileDown,
+  FileText, IndianRupee, Truck, FolderKanban, UserRound, ClipboardList, Receipt, Factory, Target, FileDown, PencilLine,
 } from "lucide-react";
 import { toast } from "sonner";
 import RecordPage, { RelatedCard, RelatedRecords, DetailSection } from "@/components/record/RecordPage";
@@ -10,7 +10,10 @@ import StageBadge from "@/components/StageBadge";
 import ActivityTimeline from "@/components/ActivityTimeline";
 import AttachmentPanel from "@/components/AttachmentPanel";
 import RecordPaymentModal from "@/components/RecordPaymentModal";
+import AmendOrderDialog from "@/components/AmendOrderDialog";
 import ContactRolesCard from "@/components/record/ContactRolesCard";
+import GstDetailsCard from "@/components/record/GstDetailsCard";
+import PaymentSplitCard from "@/components/record/PaymentSplitCard";
 import ExpensesCard from "@/components/finance/ExpensesCard";
 import { RecordList, Timeline } from "@/components/ContextRecords";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
@@ -32,14 +35,23 @@ const FULFILMENT = {
 export default function SalesOrderPage() {
   const { id } = useParams();
   const nav = useNavigate();
-  const { canDo, canAccess } = useAuth();
+  const { user, canDo, canAccess, hasSpecial } = useAuth();
   const { divisionLabel } = useTenantConfig();
   const wf = useWorkflow("sale", STAGES);
   const canEdit = canDo("sales", "edit");
+  // Amending a converted order (docs/SALE_AMENDMENTS.md): Sales edit plus "Amend sales orders" (or "Convert quotations").
+  const canAmend = canEdit && (user?.role === "admin" || !!hasSpecial?.("amend_sales") || !!hasSpecial?.("convert_quotes"));
+  const [params, setParams] = useSearchParams();
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [paying, setPaying] = useState(false);
   const [busy, setBusy] = useState(false);
+  const amending = params.get("amend") === "1";
+  const setAmending = (on) => {
+    const next = new URLSearchParams(params);
+    if (on) next.set("amend", "1"); else next.delete("amend");
+    setParams(next, { replace: true });
+  };
 
   const load = useCallback(() => {
     setError(null);
@@ -68,7 +80,8 @@ export default function SalesOrderPage() {
     try {
       const { data: inv } = await api.post(`/invoices/from-sale/${s.id}`);
       toast.success(`Invoice ${inv.invoice_no} ready`);
-      nav("/invoices");
+      // Straight to the new invoice (the list opens searched for it), not the whole list.
+      nav(inv.invoice_no ? `/invoices?q=${encodeURIComponent(inv.invoice_no)}` : "/invoices");
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't create the invoice"); }
     finally { setBusy(false); }
   };
@@ -100,6 +113,9 @@ export default function SalesOrderPage() {
       )}
       {canAccess("invoice-gen") && (
         <button type="button" className="lx-btn" disabled={busy} onClick={raiseInvoice} data-testid="so-invoice"><FileText size={14} /> Tax invoice</button>
+      )}
+      {canAmend && (s.line_items || []).length > 0 && String(s.stage || "").toLowerCase() !== "cancelled" && (
+        <button type="button" className="lx-btn" onClick={() => setAmending(true)} data-testid="so-amend"><PencilLine size={14} /> Amend order</button>
       )}
       <Link to={`/delivery-challans?sale=${s.id}`} className="lx-btn" data-testid="so-challan"><Truck size={14} /> Delivery challan</Link>
       {s.quote_id && <Link to={`/quotes/${s.quote_id}`} className="lx-btn lx-btn-brand" data-testid="so-quote"><FileDown size={14} /> Quotation</Link>}
@@ -141,6 +157,7 @@ export default function SalesOrderPage() {
       ),
     },
     { id: "activity", label: "Activity", content: <ActivityTimeline entity="sale" record={s} onLogAppended={() => load()} /> },
+    { id: "amendments", label: "Amendments", count: s.amendment_count || undefined, content: <AmendmentsTab saleId={s.id} /> },
     {
       id: "details", label: "Details",
       content: (
@@ -188,6 +205,8 @@ export default function SalesOrderPage() {
       {(r.quotes || []).length > 0 && <RelatedRecords kind="quotes" rows={r.quotes} icon={FileText} title="Quotation" testid="so-side-quote" />}
       {(r.projects || []).length > 0 && <RelatedRecords kind="projects" rows={r.projects} icon={FolderKanban} title="Project" testid="so-side-project" />}
       {(r.leads || []).length > 0 && <RelatedRecords kind="leads" rows={r.leads} icon={Target} title="Lead" testid="so-side-lead" />}
+      <GstDetailsCard entity="sale" record={s} taxTotal={m.tax_total} canEdit={canEdit} onSaved={load} testid="so-gst" />
+      <PaymentSplitCard saleId={s.id} refreshKey={`${m.paid}-${m.value}`} testid="so-split" />
       <ContactRolesCard entity="sale" id={s.id} testid="so-contacts" />
       <ExpensesCard entity="sale" id={s.id} label={[s.sale_no, s.customer].filter(Boolean).join(" · ")} testid="so-expenses" />
       {(r.purchase_orders || []).length > 0 && <RelatedRecords kind="purchase_orders" rows={r.purchase_orders} icon={ClipboardList} testid="so-side-pos" />}
@@ -207,6 +226,9 @@ export default function SalesOrderPage() {
         subtitle={s ? [s.division, s.date && `Ordered ${fmtDate(s.date)}`, s.quote_ref && `from ${s.quote_ref}`].filter(Boolean).join(" · ") : ""}
         highlights={highlights} actions={actions} path={path} tabs={tabs} side={side} testid="so-page"
       />
+      {amending && s && canAmend && (
+        <AmendOrderDialog saleId={s.id} onClose={() => setAmending(false)} onSaved={() => { setAmending(false); load(); }} />
+      )}
       {paying && <RecordPaymentModal target={{ kind: "sale", record: s }} onClose={() => setPaying(false)} onSaved={() => { setPaying(false); load(); }} />}
     </>
   );
@@ -243,6 +265,52 @@ function LinesTab({ lines, money }) {
         </tfoot>
       </table>
     </div>
+  );
+}
+
+const TERM_LABELS = { discount: "Discount", discount_pct: "Discount %", transport: "Transport", deal_price: "Deal price",
+                      deal_price_basis: "Deal price basis" };
+
+/** Every amendment of the order, newest first (GET /sales/{id}/amendments): who, when, why, the value before and
+ * after, and line by line what changed. The order as it was before each one is kept on the server. */
+function AmendmentsTab({ saleId }) {
+  const [rows, setRows] = useState(null);
+  useEffect(() => {
+    api.get(`/sales/${saleId}/amendments`, { skipCache: true })
+      .then(({ data }) => setRows(Array.isArray(data?.amendments) ? data.amendments : []))
+      .catch(() => setRows([]));
+  }, [saleId]);
+  if (rows === null) return <p className="text-sm text-[var(--color-text-muted)] py-4">Loading…</p>;
+  if (!rows.length) {
+    return <p className="text-sm text-[var(--color-text-muted)] py-4" data-testid="so-amendments-empty">This order hasn't been amended. Its lines are as converted from the quotation.</p>;
+  }
+  const fmt = (k, v) => (["description", "unit"].includes(k) ? String(v ?? "") : Number(v || 0).toLocaleString("en-IN"));
+  return (
+    <ol className="space-y-4" data-testid="so-amendments">
+      {rows.map((a) => (
+        <li key={a.id} className="border border-[var(--color-border)] rounded-lg p-3">
+          <div className="flex flex-wrap justify-between gap-2 text-sm">
+            <span className="font-semibold">Amendment {a.amendment_no}</span>
+            <span className="text-xs text-[var(--color-text-muted)]">{[a.by, fmtDateTime(a.at)].filter(Boolean).join(" · ")}</span>
+          </div>
+          <p className="text-sm mt-1">Order value {inrFull(a.before?.value)} → <span className="font-semibold">{inrFull(a.after?.value)}</span></p>
+          {a.reason && <p className="text-xs text-[var(--color-text-muted)] mt-0.5">Reason: {a.reason}</p>}
+          <ul className="mt-2 text-xs space-y-0.5">
+            {(a.changes || []).map((c) => (
+              <li key={`${c.kind}-${c.line_id}`}>
+                {c.kind === "added" && <>Added <b>{c.label}</b>: {c.after?.qty} × {inrFull(c.after?.rate)}</>}
+                {c.kind === "removed" && <>Removed <b>{c.label}</b> (was {c.before?.qty} × {inrFull(c.before?.rate)})</>}
+                {c.kind === "changed" && <><b>{c.label}</b>: {Object.entries(c.fields || {}).filter(([k]) => k !== "amount")
+                  .map(([k, [from, to]]) => `${k === "description" ? "name" : k} ${fmt(k, from)} → ${fmt(k, to)}`).join(", ")}</>}
+              </li>
+            ))}
+            {Object.entries(a.term_changes || {}).map(([k, [from, to]]) => (
+              <li key={k}>{TERM_LABELS[k] || k}: {fmt(k === "deal_price_basis" ? "unit" : k, from)} → {fmt(k === "deal_price_basis" ? "unit" : k, to)}</li>
+            ))}
+          </ul>
+        </li>
+      ))}
+    </ol>
   );
 }
 

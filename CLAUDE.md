@@ -84,6 +84,13 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   version compare `GET /quotes/{id}/versions/compare` (`backend/quote_versions.py`; revise stamps `origin_line_id`).
   Sales orders: `/sales/:id` (`pages/SalesOrderPage.jsx`, `GET /sales/{id}/context`, `docs/SALES_ORDERS.md`): order products, challans,
   invoices, payments, POs, money, Activity (`LOG_ENTITIES` has `sale`), Contacts and Expenses.
+  Amend order (`docs/SALE_AMENDMENTS.md`, `sale_amendments.py`, `components/AmendOrderDialog.jsx`): a converted order's lines,
+  quantities, prices and terms change through `POST /sales/{id}/amend` only (special access `amend_sales` or `convert_quotes`),
+  each kept in `sale_amendments`; value/GST/balance, stock held, order items, a draft invoice, project value and Earned
+  incentives follow. Issued invoice, challan quantities, money received beyond the new value: 409.
+  GST details (`docs/GST_DETAILS.md`, `backend/gst_details.py`, `lib/gst.js`, `components/record/GstDetailsCard.jsx`): quotes and
+  sales carry gst_type / gstin / gst_legal_name / place_of_supply / is_igst (Dynamics 365 GST customer type + state pair);
+  default from the customer card, carried quote → order → invoice; a converted quote's GST changes on the order (409).
   Architects: `/architects/:id` (`pages/ArchitectPage.jsx`, architect 360, `docs/ARCHITECT_360.md`): `GET /architects/{id}/context`
   (`backend/architect_360.py`): walk-ins by type, referred customers, leads, quotations, sales, OC payments (`commission_payouts`, `commissions` grant).
 - Lead assistant (`docs/LEAD_ASSISTANT.md`, Leads → Lead assistant, `/leads/assistant`, `pages/LeadAssistant.jsx`): a chat (typed or spoken; browser speech-to-text en / hi / te)
@@ -300,6 +307,23 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   pops them up on any screen (snooze/dismiss kept per browser; optional
   desktop notifications).
 
+- E-way bills and company GST (`docs/EWAY_BILL.md`, `backend/eway_bill.py`, Invoices → truck, Master Data → Company & GST):
+  one per issued invoice in `eway_bills`; NIC bulk JSON from `POST /invoices/{id}/eway-bill/export`; office settings carry
+  legal name, PIN, bank/UPI, signatory, `dispatch_places`, `eway_threshold`; `PUT /settings/office` merges and validates.
+- Payment split (`docs/PAYMENT_SPLIT.md`, `backend/payment_split.py`, sales order → Payment split): planned bank and cash
+  parts of the full order value with GST (must add up to `value`), `sales.payment_split`, special access `split_payments`;
+  receipts carry `utr` (shown on the order's payment rows); cash-limit warnings (₹2 lakh, Income-tax Act 2025 s.186, old s.269ST: per order and per customer per day) on the card and in `POST /payments` `warnings`.
+- Customer statement (`docs/CUSTOMER_STATEMENT.md`, `backend/customer_statement.py`, customer page → Statement): Tally-style
+  party ledger for a period; sale debited at value + credited (its invoice not counted again), standalone Sent/Paid invoices,
+  credit notes and receipts credited, refunds debited; paise sums; gated like receivables ageing (company-wide RECEIPT_MODULES).
+- Year end (`docs/ANNUAL_REPORT.md`, `backend/annual_report.py`, Profit & Loss → Year end): two runs of
+  finance_lineage.company_pnl (chosen FY, and the year before; a year in progress against the same dates a year earlier),
+  lined up per P&L line with change; collected = payments In − Out/Refund by date; Cashbook view on all records.
+- Creditors (`docs/PAYABLES.md`, `backend/payables.py`, Outstanding → Creditors): committed POs (po_payable) and counted vendor
+  orders (finance_lineage rule: one linked to a committed PO is on the PO), paid = vendor payments + cashbook outs naming the PO
+  without vendor_payment_id / manufacturer_order_id + vendor-order payments; aged from first bill date, unbilled = on order,
+  paid ahead = advance; vendor statement reuses customer_statement.build; cashbook view company-wide; mask_other hides vendor
+  orders and linked POs, no view_cost hides POs with a cash part (both counted as `hidden`).
 - Credit notes (`docs/CREDIT_NOTES.md`, `backend/credit_notes.py`, Invoices → ↶): against a Sent / Paid invoice, CN/FY/NNNN; returned pieces
   back on the shelf (`Return`, `ref_credit_note_id`), invoice `credited` (balance = total − credited − paid), the order's `value` /
   `tax_total` lowered; refund due paid back as a Refund payment, which now takes money off the order (`sale_paid_applied`). Issued
@@ -537,6 +561,47 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`price-change`). One primary quotation per lead (`is_primary`, `POST /quotes/{id}/make-primary`); pipelines count `lc.one_per_lead`.
   Tally receipts naming a CRM invoice link to it and its order or confirm the CRM receipt (`tally_confirmed_row_key`); credit notes go
   to Tally (outbox kind `credit_note`); outbox collect claims atomically.
+- Go-live data model fixes (`docs/DATA_MODEL_FIXES.md`): Payments & Tax Invoices split receipts also write `payments`
+  rows (`_split_to_ledger` → `_record_receipt`, `finance_payment_id`; older ones via Data check `/admin/finance-payments/ledger`);
+  a vendor order costed through its committed PO counts once (`finance_lineage.counted_mos`); document numbers by
+  `_claim_series_no` (`record_counters`) + unique indexes in `INTEGRITY_INDEXES`; owner ids beside owner names
+  (`record_owners.py`, `_stamp_owner_id`), no two staff with one name, renames move records. Fixes 5–10: one primary
+  quotation per lead+division (`primary_division`, `lc.deal_key`, `lc.closed_deals`); customer/project/D&W survey deletes
+  guarded (`CUSTOMER_CHILDREN`, `PROJECT_CHILDREN`, Recycle Bin); survey→quote once, `opening_id` on quote/order/PO lines;
+  FK indexes in `EXTRA_INDEXES`; `warranties` written on Completion (terms per division, tickets carry `warranty_id`);
+  `api_canonical` mounted only with `CANONICAL_CRM_API=1`. Next phase: `docs/END_TO_END_DATA_MODEL.md`.
+  Opportunities (next phase 1): one `opportunities` row per lead + division (`opportunities.py` `plan_lead`,
+  `_sync_lead_opportunities` after every quotation / lead save; unique tenant+lead+`division_key`); quotes carry
+  server-owned `opportunity_id`; `lc.one_per_lead(..., opportunities)` feeds the sales dashboard and Sales Tracker;
+  `GET /opportunities[/{id}]` (quotes grant), admin `GET|POST /admin/opportunities/backfill` (dry run / backfill); lead page `OpportunitiesCard`.
+  Payment allocations (next phase 2): `payment_allocations` place each receipt on invoices (`allocations.py`; default =
+  on its order, else its invoice; split via `allocations` on `POST /payments` or `PUT /payments/{id}/allocations`);
+  invoice paid = placed + the order's unplaced money oldest first; admin `GET|POST /admin/payment-allocations/backfill`.
+  Assets (next phase 3): `assets` (`assets.py`), one per installed order-line unit (MAP: one per area), written when
+  Installation / Application is ticked (`_write_project_assets`), stamped with the warranty; tickets carry `asset_id`
+  (`AssetPicker`); `GET /projects/{id}/assets` (`AssetsCard`), admin `GET|POST /admin/assets/backfill`.
+  Site visits (next phase 4): `site_visits` (`site_visits.py`, VIS-YYMM-NNN, type survey|measurement|install|application|
+  snag|service, crew user ids, Planned → In progress → Done / Cancelled) + `measurements`; surveys carry `visit_id`;
+  Service → Site visits `/service/visits` (`pages/SiteVisits.jsx`), project `SiteVisitsCard`, ticket
+  `POST /service-tickets/{id}/visits`; admin `GET|POST /admin/site-visits/backfill` (+ `/undo` by run id).
+  Visit dates (logged later): a walk-in's `date` is editable on Log Visitor ("Visit date", not after today, `_shape_visit_date`;
+  `created_at` never changes); a Done site visit's `visited_on` (picked on check-out, editable, `sv.visit_day` lists / sorts by it).
+  See docs/VISITOR_TO_LEAD.md "Visit date", docs/DATA_MODEL_FIXES.md "Site visits".
+  Finish selections (next phase 5): `finish_selections` (`finishes.py`) for Madio Architectural Plasters projects,
+  Proposed → Approved / Rejected; Sample Approval needs one Approved; quote / order lines carry `finish_selection_id`
+  and conversion refuses unapproved finishes (`_check_finishes_for_order`, setting `finish_selection.required`);
+  project `FinishSelectionsCard`; admin `GET|POST /admin/finish-selections/backfill` (from finish samples).
+  Timeline events (next phase 7): `timeline_events` (`timeline.py`) store each lead / quotation / project timeline item
+  (unique tenant+entity+entity_id+source_key); `_sync_timeline` writes them (note route, calls / tasks after-write, on
+  open, admin `GET|POST /admin/timeline-events/backfill`); `GET /activity/{entity}/{id}` reads them with the same grants.
+  Schema validators (next phase 8): `validators.py` `RULES` → `$jsonSchema` (moderate, error) on 12 collections, put on at
+  start-up by `ensure_validators` only where no stored row fails (`failing_filter`), else held back and listed on Data check
+  (`GET /admin/validators`, `POST /admin/validators/check`). A new field rule there needs every writer to set it.
+  Vendor orders in purchase_orders (next phase 6, `po_store.py`): rows with `type: "vendor_order"` (id kept, alias
+  `manufacturer_order_id`); `server.db` is `po_store.merged(...)`, so `db.manufacturer_orders` = those rows and
+  `db.purchase_orders` = POs only (a query naming `type` sees both). Start-up `po_store.migrate` copies the old
+  collection (originals kept; again after 15 min); admin `GET|POST /admin/vendor-orders/merge`, `/merge/copy-back` (rollback).
+  Tests: conftest makes every mock database merged; `db.raw` is the plain one.
 - Every quotation belongs to a lead (`docs/QUOTE_LEADS.md`, Salesforce Quote → Opportunity): a quotation saved without `lead_id` joins its
   project's lead or the customer's open lead in its division, else one is made from it (`_quote_parent_lead` in `_link` on create,
   `quote_lead.py`; origin `quotation`); older ones by the admin run Data check → Quotations with no lead (`/admin/quote-leads`, undo, `quote_lead_runs`).
@@ -557,6 +622,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`permissions.SPECIAL_ACCESS` on Roles / sets: view_cost, view_supplier_names, view_project_money, run_payroll, manage_attendance, convert_quotes (Convert to sale; given to the "Sales Manager" Role once at start-up);
   read via `perm.has_special(user, key)`, the signed-in user carries `special_access`). One module list: `frontend/src/lib/access.js`
   = `server.ROLE_MODULES`. Setup strip `AccessTabs` (Users · Roles & permission sets · Teams). A permission set is never anyone's Role.
+- UI baseline (`docs/UI_BASELINE.md`): Salesforce Lightning layout on every device. Phone = card lists (`lib/responsiveTables.js`; `data-no-stack` opts out),
+  bottom menu, bottom-sheet forms, floating "New"; touch sizes by `pointer: coarse`; dates via `fmtDate`; page headers via `Topbar`, records via `RecordPage`.
+- Role ticks are honoured (`docs/ROLE_ACCESS.md` "Role ticks the server honours"): quotes approve = discount approval (never your own quote),
+  projects delete = delete a project; screens hide write buttons via `canDo(module, action)` using the same module as the server guard.
 - Sales access (`docs/ROLE_ACCESS.md`): the sales Roles (Sales Executive / Associate / Manager / Salesperson / Sales Manager) can be opened so the
   sales team sees everyone's sales records plus Stock (view), Catalogues and the WhatsApp Inbox: Roles & Permissions → Open up sales access
   (`backend/role_access.py`, admin routes `/admin/role-access/sales[/apply]`); only widens, never delete/approve/export, tasks stay personal. New
@@ -655,7 +724,7 @@ Finance (customer receipts, vendor payments, ledger), Attendance.
 ## Vendor module (critical)
 - Vendor partners master (per division), collection `vendors`
 - Vendor PO linked to a Sales Order (one SO can have multiple POs), collection
-  `purchase_orders`
+  `purchase_orders` (vendor orders are stored there too, `type: "vendor_order"`, `po_store.py`)
 - PO status: Raised → Confirmed → In Production → Dispatched → Delivered → Installed
   (vendor orders are `manufacturer_orders`: Quoted → … → Installed, with
   `promised_date` / `delivered_date`, stamped on first Delivered)

@@ -26,7 +26,11 @@ test("lists only the pages the person has a grant for, grouped under their secti
   expect(links()).not.toContain("modern-nav-inventory");
   expect(links()).not.toContain("modern-nav-roles");                       // admin-only
   const headings = [...host.querySelectorAll("button[aria-expanded]")].map((b) => b.textContent);
-  expect(headings).toEqual(["My Day", "Sales", "Catalogues & Studio"]);                 // Catalogue rides the quotes grant; sections with nothing to show are not drawn
+  // Catalogue rides the quotes grant; Dashboards (Reports) rides the leads/quotes/visitors grant, so everyone who sells
+  // reaches it; sections with nothing to show are not drawn.
+  expect(headings).toEqual(["My Day", "Sales", "Catalogues & Studio", "Reports"]);
+  expect(links()).toContain("modern-nav-sales-charts");
+  expect(links()).not.toContain("modern-nav-reports");                     // the Reports page itself needs its own grant
 });
 
 test("marks the page you are on, including a sub-route of it", async () => {

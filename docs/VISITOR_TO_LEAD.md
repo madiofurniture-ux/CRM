@@ -90,6 +90,20 @@ The architect who brought (or referred) a customer is picked once and goes every
   empty, with a note "From this customer's last …".
 
 
+## Visit date
+
+Walk-ins are often logged a day or more after the customer came to the store, so the walk-in's `date` is the day of
+the visit and staff can set it: Log Visitor (and editing a walk-in) has a "Visit date" box, today by default, not
+after today. When it differs from the day it was typed in, the form shows "Entered on …" (`created_at`).
+
+- Server (`server._shape_visit_date`, called by `normalize_visitor`): stored as YYYY-MM-DD (day-first text is read
+  and rewritten), refused when blank on an edit or after today in India (`_ist_today`), blank on create means today.
+  An edit that sends the old value back leaves it as it stands (old rows aren't re-checked).
+- `created_at` is when it was entered and is never changed by an edit (a PUT that sends it is ignored).
+- Lists, the Today view, dashboards, footfall, analytics and the financial year already read `date`, so a walk-in
+  logged late counts on the day it happened. Older walk-ins already carry the day they were entered as their date,
+  so nothing is rewritten.
+
 ## Returning walk-ins
 
 A walk-in typed straight in on Log Visitor (without "None of these — create new customer") has no customer record:

@@ -189,6 +189,9 @@ def test_map_inspection_sample_application_qc_completion():
         with pytest.raises(HTTPException):
             await server.update_site_survey(survey["id"], SiteSurveyUpdate(rows=[{"area_name": "x", "length": -1}]), user=ADMIN)
 
+        # Sample Approval needs a finish the customer approved (docs/DATA_MODEL_FIXES.md "Finish selections").
+        sel = await server.create_finish_selection({"project_id": project["id"], "shade": "ZZ Ivory"}, user=ADMIN)
+        await server.approve_finish_selection(sel["id"], {"approved_by_customer": "ZZ Client"}, user=ADMIN)
         out = await _tick(project["id"], "Inspection", "Sample", "Sample Approval", "Quotation", "Order",
                           "Material Planning", "Application", "QC", "Completion")
         assert out["progress"]["completed"] is True
@@ -296,13 +299,11 @@ def test_project_integrity_rules():
         assert {m["name"]: m["status"] for m in wf["milestones"]}["Inspection"] == "Done"  # kept, as legacy
         with pytest.raises(HTTPException):
             await server.update_project(p["id"], ProjectUpdate(start_date="2026-12-01", target_date="2026-11-01"), user=ADMIN)
-        # Delete is admin-only (the route depends on require_admin, which refuses
-        # a non-admin); an admin can delete a project with no commercial history.
-        import inspect
-        assert inspect.signature(server.delete_project).parameters["user"].default.dependency is server.require_admin
+        # Delete follows the Projects "delete" tick on the person's Role (admins always);
+        # a person without it is refused. An admin deletes a project with no commercial history.
         with pytest.raises(HTTPException) as e:
-            await server.require_admin(REP)
-        assert e.value.status_code == 403
+            await server.delete_project(p["id"], user=REP)
+        assert e.value.status_code in (403, 404)
         assert (await server.delete_project(p["id"], user=ADMIN))["status"] == "deleted"
     run(go())
 

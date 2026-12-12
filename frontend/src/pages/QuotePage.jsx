@@ -20,6 +20,7 @@ import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import ContactRolesCard from "@/components/record/ContactRolesCard";
+import GstDetailsCard from "@/components/record/GstDetailsCard";
 import ChangeOwnerDialog from "@/components/quotes/ChangeOwnerDialog";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, fmtDateTime, inrFull } from "@/lib/format";
@@ -189,7 +190,11 @@ export default function QuotePage() {
       {canEdit && <Link to={quoteEditPath(q)} className="lx-btn" data-testid="quote-page-edit"><Pencil size={14} /> Edit lines</Link>}
       {canEdit && !sale && !(q.sections || []).length && <button type="button" className="lx-btn" disabled={busy} onClick={revise} data-testid="quote-page-revise"><GitBranch size={14} /> Revise</button>}
       {sale
-        ? <Link to={`/sales/${sale.id}`} className="lx-btn lx-btn-brand" data-testid="quote-page-sale"><ArrowRightCircle size={14} /> Sale {sale.sale_no}</Link>
+        ? <>
+            <Link to={`/sales/${sale.id}?amend=1`} className="lx-btn" data-testid="quote-page-amend"
+                  title="The quotation stays as offered; changes are made on the order and recorded"><Pencil size={14} /> Amend order</Link>
+            <Link to={`/sales/${sale.id}`} className="lx-btn lx-btn-brand" data-testid="quote-page-sale"><ArrowRightCircle size={14} /> Sale {sale.sale_no}</Link>
+          </>
         : canConvert && <button type="button" className="lx-btn lx-btn-brand" disabled={busy || pending} onClick={convert} data-testid="quote-page-convert"
                              title={pending ? "Approve the discount first" : undefined}><ArrowRightCircle size={14} /> Convert to sale</button>}
     </>
@@ -202,7 +207,7 @@ export default function QuotePage() {
       <ApprovalBar entity="quote" recordId={q.id} />
       {pending && (
         <p className="text-sm rounded border border-[var(--color-warning,#b45309)] bg-[var(--color-warning-soft,#fef3c7)] px-3 py-2" data-testid="quote-page-approval">
-          {q.approval === "rejected" ? "The discount was rejected. Change it and save, or ask an admin again." : "The discount needs an admin's approval before this quotation can become a sale."}
+          {q.approval === "rejected" ? "The discount was rejected. Change it and save, or ask for approval again." : "The discount needs approval (an admin, or a Role that approves quotations) before this quotation can become a sale."}
           {" "}<Link to={quoteEditPath(q)} className="text-[var(--color-primary)] hover:underline">Open the lines</Link>
         </p>
       )}
@@ -363,6 +368,7 @@ export default function QuotePage() {
           </Link>
         </RelatedCard>
       )}
+      <GstDetailsCard entity="quote" record={q} taxTotal={totals.tax_total} canEdit={canEdit} lockedTo={sale} onSaved={load} testid="quote-side-gst" />
       <ContactRolesCard entity="quote" id={q.id} testid="quote-side-contacts" />
       {data?.reference_link && (
         <RelatedCard title={data.reference_link.type === "architect" ? "Architect" : "Referred by"} icon={DraftingCompass} testid="quote-side-reference">

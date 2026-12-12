@@ -20,6 +20,7 @@ from typing import Any, AsyncGenerator, Optional
 
 from pydantic import ValidationError
 
+import finance_lineage
 import lifecycle as lc
 import material_stock
 import tenancy
@@ -251,7 +252,8 @@ async def compute_project_pnl(db, user: dict) -> dict:
             material_by_project.get(pid, 0.0) + lc.po_net(po), 2)
     # Both cost lines are before GST (input GST is claimed back), the same
     # basis as revenue below and as finance_lineage: one column, one meaning.
-    for mo in mos:
+    # A vendor order costed through its committed PO is one purchase, counted once (finance_lineage.counted_mos).
+    for mo in finance_lineage.counted_mos(pos, mos):
         if mo.get("status") not in MO_COMMITTED_STATUSES:
             continue
         pid = mo.get("project_id") or ""

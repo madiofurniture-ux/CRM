@@ -172,7 +172,8 @@ def po_line(item: dict, tax_pct: float) -> dict:
             "unit": item.get("unit") or "", "rate": lc.money(item.get("unit_cost")),
             "hsn": "" if item.get("sac") else (item.get("hsn") or ""), "sac": item.get("sac") or "",
             "tax_pct": lc.money(tax_pct), "discount_pct": 0, "sku": "",
-            "sales_order_item_id": item["id"], "sale_line_id": item.get("line_id") or ""}
+            "sales_order_item_id": item["id"], "sale_line_id": item.get("line_id") or "",
+            "opening_id": item.get("opening_id") or ""}
 
 
 def rollup(items: Iterable[dict], sale: dict | None = None) -> str:

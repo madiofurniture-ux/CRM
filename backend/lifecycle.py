@@ -782,26 +782,76 @@ def _quote_newest_key(q: dict) -> tuple:
     return (str(q.get("date") or ""), str(q.get("created_at") or ""), str(q.get("id") or ""))
 
 
+def deal_division(q: dict) -> str:
+    """The division a quotation sells for, as the primary rule compares it: trimmed, case-insensitive, '' for none."""
+    return str((q or {}).get("division") or "").strip().lower()
+
+
+def deal_key(q: dict) -> str:
+    """The deal a quotation belongs to (docs/DATA_MODEL_FIXES.md "One primary quotation per lead and division"): its
+    lead and its division. A walk-in who wants Furniture and D&W is one lead with two deals, each with its own primary
+    quotation. '' for a quotation with no lead."""
+    lid = str((q or {}).get("lead_id") or "")
+    return f"{lid}|{deal_division(q)}" if lid else ""
+
+
 def primary_quote_ids(open_quotes: Iterable[dict]) -> dict:
-    """{lead_id: id of the lead's primary quotation} among OPEN quotations (docs/LEAD_TO_CASH.md "One primary quotation
-    per lead", Salesforce's synced quote): the one marked `is_primary`, else the newest."""
-    by_lead: dict = {}
+    """{deal_key: id of the deal's primary quotation} among OPEN quotations (docs/LEAD_TO_CASH.md "One primary quotation
+    per lead", Salesforce's synced quote), one per lead and division: the one marked `is_primary`, else the newest."""
+    by_deal: dict = {}
     for q in open_quotes or ():
-        lid = str(q.get("lead_id") or "")
-        if lid:
-            by_lead.setdefault(lid, []).append(q)
-    return {lid: max([q for q in rows if q.get("is_primary")] or rows, key=_quote_newest_key).get("id", "")
-            for lid, rows in by_lead.items()}
+        key = deal_key(q)
+        if key:
+            by_deal.setdefault(key, []).append(q)
+    return {key: max([q for q in rows if q.get("is_primary")] or rows, key=_quote_newest_key).get("id", "")
+            for key, rows in by_deal.items()}
 
 
-def one_per_lead(open_quotes: Iterable[dict], closed_leads: Iterable[str] = ()) -> list:
-    """Of the OPEN quotations given, the ones the pipeline counts: each lead's primary quotation (its alternatives and
-    older options left out), none for a lead already won or lost, and every quotation with no lead. Keeps the order."""
+def deal_closed(q: dict, closed: set) -> bool:
+    """`closed` holds lead ids (the whole lead is over: lost, or won with no won quotation to say in which division)
+    and deal keys (won in that division only)."""
+    return str(q.get("lead_id") or "") in closed or deal_key(q) in closed
+
+
+def closed_deals(leads: Iterable[dict], won_quotes: Iterable[dict], won_stages=(), lost_stages=()) -> list:
+    """What leaves the pipeline: every lost lead; for a won lead, the divisions it was won in (deal keys of its won
+    quotations), or the whole lead when none of its quotations is marked won."""
+    won_keys = {deal_key(q) for q in won_quotes or () if deal_key(q)}
+    won_by_lead = {k.split("|", 1)[0] for k in won_keys}
+    out = set(won_keys)
+    for lead in leads or ():
+        lid, stage = str(lead.get("id") or ""), str(lead.get("stage") or "").strip().lower()
+        if not lid:
+            continue
+        if stage in lost_stages or (stage in won_stages and lid not in won_by_lead):
+            out.add(lid)
+    return sorted(out)
+
+
+def one_per_lead(open_quotes: Iterable[dict], closed_leads: Iterable[str] = (),
+                 opportunities: Optional[Iterable[dict]] = None) -> list:
+    """Of the OPEN quotations given, the ones the pipeline counts: each deal's (lead + division) primary quotation (its
+    alternatives and older options left out), none for a deal already closed (`closed_leads`: lead ids and / or deal
+    keys, see `closed_deals`), and every quotation with no lead. Keeps the order.
+
+    `opportunities` (docs/DATA_MODEL_FIXES.md "Opportunities"): when given, a deal's opportunity decides: a Won / Lost
+    one is closed, an open one counts its `primary_quote_id` (when that quotation is among those given). A deal with no
+    opportunity yet (saved before the backfill) is worked out from its quotations as before."""
     rows = list(open_quotes or ())
     closed = {str(x) for x in closed_leads or () if x}
     primary = primary_quote_ids(rows)
+    if opportunities is not None:
+        ids = {q.get("id") for q in rows}
+        for o in opportunities:
+            key = str(o.get("deal_key") or "")
+            if not key:
+                continue
+            if o.get("status") in ("Won", "Lost"):
+                closed.add(key)
+            elif o.get("primary_quote_id") in ids:
+                primary[key] = o["primary_quote_id"]
     return [q for q in rows if not q.get("lead_id")
-            or (str(q["lead_id"]) not in closed and primary.get(str(q["lead_id"])) == q.get("id"))]
+            or (not deal_closed(q, closed) and primary.get(deal_key(q)) == q.get("id"))]
 
 
 def pipeline_quotes(quotes: Iterable[dict], stages: Optional[list] = None, closed_leads: Iterable[str] = ()) -> list:
@@ -1006,6 +1056,11 @@ LIST_ORDER = {
     "leads": [("date", -1), ("lead_id", -1)],
     "calls": [("date", -1)],
     "quotes": [("date", -1), ("quote_no", -1)],
+    "opportunities": [("expected_close", -1), ("updated_at", -1)],
+    "payment_allocations": [("date", -1), ("created_at", -1)],
+    "assets": [("installed_on", -1), ("created_at", -1)],
+    "site_visits": [("scheduled_at", -1), ("visit_no", -1)],
+    "finish_selections": [("created_at", -1)],
     "sales": [("date", -1), ("sale_no", -1)],
     "credit_notes": [("date", -1), ("credit_note_no", -1)],
     "recycle_bin": [("deleted_at", -1)],

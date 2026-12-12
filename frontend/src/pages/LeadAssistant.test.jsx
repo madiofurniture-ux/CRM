@@ -4,7 +4,7 @@ import LeadAssistant from "./LeadAssistant";
 import api from "@/lib/api";
 
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn() }, formatApiError: (d) => (typeof d === "string" ? d : "") }));
-jest.mock("react-router-dom", () => ({ Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a> }), { virtual: true });
+jest.mock("react-router-dom", () => ({ Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a> }));
 jest.mock("@/components/Topbar", () => () => null);
 jest.mock("@/components/SectionTabs", () => () => null);
 const mockCanDo = jest.fn(() => true);

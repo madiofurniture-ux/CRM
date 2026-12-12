@@ -6,9 +6,9 @@ import SearchSelect from "@/components/SearchSelect";
 import RemarksEditor, { toRemarksArray } from "@/components/RemarksEditor";
 import api, { formatApiError } from "@/lib/api";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
-import { fmtDate, inrFull, todayIST } from "@/lib/format";
+import { fmtDate, inrFull, isoDateIST, todayIST } from "@/lib/format";
 import { toneOf } from "@/lib/statusColors";
-import { validatePhoneForCountry, displayPhone, phoneMatches } from "@/lib/phone";
+import { validatePhoneForCountry, displayPhone, phoneMatches, splitPhone } from "@/lib/phone";
 import PhoneField from "@/components/PhoneField";
 import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
@@ -33,7 +33,7 @@ const COLUMNS = [
   { key: "stage", label: "Stage", type: "select", get: (r) => r.stage || "New" },
   { key: "ticket_value", label: "Value", type: "number" },
 ];
-import { Trash2, X, Phone, Pencil, Sparkles, CheckCircle2, Sofa, FileText } from "lucide-react";
+import { Trash2, X, Phone, Pencil, Sparkles, CheckCircle2, Sofa, FileText, ChevronDown } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import CustomerResolver from "@/components/CustomerResolver";
 import ProductModal from "@/components/products/ProductModal";
@@ -42,7 +42,22 @@ import ShortlistPanel from "@/components/products/ShortlistPanel";
 // Fallback only: the live list is the tenant's visitor workflow (Admin → Workflows).
 const DEFAULT_STAGES = ["New", "Qualified", "Quoted", "Negotiation", "Won", "Lost", "Delivered"];
 const CUSTOMER_TYPES = ["Male", "Female", "Company"];
+const LBL = "text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1";
 const ARCHITECT_SOURCE = "Architect";
+// The list's views. Keys stay as they were (saved filters and test ids); labels say what each one means.
+const VIEWS = [
+  { key: "All", label: "All" },
+  { key: "Today", label: "Today" },
+  { key: "Not converted", label: "No lead yet" },
+  { key: "Converted", label: "Lead made" },
+  { key: "Architects", label: "Architects" },
+];
+
+// A tap-to-call link: +<code><number>, whatever spacing it was typed with.
+const telHref = (phone, code) => {
+  const p = splitPhone(phone, code || "+91");
+  return p ? `tel:${p[0]}${String(p[1]).replace(/\D/g, "")}` : `tel:${String(phone).replace(/[^\d+]/g, "")}`;
+};
 
 // Heading clicks (useTableSort): dates, numbers and amounts start newest / biggest first.
 const VISITORS_SORT = { date: { first: "desc" }, ticket_value: { first: "desc" } };
@@ -92,6 +107,8 @@ export default function Visitors() {
   // true once "None of these — create new customer" is chosen; cleared again
   // if the user then picks an existing customer from the dropdown instead.
   const [createNewCustomer, setCreateNewCustomer] = useState(false);
+  // "Find them by name": the name search opens only when the number isn't to hand (the number finds them otherwise).
+  const [findByName, setFindByName] = useState(false);
 
   // The architect is picked once, as the Reference: Source follows it to "Architect" (from the default "Walk-in" or
   // blank only, never over a source someone chose), and back to "Walk-in" when the architect is taken off again.
@@ -258,6 +275,7 @@ export default function Visitors() {
     setEditing(null);
     setForm(me ? { ...empty, attend_person_id: me.id, attend_person: me.name || me.username } : empty);
     setCreateNewCustomer(false);
+    setFindByName(false);
     setShow(true);
   };
   const openEdit = (v) => {
@@ -266,9 +284,10 @@ export default function Visitors() {
     setForm({
       ...empty, ...v, customer_type: v.customer_type || "Male",
       first_name: v.first_name || legacy.first_name, surname: v.surname || legacy.surname,
-      divisions: divisionsOf(v), visit_type: visitTypeOf(v),
+      divisions: divisionsOf(v), visit_type: visitTypeOf(v), date: isoDay(v.date),
     });
     setCreateNewCustomer(false);
+    setFindByName(false);
     setShow(true);
   };
 
@@ -299,6 +318,8 @@ export default function Visitors() {
 
   const save = async ({ makeLead = false } = {}) => {
     if (saving) return;
+    const dateProblem = visitDateProblem(form.date);
+    if (dateProblem) { toast.error(dateProblem); return; }
     if (archVisit) return saveArchitectVisit();
     if (!phoneCheck.valid) { toast.error(phoneCheck.message); return; }
     if (!form.first_name.trim()) { toast.error(isCompany ? "Company name is required" : "First name is required"); return; }
@@ -375,20 +396,21 @@ export default function Visitors() {
       toast.error(stageErrorMessage(e));
     }
   };
-  const remove = async (id) => { if (!window.confirm("Delete?")) return; await api.delete(`/visitors/${id}`); load(); };
+  const remove = async (id) => { if (!window.confirm("Delete this visit? It moves to the Recycle Bin.")) return; await api.delete(`/visitors/${id}`); load(); };
 
   return (
     <>
       <Topbar title="Visitors" subtitle={`${filtered.length} walk-ins · today's lobby`} onAdd={openNew} addLabel="Log Visitor" />
       <div className="p-6" data-testid="visitors-page">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <div className="flex flex-wrap items-center gap-1 bg-[var(--surface-2)] w-fit rounded-lg p-0.5" role="group" aria-label="Show visitors">
-          {["All", "Today", "Not converted", "Converted", "Architects"].map((name) => (
-            <button key={name} type="button" onClick={() => setView(name)} aria-pressed={view === name}
-                    className={`px-3 py-1.5 text-sm rounded-md font-medium transition ${view === name ? "bg-white shadow-sm text-[var(--ink)]" : "text-[var(--ink-2)]"}`}
-                    data-testid={`visitor-view-${name.replace(" ", "-").toLowerCase()}`}>
-              {name}
-              <span className="ml-1.5 text-[10px] font-mono text-[var(--ink-3)]">{rows.filter((r) => inView(r, name)).length}</span>
+        {/* One row of views; on a phone it scrolls sideways instead of wrapping onto a second line. */}
+        <div className="flex items-center gap-1 bg-[var(--surface-2)] rounded-lg p-0.5 max-w-full overflow-x-auto" role="group" aria-label="Show visitors">
+          {VIEWS.map(({ key, label }) => (
+            <button key={key} type="button" onClick={() => setView(key)} aria-pressed={view === key}
+                    className={`px-3 py-1.5 text-sm rounded-md font-medium transition whitespace-nowrap shrink-0 ${view === key ? "bg-white shadow-sm text-[var(--ink)]" : "text-[var(--ink-2)]"}`}
+                    data-testid={`visitor-view-${key.replace(" ", "-").toLowerCase()}`}>
+              {label}
+              <span className="ml-1.5 text-[10px] font-mono text-[var(--ink-3)]">{rows.filter((r) => inView(r, key)).length}</span>
             </button>
           ))}
         </div>
@@ -400,13 +422,14 @@ export default function Visitors() {
         )}
         </div>
         <div className="flex flex-wrap gap-2 mb-4">
-          <input placeholder="Search name, requirement, reference…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-full sm:w-80" data-testid="visitors-search" />
-          <select value={fStage} onChange={(e) => setFStage(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm">
-            <option value="All">All</option>
+          <input type="search" placeholder="Search name, phone, requirement…" value={search} onChange={(e) => setSearch(e.target.value)} className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm outline-none focus:border-[var(--brand)] w-full sm:w-80" data-testid="visitors-search" />
+          <select value={fStage} onChange={(e) => setFStage(e.target.value)} aria-label="Stage" data-testid="visitors-stage-filter"
+                  className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm flex-1 sm:flex-none min-w-0">
+            <option value="All">All stages</option>
             {STAGES.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
           <select value={fType} onChange={(e) => setFType(e.target.value)} aria-label="Visitor type" data-testid="visitors-type-filter"
-                  className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm">
+                  className="px-3 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-sm flex-1 sm:flex-none min-w-0">
             <option value="All">All visitor types</option>
             {VISIT_TYPES.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
           </select>
@@ -420,12 +443,11 @@ export default function Visitors() {
                 <tr className="text-[11px] uppercase tracking-wider text-[var(--ink-3)]">
                   <SortTh sorter={sorter} k="date" className="text-left font-semibold px-4 py-2.5">Date</SortTh>
                   <SortTh sorter={sorter} k="name" className="text-left font-semibold px-4 py-2.5">Name</SortTh>
-                  <SortTh sorter={sorter} k="phone" className="text-left font-semibold px-4 py-2.5">Phone</SortTh>
                   <th className="text-left font-semibold px-4 py-2.5">Visitor type</th>
                   <th className="text-left font-semibold px-4 py-2.5">Requirement</th>
                   <th className="text-left font-semibold px-4 py-2.5">Attended by</th>
                   <SortTh sorter={sorter} k="stage" className="text-left font-semibold px-4 py-2.5">Stage</SortTh>
-                  <SortTh sorter={sorter} k="ticket_value" right className="text-right font-semibold px-4 py-2.5">Ticket</SortTh>
+                  <SortTh sorter={sorter} k="ticket_value" right className="text-right font-semibold px-4 py-2.5">Value</SortTh>
                   <th className="text-left font-semibold px-4 py-2.5">Lead &amp; quotations</th>
                   <th className="w-28"></th>
                 </tr>
@@ -439,6 +461,15 @@ export default function Visitors() {
                     <td className="px-4 py-3 font-medium">
                       <button type="button" onClick={() => openEdit(v)} className="text-left hover:underline hover:text-[var(--brand)]"
                               title="Open to update this walk-in" data-testid={`visitor-name-${v.id}`}>{v.name}</button>
+                      {v.phone && (
+                        <div className="mt-0.5">
+                          <a href={telHref(v.phone, v.phone_country_code)}
+                             className="inline-flex items-center gap-1 font-mono text-xs font-normal text-[var(--ink-2)] hover:text-[var(--brand)]"
+                             title="Call" data-testid={`visitor-phone-${v.id}`}>
+                            <Phone size={11} className="text-[var(--ink-3)]" /> {displayPhone(v.phone, v.phone_country_code)}
+                          </a>
+                        </div>
+                      )}
                       {isArchVisit(v) && <span className="sr-only" data-testid={`visitor-arch-visit-${v.id}`}>Architect visit</span>}
                       {v.contact_id && canAccess(["customers", "architects"]) && (
                         <button type="button" onClick={() => navigate(`/contacts/${v.contact_id}`)} title="Open this person's contact card"
@@ -455,13 +486,6 @@ export default function Visitors() {
                           {divisionsOf(v).map((d, i) => (
                             <span key={d} className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${i === 0 ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--surface-2)] text-[var(--ink-2)]"}`}>{d}</span>
                           ))}
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs text-[var(--ink-2)]">
-                      {v.phone && (
-                        <span className="inline-flex items-center gap-1">
-                          <Phone size={11} className="text-[var(--ink-3)]" /> {displayPhone(v.phone, v.phone_country_code)}
                         </span>
                       )}
                     </td>
@@ -531,7 +555,7 @@ export default function Visitors() {
                   </tr>
                 ))}
                 {filtered.length === 0 && (
-                  <tr><td colSpan="10" className="text-center py-10 text-[var(--ink-3)]">
+                  <tr><td colSpan="9" className="text-center py-10 text-[var(--ink-3)]">
                     No visitors
                     <EmptyTip tour="walkin">When a customer walks in, tap “Log Visitor” and type their phone number first.</EmptyTip>
                   </td></tr>
@@ -555,14 +579,17 @@ export default function Visitors() {
 
       {show && (
         <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => setShow(false)}>
-          <div className="bg-white rounded-xl border border-[var(--border)] w-full max-w-xl shadow-2xl max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between px-5 py-4 border-b sticky top-0 bg-white">
-              <h3 className="font-heading font-semibold text-lg">{editing ? (archVisit ? "Edit Architect Visit" : "Edit Visitor") : "Log Visitor"}</h3>
-              <button onClick={() => setShow(false)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)]"><X size={16} /></button>
+          <div className="bg-white rounded-xl border border-[var(--border)] w-full max-w-xl shadow-2xl max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}
+               role="dialog" aria-modal="true" aria-labelledby="vf-title" data-testid="visitor-form">
+            <div className="flex items-center justify-between px-5 py-4 border-b sticky top-0 bg-white z-10">
+              <h3 id="vf-title" className="font-heading font-semibold text-lg">{editing ? (archVisit ? "Edit Architect Visit" : "Edit Visitor") : "Log Visitor"}</h3>
+              <button onClick={() => setShow(false)} aria-label="Close" className="p-1.5 rounded-md hover:bg-[var(--surface-hover)]"><X size={16} /></button>
             </div>
+
+            {/* 1. Who came in: one tap. Compact chips so the form starts on the first screen of a phone. */}
             <div className="px-5 pt-4">
-              <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Visitor type *</label>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2" role="radiogroup" aria-label="Visitor type" data-testid="vf-visit-type">
+              <label className={LBL}>Who came in *</label>
+              <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Visitor type" data-testid="vf-visit-type">
                 {VISIT_TYPES.map((t) => {
                   const locked = Boolean(editing && (editing.converted_lead_id || leadByVisitor[editing.id]))
                     && ((t.key === "architect") !== archVisit);
@@ -571,7 +598,7 @@ export default function Visitors() {
                     <button key={t.key} type="button" role="radio" aria-checked={on} disabled={locked}
                             onClick={() => setType(t.key)}
                             title={locked ? "This walk-in is already a lead" : undefined}
-                            className={`px-3 py-2 rounded-lg border text-sm font-medium text-left leading-tight transition disabled:opacity-50 ${on ? "bg-[var(--brand)] text-white border-[var(--brand)]" : "border-[var(--border)] bg-white text-[var(--ink-2)] hover:bg-[var(--surface-2)]"}`}
+                            className={`px-3 py-1.5 rounded-full border text-sm font-medium transition disabled:opacity-50 ${on ? "bg-[var(--brand)] text-white border-[var(--brand)]" : "border-[var(--border)] bg-white text-[var(--ink-2)] hover:bg-[var(--surface-2)]"}`}
                             data-testid={`vf-type-${t.key}`}>{t.label}</button>
                   );
                 })}
@@ -582,61 +609,27 @@ export default function Visitors() {
                   log the customer instead as “Visitor with architect”.
                 </div>
               )}
-            </div>
-            {!archVisit && (
-            <div className="px-5 pt-4">
-              <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Search Existing Customer</label>
-              <CustomerResolver
-                includeWalkIns
-                onSelect={(c) => {
-                  setForm((f) => fromCustomer(f, c));
-                  // Known only from an earlier walk-in / lead: their customer record is made (and the earlier
-                  // walk-ins linked to it) when this visit is saved.
-                  setCreateNewCustomer(!c.id);
-                }}
-                onCreateNew={(query) => {
-                  setForm((f) => ({ ...f, first_name: f.first_name.trim() ? f.first_name : query, customer_id: "" }));
-                  setCreateNewCustomer(true);
-                }}
-              />
-              {createNewCustomer && (
-                <div className="mt-2 text-xs text-[var(--brand)] bg-[var(--brand-soft)] border border-[var(--brand)]/20 rounded-lg px-3 py-2" data-testid="vf-new-customer-banner">
-                  A new customer record will be created and linked when you save.
-                </div>
-              )}
-            </div>
-            )}
-            <div className="p-5 grid grid-cols-2 gap-4">
-              {!archVisit && (<>
-              <div className="col-span-2">
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Customer Type</label>
-                <div className="flex gap-2">
-                  {CUSTOMER_TYPES.map((t) => (
-                    <button
-                      key={t}
-                      type="button"
-                      onClick={() => setForm({ ...form, customer_type: t })}
-                      className={`px-3 py-1.5 rounded-lg border text-sm font-medium transition ${form.customer_type === t ? "bg-[var(--brand)] text-white border-[var(--brand)]" : "border-[var(--border)] bg-white text-[var(--ink-2)] hover:bg-[var(--surface-2)]"}`}
-                      data-testid={`vf-ctype-${t.toLowerCase()}`}
-                    >
-                      {t}
-                    </button>
-                  ))}
-                </div>
+              {/* The day they came to the store: today unless the visit is being logged later. created_at keeps when it was entered. */}
+              <div className="mt-3 flex flex-wrap items-end gap-3">
+                <label className="block">
+                  <span className={LBL}>Visit date *</span>
+                  <input type="date" value={form.date || ""} max={todayIST()} aria-label="Visit date"
+                         onChange={(e) => setForm({ ...form, date: e.target.value })}
+                         className="px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)]"
+                         data-testid="vf-date" />
+                </label>
+                {editing?.created_at && enteredDay(editing.created_at) !== String(form.date || "") && (
+                  <span className="text-xs text-[var(--ink-3)] pb-2" data-testid="vf-entered-on">Entered on {fmtDate(editing.created_at)}</span>
+                )}
               </div>
+            </div>
 
-              {isCompany ? (
-                <Fld l="Company Name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="vf-name" cls="col-span-2" />
-              ) : (
-                <>
-                  <Fld l="First Name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="vf-first-name" />
-                  <Fld l="Surname" v={form.surname} oc={(v) => setForm({ ...form, surname: v })} t2="vf-surname" />
-                </>
-              )}
-
-              <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Phone</label>
-                <PhoneField value={form.phone} code={form.phone_country_code} invalid={!phoneCheck.valid} testId="vf-phone"
+            <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {!archVisit && (<>
+              {/* 2. The mobile number first (docs/UI_BASELINE.md, the Log Visitor guide): a returning customer is found from it. */}
+              <div className="sm:col-span-2">
+                <label className={LBL} htmlFor="vf-phone-input">Mobile number</label>
+                <PhoneField id="vf-phone-input" value={form.phone} code={form.phone_country_code} invalid={!phoneCheck.valid} testId="vf-phone"
                             onChange={(phone) => setForm((f) => ({ ...f, phone }))}
                             onCodeChange={(c) => setForm((f) => ({ ...f, phone_country_code: c }))} />
                 {!phoneCheck.valid && <div className="text-[11px] text-[var(--danger)] mt-1" data-testid="vf-phone-error">{phoneCheck.message}</div>}
@@ -652,28 +645,70 @@ export default function Visitors() {
                     </button>
                   </div>
                 )}
+                {!form.customer_id && !createNewCustomer && !findByName && (
+                  <button type="button" onClick={() => setFindByName(true)} data-testid="vf-find-by-name"
+                          className="mt-1.5 text-xs font-medium text-[var(--brand)] hover:underline">
+                    Returning customer without their number? Find them by name
+                  </button>
+                )}
+                {findByName && !form.customer_id && (
+                  <div className="mt-2">
+                    <CustomerResolver
+                      includeWalkIns
+                      onSelect={(c) => {
+                        setForm((f) => fromCustomer(f, c));
+                        // Known only from an earlier walk-in / lead: their customer record is made (and the earlier
+                        // walk-ins linked to it) when this visit is saved.
+                        setCreateNewCustomer(!c.id);
+                        setFindByName(false);
+                      }}
+                      onCreateNew={(query) => {
+                        setForm((f) => ({ ...f, first_name: f.first_name.trim() ? f.first_name : query, customer_id: "" }));
+                        setCreateNewCustomer(true);
+                        setFindByName(false);
+                      }}
+                    />
+                  </div>
+                )}
+                {form.customer_id && (
+                  <div className="mt-1.5 text-xs text-[var(--ink-2)]" data-testid="vf-linked-customer">
+                    Linked to customer <b>{form.name || form.first_name}</b>.{" "}
+                    <button type="button" className="font-medium text-[var(--brand)] hover:underline" data-testid="vf-unlink-customer"
+                            onClick={() => setForm((f) => ({ ...f, customer_id: "", name: "", first_name: "", surname: "" }))}>Not them</button>
+                  </div>
+                )}
+                {createNewCustomer && !form.customer_id && (
+                  <div className="mt-2 text-xs text-[var(--brand)] bg-[var(--brand-soft)] border border-[var(--brand)]/20 rounded-lg px-3 py-2" data-testid="vf-new-customer-banner">
+                    A new customer record will be created and linked when you save.
+                  </div>
+                )}
               </div>
 
-              <Fld l="Location *" v={form.location} oc={(v) => setForm({ ...form, location: v })} t2="vf-location" />
-
-              <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Source</label>
-                {/* Master Data → Lists → Lead sources — same list the Lead form's Source uses. */}
-                <SearchSelect
-                  ariaLabel="Source"
-                  options={pick("lead_sources", form.source).map((s) => ({ id: s, label: s }))}
-                  value={form.source}
-                  onChange={(source) => setForm({ ...form, source: source || "" })}
-                  placeholder="— Select —"
-                  emptyLabel="Not on the list. Add it in Master Data → Lists"
-                  testId="vf-source"
-                />
+              {/* 3. Name and area. */}
+              <div className="sm:col-span-2">
+                <div className="flex gap-1.5" role="radiogroup" aria-label="Customer type">
+                  {CUSTOMER_TYPES.map((t) => (
+                    <button key={t} type="button" role="radio" aria-checked={form.customer_type === t}
+                            onClick={() => setForm({ ...form, customer_type: t })}
+                            className={`px-3 py-1 rounded-full border text-xs font-medium transition ${form.customer_type === t ? "bg-[var(--brand)] text-white border-[var(--brand)]" : "border-[var(--border)] bg-white text-[var(--ink-2)] hover:bg-[var(--surface-2)]"}`}
+                            data-testid={`vf-ctype-${t.toLowerCase()}`}>{t}</button>
+                  ))}
+                </div>
               </div>
+              {isCompany ? (
+                <Fld l="Company name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="vf-name" cls="sm:col-span-2" />
+              ) : (
+                <>
+                  <Fld l="First name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="vf-first-name" />
+                  <Fld l="Surname" v={form.surname} oc={(v) => setForm({ ...form, surname: v })} t2="vf-surname" />
+                </>
+              )}
+              <Fld l="Area / location *" v={form.location} oc={(v) => setForm({ ...form, location: v })} t2="vf-location" cls="sm:col-span-2" />
               </>)}
 
               {form.visit_type === "customer_referral" && (
-                <div className="col-span-2" data-testid="vf-referrer">
-                  <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Referred by (Customer) *</label>
+                <div className="sm:col-span-2" data-testid="vf-referrer">
+                  <label className={LBL}>Referred by (Customer) *</label>
                   {form.referrer_customer_id ? (
                     <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] text-sm">
                       <span className="font-medium">{form.reference || "Customer"}</span>
@@ -688,8 +723,8 @@ export default function Visitors() {
               )}
 
               {(archVisit || NEEDS_ARCHITECT.has(form.visit_type)) && (
-              <div className={archVisit ? "col-span-2" : ""}>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">{archVisit ? "Architect *" : form.visit_type === "with_architect" ? "Architect who came with them *" : "Referred by (Architect) *"}</label>
+              <div className="sm:col-span-2">
+                <label className={LBL}>{archVisit ? "Architect *" : form.visit_type === "with_architect" ? "Architect who came with them *" : "Referred by (Architect) *"}</label>
                 <SearchSelect
                   options={architectOptions}
                   value={form.reference_id}
@@ -702,7 +737,7 @@ export default function Visitors() {
                 />
                 {archDraft && (
                   <div className="mt-2 p-3 rounded-lg border border-[var(--brand)] bg-[var(--brand-soft)]/30 space-y-2">
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <VFld l="Name" v={archDraft.name} oc={(v) => setArchDraft({ ...archDraft, name: v })} testId="vf-arch-name" autoFocus />
                       <VFld l="Phone" v={archDraft.phone} oc={(v) => setArchDraft({ ...archDraft, phone: v })} testId="vf-arch-phone" />
                       <VFld l="Firm" v={archDraft.firm} oc={(v) => setArchDraft({ ...archDraft, firm: v })} testId="vf-arch-firm" />
@@ -725,8 +760,16 @@ export default function Visitors() {
               </div>
               )}
 
-              <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Attended by (Staff)</label>
+              {/* 4. What they want. */}
+              <div className="sm:col-span-2">
+                <label className={LBL}>Interested in</label>
+                <DivisionPicker value={form.divisions || []} onChange={(divisions) => setForm({ ...form, divisions })} testId="vf-divisions" />
+              </div>
+              <Fld l={archVisit ? "Purpose of visit" : "What they need"} v={form.requirement} oc={(v) => setForm({ ...form, requirement: v })} cls="sm:col-span-2" t2="vf-req"
+                   ph={archVisit ? "e.g. collect samples for a villa" : "e.g. 3-seater sofa, master bedroom wardrobe"} />
+
+              <div className="sm:col-span-2">
+                <label className={LBL}>Attended by</label>
                 <SearchSelect
                   options={staffOptions}
                   value={form.attend_person_id}
@@ -740,34 +783,52 @@ export default function Visitors() {
                 )}
               </div>
 
-              <div className="col-span-2">
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Interested in (pick one or more)</label>
-                <DivisionPicker value={form.divisions || []} onChange={(divisions) => setForm({ ...form, divisions })} testId="vf-divisions" />
-              </div>
-              <Fld l={archVisit ? "Purpose of visit" : "Requirement"} v={form.requirement} oc={(v) => setForm({ ...form, requirement: v })} cls="col-span-2" t2="vf-req" />
-
-              <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Stage</label>
-                <select value={form.stage} onChange={(e) => setForm({ ...form, stage: e.target.value, status: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="vf-stage">
-                  {STAGES.map((s) => <option key={s}>{s}</option>)}
-                </select>
-              </div>
-
-              <div className="col-span-2">
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Remarks</label>
-                <RemarksEditor remarks={form.remarks} onChange={(remarks) => setForm({ ...form, remarks })} testPrefix="vf-remark" />
-              </div>
+              {/* 5. Rarely changed on the shop floor: folded away, open when editing. Source follows the visitor type. */}
+              <details className="sm:col-span-2 group rounded-lg border border-[var(--border)]" open={Boolean(editing) || undefined} data-testid="vf-more">
+                <summary className="cursor-pointer select-none px-3 py-2.5 text-sm font-medium text-[var(--ink-2)] flex items-center justify-between">
+                  <span>More details <span className="font-normal text-[var(--ink-3)]">· {[!archVisit && (form.source || "Walk-in"), form.stage || "New",
+                    toRemarksArray(form.remarks).length ? `${toRemarksArray(form.remarks).length} remark${toRemarksArray(form.remarks).length > 1 ? "s" : ""}` : ""].filter(Boolean).join(" · ")}</span></span>
+                  <ChevronDown size={14} className="transition group-open:rotate-180 text-[var(--ink-3)]" />
+                </summary>
+                <div className="px-3 pb-3 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {!archVisit && (
+                  <div>
+                    <label className={LBL}>Source</label>
+                    {/* Master Data → Lists → Lead sources — same list the Lead form's Source uses. */}
+                    <SearchSelect
+                      ariaLabel="Source"
+                      options={pick("lead_sources", form.source).map((s) => ({ id: s, label: s }))}
+                      value={form.source}
+                      onChange={(source) => setForm({ ...form, source: source || "" })}
+                      placeholder="— Select —"
+                      emptyLabel="Not on the list. Add it in Master Data → Lists"
+                      testId="vf-source"
+                    />
+                  </div>
+                  )}
+                  <div>
+                    <label className={LBL}>Stage</label>
+                    <select value={form.stage} onChange={(e) => setForm({ ...form, stage: e.target.value, status: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="vf-stage">
+                      {STAGES.map((s) => <option key={s}>{s}</option>)}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className={LBL}>Remarks</label>
+                    <RemarksEditor remarks={form.remarks} onChange={(remarks) => setForm({ ...form, remarks })} testPrefix="vf-remark" />
+                  </div>
+                </div>
+              </details>
             </div>
-            <div className="px-5 py-4 border-t flex justify-end gap-2 sticky bottom-0 bg-white">
-              <button className="btn-ghost" onClick={() => setShow(false)}>Cancel</button>
+            <div className="px-5 py-3 border-t flex justify-end gap-2 sticky bottom-0 bg-white">
+              <button className="btn-ghost max-sm:!hidden" onClick={() => setShow(false)}>Cancel</button>
               {!archVisit && canAccess("leads") && !(editing && isConverted(editing)) && (
-                <button className="btn-ghost !border !border-[var(--brand)] !text-[var(--brand)] disabled:opacity-60" onClick={() => save({ makeLead: true })}
+                <button className="btn-ghost !border !border-[var(--brand)] !text-[var(--brand)] disabled:opacity-60 flex-1 sm:flex-none justify-center whitespace-nowrap" onClick={() => save({ makeLead: true })}
                         disabled={saving || !phoneCheck.valid} title="Save the walk-in and open its lead, ready for a quotation" data-testid="visitor-save-lead">
                   {saving ? "Saving…" : "Save & make lead"}
                 </button>
               )}
-              <button className="btn-primary disabled:opacity-60" onClick={() => save()} disabled={saving || (!archVisit && !phoneCheck.valid)} data-testid="visitor-save">
-                {saving ? "Saving…" : editing ? "Save Changes" : archVisit ? "Log Architect Visit" : "Log Visitor"}
+              <button className="btn-primary disabled:opacity-60 flex-1 sm:flex-none justify-center whitespace-nowrap" onClick={() => save()} disabled={saving || (!archVisit && !phoneCheck.valid)} data-testid="visitor-save">
+                {saving ? "Saving…" : editing ? "Save changes" : archVisit ? "Log architect visit" : "Save visit"}
               </button>
             </div>
           </div>
@@ -789,11 +850,29 @@ function VFld({ l, v, oc, testId, autoFocus = false }) {
   );
 }
 
-function Fld({ l, v, oc, t = "text", cls = "", t2 }) {
+// The visit date (docs/VISITOR_TO_LEAD.md "Visit date"): required, and not after today; the server checks the same.
+const visitDateProblem = (day) => {
+  if (!day) return "Pick the date of the visit";
+  if (String(day) > todayIST()) return "The visit date can't be after today";
+  return "";
+};
+// An older row's day-first date ("09-12-2026", "09/12/2026") read as YYYY-MM-DD for the date box.
+const isoDay = (value) => {
+  const v = String(value || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v.slice(0, 10))) return v.slice(0, 10);
+  const m = v.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : v;
+};
+const enteredDay = (stamp) => {
+  const d = new Date(stamp);
+  return isNaN(d.getTime()) ? String(stamp || "").slice(0, 10) : isoDateIST(d);
+};
+
+function Fld({ l, v, oc, t = "text", cls = "", t2, ph }) {
   return (
     <div className={cls}>
-      <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">{l}</label>
-      <input type={t} value={v} onChange={(e) => oc(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)]" data-testid={t2} />
+      <label className={LBL}>{l}</label>
+      <input type={t} value={v} placeholder={ph} aria-label={l.replace(/\s*\*$/, "")} onChange={(e) => oc(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)]" data-testid={t2} />
     </div>
   );
 }

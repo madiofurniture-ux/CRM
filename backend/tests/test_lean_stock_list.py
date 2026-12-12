@@ -106,3 +106,27 @@ def test_if_the_database_rejects_the_lean_read_the_list_still_opens(api, monkeyp
     rows = client.get("/api/inventory", headers=ADMIN).json()
     assert {r["sku"] for r in rows} == {i["sku"] for i in ITEMS}
     assert next(r for r in rows if r["sku"] == "GALLERY")["picture_count"] == 3          # the same shape from the full read
+
+
+def test_the_database_sorts_only_the_id_and_the_sort_fields(api, monkeypatch):
+    # Mongo sorts in at most 32 MB: sorting the lean rows (each with its thumbnail) failed once the stock list grew,
+    # and the fallback then read every full-size picture into the 512 MB server, which ran out of memory.
+    client, db = api
+    import lifecycle as lc
+    pipelines = []
+    original = type(db.inventory).aggregate
+
+    def spy(self, pipeline, *a, **k):
+        if self.name == "inventory":
+            pipelines.append(pipeline)
+        return original(self, pipeline, *a, **k)
+    monkeypatch.setattr(type(db.inventory), "aggregate", spy)
+    rows = client.get("/api/inventory", headers=ADMIN).json()
+    assert len(rows) == len(ITEMS)
+    sorting = [p for p in pipelines if any("$sort" in st for st in p)]
+    assert sorting, "the list is sorted by the database"
+    for p in sorting:
+        at = next(i for i, st in enumerate(p) if "$sort" in st)
+        projected = [st["$project"] for st in p[:at] if "$project" in st]
+        assert projected and set(projected[-1]) == {"_id", *(f for f, _ in lc.list_order("inventory"))}
+    assert not any(any("$sort" in st for st in p) and any("$addFields" in st for st in p) for p in pipelines)

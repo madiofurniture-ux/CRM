@@ -61,6 +61,8 @@ REVIEWED = {
     ("relations.py", "_unique_public_id", "customers", "find_one"): "public_id is a global (cross-tenant) key by design, like id",
     # System jobs that walk every company on purpose.
     ("server.py", "_backfill_fy_collection", "<dynamic>", "find"): "start-up backfill across companies",
+    ("server.py", "ensure_validators", "<dynamic>", "count_documents"):
+        "start-up count only (no rows read): a validator covers the whole collection",
     ("server.py", "_backfill_fy_collection", "<dynamic>", "update_many"): "by the _ids of the rows just read",
     ("server.py", "run_scheduled_flows", "flows", "find"): "scheduler: every company's active flows, run per tenant",
     ("server.py", "run_scheduled_flows", "flow_runs", "find"): "scheduler: waiting runs, narrowed to a tenant when given",

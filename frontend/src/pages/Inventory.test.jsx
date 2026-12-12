@@ -6,7 +6,7 @@ import api from "@/lib/api";
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn(), put: jest.fn() },
   formatApiError: (d) => (typeof d === "string" ? d : "") }));
 jest.mock("react-router-dom", () => ({ Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a>,
-  useSearchParams: () => [new URLSearchParams(), jest.fn()] }), { virtual: true });
+  useSearchParams: () => [new URLSearchParams(), jest.fn()] }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("@/components/Topbar", () => ({ __esModule: true, default: ({ title, actions }) => <div><h1>{title}</h1>{actions}</div> }));
 jest.mock("@/components/TallyStockCompare", () => ({ __esModule: true, default: () => null }));

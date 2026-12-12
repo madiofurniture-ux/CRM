@@ -126,6 +126,7 @@ const Payments = lazy(() => import("@/pages/Payments"));
 const AuditTrail = lazy(() => import("@/pages/AuditTrail"));
 const RecordChain = lazy(() => import("@/pages/RecordChain"));
 const Service = lazy(() => import("@/pages/Service"));
+const SiteVisits = lazy(() => import("@/pages/SiteVisits"));
 const Catalogues = lazy(() => import("@/pages/Catalogues"));
 const StockCatalogue = lazy(() => import("@/pages/StockCatalogue"));
 const BrochureRebrand = lazy(() => import("@/pages/BrochureRebrand"));
@@ -291,6 +292,7 @@ function App() {
           <Route path="/virtual-catalogue" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><VirtualCatalogue /></Layout></ProtectedRoute>} />
           <Route path="/vendor-brochures" element={<ProtectedRoute page="quotes"><Layout><VendorBrochures /></Layout></ProtectedRoute>} />
           <Route path="/service" element={<ProtectedRoute page="projects"><Layout><Service /></Layout></ProtectedRoute>} />
+          <Route path="/service/visits" element={<ProtectedRoute page="projects"><Layout><SiteVisits /></Layout></ProtectedRoute>} />
           <Route path="/follow-ups" element={<ProtectedRoute page="leads"><Layout><FollowUps /></Layout></ProtectedRoute>} />
           <Route path="/attendance" element={<ProtectedRoute page="attendance"><Layout><Attendance /></Layout></ProtectedRoute>} />
           <Route path="/people/payroll" element={<ProtectedRoute page="payroll"><Layout><PayrollPage /></Layout></ProtectedRoute>} />

@@ -24,6 +24,13 @@ os.environ.setdefault("TENANT_CACHE_SECONDS", "0")
 import auth
 import permissions
 import server
+import po_store
+from mongomock_motor import AsyncMongoMockClient
+
+# Vendor orders live in purchase_orders (po_store.py): every test database is the merged layout production uses, so
+# the whole suite runs against it. `db.raw` is the plain database (tests/test_po_store.py uses it for the old layout).
+_plain_getitem = AsyncMongoMockClient.__getitem__
+AsyncMongoMockClient.__getitem__ = lambda self, name: po_store.merged(_plain_getitem(self, name))
 
 # A test sets up its own mock database with `monkeypatch.setattr(server.app.state, "db", db)`
 # (alongside `monkeypatch.setattr(server, "db", db)`, which works fine). That one doesn't: Starlette's

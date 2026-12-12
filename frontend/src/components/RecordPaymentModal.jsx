@@ -8,6 +8,7 @@ import { X } from "lucide-react";
 import CurrencyInput from "@/components/CurrencyInput";
 
 const MODES = ["Other", "Bank", "UPI", "Cheque"];
+const MODE_LABEL = { Other: "Other (cash)" };
 
 /**
  * A customer payment against a sale or an invoice (POST /payments). The
@@ -16,7 +17,7 @@ const MODES = ["Other", "Bank", "UPI", "Cheque"];
  */
 export default function RecordPaymentModal({ target, onClose, onSaved }) {
   const { user } = useAuth();
-  const [form, setForm] = useState({ date: todayIST(), amount: target.record.balance || 0, mode: "Other", remarks: "" });
+  const [form, setForm] = useState({ date: todayIST(), amount: target.record.balance || 0, mode: "Other", utr: "", remarks: "" });
   const [saving, setSaving] = useState(false);
   const requestId = useRef(newRequestId());   // same id if this save is retried, so the payment is recorded once
   const [wallets, setWallets] = useState([]);
@@ -44,6 +45,7 @@ export default function RecordPaymentModal({ target, onClose, onSaved }) {
         direction: "In",
         amount: +form.amount,
         mode: form.mode,
+        utr: form.mode === "Other" ? "" : form.utr.trim(),
         kind: +form.amount >= (target.record.balance || 0) ? "Final" : "Part",
         received_by: user?.name || "",
         phone: target.record.phone || "",
@@ -53,8 +55,9 @@ export default function RecordPaymentModal({ target, onClose, onSaved }) {
       };
       if (target.kind === "sale") payload.against_sale_id = target.record.id;
       else payload.against_invoice_id = target.record.id;
-      await api.post("/payments", payload);
+      const { data: saved } = await api.post("/payments", payload);
       toast.success("Payment recorded");
+      (saved?.warnings || []).forEach((w) => toast.warning(w, { duration: 10000 }));   // e.g. cash of ₹2 lakh or more (Income-tax Act 2025 s.186)
       onSaved?.();
       onClose();
     } catch (err) {
@@ -120,10 +123,25 @@ export default function RecordPaymentModal({ target, onClose, onSaved }) {
                     onChange={(e) => setForm({ ...form, mode: e.target.value })}
                     className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--border)] outline-none focus:border-[var(--brand)] bg-white"
                   >
-                    {MODES.map((m) => <option key={m}>{m}</option>)}
+                    {MODES.map((m) => <option key={m} value={m}>{MODE_LABEL[m] || m}</option>)}
                   </select>
                 </div>
               </div>
+
+              {form.mode !== "Other" && (
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--ink-2)] mb-1">{form.mode === "Cheque" ? "Cheque no." : "UTR / UPI reference"}</label>
+                  <input
+                    type="text"
+                    value={form.utr}
+                    onChange={(e) => setForm({ ...form, utr: e.target.value })}
+                    placeholder={form.mode === "Cheque" ? "Cheque number" : "From the bank or UPI app"}
+                    maxLength={40}
+                    data-testid="payment-utr"
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--border)] outline-none focus:border-[var(--brand)] font-mono"
+                  />
+                </div>
+              )}
 
               {wallets.length > 0 && (
                 <div>

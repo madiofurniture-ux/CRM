@@ -22,7 +22,7 @@ import usePicklists from "@/hooks/usePicklists";
 import { useAuth } from "@/context/AuthContext";
 import StaffPicker from "@/components/StaffPicker";
 import { toast } from "sonner";
-import { ChevronLeft, ChevronDown, Plus, Trash2, ArrowRightCircle, GitBranch, FileDown, SlidersHorizontal, FolderPlus, ImagePlus, X, LayoutGrid, Paperclip, Eye, EyeOff, Package } from "lucide-react";
+import { ChevronLeft, ChevronDown, Plus, Trash2, ArrowRightCircle, GitBranch, FileDown, SlidersHorizontal, FolderPlus, ImagePlus, X, LayoutGrid, Paperclip, Eye, EyeOff, Package, PencilLine } from "lucide-react";
 import { displayPhone } from "@/lib/phone";
 
 // Landing prices and margins are shown only when the person asks (they can be on screen in front of a customer);
@@ -34,7 +34,7 @@ function readShowCost() { try { return localStorage.getItem(SHOW_COST_KEY) === "
 export default function QuoteWorkspace() {
   const { id } = useParams();
   const nav = useNavigate();
-  const { user, hasSpecial } = useAuth();
+  const { user, canDo, hasSpecial } = useAuth();
   const [ws, setWs] = useState(null);
   // Preview first: the quotation is shown as it will print, then saved as a PDF or an Excel workbook.
   const [exporting, setExporting] = useState(false);
@@ -141,8 +141,17 @@ export default function QuoteWorkspace() {
   const discounts = ws.discounts || { over: [], limit: 100, saved: 0, list_total: 0 };
   const overLimit = (l) => Number(l.discount_pct) > Number(discounts.limit);
   const isAdmin = user?.role === "admin";
+  // Discount sign-off: an admin, or a Role / permission set ticking Quotations "approve" — never on a quotation the person
+  // owns (the server refuses it too; docs/ROLE_ACCESS.md "Role ticks the server honours").
+  const ownsQuote = !!user && (q.by_user_id === user.id || q.created_by_id === user.id || (!q.by_user_id && !!user.name && q.by_user === user.name));
+  const canApproveDiscount = isAdmin || (canDo?.("quotes", "approve") && !ownsQuote);
   // Convert to Sale: an admin, or a Role / permission set with "Convert quotations to sales" (the Sales Manager).
   const canConvert = isAdmin || !!hasSpecial?.("convert_quotes");
+  // Once the quotation is an order its lines and prices are locked (the server refuses the change), so the
+  // screen shows them read-only and sends the change to the order's Amend order (docs/SALE_AMENDMENTS.md).
+  const locked = !!ws.sale;
+  const canAmend = locked && !!canDo?.("sales", "edit") && (isAdmin || !!hasSpecial?.("amend_sales") || !!hasSpecial?.("convert_quotes"));
+  const amendTo = locked ? `/sales/${ws.sale.id}?amend=1` : "";
   const rejected = q.approval === "rejected";
   // Rejected must block conversion too — checking only "pending" meant a
   // refused discount unlocked the Convert button instead of holding it.
@@ -310,8 +319,15 @@ export default function QuoteWorkspace() {
                     title="Preview the quotation, then download it as PDF or Excel"><FileDown size={14} /><span className="hidden sm:inline"> Preview / Export</span></button>
             {!ws.sale && <button onClick={revise} disabled={busy} className="btn-ghost disabled:opacity-60" aria-label="Revise"><GitBranch size={14} /><span className="hidden sm:inline"> Revise</span></button>}
             {ws.sale ? (
-              <button onClick={() => nav(`/sales?q=${encodeURIComponent(ws.sale.sale_no || "")}`)} className="btn-primary" data-testid="quote-open-sale"
-                      aria-label={`Open sale ${ws.sale.sale_no}`}><ArrowRightCircle size={15} /><span className="hidden sm:inline"> Sale {ws.sale.sale_no}</span></button>
+              <>
+                <button onClick={() => nav(`/sales?q=${encodeURIComponent(ws.sale.sale_no || "")}`)} className={canAmend ? "btn-ghost" : "btn-primary"} data-testid="quote-open-sale"
+                        aria-label={`Open sale ${ws.sale.sale_no}`}><ArrowRightCircle size={15} /><span className="hidden sm:inline"> Sale {ws.sale.sale_no}</span></button>
+                {canAmend && (
+                  <button onClick={() => nav(amendTo)} className="btn-primary" data-testid="quote-header-amend"
+                          aria-label={`Amend order ${ws.sale.sale_no}`} title="Change the order's lines; each change is recorded on the order">
+                    <PencilLine size={15} /><span className="hidden sm:inline"> Amend order</span></button>
+                )}
+              </>
             ) : (
               <button onClick={convert} disabled={pending || busy || !canConvert} aria-label="Convert to Sale" data-testid="quote-convert"
                 title={!canConvert ? "Ask an admin to convert this quotation to a sale" : undefined}
@@ -341,7 +357,11 @@ export default function QuoteWorkspace() {
         </div>
         {ws.sale && (
           <div className="rounded border border-[var(--border)] bg-[var(--surface-2,#f7f7f7)] px-3 py-2 text-sm text-[var(--ink-2)]" data-testid="quote-locked-note">
-            This quotation became order {ws.sale.sale_no}, so its lines and prices are locked. Make any change on the order.
+            This quotation became order {ws.sale.sale_no}, so its lines and prices are locked as offered and can't be
+            edited here. {canAmend
+              ? <>To change what the customer is buying, <Link to={amendTo} className="text-[var(--brand)] font-semibold hover:underline"
+                                                              data-testid="quote-amend-order">amend the order</Link>; each change is recorded there.</>
+              : <>To change what the customer is buying, ask an admin or a Sales Manager to amend order {ws.sale.sale_no}.</>}
           </div>
         )}
         {!ws.sale && !canConvert && !pending && (
@@ -393,9 +413,9 @@ export default function QuoteWorkspace() {
             <span className="text-sm text-[var(--ink)]">
               {approvalNote({ rejected, discounts, discount: q.discount })}
             </span>
-            {isAdmin
+            {canApproveDiscount
               ? <div className="flex gap-2"><button onClick={() => approve(true)} className="btn-primary">Approve</button><button onClick={() => approve(false)} className="btn-ghost text-[var(--danger)]">Reject</button></div>
-              : <span className="text-xs text-[var(--ink-3)]">Awaiting an admin</span>}
+              : <span className="text-xs text-[var(--ink-3)]">{ownsQuote && canDo?.("quotes", "approve") ? "Someone else approves your own quotation" : "Awaiting approval"}</span>}
           </div>
         )}
         {q.approval === "approved" && <div className="text-xs text-[var(--moss)]">✓ Discount approved</div>}
@@ -410,7 +430,7 @@ export default function QuoteWorkspace() {
 
         {tab === "lines" && (
           <>
-            {canCost && mm && ws.costing && (
+            {canCost && mm && ws.costing && !locked && (
               <VendorPricingBar quoteId={id} costing={ws.costing} preset={preset} onChanged={load} />
             )}
             <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl overflow-hidden">
@@ -435,6 +455,14 @@ export default function QuoteWorkspace() {
                     )}
                   </div>
                 </div>
+                {locked ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-3)]" data-testid="quote-lines-locked">
+                    <span>Read-only: this quotation is order {ws.sale.sale_no}.</span>
+                    {canAmend && (
+                      <Link to={amendTo} className="btn-primary text-sm" data-testid="quote-lines-amend"><PencilLine size={14} /> Amend order</Link>
+                    )}
+                  </div>
+                ) : (<>
                 {/* Quick add: search a product (the main way in), add by picture, or a blank line typed by hand. */}
                 <div className="flex items-center gap-2">
                   <ProductPicker onPick={addProduct} className="flex-1 min-w-0" testId="quote-product-picker" division={q.division} />
@@ -454,7 +482,10 @@ export default function QuoteWorkspace() {
                   </select>
                   <button onClick={addGroup} className="text-[var(--brand)] inline-flex items-center gap-1" data-testid="quote-add-group"><FolderPlus size={13} /> New group</button>
                 </div>
+                </>)}
               </div>
+              {/* A locked quotation's lines stay visible but every field and button in them is disabled. */}
+              <fieldset disabled={locked} className="min-w-0 border-0 p-0 m-0" data-testid="quote-lines-fieldset">
               {phone ? (
               <div data-testid="quote-line-cards">
                 {lineGroups.map((g) => (
@@ -598,10 +629,13 @@ export default function QuoteWorkspace() {
                           {inrFull(l.amount)}
                         </td>
                         <td className="px-2 py-2 whitespace-nowrap">
-                          <button type="button" onClick={() => toggleLine(l.id)} aria-expanded={openLine === l.id} data-testid={`quote-line-more-${l.id}`}
-                                  title="Picture, specification, group and more" aria-label="Line details"
-                                  className={`p-1 rounded hover:bg-[var(--surface-2)] ${openLine === l.id ? "text-[var(--brand)]" : "text-[var(--ink-3)]"}`}>
-                            <SlidersHorizontal size={13} /></button>
+                          {/* Not a <button>: the lines fieldset disables every form control on a converted quotation,
+                              and the details (picture, specs, model no.) should still open there, read-only. */}
+                          <span role="button" tabIndex={0} onClick={() => toggleLine(l.id)} aria-expanded={openLine === l.id} data-testid={`quote-line-more-${l.id}`}
+                                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleLine(l.id); } }}
+                                title="Picture, specification, group and more" aria-label="Line details"
+                                className={`inline-flex p-1 rounded cursor-pointer hover:bg-[var(--surface-2)] ${openLine === l.id ? "text-[var(--brand)]" : "text-[var(--ink-3)]"}`}>
+                            <SlidersHorizontal size={13} /></span>
                           <button onClick={() => removeLine(l.id)} aria-label="Remove line" className="p-1 rounded hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={13} /></button>
                         </td>
                       </tr>
@@ -614,6 +648,7 @@ export default function QuoteWorkspace() {
                 </table>
               </div>
               )}
+              </fieldset>
             </div>
             {ws.summary?.sft > 0 && (
               <div className="text-xs text-[var(--ink-2)] flex flex-wrap gap-4" data-testid="quote-summary">
@@ -622,9 +657,9 @@ export default function QuoteWorkspace() {
                 <span title="Value after discount ÷ total area, as the quotation's project summary states it">Average rate: <b>{inrFull(ws.summary.avg_rate)} / sft</b></span>
               </div>
             )}
-            <div ref={totalsRef} className="scroll-mt-4">
+            <fieldset ref={totalsRef} disabled={locked} className="scroll-mt-4 min-w-0 border-0 p-0 m-0" data-testid="quote-totals-fieldset">
               <TotalsBar ws={ws} preset={preset} onSave={saveTotal} busy={busy} transportLabel={`${preset.transport_label || "Transport"} ₹`} />
-            </div>
+            </fieldset>
             <StickyTotals ws={ws} preset={preset} target={totalsRef} />
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
               {(ws.payment_schedule || []).length > 0 && (
@@ -909,10 +944,12 @@ function LineDetails({ line, mm, specFields, patchLine, groups, onPicture, showM
               </>
             )}
             {specFields.length > 0 && (
-              <button type="button" onClick={() => setOpen((v) => !v)} className="text-[var(--brand)] inline-flex items-center gap-1"
-                      data-testid={`quote-line-specs-${line.id}`}>
+              // Not a <button>, so it still opens on a converted quotation, whose lines fieldset is disabled.
+              <span role="button" tabIndex={0} onClick={() => setOpen((v) => !v)} aria-expanded={open}
+                    onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen((v) => !v); } }}
+                    className="text-[var(--brand)] inline-flex items-center gap-1 cursor-pointer" data-testid={`quote-line-specs-${line.id}`}>
                 <SlidersHorizontal size={12} /> Specification ({filled}/{specFields.length})
-              </button>
+              </span>
             )}
             {line.image_url ? (
               <span className="inline-flex items-center gap-1">
@@ -983,7 +1020,7 @@ function LineDetails({ line, mm, specFields, patchLine, groups, onPicture, showM
             )}
           </div>
           {open && (
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-2 mt-2">
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-2 mt-2" data-testid={`quote-line-spec-fields-${line.id}`}>
               {specFields.map((f) => (
                 <label key={f.key} className="text-[11px] text-[var(--ink-3)]">
                   {f.label}

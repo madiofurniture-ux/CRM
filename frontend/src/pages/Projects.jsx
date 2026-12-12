@@ -15,6 +15,7 @@ import ProjectTrackingTab from "@/components/ProjectTrackingTab";
 import JourneyDrawer from "@/components/JourneyDrawer";
 import ProjectOpsPanel from "@/components/ProjectOpsPanel";
 import { useTenantConfig } from "@/context/TenantConfigContext";
+import { useAuth } from "@/context/AuthContext";
 import { usePrivacyMode } from "@/context/PrivacyModeContext";
 import { projectLifecycleStages } from "@/lib/lifecycle";
 import api from "@/lib/api";
@@ -66,6 +67,12 @@ const NEXT_STAGE_MAP = {
 };
 
 export default function Projects() {
+  // Buttons follow the person's Role (docs/ROLE_ACCESS.md): the server refuses the rest anyway.
+  const { canDo, user } = useAuth();
+  const canCreate = canDo("projects", "create");
+  const canEdit = canDo("projects", "edit");
+  // Project delete needs the tick on a Role; a Role-less (legacy) account never deletes one.
+  const canDelete = canDo("projects", "delete") && (user?.role === "admin" || !!user?.role_id);
   const [rows, setRows] = useState([]);
   const [activeStage, setActiveStage] = usePersistedState("projects.stage", "All");
   const [search, setSearch] = useState("");
@@ -251,7 +258,7 @@ export default function Projects() {
       <Topbar
         title="Projects"
         subtitle={`${filtered.length} projects · Value ${inrFull(totalValue)} · Collected ${inrFull(totalPaid)}`}
-        onAdd={openNew}
+        onAdd={canCreate ? openNew : undefined}
         addLabel="New Project"
       />
 
@@ -260,7 +267,7 @@ export default function Projects() {
         <div className="flex items-center gap-2 mb-6 overflow-x-auto pb-2">
           <button
             onClick={() => setActiveStage("All")}
-            className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition border ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition border ${
               activeStage === "All"
                 ? "bg-[var(--ink)] text-white border-[var(--ink)] shadow-sm"
                 : "bg-white text-[var(--ink-2)] border-[var(--border)] hover:bg-[var(--surface-hover)]"
@@ -278,7 +285,7 @@ export default function Projects() {
               <button
                 key={s.id}
                 onClick={() => setActiveStage(s.id)}
-                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition border ${
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition border ${
                   isActive
                     ? "bg-white text-[var(--ink)] border-[var(--brand)] shadow-sm ring-1 ring-[var(--brand)]"
                     : "bg-white text-[var(--ink-2)] border-[var(--border)] hover:bg-[var(--surface-hover)]"
@@ -364,22 +371,22 @@ export default function Projects() {
                     </span>
                     <div className="flex items-center gap-1.5">
                       <StageBadge stage={p.stage} />
-                      <button
+                      {canEdit && <button
                         onClick={() => openEdit(p)}
                         className="p-1 rounded hover:bg-[var(--surface-2)] text-[var(--ink-2)]"
                         title="Edit project"
                         data-testid={`project-edit-${p.id}`}
                       >
                         <Pencil size={13} />
-                      </button>
-                      <button
+                      </button>}
+                      {canEdit && <button
                         onClick={() => setDetailProject(p)}
                         className="p-1 rounded hover:bg-[var(--surface-2)] text-[var(--ink-2)]"
                         title="Detailed edit (configurable form)" aria-label={`Detailed edit for ${p.project_no || "project"}`}
                         data-testid={`project-detail-${p.id}`}
                       >
                         <ListChecks size={13} />
-                      </button>
+                      </button>}
                       <button
                         onClick={() => setLogProject(p)}
                         className="p-1 rounded hover:bg-[var(--surface-2)] text-[var(--ink-2)]"
@@ -388,14 +395,14 @@ export default function Projects() {
                       >
                         <FolderOpen size={13} />
                       </button>
-                      <button
+                      {canDelete && <button
                         onClick={() => remove(p)}
                         className="p-1 rounded hover:bg-red-50 text-red-600"
                         title="Delete project"
                         data-testid={`project-delete-${p.id}`}
                       >
                         <Trash2 size={13} />
-                      </button>
+                      </button>}
                     </div>
                   </div>
 
@@ -507,7 +514,7 @@ export default function Projects() {
                     <span>{p.target_date ? fmtDate(p.target_date) : "No target"}</span>
                   </div>
 
-                  {nextStage ? (
+                  {nextStage ? (canEdit && (
                     <button
                       onClick={() => advanceStage(p, nextStage).catch(() => {})}
                       className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--brand-light)] text-[var(--brand)] font-medium text-xs hover:bg-[var(--brand)] hover:text-white transition"
@@ -515,7 +522,7 @@ export default function Projects() {
                       <span>Move to {nextStage}</span>
                       <ChevronRight size={14} />
                     </button>
-                  ) : (
+                  )) : (
                     <span className="text-xs font-medium text-[var(--moss)] flex items-center gap-1 bg-emerald-50 px-2.5 py-1 rounded-lg">
                       <CheckCircle2 size={13} />
                       Completed
@@ -732,7 +739,7 @@ export default function Projects() {
               <Link to={`/finance/pnl?project_id=${logProject.id}`} className="inline-flex text-sm font-medium text-[var(--color-primary)] hover:underline">
                 View deal P&L: visitor to profit
               </Link>
-              <StagePath wf={pw} value={logProject.stage} record={logProject}
+              <StagePath wf={pw} value={logProject.stage} record={logProject} canEdit={canEdit}
                          onChange={(stage) => advanceStage(logProject, stage)} />
               <ApprovalBar entity="project" recordId={logProject.id} />
               <StageProgressBar stages={projectLifecycleStages(logProject, pnlByProject[logProject.id])} />

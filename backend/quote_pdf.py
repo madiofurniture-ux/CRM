@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Optional
 from xml.sax.saxutils import escape
 
+import gst_details as gstd
+
 ASSETS = Path(__file__).resolve().parent / "assets"
 NAVY = "#14213D"
 GOLD = "#C9A227"
@@ -135,14 +137,24 @@ def totals_rows(quote: dict, totals: dict, preset: dict, line_discounts: bool = 
         # MAP: the value (+ H & T), then the GST on it in rupees, then the grand total with it (the CRM's order value),
         # so the sheet adds up on its own; it used to print "GST (18%) Extra" with no amount and a total without it.
         rows.append(("Total Before GST", totals.get("before_tax"), True))
-        rows.append((f"GST ({float(tax_pct):g}%)", totals.get("tax_total"), False))
+        rows.extend(_gst_rows(quote, totals, f"GST ({float(tax_pct):g}%)", tax_pct))
         if abs(float(totals.get("round_off") or 0)) >= 0.5:         # a few paise is not worth a row of "₹0"
             rows.append(("Round Off", totals.get("round_off"), False))
     else:
-        rows.append((totals.get("tax_label") or f"GST @ {float(tax_pct):g}%", totals.get("tax_total"), False))
+        rows.extend(_gst_rows(quote, totals, totals.get("tax_label") or f"GST @ {float(tax_pct):g}%", tax_pct))
         if float(totals.get("round_off") or 0):
             rows.append(("Round Off", totals.get("round_off"), False))
     return rows
+
+
+def _gst_rows(quote: dict, totals: dict, label: str, tax_pct) -> list:
+    """The GST rows: one "GST @ 18%" row until the quotation's GST details say where the supply goes, then as the
+    invoice will show it, CGST + SGST in the home state or IGST across states / SEZ / export (docs/GST_DETAILS.md)."""
+    tax = totals.get("tax_total")
+    if not (quote.get("place_of_supply") or quote.get("gstin")):
+        return [(label, tax, False)]
+    mixed = bool(totals.get("tax_label"))
+    return [(lbl, amt, False) for lbl, amt in gstd.tax_label_rows(tax, tax_pct, bool(quote.get("is_igst")), mixed)]
 
 
 def payable(totals: dict, preset: dict) -> tuple:
@@ -265,6 +277,7 @@ def _render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: di
 
     cust = customer or {}
     bill = [f"<b>Bill To:</b>", f"Client Name : {e(quote.get('customer'))}",
+            f"Name as per GST : {e(quote.get('gst_legal_name'))}" if quote.get("gst_legal_name") else "",
             f"Customer ID : {e(cust.get('code'))}" if cust.get("code") else "",
             f"Address : {e(cust.get('address') or quote.get('location') or '')}",
             f"Contact No. : {e(quote.get('phone') or cust.get('phone'))}" if (quote.get("phone") or cust.get("phone")) else "",
@@ -273,7 +286,10 @@ def _render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: di
     qdate = day(quote.get("date"))
     info = ["<b>QUOTATION</b>", f"Quotation No. : {e(quote.get('quote_no'))}", f"Quotation Date : {e(qdate)}",
             f"Valid Until : {e(day(quote.get('valid_until')))}" if quote.get("valid_until") else "",
-            f"GST No. : {e(cust.get('gstin') or 'NA')}",
+            f"GST No. : {e(quote.get('gstin') or cust.get('gstin') or 'NA')}",
+            f"Place of Supply : {e(gstd.STATE_CODE.get(quote['place_of_supply'], ''))}"
+            f"{'-' if gstd.STATE_CODE.get(quote['place_of_supply']) else ''}{e(quote['place_of_supply'])}"
+            if quote.get("place_of_supply") else "",
             f"Prepared by : {e(quote.get('by_user'))}" if quote.get("by_user") else ""]
     t = Table([[P("<br/>".join(bill)), P("<br/>".join(x for x in info if x))]], colWidths=[width * .55, width * .45])
     t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), pale), ("VALIGN", (0, 0), (-1, -1), "TOP"),

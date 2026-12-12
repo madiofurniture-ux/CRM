@@ -88,6 +88,9 @@ async def _seed(db):
                                   "phone": "9876543210", "stage": "Survey", "division": "Furniture", "created_at": NOW})
     await db.dw_surveys.insert_one({"id": "ds1", "tenant_id": TENANT, "survey_id": "DW-2610-001", "date": "2026-10-01",
                                     "customer": "Acme Buyer", "phone": "9876543210", "created_at": NOW})
+    # A second, never-quoted survey for the delete gate: a quoted survey can't be deleted (docs/DATA_MODEL_FIXES.md).
+    await db.dw_surveys.insert_one({"id": "ds2", "tenant_id": TENANT, "survey_id": "DW-2610-002", "date": "2026-10-01",
+                                    "customer": "Acme Buyer", "phone": "9876543210", "created_at": NOW})
     await db.visitors.insert_one({"id": "v1", "tenant_id": TENANT, "name": "Meera", "phone": "9000000001",
                                   "date": "2026-10-01", "stage": "New", "created_at": NOW})
 
@@ -149,7 +152,7 @@ ROUTES = [
     ("D&W surveys: list", "GET", "/api/dw-surveys", None, QUOTES),
     ("D&W surveys: create", "POST", "/api/dw-surveys", {"customer": "Z"}, QUOTES),
     ("D&W surveys: edit", "PUT", "/api/dw-surveys/ds1", {"customer": "Z2"}, QUOTES),
-    ("D&W surveys: delete", "DELETE", "/api/dw-surveys/ds1", None, set()),
+    ("D&W surveys: delete", "DELETE", "/api/dw-surveys/ds2", None, set()),
     ("projects: list", "GET", "/api/projects", None, {"sales", "rep-own", "accounts", "accounts-can-delete", "stock-only"}),
     ("customer lookup", "GET", "/api/customers/search?q=Acme", None, {"sales", "rep-own", "leads-only"}),
     ("customer duplicates", "GET", "/api/customers/duplicates?name=Acme%20Buyer", None, {"sales", "rep-own", "leads-only"}),

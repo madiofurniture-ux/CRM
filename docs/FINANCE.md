@@ -49,6 +49,23 @@ API: `GET/POST /api/money-requests`, `PUT /api/money-requests/{id}`,
 `GET /api/money-requests/summary`, `GET/PUT /api/finance/expense-policy`.
 Logic: `backend/expenses.py`. Tests: `backend/tests/test_money_requests.py`.
 
+## Customer statement
+
+A customer's statement of account (opening balance, orders, invoices, credit
+notes, receipts and refunds with a running balance, closing balance), from
+the **Statement** button on the customer page: `docs/CUSTOMER_STATEMENT.md`.
+
+## Creditors
+
+What MADIO owes each vendor by age (billed, not billed yet, advances) and a
+vendor's statement, on the Outstanding page: `docs/PAYABLES.md`.
+
+## Year end
+
+One financial year's P&L beside the year before, with the change, by
+division and overhead category, printable and as CSV, on Profit & Loss →
+Year end: `docs/ANNUAL_REPORT.md`.
+
 ## Wallets and older ledgers
 
 - **Wallets & Cashbooks** (`/cashbook`) are the wallets: bank accounts, site
@@ -207,3 +224,13 @@ buckets add up to the total. Shown on the Outstanding page; reconciles with its 
 ## Recording a payment twice
 `POST /payments` accepts `request_id` (one per "Record payment" attempt, kept across retries). The same id again returns the
 saved payment instead of recording a second one. Without an id the old behaviour stands. The id is per company.
+
+## E-way bills and company GST details
+
+See `docs/EWAY_BILL.md`: Master Data → Company & GST (GSTIN, dispatch places, bank and UPI on the invoice) and the
+e-way bill on each issued tax invoice.
+
+## Bank / cash payment split
+
+See `docs/PAYMENT_SPLIT.md`: on a sales order, how its full value with GST is to be paid by bank and in cash, with the
+received and due on each part, UTR on bank receipts (shown on the order's payment rows) and the cash-limit warning (section 186 of the Income-tax Act, 2025, old section 269ST).

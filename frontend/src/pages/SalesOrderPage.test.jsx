@@ -1,6 +1,6 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import SalesOrderPage from "./SalesOrderPage";
 import api from "@/lib/api";
 
@@ -15,6 +15,8 @@ jest.mock("@/components/record/ContactRolesCard", () => () => <div data-testid="
 jest.mock("@/components/finance/ExpensesCard", () => (p) => <div data-testid="expenses-stub">{p.entity}:{p.id}</div>);
 jest.mock("@/components/lightning/LightningShell", () => ({ ObjectTile: () => <span /> }));
 jest.mock("@/components/guide/GuideProvider", () => ({ HelpButton: () => null }));
+jest.mock("@/components/AmendOrderDialog", () => (p) => <div data-testid="amend-stub">{p.saleId}</div>);
+jest.mock("@/components/record/PaymentSplitCard", () => (p) => <div data-testid="split-stub">{p.saleId}</div>);
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
 let root, host;
@@ -47,4 +49,46 @@ test("the order page shows money, lines, related lists and its expenses", async 
   expect(document.querySelector("a[href='/quotes/Q1']")).not.toBeNull();
   await act(async () => { document.querySelector("[data-testid=so-page-tab-related]").click(); });
   expect(document.querySelector("[data-testid=so-challans]").textContent).toContain("DC/26-27/001");
+});
+
+test("the Amendments tab lists each amendment with who, why and what changed", async () => {
+  const amendments = [{ id: "A1", amendment_no: 1, by: "Meena", at: "2026-12-10T10:00:00Z", reason: "Customer asked",
+    before: { value: 118000 }, after: { value: 153400 },
+    changes: [{ kind: "changed", line_id: "l1", label: "Sofa 3+1", fields: { qty: [1, 2], amount: [100000, 200000] } },
+              { kind: "added", line_id: "n1", label: "Accent chair", after: { qty: 2, rate: 5000 } }],
+    term_changes: { discount: [0, 1000] } }];
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/amendments") ? { amendments } : CONTEXT }));
+  api.post.mockResolvedValue({ data: {} });
+  host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host);
+  await act(async () => {
+    root.render(<MemoryRouter initialEntries={["/sales/S1?tab=amendments"]}><Routes><Route path="/sales/:id" element={<SalesOrderPage />} /></Routes></MemoryRouter>);
+  });
+  const text = document.querySelector("[data-testid=so-amendments]").textContent;
+  expect(text).toContain("Amendment 1");
+  expect(text).toContain("Reason: Customer asked");
+  expect(text).toContain("qty 1 → 2");
+  expect(text).toContain("Added Accent chair");
+  expect(text).toContain("Discount: 0 → 1,000");
+  expect(document.querySelector("[data-testid=so-amend]")).toBeNull();        // no Amend button without the access
+  expect(document.querySelector("[data-testid=amend-stub]")).toBeNull();
+});
+
+function InvoicesProbe() {
+  const loc = useLocation();
+  return <div data-testid="invoices-probe">{loc.pathname}{loc.search}</div>;
+}
+
+test("Tax invoice lands on the invoice it made, not the whole invoice list", async () => {
+  api.get.mockResolvedValue({ data: CONTEXT });
+  api.post.mockImplementation((url) => Promise.resolve({ data: url.startsWith("/invoices/from-sale/") ? { id: "I2", invoice_no: "INV/26-27/007" } : {} }));
+  host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host);
+  await act(async () => {
+    root.render(<MemoryRouter initialEntries={["/sales/S1"]}><Routes>
+      <Route path="/sales/:id" element={<SalesOrderPage />} />
+      <Route path="/invoices" element={<InvoicesProbe />} />
+    </Routes></MemoryRouter>);
+  });
+  await act(async () => { document.querySelector("[data-testid=so-invoice]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/invoices/from-sale/S1");
+  expect(document.querySelector("[data-testid=invoices-probe]").textContent).toBe("/invoices?q=INV%2F26-27%2F007");
 });

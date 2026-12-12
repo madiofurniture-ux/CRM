@@ -10,7 +10,7 @@ jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), pos
 jest.mock("react-router-dom", () => ({
   Link: ({ to, children }) => <a href={to}>{children}</a>, useNavigate: () => jest.fn(),
   useSearchParams: () => [new URLSearchParams(), jest.fn()],
-}), { virtual: true });
+}));
 jest.mock("@/components/Topbar", () => ({ onAdd }) => (onAdd ? <button data-testid="topbar-add" onClick={onAdd}>add</button> : null));
 jest.mock("@/components/SectionTabs", () => () => null);
 jest.mock("@/components/ColumnFilters", () => () => null);

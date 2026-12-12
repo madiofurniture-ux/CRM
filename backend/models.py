@@ -547,6 +547,13 @@ class QuoteBase(BaseModel):
     layout_config: Optional[dict] = None  # {section_order: [ids], visible: {id: bool}, column_headers: {...}}
     sections: Optional[List[dict]] = None  # [{id, type, title, tax_rate, discount_pct, items: [...]}]
     financial_summary: Optional[dict] = None  # {subtotal, total_discount, total_tax, grand_total}
+    # GST details (gst_details.py, docs/GST_DETAILS.md): who the buyer is for GST and where the supply goes. Checked
+    # server-side; `is_igst` follows from them (CGST + SGST in the home state, IGST across states / SEZ / export).
+    gst_type: Optional[str] = ""          # Unregistered / Registered / Composition / SEZ / Export
+    gstin: Optional[str] = ""
+    gst_legal_name: Optional[str] = ""    # the name on the GST registration, when it differs from the customer's
+    place_of_supply: Optional[str] = ""   # state; blank = the company's home state
+    is_igst: Optional[bool] = False
 
 
 class QuoteCreate(QuoteBase):
@@ -594,6 +601,13 @@ class SaleBase(BaseModel):
     # awaiting_procurement / partially_ready / ready_for_dispatch / dispatched / installed — rolled up from the
     # order's lines (sales_order_items, docs/HYBRID_FULFILMENT.md), never typed.
     fulfilment_status: Optional[str] = ""
+    # GST details (gst_details.py, docs/GST_DETAILS.md): who the buyer is for GST and where the supply goes. Checked
+    # server-side; `is_igst` follows from them (CGST + SGST in the home state, IGST across states / SEZ / export).
+    gst_type: Optional[str] = ""          # Unregistered / Registered / Composition / SEZ / Export
+    gstin: Optional[str] = ""
+    gst_legal_name: Optional[str] = ""    # the name on the GST registration, when it differs from the customer's
+    place_of_supply: Optional[str] = ""   # state; blank = the company's home state
+    is_igst: Optional[bool] = False
 
 
 class SaleCreate(SaleBase):
@@ -1263,6 +1277,8 @@ class InvoiceBase(BaseModel):
     gstin: Optional[str] = ""
     place_of_supply: Optional[str] = "Telangana"
     is_igst: bool = False  # interstate → IGST, else CGST+SGST
+    gst_type: Optional[str] = ""          # from the order (gst_details.py): SEZ / Export are IGST wherever they are
+    gst_legal_name: Optional[str] = ""
     line_items: List[LineItem] = []
     subtotal: float = 0
     discount_total: float = 0
@@ -1817,6 +1833,23 @@ class OfficeSettings(BaseModel):
     invoice_prefix: Optional[str] = "MAD"
     # GST registration state: a place of supply outside it is interstate (IGST).
     home_state: Optional[str] = "Telangana"
+    # Company & GST (Master Data, docs/EWAY_BILL.md): printed on tax invoices and filled into e-way bill Part A.
+    legal_name: Optional[str] = ""          # name as on the GST registration
+    pincode: Optional[str] = ""
+    phone: Optional[str] = ""
+    email: Optional[str] = ""
+    bank_name: Optional[str] = ""
+    bank_account_name: Optional[str] = ""
+    bank_account_no: Optional[str] = ""
+    bank_ifsc: Optional[str] = ""
+    bank_branch: Optional[str] = ""
+    upi_id: Optional[str] = ""
+    signatory: Optional[str] = ""           # "Authorised signatory" line on the invoice
+    # Places goods leave from (Main Store, Bollaram Godown): [{id, name, address1, address2, place, pincode, state,
+    # gstin}] (eway_bill.clean_dispatch_places). Empty until the company fills them in.
+    dispatch_places: List[dict] = Field(default_factory=list)
+    # An invoice moving goods worth more than this needs an e-way bill (₹50,000 by law).
+    eway_threshold: float = 50000
 
 
 # ------- Tenant business profile: per-tenant division roster, so a sister
@@ -2072,6 +2105,7 @@ class ProjectDailyLog(ProjectDailyLogBase):
 class QuoteLineBase(BaseModel):
     model_config = ConfigDict(extra="ignore")
     quote_id: str
+    finish_selection_id: Optional[str] = ""   # Madio Architectural Plasters: the approved finish (finish_selections)
     version: int = 1
     description: str = ""
     w: float = 0
@@ -2212,6 +2246,7 @@ class PaymentBase(BaseModel):
     direction: str = "In"               # In / Out / Refund
     amount: float = 0
     mode: str = "Other"                 # Other (Direct Settlement) / Bank / UPI / Cheque
+    utr: Optional[str] = ""             # UTR / UPI reference / cheque no. for a bank receipt (docs/PAYMENT_SPLIT.md)
     kind: Optional[str] = "Advance"     # Advance / Part / Final / Refund
     received_by: Optional[str] = ""
     against_sale_id: Optional[str] = ""
@@ -2227,6 +2262,7 @@ class PaymentBase(BaseModel):
 
 class PaymentCreate(PaymentBase):
     wallet_id: Optional[str] = ""       # bank this receipt into a Cashbook wallet (request-only)
+    allocations: Optional[list] = None  # split over invoices [{invoice_id, amount}] (request-only, payment_allocations)
 
 class Payment(PaymentBase):
     id: str
@@ -2890,6 +2926,7 @@ class ServiceTicketCreate(BaseModel):
     customer_signed: Optional[bool] = False
     signed_by: Optional[str] = ""
     notes: Optional[str] = ""
+    asset_id: Optional[str] = ""          # the installed item it is about (one of its project's assets)
 
 
 class ServiceTicketUpdate(BaseModel):
@@ -2905,6 +2942,7 @@ class ServiceTicketUpdate(BaseModel):
     customer_signed: Optional[bool] = None
     signed_by: Optional[str] = None
     notes: Optional[str] = None
+    asset_id: Optional[str] = None
 
 
 # ------- Furniture / MAP site survey (D&W uses DWSurvey + openings) -------

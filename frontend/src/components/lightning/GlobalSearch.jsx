@@ -16,6 +16,9 @@ const TYPE_LABEL = { service_ticket: "Service", quotation: "Quotation", customer
                      project: "Project", architect: "Architect", inventory: "Stock", virtual_item: "Catalogue product",
                      employee: "Staff", contact: "Contact", visitor: "Walk-in" };
 
+// Mac keyboards say ⌘, Windows and Linux say Ctrl; the shortcut takes either.
+const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "");
+
 /** One search box for every record, in the global header (Ctrl/⌘ K). */
 export default function GlobalSearch() {
   const nav = useNavigate();
@@ -76,7 +79,7 @@ export default function GlobalSearch() {
         {q ? (
           <button type="button" onClick={() => { setQ(""); setResults([]); setOpen(false); }} aria-label="Clear search"
                   className="text-[var(--color-text-muted)]"><X size={14} /></button>
-        ) : <kbd className="hidden lg:inline text-[10px] text-[var(--color-text-muted)] border border-[var(--color-border)] rounded px-1">Ctrl K</kbd>}
+        ) : <kbd className="hidden lg:inline text-[10px] text-[var(--color-text-muted)] border border-[var(--color-border)] rounded px-1">{IS_MAC ? "⌘ K" : "Ctrl K"}</kbd>}
       </div>
       {open && (
         <div className="absolute z-50 mt-1 left-0 right-0 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-lg)] shadow-xl max-h-96 overflow-y-auto" role="listbox">

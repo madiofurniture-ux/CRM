@@ -88,7 +88,7 @@ LOCKED_STAGES: dict[str, list] = {
 # Collections that hold per-tenant business data and must always be scoped.
 TENANT_COLLECTIONS = {
     "visitors", "leads", "architects", "quotes", "sales", "inventory", "tasks",
-    "invoices", "credit_notes", "recycle_bin", "meets", "meets_merge_archive", "contacts", "contact_merges", "dedupe_runs", "phone_fix_runs", "quote_lead_runs", "payment_reminder_log", "feedback_requests", "tally_cash_ledgers", "petty_cash", "quote_lines", "quote_costings", "dw_openings", "dw_surveys",
+    "invoices", "credit_notes", "eway_bills", "recycle_bin", "meets", "meets_merge_archive", "contacts", "contact_merges", "dedupe_runs", "phone_fix_runs", "quote_lead_runs", "payment_reminder_log", "feedback_requests", "tally_cash_ledgers", "petty_cash", "quote_lines", "quote_costings", "dw_openings", "dw_surveys",
     "projects", "payments", "stock_movements", "material_receipts", "customers", "activities",
     "settings", "workflows", "attendance", "vendors", "floors",
     # Flows (flows.py): definitions and their run log.
@@ -99,9 +99,27 @@ TENANT_COLLECTIONS = {
     "approval_processes", "approval_requests",
     # Goods receipts (docs/STOCK_FLOW.md): one per issued purchase order, Expected -> Received.
     "goods_receipts",
+    # Warranties (docs/DATA_MODEL_FIXES.md fix 9): one stored record per completed project, terms per division.
+    "warranties",
+    # Opportunities (docs/DATA_MODEL_FIXES.md "Opportunities"): one deal per lead and division, owning stage / value /
+    # owner / close date; quotations carry opportunity_id.
+    "opportunities",
+    # Payment allocations (docs/DATA_MODEL_FIXES.md): each receipt placed on invoices (payment_id, invoice_id, sale_id).
+    "payment_allocations",
+    # Assets (docs/DATA_MODEL_FIXES.md): what was installed, one per order-line unit; tickets carry asset_id.
+    "assets",
+    # Site visits (docs/DATA_MODEL_FIXES.md): work orders on site and their measurements.
+    "site_visits",
+    "measurements",
+    # Finish selections (docs/DATA_MODEL_FIXES.md): Madio Architectural Plasters shade / texture / sheen per area.
+    "finish_selections",
+    # Timeline events (docs/DATA_MODEL_FIXES.md): one store for a record's notes, remarks, stages, calls, tasks, WhatsApp.
+    "timeline_events",
     # Hybrid fulfilment (docs/HYBRID_FULFILMENT.md): order lines with their fulfilment status, the "raise vendor POs"
     # outbox, vendor purchase bills recorded at goods receipt, and vendor payments against a PO.
     "sales_order_items", "fulfilment_outbox", "vendor_bills", "vendor_payments",
+    # Amendments to a sales order after conversion (sale_amendments.py, docs/SALE_AMENDMENTS.md).
+    "sale_amendments",
     # Stock counts (stock_counts.py, docs/STOCK_FLOW.md): Draft -> Counted -> Approved, variances to the ledger.
     "stock_counts",
     # Sold-out batches (stock_sold_out.py): what each "Mark sold out" changed, so it can be undone.

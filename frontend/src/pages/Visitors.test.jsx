@@ -7,7 +7,7 @@ import api from "@/lib/api";
 // returning customer brings their last architect and location (docs/VISITOR_TO_LEAD.md "Enter the architect once").
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
   formatApiError: (d) => (typeof d === "string" ? d : "") }));
-jest.mock("react-router-dom", () => ({ useNavigate: () => jest.fn() }), { virtual: true });
+jest.mock("react-router-dom", () => ({ useNavigate: () => jest.fn() }));
 jest.mock("@/components/Topbar", () => ({ onAdd, addLabel }) => (onAdd ? <button data-testid="topbar-add" onClick={onAdd}>{addLabel}</button> : null));
 jest.mock("@/components/guide/GuideProvider", () => ({ EmptyTip: () => null }));
 jest.mock("@/components/ColumnFilters", () => () => null);
@@ -56,6 +56,9 @@ const pickOption = async (testId, label) => {
 test("picking the architect as Reference moves Source to Architect, and back when it's taken off", async () => {
   await mount();
   expect($("[data-testid=vf-source]").textContent).toContain("Walk-in");
+  // The architect picker shows once the visitor type needs an architect (docs/FOOTFALL.md, Visitor type).
+  expect($("[data-testid=vf-ref]")).toBeNull();
+  await act(async () => { $("[data-testid=vf-type-architect_referral]").click(); });
   await pickOption("vf-ref", "Ar. Kiran");
   expect($("[data-testid=vf-source]").textContent).toContain("Architect");
   // Clearing the architect (the x on the picker) puts the default back.
@@ -68,6 +71,9 @@ test("a returning customer brings their last architect and location", async () =
   jest.useFakeTimers();
   try {
     await mount();
+    // The name search opens on request: the mobile number is the first way a returning customer is found.
+    expect($("[data-testid=customer-resolver-input]")).toBeNull();
+    await act(async () => { $("[data-testid=vf-find-by-name]").click(); });
     const input = $("[data-testid=customer-resolver-input]");
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
     await act(async () => { setter.call(input, "Latha"); input.dispatchEvent(new Event("input", { bubbles: true })); });
@@ -126,4 +132,70 @@ test("Save & make lead saves the walk-in, makes its lead, and says why when it c
   expect(api.post).toHaveBeenCalledWith("/visitors", expect.objectContaining({ name: "ZZ Ravi" }));
   expect(api.post).toHaveBeenCalledWith("/convert/visitor-to-lead/v9");
   expect(require("sonner").toast.error).toHaveBeenCalledWith("Not permitted: create leads");
+});
+
+// docs/UI_BASELINE.md "Visitors": the number comes first, and Source, Stage and Remarks fold under "More details".
+test("Log Visitor starts with the mobile number and folds the rarely changed fields away", async () => {
+  await mount();
+  const form = $("[data-testid=visitor-form]");
+  const order = [...form.querySelectorAll("[data-testid=vf-phone], [data-testid=vf-first-name], [data-testid=vf-location], [data-testid=vf-req]")]
+    .map((el) => el.dataset.testid);
+  expect(order).toEqual(["vf-phone", "vf-first-name", "vf-location", "vf-req"]);
+  const more = $("[data-testid=vf-more]");
+  expect(more.open).toBe(false);
+  for (const id of ["vf-source", "vf-stage"]) expect(more.contains($(`[data-testid=${id}]`))).toBe(true);
+  expect(more.querySelector("summary").textContent).toContain("Walk-in");
+});
+
+// docs/VISITOR_TO_LEAD.md "Visit date": a walk-in can be logged a day or more after the visit, so its date is editable.
+describe("visit date", () => {
+  const set = (sel, v) => {
+    const el = $(sel);
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(el, v);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const fill = async () => {
+    await act(async () => { set("[data-testid=vf-first-name]", "ZZ Ravi"); set("[data-testid=vf-location]", "Kondapur");
+                            set("[data-testid=vf-phone]", "9000000077"); });
+  };
+
+  test("defaults to today and saves the day the visit happened", async () => {
+    await mount();
+    const { todayIST } = require("@/lib/format");
+    expect($("[data-testid=vf-date]").value).toBe(todayIST());
+    expect($("[data-testid=vf-date]").getAttribute("max")).toBe(todayIST());
+    await fill();
+    await act(async () => { set("[data-testid=vf-date]", "2026-12-01"); });
+    api.post.mockResolvedValue({ data: { id: "v9" } });
+    await act(async () => { $("[data-testid=visitor-save]").click(); });
+    expect(api.post).toHaveBeenCalledWith("/visitors", expect.objectContaining({ date: "2026-12-01", name: "ZZ Ravi" }));
+  });
+
+  test("a date after today is not saved", async () => {
+    await mount();
+    await fill();
+    await act(async () => { set("[data-testid=vf-date]", "2999-01-01"); });
+    await act(async () => { $("[data-testid=visitor-save]").click(); });
+    expect(api.post).not.toHaveBeenCalledWith("/visitors", expect.anything());
+    expect(require("sonner").toast.error).toHaveBeenCalledWith("The visit date can't be after today");
+  });
+
+  test("editing a walk-in changes its date and shows when it was entered", async () => {
+    DATA["/visitors"] = [{ id: "v1", date: "2026-12-09", created_at: "2026-12-10T06:00:00+00:00", name: "Asha Rao",
+                           first_name: "Asha", surname: "Rao", phone: "9000000001", location: "Kondapur", stage: "New" }];
+    try {
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => { root.render(<Visitors />); });
+      await act(async () => {});
+      await act(async () => { $("[data-testid=visitor-name-v1]").click(); });
+      expect($("[data-testid=vf-date]").value).toBe("2026-12-09");
+      expect($("[data-testid=vf-entered-on]").textContent).toContain("Entered on");
+      await act(async () => { set("[data-testid=vf-date]", "2026-12-08"); });
+      api.put.mockResolvedValue({ data: { id: "v1" } });
+      await act(async () => { $("[data-testid=visitor-save]").click(); });
+      expect(api.put).toHaveBeenCalledWith("/visitors/v1", expect.objectContaining({ date: "2026-12-08" }));
+    } finally { DATA["/visitors"] = []; }
+  });
 });

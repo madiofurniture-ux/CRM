@@ -22,7 +22,9 @@ LOG_TITLES = {"whatsapp": "WhatsApp sent", "quote-viewed": "Customer opened the 
               # Line price / quantity / discount changes on a quotation (docs/LEAD_TO_CASH.md "Price changes are logged").
               "price-change": "Price changed",
               # A customer changed into an architect (Change record type, docs/CONTACTS.md).
-              "record-type": "Record type changed"}
+              "record-type": "Record type changed",
+              # A sales order amended after conversion (docs/SALE_AMENDMENTS.md).
+              "amendment": "Order amended"}
 
 
 def _s(v: Any) -> str:

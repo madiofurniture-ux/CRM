@@ -4,9 +4,11 @@ import Topbar from "@/components/Topbar";
 import EmptyState from "@/components/EmptyState";
 import AttachmentPanel from "@/components/AttachmentPanel";
 import api from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 import { fmtDate, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import ColumnFilters from "@/components/ColumnFilters";
+import AssetPicker from "@/components/AssetPicker";
 import useColumnFilters from "@/hooks/useColumnFilters";
 
 const COLUMNS = [
@@ -44,6 +46,9 @@ const detail = (e, fallback) => {
 const wa = (phone) => `https://wa.me/91${String(phone || "").replace(/\D/g, "").slice(-10)}`;
 
 export default function Service() {
+  // Buttons follow the person's Role (docs/ROLE_ACCESS.md); the server refuses the rest anyway.
+  const { canDo } = useAuth();
+  const canRaise = canDo("projects", "create");
   const [rows, setRows] = useState([]);
   const [projects, setProjects] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -91,7 +96,8 @@ export default function Service() {
   return (
     <>
       <Topbar title="Service & Warranty" subtitle={`${counts.open} open · ${rows.length} total`}
-        onAdd={() => setCreating(true)} addLabel="New Ticket" />
+        onAdd={canRaise ? () => setCreating(true) : undefined} addLabel="New Ticket"
+        actions={<Link to="/service/visits" className="btn-ghost text-sm" data-testid="service-visits-link">Site visits</Link>} />
       <div className="p-3 sm:p-6" data-testid="service-page">
         <div className="flex gap-2 overflow-x-auto pb-2 mb-3">
           {[["open", `Open (${counts.open})`], ...STATUSES.slice(5).map((s) => [s, `${s} (${counts[s] || 0})`]), ["all", "All"]].map(([k, label]) => (
@@ -173,7 +179,7 @@ const inputCls = "w-full px-3 py-2 border border-[var(--border)] rounded-lg bg-w
 
 function NewTicket({ projects, onClose, onSaved }) {
   const [q, setQ] = useState("");
-  const [form, setForm] = useState({ project_id: "", complaint: "", priority: "Medium", ticket_type: "", assigned_to: "", visit_date: todayIST() });
+  const [form, setForm] = useState({ project_id: "", complaint: "", priority: "Medium", ticket_type: "", assigned_to: "", visit_date: todayIST(), asset_id: "" });
   const [saving, setSaving] = useState(false);
   const matches = useMemo(() => {
     const s = q.trim().toLowerCase();
@@ -215,12 +221,18 @@ function NewTicket({ projects, onClose, onSaved }) {
       ) : (
         <div className="flex items-center justify-between bg-[var(--surface-2)] rounded-lg px-3 py-2 text-sm">
           <span><b>{picked.customer}</b> · <span className="font-mono text-xs">{picked.project_no}</span> · {picked.division}</span>
-          <button className="text-xs font-semibold text-[var(--brand)]" onClick={() => setForm({ ...form, project_id: "" })}>Change</button>
+          <button className="text-xs font-semibold text-[var(--brand)]" onClick={() => setForm({ ...form, project_id: "", asset_id: "" })}>Change</button>
         </div>
       )}
       <Field label="Complaint *">
         <textarea rows={3} className={inputCls} value={form.complaint} onChange={(e) => setForm({ ...form, complaint: e.target.value })} />
       </Field>
+      {form.project_id && (
+        <Field label="Installed item (optional)">
+          <AssetPicker projectId={form.project_id} value={form.asset_id} className={inputCls}
+            onChange={(v) => setForm((f) => ({ ...f, asset_id: v }))} testId="ticket-new-asset" />
+        </Field>
+      )}
       <div className="grid grid-cols-2 gap-2">
         <Field label="Priority">
           <select className={inputCls} value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })}>
@@ -247,13 +259,15 @@ function NewTicket({ projects, onClose, onSaved }) {
 }
 
 function TicketDetail({ ticket, onClose, onSaved }) {
+  const { canDo } = useAuth();
+  const canUpdate = canDo("projects", "edit");
   const [form, setForm] = useState(ticket);
   const [saving, setSaving] = useState(false);
   useEffect(() => setForm(ticket), [ticket]);
   const save = async (patch = {}) => {
     setSaving(true);
     try {
-      const body = { ...["status", "priority", "ticket_type", "assigned_to", "visit_date", "resolution", "parts_used", "notes", "customer_signed", "signed_by"]
+      const body = { ...["status", "priority", "ticket_type", "assigned_to", "visit_date", "resolution", "parts_used", "notes", "customer_signed", "signed_by", "asset_id"]
         .reduce((o, k) => ({ ...o, [k]: form[k] ?? "" }), {}), ...patch };
       const { data } = await api.put(`/service-tickets/${ticket.id}`, body);
       toast.success(`Saved — ${data.status}`);
@@ -292,6 +306,10 @@ function TicketDetail({ ticket, onClose, onSaved }) {
         <Field label="Assigned to">
           <StaffPicker value={form.assigned_to || ""} onChange={(name) => setForm((f) => ({ ...f, assigned_to: name }))} testId="ticket-assign" />
         </Field>
+        <Field label="Installed item">
+          <AssetPicker projectId={ticket.project_id} value={form.asset_id} className={inputCls}
+            onChange={(v) => setForm((f) => ({ ...f, asset_id: v }))} testId="ticket-asset" />
+        </Field>
         <Field label="Visit date">
           <input type="date" className={inputCls} value={form.visit_date || ""} onChange={(e) => setForm({ ...form, visit_date: e.target.value })} />
         </Field>
@@ -308,8 +326,8 @@ function TicketDetail({ ticket, onClose, onSaved }) {
       </label>
       {form.customer_signed && <Field label="Signed by"><input className={inputCls} value={form.signed_by || ""} onChange={(e) => setForm({ ...form, signed_by: e.target.value })} /></Field>}
       <div className="flex flex-wrap justify-end gap-2">
-        {next && <button className="btn-ghost" disabled={saving} onClick={() => save({ status: next })} data-testid="ticket-advance">Mark {next.toLowerCase()}</button>}
-        <button className="btn-primary" disabled={saving} onClick={() => save()} data-testid="ticket-update">{saving ? "Saving…" : "Save"}</button>
+        {canUpdate && next && <button className="btn-ghost" disabled={saving} onClick={() => save({ status: next })} data-testid="ticket-advance">Mark {next.toLowerCase()}</button>}
+        {canUpdate && <button className="btn-primary" disabled={saving} onClick={() => save()} data-testid="ticket-update">{saving ? "Saving…" : "Save"}</button>}
       </div>
       <AttachmentPanel entity="service_ticket" itemId={ticket.id} defaultCategory="Site Photo" />
       {(ticket.history || []).length > 0 && (

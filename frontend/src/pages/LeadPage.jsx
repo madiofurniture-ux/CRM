@@ -17,6 +17,7 @@ import StageBadge from "@/components/StageBadge";
 import VendorQuotesCard from "@/components/procurement/VendorQuotesCard";
 import ExpensesCard from "@/components/finance/ExpensesCard";
 import ContactRolesCard from "@/components/record/ContactRolesCard";
+import OpportunitiesCard from "@/components/record/OpportunitiesCard";
 import { SamplesCard } from "@/components/samples/sampleKit";
 import { divisionsOf } from "@/components/DivisionPicker";
 import { useWhyLost } from "@/components/LostReasonDialog";
@@ -290,6 +291,7 @@ export default function LeadPage() {
           </Link>
         </RelatedCard>
       )}
+      <OpportunitiesCard leadId={lead.id} testid="lead-side-opportunities" />
       <ContactRolesCard entity="lead" id={lead.id} testid="lead-side-contacts" />
       <SamplesCard refType="lead" refId={lead.id} name={lead.name} testid="lead-side-samples" />
       {customer && (

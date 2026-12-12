@@ -9,7 +9,7 @@ wallet and customer / project related lists (`ContextRecords` `GROUPS.sales`). D
 - **Highlights:** stage, order value, received, balance, still to invoice, delivery status, who sold it.
 - **Path:** the order's workflow stages (entity `sale`: Confirmed → In Progress → Delivered → Completed / Cancelled);
   moving it is a normal `PUT /sales/{id}` (Sales edit), so stage rules and automations run as on the list.
-- **Actions:** Record payment (Outstanding grant, while a balance is left), Tax invoice (`POST /invoices/from-sale/{id}`),
+- **Actions:** Record payment (Outstanding grant, while a balance is left), Tax invoice (`POST /invoices/from-sale/{id}`, then the Invoices list opens searched for that invoice: `/invoices?q=<no>`),
   Delivery challan, open the quotation.
 - **Tabs:** Order products (the lines as sold), Related (delivery challans, invoices, payments, vendor POs, vendor orders,
   tasks), Activity (notes and tasks on the order: `ActivityTimeline` entity `sale`), Details, History (the activity trail).
@@ -31,6 +31,11 @@ order or one outside the person's scope reads as not found.
   count) and still to invoice (only when the person can see invoices).
 - Notes on the order: `POST /log/sale/{id}` (`LOG_ENTITIES` now has `sale`); the timeline `GET /activity/sale/{id}`.
 - Opening it is remembered for Recently viewed (`recent_views` entity `sales`).
+
+## Amend order
+
+**Amend order** (an action on the page; `?amend=1` opens it) changes a converted order's lines, quantities, prices and
+terms with a reason, and the **Amendments** tab lists each amendment. See `docs/SALE_AMENDMENTS.md`.
 
 ## Where
 

@@ -5,6 +5,7 @@ import PlannerTabs from "@/components/PlannerTabs";
 import StageBadge from "@/components/StageBadge";
 import { dueState } from "@/lib/statusColors";
 import api from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 import { fmtDate, todayIST } from "@/lib/format";
 import { Check, Calendar, User, Trash2, X, Pencil, FolderKanban, Search, MapPin, CalendarPlus } from "lucide-react";
 import { toast } from "sonner";
@@ -24,6 +25,9 @@ const LINK_MODES = [["customer", "Customer"], ["project", "Project"], ["architec
 const modeFor = (t) => (t.architect_id ? "architect" : t.project_id && !t.customer_id ? "project" : "customer");
 
 export default function Tasks() {
+  // Buttons follow the person's Role (docs/ROLE_ACCESS.md); the server refuses the rest anyway.
+  const { canDo } = useAuth();
+  const canCreate = canDo("tasks", "create"), canEdit = canDo("tasks", "edit"), canDelete = canDo("tasks", "delete");
   const [rows, setRows] = useState([]);
   const [filter, setFilter] = useState("Open"); // Open / Done / All
   const [division, setDivision] = useState("All");
@@ -126,7 +130,7 @@ export default function Tasks() {
       <Topbar
         title="Tasks"
         subtitle={`${counts.open} open · ${counts.overdue} overdue · ${counts.today} due today`}
-        onAdd={() => { setEditing(null); setForm(empty); setLinkMode("customer"); setShow(true); }}
+        onAdd={canCreate ? () => { setEditing(null); setForm(empty); setLinkMode("customer"); setShow(true); } : undefined}
         addLabel="New Task"
       />
       <PlannerTabs />
@@ -191,8 +195,8 @@ export default function Tasks() {
                     <CalendarPlus size={13} />
                   </a>
                 )}
-                <button onClick={() => openEdit(t)} aria-label={`Edit task ${t.title}`} className="p-1.5 rounded-md hover:bg-[var(--surface-2)] text-[var(--ink-2)]" data-testid={`task-edit-${t.id}`}><Pencil size={13} /></button>
-                <button onClick={() => remove(t.id)} aria-label={`Delete task ${t.title}`} className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={13} /></button>
+                {canEdit && <button onClick={() => openEdit(t)} aria-label={`Edit task ${t.title}`} className="p-1.5 rounded-md hover:bg-[var(--surface-2)] text-[var(--ink-2)]" data-testid={`task-edit-${t.id}`}><Pencil size={13} /></button>}
+                {canDelete && <button onClick={() => remove(t.id)} aria-label={`Delete task ${t.title}`} className="p-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)]"><Trash2 size={13} /></button>}
               </div>
             );
           })}
