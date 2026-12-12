@@ -105,6 +105,7 @@ import credit_notes
 import eway_bill
 import payment_split as psplit
 import customer_statement as cstmt
+import payables
 import permissions as perm
 import feature_flags as ff
 import notifications as notif
@@ -15693,6 +15694,97 @@ async def customer_statement(customer_id: str, start: str = "", end: str = "", u
                                    "mode": 1, "utr": 1, "against_invoice_id": 1, "against_sale_id": 1}).to_list(50000)
     out = cstmt.build(cstmt.entries(sales, invoices, notes, pays), start_s, end_s)
     out["customer"] = {k: customer.get(k, "") for k in ("id", "public_id", "name", "code", "phone", "address", "gstin")}
+    out["as_of"] = lc.today_iso()
+    return out
+
+
+# ---------- Creditors (what MADIO owes vendors) ----------
+async def _creditor_rows(user: dict, mask_other: bool, vendor_id: str = "") -> dict:
+    """Purchases MADIO owes on, with their payments (payables.purchases). Vendor names follow the supplier-name rule:
+    without it a vendor is shown by its code."""
+    q = {"vendor_id": vendor_id} if vendor_id else {}
+    pos = await db.purchase_orders.find(tenancy.scope({**q, "status": {"$in": list(payables.PO_COMMITTED)}},
+                                                      "purchase_orders", user),
+                                        {"_id": 0, "id": 1, "po_no": 1, "date": 1, "status": 1, "vendor_id": 1,
+                                         "vendor_name": 1, "division": 1, "grand_total": 1, "cash_part": 1,
+                                         "manufacturer_order_id": 1}).to_list(50000)
+    mos = await db.manufacturer_orders.find(tenancy.scope({**q, "status": {"$in": list(payables.MO_COUNTED)}},
+                                                          "manufacturer_orders", user),
+                                            {"_id": 0, "id": 1, "order_code": 1, "date": 1, "order_date": 1,
+                                             "created_at": 1, "delivered_date": 1, "status": 1, "vendor_id": 1,
+                                             "vendor_name": 1, "division": 1, "final_total": 1, "po_id": 1,
+                                             "payments": 1}).to_list(50000)
+    po_ids = [p["id"] for p in pos if p.get("id")]
+    bills = await db.vendor_bills.find(tenancy.scope({"purchase_order_id": {"$in": po_ids}}, "vendor_bills", user),
+                                       {"_id": 0, "purchase_order_id": 1, "vendor_invoice_no": 1, "date": 1}).to_list(50000)
+    vps = await db.vendor_payments.find(tenancy.scope({"purchase_order_id": {"$in": po_ids}, "status": {"$ne": "Cancelled"}},
+                                                      "vendor_payments", user),
+                                        {"_id": 0, "id": 1, "purchase_order_id": 1, "date": 1, "amount": 1, "mode": 1,
+                                         "kind": 1, "reference_no": 1, "status": 1}).to_list(50000)
+    cash = await db.cashbook_entries.find(tenancy.scope({"purchase_order_id": {"$in": po_ids}, "type": "CASH_OUT",
+                                                        "status": "Approved"}, "cashbook_entries", user),
+                                          {"_id": 0, "id": 1, "purchase_order_id": 1, "type": 1, "status": 1, "amount": 1,
+                                           "date": 1, "created_at": 1, "vendor_payment_id": 1,
+                                           "manufacturer_order_id": 1}).to_list(50000)
+    out = payables.purchases(pos, mos, bills, vps, cash, show_cash_part=_can_see_cost_prices(user),
+                             show_other=not mask_other)
+    vendors = {v["id"]: v for v in await db.vendors.find(tenancy.scope({}, "vendors", user),
+                                                         {"_id": 0, "id": 1, "name": 1, "code": 1,
+                                                          "vendor_type": 1}).to_list(20000) if v.get("id")}
+    names = _can_see_vendor_names(user)
+    for r in out["rows"]:
+        v = vendors.get(r["vendor_id"]) or {}
+        r["vendor_code"] = v.get("code") or ""
+        r["vendor_name"] = (v.get("name") or r["vendor_name"]) if names or v.get("vendor_type") == "Applicator" \
+            else (v.get("code") or "Vendor")
+    return out
+
+
+@api.get("/finance/payables")
+async def creditors_ageing(as_of: str = "", mask_other: bool = True, user: dict = Depends(get_current_user)):
+    """What MADIO owes each vendor, by age (docs/PAYABLES.md): committed purchase orders and vendor orders, less what
+    has been paid on them, aged from the bill. Purchases not billed yet are shown as on order; money paid ahead of a
+    bill is an advance. Gated like a PO's vendor payments (Cashbook view), company-wide. Privacy mode leaves out vendor
+    orders (their direct-settlement leg) and counts them as hidden."""
+    from datetime import date
+    await _require_any_permission(("cashbook",), "view", user, company_wide=True)
+    day = lc.parse_date(_canon_date(as_of, "as_of")) if as_of else date.today()
+    data = await _creditor_rows(user, mask_other)
+    aged = payables.ageing(data["rows"], day)
+    return {"as_of": day.isoformat(), "currency": "INR",
+            "buckets": [{"id": k, "label": l} for k, l in payables.AGEING_BUCKETS],
+            "totals": payables.as_rupees(aged["totals"]),
+            "vendors": [payables.as_rupees(v) for v in aged["vendors"]],
+            "purchases": [payables.as_rupees(p) for p in aged["purchases"]],
+            "hidden": data["hidden"], "privacy": bool(mask_other),
+            "definition": "Issued and received purchase orders, and confirmed vendor orders (one linked to a purchase "
+                          "order is counted once, on the PO), less recorded payments. Aged from the vendor's bill. "
+                          "Invoices loaded without a PO and purchases kept only in Tally are not included."}
+
+
+@api.get("/finance/vendor-statement")
+async def vendor_statement(vendor_id: str, start: str = "", end: str = "", mask_other: bool = True,
+                           user: dict = Depends(get_current_user)):
+    """One vendor's account for a period, as Tally prints a creditor's ledger (docs/PAYABLES.md): opening balance,
+    each billed purchase (a debit: MADIO owes it) and each payment (a credit) with a running balance, then the closing
+    balance. A positive balance is owed to the vendor; a negative one is an advance paid to them."""
+    await _require_any_permission(("cashbook",), "view", user, company_wide=True)
+    vendor = await db.vendors.find_one(tenancy.scope({"id": vendor_id}, "vendors", user),
+                                       {"_id": 0, "id": 1, "name": 1, "code": 1, "gstin": 1, "phone": 1,
+                                        "vendor_type": 1})
+    if not vendor:
+        raise HTTPException(status_code=404, detail="Vendor not found")
+    start_s = _canon_date(start, "start") if start else ""
+    end_s = _canon_date(end, "end") if end else ""
+    if start_s and end_s and start_s > end_s:
+        raise HTTPException(status_code=400, detail="The start date is after the end date.")
+    data = await _creditor_rows(user, mask_other, vendor_id=vendor["id"])
+    out = cstmt.build(payables.statement_entries(data["rows"]), start_s, end_s)
+    if not (_can_see_vendor_names(user) or vendor.get("vendor_type") == "Applicator"):
+        vendor = {**vendor, "name": vendor.get("code") or "Vendor"}
+    out["vendor"] = {k: vendor.get(k, "") for k in ("id", "name", "code", "gstin", "phone")}
+    out["hidden"] = data["hidden"]
+    out["privacy"] = bool(mask_other)
     out["as_of"] = lc.today_iso()
     return out
 

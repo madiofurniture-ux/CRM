@@ -55,6 +55,11 @@ A customer's statement of account (opening balance, orders, invoices, credit
 notes, receipts and refunds with a running balance, closing balance), from
 the **Statement** button on the customer page: `docs/CUSTOMER_STATEMENT.md`.
 
+## Creditors
+
+What MADIO owes each vendor by age (billed, not billed yet, advances) and a
+vendor's statement, on the Outstanding page: `docs/PAYABLES.md`.
+
 ## Wallets and older ledgers
 
 - **Wallets & Cashbooks** (`/cashbook`) are the wallets: bank accounts, site
