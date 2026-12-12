@@ -46,7 +46,8 @@ export default function Invoices() {
   const canDelete = canDo("invoice-gen", "delete");
   const canRecordReceipt = ["sales", "invoice-gen", "cashbook"].some((m) => canDo(m, "create"));
   const [rows, setRows] = useState([]);
-  const [search, setSearch] = useState("");
+  // ?q= pre-fills the search: "Create tax invoice" on a sales order lands here on the invoice it made.
+  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("q") || "");
   const [fStatus, setFStatus] = useState("All");
   const [show, setShow] = useState(false);
   const [editing, setEditing] = useState(null);
