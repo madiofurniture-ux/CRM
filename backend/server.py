@@ -29288,7 +29288,7 @@ async def list_whatsapp_conversations(status: str = "", assigned_to: str = "", d
     roles = await _require_permission("whatsapp", "view", user)
     q: dict = {}
     if waiting:
-        q["awaiting_since"] = {"$nin": ["", None]}
+        q["awaiting_since"] = {"$exists": True, "$nin": ["", None]}
     if tag:
         q["tags"] = tag
     if status:
