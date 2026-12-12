@@ -212,6 +212,12 @@ def test_flow_step_sends_the_template_filled_from_the_record(_env):
         assert [p["text"] for p in tpl["components"][0]["parameters"]] == ["Asha Rao", "MADIO"]
         msg = await server.db.whatsapp_messages.find_one({"template_id": "t1"}, {"_id": 0})
         assert msg["via_flow"] is True and msg["by_user"] == "Flow"
+        await _flow_step({"type": "whatsapp_template", "template_id": "t2", "values": ["{name}"]},
+                         {**LEAD, "whatsapp": "9811100039"})                         # its own WhatsApp number wins
+        assert _env[-1]["json"]["to"] == "919811100039"
+        await _flow_step({"type": "whatsapp_template", "template_id": "t2", "values": ["{name}"]},
+                         {**LEAD, "phone": "501234567", "phone_country_code": "+971"})
+        assert _env[-1]["json"]["to"] == "971501234567"
     asyncio.run(run())
 
 

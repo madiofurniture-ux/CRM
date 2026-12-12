@@ -30386,7 +30386,10 @@ async def _wa_flow_template(step: dict, entity: str, record: dict, stage_label: 
     """A flow's "Send a WhatsApp template" step (flows.py): fills the template's fields from the record's
     {placeholders}, and sends it unless the template is no longer approved, the customer said STOP (Marketing), or
     they are chatting with us right now (a person should answer them, not a scheduled message)."""
-    phone = wab.phone_key(wf.record_phone(record))
+    parts = wac.phone_parts(record)            # the record's own WhatsApp number first, with its country code
+    if not parts["phone"]:
+        parts = {"phone": wf.record_phone(record), "phone_country_code": record.get("phone_country_code") or "+91"}
+    phone = wab.phone_key(parts["phone"], parts["phone_country_code"])
     if not phone:
         return "skipped: no phone on the record"
     tpl = await db.whatsapp_wa_templates.find_one(
