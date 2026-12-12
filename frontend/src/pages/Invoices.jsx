@@ -24,12 +24,19 @@ const COLUMNS = [
   { key: "total", label: "Total", type: "number" },
   { key: "balance", label: "Balance", type: "number" },
 ];
-import { Trash2, Edit2, Printer, X, Plus, IndianRupee, Undo2 } from "lucide-react";
+import { Trash2, Edit2, Printer, X, Plus, IndianRupee, Undo2, Truck } from "lucide-react";
+import EWayBillDialog, { ewayRequirement } from "@/components/EWayBillDialog";
+import { GST_STATES } from "@/lib/gst";
 import ProductPicker, { StockBadge, rateFromMrp } from "@/components/ProductPicker";
 import StaffPicker from "@/components/StaffPicker";
 import { displayPhone, matchesSearch } from "@/lib/phone";
 
-const HSN_OPTIONS = ["9403", "3208", "4418", "9401", "6304", "9405"];
+// Suggestions only: any 4 to 8 digit HSN (goods) or SAC (services, 99…) can be typed.
+const HSN_OPTIONS = [["9403", "Furniture"], ["9401", "Seats, chairs"], ["4418", "Wooden doors, frames"],
+  ["7610", "Aluminium doors, windows"], ["3208", "Paints, varnishes"], ["3209", "Water-based paints, plasters"],
+  ["3214", "Putty, fillers"], ["6304", "Furnishings"], ["9405", "Lamps, lighting"],
+  ["9965", "Freight / transport (service)"], ["9954", "Installation, works contract (service)"]];
+const FREIGHT_LINE = { description: "Freight & loading", hsn: "9965", qty: 1, rate: 0, unit: "pcs", discount_pct: 0, tax_pct: 18 };
 // Furniture/interiors line items are priced per piece, per square foot
 // (laminate, glazing, false ceiling) or per running foot (beading,
 // edge-banding, skirting) — qty*rate math doesn't care which, this is
@@ -56,6 +63,8 @@ export default function Invoices() {
   const [office, setOffice] = useState({ name: "", address: "", gstin: "", invoice_prefix: "INV", home_state: "Telangana" });
   const [payFor, setPayFor] = useState(null);
   const [creditFor, setCreditFor] = useState(null);   // issued invoice getting a credit note
+  const [ewayFor, setEwayFor] = useState(null);       // issued invoice whose e-way bill is open
+  const [eways, setEways] = useState({});             // invoice id -> saved e-way bill (status, number)
   const [stock, setStock] = useState({});   // sku -> live stock for the lines in the open form
 
   const empty = {
@@ -72,6 +81,8 @@ export default function Invoices() {
     const [r, s] = await Promise.all([api.get("/invoices"), api.get("/settings/office")]);
     setRows(r.data);
     setOffice(s.data);
+    api.get("/eway-bills", { skipCache: true })
+      .then(({ data }) => setEways(Object.fromEntries((data || []).map((e) => [e.invoice_id, e])))).catch(() => {});
   };
   useEffect(() => { load(); }, []);
 
@@ -175,6 +186,7 @@ export default function Invoices() {
     return next;
   }) }));
   const addItem = () => setForm((f) => ({ ...f, line_items: [...f.line_items, emptyItem()] }));
+  const addFreight = () => setForm((f) => ({ ...f, line_items: [...f.line_items, { ...FREIGHT_LINE }] }));
   const delItem = (idx) => setForm((f) => ({ ...f, line_items: f.line_items.filter((_, i) => i !== idx) }));
 
   return (
@@ -226,12 +238,21 @@ export default function Invoices() {
                     <td className="px-4 py-3"><StageBadge stage={r.status || "Draft"} />
                       {r.balance > 0 && !["Paid", "Cancelled", "Draft"].includes(r.status) && r.due_date && r.due_date < todayIST() && (
                         <span className="ml-1 due-chip due-chip--overdue" title={`Payment was due ${fmtDate(r.due_date)}`} data-testid={`inv-overdue-${r.id}`}>Overdue</span>)}
+                      {r.source !== "tally" && issued(r) && (eways[r.id]?.status || ewayRequirement(r, office.eway_threshold).required) && (
+                        <div className={`text-[10px] mt-0.5 ${eways[r.id]?.status === "Generated" ? "text-[var(--ink-3)]" : "text-amber-700 font-semibold"}`} data-testid={`inv-eway-${r.id}`}>
+                          {eways[r.id]?.status === "Generated" ? `E-way bill ${eways[r.id].ewb_no}`
+                            : eways[r.id]?.status === "Cancelled" ? "E-way bill cancelled"
+                            : eways[r.id]?.status === "JSON Exported" ? "E-way bill: file downloaded" : "E-way bill needed"}
+                        </div>)}
                       {r.source === "tally" ? <div className="text-[10px] text-[var(--ink-3)] mt-0.5" title="Raised in Tally; refreshed by the Tally connector">from Tally</div>
                         : r.sale_id && <div className="text-[10px] text-[var(--ink-3)] mt-0.5">from sale</div>}</td>
                     <td className="px-2 py-3">
                       <div className="flex items-center gap-1">
                         {canRecordReceipt && r.balance > 0 && r.status !== "Cancelled" && r.source !== "tally" && (
                           <button onClick={() => setPayFor(r)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--ink-2)]" title="Record payment" data-testid={`inv-pay-${r.id}`}><IndianRupee size={13} /></button>
+                        )}
+                        {r.source !== "tally" && issued(r) && (
+                          <button onClick={() => setEwayFor(r)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--ink-2)]" title="E-way bill" data-testid={`inv-eway-btn-${r.id}`}><Truck size={13} /></button>
                         )}
                         <button onClick={() => setPrintRow(r)} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--ink-2)]" title="Print" data-testid={`inv-print-${r.id}`}><Printer size={13} /></button>
                         {r.source !== "tally" && (
@@ -293,7 +314,12 @@ export default function Invoices() {
                 <Fld l="Billing Address" v={form.billing_address} oc={(v) => setForm({ ...form, billing_address: v })} cls="col-span-2 md:col-span-3" />
                 <Fld l="Phone" v={form.phone} oc={(v) => setForm({ ...form, phone: v })} />
                 <Fld l="GSTIN" v={form.gstin} oc={(v) => setForm({ ...form, gstin: v })} />
-                <Fld l="Place of Supply" v={form.place_of_supply} oc={(v) => setForm({ ...form, place_of_supply: v })} />
+                <div>
+                  <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Place of Supply</label>
+                  <input list="gst-states" value={form.place_of_supply ?? ""} onChange={(e) => setForm({ ...form, place_of_supply: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm outline-none focus:border-[var(--brand)]" data-testid="inv-pos" />
+                  <datalist id="gst-states">{GST_STATES.map((st) => <option key={st} value={st} />)}</datalist>
+                </div>
                 <div className="col-span-2 md:col-span-3 text-sm text-[var(--ink-2)] mt-1" data-testid="inv-igst">
                   {isIgst ? `Interstate supply (outside ${homeState}): IGST applies.` : `Within ${homeState}: CGST + SGST apply.`}
                 </div>
@@ -332,9 +358,10 @@ export default function Invoices() {
                             )}
                           </td>
                           <td className="p-1">
-                            <select value={it.hsn} onChange={(e) => setItem(i, "hsn", e.target.value)} className="w-full px-1 py-1.5 rounded border border-[var(--border)] text-xs">
-                              {HSN_OPTIONS.map((h) => <option key={h}>{h}</option>)}
-                            </select>
+                            <input list="hsn-options" value={it.hsn || ""} inputMode="numeric" maxLength={8}
+                              onChange={(e) => setItem(i, "hsn", e.target.value.replace(/[^0-9]/g, ""))}
+                              aria-label={`HSN or SAC for line ${i + 1}`}
+                              className="w-full px-1 py-1.5 rounded border border-[var(--border)] text-xs font-mono" data-testid={`inv-item-hsn-${i}`} />
                           </td>
                           <td className="p-1"><input type="number" value={it.qty} onChange={(e) => setItem(i, "qty", parseFloat(e.target.value) || 0)} className="w-full px-2 py-1.5 rounded border border-[var(--border)] text-sm text-right font-mono" data-testid={`inv-item-qty-${i}`} /></td>
                           <td className="p-1">
@@ -363,7 +390,11 @@ export default function Invoices() {
                   </tbody>
                 </table>
               </div>
-              <button onClick={addItem} className="mt-2 btn-ghost text-xs" data-testid="inv-add-item"><Plus size={13} />Add line</button>
+              <datalist id="hsn-options">{HSN_OPTIONS.map(([h, label]) => <option key={h} value={h}>{label}</option>)}</datalist>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button onClick={addItem} className="btn-ghost text-xs" data-testid="inv-add-item"><Plus size={13} />Add line</button>
+                <button onClick={addFreight} className="btn-ghost text-xs" title="Freight, loading or transport charges, taxed as a service (SAC 9965)" data-testid="inv-add-freight"><Truck size={13} />Add freight / loading</button>
+              </div>
 
               <div className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
@@ -401,6 +432,7 @@ export default function Invoices() {
 
       {printRow && <InvoicePrint invoice={printRow} office={office} onClose={() => setPrintRow(null)} />}
       {payFor && <RecordPayment invoice={payFor} onClose={() => setPayFor(null)} onSaved={() => { setPayFor(null); load(); }} />}
+      {ewayFor && <EWayBillDialog invoice={ewayFor} onClose={() => setEwayFor(null)} onChanged={load} />}
       {creditFor && <CreditNoteDialog invoice={creditFor} office={office} onClose={() => setCreditFor(null)} onChanged={load} />}
     </>
   );
@@ -483,9 +515,10 @@ function InvoicePrint({ invoice, office, onClose, credit = false }) {
         <div className="flex justify-between items-start mb-8 print:mb-6">
           <div>
             <div className="mb-3"><CompanyLogo className="h-12" /></div>
-            <div className="font-heading font-bold text-2xl text-[var(--ink)]">{office.name}</div>
-            <div className="text-sm text-[var(--ink-2)]">{office.address}</div>
-            {office.gstin && <div className="text-xs font-mono text-[var(--ink-3)] mt-1">GSTIN: {office.gstin}</div>}
+            <div className="font-heading font-bold text-2xl text-[var(--ink)]">{office.legal_name || office.name}</div>
+            <div className="text-sm text-[var(--ink-2)]">{[office.address, office.pincode].filter(Boolean).join(" - ")}</div>
+            {(office.phone || office.email) && <div className="text-xs text-[var(--ink-3)]">{[office.phone, office.email].filter(Boolean).join(" · ")}</div>}
+            {office.gstin && <div className="text-xs font-mono text-[var(--ink-3)] mt-1">GSTIN: {office.gstin} · State: {office.home_state}</div>}
           </div>
           <div className="text-right">
             <div className="text-[10px] uppercase tracking-widest text-[var(--ink-3)] font-semibold">{credit ? "Credit Note" : "Tax Invoice"}</div>
@@ -568,10 +601,33 @@ function InvoicePrint({ invoice, office, onClose, credit = false }) {
           </div>
         </div>
 
+        <HsnSummary invoice={invoice} />
         <div className="text-sm text-[var(--ink)] mb-4" data-testid="inv-words"><span className="text-[var(--ink-3)]">Amount in words: </span>{amountInWords(invoice.total)}</div>
         {credit && <div className="text-sm text-[var(--ink)] mb-2"><span className="text-[var(--ink-3)]">Reason: </span>{invoice.reason}</div>}
         <div className="text-xs text-[var(--ink-3)] italic border-t border-[var(--border)] pt-4">
           {invoice.notes}
+        </div>
+        <div className="grid grid-cols-2 gap-8 mt-6 text-xs" data-testid="inv-bank">
+          <div className="flex gap-3">
+            {!credit && office.upi_id && (
+              <div className="w-20 h-20 border border-dashed border-[var(--border)] rounded flex items-center justify-center text-[9px] text-[var(--ink-3)] text-center shrink-0" title="Space for the UPI QR code">UPI QR</div>
+            )}
+            {!credit && (office.bank_account_no || office.upi_id) && (
+              <div className="space-y-0.5 text-[var(--ink-2)]">
+                <div className="text-[10px] uppercase tracking-widest text-[var(--ink-3)] font-semibold">Bank details</div>
+                {office.bank_account_name && <div>{office.bank_account_name}</div>}
+                {office.bank_name && <div>{office.bank_name}{office.bank_branch ? `, ${office.bank_branch}` : ""}</div>}
+                {office.bank_account_no && <div className="font-mono">A/c {office.bank_account_no}</div>}
+                {office.bank_ifsc && <div className="font-mono">IFSC {office.bank_ifsc}</div>}
+                {office.upi_id && <div className="font-mono">UPI {office.upi_id}</div>}
+              </div>
+            )}
+          </div>
+          <div className="text-right">
+            <div className="text-[var(--ink-2)]">For {office.legal_name || office.name}</div>
+            <div className="h-12" />
+            <div className="border-t border-[var(--border)] inline-block pt-1 min-w-[10rem]">{office.signatory || "Authorised signatory"}</div>
+          </div>
         </div>
         <div className="text-[10px] text-[var(--ink-3)] mt-8">This is a computer-generated {credit ? "credit note" : "invoice"}.</div>
       </div>
@@ -580,6 +636,47 @@ function InvoicePrint({ invoice, office, onClose, credit = false }) {
         <button onClick={() => window.print()} className="btn-primary" data-testid="print-btn"><Printer size={14} />Print / Save PDF</button>
       </div>
     </div>
+  );
+}
+
+// HSN / SAC-wise tax summary, as GST invoices print it: taxable value and tax per HSN and rate.
+function HsnSummary({ invoice }) {
+  const groups = {};
+  for (const it of invoice.line_items || []) {
+    const taxable = (it.qty || 0) * (it.rate || 0) * (1 - (it.discount_pct || 0) / 100);
+    const key = `${it.hsn || "—"}|${it.tax_pct || 0}`;
+    const g = groups[key] || (groups[key] = { hsn: it.hsn || "—", rate: it.tax_pct || 0, taxable: 0 });
+    g.taxable += taxable;
+  }
+  const rows = Object.values(groups);
+  if (!rows.length) return null;
+  const th = "py-1.5 text-[10px] uppercase tracking-wider text-[var(--ink-3)] font-semibold";
+  return (
+    <table className="w-full text-xs mb-6 border-t border-b border-[var(--border)]" data-testid="inv-hsn-summary">
+      <thead>
+        <tr className="border-b border-[var(--border-light)]">
+          <th className={`${th} text-left`}>HSN / SAC</th>
+          <th className={`${th} text-right`}>Taxable value</th>
+          {invoice.is_igst ? <th className={`${th} text-right`}>IGST</th>
+            : <><th className={`${th} text-right`}>CGST</th><th className={`${th} text-right`}>SGST</th></>}
+          <th className={`${th} text-right`}>Total tax</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((g) => {
+          const tax = g.taxable * g.rate / 100;
+          return (
+            <tr key={`${g.hsn}-${g.rate}`} className="border-b border-[var(--border-light)] font-mono">
+              <td className="py-1.5">{g.hsn}</td>
+              <td className="py-1.5 text-right">{inrFull(g.taxable)}</td>
+              {invoice.is_igst ? <td className="py-1.5 text-right">{g.rate}% · {inrFull(tax)}</td>
+                : <><td className="py-1.5 text-right">{g.rate / 2}% · {inrFull(tax / 2)}</td><td className="py-1.5 text-right">{g.rate / 2}% · {inrFull(tax / 2)}</td></>}
+              <td className="py-1.5 text-right">{inrFull(tax)}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }
 

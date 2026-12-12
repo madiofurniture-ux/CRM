@@ -102,6 +102,7 @@ import relations as rel
 import activity
 import lifecycle as lc
 import credit_notes
+import eway_bill
 import permissions as perm
 import feature_flags as ff
 import notifications as notif
@@ -12832,6 +12833,228 @@ async def record_expenses(entity: str, record_id: str, mask_other: bool = True, 
 
 
 # ══════════════════════════════════════════════════════════════════
+# E-WAY BILLS (docs/EWAY_BILL.md; rules in eway_bill.py)
+# One e-way bill per issued tax invoice that moves goods worth more than the company's limit (₹50,000). Part A comes
+# from the invoice and the company's Master Data (GSTIN, dispatch place, PIN codes); Part B (transport) is typed in.
+# The CRM checks the data the way the NIC portal does and hands out the portal's bulk-upload JSON; the accounts team
+# uploads it at ewaybillgst.gov.in and types the e-way bill number back. Status: Draft → JSON Exported → Generated →
+# Cancelled. Rides the invoice ("invoice-gen") grant: view to read, edit to change. Invoices from Tally never.
+# ══════════════════════════════════════════════════════════════════
+from typing import Literal as _Literal
+import uuid as _ewb_uuid
+from datetime import datetime as _ewb_dt, timedelta as _ewb_td, timezone as _ewb_tz
+
+_EWAY_PART_A = ("dispatch_place_id", "ship_to", "doc_type", "supply_type", "sub_supply_type")
+_EWAY_PART_B = ("trans_mode", "distance_km", "transporter_name", "transporter_id", "vehicle_no", "vehicle_type",
+                "trans_doc_no", "trans_doc_date")
+
+
+class EwayShipTo(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    name: str = ""
+    address1: str = ""
+    address2: str = ""
+    place: str = ""
+    pincode: str = ""
+    state: str = ""
+
+
+class EwayBillIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    dispatch_place_id: Optional[str] = None
+    ship_to: Optional[EwayShipTo] = None
+    doc_type: Optional[_Literal["Tax Invoice", "Delivery Challan"]] = None
+    supply_type: Optional[_Literal["Outward", "Inward"]] = None
+    sub_supply_type: Optional[_Literal["Supply", "Job Work", "For Own Use", "Sales Return", "Others",
+                                      "Exhibition or Fairs"]] = None
+    trans_mode: Optional[_Literal["Road", "Rail", "Air", "Ship"]] = None
+    distance_km: Optional[float] = None
+    transporter_name: Optional[str] = None
+    transporter_id: Optional[str] = None
+    vehicle_no: Optional[str] = None
+    vehicle_type: Optional[_Literal["Regular", "ODC"]] = None
+    trans_doc_no: Optional[str] = None
+    trans_doc_date: Optional[str] = None
+
+
+class EwayGeneratedIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    ewb_no: str
+    ewb_date: str = ""          # when the portal generated it (ISO); now if blank
+
+
+class EwayCancelIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    reason: str = ""
+
+
+def _eway_draft(inv: dict, office: dict) -> dict:
+    """A new e-way bill: the first dispatch place, the invoice's buyer and state, by road."""
+    places = office.get("dispatch_places") or []
+    return {"invoice_id": inv["id"], "status": "Draft", "dispatch_place_id": places[0]["id"] if places else "",
+            "ship_to": {"name": "", "address1": "", "address2": "", "place": "", "pincode": "",
+                        "state": eway_bill.state_name(inv.get("place_of_supply")) or ""},
+            "doc_type": "Tax Invoice", "supply_type": "Outward", "sub_supply_type": "Supply", "trans_mode": "Road",
+            "distance_km": 0, "transporter_name": "", "transporter_id": "", "vehicle_no": "", "vehicle_type": "Regular",
+            "trans_doc_no": "", "trans_doc_date": "", "ewb_no": "", "ewb_date": "", "valid_until": "", "log": []}
+
+
+async def _eway_context(invoice_id: str, user: dict, action: str) -> tuple[dict, dict, dict, bool]:
+    inv = await _invoice_for_credit(invoice_id, user, action)
+    if inv.get("source") == "tally":
+        raise HTTPException(status_code=400, detail="This invoice comes from Tally; make its e-way bill in Tally.")
+    office = await _get_settings(user)
+    saved = await db.eway_bills.find_one(tenancy.scope({"invoice_id": invoice_id}, "eway_bills", user), {"_id": 0})
+    return inv, office, saved or _eway_draft(inv, office), saved is not None
+
+
+def _eway_view(inv: dict, office: dict, ewb: dict) -> dict:
+    payload, errors = eway_bill.build(inv, office, ewb)
+    req = eway_bill.requirement(inv, office.get("eway_threshold"))
+    return {"eway_bill": ewb, "requirement": req, "errors": errors, "json": payload,
+            "places": office.get("dispatch_places") or [],
+            "invoice": {k: inv.get(k) for k in ("id", "invoice_no", "date", "customer", "gstin", "billing_address",
+                                                "place_of_supply", "is_igst", "subtotal", "cgst", "sgst", "igst",
+                                                "round_off", "total", "status", "division", "line_items")},
+            "company": {k: office.get(k) for k in ("name", "legal_name", "gstin", "home_state")},
+            "states": list(eway_bill.GST_STATES)}
+
+
+async def _eway_save(ewb: dict, user: dict, event: str, detail: str = "") -> dict:
+    ewb["log"] = (ewb.get("log") or [])[-49:] + [{"at": now_iso(), "by": user.get("name") or user.get("username", ""),
+                                                  "event": event, "detail": detail}]
+    ewb["updated_at"] = now_iso()
+    ewb.setdefault("id", str(_ewb_uuid.uuid4()))
+    ewb.setdefault("created_at", ewb["updated_at"])
+    await db.eway_bills.update_one(tenancy.scope({"invoice_id": ewb["invoice_id"]}, "eway_bills", user),
+                                   {"$set": tenancy.stamp(dict(ewb), "eway_bills", user)}, upsert=True)
+    return ewb
+
+
+@api.get("/eway-bills")
+async def list_eway_bills(user: dict = Depends(get_current_user)):
+    """Every saved e-way bill with its invoice number, for the e-way bill column on Tax Invoices."""
+    await _require_permission("invoice-gen", "view", user)
+    rows = await db.eway_bills.find(tenancy.scope({}, "eway_bills", user),
+                                    {"_id": 0, "invoice_id": 1, "status": 1, "ewb_no": 1, "valid_until": 1}).to_list(5000)
+    return rows
+
+
+@api.get("/invoices/{invoice_id}/eway-bill")
+async def get_eway_bill(invoice_id: str, user: dict = Depends(get_current_user)):
+    inv, office, ewb, _ = await _eway_context(invoice_id, user, "view")
+    return _eway_view(inv, office, ewb)
+
+
+@api.put("/invoices/{invoice_id}/eway-bill")
+async def save_eway_bill(invoice_id: str, payload: EwayBillIn, user: dict = Depends(get_current_user)):
+    """Saves Part A choices and Part B. After the bill is generated only Part B (a vehicle change) can be saved, as on
+    the portal; a cancelled bill can't change."""
+    inv, office, ewb, _ = await _eway_context(invoice_id, user, "edit")
+    changes = payload.model_dump(exclude_unset=True, exclude_none=True)
+    if ewb.get("status") == "Cancelled":
+        raise HTTPException(status_code=409, detail="This e-way bill was cancelled, so it can't change.")
+    if ewb.get("status") == "Generated" and any(k in changes for k in _EWAY_PART_A):
+        raise HTTPException(status_code=409, detail=(
+            "This e-way bill has been generated, so only the transport (Part B) can change. Update the vehicle on "
+            "the portal too."))
+    if "dispatch_place_id" in changes and changes["dispatch_place_id"] not in \
+            {p.get("id") for p in office.get("dispatch_places") or []}:
+        raise HTTPException(status_code=422, detail="Choose one of the dispatch places set in Master Data.")
+    if "ship_to" in changes:
+        ship = changes["ship_to"]
+        ship["pincode"] = eway_bill.clean_pin(ship.get("pincode"))
+        if ship.get("state") and not eway_bill.state_code(ship["state"]):
+            raise HTTPException(status_code=422, detail=f"{ship['state']} isn't an Indian state or union territory.")
+        ship["state"] = eway_bill.state_name(ship.get("state")) if ship.get("state") else ""
+    if "vehicle_no" in changes:
+        changes["vehicle_no"] = eway_bill.clean_vehicle(changes["vehicle_no"])
+    if "transporter_id" in changes:
+        changes["transporter_id"] = eway_bill.clean_gstin(changes["transporter_id"])
+    if "distance_km" in changes:
+        changes["distance_km"] = max(0, min(eway_bill.MAX_DISTANCE_KM, int(round(changes["distance_km"]))))
+    vehicle_before = ewb.get("vehicle_no", "")
+    ewb.update(changes)
+    if ewb.get("status") == "Generated" and ewb.get("ewb_date"):
+        ewb["valid_until"] = _eway_valid_until(ewb)
+    event = "vehicle_changed" if ewb.get("status") == "Generated" and ewb.get("vehicle_no") != vehicle_before else "saved"
+    await _eway_save(ewb, user, event, ewb.get("vehicle_no", "") if event == "vehicle_changed" else "")
+    return _eway_view(inv, office, ewb)
+
+
+@api.post("/invoices/{invoice_id}/eway-bill/export")
+async def export_eway_bill_json(invoice_id: str, user: dict = Depends(get_current_user)):
+    """The NIC bulk-upload file. Refused with the list of problems while any check fails, so a file that reaches the
+    portal has what it asks for."""
+    inv, office, ewb, _ = await _eway_context(invoice_id, user, "edit")
+    if ewb.get("status") == "Cancelled":
+        raise HTTPException(status_code=409, detail="This e-way bill was cancelled.")
+    payload, errors = eway_bill.build(inv, office, ewb)
+    if errors:
+        raise HTTPException(status_code=422, detail={"message": "Fix these before downloading the file.",
+                                                     "errors": errors})
+    if ewb.get("status") == "Draft":
+        ewb["status"] = "JSON Exported"
+    ewb["exported_at"] = now_iso()
+    await _eway_save(ewb, user, "json_exported")
+    await _audit("eway_json_exported", user, f"{inv.get('invoice_no', '')}")
+    name = re.sub(r"[^A-Za-z0-9-]+", "-", str(inv.get("invoice_no") or "invoice")).strip("-")
+    return JSONResponse(payload, headers={"Content-Disposition": f'attachment; filename="EWB-{name}.json"'})
+
+
+def _eway_valid_until(ewb: dict) -> str:
+    try:
+        at = _ewb_dt.fromisoformat(str(ewb.get("ewb_date")).replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=_ewb_tz(_ewb_td(hours=5, minutes=30)))
+    at = at.astimezone(_ewb_tz(_ewb_td(hours=5, minutes=30)))
+    vtype = eway_bill.VEHICLE_TYPES.get(ewb.get("vehicle_type") or "Regular", "R")
+    return eway_bill.valid_until(at, ewb.get("distance_km"), vtype).isoformat()
+
+
+@api.post("/invoices/{invoice_id}/eway-bill/generated")
+async def mark_eway_bill_generated(invoice_id: str, payload: EwayGeneratedIn, user: dict = Depends(get_current_user)):
+    """The number the portal gave. Validity follows the distance and vehicle (1 day per 200 km, ODC per 20 km)."""
+    inv, office, ewb, _ = await _eway_context(invoice_id, user, "edit")
+    if ewb.get("status") == "Cancelled":
+        raise HTTPException(status_code=409, detail="This e-way bill was cancelled. Cancel stays final on the portal too.")
+    no = re.sub(r"\s+", "", payload.ewb_no)
+    if not eway_bill.EWB_NO_RE.match(no):
+        raise HTTPException(status_code=422, detail="An e-way bill number is 12 digits.")
+    clash = await db.eway_bills.find_one(tenancy.scope({"ewb_no": no, "invoice_id": {"$ne": invoice_id}},
+                                                       "eway_bills", user), {"_id": 0, "invoice_id": 1})
+    if clash:
+        raise HTTPException(status_code=409, detail=f"E-way bill {no} is already recorded on another invoice.")
+    ewb["ewb_no"] = no
+    ewb["ewb_date"] = payload.ewb_date or now_iso()
+    if not _eway_valid_until(ewb):
+        raise HTTPException(status_code=422, detail="Give the generated date and time as shown on the portal.")
+    ewb["valid_until"] = _eway_valid_until(ewb)
+    ewb["status"] = "Generated"
+    await _eway_save(ewb, user, "generated", no)
+    await _audit("eway_generated", user, f"{inv.get('invoice_no', '')} → {no}")
+    return _eway_view(inv, office, ewb)
+
+
+@api.post("/invoices/{invoice_id}/eway-bill/cancel")
+async def cancel_eway_bill(invoice_id: str, payload: EwayCancelIn, user: dict = Depends(get_current_user)):
+    """Records a cancellation done on the portal (allowed there within 24 hours of generation)."""
+    inv, office, ewb, existed = await _eway_context(invoice_id, user, "edit")
+    if not existed or ewb.get("status") == "Cancelled":
+        raise HTTPException(status_code=409, detail="There is no live e-way bill to cancel.")
+    reason = (payload.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=422, detail="Say why it was cancelled.")
+    ewb["status"] = "Cancelled"
+    ewb["cancel_reason"] = reason[:200]
+    await _eway_save(ewb, user, "cancelled", reason[:200])
+    await _audit("eway_cancelled", user, f"{inv.get('invoice_no', '')}: {reason[:200]}")
+    return _eway_view(inv, office, ewb)
+
+
+# ══════════════════════════════════════════════════════════════════
 # MONEY REQUESTS — expense claims and advances, approved and paid out of a
 # Cashbook wallet. Pure flow logic lives in expenses.py; see its docstring.
 # Visibility: finance (cashbook:approve) and admins see every request; anyone
@@ -15773,11 +15996,59 @@ async def get_office_settings(user: dict = Depends(get_current_user)):
     return await _get_settings(user)
 
 
+_IFSC_RE = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$")
+_UPI_RE = re.compile(r"^[A-Za-z0-9._-]{2,256}@[A-Za-z][A-Za-z0-9.-]{1,63}$")
+
+
+def _clean_office(data: dict, sent: set) -> dict:
+    """Company & GST details are printed on tax invoices and go into e-way bills, so each is checked the way the GST
+    portal would check it (docs/EWAY_BILL.md "Company & GST"). Only what this save sends is checked, so a value saved
+    before these checks existed doesn't block an unrelated change (the attendance geofence, say)."""
+    if not sent & {"home_state", "gstin", "pincode", "bank_ifsc", "upi_id", "bank_account_no", "dispatch_places",
+                   "eway_threshold"}:
+        return data
+    home = eway_bill.state_name(data.get("home_state"))
+    if not home:
+        raise HTTPException(status_code=422, detail=f"{data.get('home_state') or 'The GST state'} isn't an Indian state or union territory.")
+    data["home_state"] = home
+    data["gstin"] = eway_bill.clean_gstin(data.get("gstin"))
+    if data["gstin"] and sent & {"gstin", "home_state"}:
+        if (problem := eway_bill.gstin_problem(data["gstin"], "Company GSTIN")):
+            raise HTTPException(status_code=422, detail=problem)
+        if int(data["gstin"][:2]) != eway_bill.state_code(home):
+            raise HTTPException(status_code=422, detail=(
+                f"Company GSTIN {data['gstin']} is registered in {eway_bill.state_name(int(data['gstin'][:2]))}, "
+                f"not {home}. Set the GST state to match."))
+    data["pincode"] = eway_bill.clean_pin(data.get("pincode"))
+    if data["pincode"] and "pincode" in sent and (problem := eway_bill.pin_problem(data["pincode"], "Office PIN code")):
+        raise HTTPException(status_code=422, detail=problem)
+    data["bank_ifsc"] = re.sub(r"\s+", "", str(data.get("bank_ifsc") or "")).upper()
+    if data["bank_ifsc"] and "bank_ifsc" in sent and not _IFSC_RE.match(data["bank_ifsc"]):
+        raise HTTPException(status_code=422, detail=f"IFSC {data['bank_ifsc']} must be 11 characters: 4 letters, 0, then 6 letters or digits.")
+    data["upi_id"] = str(data.get("upi_id") or "").strip()
+    if data["upi_id"] and "upi_id" in sent and not _UPI_RE.match(data["upi_id"]):
+        raise HTTPException(status_code=422, detail=f"UPI ID {data['upi_id']} should look like name@bank.")
+    data["bank_account_no"] = re.sub(r"\s+", "", str(data.get("bank_account_no") or ""))
+    if data["bank_account_no"] and "bank_account_no" in sent and not re.fullmatch(r"[0-9A-Za-z]{6,20}", data["bank_account_no"]):
+        raise HTTPException(status_code=422, detail="Bank account number should be 6 to 20 letters or digits.")
+    if "dispatch_places" in sent:
+        try:
+            data["dispatch_places"] = eway_bill.clean_dispatch_places(data.get("dispatch_places"))
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+    if not lc.money(data.get("eway_threshold")) > 0:
+        data["eway_threshold"] = 50000.0
+    return data
+
+
 @api.put("/settings/office")
 async def update_office_settings(payload: OfficeSettings, user: dict = Depends(require_admin)):
+    """Saves only the fields sent: a screen that edits the Company & GST details leaves the attendance geofence
+    (lat / lng / radius) as it is, and the other way round."""
     if not tenancy.tenant_of(user):
         raise HTTPException(status_code=403, detail="No company on this account")
-    data = payload.model_dump()
+    sent = payload.model_dump(exclude_unset=True)
+    data = _clean_office({**(await _get_settings(user)), **sent}, set(sent))
     await db.settings.update_one(tenancy.scope({"key": "office"}, "settings", user),
                                  {"$set": tenancy.stamp({"key": "office", **data}, "settings", user)},
                                  upsert=True)
