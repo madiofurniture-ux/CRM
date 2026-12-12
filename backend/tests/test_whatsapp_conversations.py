@@ -392,7 +392,7 @@ def test_conversation_actions_stay_inside_the_tenant_and_the_role():
             assert e.value.status_code == 404
         # whatsapp alone is not enough: making a lead or a task needs that module's own create grant
         await server.db.roles.insert_one({"id": "r2", "tenant_id": "acme", "permissions": [
-            {"module": "whatsapp", "view": True, "create": True, "edit": True}]})
+            {"module": "whatsapp", "view": True, "create": True, "edit": True, "scope": "all"}]})
         inbox_only = {"id": "u8", "tenant_id": "acme", "name": "Inbox Only", "role": "user", "role_id": "r2"}
         for call in (server.whatsapp_conversation_to_lead(conv["id"], WhatsAppConvertToLead(), user=inbox_only),
                      server.whatsapp_conversation_task(conv["id"], WhatsAppTaskCreate(title="x"), user=inbox_only)):

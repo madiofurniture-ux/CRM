@@ -14,7 +14,7 @@ import { toast } from "sonner";
 import { displayPhone, matchesSearch } from "@/lib/phone";
 import {
   Send, Link2, Unlink, Search, X, ExternalLink, ChevronLeft, UserPlus, ListTodo, Paperclip, FileText, Mic, Download,
-  MessageSquareText, Clock, BellOff, Bell, Tag, Megaphone,
+  MessageSquareText, Clock, BellOff, Bell, Tag, Megaphone, Zap, Hourglass,
 } from "lucide-react";
 
 const POLL_MS = 15000;
@@ -25,6 +25,8 @@ const mediaPath = (m) => `/whatsapp/messages/${m.id}/media`;
 const baseType = (m) => String(m.media_mime_type || "").split(";")[0].trim().toLowerCase();
 
 const STATUSES = ["open", "pending", "resolved"];
+/** How long a customer has waited for our reply: 4m, 2h 10m, 3d. */
+const waitLabel = (m) => (m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ""}` : `${Math.floor(m / 1440)}d`);
 const STATUS_TONE = {
   open: "bg-[var(--brand-soft)] text-[var(--brand)]",
   pending: "bg-amber-50 text-amber-700",
@@ -51,7 +53,7 @@ function linkLabel(c) {
 }
 
 export default function WhatsAppInbox() {
-  const { canDo } = useAuth();
+  const { canDo, user } = useAuth();
   const { divisions } = useTenantConfig();
   const canEdit = canDo("whatsapp", "edit");
   const canReply = canDo("whatsapp", "create");
@@ -66,6 +68,8 @@ export default function WhatsAppInbox() {
   const [fDivision, setFDivision] = useState("");
   const [fAssignee, setFAssignee] = useState("");
   const [fTag, setFTag] = useState("");
+  const [fWaiting, setFWaiting] = useState(false);
+  const [quick, setQuick] = useState(null);   // null = closed; [] / rows = the saved replies for this chat
   const [activeId, setActiveId] = useState(null);
   const [detail, setDetail] = useState(null); // { conversation, messages }
   const [text, setText] = useState("");
@@ -82,6 +86,7 @@ export default function WhatsAppInbox() {
     if (fDivision) params.division = fDivision;
     if (fAssignee) params.assigned_to = fAssignee;
     if (fTag) params.tag = fTag;
+    if (fWaiting) params.waiting = "1";
     if (search) params.search = search;
     try {
       const { data } = await api.get("/whatsapp/conversations", { params, skipCache: true });
@@ -108,7 +113,7 @@ export default function WhatsAppInbox() {
     const t = setInterval(loadRows, POLL_MS);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fStatus, fDivision, fAssignee, fTag, search]);
+  }, [fStatus, fDivision, fAssignee, fTag, fWaiting, search]);
 
   useEffect(() => {
     if (!activeId) { setDetail(null); return; }
@@ -123,7 +128,17 @@ export default function WhatsAppInbox() {
   const assignees = useMemo(() => [...new Set(rows.map((r) => r.assigned_to).filter(Boolean))].sort(), [rows]);
   const tagsSeen = useMemo(() => [...new Set([...rows.flatMap((r) => r.tags || []), fTag].filter(Boolean))].sort(), [rows, fTag]);
 
-  const openConversation = (id) => { setActiveId(id); setPanel(null); setAttachment(null); setText(""); };
+  const openConversation = (id) => { setActiveId(id); setPanel(null); setAttachment(null); setText(""); setQuick(null); };
+  const toggleQuick = async () => {
+    if (quick) { setQuick(null); return; }
+    try {
+      const { data } = await api.get(`/whatsapp/conversations/${activeId}/quick-replies`, { skipCache: true });
+      setQuick(data?.rows || []);
+    } catch (e) {
+      toast.error(formatApiError(e.response?.data?.detail) || "Could not load saved replies");
+    }
+  };
+  const myName = user?.name || "";
   const togglePanel = (name) => setPanel((p) => (p === name ? null : name));
   const applyConversation = (updated) => {
     setDetail((d) => (d ? { ...d, conversation: updated } : d));
@@ -219,6 +234,15 @@ export default function WhatsAppInbox() {
                 {divisions.map((d) => <option key={d.id} value={d.slug}>{d.slug}</option>)}
               </select>
             </div>
+            <div className="flex gap-1.5">
+              <button type="button" onClick={() => setFAssignee(fAssignee === myName ? "" : myName)} aria-pressed={fAssignee === myName}
+                className={`flex-1 px-1.5 py-1 text-xs rounded-md border ${fAssignee === myName ? "bg-[var(--brand)] text-white border-transparent" : "border-[var(--border)] bg-white"}`}
+                data-testid="whatsapp-filter-mine">Mine</button>
+              <button type="button" onClick={() => setFWaiting((v) => !v)} aria-pressed={fWaiting}
+                title="Chats where the customer is waiting for a reply from us"
+                className={`flex-1 px-1.5 py-1 text-xs rounded-md border ${fWaiting ? "bg-[var(--brand)] text-white border-transparent" : "border-[var(--border)] bg-white"}`}
+                data-testid="whatsapp-filter-waiting">Waiting on us</button>
+            </div>
             {assignees.length > 0 && (
               <select value={fAssignee} onChange={(e) => setFAssignee(e.target.value)} aria-label="Filter by assignee"
                 className="w-full px-1.5 py-1 text-xs border border-[var(--border)] rounded-md bg-white" data-testid="whatsapp-filter-assignee">
@@ -261,6 +285,12 @@ export default function WhatsAppInbox() {
                     {r.division && <span className="text-[10px] text-[var(--ink-3)]">{r.division}</span>}
                     {r.assigned_to && <span className="text-[10px] text-[var(--ink-3)] truncate">· {r.assigned_to}</span>}
                     {r.window_open && <span className="text-[10px] text-[var(--color-success,#0a8a4a)]" title="They wrote in the last 24 hours: a free reply can go">● live</span>}
+                    {r.waiting_minutes != null && (
+                      <span className={`ml-auto inline-flex items-center gap-0.5 text-[10px] font-medium ${r.overdue ? "text-[var(--color-danger,#c0262d)]" : "text-amber-700"}`}
+                        title={r.overdue ? "Waiting for our reply longer than the reply target" : "Waiting for our reply"} data-testid={`whatsapp-waiting-${r.id}`}>
+                        <Hourglass size={10} />{waitLabel(r.waiting_minutes)}
+                      </span>
+                    )}
                   </div>
                   {r.tags?.length > 0 && (
                     <div className="flex flex-wrap gap-1 mt-1">
@@ -431,7 +461,28 @@ export default function WhatsAppInbox() {
                           aria-label="Remove the file" data-testid="whatsapp-attachment-remove"><X size={12} /></button>
                       </div>
                     )}
+                    {quick && (
+                      <div className="mb-2 max-h-48 overflow-y-auto rounded-md border border-[var(--border)] bg-white" data-testid="whatsapp-quick-list">
+                        {quick.length === 0 && (
+                          <div className="px-3 py-2 text-xs text-[var(--ink-3)]">
+                            No saved replies yet. An administrator adds them under WhatsApp Campaigns → Team inbox.
+                          </div>
+                        )}
+                        {quick.map((q) => (
+                          <button key={q.id} type="button" onClick={() => { setText(q.filled); setQuick(null); }}
+                            className="w-full text-left px-3 py-1.5 border-b border-[var(--border-light)] hover:bg-[var(--surface-2)]">
+                            <div className="text-xs font-semibold text-[var(--ink)]">{q.title}</div>
+                            <div className="text-xs text-[var(--ink-3)] truncate">{q.filled}</div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     <div className="flex gap-2">
+                      <button type="button" onClick={toggleQuick} disabled={sending}
+                        className={`px-2.5 rounded-lg border border-[var(--border)] text-[var(--ink-2)] hover:bg-[var(--surface-2)] disabled:opacity-60 ${quick ? "bg-[var(--surface-2)]" : ""}`}
+                        aria-label="Saved replies" title="Saved replies" data-testid="whatsapp-quick">
+                        <Zap size={15} />
+                      </button>
                       <input ref={fileRef} type="file" accept={SEND_ACCEPT} onChange={pickFile} className="hidden" data-testid="whatsapp-file-input" />
                       <button onClick={() => fileRef.current?.click()} disabled={sending}
                         className="px-2.5 rounded-lg border border-[var(--border)] text-[var(--ink-2)] hover:bg-[var(--surface-2)] disabled:opacity-60"
