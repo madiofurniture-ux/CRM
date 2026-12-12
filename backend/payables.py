@@ -131,7 +131,7 @@ def purchases(pos: Iterable[dict], mos: Iterable[dict], bills: Iterable[dict], v
         start = _day(po_bills[0].get("date")) if po_bills else _day(po.get("date"))
         rows.append({"kind": "po", "id": po["id"], "ref": po.get("po_no") or "", "vendor_id": po.get("vendor_id") or "",
                      "vendor_name": po.get("vendor_name") or "", "division": po.get("division") or "",
-                     "date": start, "billed": billed, "bill_nos": bill_nos,
+                     "date": start, "ordered": _day(po.get("date")) or start, "billed": billed, "bill_nos": bill_nos,
                      "linked_order": (linked or {}).get("order_code") or "",
                      "value": paise(po.get("grand_total")) + paise(po.get("cash_part")), "payments": pays})
     for mo in mos:
@@ -141,11 +141,12 @@ def purchases(pos: Iterable[dict], mos: Iterable[dict], bills: Iterable[dict], v
             hidden += 1
             continue
         billed = mo.get("status") in MO_BILLED
-        start = _day((mo.get("delivered_date") if billed else "") or mo.get("date") or mo.get("order_date")
-                     or mo.get("created_at"))
+        ordered = _day(mo.get("date") or mo.get("order_date") or mo.get("created_at"))
+        start = _day(mo.get("delivered_date") if billed else "") or ordered
         rows.append({"kind": "vendor_order", "id": mo["id"], "ref": mo.get("order_code") or "",
                      "vendor_id": mo.get("vendor_id") or "", "vendor_name": mo.get("vendor_name") or "",
-                     "division": mo.get("division") or "", "date": start, "billed": billed, "bill_nos": [],
+                     "division": mo.get("division") or "", "date": start, "ordered": ordered or start,
+                     "billed": billed, "bill_nos": [],
                      "linked_order": "", "value": paise(mo.get("final_total")),
                      "payments": _mo_payment_lines(mo, show_other)})
     for r in rows:
@@ -154,15 +155,30 @@ def purchases(pos: Iterable[dict], mos: Iterable[dict], bills: Iterable[dict], v
     return {"rows": rows, "hidden": hidden}
 
 
+def as_at(row: dict, as_of: date) -> Optional[dict]:
+    """The purchase as it stood at the end of `as_of`: None if it was ordered later; payments after that day left
+    out; billed only if its bill date is on or before that day."""
+    day = as_of.isoformat()
+    if (row.get("ordered") or row.get("date") or "") > day:
+        return None
+    pays = [p for p in row["payments"] if (p.get("date") or "") <= day]
+    paid = sum(p["amount"] for p in pays)
+    return {**row, "payments": pays, "paid": paid, "balance": row["value"] - paid,
+            "billed": bool(row["billed"] and (row.get("date") or "") <= day)}
+
+
 def ageing(rows: Iterable[dict], as_of: date) -> dict:
-    """Creditors by vendor, in paise. A billed purchase's balance goes into its age bucket (an overpaid one is an
-    advance); an unbilled purchase's unpaid part is on order, and what is paid on it is an advance."""
+    """Creditors by vendor at the end of `as_of`, in paise. A billed purchase's balance goes into its age bucket (an
+    overpaid one is an advance); an unbilled purchase's unpaid part is on order, and what is paid on it is an advance.
+    Purchases ordered and payments made after `as_of` are left out, and a bill dated after it isn't a bill yet."""
     keys = [k for k, _ in AGEING_BUCKETS]
     blank = lambda: {**{k: 0 for k in keys}, "owed": 0, "on_order": 0, "advance": 0, "net": 0, "purchases": 0}  # noqa: E731
     totals = blank()
     vendors: dict = {}
     items = []
-    for r in rows:
+    for r in (as_at(x, as_of) for x in rows):
+        if r is None:
+            continue
         v = vendors.setdefault(r["vendor_id"] or r["vendor_name"], {"vendor_id": r["vendor_id"],
                                                                     "vendor_name": r["vendor_name"], **blank()})
         if not r["value"] and not r["paid"]:
@@ -187,7 +203,7 @@ def ageing(rows: Iterable[dict], as_of: date) -> dict:
             t["purchases"] += 1
         if r["balance"] != 0:
             items.append({**{k: r[k] for k in ("kind", "id", "ref", "vendor_id", "vendor_name", "division", "date",
-                                                "billed", "bill_nos", "linked_order")},
+                                                "ordered", "billed", "bill_nos", "linked_order")},
                           "value": r["value"], "paid": r["paid"], "balance": r["balance"], "days": days,
                           "bucket": bucket(days) if days is not None and r["balance"] > 0 else ""})
     for t in list(vendors.values()) + [totals]:

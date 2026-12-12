@@ -122,6 +122,16 @@ def test_ageing_buckets_on_order_and_advances():
     assert aged["purchases"][0]["ref"] == "PO-001"          # oldest first
 
 
+def test_ageing_as_of_an_earlier_day_leaves_out_later_purchases_and_payments():
+    rows = pay.purchases(POS, MOS, BILLS, VPS, CASH)["rows"]
+    t = pay.ageing(rows, date(2026, 4, 22))["totals"]
+    # Only PO1 existed: billed Apr 5 (17 days), VP1 paid Apr 20; CE1 (Apr 25) and everything ordered later are out.
+    assert t["d0_30"] == 6000000 and t["owed"] == 6000000 and t["on_order"] == 0 and t["purchases"] == 1
+    # On Apr 3 PO1 was ordered but its bill (Apr 5) hadn't come: all of it is on order, nothing owed yet.
+    t = pay.ageing(rows, date(2026, 4, 3))["totals"]
+    assert t["owed"] == 0 and t["on_order"] == 12000000 and t["advance"] == 0
+
+
 def test_privacy_and_cash_part_hide_rows_and_count_them():
     out = pay.purchases(POS, MOS, BILLS, VPS, CASH, show_other=False)
     assert {r["id"] for r in out["rows"]} == {"PO1", "PO2"} and out["hidden"] == 2   # MO1 and PO4 (linked to MO2)
@@ -147,7 +157,8 @@ async def _seed():
     await server.db.roles.insert_many([{"id": f"role-{k}", "tenant_id": "madio", "name": k, "permissions": v}
                                        for k, v in ROLES.items()])
     for v in ({"id": "V1", "name": "Sri Timber", "code": "VEN-001", "gstin": "", "vendor_type": "Supplier"},
-              {"id": "V2", "name": "Glassworks", "code": "VEN-002", "vendor_type": "Manufacturer"}):
+              {"id": "V2", "name": "Glassworks", "code": "VEN-002", "gstin": "36AAAAA0000A1Z5", "phone": "9",
+               "vendor_type": "Manufacturer"}):
         await server.db.vendors.insert_one(tenancy.stamp(dict(v), "vendors", ADMIN))
     for coll, docs in (("purchase_orders", POS), ("manufacturer_orders", MOS), ("vendor_bills", BILLS),
                        ("vendor_payments", VPS), ("cashbook_entries", CASH)):
@@ -203,4 +214,5 @@ def test_vendor_statement_route():
         assert e.value.status_code == 403
         out = await statement_route(vendor_id="V2", mask_other=False, user=ACCOUNTS)
         assert out["vendor"]["name"] == "VEN-002" and out["closing"] == "43000.00"
+        assert out["vendor"]["gstin"] == "" and out["vendor"]["phone"] == ""
     run(go())

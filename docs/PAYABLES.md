@@ -18,7 +18,7 @@ For each vendor:
 | Not billed | What is still to pay on purchases whose goods aren't in yet (on order, not owed yet). |
 | Advances | Money paid on purchases not billed yet, plus anything paid over a bill. |
 
-**As of** moves the ageing date. The totals row adds every vendor. All sums
+**As of** shows the balances as they stood at the end of that day: purchases ordered and payments made later are left out, and a bill dated later isn't counted as billed yet. The totals row adds every vendor. All sums
 are in whole paise, so the buckets add up exactly to the total.
 
 ## Vendor statement
@@ -51,7 +51,8 @@ creditor.
   recording a vendor payment), because it totals the company's purchases.
   For anyone else the section doesn't show.
 - **Vendor names** follow the supplier-name rule: without "See supplier
-  names" a vendor is shown by its code.
+  names" a vendor is shown by its code, and the statement leaves out its
+  GSTIN and phone.
 - **Privacy mode** (on by default) leaves out vendor orders and POs linked to
   one, because their payments include the direct-settlement leg; the screen
   says how many purchases are left out. Unlock privacy mode to include them.

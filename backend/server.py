@@ -15781,7 +15781,8 @@ async def vendor_statement(vendor_id: str, start: str = "", end: str = "", mask_
     data = await _creditor_rows(user, mask_other, vendor_id=vendor["id"])
     out = cstmt.build(payables.statement_entries(data["rows"]), start_s, end_s)
     if not (_can_see_vendor_names(user) or vendor.get("vendor_type") == "Applicator"):
-        vendor = {**vendor, "name": vendor.get("code") or "Vendor"}
+        # The GSTIN and phone name the supplier just as well (redact_vendor).
+        vendor = {**vendor, "name": vendor.get("code") or "Vendor", "gstin": "", "phone": ""}
     out["vendor"] = {k: vendor.get(k, "") for k in ("id", "name", "code", "gstin", "phone")}
     out["hidden"] = data["hidden"]
     out["privacy"] = bool(mask_other)
