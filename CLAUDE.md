@@ -75,8 +75,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   every new chat, the `#lead` tag, or a staff member's shared contact card (forwarded messages lose the number) makes a
   source-WhatsApp lead, deduped against open leads by phone, logged on the lead.
   Team inbox (`docs/WHATSAPP.md` "Team inbox", `backend/wa_inbox.py`): the whatsapp grant's scope applies to a chat's
-  `assigned_to` (`_wa_visible`; own = mine only); new chats handed out by lead owner then in turn by division (settings
+  `assigned_to` (`_wa_scoped`; own = mine only); new chats handed out by lead owner then in turn by division (settings
   `whatsapp_routing`); saved replies (`whatsapp_quick_replies`); "waiting on us" timer (`awaiting_since`).
+  Consent and follow-ups (`docs/WHATSAPP.md` "Consent", "Follow-ups"): `whatsapp_consents` (START adds, STOP removes;
+  optional `whatsapp_consent.marketing_needs_optin`), every Marketing send goes through `_wa_marketing_block`; the Flows
+  step `whatsapp_template` (`_wa_flow_template`) sends an approved template after a wait.
 - Activity timeline (`docs/ACTIVITY_TIMELINE.md`): one `ActivityTimeline` on leads, quotations (Activity tab) and projects:
   notes (`log`), remarks, stage changes, calls, tasks (open ones under "Upcoming & overdue") and WhatsApp, from
   `GET /activity/{entity}/{id}` (`backend/activity.py`; record opened by `_timeline_record`, calls / tasks via

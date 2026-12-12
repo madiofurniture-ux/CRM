@@ -178,6 +178,8 @@ TENANT_COLLECTIONS = {
     # Catalogues (catalogues.py): versions, and the links shared outside.
     "catalogues", "catalogue_shares", "quote_shares",
     "whatsapp_wa_templates", "whatsapp_broadcasts", "whatsapp_broadcast_recipients", "whatsapp_optouts",
+    # Who agreed to WhatsApp offers, how and when (docs/WHATSAPP.md "Consent").
+    "whatsapp_consents",
     # Partner brochures being rebranded (brochure_rebrand.py), until saved as a catalogue.
     "brochure_rebrands",
     # Virtual Catalogue (vendor_catalogue.py): MADIO's made-to-order products

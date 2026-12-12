@@ -105,7 +105,7 @@ export default function Flows() {
   }, []);
 
   const toggle = async (flow) => {
-    if (!flow.active && (flow.steps || []).some((s) => s.type === "notify_customer")) {
+    if (!flow.active && (flow.steps || []).some((s) => ["notify_customer", "whatsapp_template"].includes(s.type))) {
       if (!window.confirm(`"${flow.name}" messages customers automatically once it runs. Have you tested it on one record? Switch it on?`)) return;
     }
     try {
@@ -245,7 +245,7 @@ function FlowEditor({ initial, meta, users, processes, onClose, onSaved }) {
 
   const save = async () => {
     if (saving) return;
-    const messagesCustomers = (draft.steps || []).some((s) => s.type === "notify_customer");
+    const messagesCustomers = (draft.steps || []).some((s) => ["notify_customer", "whatsapp_template"].includes(s.type));
     if (draft.active !== false && messagesCustomers) {
       if (!window.confirm("This flow messages customers automatically once it runs. Have you tested it on one record? Save it switched on?")) return;
     }

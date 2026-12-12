@@ -16,8 +16,9 @@ gates; flows are the automation layer on top.
    <, ≤, is empty, is not empty) on any field or the stage; all or any.
 3. **Then, in order** (up to 10 steps): create a task · alert a teammate
    (a high-priority task due today) · set a field · assign the owner ·
-   WhatsApp the customer (the same templates as everywhere else) · wait N
-   days. Titles and messages take `{name}`, `{record}`, `{stage}` or any
+   WhatsApp the customer (the same templates as everywhere else) · send a
+   WhatsApp template (Meta-approved, so it can follow a wait; docs/WHATSAPP.md
+   "Follow-ups") · wait N days. Titles and messages take `{name}`, `{record}`, `{stage}` or any
    field such as `{customer}`.
 
 The empty page offers three starting points (quote expiring, stalled

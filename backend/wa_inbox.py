@@ -133,4 +133,40 @@ NOT_A_REPLY = frozenset({"Auto-reply", "CRM"})
 
 
 def is_person_reply(by: str, extra: Optional[dict] = None) -> bool:
-    return by not in NOT_A_REPLY and not (extra or {}).get("broadcast_id")
+    """A message a person typed, not one the CRM sent on its own (auto-reply, broadcast, a flow's template)."""
+    extra = extra or {}
+    return by not in NOT_A_REPLY and not extra.get("broadcast_id") and not extra.get("via_flow")
+
+
+# ---------- consent (docs/WHATSAPP.md "Consent") ----------
+# Meta asks that a business has someone's agreement before sending them offers. Dynamics' Consent center / Salesforce's
+# Contact Point Consent: one row per number with how and when they agreed, so it can be shown if asked.
+
+CONSENT_SOURCES = ("In showroom", "Website form", "Phone call", "Messaged us", "Other")
+REPLIED_START = "Replied START"
+
+
+def clean_consent(p: Any) -> dict:
+    """A staff-recorded agreement: how they agreed (one of CONSENT_SOURCES) and an optional note."""
+    p = p if isinstance(p, dict) else {}
+    source = str(p.get("source") or "").strip()
+    if source not in CONSENT_SOURCES:
+        raise ValueError("Pick how they agreed: " + ", ".join(CONSENT_SOURCES))
+    return {"source": source, "note": str(p.get("note") or "").strip()[:300]}
+
+
+def clean_consent_settings(p: Any) -> dict:
+    p = p if isinstance(p, dict) else {}
+    return {"marketing_needs_optin": p.get("marketing_needs_optin") is True}
+
+
+def marketing_block(category: Any, *, opted_out: bool, needs_optin: bool, has_consent: bool) -> str:
+    """Why a template may not go to this person, "" when it may. Only Marketing templates are held back: a Utility
+    one (an order update, a payment reminder) still goes to someone who replied STOP."""
+    if str(category or "").upper() != "MARKETING":
+        return ""
+    if opted_out:
+        return "they asked not to get offers (STOP)"
+    if needs_optin and not has_consent:
+        return "no agreement to offers on record"
+    return ""

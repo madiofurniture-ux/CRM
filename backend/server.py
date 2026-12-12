@@ -2513,6 +2513,8 @@ async def _run_flow_step(step: dict, entity: str, collection: str, owned: dict, 
                            customer_name=record.get("customer") or record.get("name", ""),
                            ref_type=entity, ref_id=wf.record_title(record))
         return f"message '{step['event']}' to {phone}"
+    if kind == "whatsapp_template":
+        return await _wa_flow_template(step, entity, record, stage_label, user)
     raise ValueError(f"unknown step {kind}")
 
 
@@ -2661,7 +2663,11 @@ async def flows_meta(user: dict = Depends(require_admin)):
     for entity in tenancy.ENTITY_COLLECTION:
         stages, _ = await workflow_for(entity, user)
         entities.append(flowlib.entity_meta(entity, stages))
-    return {**flowlib.builder_meta(), "entities": entities}
+    tpls = await db.whatsapp_wa_templates.find(tenancy.scope({}, "whatsapp_wa_templates", user), {"_id": 0}) \
+        .sort("name", 1).to_list(500)
+    wa_templates = [{"id": t["id"], "name": t["name"], "category": t.get("category", ""),
+                     "params": int(t.get("params") or 0), "body": t.get("body", "")} for t in tpls if wab.usable(t)]
+    return {**flowlib.builder_meta(), "entities": entities, "wa_templates": wa_templates}
 
 
 @api.get("/flows")
@@ -30098,6 +30104,7 @@ async def _wa_set_optout(phone: str, user: dict, *, out: bool, source: str, reas
                              "by_user": user.get("name", "")}, "whatsapp_optouts", user)
         existing = await db.whatsapp_optouts.find_one(owned, {"_id": 0, "id": 1})
         await db.whatsapp_optouts.update_one(owned, {"$set": doc, "$setOnInsert": {"id": new_id()}}, upsert=True)
+        await db.whatsapp_consents.delete_one(tenancy.scope({"phone": key}, "whatsapp_consents", user))
         if not existing:
             await record_activity("whatsapp_optout", key, "opt_out", user, note=f"{source}: {reason}"[:300])
     else:
@@ -30246,8 +30253,9 @@ async def whatsapp_conversation_template(conv_id: str, payload: WhatsAppTemplate
     tpl = await _wa_template_or_404(payload.template_id, user)
     if not wab.usable(tpl):
         raise HTTPException(status_code=400, detail=wab.unsupported(tpl) or "Meta hasn't approved this template yet.")
-    if tpl.get("category") == "MARKETING" and await _wa_opted_out(conv["phone"], user, code=""):
-        raise HTTPException(status_code=400, detail="They asked not to get offers (STOP). Only a Utility template can go to them.")
+    block = await _wa_marketing_block(conv["phone"], tpl, user, code="")
+    if block:
+        raise HTTPException(status_code=400, detail=f"Not sent: {block}. Only a Utility template can go to them.")
     try:
         values = wab.fill_params(tpl, payload.values)
     except wab.WaError as e:
@@ -30293,6 +30301,117 @@ async def whatsapp_optout_remove(phone: str, user: dict = Depends(get_current_us
     if not key:
         raise HTTPException(status_code=400, detail="That isn't a WhatsApp number we can use")
     return {"phone": key, "opted_out": False}
+
+
+# ---------- consent (docs/WHATSAPP.md "Consent") ----------
+
+async def _wa_consent_settings(user: dict) -> dict:
+    return wib.clean_consent_settings(await _wa_setting("whatsapp_consent", user))
+
+
+async def _wa_record_consent(phone: str, user: dict, *, source: str, note: str = "", code: str = "+91") -> str:
+    key = wab.phone_key(phone, code)
+    if not key:
+        return ""
+    owned = tenancy.scope({"phone": key}, "whatsapp_consents", user)
+    doc = tenancy.stamp({"phone": key, "source": source, "note": note, "at": now_iso(),
+                         "by": user.get("name", "")}, "whatsapp_consents", user)
+    await db.whatsapp_consents.update_one(owned, {"$set": doc, "$setOnInsert": {"id": new_id()}}, upsert=True)
+    await record_activity("whatsapp_consent", key, "opt_in", user, note=f"{source}: {note}"[:300])
+    return key
+
+
+async def _wa_marketing_block(phone: str, tpl: dict, user: dict, code: str = "+91") -> str:
+    """Why this template may not go to this number now, "" when it may (wa_inbox.marketing_block)."""
+    if str(tpl.get("category") or "").upper() != "MARKETING":
+        return ""
+    key = wab.phone_key(phone, code)
+    settings_row = await _wa_consent_settings(user)
+    has = bool(key) and bool(await db.whatsapp_consents.find_one(
+        tenancy.scope({"phone": key}, "whatsapp_consents", user), {"_id": 1})) if settings_row["marketing_needs_optin"] else True
+    return wib.marketing_block(tpl.get("category"), opted_out=await _wa_opted_out(phone, user, code=code),
+                               needs_optin=settings_row["marketing_needs_optin"], has_consent=has)
+
+
+class WhatsAppConsentIn(BaseModel):
+    phone: str = Field(min_length=6, max_length=20)
+    source: str = Field(min_length=1, max_length=40)
+    note: str = Field(default="", max_length=300)
+
+
+@api.get("/whatsapp/consents")
+async def whatsapp_consents(user: dict = Depends(get_current_user)):
+    await _require_permission("whatsapp", "view", user)
+    rows = await db.whatsapp_consents.find(tenancy.scope({}, "whatsapp_consents", user), {"_id": 0}) \
+        .sort("at", -1).to_list(5000)
+    return {"rows": rows, "settings": await _wa_consent_settings(user), "sources": list(wib.CONSENT_SOURCES)}
+
+
+@api.post("/whatsapp/consents")
+async def whatsapp_consent_add(payload: WhatsAppConsentIn, user: dict = Depends(get_current_user)):
+    """Record that someone agreed to WhatsApp offers, and how. It doesn't undo their STOP: they reply START for that,
+    or staff take them off the opted-out list."""
+    await _require_permission("whatsapp", "edit", user)
+    try:
+        c = wib.clean_consent(payload.model_dump())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    key = await _wa_record_consent(payload.phone, user, source=c["source"], note=c["note"])
+    if not key:
+        raise HTTPException(status_code=400, detail="That isn't a phone number WhatsApp can reach.")
+    return await db.whatsapp_consents.find_one(tenancy.scope({"phone": key}, "whatsapp_consents", user), {"_id": 0})
+
+
+@api.delete("/whatsapp/consents/{phone}")
+async def whatsapp_consent_remove(phone: str, user: dict = Depends(get_current_user)):
+    await _require_permission("whatsapp", "edit", user)
+    key = wab.phone_key(phone, "")
+    if not key or not (await db.whatsapp_consents.delete_one(
+            tenancy.scope({"phone": key}, "whatsapp_consents", user))).deleted_count:
+        raise HTTPException(status_code=404, detail="Not found")
+    await record_activity("whatsapp_consent", key, "remove", user)
+    return {"ok": True}
+
+
+@api.put("/whatsapp/consent-settings")
+async def whatsapp_consent_settings_save(payload: dict, user: dict = Depends(require_admin)):
+    doc = wib.clean_consent_settings(payload)
+    await _wa_save_setting("whatsapp_consent", doc, user)
+    await record_activity("whatsapp_consent", "settings", "update", user,
+                          note="offers only with agreement" if doc["marketing_needs_optin"] else "offers to all but STOP")
+    return doc
+
+
+async def _wa_flow_template(step: dict, entity: str, record: dict, stage_label: str, user: dict) -> str:
+    """A flow's "Send a WhatsApp template" step (flows.py): fills the template's fields from the record's
+    {placeholders}, and sends it unless the template is no longer approved, the customer said STOP (Marketing), or
+    they are chatting with us right now (a person should answer them, not a scheduled message)."""
+    phone = wab.phone_key(wf.record_phone(record))
+    if not phone:
+        return "skipped: no phone on the record"
+    tpl = await db.whatsapp_wa_templates.find_one(
+        tenancy.scope({"id": step["template_id"]}, "whatsapp_wa_templates", user), {"_id": 0})
+    if not tpl:
+        return "skipped: that WhatsApp template no longer exists"
+    if not wab.usable(tpl):
+        return "skipped: " + (wab.unsupported(tpl) or "Meta hasn't approved that template")
+    block = await _wa_marketing_block(phone, tpl, user, code="")
+    if block:
+        return f"skipped: {block}"
+    if step.get("skip_if_chatting", True):
+        forms = list({phone, phone[2:] if len(phone) == 12 and phone.startswith("91") else phone})
+        conv = await db.whatsapp_conversations.find_one(
+            tenancy.scope({"phone": {"$in": forms}}, "whatsapp_conversations", user), {"_id": 0, "last_inbound_at": 1})
+        if conv and wab.window_open(conv.get("last_inbound_at")):
+            return "skipped: they wrote in the last 24 hours, so a person answers them"
+    try:
+        values = wab.fill_params(tpl, [wf.render(v, record, stage_label) for v in step.get("values") or []])
+    except wab.WaError as e:
+        return f"skipped: {e} (the record has nothing for a field)"
+    status, error, doc = await _wa_send_template(phone, tpl, values, user, by="Flow", extra={"via_flow": True})
+    if not doc:
+        raise ValueError(f"WhatsApp didn't send {tpl['name']}: {error or status}")
+    return f"WhatsApp '{tpl['name']}' to +{phone}"
 
 
 # ---------- auto-replies ----------
@@ -30453,6 +30572,8 @@ async def _wa_after_inbound(tenant_id: str, conv: dict, msg: dict, first_message
         if word:
             await _wa_set_optout(conv["phone"], sys_user, out=word == "out", source="Customer replied " + text.strip()[:20],
                                  code="")
+            if word == "in":
+                await _wa_record_consent(conv["phone"], sys_user, source=wib.REPLIED_START, code="")
             if settings_row.get("optout_reply", True) is not False and notif.whatsapp_connected():
                 who = values["company"] or "us"
                 reply = (f"You won't get offers from {who} on WhatsApp any more. Reply START to get them again."
@@ -30764,10 +30885,11 @@ async def _wa_run_broadcast(tenant_id: str, broadcast_id: str) -> dict:
                         owned, {"$set": {"status": "failed", "error": "The template is no longer approved"}})
                     failed += 1
                     continue
-                if tpl.get("category") == "MARKETING" and await db.whatsapp_optouts.find_one(
-                        tenancy.scope({"phone": r["wa"]}, "whatsapp_optouts", sys_user), {"_id": 1}):
+                block = await _wa_marketing_block(r["wa"], tpl, sys_user, code="")
+                if block:
                     await db.whatsapp_broadcast_recipients.update_one(
-                        owned, {"$set": {"status": "skipped", "error": "Opted out"}})
+                        owned, {"$set": {"status": "skipped",
+                                         "error": "Opted out" if "STOP" in block else "No agreement to offers"}})
                     continue
                 status, error, msg = await _wa_send_template(
                     r["wa"], tpl, r.get("values") or [], sys_user, by=by, extra={"broadcast_id": broadcast_id})
