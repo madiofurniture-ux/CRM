@@ -15675,7 +15675,8 @@ async def customer_statement(customer_id: str, start: str = "", end: str = "", u
     if start_s and end_s and start_s > end_s:
         raise HTTPException(status_code=400, detail="The start date is after the end date.")
     sales = await db.sales.find(tenancy.scope({"customer_id": cid}, "sales", user),
-                                {"_id": 0, "id": 1, "sale_no": 1, "date": 1, "value": 1, "credited": 1}).to_list(20000)
+                                {"_id": 0, "id": 1, "sale_no": 1, "date": 1, "value": 1, "credited": 1, "paid": 1,
+                                 "stage": 1}).to_list(20000)
     sale_ids = [s["id"] for s in sales if s.get("id")]
     invoices = await db.invoices.find(tenancy.scope({"$or": [{"customer_id": cid}, {"sale_id": {"$in": sale_ids}}]},
                                                     "invoices", user),
@@ -15689,7 +15690,7 @@ async def customer_statement(customer_id: str, start: str = "", end: str = "", u
     pays = await db.payments.find(tenancy.scope({"$or": [{"customer_id": cid}, {"against_sale_id": {"$in": sale_ids}},
                                                          {"against_invoice_id": {"$in": inv_ids}}]}, "payments", user),
                                   {"_id": 0, "id": 1, "payment_id": 1, "date": 1, "direction": 1, "amount": 1,
-                                   "mode": 1, "utr": 1, "against_invoice_id": 1}).to_list(50000)
+                                   "mode": 1, "utr": 1, "against_invoice_id": 1, "against_sale_id": 1}).to_list(50000)
     out = cstmt.build(cstmt.entries(sales, invoices, notes, pays), start_s, end_s)
     out["customer"] = {k: customer.get(k, "") for k in ("id", "public_id", "name", "code", "phone", "address", "gstin")}
     out["as_of"] = lc.today_iso()

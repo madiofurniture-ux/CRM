@@ -54,3 +54,22 @@ test("an advance shows as paid in advance, without a minus sign", async () => {
   expect(el.textContent).toMatch(/paid in advance/);
   expect(el.textContent).toMatch(/Nothing in this period/);
 });
+
+test("changing the period clears the old figures and ignores a late answer for the old period", async () => {
+  let resolveOld;
+  api.get.mockImplementation((url) => {
+    if (url.startsWith("/settings/office")) return Promise.resolve({ data: {} });
+    if (url.includes("start=2026-05-01")) return Promise.resolve({ data: { ...STATEMENT, opening: "1.00" } });
+    return new Promise((res) => { resolveOld = res; });
+  });
+  await act(async () => root.render(<CustomerStatement customerId="C-1" onClose={() => {}} />));
+  const start = q("statement-start");
+  const setter = Object.getOwnPropertyDescriptor(start.constructor.prototype, "value").set;
+  await act(async () => { setter.call(start, "2026-05-01"); start.dispatchEvent(new Event("input", { bubbles: true })); });
+  await flush();
+  expect(q("statement-opening").textContent).toBe("₹1.00");
+  await act(async () => resolveOld({ data: STATEMENT }));
+  await flush();
+  expect(q("statement-opening").textContent).toBe("₹1.00");
+  expect(q("statement-print").disabled).toBe(false);
+});

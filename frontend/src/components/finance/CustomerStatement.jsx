@@ -31,11 +31,16 @@ export default function CustomerStatement({ customerId, onClose }) {
     return () => document.body.classList.remove("printing");
   }, []);
   useEffect(() => {
+    // A new period clears the old figures (so they can't print under the new dates) and a late answer for an
+    // earlier period is ignored.
+    let current = true;
     setError("");
+    setData(null);
     api.get(`/finance/customer-statement?customer_id=${encodeURIComponent(customerId)}&start=${start}&end=${end}`,
       { skipCache: true })
-      .then((r) => setData(r.data))
-      .catch((e) => { setData(null); setError(formatApiError(e.response?.data?.detail) || "Could not load the statement"); });
+      .then((r) => { if (current) setData(r.data); })
+      .catch((e) => { if (current) setError(formatApiError(e.response?.data?.detail) || "Could not load the statement"); });
+    return () => { current = false; };
   }, [customerId, start, end]);
 
   const n = inrExact;

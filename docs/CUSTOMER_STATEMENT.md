@@ -20,7 +20,8 @@ Nothing is counted twice:
 
 | Line | Side | Rule |
 |---|---|---|
-| Sales order | Debit | The order's value before credit notes (value + credited). Its invoice is named on the line, not debited again. |
+| Sales order | Debit | The order's value before credit notes (value + credited). Its invoice is named on the line, not debited again. A cancelled order isn't debited (its receipts and refunds still show). |
+| Paid as recorded on the order | Credit | Only for an order whose paid amount (from the go-live import, or typed in) is more than the receipts recorded against it: the difference, on the order's date. |
 | Tax invoice with no sales order | Debit | Its total, Sent or Paid only (Draft and Cancelled are left out). Tally invoices are marked "from Tally". |
 | Paid as recorded on the invoice | Credit | Only for an older invoice whose paid amount was typed in and has no receipt entry behind it, on the invoice's date. |
 | Credit note | Credit | Issued credit notes; cancelled ones are left out. |

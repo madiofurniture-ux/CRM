@@ -16,8 +16,10 @@ What counts, so nothing is counted twice:
 - An invoice with no sales order (raised on its own, or brought in from Tally) is its own debit, at its total.
 - Credit notes that are not cancelled are credits on their date.
 - Receipts (direction In) are credits; refunds and money paid out to the customer (Refund / Out) are debits.
-- An older invoice whose paid amount was typed in, with no receipt entries behind it, gets one credit line for that
-  amount on the invoice's date, labelled as such, so the balance matches the invoice.
+- A cancelled sales order owes nothing, so it isn't debited; its receipts and refunds still show.
+- Paid amounts with no receipt entries behind them (orders brought in at go-live, older invoices whose paid amount was
+  typed in) get one credit line for the part not covered by receipts, on the order's or invoice's date, labelled as
+  such, so the balance matches the record.
 
 All sums are in whole paise, so the running balance and the closing balance add up exactly. Pure rules; the route is
 in server.py ("Customer statement").
@@ -61,8 +63,15 @@ def entries(sales: Iterable[dict], invoices: Iterable[dict], credit_notes: Itera
     for inv in invoices:
         if inv.get("sale_id") and inv.get("status") != "Cancelled" and inv.get("invoice_no"):
             by_sale_invoice.setdefault(inv["sale_id"], []).append(inv["invoice_no"])
+    ledgered: dict = {}                    # sale id -> receipts against it (In less Refund / Out), in paise
+    for p in payments or []:
+        if p.get("against_sale_id"):
+            sign = -1 if str(p.get("direction") or "In") in OUT_DIRECTIONS else 1
+            ledgered[p["against_sale_id"]] = ledgered.get(p["against_sale_id"], 0) + sign * paise(p.get("amount"))
     out = []
     for s in sales:
+        if str(s.get("stage") or "").strip().lower() == "cancelled":
+            continue                       # nothing is owed on a cancelled order; its receipts and refunds still show
         amount = paise(s.get("value")) + paise(s.get("credited"))
         if amount <= 0:
             continue
@@ -70,6 +79,10 @@ def entries(sales: Iterable[dict], invoices: Iterable[dict], credit_notes: Itera
         out.append({"date": _day(s.get("date")), "kind": "sale", "ref": s.get("sale_no") or "", "ref_id": s["id"],
                     "detail": ("Sales order" + (f" · invoice {', '.join(sorted(inv_nos))}" if inv_nos else "")),
                     "debit": amount, "credit": 0})
+        typed = paise(s.get("paid")) - ledgered.get(s["id"], 0)
+        if typed > 0:                      # paid brought in at go-live (or typed in) with no receipt entry behind it
+            out.append({"date": _day(s.get("date")), "kind": "receipt", "ref": s.get("sale_no") or "", "ref_id": s["id"],
+                        "detail": "Paid as recorded on the order (no receipt entry)", "debit": 0, "credit": typed})
     receipts_on = {p.get("against_invoice_id") for p in payments or [] if p.get("against_invoice_id")}
     for inv in invoices:
         if inv.get("sale_id") or inv.get("status") not in ISSUED_INVOICE:

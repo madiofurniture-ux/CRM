@@ -96,6 +96,28 @@ def test_statement_end_date_and_advance():
     assert len(out["lines"]) == 1                  # the order on 10 April is after the end date
 
 
+def test_go_live_paid_on_the_order_counts_once():
+    # 60,000 paid at go-live with no receipts, then a 10,000 receipt recorded against the order.
+    sale = {"id": "S9", "sale_no": "SO-9", "date": "2026-04-01", "value": 100000, "paid": 70000}
+    pay = {"id": "P9", "date": "2026-05-01", "amount": 10000, "against_sale_id": "S9"}
+    out = cs.build(cs.entries([sale], [], [], [pay]))
+    typed = [l for l in out["lines"] if l["detail"].startswith("Paid as recorded on the order")]
+    assert len(typed) == 1 and typed[0]["credit"] == "60000.00" and typed[0]["date"] == "2026-04-01"
+    assert out["closing"] == "30000.00"
+    # Fully ledgered: no extra line.
+    out = cs.build(cs.entries([{**sale, "paid": 10000}], [], [], [pay]))
+    assert not any(l["detail"].startswith("Paid as recorded") for l in out["lines"])
+
+
+def test_cancelled_order_owes_nothing_but_its_refund_shows():
+    sale = {"id": "S8", "sale_no": "SO-8", "date": "2026-04-01", "value": 50000, "stage": "Cancelled"}
+    pays = [{"id": "a", "date": "2026-04-02", "amount": 20000, "against_sale_id": "S8"},
+            {"id": "b", "date": "2026-04-05", "amount": 20000, "direction": "Refund", "against_sale_id": "S8"}]
+    out = cs.build(cs.entries([sale], [], [], pays))
+    assert [l["kind"] for l in out["lines"]] == ["receipt", "refund"]
+    assert out["closing"] == "0.00" and out["closing_side"] == "settled"
+
+
 def test_paise_is_exact():
     e = cs.entries([], [], [], [{"id": "a", "date": "2026-01-01", "amount": 0.1},
                                  {"id": "b", "date": "2026-01-01", "amount": 0.2}])
