@@ -26,7 +26,7 @@ const COLUMNS = [
 ];
 import { Trash2, Edit2, Printer, X, Plus, IndianRupee, Undo2, Truck } from "lucide-react";
 import EWayBillDialog, { ewayRequirement } from "@/components/EWayBillDialog";
-import { GST_STATES } from "@/lib/gst";
+import { GST_STATES } from "@/lib/gstPlaces";
 import ProductPicker, { StockBadge, rateFromMrp } from "@/components/ProductPicker";
 import StaffPicker from "@/components/StaffPicker";
 import { displayPhone, matchesSearch } from "@/lib/phone";

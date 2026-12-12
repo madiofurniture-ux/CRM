@@ -1,7 +1,7 @@
 # E-way bills and company GST details
 
 Code: `backend/eway_bill.py` (rules, NIC JSON), the E-WAY BILLS block in `backend/server.py`, `frontend/src/components/EWayBillDialog.jsx`,
-`frontend/src/components/CompanyGstManager.jsx` (Master Data → Company & GST), `frontend/src/lib/gst.js`. Tests: `backend/tests/test_eway_bill.py`.
+`frontend/src/components/CompanyGstManager.jsx` (Master Data → Company & GST), `frontend/src/lib/gstPlaces.js`. Tests: `backend/tests/test_eway_bill.py`.
 
 ## Compared with Salesforce and Dynamics 365
 

@@ -1,4 +1,4 @@
-// GST states as the e-way bill portal names them (backend/eway_bill.py GST_STATES), and the checks the server repeats.
+// Kept apart from lib/gst.js (GST details on quotes and orders) so the two can change on their own. GST states as the e-way bill portal names them (backend/eway_bill.py GST_STATES), and the checks the server repeats.
 export const GST_STATES = ["Jammu and Kashmir", "Himachal Pradesh", "Punjab", "Chandigarh", "Uttarakhand", "Haryana",
   "Delhi", "Rajasthan", "Uttar Pradesh", "Bihar", "Sikkim", "Arunachal Pradesh", "Nagaland", "Manipur", "Mizoram",
   "Tripura", "Meghalaya", "Assam", "West Bengal", "Jharkhand", "Odisha", "Chhattisgarh", "Madhya Pradesh", "Gujarat",

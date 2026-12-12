@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { Plus, Trash2 } from "lucide-react";
 import api, { formatApiError } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
-import { GST_STATES, gstinProblem, pinProblem } from "@/lib/gst";
+import { GST_STATES, gstinProblem, pinProblem } from "@/lib/gstPlaces";
 
 /** Master Data → Company & GST: what tax invoices and e-way bills print as the seller (legal name, GSTIN, state,
  * address, PIN), the bank and UPI details on the invoice, who signs, and the places goods leave from (Main Store,

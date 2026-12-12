@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { Download, Printer, X } from "lucide-react";
 import api, { formatApiError } from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
-import { GST_STATES } from "@/lib/gst";
+import { GST_STATES } from "@/lib/gstPlaces";
 
 /** E-way bill for one issued tax invoice (docs/EWAY_BILL.md). Part A comes from the invoice and Master Data → Company
  * & GST; Part B (transport) is typed here. "Download NIC JSON" gives the file for bulk upload at ewaybillgst.gov.in;

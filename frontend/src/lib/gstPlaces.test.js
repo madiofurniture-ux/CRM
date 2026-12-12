@@ -1,4 +1,4 @@
-import { GST_STATES, gstinProblem, pinProblem } from "@/lib/gst";
+import { GST_STATES, gstinProblem, pinProblem } from "@/lib/gstPlaces";
 
 describe("GST helpers", () => {
   it("accepts a GSTIN whose check character matches", () => {
