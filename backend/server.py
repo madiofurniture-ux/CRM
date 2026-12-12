@@ -29259,7 +29259,7 @@ async def remove_whatsapp_number(number_id: str, user: dict = Depends(require_ad
 WHATSAPP_CONVERSATION_STATUSES = ("open", "pending", "resolved")
 
 
-async def _wa_visible(query: dict, user: dict, roles: Optional[list] = None) -> dict:
+async def _wa_scoped(query: dict, user: dict, roles: Optional[list] = None) -> dict:
     """The conversations this person may see (jags, 2026-12-12: "team should be able to see the chats only tagged
     to them"): the whatsapp grant's scope on `assigned_to`, like a lead's owner. Own = chats given to me, team = my
     team's, all (and administrators) = every chat, including ones not given to anyone yet. Salesforce record
@@ -29273,8 +29273,10 @@ async def _wa_visible(query: dict, user: dict, roles: Optional[list] = None) -> 
 
 async def _whatsapp_conversation_or_404(conv_id: str, user: dict, *, scoped: bool = True) -> dict:
     """A chat outside the caller's scope reads exactly as one that does not exist."""
-    q = await _wa_visible({"id": conv_id}, user) if scoped else \
-        tenancy.scope({"id": conv_id}, "whatsapp_conversations", user)
+    if scoped:
+        q = await _wa_scoped({"id": conv_id}, user)
+    else:
+        q = tenancy.scope({"id": conv_id}, "whatsapp_conversations", user)
     row = await db.whatsapp_conversations.find_one(q, {"_id": 0})
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
@@ -29300,7 +29302,7 @@ async def list_whatsapp_conversations(status: str = "", assigned_to: str = "", d
     if search:
         q["$or"] = [{"contact_name": {"$regex": re.escape(search), "$options": "i"}},
                     {"phone": {"$regex": re.escape(search)}}]
-    rows = await db.whatsapp_conversations.find(await _wa_visible(q, user, roles), {"_id": 0}) \
+    rows = await db.whatsapp_conversations.find(await _wa_scoped(q, user, roles), {"_id": 0}) \
         .sort("last_message_at", -1).to_list(500)
     within = (await _wa_routing(user))["reply_within_minutes"]
     return [{**r, "window_open": wab.window_open(r.get("last_inbound_at")),
@@ -30339,7 +30341,9 @@ async def _wa_person_replied(conv_id: str, user: dict, at: str) -> None:
     owned = tenancy.scope({"id": conv_id}, "whatsapp_conversations", user)
     await db.whatsapp_conversations.update_one(owned, {"$set": {"awaiting_since": ""}})
     await db.whatsapp_conversations.update_one(
-        {**owned, "$or": [{"first_response_at": {"$exists": False}}, {"first_response_at": {"$in": ["", None]}}]},
+        tenancy.scope({"id": conv_id, "$or": [{"first_response_at": {"$exists": False}},
+                                              {"first_response_at": {"$in": ["", None]}}]},
+                      "whatsapp_conversations", user),
         {"$set": {"first_response_at": at, "first_response_by": user.get("name", "")}})
 
 
@@ -30372,7 +30376,9 @@ async def _wa_route_new(tenant_id: str, conv_id: str) -> None:
         if not name:
             return
         patch = {"assigned_to": name, "assigned_at": now_iso(), "assigned_by": "Routing"}
-        res = await db.whatsapp_conversations.update_one({**owned, "assigned_to": {"$in": ["", None]}}, {"$set": patch})
+        res = await db.whatsapp_conversations.update_one(
+            tenancy.scope({"id": conv_id, "assigned_to": {"$in": ["", None]}}, "whatsapp_conversations", sys_user),
+            {"$set": patch})
         if res.modified_count and pool:
             await db.settings.update_one(tenancy.scope({"key": "whatsapp_routing"}, "settings", sys_user),
                                          {"$set": {f"turns.{pool}": name}})
@@ -30568,7 +30574,7 @@ async def _wa_audience(a: WhatsAppAudience, user: dict) -> list:
             q["assigned_to"] = a.assigned_to
         if a.division:
             q["division"] = a.division
-        rows = await db.whatsapp_conversations.find(await _wa_visible(q, user), {"_id": 0}) \
+        rows = await db.whatsapp_conversations.find(await _wa_scoped(q, user), {"_id": 0}) \
             .sort("last_message_at", -1).to_list(wab.MAX_RECIPIENTS * 2)
         people = [{"name": "" if str(r.get("contact_name", "")).startswith(("WhatsApp ", r["phone"])) else r.get("contact_name", ""),
                    "phone": r["phone"], "phone_country_code": "", "ref_type": "lead" if r.get("lead_id") else
