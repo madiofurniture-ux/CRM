@@ -12,6 +12,7 @@ import AttachmentPanel from "@/components/AttachmentPanel";
 import RecordPaymentModal from "@/components/RecordPaymentModal";
 import AmendOrderDialog from "@/components/AmendOrderDialog";
 import ContactRolesCard from "@/components/record/ContactRolesCard";
+import GstDetailsCard from "@/components/record/GstDetailsCard";
 import ExpensesCard from "@/components/finance/ExpensesCard";
 import { RecordList, Timeline } from "@/components/ContextRecords";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
@@ -203,6 +204,7 @@ export default function SalesOrderPage() {
       {(r.quotes || []).length > 0 && <RelatedRecords kind="quotes" rows={r.quotes} icon={FileText} title="Quotation" testid="so-side-quote" />}
       {(r.projects || []).length > 0 && <RelatedRecords kind="projects" rows={r.projects} icon={FolderKanban} title="Project" testid="so-side-project" />}
       {(r.leads || []).length > 0 && <RelatedRecords kind="leads" rows={r.leads} icon={Target} title="Lead" testid="so-side-lead" />}
+      <GstDetailsCard entity="sale" record={s} taxTotal={m.tax_total} canEdit={canEdit} onSaved={load} testid="so-gst" />
       <ContactRolesCard entity="sale" id={s.id} testid="so-contacts" />
       <ExpensesCard entity="sale" id={s.id} label={[s.sale_no, s.customer].filter(Boolean).join(" · ")} testid="so-expenses" />
       {(r.purchase_orders || []).length > 0 && <RelatedRecords kind="purchase_orders" rows={r.purchase_orders} icon={ClipboardList} testid="so-side-pos" />}

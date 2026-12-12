@@ -119,6 +119,7 @@ import quote_pdf as qpdf
 import quote_xlsx as qxlsx
 import delivery_challans as dcx
 import sale_amendments as amx
+import gst_details as gstd
 import hashlib
 import hmac
 import secrets
@@ -5274,6 +5275,66 @@ async def _quote_parent_lead(doc: dict, user: dict) -> None:
                        "text": "Started without a lead: a lead was made for it from this quotation's details."}]
 
 
+# ------- GST details on quotations and sales orders (gst_details.py, docs/GST_DETAILS.md) -------
+async def _gst_customer(doc: dict, prev: dict, user: dict) -> dict | None:
+    """The customer a quotation / order is for (its link, else its phone), for the GSTIN on file."""
+    cid = doc.get("customer_id", prev.get("customer_id"))
+    phone = doc.get("phone", prev.get("phone"))
+    query = {"id": cid} if cid else ({"phone": phone} if phone else None)
+    if not query:
+        return None
+    return await db.customers.find_one(tenancy.scope(query, "customers", user),
+                                       {"_id": 0, "id": 1, "gstin": 1, "name": 1})
+
+
+async def _shape_gst_details(doc: dict, existing: dict | None, user: dict, collection: str) -> None:
+    """Who the buyer is for GST and where the supply goes, on a quotation (collection "quotes") or an order ("sales").
+
+    A new record takes the GSTIN on the customer's card when none is given (the card is the default, as in
+    Salesforce and Dynamics); a GSTIN entered here goes on a card that has none. A converted quotation's GST details
+    are the order's: change them there. Nothing here moves the money, so the order's value lock (PR 114) stands."""
+    prev = existing or {}
+    if existing is not None and not gstd.touched(doc):
+        return
+    if collection == "quotes" and existing is not None:
+        changed = [f for f in gstd.FIELDS if f in doc and str(doc.get(f) or "").strip() != str(prev.get(f) or "").strip()]
+        sale = await _quote_sale(prev.get("id", ""), user) if changed else None
+        if sale:
+            raise HTTPException(status_code=409, detail=(
+                f"This quotation became order {sale.get('sale_no') or ''}. Change its GST details on the order, so the "
+                "invoice follows."))
+    customer = await _gst_customer(doc, prev, user)
+    if existing is None and not gstd.clean_gstin(doc.get("gstin")) and (customer or {}).get("gstin") \
+            and str(doc.get("gst_type") or "") not in ("Unregistered", "Export"):
+        if not gstd.gstin_problem(customer["gstin"]):
+            doc["gstin"] = customer["gstin"]
+    office = await _get_settings(user)
+    try:
+        gstd.shape(doc, existing, office.get("home_state") or "Telangana")
+    except gstd.GstError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if customer and doc.get("gstin") and not gstd.clean_gstin(customer.get("gstin")):
+        await db.customers.update_one(tenancy.scope({"id": customer["id"]}, "customers", user),
+                                      {"$set": {"gstin": doc["gstin"]}})
+
+
+async def _sync_draft_invoice_gst(sale: dict, user: dict) -> None:
+    """A Draft tax invoice of the order takes the order's GST details when they change (an issued one stays as it
+    went out). The GST it carries stays the same; only how it splits (CGST + SGST or IGST) can move."""
+    if not sale.get("id") or not any(sale.get(f) for f in ("gstin", "place_of_supply", "gst_type")):
+        return
+    async for inv in db.invoices.find(tenancy.scope({"sale_id": sale["id"], "status": "Draft", "source": {"$ne": "tally"}},
+                                                    "invoices", user), {"_id": 0}):
+        want = {"gstin": sale.get("gstin") or "", "place_of_supply": sale.get("place_of_supply") or inv.get("place_of_supply"),
+                "gst_type": sale.get("gst_type") or "", "gst_legal_name": sale.get("gst_legal_name") or "",
+                "is_igst": bool(sale.get("is_igst"))}
+        if all((inv.get(k) or "") == (v or "") for k, v in want.items() if k != "is_igst") \
+                and bool(inv.get("is_igst")) == want["is_igst"]:
+            continue
+        want.update(lc.invoice_totals(inv.get("line_items") or [], want["is_igst"]))
+        await db.invoices.update_one(tenancy.scope({"id": inv["id"]}, "invoices", user), {"$set": want})
+
+
 async def normalize_quote_template(doc: dict, existing: dict | None, user: dict) -> None:
     """Instantiates a pre-built template's sections onto a brand-new quote
     (create only — never overwrites sections a user is actively editing),
@@ -5417,6 +5478,7 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
             "subtotal": doc.get("subtotal", 0), "total_discount": doc.get("discount", 0),
             "total_tax": doc.get("tax_total", 0), "grand_total": doc.get("grand_total", 0),
         }
+    await _shape_gst_details(doc, existing, user, "quotes")
     if existing is None:
         # Numbered after every check above, so a refused save doesn't use up a number.
         kept = IMPORTED_QUOTE_NO.get().strip()
@@ -6182,6 +6244,7 @@ async def _sale_after_write(doc: dict, user: dict):
         await _release_sale_reservation(doc["id"], user, why=f"{doc.get('sale_no', 'Order')} cancelled")
     # Its lines and roll-up follow the order; confirmed / in progress, the bought lines go on vendor POs, once.
     await _order_fulfilment_kick(doc, user, "order-saved")
+    await _sync_draft_invoice_gst(doc, user)
 
 
 async def normalize_sale(doc: dict, existing: dict | None, user: dict) -> None:
@@ -6240,6 +6303,7 @@ async def normalize_sale(doc: dict, existing: dict | None, user: dict) -> None:
     if recompute:
         doc["paid"] = new_paid
         doc["balance"], doc["status"] = lc.sale_payment_state(value, new_paid)
+    await _shape_gst_details(doc, existing, user, "sales")
 
 
 async def _sale_created(doc: dict, user: dict) -> None:
@@ -10924,7 +10988,8 @@ async def _next_invoice_no(date_str: str, user: dict) -> str:
 # What an issued tax invoice keeps (docs/CREDIT_NOTES.md "An issued invoice is locked"): its number, date, buyer, GST
 # details and lines. Notes, due date, phone, address and who handled it can still be corrected; anything else is
 # put right with a credit note, or by cancelling the invoice and raising a new one.
-_ISSUED_INVOICE_LOCKED = ("invoice_no", "date", "customer", "customer_id", "gstin", "place_of_supply", "sale_id")
+_ISSUED_INVOICE_LOCKED = ("invoice_no", "date", "customer", "customer_id", "gstin", "place_of_supply", "sale_id",
+                          "gst_type")
 
 
 def _invoice_line_keys(lines) -> list:
@@ -10970,7 +11035,7 @@ async def normalize_invoice(doc: dict, existing: dict | None, user: dict) -> Non
         await _refuse_issued_invoice_change(doc, prev, user)
         # Unchanged, so leave them exactly as issued: no re-pricing of stock lines at today's MRP, no GST split
         # worked out again against today's home state, no totals taken from the form.
-        for f in ("line_items", "place_of_supply", "is_igst", "subtotal", "discount_total", "cgst", "sgst", "igst",
+        for f in ("line_items", "place_of_supply", "gst_type", "is_igst", "subtotal", "discount_total", "cgst", "sgst", "igst",
                   "round_off", "total", "tax_breakup"):
             doc.pop(f, None)
     no = str(doc.get("invoice_no") or "").strip()
@@ -10985,9 +11050,11 @@ async def normalize_invoice(doc: dict, existing: dict | None, user: dict) -> Non
             if clash:
                 raise HTTPException(status_code=409, detail=f"Invoice number {no} is already used.")
             doc["invoice_no"] = no
-    if "place_of_supply" in doc:
+    if "place_of_supply" in doc or "gst_type" in doc:
         office = await _get_settings(user)
-        doc["is_igst"] = lc.is_interstate(doc.get("place_of_supply"), office.get("home_state") or "Telangana")
+        # An SEZ unit or an export is invoiced with IGST wherever it is (gst_details.interstate).
+        doc["is_igst"] = gstd.interstate(doc.get("place_of_supply", prev.get("place_of_supply")),
+                                         office.get("home_state") or "Telangana", doc.get("gst_type", prev.get("gst_type")))
     if "line_items" in doc:
         for line in doc.get("line_items") or []:
             if isinstance(line, dict):
@@ -11106,11 +11173,17 @@ async def invoice_from_sale(sale_id: str, user: dict = Depends(get_current_user)
         tenancy.scope({"phone": sale.get("phone") or quote.get("phone") or "__none__"}, "customers", user),
         {"_id": 0}) if (sale.get("phone") or quote.get("phone")) else None
     office = await _get_settings(user)
+    # The order's GST details (else its quotation's, else the customer's card) decide CGST + SGST or IGST; an order
+    # without any is billed in the home state, as before (docs/GST_DETAILS.md).
+    src = sale if any(sale.get(f) for f in gstd.FIELDS) else quote
+    gstin = gstd.clean_gstin(src.get("gstin") or (customer or {}).get("gstin"))
+    place = src.get("place_of_supply") or gstd.state_of_gstin(gstin) or office.get("home_state") or "Telangana"
     doc = InvoiceCreate(
         date=lc.today_iso(), customer=sale.get("customer") or quote.get("customer") or "",
         phone=sale.get("phone") or quote.get("phone") or "",
         billing_address=(customer or {}).get("address") or (project or {}).get("site_address") or "",
-        gstin=(customer or {}).get("gstin") or "", place_of_supply=office.get("home_state") or "Telangana",
+        gstin=gstin, place_of_supply=place,
+        gst_type=src.get("gst_type") or "", gst_legal_name=src.get("gst_legal_name") or "",
         line_items=lines, by_user=user.get("name", ""), status="Draft",
         sale_id=sale_id, project_id=(project or {}).get("id", ""), quote_id=sale.get("quote_id", ""),
         customer_id=(customer or {}).get("id", ""),
@@ -23853,11 +23926,20 @@ async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict
         "by_user": user.get("name", ""), "value": value, "paid": 0, "balance": value,
         # GST inside `value` (what the customer pays): P&L counts value − tax.
         "tax_total": _gst_in(quote, value),
+        # Who the buyer is for GST and where the supply goes travel with the deal (docs/GST_DETAILS.md).
+        **{f: quote.get(f) for f in gstd.FIELDS if quote.get(f) not in (None, "")},
         "status": "PENDING", "stage": "Confirmed", "remarks": "",
         # Manufacturer's rates stay on the quotation: sales orders are seen widely.
         "line_items": [{k: v for k, v in l.items() if k not in ("_id", "rate_auto", *QUOTE_LINE_COST_FIELDS)}
                        for l in lines],
     }
+    try:
+        await _shape_gst_details(sale, None, user, "sales")
+    except HTTPException:
+        # A quotation saved before GST details were checked may carry a bad GSTIN: the order is still made, and its
+        # GST details are left for staff to put right on the order's page.
+        for f in (*gstd.FIELDS, "is_igst"):
+            sale.pop(f, None)
     await _link("sales", sale, user)
     stamp_fy(sale, "sales")
     tenancy.stamp(sale, "sales", user)
