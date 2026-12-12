@@ -427,7 +427,7 @@ def test_the_quotations_offered_are_this_persons_and_only_ones_the_caller_may_op
         assert [r["id"] for r in rows] == ["q22", "q1"]              # newest first
         assert rows[0]["display_no"] == "ZZ-q22" and rows[0]["division"] == "Furniture"
         await server.db.roles.insert_one({"id": "r3", "tenant_id": "acme", "permissions": [
-            {"module": "whatsapp", "view": True, "create": True},
+            {"module": "whatsapp", "view": True, "create": True, "scope": "all"},
             {"module": "quotes", "view": True, "scope": "own"}]})
         own = {"id": "u5", "tenant_id": "acme", "name": "ZZ Admin", "role": "user", "role_id": "r3"}
         assert [r["id"] for r in await server.whatsapp_conversation_quotations(conv["id"], user=own)] == ["q1"]
@@ -435,7 +435,7 @@ def test_the_quotations_offered_are_this_persons_and_only_ones_the_caller_may_op
             await server.send_whatsapp_quotation(conv["id"], WhatsAppQuotationSend(quote_id="q22"), user=own)
         assert e.value.status_code == 404
         await server.db.roles.insert_one({"id": "r4", "tenant_id": "acme", "permissions": [
-            {"module": "whatsapp", "view": True, "create": True}]})
+            {"module": "whatsapp", "view": True, "create": True, "scope": "all"}]})
         inbox_only = {"id": "u6", "tenant_id": "acme", "name": "ZZ Inbox", "role": "user", "role_id": "r4"}
         with pytest.raises(HTTPException) as e:
             await server.whatsapp_conversation_quotations(conv["id"], user=inbox_only)
