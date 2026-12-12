@@ -20,6 +20,7 @@ import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import ContactRolesCard from "@/components/record/ContactRolesCard";
+import GstDetailsCard from "@/components/record/GstDetailsCard";
 import ChangeOwnerDialog from "@/components/quotes/ChangeOwnerDialog";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, fmtDateTime, inrFull } from "@/lib/format";
@@ -367,6 +368,7 @@ export default function QuotePage() {
           </Link>
         </RelatedCard>
       )}
+      <GstDetailsCard entity="quote" record={q} taxTotal={totals.tax_total} canEdit={canEdit} lockedTo={sale} onSaved={load} testid="quote-side-gst" />
       <ContactRolesCard entity="quote" id={q.id} testid="quote-side-contacts" />
       {data?.reference_link && (
         <RelatedCard title={data.reference_link.type === "architect" ? "Architect" : "Referred by"} icon={DraftingCompass} testid="quote-side-reference">

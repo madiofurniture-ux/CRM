@@ -547,6 +547,13 @@ class QuoteBase(BaseModel):
     layout_config: Optional[dict] = None  # {section_order: [ids], visible: {id: bool}, column_headers: {...}}
     sections: Optional[List[dict]] = None  # [{id, type, title, tax_rate, discount_pct, items: [...]}]
     financial_summary: Optional[dict] = None  # {subtotal, total_discount, total_tax, grand_total}
+    # GST details (gst_details.py, docs/GST_DETAILS.md): who the buyer is for GST and where the supply goes. Checked
+    # server-side; `is_igst` follows from them (CGST + SGST in the home state, IGST across states / SEZ / export).
+    gst_type: Optional[str] = ""          # Unregistered / Registered / Composition / SEZ / Export
+    gstin: Optional[str] = ""
+    gst_legal_name: Optional[str] = ""    # the name on the GST registration, when it differs from the customer's
+    place_of_supply: Optional[str] = ""   # state; blank = the company's home state
+    is_igst: Optional[bool] = False
 
 
 class QuoteCreate(QuoteBase):
@@ -594,6 +601,13 @@ class SaleBase(BaseModel):
     # awaiting_procurement / partially_ready / ready_for_dispatch / dispatched / installed — rolled up from the
     # order's lines (sales_order_items, docs/HYBRID_FULFILMENT.md), never typed.
     fulfilment_status: Optional[str] = ""
+    # GST details (gst_details.py, docs/GST_DETAILS.md): who the buyer is for GST and where the supply goes. Checked
+    # server-side; `is_igst` follows from them (CGST + SGST in the home state, IGST across states / SEZ / export).
+    gst_type: Optional[str] = ""          # Unregistered / Registered / Composition / SEZ / Export
+    gstin: Optional[str] = ""
+    gst_legal_name: Optional[str] = ""    # the name on the GST registration, when it differs from the customer's
+    place_of_supply: Optional[str] = ""   # state; blank = the company's home state
+    is_igst: Optional[bool] = False
 
 
 class SaleCreate(SaleBase):
@@ -1263,6 +1277,8 @@ class InvoiceBase(BaseModel):
     gstin: Optional[str] = ""
     place_of_supply: Optional[str] = "Telangana"
     is_igst: bool = False  # interstate → IGST, else CGST+SGST
+    gst_type: Optional[str] = ""          # from the order (gst_details.py): SEZ / Export are IGST wherever they are
+    gst_legal_name: Optional[str] = ""
     line_items: List[LineItem] = []
     subtotal: float = 0
     discount_total: float = 0

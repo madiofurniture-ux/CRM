@@ -80,6 +80,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   quantities, prices and terms change through `POST /sales/{id}/amend` only (special access `amend_sales` or `convert_quotes`),
   each kept in `sale_amendments`; value/GST/balance, stock held, order items, a draft invoice, project value and Earned
   incentives follow. Issued invoice, challan quantities, money received beyond the new value: 409.
+  GST details (`docs/GST_DETAILS.md`, `backend/gst_details.py`, `lib/gst.js`, `components/record/GstDetailsCard.jsx`): quotes and
+  sales carry gst_type / gstin / gst_legal_name / place_of_supply / is_igst (Dynamics 365 GST customer type + state pair);
+  default from the customer card, carried quote → order → invoice; a converted quote's GST changes on the order (409).
   Architects: `/architects/:id` (`pages/ArchitectPage.jsx`, architect 360, `docs/ARCHITECT_360.md`): `GET /architects/{id}/context`
   (`backend/architect_360.py`): walk-ins by type, referred customers, leads, quotations, sales, OC payments (`commission_payouts`, `commissions` grant).
 - Lead assistant (`docs/LEAD_ASSISTANT.md`, Leads → Lead assistant, `/leads/assistant`, `pages/LeadAssistant.jsx`): a chat (typed or spoken; browser speech-to-text en / hi / te)
