@@ -25009,11 +25009,11 @@ def _owns_quote(quote: dict, user: dict) -> bool:
 async def _quote_to_negotiation(quote: dict, user: dict) -> dict:
     """Save totals and an approved discount move an open quotation to Negotiation: it has been priced and is with the
     customer. Only forward from an earlier open stage (New, Qualified, Quoted, or an approval-review stage after
-    Negotiation), never out of a closed one (Won, Lost) and never when the company's workflow has no Negotiation stage.
+    Negotiation), never out of a closed or expired one (Won, Lost, Expired) and never when the company's workflow has no Negotiation stage.
     Nothing here makes an order: that is Convert to Sale."""
     stages = (await workflow_for("quote", user))[0]
     target = tenancy.resolve_stage(stages, "Negotiation")
-    if not target or _quote_closed(quote, stages) or lc.quote_status(quote, stages) == "Won" \
+    if not target or _quote_closed(quote, stages) or lc.quote_status(quote, stages) not in lc._OPEN_STATUSES \
             or await _quote_sale(quote.get("id", ""), user):
         return quote
     keys = [s["key"] for s in stages]
