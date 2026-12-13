@@ -880,6 +880,10 @@ class PurchaseLineItem(LineItem):
     materials: Optional[List[Dict[str, Any]]] = None
     sheet_id: Optional[str] = ""
     sheet_row_id: Optional[str] = ""
+    # Unit conversion set at Receive goods (docs/PURCHASE_RECEIPT.md): stock units per ordered unit, and the stock
+    # unit. Kept through PO edits so a later receipt converts the same way.
+    per_unit: Optional[float] = None
+    stock_unit: Optional[str] = ""
 
 
 class PurchaseExtraCost(BaseModel):

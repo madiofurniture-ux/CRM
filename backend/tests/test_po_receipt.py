@@ -247,9 +247,27 @@ def test_ordered_in_boxes_stocked_in_pieces(api):
     assert stored["received_qty"] == [2] and stored["line_items"][0]["per_unit"] == 4
     plan = client.get(f"/api/purchase-orders/{po['id']}/receive-plan", headers=ADMIN).json()["lines"][0]
     assert (plan["remaining"], plan["per_unit"], plan["stock_unit"]) == (1, 4, "pcs")
+    # An ordinary edit of the PO resends its lines: the conversion stays on them.
+    stored.pop("_id", None)
+    edit = client.put(f"/api/purchase-orders/{po['id']}", headers=ADMIN,
+                      json={"line_items": stored["line_items"], "remarks": "Deliver by the side gate"})
+    assert edit.status_code == 200, edit.text
+    kept = asyncio.run(db.purchase_orders.find_one({"id": po["id"]}))["line_items"][0]
+    assert (kept["per_unit"], kept["stock_unit"]) == (4, "pcs")
     client.post(f"/api/purchase-orders/{po['id']}/receive", headers=ADMIN, json={"lines": [{"index": 0, "qty": 1}]})
     item = asyncio.run(db.inventory.find_one({"sku": "CH-1"}))
     assert (item["qty"], item["cost"]) == (12, 3000)                         # the last box: 4 more pieces
+
+
+def test_a_converted_line_fills_its_order_line_in_stock_units(api):
+    _client, db = api
+    asyncio.run(db.sales_order_items.insert_one({"id": "soi1", "tenant_id": T, "sale_id": "sale-x", "qty": 8,
+                                                 "received_qty": 0, "actual_unit_cost": 0}))
+    po = {"id": "po-x", "line_items": [{"description": "Chair", "qty": 2, "rate": 12000, "per_unit": 4,
+                                        "sales_order_item_id": "soi1"}]}
+    boss = {"id": "a1", "tenant_id": T, "role": "admin", "name": "Boss"}
+    out = asyncio.run(server._fulfilment_on_receipt(po, [(0, 1, 0.0)], "", boss))
+    assert (out[0]["received_qty"], out[0]["actual_unit_cost"]) == (4, 3000)   # 1 box = 4 chairs at ₹3,000 each
 
 
 def test_plan_matches_by_name_in_the_pos_division(api):

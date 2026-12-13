@@ -7875,15 +7875,20 @@ async def _po_after_material_undo(rec: dict, user: dict) -> None:
         return
     upd: dict = {"$pull": {"material_receipts": {"id": rec["id"]}}}
     before = po.get("received_before") or {}
-    if before.get("receipt_id") == rec["id"] and po.get("status") == "Received":
+    reopened = before.get("receipt_id") == rec["id"] and po.get("status") == "Received"
+    if reopened:
         upd["$set"] = {"status": "Issued", "received_qty": before.get("received_qty") or []}
         upd["$unset"] = {"received_before": ""}
-        if before.get("grn_status") and before["grn_status"] != "Received":
+        # No goods receipt before this invoice: the one made when it completed the PO goes back to Expected.
+        back_to = before.get("grn_status") or "Expected"
+        if back_to != "Received":
             await db.goods_receipts.update_one(
                 tenancy.scope({"purchase_order_id": po["id"], "status": "Received"}, "goods_receipts", user),
-                {"$set": {"status": before["grn_status"], "updated_at": now_iso()},
+                {"$set": {"status": back_to, "updated_at": now_iso()},
                  "$unset": {"received_at": "", "received_by": ""}})
     await db.purchase_orders.update_one(owned, upd)
+    if reopened:
+        await _sync_grn(await db.purchase_orders.find_one(owned, {"_id": 0}), user)
     await record_activity("purchase_order", po["id"], "update", user,
                           note=f"Invoice {rec.get('invoice_no', '')} ({rec.get('receipt_no', '')}) undone")
 
@@ -36449,7 +36454,10 @@ async def _fulfilment_on_receipt(po: dict, received_now: list, vendor_invoice_no
         it = await db.sales_order_items.find_one(owned, {"_id": 0})
         if not it:
             continue
-        unit = actual if actual > 0 else lc.money(lines[idx].get("rate"))
+        # A line ordered in boxes and stocked in pieces fills the order in pieces, at the cost of one piece.
+        per_unit = _po_per_unit(lines[idx].get("per_unit"))
+        unit = (actual if actual > 0 else lc.money(lines[idx].get("rate"))) / per_unit
+        qty = round(qty * per_unit, 3)
         cost = ffl.weighted_cost(it.get("received_qty"), it.get("actual_unit_cost"), qty, unit)
         patch = {"received_qty": round(lc.money(it.get("received_qty")) + qty, 3), "actual_unit_cost": cost,
                  "updated_at": now_iso()}

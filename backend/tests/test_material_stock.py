@@ -321,6 +321,9 @@ def test_invoice_against_a_po_completes_it_and_blocks_receive_goods(api):
     assert client.post(f"/api/material-receipts/{rec['id']}/undo", headers=ADMIN).status_code == 200
     po = asyncio.run(db.purchase_orders.find_one({"id": "po1"}))
     assert po["status"] == "Issued" and po["received_qty"] == [0] and po["material_receipts"] == []
+    # The goods receipt the invoice closed goes back to waiting for the goods too.
+    grn = asyncio.run(db.goods_receipts.find_one({"purchase_order_id": "po1"}))
+    assert grn is None or grn["status"] == "Expected"
 
 
 def test_invoice_against_a_po_without_completing_leaves_it_open(api):
