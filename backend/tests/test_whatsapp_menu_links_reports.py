@@ -276,6 +276,18 @@ def test_reports_through_the_server_stay_within_the_company(env):
         assert out["summary"]["new_chats"] == 1 and out["summary"]["replied_chats"] == 1
         assert out["summary"]["received"] == 1 and out["summary"]["sent"] == 1
         assert any(p["name"] == "Admin" for p in out["staff"])
+        assert out["partial"] is False
         other = await server.whatsapp_reports(days=7, user=OTHER)
         assert other["summary"]["new_chats"] == 0
+    asyncio.run(run())
+
+
+@needs_server
+def test_reports_say_when_they_are_partial(env, monkeypatch):
+    async def run():
+        monkeypatch.setattr(server, "WA_REPORT_MAX_MESSAGES", 1)
+        await server.whatsapp_webhook_receive(_text("919811100074", "Hello", "wamid.p1"))
+        await server.whatsapp_webhook_receive(_text("919811100074", "Anyone?", "wamid.p2"))
+        out = await server.whatsapp_reports(days=7, user=ADMIN)
+        assert out["partial"] is True and out["summary"]["received"] == 1
     asyncio.run(run())

@@ -169,6 +169,7 @@ export default function WhatsAppInbox() {
     if (!file) return;
     if (file.size > MAX_SEND_BYTES) { toast.error("That file is over 20 MB. Send a smaller one."); return; }
     setAttachment(file);
+    setMenu(null);                       // a file goes without a menu; don't keep a hidden one for the next text
   };
 
   const send = async () => {
@@ -183,6 +184,7 @@ export default function WhatsAppInbox() {
         const { data: msg } = await api.post(`/whatsapp/conversations/${activeId}/media`, form);
         addSent(msg, `📎 ${msg.media_file_name}`);
         setAttachment(null);
+        setMenu(null);
       } else {
         const withMenu = menu && menu.kind ? menu : null;
         const { data: msg } = await api.post(`/whatsapp/conversations/${activeId}/messages`, withMenu ? { text: body, menu: withMenu } : { text: body });

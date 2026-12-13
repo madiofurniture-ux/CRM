@@ -30503,6 +30503,10 @@ async def whatsapp_links_save(payload: dict, user: dict = Depends(require_admin)
     return await whatsapp_links(user)
 
 
+WA_REPORT_MAX_CHATS = 20_000
+WA_REPORT_MAX_MESSAGES = 100_000
+
+
 @api.get("/whatsapp/reports")
 async def whatsapp_reports(days: int = 30, user: dict = Depends(get_current_user)):
     """Chats, first reply times by person, where chats came from, and broadcasts, over the last `days` days. Totals
@@ -30513,10 +30517,13 @@ async def whatsapp_reports(days: int = 30, user: dict = Depends(get_current_user
     convs = await db.whatsapp_conversations.find(
         tenancy.scope({"created_at": {"$gte": since}}, "whatsapp_conversations", user),
         {"_id": 0, "created_at": 1, "first_response_at": 1, "first_response_by": 1, "assigned_to": 1,
-         "ad_source": 1, "division": 1, "lead_id": 1}).to_list(20000)
+         "ad_source": 1, "division": 1, "lead_id": 1}).to_list(WA_REPORT_MAX_CHATS + 1)
     msgs = await db.whatsapp_messages.find(
         tenancy.scope({"created_at": {"$gte": since}}, "whatsapp_messages", user),
-        {"_id": 0, "direction": 1, "created_at": 1, "by_user": 1}).to_list(100000)
+        {"_id": 0, "direction": 1, "created_at": 1, "by_user": 1}).to_list(WA_REPORT_MAX_MESSAGES + 1)
+    # Past these sizes the figures would be partial: say so rather than show them as complete.
+    partial = len(convs) > WA_REPORT_MAX_CHATS or len(msgs) > WA_REPORT_MAX_MESSAGES
+    convs, msgs = convs[:WA_REPORT_MAX_CHATS], msgs[:WA_REPORT_MAX_MESSAGES]
     bcs = await db.whatsapp_broadcasts.find(
         tenancy.scope({"created_at": {"$gte": since}}, "whatsapp_broadcasts", user), {"_id": 0}).to_list(500)
     for b in bcs:
@@ -30524,7 +30531,7 @@ async def whatsapp_reports(days: int = 30, user: dict = Depends(get_current_user
             tenancy.scope({"broadcast_id": b["id"]}, "whatsapp_broadcast_recipients", user),
             {"_id": 0, "status": 1}).to_list(wab.MAX_RECIPIENTS + 10)
         b["stats"] = wab.stats(rows)
-    return wam.report(convs, msgs, bcs, days=days)
+    return {**wam.report(convs, msgs, bcs, days=days), "partial": partial}
 
 
 # ---------- Team inbox (wa_inbox.py; docs/WHATSAPP.md "Team inbox") ----------

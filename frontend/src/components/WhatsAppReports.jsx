@@ -63,6 +63,11 @@ export default function WhatsAppReports() {
       {!data && !error && <p className="text-sm">Loading…</p>}
       {data && (
         <>
+          {data.partial && (
+            <p className="rounded border border-amber-300 bg-amber-50 text-amber-800 text-sm px-3 py-2">
+              There are too many chats in this period to count them all, so these figures cover only part of it. Pick a shorter period.
+            </p>
+          )}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <Tile k="New chats" v={s.new_chats} sub={`${s.unanswered_chats} not answered yet`} />
             <Tile k="Typical first reply" v={mins(s.median_first_reply_mins)} sub="half of chats got a reply sooner" />
