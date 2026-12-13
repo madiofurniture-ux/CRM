@@ -28,9 +28,14 @@ def _bucket(age: int) -> str:
 def owed_on_order(sale: dict) -> float:
     """What a customer still owes on an order: its balance, unless the order was cancelled. One rule for Outstanding,
     Accounts Desk and anything else that adds up money owed."""
-    if str(sale.get("stage") or "").strip().lower() == "cancelled":
+    if order_cancelled(sale):
         return 0.0
     return max(0.0, lc.money(sale.get("balance")))
+
+
+def order_cancelled(sale: dict) -> bool:
+    """Cancelled in its stage, or (older records) in its status: the same rule as finance_lineage.sale_cancelled."""
+    return any(str(sale.get(f) or "").strip().lower() == "cancelled" for f in ("stage", "status"))
 
 
 def owed_on_invoice(inv: dict) -> float:

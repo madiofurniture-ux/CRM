@@ -137,6 +137,7 @@ def test_pure_helpers():
 def test_owed_rules_are_shared_with_outstanding():
     assert desk.owed_on_order({"balance": 500, "stage": "Confirmed"}) == 500
     assert desk.owed_on_order({"balance": 500, "stage": "Cancelled"}) == 0
+    assert desk.owed_on_order({"balance": 500, "status": "cancelled"}) == 0      # older records cancel in status
     assert desk.owed_on_invoice({"balance": 300, "status": "Sent"}) == 300
     assert desk.owed_on_invoice({"balance": 300, "status": "Draft"}) == 0
     assert desk.owed_on_invoice({"balance": 300, "status": "Cancelled"}) == 0

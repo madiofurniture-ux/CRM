@@ -188,6 +188,10 @@ def test_no_money_in_against_a_cancelled_order():
         with pytest.raises(HTTPException) as e:
             await server.create_payment(PaymentCreate(date="2026-10-01", amount=500, against_sale_id="S1"), user=ADMIN)
         assert e.value.status_code == 409
+        await server.db.sales.update_one({"id": "S1"}, {"$set": {"stage": "Confirmed", "status": "Cancelled"}})
+        with pytest.raises(HTTPException) as e:          # an older record cancelled in its status
+            await server.create_payment(PaymentCreate(date="2026-10-01", amount=500, against_sale_id="S1"), user=ADMIN)
+        assert e.value.status_code == 409
     run(go())
 
 

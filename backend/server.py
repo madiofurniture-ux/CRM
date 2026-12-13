@@ -25093,12 +25093,13 @@ async def _check_payment_links(doc: dict, user: dict) -> None:
     if lc.money(doc.get("amount")) <= 0:
         raise HTTPException(status_code=400, detail="A payment must be for more than zero.")
     money_in = str(doc.get("direction") or "In") == "In"     # a refund on a called-off deal is still allowed
+    import accounts_desk as desk
     if doc.get("against_sale_id"):
         sale = await db.sales.find_one(tenancy.scope({"id": doc["against_sale_id"]}, "sales", user),
-                                       {"_id": 0, "stage": 1, "sale_no": 1})
+                                       {"_id": 0, "stage": 1, "status": 1, "sale_no": 1})
         if not sale:
             raise HTTPException(status_code=404, detail="Sales order not found")
-        if money_in and str(sale.get("stage") or "").strip().lower() == "cancelled":
+        if money_in and desk.order_cancelled(sale):
             raise HTTPException(status_code=409, detail=(
                 f"Order {sale.get('sale_no') or ''} is cancelled, so money can't be received against it. Record a "
                 "refund if the customer is owed money back."))
