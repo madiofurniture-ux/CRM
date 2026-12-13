@@ -346,7 +346,12 @@ def test_madio_mapping_file_reads_every_scorecard_spelling():
     import staff_names_migrate as mig
 
     mapping = json.loads((Path(__file__).resolve().parents[1] / "tools" / "staff_names_mapping.json").read_text())
-    users = [{"id": f"u-{n}", "name": n, "tenant_id": "madio"} for n in ("Ganesh Kumar", "Rooth", "Jags", "Raghu", "Mitwa")]
+    users = [{"id": f"u-{n}", "name": n, "tenant_id": "madio"} for n in ("Ganesh Kumar", "Rooth", "Jags", "Mitwa")]
+    # Partners sign in with their own logins (matched by username); Kiran's is the shared Promoter login.
+    users += [{"id": "u-raghu", "name": "Raghunandan", "username": "pr_raghu", "tenant_id": "madio"},
+              {"id": "u-naveen", "name": "Naveen", "username": "pr_naveen", "tenant_id": "madio"},
+              {"id": "u-kiran", "name": "Promoter - Kiran", "username": "promoter", "shared_login": True,
+               "role": "admin", "tenant_id": "madio"}]
     made = mig.no_login_accounts(mapping, users, "madio", "run")
     users += made
     full = {**mapping, "aliases": {**{n: [n] for n in mapping["no_login"]}, **mapping["aliases"]}}
@@ -361,7 +366,7 @@ def test_madio_mapping_file_reads_every_scorecard_spelling():
     for typed in ("Jagadish", "Jagadish MF", "Jagdish", "Jagadeesh sir", "Prashasak - Jagadeesh", "Jags"):
         assert who(typed) == ("ok", ["Jags"])
     for typed in ("Raghu", "Raghu MF", "Raghu Sir"):
-        assert who(typed) == ("ok", ["Raghu"])
+        assert who(typed) == ("ok", ["Raghunandan"])
     for typed in ("Ram", "Ramakrishna", "Rama Kirshan"):
         assert who(typed) == ("ok", ["Ramakrishna"])
     assert who("Rooth/Gk") == ("ok", ["Rooth", "Ganesh Kumar"])
@@ -369,8 +374,11 @@ def test_madio_mapping_file_reads_every_scorecard_spelling():
     assert who("Rooth/Nenmu") == ("ok", ["Rooth", "Nenmu"])
     assert who("Jagdeesh&Rooth") == ("ok", ["Jags", "Rooth"])
     assert who("Rooth\\Gk") == ("ok", ["Rooth", "Ganesh Kumar"])
-    assert who("Kiran Sir") == ("ok", ["Kiran Smiley"])
-    for typed in ("#NAME?", "?", "c", "Reception", "IT Team", "Promoter", "Gowtham Hive"):
+    for typed in ("Kiran Sir", "Kiran Smiley", "Promoter"):
+        assert who(typed) == ("ok", ["Promoter - Kiran"])
+    assert who("Naveen Smiley") == ("ok", ["Naveen"])
+    assert not {"Naveen Smiley", "Kiran Smiley"} & set(mapping["no_login"])     # partners get no switched-off record
+    for typed in ("#NAME?", "?", "c", "Reception", "IT Team", "Gowtham Hive"):
         assert who(typed)[0] == "nobody"
     assert who("Mitwa") == ("ok", ["Mitwa"])
     for typed in ("KK", "Asad", "Venkat", "Mahesh"):            # left: kept under a no-login account

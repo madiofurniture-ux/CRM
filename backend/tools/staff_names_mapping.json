@@ -1,5 +1,5 @@
 {
-  "_about": "MADIO staff name mapping for tools/staff_names_migrate.py (docs/STAFF_NAMES.md), from the owner's answers on 13 Dec 2026. Not run yet.",
+  "_about": "MADIO staff name mapping (docs/STAFF_NAMES.md), from the owner's answers on 13 Dec 2026. Partners map to their own logins by username: pr_raghu (Raghunandan), pr_naveen (Naveen), promoter (Promoter - Kiran, a shared login).",
   "aliases": {
     "GK": [
       "Ganesh Kumar"
@@ -47,10 +47,10 @@
       "Jags"
     ],
     "Raghu Sir": [
-      "Raghu"
+      "pr_raghu"
     ],
     "Raghu MF": [
-      "Raghu"
+      "pr_raghu"
     ],
     "Ram": [
       "Ramakrishna"
@@ -59,7 +59,7 @@
       "Ramakrishna"
     ],
     "Kiran Sir": [
-      "Kiran Smiley"
+      "promoter"
     ],
     "#NAME?": [],
     "?": [],
@@ -67,9 +67,20 @@
     "Gowtham Hive": [],
     "Reception": [],
     "IT Team": [],
-    "Promoter": [],
+    "Promoter": [
+      "promoter"
+    ],
     "Mitwa": [
       "Mitwa"
+    ],
+    "Raghu": [
+      "pr_raghu"
+    ],
+    "Naveen Smiley": [
+      "pr_naveen"
+    ],
+    "Kiran Smiley": [
+      "promoter"
     ]
   },
   "no_login": [
@@ -79,8 +90,6 @@
     "Srikanth",
     "Ramakrishna",
     "Mahesh",
-    "Naveen Smiley",
-    "Kiran Smiley",
     "KK",
     "Asad"
   ]
