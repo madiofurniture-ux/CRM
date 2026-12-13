@@ -299,3 +299,40 @@ def test_material_goes_only_to_a_project_of_its_division(api):
                                          "cost": 100, "division": "Furniture"}))
     r = client.post("/api/projects/p1/material-usage", headers=ADMIN, json={"lines": [{"item_id": "f1", "qty": 1}]})
     assert r.status_code == 400 and "Furniture" in r.json()["detail"]
+
+
+# ── an invoice loaded against a PO: the PO knows, so its goods aren't received twice ─────────────
+def test_invoice_against_a_po_completes_it_and_blocks_receive_goods(api):
+    client, db = api
+    asyncio.run(db.purchase_orders.update_one({"id": "po1"}, {"$set": {"line_items": [
+        {"description": "Wall Texture Base 20kg", "qty": 10, "rate": 1000}], "received_qty": [0]}}))
+    p = _read(client).json()
+    r = client.post("/api/material-receipts", headers=ADMIN, json=_save_body(p, po_complete=True))
+    assert r.status_code == 200, r.text
+    rec = r.json()
+    po = asyncio.run(db.purchase_orders.find_one({"id": "po1"}))
+    assert po["status"] == "Received" and po["received_qty"] == [10]
+    assert po["material_receipts"][0]["receipt_no"] == rec["receipt_no"]
+    again = client.post("/api/purchase-orders/po1/receive", headers=ADMIN, json={"lines": [{"index": 0, "qty": 1}]})
+    assert again.status_code in (400, 409)
+    plan = client.get("/api/purchase-orders/po1/receive-plan", headers=ADMIN).json()
+    assert plan["loaded_by_invoice"] == rec["receipt_no"]
+    # Undo puts the PO back as it was.
+    assert client.post(f"/api/material-receipts/{rec['id']}/undo", headers=ADMIN).status_code == 200
+    po = asyncio.run(db.purchase_orders.find_one({"id": "po1"}))
+    assert po["status"] == "Issued" and po["received_qty"] == [0] and po["material_receipts"] == []
+
+
+def test_invoice_against_a_po_without_completing_leaves_it_open(api):
+    client, db = api
+    asyncio.run(db.purchase_orders.update_one({"id": "po1"}, {"$set": {"line_items": [
+        {"description": "Wall Texture Base 20kg", "qty": 30, "rate": 1000}], "received_qty": [0]}}))
+    _receive(client)
+    po = asyncio.run(db.purchase_orders.find_one({"id": "po1"}))
+    assert po["status"] == "Issued" and len(po["material_receipts"]) == 1
+    asyncio.run(db.purchase_orders.update_one({"id": "po1"}, {"$set": {"material_receipts": [],
+                                                                       "received_qty": [5]}}))
+    p = _read(client).json()
+    body = _save_body(p, invoice_no="AC/OTHER/1")
+    r = client.post("/api/material-receipts", headers=ADMIN, json=body)
+    assert r.status_code == 409 and "Receive goods" in r.json()["detail"]

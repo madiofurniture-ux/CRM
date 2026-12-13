@@ -12,7 +12,8 @@ const mrpFrom = (landing, markup) => (landing > 0 && markup > 0 ? Math.ceil((lan
  * Purchase Orders → Receive goods: what arrived, line by line, into stock. A line already linked to a stock item
  * just adds to it; otherwise it goes to an existing item (a same-model item is suggested) or to a new one made from
  * the line: code, name, model no, category and MRP (landing cost × markup) to check, sizes and the vendor's
- * pictures carried over. docs/PURCHASE_RECEIPT.md
+ * pictures carried over. "×" converts the ordered unit to the stock unit (1 box = 4 chairs). An existing item's landing
+ * price is averaged with what arrives; ticking re-price sets its MRP to that × the multiplier. docs/PURCHASE_RECEIPT.md
  */
 export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
   const [plan, setPlan] = useState(null);
@@ -20,6 +21,7 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
   const [stock, setStock] = useState([]);
   const [busy, setBusy] = useState(false);
   const [markup, setMarkup] = useState("");
+  const [reprice, setReprice] = useState(false);
 
   useEffect(() => {
     api.get(`/purchase-orders/${poId}/receive-plan`, { skipCache: true }).then(({ data }) => {
@@ -30,6 +32,8 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
         mode: l.linked ? "linked" : l.match ? "existing" : "new",
         item_id: l.match?.id || "",
         mrpTyped: false,
+        perUnit: l.per_unit || 1,
+        stockUnit: l.stock_unit || "",
         item: { sku: l.new_item.sku, name: l.new_item.name, model_no: l.new_item.model_no || "",
                 category: l.new_item.category || "", mrp: l.new_item.mrp || 0,
                 material_finish: l.new_item.material_finish || "", dimensions: l.new_item.dimensions || "" },
@@ -47,9 +51,17 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
     const m = +v || 0;
     setRows((rs) => rs.map((r, k) => {
       const landing = plan?.lines[k]?.landing_cost;
-      return r.mrpTyped || landing == null || !m ? r : { ...r, item: { ...r.item, mrp: mrpFrom(landing, m) } };
+      return r.mrpTyped || landing == null || !m ? r : { ...r, item: { ...r.item, mrp: mrpFrom(landing / (+r.perUnit || 1), m) } };
     }));
   };
+  // A new conversion re-prices that line's new item: the landing price is per stock unit.
+  const changePerUnit = (i, v) => setRows((rs) => rs.map((r, k) => {
+    if (k !== i) return r;
+    const landing = plan?.lines[k]?.landing_cost;
+    const per = +v || 0;
+    return r.mrpTyped || landing == null || !(+markup > 0) || per <= 0
+      ? { ...r, perUnit: v } : { ...r, perUnit: v, item: { ...r.item, mrp: mrpFrom(landing / per, +markup) } };
+  }));
   const markupBad = markup !== "" && !(+markup >= 1 && +markup <= 20);
 
   const receive = async () => {
@@ -60,6 +72,10 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
       if (qty <= 0) continue;
       if (qty > l.remaining + 0.005) { toast.error(`Line ${i + 1}: only ${l.remaining} still to come`); return; }
       const entry = { index: l.index, qty };
+      const per = +r.perUnit || 0;
+      if (per <= 0) { toast.error(`Line ${i + 1}: stock units per ordered unit must be more than 0`); return; }
+      if (per !== (l.per_unit || 1)) entry.per_unit = per;
+      if (r.stockUnit.trim() && r.stockUnit.trim() !== (l.stock_unit || "")) entry.stock_unit = r.stockUnit.trim();
       if (r.mode === "existing") {
         if (!r.item_id) { toast.error(`Line ${i + 1}: pick the stock item`); return; }
         entry.item_id = r.item_id;
@@ -73,9 +89,11 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
     if (markupBad) { toast.error("The multiplier must be between 1 and 20"); return; }
     setBusy(true);
     try {
-      const { data } = await api.post(`/purchase-orders/${poId}/receive`, { lines, markup: +markup || null }, { timeout: 180000 });
+      const { data } = await api.post(`/purchase-orders/${poId}/receive`, { lines, markup: +markup || null, reprice_existing: reprice && +markup > 0 }, { timeout: 180000 });
       const made = data.created_items?.length || 0;
-      toast.success(`Received into stock${made ? `: ${made} new item${made === 1 ? "" : "s"} added` : ""}`);
+      const repriced = data.repriced_items?.length || 0;
+      toast.success(`Received into stock${made ? `: ${made} new item${made === 1 ? "" : "s"} added` : ""}${
+        repriced ? `, ${repriced} item${repriced === 1 ? "" : "s"} re-priced` : ""}`);
       onDone?.(data);
     } catch (e) {
       toast.error(formatApiError(e.response?.data?.detail) || "Couldn't receive the goods");
@@ -105,10 +123,20 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
                    className={`w-20 px-2 py-1 rounded border text-sm text-[var(--ink)] text-right font-mono ${markupBad ? "border-red-500" : "border-[var(--border)]"}`}
                    data-testid="receive-markup" />
             <span>for every new item below. A price you type on an item is kept.</span>
+            <label className="flex items-center gap-1 basis-full" data-testid="receive-reprice-row">
+              <input type="checkbox" checked={reprice} onChange={(e) => setReprice(e.target.checked)} disabled={!(+markup > 0)}
+                     data-testid="receive-reprice" />
+              Also re-price existing items this adds to (their landing price is averaged with what arrives, then × the multiplier)
+            </label>
           </label>
         )}
         {!plan ? (
           <div className="p-10 flex justify-center"><Loader2 className="animate-spin" /></div>
+        ) : plan.loaded_by_invoice ? (
+          <div className="p-10 text-center text-sm text-[var(--ink-3)]" data-testid="receive-loaded-by-invoice">
+            This order's goods were loaded into stock from the vendor's invoice ({plan.loaded_by_invoice} in Materials),
+            so there is nothing to receive here.
+          </div>
         ) : !open.length ? (
           <div className="p-10 text-center text-sm text-[var(--ink-3)]">Everything on this order has been received.</div>
         ) : (
@@ -128,6 +156,19 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
                     <label className="text-xs text-[var(--ink-3)]">Arrived
                       <input type="number" min="0" max={l.remaining} value={rows[i].qty} onChange={(e) => set(i, { qty: e.target.value })}
                              className="ml-1 w-20 px-2 py-1 rounded border border-[var(--border)] text-right font-mono" data-testid={`receive-qty-${i}`} />
+                    </label>
+                    <label className="text-xs text-[var(--ink-3)]" title="How many stock units one ordered unit holds, e.g. 1 box = 4 chairs">
+                      × <input type="number" min="0" step="any" value={rows[i].perUnit} onChange={(e) => changePerUnit(i, e.target.value)}
+                               aria-label={`Stock units per ${l.unit || "ordered unit"} on line ${i + 1}`}
+                               className="w-16 px-2 py-1 rounded border border-[var(--border)] text-right font-mono" data-testid={`receive-per-unit-${i}`} />
+                      <input value={rows[i].stockUnit} onChange={(e) => set(i, { stockUnit: e.target.value })} placeholder={l.unit || "pcs"}
+                             aria-label={`Stock unit on line ${i + 1}`} maxLength={12}
+                             className="ml-1 w-16 px-2 py-1 rounded border border-[var(--border)]" data-testid={`receive-stock-unit-${i}`} />
+                      {(+rows[i].perUnit || 1) !== 1 && (
+                        <span className="ml-1" data-testid={`receive-stock-qty-${i}`}>
+                          = <b className="font-mono">{+((+rows[i].qty || 0) * (+rows[i].perUnit || 0)).toFixed(3)}</b> {rows[i].stockUnit || l.unit || "pcs"} into stock
+                        </span>
+                      )}
                     </label>
                     {l.linked ? (
                       <span className="text-xs">→ <b>{l.linked.sku}</b> {l.linked.name} (in stock {l.linked.qty})</span>
@@ -171,7 +212,7 @@ export default function ReceiveGoodsDialog({ poId, onClose, onDone }) {
         )}
         <div className="px-5 py-4 mt-3 border-t border-[var(--border)] flex justify-end gap-2">
           <button type="button" className="btn-ghost text-sm" onClick={onClose} disabled={busy}>Cancel</button>
-          {open.length > 0 && (
+          {open.length > 0 && !plan?.loaded_by_invoice && (
             <button type="button" className="btn-primary text-sm disabled:opacity-50" disabled={busy} onClick={receive} data-testid="receive-save">
               {busy ? "Receiving…" : "Receive into stock"}
             </button>
