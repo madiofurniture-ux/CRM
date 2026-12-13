@@ -14,11 +14,17 @@ Walk-ins, leads, quotations and orders loaded from the enquiry book carry the pe
 Names the mapping doesn't cover are left as they are and listed. Nothing is written without --apply. Every changed
 record's previous values are kept in `staff_name_migrations`, and --undo RUN_ID puts them back.
 
-Mapping file (JSON). Staff are named as their account is named; [] means nobody:
+Mapping file (JSON). Staff are named as their account is named (or by its username); [] means nobody:
 
-    {"aliases": {"G.K": ["Ganesh Kumar"], "Gk": ["Ganesh Kumar"], "#NAME?": [], "c": []}}
+    {"aliases": {"G.K": ["Ganesh Kumar"], "Gk": ["Ganesh Kumar"], "#NAME?": [], "c": []},
+     "no_login": ["Venkat", "Mahesh"]}
 
 Joint entries need no line of their own when each part is a staff name or an alias.
+
+`no_login` names people who keep their records but have no sign-in: staff who have left, partners without a CRM login.
+Each gets a deactivated staff account (no password, cannot sign in) unless an account with that name already exists,
+the way Salesforce and Dynamics keep a deactivated user as the owner of their old records. An admin can give one a
+sign-in later (Users: set a password and switch it on). --undo removes the accounts a run made.
 
     MONGO_URL=... python backend/tools/staff_names_migrate.py --mapping mapping.json            # dry run
     MONGO_URL=... python backend/tools/staff_names_migrate.py --mapping mapping.json --apply
@@ -50,26 +56,60 @@ import staff_names as sn  # noqa: E402
 BACKUP = "staff_name_migrations"
 
 
-def aliases_to_ids(mapping: dict, users: list) -> dict:
-    """{"G.K": ["Ganesh Kumar"]} -> {"G.K": ["<id>"]}, matching active accounts by name (spacing and capitals aside).
-    Stops on a staff name that is no account, or two accounts with that name."""
+def _accounts_by_key(users: list) -> dict:
+    """Name key -> accounts, active first; usernames count only where no account has that name."""
     by_key: dict = {}
-    for u in users:
-        if u.get("active") is not False and u.get("name") and u.get("id"):
+    ranked = sorted((u for u in users if u.get("id")), key=lambda u: u.get("active") is False)
+    for u in ranked:
+        if u.get("name"):
             by_key.setdefault(sn.key(u["name"]), []).append(u)
+    for u in ranked:
+        k = sn.key(u.get("username"))
+        if k and k not in by_key:
+            by_key[k] = [u]
+    return by_key
+
+
+def no_login_accounts(mapping: dict, users: list, tenant: str, run_id: str) -> list:
+    """The deactivated accounts to make for `no_login` names that are no account yet (sign-in impossible: no password,
+    switched off, a username nobody would type)."""
+    by_key = _accounts_by_key(users)
+    out, seen = [], set()
+    for name in mapping.get("no_login") or []:
+        name = str(name or "").strip()
+        k = sn.key(name)
+        if not name or k in by_key or k in seen:
+            continue
+        seen.add(k)
+        uid = uuid.uuid4().hex
+        out.append({"id": uid, "name": name, "username": f"no-login-{uid[:12]}", "role": "user", "active": False,
+                    "shared_login": False, "no_login": True, "pages": None, "icon": name[:2].upper(),
+                    "color": "#8A8F8A", "tenant_id": tenant, "created_by_run": run_id,
+                    "created_at": datetime.now(timezone.utc).isoformat()})
+    return out
+
+
+def aliases_to_ids(mapping: dict, users: list) -> dict:
+    """{"G.K": ["Ganesh Kumar"]} -> {"G.K": ["<id>"]}, matching accounts by name, then username (spacing and capitals
+    aside). An active account wins over a deactivated one of the same name. Stops on a staff name that is no account,
+    or two accounts with that name."""
+    by_key = _accounts_by_key(users)
     out, problems = {}, []
     for variant, names in (mapping.get("aliases") or {}).items():
         names = names if isinstance(names, list) else [names]
         ids = []
         for name in names:
             hits = by_key.get(sn.key(name), [])
-            if len(hits) != 1:
-                problems.append(f"  {variant!r}: {name!r} is {'no active account' if not hits else 'two accounts'}")
+            active = [u for u in hits if u.get("active") is not False]
+            pick = active if active else hits
+            if len(pick) != 1:
+                problems.append(f"  {variant!r}: {name!r} is {'no account' if not hits else 'two accounts'}")
                 continue
-            ids.append(hits[0]["id"])
+            ids.append(pick[0]["id"])
         out[variant] = ids
     if problems:
-        raise SystemExit("The mapping names staff who aren't one active account:\n" + "\n".join(problems))
+        raise SystemExit("The mapping names staff who aren't one account (add them to no_login, or fix the name):\n"
+                         + "\n".join(problems))
     return out
 
 
@@ -87,10 +127,19 @@ async def run(db, tenant: str, mapping: dict, apply: bool, strict: bool):
                                                         "shared_login": 1}).to_list(2000)
     if not users:
         raise SystemExit(f"No users in tenant {tenant!r}.")
-    aliases = aliases_to_ids(mapping, users)
-    staff = sn.Staff(users, aliases)
     run_id = uuid.uuid4().hex[:12]
     print(("APPLYING" if apply else "DRY RUN, nothing written") + f" (tenant {tenant}, run {run_id})\n")
+    made = no_login_accounts(mapping, users, tenant, run_id)
+    for acc in made:
+        print(f"no-login account {'made' if apply else 'to make'}: {acc['name']}")
+        if apply:
+            await db.users.insert_one(dict(acc))
+    users = users + [{k: a[k] for k in ("id", "name", "username", "active", "shared_login")} for a in made]
+    # A switched-off account is not matched by its typed name, so each no-login name is an alias of itself.
+    mapping = {**mapping, "aliases": {**{str(n).strip(): [str(n).strip()] for n in mapping.get("no_login") or []
+                                         if str(n or "").strip()}, **(mapping.get("aliases") or {})}}
+    aliases = aliases_to_ids(mapping, users)
+    staff = sn.Staff(users, aliases)
     unknown: Counter = Counter()
     total = 0
     for coll, (name_f, id_f) in sn.OWNER_FIELDS.items():
@@ -149,6 +198,9 @@ async def run(db, tenant: str, mapping: dict, apply: bool, strict: bool):
 
 
 async def undo(db, run_id: str):
+    gone = (await db.users.delete_many({"created_by_run": run_id, "no_login": True})).deleted_count
+    if gone:
+        print(f"Removed {gone} no-login account(s) run {run_id} made.")
     n = 0
     async for b in db[BACKUP].find({"run_id": run_id}, {"_id": 0}):
         restore = {k: v for k, v in b["before"].items() if k not in b.get("missing", [])}

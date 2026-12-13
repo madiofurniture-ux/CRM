@@ -142,9 +142,12 @@ class TeamError(ValueError):
     pass
 
 
-def clean_team(raw, owner: Optional[dict], staff: Staff) -> list:
+def clean_team(raw, owner: Optional[dict], staff: Staff, keep: Iterable[str] = ()) -> list:
     """A team credit list from a form: up to three active staff, whole percentages adding up to 100, the
-    owner included (the form always sends the owner first). An empty list or one person only means no shared credit."""
+    owner included (the form always sends the owner first). An empty list or one person only means no shared credit.
+    `keep`: people already on the record's team, who may stay on it after their account is switched off (someone
+    who left keeps their share of an old record)."""
+    keep = {_s(k) for k in keep}
     if raw in (None, "", []):
         return []
     if not isinstance(raw, list):
@@ -155,7 +158,7 @@ def clean_team(raw, owner: Optional[dict], staff: Staff) -> list:
             raise TeamError("Shared credit must be a list of people")
         uid = _s(row.get("id"))
         p = staff.person(uid)
-        if not p or not p["active"] or p["shared"]:
+        if not p or p["shared"] or not (p["active"] or uid in keep):
             raise TeamError("Shared credit: pick each person from the team list")
         if uid in seen:
             raise TeamError("Shared credit: each person once")
@@ -309,7 +312,8 @@ def shape_owner(coll: str, doc: dict, existing: Optional[dict], staff: Staff, st
     if sent_team:
         if doc.get("team_credit") and not owner:
             raise OwnerError(PICK_FROM_LIST)
-        doc["team_credit"] = clean_team(doc.get("team_credit"), owner, staff)
+        doc["team_credit"] = clean_team(doc.get("team_credit"), owner, staff,
+                                        keep=[i for i, _ in _team_ids(existing.get("team_credit"))])
     elif name_f in doc and "team_credit" not in doc:
         stored = existing.get("team_credit") or []
         ids = {_s(t.get("id")) for t in stored if isinstance(t, dict)}

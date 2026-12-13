@@ -173,6 +173,37 @@ def test_scorecard_drill_down_follows_the_person():
     assert owners["v3"] == "Ann Rao & Bo"
 
 
+def test_drill_down_money_is_the_persons_share():
+    # The scorecard gives Bo 40% of q1's 1000 plus q2's 500; the records behind his cell add up to the same 900.
+    rec = ds.metric_records(metric="quotes", rows=_rows(), today=TODAY, period="month", person="Bo", staff=staff())
+    assert {r["id"]: r["value"] for r in rec["rows"]} == {"q1": 400, "q2": 500}
+    assert rec["total"] == 900
+    # With no person picked the full value shows.
+    rec = ds.metric_records(metric="quotes", rows=_rows(), today=TODAY, period="month", staff=staff())
+    assert {r["id"]: r["value"] for r in rec["rows"]} == {"q1": 1000, "q2": 500}
+
+
+def test_someone_who_left_keeps_their_share_on_an_edit():
+    s = staff()
+    owner = {"id": "u-ann", "name": "Ann Rao"}
+    team = [{"id": "u-ann", "pct": 50}, {"id": "u-old", "pct": 50}]
+    with pytest.raises(sn.TeamError):
+        sn.clean_team(team, owner, s)                                   # can't add a switched-off account
+    assert [t["id"] for t in sn.clean_team(team, owner, s, keep=["u-old"])] == ["u-ann", "u-old"]
+
+
+def test_converting_a_walk_in_keeps_its_shared_credit():
+    import visitor_lead
+    team = [{"id": "u-ann", "name": "Ann Rao", "pct": 50}, {"id": "u-bo", "name": "Bo", "pct": 50}]
+    lead = visitor_lead.lead_fields({"name": "Asha", "attend_person": "Ann Rao", "attend_person_id": "u-ann",
+                                     "team_credit": team}, D(0))
+    assert lead["assigned_to_id"] == "u-ann" and lead["team_credit"] == team
+    assert visitor_lead.lead_fields({"name": "Asha"}, D(0))["team_credit"] == []
+    fills = visitor_lead.blank_fills({"name": "Asha"}, {"attend_person": "Ann Rao", "attend_person_id": "u-ann",
+                                                        "team_credit": team}, D(0))
+    assert fills["team_credit"] == team
+
+
 # ---- the one-off migration's plan ----
 
 def test_plan_record():
@@ -270,3 +301,77 @@ def test_migration_dry_run_apply_and_undo(capsys):
         assert (await db.commission_payouts.find_one({"id": "p1"}))["payee"] == "a.r"
     asyncio.run(go())
     assert "Zed" in capsys.readouterr().out
+
+
+def test_migration_keeps_former_staff_as_no_login_accounts():
+    from mongomock_motor import AsyncMongoMockClient
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    import staff_names_migrate as mig
+
+    db = AsyncMongoMockClient()["staff_migrate_former"]
+    t = "acme"
+
+    async def go():
+        await db.users.insert_many([{"id": "u-ann", "tenant_id": t, "name": "Ann Rao", "username": "ann"},
+                                    {"id": "u-gone", "tenant_id": t, "name": "Gone Already", "active": False}])
+        await db.visitors.insert_many([{"id": "v1", "tenant_id": t, "attend_person": "Old Timer"},
+                                       {"id": "v2", "tenant_id": t, "attend_person": "ann/OT"},
+                                       {"id": "v3", "tenant_id": t, "attend_person": "Gone Already"}])
+        mapping = {"aliases": {"OT": ["Old Timer"]}, "no_login": ["Old Timer", "Gone Already"]}
+        await mig.run(db, t, mapping, apply=False, strict=False)
+        assert await db.users.count_documents({"tenant_id": t}) == 2                        # dry run makes nobody
+        await mig.run(db, t, mapping, apply=True, strict=False)
+        made = await db.users.find_one({"name": "Old Timer"})
+        assert made["active"] is False and made["no_login"] is True and "pin_hash" not in made
+        assert await db.users.count_documents({"name": "Gone Already"}) == 1               # existing account reused
+        v = {r["id"]: r for r in await db.visitors.find({}, {"_id": 0}).to_list(10)}
+        assert v["v1"]["attend_person_id"] == made["id"]
+        assert [m["id"] for m in v["v2"]["team_credit"]] == ["u-ann", made["id"]]
+        assert v["v3"]["attend_person_id"] == "u-gone"
+        run_id = (await db.settings.find_one({"key": "staff_names", "tenant_id": t}))["last_run"]
+        await mig.undo(db, run_id)
+        assert await db.users.find_one({"name": "Old Timer"}) is None
+        assert await db.users.count_documents({"name": "Gone Already"}) == 1
+        assert (await db.visitors.find_one({"id": "v1"}))["attend_person"] == "Old Timer"
+    asyncio.run(go())
+
+
+def test_madio_mapping_file_reads_every_scorecard_spelling():
+    import json
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    import staff_names_migrate as mig
+
+    mapping = json.loads((Path(__file__).resolve().parents[1] / "tools" / "staff_names_mapping.json").read_text())
+    users = [{"id": f"u-{n}", "name": n, "tenant_id": "madio"} for n in ("Ganesh Kumar", "Rooth", "Jags", "Raghu", "Mitwa")]
+    made = mig.no_login_accounts(mapping, users, "madio", "run")
+    users += made
+    full = {**mapping, "aliases": {**{n: [n] for n in mapping["no_login"]}, **mapping["aliases"]}}
+    s = sn.Staff(users, mig.aliases_to_ids(full, users))
+
+    def who(typed):
+        r = s.resolve(typed)
+        return r["status"], [p["name"] for p in r["people"]]
+
+    for typed in ("GK", "G.K", "GK - Ganesh Kumar", "Ganesh Kumar Kantam Reddy"):
+        assert who(typed) == ("ok", ["Ganesh Kumar"])
+    for typed in ("Jagadish", "Jagadish MF", "Jagdish", "Jagadeesh sir", "Prashasak - Jagadeesh", "Jags"):
+        assert who(typed) == ("ok", ["Jags"])
+    for typed in ("Raghu", "Raghu MF", "Raghu Sir"):
+        assert who(typed) == ("ok", ["Raghu"])
+    for typed in ("Ram", "Ramakrishna", "Rama Kirshan"):
+        assert who(typed) == ("ok", ["Ramakrishna"])
+    assert who("Rooth/Gk") == ("ok", ["Rooth", "Ganesh Kumar"])
+    assert who("GK/Jagadish") == ("ok", ["Ganesh Kumar", "Jags"])
+    assert who("Rooth/Nenmu") == ("ok", ["Rooth", "Nenmu"])
+    assert who("Jagdeesh&Rooth") == ("ok", ["Jags", "Rooth"])
+    assert who("Rooth\\Gk") == ("ok", ["Rooth", "Ganesh Kumar"])
+    assert who("Kiran Sir") == ("ok", ["Kiran Smiley"])
+    for typed in ("#NAME?", "?", "c", "Reception", "IT Team", "Promoter", "Gowtham Hive"):
+        assert who(typed)[0] == "nobody"
+    assert who("Mitwa") == ("ok", ["Mitwa"])
+    for typed in ("KK", "Asad", "Venkat", "Mahesh"):            # left: kept under a no-login account
+        assert who(typed) == ("ok", [typed])
+    assert who("Zed")[0] == "unknown"                           # anything else stays as typed and is listed
+    assert {a["name"] for a in made} == set(mapping["no_login"])

@@ -1,0 +1,87 @@
+{
+  "_about": "MADIO staff name mapping for tools/staff_names_migrate.py (docs/STAFF_NAMES.md), from the owner's answers on 13 Dec 2026. Not run yet.",
+  "aliases": {
+    "GK": [
+      "Ganesh Kumar"
+    ],
+    "G.K": [
+      "Ganesh Kumar"
+    ],
+    "Gk": [
+      "Ganesh Kumar"
+    ],
+    "GK - Ganesh Kumar": [
+      "Ganesh Kumar"
+    ],
+    "Ganesh Kumar Kantam Reddy": [
+      "Ganesh Kumar"
+    ],
+    "Rooth-Online": [
+      "Rooth"
+    ],
+    "Jagadish": [
+      "Jags"
+    ],
+    "Jagadish MF": [
+      "Jags"
+    ],
+    "Jagdish": [
+      "Jags"
+    ],
+    "Jagadeesh": [
+      "Jags"
+    ],
+    "Jagdeesh": [
+      "Jags"
+    ],
+    "Jagadeesh sir": [
+      "Jags"
+    ],
+    "Jagdish sir": [
+      "Jags"
+    ],
+    "Prashasak - Jagadeesh": [
+      "Jags"
+    ],
+    "Prashasak": [
+      "Jags"
+    ],
+    "Raghu Sir": [
+      "Raghu"
+    ],
+    "Raghu MF": [
+      "Raghu"
+    ],
+    "Ram": [
+      "Ramakrishna"
+    ],
+    "Rama Kirshan": [
+      "Ramakrishna"
+    ],
+    "Kiran Sir": [
+      "Kiran Smiley"
+    ],
+    "#NAME?": [],
+    "?": [],
+    "c": [],
+    "Gowtham Hive": [],
+    "Reception": [],
+    "IT Team": [],
+    "Promoter": [],
+    "Mitwa": [
+      "Mitwa"
+    ]
+  },
+  "no_login": [
+    "Nenmu",
+    "Venkat",
+    "Sundari",
+    "Srikanth",
+    "Ramakrishna",
+    "Mahesh",
+    "Naveen Smiley",
+    "Kiran Smiley",
+    "KK",
+    "Asad"
+  ]
+}

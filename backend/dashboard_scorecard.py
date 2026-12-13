@@ -422,6 +422,13 @@ def _owner_is(obj: str, row: dict, person: str, staff: Optional[sn.Staff] = None
     return any(sn.key(name) == want for _, name, _ in credits_of(obj, row, staff))
 
 
+def _share_of(obj: str, row: dict, person: str, staff: Optional[sn.Staff] = None) -> float:
+    """The scorecard row's person's share of a record (1 when it is theirs alone), so a drill-down adds up to the
+    scorecard's figure."""
+    want = sn.key(person)
+    return sum(share for _, name, share in credits_of(obj, row, staff) if sn.key(name) == want) or 1.0
+
+
 def metric_records(*, metric: str, rows: dict, today: date, period: str = "month", date_from: str = "",
                    date_to: str = "", division: str = "", mine: Optional[Callable[[str, dict], bool]] = None,
                    navaki_phones: Iterable[str] = (), person: str = "", day_from: str = "", day_to: str = "",
@@ -444,6 +451,12 @@ def metric_records(*, metric: str, rows: dict, today: date, period: str = "month
     else:
         hits.sort(key=lambda h: (_day_of(h[1]) or date.min).isoformat(), reverse=True)
     phones = set(navaki_phones or ())
+
+    def worth(o: str, r: dict) -> float:
+        # A shared record's money counts by the person's share when one person's records are listed.
+        v = sale_balance(r) if metric == "sales_balance" else _worth(o, r)
+        return round(v * _share_of(o, r, person, staff), 2) if person and v else v
+
     out = []
     for o, r in hits[:limit]:
         d = _date(r.get(FOLLOW_UP_FIELD.get(o, ""))) if metric.startswith("followups") else _day_of(r)
@@ -454,12 +467,12 @@ def metric_records(*, metric: str, rows: dict, today: date, period: str = "month
             "phone": _s(r.get("phone")), "division": _s(r.get("division")),
             "owner": " & ".join(name for _, name, _ in credits_of(o, r, staff)),
             "stage": (_s(r.get("stage") or r.get("status")) or "Open") if o == "sales" else dc.stage_of(o, r),
-            "value": sale_balance(r) if metric == "sales_balance" else _worth(o, r),
+            "value": worth(o, r),
             "type": vt.label(vt.type_of(r, phones)) if o == "visitors" else "",
             "lead_id": lead_of(r) if o == "visitors" else "",
         })
     return {"metric": metric, "label": METRICS[metric]["label"], "object": METRICS[metric]["obj"],
             "count": len(hits),
-            "total": round(sum(sale_balance(r) if metric == "sales_balance" else _worth(o, r) for o, r in hits), 2),
+            "total": round(sum(worth(o, r) for o, r in hits), 2),
             "rows": out,
             "more": len(hits) > limit}
