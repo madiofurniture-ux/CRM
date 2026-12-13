@@ -8329,7 +8329,7 @@ async def _po_delete_guard(existing: dict, user: dict) -> None:
     paid = await db.vendor_payments.count_documents(tenancy.scope(
         {"purchase_order_id": po_id, "status": {"$ne": "Cancelled"}}, "vendor_payments", user))
     cash = await db.cashbook_entries.count_documents(tenancy.scope(
-        {"purchase_order_id": po_id, "type": "CASH_OUT", "status": {"$ne": "Rejected"}}, "cashbook_entries", user))
+        {"purchase_order_id": po_id, "type": "CASH_OUT", "status": {"$nin": ["Rejected", "Cancelled"]}}, "cashbook_entries", user))
     if paid or cash:
         raise HTTPException(status_code=409, detail=(
             f"Money has been paid against purchase order {no}, so it can't be deleted. Cancel the payments first, or "

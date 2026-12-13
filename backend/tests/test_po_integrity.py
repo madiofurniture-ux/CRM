@@ -115,6 +115,8 @@ def test_a_po_with_money_paid_cant_be_deleted_until_the_payment_is_cancelled():
         with pytest.raises(HTTPException):
             await delete_po(po["id"], user=ADMIN)
         await server.db.cashbook_entries.update_one({"id": "ce1"}, {"$set": {"status": "Rejected"}})
-        await delete_po(po["id"], user=ADMIN)
+        await server.db.cashbook_entries.insert_one({"id": "ce2", "tenant_id": "acme", "purchase_order_id": po["id"],
+                                                     "type": "CASH_OUT", "amount": 200, "status": "Cancelled"})
+        await delete_po(po["id"], user=ADMIN)       # a cancelled payout's entry no longer holds the PO
         assert await server.db.purchase_orders.count_documents({"id": po["id"]}) == 0
     run(go())
