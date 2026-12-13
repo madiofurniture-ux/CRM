@@ -47,6 +47,7 @@ const Inventory = lazy(() => import("@/pages/Inventory"));
 const InventoryAnalytics = lazy(() => import("@/pages/InventoryAnalytics"));
 const InventoryItemPage = lazy(() => import("@/pages/InventoryItemPage"));
 const PurchaseOrders = lazy(() => import("@/pages/PurchaseOrders"));
+const OrderSheets = lazy(() => import("@/pages/OrderSheets"));
 const ManufacturerOrders = lazy(() => import("@/pages/ManufacturerOrders"));
 const VendorOrderPage = lazy(() => import("@/pages/VendorOrderPage"));
 const SalesOrderPage = lazy(() => import("@/pages/SalesOrderPage"));
@@ -263,6 +264,9 @@ function App() {
           <Route path="/inventory/analytics" element={<ProtectedRoute page="inv-analytics"><Layout><InventoryAnalytics /></Layout></ProtectedRoute>} />
           <Route path="/inventory/:id" element={<ProtectedRoute page="inventory"><Layout><InventoryItemPage /></Layout></ProtectedRoute>} />
           <Route path="/purchase-orders" element={<ProtectedRoute page="purchase-orders"><Layout><PurchaseOrders /></Layout></ProtectedRoute>} />
+          {/* MAP order sheets (docs/ORDER_SHEETS.md): the Excel-style material order; rides the Purchase Orders page. */}
+          <Route path="/purchase-orders/sheets" element={<ProtectedRoute page="purchase-orders"><Layout><OrderSheets /></Layout></ProtectedRoute>} />
+          <Route path="/purchase-orders/sheets/:id" element={<ProtectedRoute page="purchase-orders"><Layout><OrderSheets /></Layout></ProtectedRoute>} />
           <Route path="/manufacturer-orders" element={<ProtectedRoute page="manufacturer-orders"><Layout><ManufacturerOrders /></Layout></ProtectedRoute>} />
           <Route path="/manufacturer-orders/:id" element={<ProtectedRoute page="manufacturer-orders"><Layout><VendorOrderPage /></Layout></ProtectedRoute>} />
           {/* Procurement: vendor quotation requests (docs/VENDOR_RFQ.md); rides the Vendor Orders grant. */}

@@ -55,6 +55,7 @@ import mockups
 import vendor_catalogue as vcat
 import pictures as picmod
 import po_import
+import order_sheet as osheet
 import vendor_order_import as vo_import
 import vendor_rfq as rfq_mod
 import role_access
@@ -1899,9 +1900,10 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             await after_delete(existing, user)
         return {"ok": True}
 
-    # The create handler, for a route that must make a record exactly as the screen would (Contacts: "Add as
-    # customer"). Callers that ignore the return are unaffected.
-    return {"create": _create}
+    # The create and update handlers, for a route that must make or change a record exactly as the screen would
+    # (Contacts: "Add as customer"; order sheets writing their purchase orders). Callers that ignore the return are
+    # unaffected.
+    return {"create": _create, "update": _update}
 
 
 DEFAULT_TENANT = os.environ.get("DEFAULT_TENANT", "madio")
@@ -6649,6 +6651,8 @@ def _clean_extra_costs(raw) -> list:
     return out
 
 
+# Set while an order sheet writes its purchase orders (docs/ORDER_SHEETS.md); only then may order_sheet_id be set.
+_FROM_ORDER_SHEET: contextvars.ContextVar = contextvars.ContextVar("from_order_sheet", default="")
 _PO_NO_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 /._-]{0,38}[A-Za-z0-9]$")
 
 
@@ -6689,6 +6693,11 @@ async def normalize_purchase_order(doc: dict, existing: dict | None, user: dict)
     doc.pop("manufacturer_order_id", None)
     if existing is None:
         doc["manufacturer_order_id"] = ""
+    # The order sheet that raised it (docs/ORDER_SHEETS.md): written only by the sheet's own save.
+    if not _FROM_ORDER_SHEET.get():
+        doc.pop("order_sheet_id", None)
+        if existing is None:
+            doc["order_sheet_id"] = ""
 
     if existing is None:
         if not doc.get("date"):
@@ -8808,7 +8817,7 @@ async def stock_count_stage(count_id: str, payload: dict, user: dict = Depends(g
     return await _sc_view(rec, user)
 
 
-make_crud(api, "purchase-orders", "purchase_orders", PurchaseOrderCreate, PurchaseOrder,
+_PO_CRUD = make_crud(api, "purchase-orders", "purchase_orders", PurchaseOrderCreate, PurchaseOrder,
           module="inventory", owner_field="by_user", normalize=normalize_purchase_order,
           redact=redact_purchase_order, after_delete=_po_after_delete, after_write=_po_after_write)
 
@@ -8855,11 +8864,14 @@ def _render_po_pdf(po: dict, tenant: dict, logo=None) -> bytes:
     ]))
     story += [meta_table, Spacer(1, 5 * mm)]
 
+    import textwrap as _textwrap       # long descriptions (an order sheet's materials) wrap inside their column
     rows = [["#", "Description", "HSN/SAC", "Qty", "Rate", "Disc%", "GST%", "Amount"]]
     for i, line in enumerate(po.get("line_items") or [], start=1):
         rows.append([
-            str(i), line.get("description", "") or line.get("sku", ""), line.get("hsn", "") or "—",
-            f"{lc.money(line.get('qty')):g}", f"{lc.money(line.get('rate')):,.2f}",
+            str(i), "\n".join(_textwrap.wrap(line.get("description", "") or line.get("sku", ""), 46)) or "",
+            line.get("hsn", "") or "—",
+            f"{lc.money(line.get('qty')):g}" + (f" {line['unit']}" if line.get("unit") else ""),
+            f"{lc.money(line.get('rate')):,.2f}",
             f"{lc.money(line.get('discount_pct')):g}", f"{lc.money(line.get('tax_pct')):g}",
             f"{lc.po_line_amount(line):,.2f}",
         ])
@@ -8928,6 +8940,263 @@ async def purchase_order_pdf(po_id: str, user: dict = Depends(get_current_user))
         content=_render_po_pdf(po, tenant, logo), media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="{po.get("po_no", po_id)}.pdf"'},
     )
+
+
+# ---------- Order sheets (docs/ORDER_SHEETS.md) ----------
+# The MAP team's material order to a vendor, entered like their Excel sheet: S no | Finish | Colour | Material Quantity
+# | PO no, and a note at the foot. Each row is a purchase order line; saving writes those lines onto the POs named in
+# the PO no column (rows with none go on one new Draft PO) through the PO's own create / update, so sign-off, goods
+# receipts, payments and the P&L see them as any PO line. Rides the Stock ("inventory") grant, like purchase orders.
+def _sheet_out(sheet: dict) -> dict:
+    out = {k: v for k, v in sheet.items() if k not in ("_id", "tenant_id")}
+    out["rows"] = [{**r, "materials_text": osheet.materials_text(r.get("materials") or [])}
+                   for r in sheet.get("rows") or []]
+    return out
+
+
+async def _sheet_or_404(sheet_id: str, user: dict, action: str = "view") -> tuple:
+    roles = await _require_permission("inventory", action, user)
+    owned = tenancy.scope({"id": sheet_id}, "order_sheets", user)
+    sheet = await db.order_sheets.find_one(owned, {"_id": 0})
+    if not sheet:
+        raise HTTPException(status_code=404, detail="Order sheet not found")
+    owners = await _scope_owners(user, roles, "inventory")
+    if owners is not None and sheet.get("by_user") not in owners:
+        raise HTTPException(status_code=404, detail="Order sheet not found")
+    return sheet, owned
+
+
+async def _sheet_sync(sheet: dict, rows: list, user: dict) -> list:
+    """Write the sheet's rows onto purchase orders and return the rows with each one's PO id and number.
+
+    Everything is checked before anything is written: a PO no that is another vendor's, a PO already received or
+    cancelled, a number that isn't in the CRM (only an administrator may type a new one, as on a new PO) or a row of a
+    received PO taken off the sheet is refused with nothing changed."""
+    sid, vendor_id = sheet["id"], sheet.get("vendor_id") or ""
+    pos = await db.purchase_orders.find(tenancy.scope({}, "purchase_orders", user), {"_id": 0}).to_list(None)
+    by_key = {po_import.po_key(p.get("po_no")): p for p in pos if p.get("po_no")}
+    plan, touched = [], set()
+    for key, typed, group in osheet.po_groups(rows):
+        po = by_key.get(key) if key else None
+        if po:
+            if po.get("vendor_id") != vendor_id:
+                raise HTTPException(status_code=400, detail=(
+                    f"PO {po.get('po_no')} is with {po.get('vendor_name') or po.get('vendor_code') or 'another vendor'}, "
+                    f"not this sheet's vendor. Put another number, or leave PO no blank for a new PO."))
+            lock = osheet.po_lock(po)
+            if lock:
+                raise HTTPException(status_code=409, detail=(
+                    f"PO {po.get('po_no')} can't take changes from the sheet because {lock}. Change its rows on the PO."))
+            lines, problem = osheet.merge_lines(po.get("line_items") or [], sid, group)
+            if problem:
+                raise HTTPException(status_code=409, detail=f"PO {po.get('po_no')} can't take the sheet's rows: {problem}.")
+            _sheet_signoff_check(po, lines)
+            plan.append(("update", po, lines, group))
+            touched.add(po["id"])
+        else:
+            if key and user.get("role") != "admin":
+                raise HTTPException(status_code=400, detail=(
+                    f"PO {typed} isn't in the CRM. Leave PO no blank and the sheet raises a new purchase order."))
+            if not vendor_id:
+                raise HTTPException(status_code=400, detail="Pick the vendor this sheet goes to")
+            plan.append(("create", typed if key else "", [osheet.sheet_line(r, sid) for r in group], group))
+    # POs that carried this sheet's rows before and have none now: the rows come off them.
+    for po in pos:
+        if po["id"] in touched or not osheet.has_sheet_lines(po, sid):
+            continue
+        lock = osheet.po_lock(po)
+        if lock:
+            raise HTTPException(status_code=409, detail=(
+                f"PO {po.get('po_no')}'s rows can't come off the sheet because {lock}."))
+        lines, problem = osheet.merge_lines(po.get("line_items") or [], sid, [])
+        if problem:
+            raise HTTPException(status_code=409, detail=f"PO {po.get('po_no')}'s rows can't come off the sheet: {problem}.")
+        _sheet_signoff_check(po, lines)
+        plan.append(("strip", po, lines, []))
+
+    token = _FROM_ORDER_SHEET.set(sid)
+    made, changed = [], []                 # what this save wrote, so a refusal part-way leaves the POs as they were
+    try:
+        for kind, target, lines, group in plan:
+            if kind == "create":
+                body = PurchaseOrderCreate(
+                    vendor_id=vendor_id, date=sheet.get("date") or lc.today_iso(), division=sheet.get("division") or "",
+                    status="Draft", po_no=target, line_items=lines, order_sheet_id=sid,
+                    remarks=f"Raised from order sheet {sheet.get('sheet_no', '')}")
+                saved = await _PO_CRUD["create"](body, user=user)
+                made.append(saved["id"])
+                await record_activity("purchase_order", saved["id"], "create", user, after={"po_no": saved.get("po_no")},
+                                      note=f"Raised from order sheet {sheet.get('sheet_no', '')}")
+            else:
+                patch = {"line_items": lines, "received_qty": [0.0] * len(lines)}
+                if kind == "strip" and not lines and target.get("order_sheet_id") == sid and target.get("status") == "Draft":
+                    patch.update(status="Cancelled", remarks=(
+                        f"{target.get('remarks') or ''} Cancelled: its rows were taken off order sheet "
+                        f"{sheet.get('sheet_no', '')}.").strip())
+                changed.append(target)
+                saved = await _PO_CRUD["update"](target["id"], patch, user=user)
+                await record_activity("purchase_order", target["id"], "update", user,
+                                      before={"lines": len(target.get("line_items") or [])},
+                                      after={"lines": len(lines)},
+                                      note=f"Rows from order sheet {sheet.get('sheet_no', '')}")
+            for r in group:
+                r["po_id"], r["po_no"] = saved["id"], saved.get("po_no") or r.get("po_no") or ""
+    except Exception:
+        await _sheet_undo(made, changed, user)
+        raise
+    finally:
+        _FROM_ORDER_SHEET.reset(token)
+    return rows
+
+
+_SHEET_RESTORE = ("line_items", "received_qty", "status", "remarks", "subtotal", "tax_total", "grand_total", "cash_part",
+                  "landing_total", "payable_total", "extra_total", "stock_cost_total", "approval", "approved_by",
+                  "approved_at", "updated_at")
+
+
+async def _sheet_undo(made: list, changed: list, user: dict) -> None:
+    """A save refused part-way: POs it raised are removed (they were made a moment ago in this save) and POs it changed
+    get back what they had."""
+    for po_id in made:
+        await db.purchase_orders.delete_one(tenancy.scope({"id": po_id}, "purchase_orders", user))
+    for po in changed:
+        await db.purchase_orders.update_one(tenancy.scope({"id": po["id"]}, "purchase_orders", user),
+                                            {"$set": {k: po[k] for k in _SHEET_RESTORE if k in po}})
+
+
+def _sheet_signoff_check(po: dict, lines: list) -> None:
+    """An Issued PO above the sign-off limit can't change total without being signed off again (normalize_purchase_order
+    refuses it), so the sheet says so before it writes anything."""
+    if (po.get("status") or "Draft") != "Issued":
+        return
+    totals = lc.po_totals(lines)
+    payable = round(totals["grand_total"] + lc.po_cash_part(totals["subtotal"], po.get("billing_pct") or 100), 2)
+    if lc.po_needs_approval(payable) and abs(payable - lc.po_payable(po)) >= 0.005:
+        raise HTTPException(status_code=409, detail=(
+            f"PO {po.get('po_no')} is issued and above the sign-off limit, so its total can't change from the sheet. "
+            f"Set it back to Draft first, or leave PO no blank for a new PO."))
+
+
+async def _sheet_body(body: dict, existing: dict | None, user: dict) -> dict:
+    """The sheet's own fields, checked: vendor (this company's), date, division, status and the note."""
+    out = {}
+    if "vendor_id" in body or existing is None:
+        vid = str(body.get("vendor_id") or "")
+        vendor = await db.vendors.find_one(tenancy.scope({"id": vid}, "vendors", user), {"_id": 0}) if vid else None
+        if not vendor:
+            raise HTTPException(status_code=400, detail="Pick the vendor this sheet goes to")
+        if existing and existing.get("vendor_id") != vid and any(r.get("po_id") for r in existing.get("rows") or []):
+            raise HTTPException(status_code=409, detail=(
+                "This sheet's rows are on that vendor's purchase orders already. Start a new sheet for another vendor."))
+        out.update(vendor_id=vid, vendor_name=vendor.get("name", ""), vendor_code=vendor.get("code", ""))
+    if "date" in body or existing is None:
+        out["date"] = str(body.get("date") or "")[:10] or lc.today_iso()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", out["date"]):
+            raise HTTPException(status_code=400, detail="Give the date as YYYY-MM-DD")
+    if "division" in body or existing is None:
+        out["division"] = str(body.get("division") or "MAP").strip()[:40]
+    if "note" in body or existing is None:
+        out["note"] = osheet._text(body.get("note"), 300)
+    if "status" in body:
+        status = str(body.get("status") or "Draft")
+        if status not in osheet.STATUSES:
+            raise HTTPException(status_code=400, detail="An order sheet is Draft or Sent")
+        out["status"] = status
+        if status == "Sent" and (existing or {}).get("status") != "Sent":
+            out["sent_at"], out["sent_by"] = now_iso(), user.get("name", "")
+    elif existing is None:
+        out["status"] = "Draft"
+    return out
+
+
+@api.get("/order-sheets")
+async def order_sheets_list(user: dict = Depends(get_current_user)):
+    roles = await _require_permission("inventory", "view", user)
+    q = tenancy.scope({}, "order_sheets", user)
+    owners = await _scope_owners(user, roles, "inventory")
+    if owners is not None:
+        q["by_user"] = {"$in": owners}
+    rows = await db.order_sheets.find(q, {"_id": 0}).sort(lc.list_order("order_sheets")).to_list(1000)
+    return [osheet.summary(r) for r in rows]
+
+
+@api.get("/order-sheets/{sheet_id}")
+async def order_sheet_get(sheet_id: str, user: dict = Depends(get_current_user)):
+    sheet, _ = await _sheet_or_404(sheet_id, user)
+    return _sheet_out(sheet)
+
+
+@api.post("/order-sheets")
+async def order_sheet_create(body: dict, user: dict = Depends(get_current_user)):
+    await _require_permission("inventory", "create", user)
+    fields = await _sheet_body(body, None, user)
+    rows = osheet.clean_rows(body.get("rows"))
+    current = await db.order_sheets.find(tenancy.scope({}, "order_sheets", user), {"_id": 0, "sheet_no": 1}).to_list(None)
+    at = now_iso()
+    sheet = {**fields, "id": new_id(), "rows": [], "by_user": user.get("name", ""), "by_user_id": user.get("id", ""),
+             "created_at": at, "updated_at": at}
+    sheet["sheet_no"] = await _claim_series_no("order_sheets", "sheet_no", osheet.next_sheet_no(current), user)
+    sheet["rows"] = await _sheet_sync(sheet, rows, user)
+    tenancy.stamp(sheet, "order_sheets", user)
+    await db.order_sheets.insert_one(dict(sheet))
+    await record_activity("order_sheet", sheet["id"], "create", user, after=osheet.summary(sheet))
+    return _sheet_out(sheet)
+
+
+@api.put("/order-sheets/{sheet_id}")
+async def order_sheet_update(sheet_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """Save the sheet. `updated_at` from when the screen opened it, when sent, guards against two people saving over
+    each other (409: open it again)."""
+    sheet, owned = await _sheet_or_404(sheet_id, user, "edit")
+    seen = str(body.get("updated_at") or "") or str(sheet.get("updated_at") or "")
+    busy = 409, (f"{sheet.get('updated_by') or 'Someone'} saved this sheet after you opened it. "
+                 f"Open it again to see their changes.")
+    if seen != str(sheet.get("updated_at") or ""):
+        raise HTTPException(status_code=busy[0], detail=busy[1])
+    fields = await _sheet_body(body, sheet, user)
+    merged = {**sheet, **fields}
+    # Claim this version before any PO is touched, so two saves at the same moment can't both write POs.
+    stamp = now_iso()
+    claim = await db.order_sheets.update_one(
+        tenancy.scope({"id": sheet_id, "updated_at": sheet.get("updated_at")}, "order_sheets", user), {"$set": {"updated_at": stamp}})
+    if not claim.matched_count:
+        raise HTTPException(status_code=busy[0], detail=busy[1])
+    if "rows" in body:
+        # A row whose PO no was cleared goes on a new PO, as a blank PO no always does.
+        try:
+            fields["rows"] = await _sheet_sync(merged, osheet.clean_rows(body.get("rows")), user)
+        except Exception:
+            await db.order_sheets.update_one(tenancy.scope({"id": sheet_id, "updated_at": stamp}, "order_sheets", user),
+                                             {"$set": {"updated_at": sheet.get("updated_at")}})
+            raise
+    fields.update(updated_at=stamp, updated_by=user.get("name", ""))
+    await db.order_sheets.update_one(owned, {"$set": fields})
+    out = await db.order_sheets.find_one(owned, {"_id": 0})
+    await record_activity("order_sheet", sheet_id, "update", user, before=osheet.summary(sheet),
+                          after=osheet.summary(out))
+    return _sheet_out(out)
+
+
+@api.delete("/order-sheets/{sheet_id}")
+async def order_sheet_delete(sheet_id: str, user: dict = Depends(get_current_user)):
+    """Takes the sheet's rows off its purchase orders (a Draft PO the sheet raised and left empty is Cancelled), then
+    removes the sheet. Refused while a PO with its rows has been received."""
+    sheet, owned = await _sheet_or_404(sheet_id, user, "delete")
+    await _sheet_sync(sheet, [], user)
+    await db.order_sheets.delete_one(owned)
+    await record_activity("order_sheet", sheet_id, "delete", user, before=osheet.summary(sheet))
+    return {"ok": True}
+
+
+@api.get("/order-sheets/{sheet_id}/xlsx")
+async def order_sheet_xlsx(sheet_id: str, user: dict = Depends(get_current_user)):
+    sheet, _ = await _sheet_or_404(sheet_id, user)
+    tenant = await db.tenants.find_one({"id": tenancy.tenant_of(user)}, {"_id": 0, "name": 1}) or {}
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", f"Order sheet {sheet.get('sheet_no', '')}").strip("-")
+    return Response(
+        content=osheet.xlsx(sheet, tenant.get("name") or ""),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'})
 
 
 # ---------- Manufacturer Orders (Vendor Orders on screen; docs/VENDOR_ORDERS.md) ----------
