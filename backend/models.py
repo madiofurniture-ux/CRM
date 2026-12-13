@@ -1,7 +1,7 @@
 """Pydantic models for MADIO CRM."""
 import re
 from pydantic import AliasChoices, BaseModel, Field, ConfigDict, field_validator, model_validator, ValidationInfo
-from typing import List, Literal, Optional, Any
+from typing import Any, Dict, List, Literal, Optional
 from datetime import datetime, timezone
 import secrets
 import string
@@ -860,6 +860,16 @@ class LineItem(BaseModel):
     actual_unit_cost: Optional[float] = None
 
 
+class PurchaseLineItem(LineItem):
+    """A purchase order line. Lines entered on an order sheet (docs/ORDER_SHEETS.md) also carry the sheet's columns
+    (finish, colour, the numbered material quantities) and which sheet row they are, so the sheet and the PO stay one."""
+    finish: Optional[str] = ""
+    colour: Optional[str] = ""
+    materials: Optional[List[Dict[str, Any]]] = None
+    sheet_id: Optional[str] = ""
+    sheet_row_id: Optional[str] = ""
+
+
 class PurchaseExtraCost(BaseModel):
     """A cost of getting the goods here that is not on the vendor's bill (transport paid in cash, unloading ...).
     Counted in the stock's landing cost only: pay and book it through Money requests / Cashbook as usual."""
@@ -896,7 +906,9 @@ class PurchaseOrderBase(BaseModel):
     # ManufacturerOrder.po_id, never taken from a client.
     manufacturer_order_id: Optional[str] = ""
     division: Optional[str] = ""
-    line_items: List[LineItem] = Field(default_factory=list)
+    line_items: List[PurchaseLineItem] = Field(default_factory=list)
+    # Raised from an order sheet (docs/ORDER_SHEETS.md): the sheet's id. Written by the server only.
+    order_sheet_id: Optional[str] = ""
     subtotal: float = 0
     tax_total: float = 0
     grand_total: float = 0

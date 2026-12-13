@@ -1068,6 +1068,7 @@ LIST_ORDER = {
     "purchase_orders": [("date", -1), ("po_no", -1)],
     "manufacturer_orders": [("date", -1), ("order_code", -1)],
     "vendor_rfqs": [("date", -1), ("rfq_no", -1)],
+    "order_sheets": [("date", -1), ("sheet_no", -1)],
     "dw_price_lists": [("price_date", -1), ("created_at", -1)],
     "delivery_challans": [("date", -1), ("dc_no", -1)],
     "payments": [("date", -1), ("payment_id", -1)],

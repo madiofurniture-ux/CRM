@@ -33,6 +33,7 @@ OWNER_FIELDS: dict[str, tuple[str, str]] = {
     "purchase_orders": ("by_user", "by_user_id"),
     "manufacturer_orders": ("by_user", "by_user_id"),
     "vendor_rfqs": ("by_user", "by_user_id"),
+    "order_sheets": ("by_user", "by_user_id"),
     "petty_cash": ("by_user", "by_user_id"),
 }
 

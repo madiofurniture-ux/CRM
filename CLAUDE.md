@@ -437,6 +437,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   workbook without replacing anything (`backend/po_import.py`, `POST /purchase-orders/import/preview|apply`): preview first, a PO
   number already there is skipped, vendors matched by name else made, stock ignored. New POs then continue the book's own series
   (`lifecycle.next_po_no`: `AF/26-27/179`), else `PO-YYMM-NNN`.
+- MAP order sheets (`docs/ORDER_SHEETS.md`, Purchase Orders → Order sheets, `/purchase-orders/sheets`, inventory grant): the
+  team's Excel-style material order (S no | Finish | Colour | Material Quantity | PO no, note row). `order_sheets` (OS-YYMM-NNN,
+  `backend/order_sheet.py`, routes `/order-sheets`); each save writes rows onto POs by the PO no column through the PO's own
+  create/update (blank: one new Draft PO; a received / cancelled / other vendor's PO is refused with nothing written). PO lines carry
+  finish, colour, materials, sheet_id, sheet_row_id; `order_sheet_id` on a PO is written only by the sheet. Grid helpers `lib/orderSheetGrid.js`.
 - Add stock from a vendor document (`docs/STOCK_DOCUMENT_IMPORT.md`, Inventory → Add from vendor document): reads a vendor's PDF / Excel /
   photo into a preview of stock items (code, name, category, picture, qty, landing cost, MRP = landing × catalogue markup), then
   creates the ticked ones and puts their quantities on the shelf (`POST /inventory/import-document/read|apply`, same reader and
