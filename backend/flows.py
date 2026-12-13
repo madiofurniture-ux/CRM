@@ -27,7 +27,7 @@ EVENT_TRIGGERS = ("created", "updated", "stage_enter", "field_changed")
 SCHEDULED_TRIGGERS = ("date_relative", "stage_stale")
 TRIGGERS = EVENT_TRIGGERS + SCHEDULED_TRIGGERS
 STEP_TYPES = ("create_task", "alert_user", "set_field", "set_stage", "update_related", "assign_owner",
-              "notify_customer", "decision", "submit_for_approval", "wait")
+              "notify_customer", "whatsapp_template", "decision", "submit_for_approval", "wait")
 OPERATORS = ("equals", "not_equals", "contains", "gt", "gte", "lt", "lte", "is_empty", "is_not_empty")
 NO_VALUE_OPS = ("is_empty", "is_not_empty")
 MAX_FLOWS = 50
@@ -39,6 +39,8 @@ MAX_WAIT_DAYS = 90
 MAX_BRANCHES = 5
 MAX_BRANCH_STEPS = 5
 MAX_POOL = 20
+# "Send a WhatsApp template": one value per {{n}} field of the template, each may hold {placeholders}.
+MAX_WA_VALUES = 10
 # One save can start flows that move a record's stage, which starts more flows. Stop the chain here.
 MAX_CHAIN_DEPTH = 3
 # A scheduled flow catches up on days the server was down, but not forever.
@@ -60,6 +62,7 @@ STEP_LABELS = {
     "update_related": "Update a related record",
     "assign_owner": "Assign the owner",
     "notify_customer": "Message the customer (WhatsApp)",
+    "whatsapp_template": "Send a WhatsApp template",
     "decision": "Decision (if / else)",
     "submit_for_approval": "Submit for approval",
     "wait": "Wait N days",
@@ -322,6 +325,17 @@ def _validate_step(raw: Any, i: int, entity: str, catalog: dict, stages: Optiona
         return {"type": kind, "name": _s(raw.get("name"), 80), "branches": branches,
                 "else_steps": _branch_steps(raw.get("else_steps"), f"{label}, otherwise", entity, catalog, stages,
                                             approval_ids)}
+    if kind == "whatsapp_template":
+        # A Meta-approved template, so it can go out days later, outside WhatsApp's 24 hours (a free-form message
+        # can't). The CRM checks the template is still approved, and the customer's STOP, when the step runs.
+        tid = _s(raw.get("template_id"), 64)
+        if not tid:
+            raise ValueError(f"{label}: pick the WhatsApp template")
+        vals = raw.get("values") or []
+        if not isinstance(vals, list) or len(vals) > MAX_WA_VALUES:
+            raise ValueError(f"{label}: at most {MAX_WA_VALUES} template fields")
+        return {"type": kind, "template_id": tid, "values": [_s(v, 300) for v in vals],
+                "skip_if_chatting": raw.get("skip_if_chatting", True) is not False}
     if kind == "wait":
         return {"type": kind, "days": _int(raw.get("days"), f"{label}: wait days", 1, MAX_WAIT_DAYS)}
     raise ValueError(f"{label}: step type must be one of {', '.join(STEP_LABELS.values())}")

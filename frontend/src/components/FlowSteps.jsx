@@ -22,6 +22,7 @@ export const blankStep = (type) => ({
   update_related: { type, related: "", field: "", value: "" },
   assign_owner: { type, mode: "user", user: "", users: [] },
   notify_customer: { type, event: "follow_up" },
+  whatsapp_template: { type, template_id: "", values: [], skip_if_chatting: true },
   submit_for_approval: { type, process_id: "" },
   decision: { type, name: "", branches: [blankBranch(1)], else_steps: [] },
   wait: { type, days: 1 },
@@ -245,6 +246,35 @@ export function StepFields({ step, onChange, ctx, prefix = "step" }) {
       <select className={inputCls} value={step.event} onChange={(e) => onChange({ event: e.target.value })} aria-label="Message template">
         {meta.message_templates.map((t) => <option key={t} value={t}>{t.replace(/_/g, " ")}</option>)}
       </select>
+    );
+  }
+  if (step.type === "whatsapp_template") {
+    const tpls = meta.wa_templates || [];
+    const tpl = tpls.find((t) => t.id === step.template_id);
+    const vals = step.values || [];
+    if (!tpls.length) {
+      return <p className="text-xs text-[var(--color-text-muted)]">No approved WhatsApp template yet. Add one under WhatsApp Campaigns → Templates; once Meta approves it, it shows here.</p>;
+    }
+    return (
+      <div className="space-y-2" data-testid={`${prefix}-wa`}>
+        <select className={inputCls} value={step.template_id} aria-label="WhatsApp template" data-testid={`${prefix}-wa-template`}
+                onChange={(e) => { const t = tpls.find((x) => x.id === e.target.value); onChange({ template_id: e.target.value, values: Array.from({ length: t?.params || 0 }, (_, i) => vals[i] || (i === 0 ? "{name}" : "")) }); }}>
+          <option value="">Pick an approved template…</option>
+          {tpls.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.category ? t.category.toLowerCase() : "template"})</option>)}
+        </select>
+        {tpl && <p className="text-xs whitespace-pre-wrap rounded-[var(--radius-sm)] bg-[var(--color-surface-2,var(--color-surface))] p-2 text-[var(--color-text-muted)]">{tpl.body}</p>}
+        {tpl && Array.from({ length: tpl.params }, (_, i) => (
+          <label key={i} className="text-xs flex items-center gap-2">{`{{${i + 1}}}`}
+            <input className={`${fieldCls} flex-1`} value={vals[i] || ""} placeholder="{name}, {stage} or fixed words"
+                   onChange={(e) => { const next = Array.from({ length: tpl.params }, (_, j) => vals[j] || ""); next[i] = e.target.value; onChange({ values: next }); }} />
+          </label>
+        ))}
+        <label className="text-xs flex items-center gap-2">
+          <input type="checkbox" checked={step.skip_if_chatting !== false} onChange={(e) => onChange({ skip_if_chatting: e.target.checked })} />
+          Skip when they wrote to us in the last 24 hours (a person answers them instead)
+        </label>
+        <p className="text-xs text-[var(--color-text-muted)]">Marketing templates skip anyone who replied STOP. Meta charges for each template message it delivers.</p>
+      </div>
     );
   }
   if (step.type === "submit_for_approval") {

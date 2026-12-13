@@ -12,7 +12,7 @@ import { useTenantConfig } from "@/context/TenantConfigContext";
 import useWorkflow from "@/hooks/useWorkflow";
 import usePicklists from "@/hooks/usePicklists";
 import { toast } from "sonner";
-import { Megaphone, RefreshCw, Plus, Trash2, Ban, Repeat, Bot, FileText, UserX, UserPlus, Users } from "lucide-react";
+import { Megaphone, RefreshCw, Plus, Trash2, Ban, Repeat, Bot, FileText, UserX, UserPlus, Users, Route as RouteIcon, ShieldCheck } from "lucide-react";
 
 // WhatsApp campaigns (docs/WHATSAPP.md "Templates, broadcasts and auto-replies"): Meta-approved template messages,
 // broadcasts to a list of leads / customers / chats with delivery and read figures, auto-replies, and the opt-out list.
@@ -23,7 +23,8 @@ const TABS = [
   { id: "auto", label: "Auto-replies", icon: Bot },
   { id: "leads", label: "Leads from WhatsApp", icon: UserPlus },
   { id: "team", label: "Team inbox", icon: Users },
-  { id: "optouts", label: "Opted out", icon: UserX },
+  { id: "journeys", label: "Follow-ups", icon: RouteIcon },
+  { id: "optouts", label: "Consent", icon: ShieldCheck },
 ];
 
 const err = (e, fallback) => formatApiError(e?.response?.data?.detail) || fallback;
@@ -105,7 +106,8 @@ export default function WhatsAppCampaigns() {
         {tab === "auto" && <AutoReplies isAdmin={isAdmin} />}
         {tab === "leads" && <LeadCapture isAdmin={isAdmin} />}
         {tab === "team" && <TeamInbox isAdmin={isAdmin} />}
-        {tab === "optouts" && <OptOuts canEdit={canEdit} />}
+        {tab === "journeys" && <Journeys isAdmin={isAdmin} />}
+        {tab === "optouts" && <><Consent canEdit={canEdit} isAdmin={isAdmin} /><OptOuts canEdit={canEdit} /></>}
       </div>
     </>
   );
@@ -792,6 +794,109 @@ function LeadCapture({ isAdmin }) {
       </div>
       {!ro ? <Button loading={busy} onClick={save} data-testid="wa-lead-save">Save</Button>
         : <p className="text-xs text-[var(--color-text-muted)]">Only an administrator can change these.</p>}
+    </div>
+  );
+}
+
+// ───────────────────────────── Follow-ups (flows with a WhatsApp template step) ─────────────────────────────
+// Salesforce Journey Builder / Dynamics journeys: built in Flows, which already has triggers, waits and if / else.
+
+function Journeys({ isAdmin }) {
+  const [flows, setFlows] = useState(null);
+  useEffect(() => {
+    if (!isAdmin) { setFlows([]); return; }
+    api.get("/flows", { skipCache: true })
+      .then(({ data }) => setFlows((data || []).filter((f) => JSON.stringify(f.steps || []).includes('"whatsapp_template"'))))
+      .catch(() => setFlows([]));
+  }, [isAdmin]);
+  return (
+    <div className="space-y-3 max-w-3xl" data-testid="wa-journeys">
+      <p className="text-sm text-[var(--color-text-muted)]">
+        A follow-up sends WhatsApp templates on a schedule, for example a thank-you the day after a showroom visit, the catalogue
+        three days later, and a reminder a week after a quotation. Build one in Flows: pick what starts it (a lead is made, a
+        quotation is sent, a lead sits in a stage), add <b>Wait N days</b>, then <b>Send a WhatsApp template</b>. A template fills
+        its fields from the record, such as {"{name}"}.
+      </p>
+      <p className="text-sm text-[var(--color-text-muted)]">
+        A step skips anyone who replied STOP (Marketing templates), and by default anyone who wrote to you in the last 24 hours, so a
+        person answers them instead.
+      </p>
+      {isAdmin ? (
+        <>
+          <Link to="/admin/flows" className="btn-primary inline-flex items-center gap-1.5 text-sm" data-testid="wa-journeys-open"><Plus size={14} /> Build a follow-up in Flows</Link>
+          {flows === null ? "Loading…" : flows.length === 0 ? <p className="text-sm">No follow-up sends WhatsApp yet.</p> : (
+            <ul className="text-sm divide-y divide-[var(--color-border)]">
+              {flows.map((f) => (
+                <li key={f.id} className="py-1.5 flex justify-between gap-2">
+                  <span>{f.name} <span className="text-xs text-[var(--color-text-muted)]">{f.summary}</span></span>
+                  <span className="text-xs">{f.active ? "On" : "Off"}</span>
+                </li>))}
+            </ul>
+          )}
+        </>
+      ) : <p className="text-sm">An administrator builds follow-ups.</p>}
+    </div>
+  );
+}
+
+// ───────────────────────────── Consent ─────────────────────────────
+
+function Consent({ canEdit, isAdmin }) {
+  const [data, setData] = useState(null);
+  const [phone, setPhone] = useState("");
+  const [source, setSource] = useState("In showroom");
+  const [note, setNote] = useState("");
+  const load = useCallback(async () => {
+    try { const { data: d } = await api.get("/whatsapp/consents", { skipCache: true }); setData(d); }
+    catch (e) { toast.error(err(e, "Could not load the list")); setData({ rows: [], settings: {}, sources: [] }); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const add = async () => {
+    try { await api.post("/whatsapp/consents", { phone, source, note }); setPhone(""); setNote(""); load(); toast.success("Agreement recorded"); }
+    catch (e) { toast.error(err(e, "Could not record it")); }
+  };
+  const remove = async (p) => {
+    try { await api.delete(`/whatsapp/consents/${encodeURIComponent(p)}`); load(); toast.success("Removed"); }
+    catch (e) { toast.error(err(e, "Could not remove it")); }
+  };
+  const setNeeds = async (on) => {
+    try { await api.put("/whatsapp/consent-settings", { marketing_needs_optin: on }); load(); toast.success("Saved"); }
+    catch (e) { toast.error(err(e, "Could not save")); }
+  };
+  if (!data) return <p className="text-sm">Loading…</p>;
+  return (
+    <div className="space-y-3 max-w-3xl mb-8" data-testid="wa-consent">
+      <h3 className="font-semibold text-sm">Agreed to offers</h3>
+      <p className="text-sm text-[var(--color-text-muted)]">
+        Meta asks that people agree before they get offers on WhatsApp. Keep a note of who agreed, how and when. Someone who replies START is added here by itself; someone who replies STOP is taken off.
+      </p>
+      <label className="text-sm flex items-center gap-2">
+        <input type="checkbox" disabled={!isAdmin} checked={!!data.settings?.marketing_needs_optin} onChange={(e) => setNeeds(e.target.checked)} data-testid="wa-consent-needs" />
+        Send Marketing templates only to people on this list (broadcasts, follow-ups and the Inbox)
+      </label>
+      {canEdit && (
+        <div className="flex flex-wrap gap-2">
+          <input className={`${input} w-44`} aria-label="Number" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="98480 12345" />
+          <select className={`${input} w-40`} aria-label="How they agreed" value={source} onChange={(e) => setSource(e.target.value)}>
+            {(data.sources || []).map((x) => <option key={x}>{x}</option>)}
+          </select>
+          <input className={`${input} flex-1 min-w-[8rem]`} aria-label="Note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Signed the visit form" />
+          <Button onClick={add} disabled={phone.replace(/\D/g, "").length < 6}>Record agreement</Button>
+        </div>
+      )}
+      {data.rows.length === 0 ? <p className="text-sm">No agreements recorded yet.</p> : (
+        <table className="w-full text-sm">
+          <thead className="text-left text-xs text-[var(--color-text-muted)]"><tr><th className="py-1">Number</th><th>How</th><th>When, by</th><th /></tr></thead>
+          <tbody>{data.rows.map((r) => (
+            <tr key={r.phone} className="border-t border-[var(--color-border)]">
+              <td className="py-1.5 tabular-nums">+{r.phone}</td>
+              <td className="text-xs">{r.source}{r.note ? `: ${r.note}` : ""}</td>
+              <td className="text-xs">{fmtRelativeDateTime(r.at)}{r.by ? `, ${r.by}` : ""}</td>
+              <td className="text-right">{canEdit && <Button size="sm" variant="ghost" onClick={() => remove(r.phone)}>Remove</Button>}</td>
+            </tr>))}</tbody>
+        </table>
+      )}
+      <h3 className="font-semibold text-sm pt-2">Opted out</h3>
     </div>
   );
 }

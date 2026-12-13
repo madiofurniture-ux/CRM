@@ -331,7 +331,7 @@ Salesforce Omni-Channel / Dynamics 365 unified routing, cut to what a small sale
 "Team inbox" block of `server.py`, Campaigns → Team inbox; Inbox Mine / Waiting on us / ⚡ saved replies).
 
 - **Who sees which chats** (jags, 2026-12-12: "team should be able to see the chats only tagged to them"): the
-  `whatsapp` grant's scope applies to `assigned_to`, like a lead's owner (`_wa_visible`). Own = chats given to me, team
+  `whatsapp` grant's scope applies to `assigned_to`, like a lead's owner (`_wa_scoped`). Own = chats given to me, team
   = my team's, all (and administrators) = every chat, including ones nobody has yet. A chat outside your scope reads
   as not found everywhere: list, open, reply, files, quotations, tasks, its media, and the broadcast "chats" audience.
   Set each Role's WhatsApp Inbox scope in Role Manager; a grant saved with no scope counts as own.
@@ -348,6 +348,31 @@ Salesforce Omni-Channel / Dynamics 365 unified routing, cut to what a small sale
 - **Saved replies** (settings `whatsapp_quick_replies`, `GET|PUT /whatsapp/quick-replies`, admin saves): title, text
   and an optional division; `GET /whatsapp/conversations/{id}/quick-replies` returns them filled for the chat
   (`{first_name}`, `{name}`, `{company}`, `{staff}`, `{group}`).
+
+## Consent
+
+Dynamics 365 Consent center / Salesforce Contact Point Consent, cut down (`wa_inbox.py` "consent", `server.py`
+"consent", Campaigns → Consent). Meta asks that a business has someone's agreement before sending them offers.
+
+- **The record** (`whatsapp_consents`, one row per number: `phone` key, `source`, `note`, `at`, `by`):
+  `GET|POST /whatsapp/consents`, `DELETE /whatsapp/consents/{phone}` (whatsapp view / edit). Staff pick how they
+  agreed from `CONSENT_SOURCES` (In showroom, Website form, Phone call, Messaged us, Other). A customer's START
+  reply adds a row with source "Replied START"; STOP (or adding them to the opted-out list) removes it.
+- **Offers only with agreement** (settings `whatsapp_consent`, `PUT /whatsapp/consent-settings`, admin; off by
+  default): when on, a Marketing template goes only to numbers with a row, in the Inbox, broadcasts (recipient
+  skipped with "No agreement to offers") and follow-ups. Utility templates are never held back. STOP always wins.
+  One rule for all three: `_wa_marketing_block` → `wib.marketing_block`.
+
+## Follow-ups
+
+Salesforce Journey Builder / Dynamics 365 customer journeys, built on Flows (docs/FLOWS.md) rather than a second
+engine: the step **Send a WhatsApp template** (`whatsapp_template`: `template_id`, `values` with `{placeholders}`
+from the record, `skip_if_chatting`, default on). Because it is a Meta-approved template it can go out after a
+**Wait N days**, outside the 24 hours. When it runs (`_wa_flow_template`) it skips, with the reason in the flow's
+run log, when the record has no phone, the template is gone or not approved, the consent rule above blocks it, the
+customer wrote in the last 24 hours (a person should answer them), or a field comes out empty. Sent messages carry
+`via_flow` and `by_user` "Flow", so they don't clear the "waiting on us" timer. `GET /flows/meta` lists usable
+templates as `wa_templates` for the builder. Campaigns → Follow-ups lists flows that send WhatsApp.
 
 ## What's not built yet
 
