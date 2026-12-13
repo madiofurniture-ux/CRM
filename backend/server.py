@@ -8920,6 +8920,59 @@ async def stock_count_stage(count_id: str, payload: dict, user: dict = Depends(g
     return await _sc_view(rec, user)
 
 
+# ── Purchase orders: what is paid and what has arrived, for the list (docs/PO_PAYMENTS.md) ──
+# Registered before the purchase-orders CRUD so "/purchase-orders/money" is not read as a PO id.
+def _po_received_pct(po: dict) -> float:
+    """How much of the PO's products has arrived, 0-100 (charge lines left out)."""
+    lines = po.get("line_items") or []
+    rec = _po_received(po)
+    want = sum(lc.money(ln.get("qty")) for ln in lines if not ln.get("is_charge"))
+    got = sum(min(rec[i], lc.money(ln.get("qty"))) for i, ln in enumerate(lines) if not ln.get("is_charge"))
+    return round(got / want * 100, 1) if want > 0 else (100.0 if po.get("status") == "Received" else 0.0)
+
+
+def _po_payment_state(value: float, paid: float) -> str:
+    if value <= 0:
+        return ""
+    if paid <= 0.005:
+        return "Unpaid"
+    return "Paid" if paid >= value - 0.5 else "Part paid"
+
+
+@api.get("/purchase-orders/money")
+async def purchase_orders_money(user: dict = Depends(get_current_user)):
+    """Per PO in the person's scope: how much has arrived and, for people who see both the Cashbook and landing
+    prices, its value, paid and balance (vendor payments + Cashbook payments naming it, each counted once)."""
+    roles = await _require_permission("inventory", "view", user)
+    q = {}
+    owners = await _scope_owners(user, roles, "inventory")
+    if owners is not None:
+        q["by_user"] = {"$in": owners}
+    pos = await db.purchase_orders.find(tenancy.scope(q, "purchase_orders", user), {"_id": 0}).to_list(20000)
+    money = perm.can(user, roles, "cashbook", "view") and _can_see_cost_prices(user)
+    paid: dict = {}
+    if money and pos:
+        ids = [p["id"] for p in pos]
+        for v in await db.vendor_payments.find(tenancy.scope({"purchase_order_id": {"$in": ids}, "status": {"$ne": "Cancelled"}},
+                                                             "vendor_payments", user), {"_id": 0, "purchase_order_id": 1, "amount": 1}).to_list(50000):
+            paid[v["purchase_order_id"]] = paid.get(v["purchase_order_id"], 0) + lc.money(v.get("amount"))
+        for c in await db.cashbook_entries.find(tenancy.scope(
+                {"purchase_order_id": {"$in": ids}, "type": "CASH_OUT", "status": "Approved",
+                 "vendor_payment_id": {"$in": ["", None]}}, "cashbook_entries", user),
+                {"_id": 0, "purchase_order_id": 1, "amount": 1}).to_list(50000):
+            paid[c["purchase_order_id"]] = paid.get(c["purchase_order_id"], 0) + lc.money(c.get("amount"))
+    out = {}
+    for p in pos:
+        row = {"received_pct": _po_received_pct(p)}
+        if money:
+            value = lc.po_payable(p) if p.get("status") in PO_COMMITTED_STATUSES else 0.0
+            got = round(paid.get(p["id"], 0.0), 2)
+            row.update(value=value, paid=got, balance=round(value - got, 2) if value else 0.0,
+                       payment_state=_po_payment_state(value, got))
+        out[p["id"]] = row
+    return {"money": money, "rows": out}
+
+
 _PO_CRUD = make_crud(api, "purchase-orders", "purchase_orders", PurchaseOrderCreate, PurchaseOrder,
           module="inventory", owner_field="by_user", normalize=normalize_purchase_order,
           redact=redact_purchase_order, after_delete=_po_after_delete, after_write=_po_after_write,
@@ -9020,13 +9073,20 @@ async def purchase_order_payments(po_id: str, user: dict = Depends(get_current_u
     rows = await db.cashbook_entries.find(
         tenancy.scope({"purchase_order_id": po_id, "type": "CASH_OUT"}, "cashbook_entries", user),
         {"_id": 0, "id": 1, "cashbook_id": 1, "amount": 1, "status": 1, "payment_mode": 1, "payout_utr": 1,
-         "created_at": 1, "manufacturer_order_id": 1}).sort("created_at", 1).to_list(500)
-    paid = round(sum(lc.money(r.get("amount")) for r in rows if r.get("status") == "Approved"), 2)
+         "created_at": 1, "manufacturer_order_id": 1, "vendor_payment_id": 1, "remark": 1}).sort("created_at", 1).to_list(500)
+    # Vendor payments recorded against the PO (advance / part / balance, by bank, UPI, cheque or a wallet) count here
+    # too; a wallet entry that is the other side of one is counted once, through the vendor payment (_po_paid).
+    got = await _po_paid(po_id, user)
     pending = round(sum(lc.money(r.get("amount")) for r in rows if r.get("status") == "Pending"), 2)
     value = lc.po_payable(po)                # the vendor's bill with GST, plus the cash part
+    paid = got["paid"]
     return {"po_id": po_id, "po_no": po.get("po_no", ""), "value": value, "paid": paid, "pending": pending,
             "balance": round(value - paid, 2), "manufacturer_order_id": po.get("manufacturer_order_id", ""),
-            "payments": rows}
+            "payment_state": _po_payment_state(value, paid) if po.get("status") in PO_COMMITTED_STATUSES else "",
+            "payments": [r for r in rows if not r.get("vendor_payment_id")],
+            "vendor_payments": [{k: v for k, v in vp.items() if k != "tenant_id"} for vp in got["payments"]],
+            "paid_vendor_payments": got["paid_vendor_payments"], "paid_cashbook": got["paid_cashbook"],
+            "can_pay": po.get("status") in ("Issued", "Received")}
 
 
 @api.get("/purchase-orders/{po_id}/pdf")
