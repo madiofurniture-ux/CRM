@@ -145,3 +145,16 @@ automatic deployments for production and previews (or delete the project once no
 
 **CORS**: both sites call their API through their own `/api` (same origin), so `CORS_ORIGINS` is not needed for
 them; leave the current values until the cut-over is done.
+
+## Screen files after a release ("Loading chunk N failed")
+
+Each screen is its own hashed file under `/static/`, cached for a year (`frontend/public/_headers`). Two guards keep a
+release from stranding anyone:
+
+- `frontend/functions/static/[[path]].js` answers 404 (no-store) for a `/static/` file the deployment doesn't have.
+  Without it Cloudflare Pages sends the index page with status 200, `_headers` marks it immutable, and the browser keeps
+  that page as the screen's file for a year: the screen fails on every load, hard refresh included (Quote Builder,
+  2026-12-13).
+- Screens load through `lazyRetry` (`frontend/src/lib/lazyRetry.js`): a failed download is fetched again with
+  `cache: "reload"` (replacing a bad cached copy) and retried three times; only then does `ErrorBoundary` reload the
+  page once for a new release.
