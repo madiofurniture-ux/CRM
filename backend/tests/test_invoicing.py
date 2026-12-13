@@ -133,7 +133,10 @@ def test_sale_linked_invoice_is_not_counted_twice_in_receivables():
 
 
 def test_payment_state_rules():
-    assert lc.invoice_payment_state(1000, 1000, "Draft")["status"] == "Paid"
+    # A draft is never issued by a payment: it stays a Draft until someone issues it, then Paid follows the balance.
+    assert lc.invoice_payment_state(1000, 1000, "Draft")["status"] == "Draft"
+    assert lc.invoice_payment_state(1000, 1000, "Draft")["balance"] == 0
+    assert lc.invoice_payment_state(1000, 1000, "Sent")["status"] == "Paid"
     assert lc.invoice_payment_state(1000, 0, "Paid")["status"] == "Sent"
     assert lc.invoice_payment_state(1000, 1000, "Cancelled")["status"] == "Cancelled"
     assert lc.invoice_payment_state(1000, 5000, "Sent")["balance"] == 0
@@ -146,3 +149,87 @@ def test_sale_without_lines_invoices_to_the_exact_sale_value():
         lines = lc.invoice_lines_from_sale([], 0, 18, value, "As per order")
         out = lc.invoice_totals(lines, False)
         assert out["total"] == value and abs(out["round_off"]) < 0.5
+
+
+def test_a_draft_invoice_stays_draft_when_its_order_is_paid_in_full():
+    """Paying the order must not issue its draft tax invoice (that locks it, takes stock out and queues it for
+    Tally): staff issue it on purpose, and only then does it read Paid."""
+    async def go():
+        await _sale_with_quote()
+        inv = await server.invoice_from_sale("S1", user=ADMIN)
+        assert inv["status"] == "Draft"
+        sale = await server.db.sales.find_one({"id": "S1"}, {"_id": 0})
+        await server.create_payment(PaymentCreate(date="2026-10-01", amount=sale["value"], against_sale_id="S1"),
+                                    user=ADMIN)
+        got = await _get(inv["id"])
+        assert got["status"] == "Draft" and got["balance"] == 0
+        issued = await update_inv(inv["id"], {"status": "Sent"}, user=ADMIN)
+        assert issued["status"] == "Paid"
+    run(go())
+
+
+def test_no_money_in_against_a_cancelled_invoice_but_a_refund_is_fine():
+    async def go():
+        inv = await create_inv(InvoiceCreate(date="2026-10-01", customer="A", line_items=[LINE]), user=ADMIN)
+        await update_inv(inv["id"], {"status": "Cancelled"}, user=ADMIN)
+        with pytest.raises(HTTPException) as e:
+            await server.create_payment(PaymentCreate(date="2026-10-02", amount=1000, against_invoice_id=inv["id"]),
+                                        user=ADMIN)
+        assert e.value.status_code == 409
+        await server.create_payment(PaymentCreate(date="2026-10-02", amount=1000, direction="Refund",
+                                                  against_invoice_id=inv["id"]), user=ADMIN)
+    run(go())
+
+
+def test_no_money_in_against_a_cancelled_order():
+    async def go():
+        await _sale_with_quote()
+        await server.db.sales.update_one({"id": "S1"}, {"$set": {"stage": "Cancelled"}})
+        with pytest.raises(HTTPException) as e:
+            await server.create_payment(PaymentCreate(date="2026-10-01", amount=500, against_sale_id="S1"), user=ADMIN)
+        assert e.value.status_code == 409
+        await server.db.sales.update_one({"id": "S1"}, {"$set": {"stage": "Confirmed", "status": "Cancelled"}})
+        with pytest.raises(HTTPException) as e:          # an older record cancelled in its status
+            await server.create_payment(PaymentCreate(date="2026-10-01", amount=500, against_sale_id="S1"), user=ADMIN)
+        assert e.value.status_code == 409
+    run(go())
+
+
+def test_receipt_numbers_are_unique_even_at_the_same_moment():
+    async def go():
+        await _sale_with_quote()
+        await asyncio.gather(*[
+            server.create_payment(PaymentCreate(date="2026-10-01", amount=100, against_sale_id="S1"), user=ADMIN)
+            for _ in range(5)])
+        rows = await server.db.payments.find({}, {"_id": 0, "payment_id": 1}).to_list(None)
+        nos = [r["payment_id"] for r in rows]
+        assert len(nos) == 5 and len(set(nos)) == 5
+        assert all(n.startswith(f"PY-{lc.yymm()}-") for n in nos)
+    run(go())
+
+
+def test_a_receipt_takes_its_orders_division():
+    async def go():
+        await _sale_with_quote()
+        await server.db.sales.update_one({"id": "S1"}, {"$set": {"division": "MAP"}})
+        await server.create_payment(PaymentCreate(date="2026-10-01", amount=100, against_sale_id="S1"), user=ADMIN)
+        pay = await server.db.payments.find_one({"against_sale_id": "S1"}, {"_id": 0})
+        assert pay["division"] == "MAP"
+    run(go())
+
+
+def test_outstanding_leaves_out_cancelled_orders_and_unissued_invoices():
+    async def go():
+        await server.db.sales.insert_many([
+            tenancy.stamp({"id": "A", "sale_no": "SO-1", "date": "2026-10-01", "value": 1000, "balance": 1000,
+                           "stage": "Confirmed"}, "sales", ADMIN),
+            tenancy.stamp({"id": "B", "sale_no": "SO-2", "date": "2026-10-01", "value": 5000, "balance": 5000,
+                           "stage": "Cancelled"}, "sales", ADMIN)])
+        await server.db.invoices.insert_many([
+            tenancy.stamp({"id": "I1", "invoice_no": "INV/1", "status": "Draft", "balance": 700}, "invoices", ADMIN),
+            tenancy.stamp({"id": "I2", "invoice_no": "INV/2", "status": "Cancelled", "balance": 800}, "invoices", ADMIN),
+            tenancy.stamp({"id": "I3", "invoice_no": "INV/3", "status": "Sent", "balance": 900}, "invoices", ADMIN)])
+        out = await server.outstanding_report(user=ADMIN)
+        assert out["sales_outstanding"] == 1000 and [s["id"] for s in out["outstanding_sales"]] == ["A"]
+        assert out["invoice_outstanding"] == 900 and [i["id"] for i in out["outstanding_invoices"]] == ["I3"]
+    run(go())

@@ -18,6 +18,7 @@ import ExpensesCard from "@/components/finance/ExpensesCard";
 import { useWhyLost } from "@/components/LostReasonDialog";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import { useAuth } from "@/context/AuthContext";
+import { canOpenOrder } from "@/lib/openOrder";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import ContactRolesCard from "@/components/record/ContactRolesCard";
 import GstDetailsCard from "@/components/record/GstDetailsCard";
@@ -139,7 +140,9 @@ export default function QuotePage() {
     try {
       const { data: s } = await api.post(`/convert/quote-to-sale/${q.id}`);
       toast.success(`Sale ${s.sale_no} created`);
-      await load();
+      // Straight to the new order (its next steps, advance and payment split, are there) when this person can read it.
+      if (await canOpenOrder(api, canDo, s.id)) nav(`/sales/${s.id}`);
+      else await load();
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Couldn't convert"); }
     finally { setBusy(false); }
   };
@@ -195,7 +198,7 @@ export default function QuotePage() {
                   title="The quotation stays as offered; changes are made on the order and recorded"><Pencil size={14} /> Amend order</Link>
             <Link to={`/sales/${sale.id}`} className="lx-btn lx-btn-brand" data-testid="quote-page-sale"><ArrowRightCircle size={14} /> Sale {sale.sale_no}</Link>
           </>
-        : canConvert && <button type="button" className="lx-btn lx-btn-brand" disabled={busy || pending} onClick={convert} data-testid="quote-page-convert"
+        : canConvert && (q.derived_status || q.stage) !== "Lost" && <button type="button" className="lx-btn lx-btn-brand" disabled={busy || pending} onClick={convert} data-testid="quote-page-convert"
                              title={pending ? "Approve the discount first" : undefined}><ArrowRightCircle size={14} /> Convert to sale</button>}
     </>
   );

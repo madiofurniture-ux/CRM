@@ -56,6 +56,10 @@ needs an Approve from an admin or from someone whose Role has the Quotations "ap
 they own (see "Role ticks the server honours"). Admins are unchanged. The Role named exactly "Sales Manager" (not "Manager", never a
 permission set) gets it once per company at start-up (`grant_sales_manager_convert_quotes`, run key
 `sales-manager-convert-quotes-1`), and `DEFAULT_ROLES` seeds it for new companies; untick it on the Role and it stays off.
+A Lost quotation, or one with nothing priced, can't be converted (409; the button is hidden on a Lost one). The order
+belongs to the quotation's owner (`by_user` / `by_user_id`, as Salesforce keeps the opportunity owner on the order), not to the
+manager who pressed Convert or Approve; their name is kept as `converted_by` / `converted_by_id`. After converting, the page
+opens the new order.
 Screens: `QuotePage.jsx` / `QuoteWorkspace.jsx` show the button on `hasSpecial("convert_quotes")`. Tests:
 `tests/test_convert_quotes_access.py`.
 

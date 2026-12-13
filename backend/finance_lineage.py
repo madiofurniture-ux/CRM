@@ -111,15 +111,23 @@ def _node(key: str, label: str, *, done: bool, title: str = "", date_: str = "",
             "amount": amount, "detail": detail, "ref": ref or {}, "items": items or []}
 
 
+def sale_cancelled(sale: dict) -> bool:
+    """A sales order that was called off (stage Cancelled): it earns nothing, so it is left out of revenue."""
+    return any(str(sale.get(f) or "").strip().lower() == "cancelled" for f in ("stage", "status"))
+
+
 def deal_lineage(*, visitor: Optional[dict], lead: Optional[dict], quotes: list, sales: list,
                  project: Optional[dict], pos: list, mos: list, entries: list, petty: list,
                  requests: list, payments: list, payouts: list, materials: Iterable[dict] = ()) -> dict:
     """The chain and P&L for one deal. Lists are already narrowed to this deal."""
     materials = [m for m in materials if material_stock.is_use(m)]
     quotes = sorted(quotes, key=lambda q: str(q.get("date") or q.get("created_at") or ""))
-    sales_value = sum(lc.net_of_gst(s) for s in sales)
-    if sales:
+    live_sales = [s for s in sales if not sale_cancelled(s)]   # a cancelled order is no revenue
+    sales_value = sum(lc.net_of_gst(s) for s in live_sales)
+    if live_sales:
         revenue, revenue_basis = sales_value, "sales order"
+    elif sales:
+        revenue, revenue_basis = 0.0, "order cancelled"
     elif project and _m(project.get("value")):
         revenue, revenue_basis = lc.net_of_gst(project), "project contract"
     elif quotes:
@@ -272,7 +280,7 @@ def company_pnl(*, sales: list, pos: list, mos: list, entries: list, petty: list
     by_division = defaultdict(lambda: defaultdict(float))
     for s in sales:
         d = lc.parse_date(s.get("date"))
-        if _in(d, start, end) and div_ok(s.get("division")):
+        if _in(d, start, end) and div_ok(s.get("division")) and not sale_cancelled(s):
             v = lc.net_of_gst(s)
             revenue += v
             add(d, "revenue", v)
