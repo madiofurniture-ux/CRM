@@ -266,7 +266,7 @@ export default function QuoteWorkspace() {
   const approve = async (ok) => {
     if (busy) return;
     setBusy(true);
-    try { await api.post(`/quotes/${id}/approve`, { approved: ok }); toast.success(ok ? "Approved" : "Rejected"); await load(); }
+    try { await api.post(`/quotes/${id}/approve`, { approved: ok }); toast.success(ok ? "Discount approved. Convert to Sale when the customer confirms." : "Rejected"); await load(); }
     finally { setBusy(false); }
   };
   const keepFinal = async () => {

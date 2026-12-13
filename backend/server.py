@@ -24535,6 +24535,8 @@ async def quote_save_total(quote_id: str, payload: dict,
     owned = tenancy.scope({"id": quote_id}, "quotes", user)
     await db.quotes.update_one(owned, {"$set": upd})
     out = await db.quotes.find_one(owned, {"_id": 0})
+    if upd.get("approval") != "pending":
+        out = await _quote_to_negotiation(out, user)      # priced and with the customer; never an order (Convert does that)
     await _sync_quote_opportunity(out, user)
     out["derived_status"] = lc.quote_status(out)
     return out
@@ -25004,6 +25006,40 @@ def _owns_quote(quote: dict, user: dict) -> bool:
     return bool(name) and not quote.get("by_user_id") and str(quote.get("by_user") or "").strip() == name
 
 
+async def _quote_to_negotiation(quote: dict, user: dict) -> dict:
+    """Save totals and an approved discount move an open quotation to Negotiation: it has been priced and is with the
+    customer. Only forward from an earlier open stage (New, Qualified, Quoted, or an approval-review stage after
+    Negotiation), never out of a closed one (Won, Lost) and never when the company's workflow has no Negotiation stage.
+    Nothing here makes an order: that is Convert to Sale."""
+    stages = (await workflow_for("quote", user))[0]
+    target = tenancy.resolve_stage(stages, "Negotiation")
+    if not target or _quote_closed(quote, stages) or lc.quote_status(quote, stages) == "Won" \
+            or await _quote_sale(quote.get("id", ""), user):
+        return quote
+    keys = [s["key"] for s in stages]
+    stage_now = str(quote.get("stage") or "").strip()
+    current = tenancy.resolve_stage(stages, stage_now)
+    if stage_now and not current:
+        return quote                               # a stage the workflow doesn't list (an import's): left as it is
+    if current and (current.get("terminal") or current["key"] == target["key"]):
+        return quote
+    if current and keys.index(current["key"]) > keys.index(target["key"]):
+        # Past Negotiation: only an approval-review stage goes back, once nothing is waiting for sign-off.
+        label = str(current.get("label") or "").lower()
+        if not ("approv" in label or "review" in label) or str(quote.get("approval") or "") == "pending":
+            return quote
+    before = quote.get("stage")
+    upd = {"stage": target["label"]}
+    if str(quote.get("status") or "").strip() in ("", "Draft", "Sent"):
+        upd["status"] = "Negotiation"
+    owned = tenancy.scope({"id": quote["id"]}, "quotes", user)
+    await db.quotes.update_one(owned, {"$set": upd})
+    fresh = await db.quotes.find_one(owned, {"_id": 0}) or {**quote, **upd}
+    await run_stage_automation("quotes", before, fresh, user)
+    fresh["derived_status"] = lc.quote_status(fresh, stages)
+    return fresh
+
+
 @api.post("/quotes/{quote_id}/approve")
 async def quote_approve(quote_id: str, payload: dict,
                         user: dict = Depends(get_current_user)):
@@ -25013,17 +25049,15 @@ async def quote_approve(quote_id: str, payload: dict,
     found). Nobody but an administrator approves a quotation they own (docs/ROLE_ACCESS.md "Role ticks the server
     honours"), as with purchase orders and stock counts.
 
-    On approval this also drives the conversion pipeline: a sales order and
-    an execution Project (with default milestones) are generated from the
-    quote automatically, so approval is the single trigger for "this deal is
-    won and ready to execute" rather than a separate manual conversion step.
+    Approval only signs off the discount. It never makes a sales order: the deal is won when someone presses Convert
+    to Sale (POST /convert/quote-to-sale), as in Salesforce (approving a quote leaves the opportunity open; Closed Won
+    is set by hand) and Dynamics 365 (an approved quote is still Active; Win Quote / Create Order is its own step).
+    An approved quotation goes back to Negotiation, ready to send to the customer.
     """
     quote = await _quote_or_404(quote_id, user, "approve")
     if user.get("role") != "admin" and _owns_quote(quote, user):
         raise HTTPException(status_code=403, detail="You own this quotation, so someone else approves its discount.")
     ok = bool(payload.get("approved", True))
-    if ok:
-        await _ready_to_convert(quote, user)      # approving converts: refuse first, before the sign-off is written
     if not ok:
         sale = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user), {"_id": 0, "sale_no": 1})
         if sale:
@@ -25037,13 +25071,10 @@ async def quote_approve(quote_id: str, payload: dict,
     out["derived_status"] = lc.quote_status(out)
     await record_activity("quote", quote_id, "approve" if ok else "reject", user,
                           before={"approval": quote.get("approval", "")}, after={"approval": upd["approval"]})
-    result = {"quote": out}
     if ok:
-        sale, project = await _generate_sales_order_and_project(out, user)
-        result["sales_order"] = sale
-        result["project"] = project
+        out = await _quote_to_negotiation(out, user)
     await _sync_quote_opportunity(quote_id, user)
-    return result
+    return {"quote": out}
 
 
 @api.post("/quotes/{quote_id}/revise")
@@ -27087,8 +27118,8 @@ async def _ready_to_convert(quote: dict, user: dict) -> dict:
 
     A lost quotation is closed (the company's own workflow decides which stage is Lost), and one with nothing
     priced would make a ₹0 order with no lines: neither is a sale. A quotation that already has its order passes
-    unchanged, so a second convert or approve still returns that order. Both entry points (manual convert and
-    discount approval) call this before _generate_sales_order_and_project."""
+    unchanged, so a second convert still returns that order. Convert to Sale calls this before
+    _generate_sales_order_and_project (approving a discount never converts)."""
     quote_id = quote.get("id")
     already = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user), {"_id": 0, "id": 1})
     if already:
@@ -27110,9 +27141,8 @@ async def quote_to_sale(quote_id: str, user: dict = Depends(get_current_user)):
     permission; MADIO gives it to the Sales Manager Role). That person converts
     only quotations their quotes grant lets them see (own / team / all scope and
     the Role's divisions); a discount awaiting sign-off still needs an admin's
-    Approve. Shares _generate_sales_order_and_project with the approve pipeline
-    so the two entry points can never mint two sale records for the same quote —
-    whichever one runs first wins, the other reuses its result.
+    Approve. The only way a quotation becomes an order: approving a discount
+    never converts (docs/LEAD_TO_CASH.md). A second press returns the same order.
     """
     if user.get("role") == "admin":
         quote = await db.quotes.find_one(tenancy.scope({"id": quote_id}, "quotes", user), {"_id": 0})
@@ -27123,8 +27153,8 @@ async def quote_to_sale(quote_id: str, user: dict = Depends(get_current_user)):
             raise HTTPException(status_code=403, detail="Converting a quotation to a sale needs the "
                                 "\"Convert quotations to sales\" access. Ask an admin.")
         quote = await _quote_or_404(quote_id, user)
-    # A discount past the threshold is closed by Approve (which converts it). Converting around the
-    # approval would leave an order standing on a quote that still says "pending" or "rejected".
+    # A discount past the threshold needs Approve first (which only signs it off; this is the one place an order is
+    # made). Converting around the approval would leave an order standing on a quote that still says "pending".
     if str(quote.get("approval") or "") == "pending":
         raise HTTPException(status_code=400, detail="This quote's discount is awaiting approval. Approve it (admin) to convert it.")
     if str(quote.get("approval") or "") == "rejected":

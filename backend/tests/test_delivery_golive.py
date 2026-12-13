@@ -88,8 +88,9 @@ def test_furniture_lead_to_completion():
         quote = await server.lead_to_quote(lead["id"], user=ADMIN)
         assert quote["division"] == "Furniture"
         await db.quotes.update_one({"id": quote["id"]}, {"$set": {"value": 500000, "grand_total": 500000}})
-        approved = await server.quote_approve(quote["id"], {"approved": True}, user=ADMIN)
-        sale, project = approved["sales_order"], approved["project"]
+        await server.quote_approve(quote["id"], {"approved": True}, user=ADMIN)    # signs off only
+        sale = await server.quote_to_sale(quote["id"], user=ADMIN)                  # Convert makes the order
+        project = await server.db.projects.find_one({"sale_id": sale["id"]}, {"_id": 0})
 
         wf = await server.project_workflow(project["id"], user=ADMIN)
         assert wf["division"] == "Furniture"
@@ -158,9 +159,10 @@ def test_doors_windows_survey_gate_revision_and_adoption():
         revised = await server.quote_revise(quote["id"], user=ADMIN)
         assert int(revised["version"]) == 2
 
-        approved = await server.quote_approve(quote["id"], {"approved": True}, user=ADMIN)
+        await server.quote_approve(quote["id"], {"approved": True}, user=ADMIN)
+        sale = await server.quote_to_sale(quote["id"], user=ADMIN)
         # The early project is adopted, not duplicated, and keeps its progress.
-        assert approved["project"]["id"] == project["id"]
+        assert (await server.db.projects.find_one({"sale_id": sale["id"]}))["id"] == project["id"]
         assert await db.projects.count_documents({"lead_id": lead["id"]}) == 1
         out = await _tick(project["id"], "Quotation", "Order", "Production", "Quality Check", "Dispatch",
                           "Installation", "Completion")

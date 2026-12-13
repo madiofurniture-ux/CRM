@@ -71,7 +71,8 @@ async def _sold_and_invoiced(qty=2):
     await server.db.quote_lines.insert_one(tenancy.stamp(
         {"id": "L1", "quote_id": "Q1", "version": 1, "description": "Wardrobe", "qty": qty, "rate": 50000,
          "sku": "WR-1", "unit": "pcs", "hsn": "9403", "created_at": "2026-10-01T00"}, "quote_lines", ADMIN))
-    sale = (await server.quote_approve("Q1", {"approved": True}, user=ADMIN))["sales_order"]
+    await server.quote_approve("Q1", {"approved": True}, user=ADMIN)
+    sale = await server.quote_to_sale("Q1", user=ADMIN)
     inv = await server.invoice_from_sale(sale["id"], user=ADMIN)
     inv = await update_inv(inv["id"], {"status": "Sent"}, user=ADMIN)
     return sale, inv
@@ -219,7 +220,8 @@ def test_an_order_with_nothing_on_it_deletes_and_lets_its_stock_go_then_comes_ba
         await server.db.quote_lines.insert_one(tenancy.stamp(
             {"id": "L1", "quote_id": "Q1", "version": 1, "description": "Wardrobe", "qty": 3, "rate": 50000,
              "sku": "WR-1", "unit": "pcs", "created_at": "2026-10-01T00"}, "quote_lines", ADMIN))
-        sale = (await server.quote_approve("Q1", {"approved": True}, user=ADMIN))["sales_order"]
+        await server.quote_approve("Q1", {"approved": True}, user=ADMIN)
+        sale = await server.quote_to_sale("Q1", user=ADMIN)
         await server.db.projects.delete_many({})               # conversion may open a project; none for this check
         assert (await server.inventory_lookup(q="WR-1", user=ADMIN))[0]["reserved"] == 3
         await delete_sale(sale["id"], user=ADMIN)

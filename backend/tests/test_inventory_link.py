@@ -59,8 +59,8 @@ async def _quote_to_sale(qty=2):
         {"id": "L1", "quote_id": "Q1", "version": 1, "description": "Wardrobe 3-door", "qty": qty,
          "rate": 50000, "sku": "WR-1", "unit": "pcs", "hsn": "9403", "created_at": "2026-10-01T00"},
         "quote_lines", ADMIN))
-    out = await server.quote_approve("Q1", {"approved": True}, user=ADMIN)
-    return out["sales_order"]
+    await server.quote_approve("Q1", {"approved": True}, user=ADMIN)    # signs off only
+    return await server.quote_to_sale("Q1", user=ADMIN)
 
 
 def test_lookup_finds_by_name_sku_or_model_with_stock_and_cost_only_for_allowed():

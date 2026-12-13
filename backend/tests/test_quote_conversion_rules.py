@@ -71,25 +71,53 @@ def test_a_custom_lost_stage_counts_as_lost():
     run(go())
 
 
-def test_approving_a_lost_or_unpriced_quotation_makes_no_order():
+def test_approving_a_discount_never_makes_an_order():
+    """Approval signs off the discount only (docs/LEAD_TO_CASH.md "Approving is not winning"): a Lost, an unpriced and
+    a priced quotation all stay without an order until someone presses Convert to Sale."""
     async def go():
         await _quote("Q1", stage="Lost", approval="pending")
         await _quote("Q2", lines=0, approval="pending")
-        for qid in ("Q1", "Q2"):
-            with pytest.raises(HTTPException) as e:
-                await server.quote_approve(qid, {"approved": True}, user=ADMIN)
-            assert e.value.status_code == 409
-            q = await server.db.quotes.find_one({"id": qid})
-            assert q["approval"] == "pending"            # refused before the sign-off was written
+        await _quote("Q3", approval="pending")
+        for qid in ("Q1", "Q2", "Q3"):
+            out = await server.quote_approve(qid, {"approved": True}, user=ADMIN)
+            assert "sales_order" not in out and "project" not in out
+            assert out["quote"]["approval"] == "approved"
+        assert await server.db.sales.count_documents({}) == 0
+        assert await server.db.projects.count_documents({}) == 0
+        assert (await server.db.quotes.find_one({"id": "Q1"}))["stage"] == "Lost"     # a closed quotation stays closed
+    run(go())
+
+
+def test_an_approved_quotation_goes_to_negotiation_not_won():
+    async def go():
+        await _quote(approval="pending")
+        out = await server.quote_approve("Q1", {"approved": True}, user=ADMIN)
+        assert out["quote"]["stage"] == "Negotiation"
+        assert out["quote"]["derived_status"] == "Negotiation"
+    run(go())
+
+
+def test_an_approval_review_stage_goes_back_to_negotiation_once_signed_off():
+    async def go():
+        await server.db.workflows.insert_one(tenancy.stamp({"entity": "quote", "enforced": False, "stages": [
+            {"key": "quoted", "label": "Quoted"}, {"key": "negotiation", "label": "Negotiation"},
+            {"key": "review_and_admin_approval", "label": "Review and Admin approval"},
+            {"key": "won", "label": "Won", "terminal": True, "won": True},
+            {"key": "lost", "label": "Lost", "terminal": True, "won": False},
+        ]}, "workflows", ADMIN))
+        await _quote(stage="Review and Admin approval", approval="pending")
+        out = await server.quote_approve("Q1", {"approved": True}, user=ADMIN)
+        assert out["quote"]["stage"] == "Negotiation"
         assert await server.db.sales.count_documents({}) == 0
     run(go())
 
 
-def test_approving_a_priced_quotation_still_converts_it():
+def test_after_approval_convert_makes_the_order_for_the_quotation_owner():
     async def go():
         await _quote(approval="pending", by_user="ZZ Ravi", by_user_id="u7")
-        out = await server.quote_approve("Q1", {"approved": True}, user=ADMIN)
-        assert out["sales_order"]["value"] > 0 and out["sales_order"]["by_user_id"] == "u7"
+        await server.quote_approve("Q1", {"approved": True}, user=ADMIN)
+        sale = await server.quote_to_sale("Q1", user=ADMIN)
+        assert sale["value"] > 0 and sale["by_user_id"] == "u7"
     run(go())
 
 
@@ -120,3 +148,30 @@ def test_order_owner_rules():
     assert server._order_owner({"by_user": "ZZ Ravi"}, me) == {"by_user": "ZZ Ravi", "by_user_id": ""}
     assert server._order_owner({"by_user": "ZZ Admin"}, me) == {"by_user": "ZZ Admin", "by_user_id": "u1"}
     assert server._order_owner({}, me) == {"by_user": "ZZ Admin", "by_user_id": "u1"}
+
+
+def test_saving_totals_moves_the_quotation_to_negotiation_and_makes_no_order():
+    async def go():
+        await _quote()                                              # Quoted, no discount
+        out = await server.quote_save_total("Q1", {"discount": 0, "transport": 0, "tax_pct": 18}, user=ADMIN)
+        assert out["stage"] == "Negotiation" and out["derived_status"] == "Negotiation"
+        assert await server.db.sales.count_documents({}) == 0
+        assert await server.db.projects.count_documents({}) == 0
+    run(go())
+
+
+def test_saving_a_discount_that_needs_sign_off_leaves_the_stage_and_makes_no_order():
+    async def go():
+        await _quote()
+        out = await server.quote_save_total("Q1", {"discount_pct": 50, "transport": 0, "tax_pct": 18}, user=ADMIN)
+        assert out["approval"] == "pending" and out["stage"] == "Quoted"
+        assert await server.db.sales.count_documents({}) == 0
+    run(go())
+
+
+def test_a_won_or_lost_quotation_is_not_moved_by_a_save():
+    async def go():
+        await _quote(stage="Lost")
+        out = await server.quote_save_total("Q1", {"discount": 0, "transport": 0, "tax_pct": 18}, user=ADMIN)
+        assert out["stage"] == "Lost"
+    run(go())
