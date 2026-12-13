@@ -25156,6 +25156,138 @@ async def quote_approve(quote_id: str, payload: dict,
     return {"quote": out}
 
 
+# ── Reopen a quotation that became an order by mistake (docs/LEAD_TO_CASH.md "Reopening a quotation") ──
+# Like Dynamics 365's Reopen Opportunity and Salesforce moving a Closed Won opportunity back to an open stage: allowed
+# only while nothing real hangs off the order. Money received, an invoice, a PO or vendor order, a challan, installed
+# items, spends on the project or a paid-out incentive all keep the order; those are fixed on the order instead.
+_REOPEN_PROJECT_OK = {"a sales order", "quotations"}      # the order itself and this quotation
+
+
+async def _reopen_blockers(quote: dict, sale: dict, user: dict) -> tuple[list, dict | None]:
+    found = [b for b in await _sale_blockers(sale, user) if b != "a project"]
+    if await db.sales_order_items.count_documents(tenancy.scope(
+            {"sale_id": sale["id"], "po_id": {"$nin": [None, ""]}}, "sales_order_items", user), limit=1):
+        if "purchase orders" not in found:
+            found.append("purchase orders")
+    project = await db.projects.find_one(tenancy.scope({"sale_id": sale["id"]}, "projects", user), {"_id": 0})
+    if project:
+        made_by_order = project.get("quote_id") == quote.get("id") and \
+            str(project.get("created_at") or "") >= str(sale.get("created_at") or "")
+        if not made_by_order:
+            found.append(f"project {project.get('project_no') or ''} that was there before the order")
+        kids = [k for k in await _child_blockers(project["id"], PROJECT_CHILDREN, user) if k not in _REOPEN_PROJECT_OK]
+        others = await db.quotes.count_documents(tenancy.scope(
+            {"project_id": project["id"], "id": {"$ne": quote.get("id")}}, "quotes", user), limit=1)
+        found += kids + (["other quotations"] if others else [])
+        if await db.petty_cash.count_documents(tenancy.scope({"project_id": project["id"]}, "petty_cash", user),
+                                               limit=1):
+            found.append("spends on the project")
+        wallets = [w["id"] async for w in db.cashbooks.find(
+            tenancy.scope({"project_id": project["id"]}, "cashbooks", user), {"_id": 0, "id": 1})]
+        # Entries in the project's own wallet, and spends from any other wallet booked to the project or the order.
+        linked = [{"project_id": project["id"]}, {"sale_id": sale["id"]}] + \
+            ([{"cashbook_id": {"$in": wallets}}] if wallets else [])
+        if await db.cashbook_entries.count_documents(tenancy.scope({"$or": linked}, "cashbook_entries", user),
+                                                     limit=1):
+            found.append("wallet entries for the project")
+        if await db.commission_payouts.count_documents(tenancy.scope(
+                {"project_id": project["id"], "status": {"$nin": ["", None, "Earned"]}}, "commission_payouts", user),
+                limit=1):
+            found.append("approved or paid incentives")
+    return found, project
+
+
+@api.post("/quotes/{quote_id}/reopen")
+async def quote_reopen(quote_id: str, payload: dict | None = None, user: dict = Depends(get_current_user)):
+    """Undo a conversion made by mistake: the order, and the project, wallet, incentives and tasks made with it, go to
+    the recycle bin, held stock is let go, and the quotation goes back to Negotiation with its lines and prices
+    editable again. Administrators, or the "Convert quotations to sales" access (whoever may convert may undo it)."""
+    if user.get("role") == "admin":
+        quote = await db.quotes.find_one(tenancy.scope({"id": quote_id}, "quotes", user), {"_id": 0})
+        if not quote:
+            raise HTTPException(status_code=404, detail="Quote not found")
+    else:
+        if not perm.has_special(user, "convert_quotes"):
+            raise HTTPException(status_code=403, detail="Reopening a quotation needs the \"Convert quotations to "
+                                "sales\" access. Ask an admin.")
+        quote = await _quote_or_404(quote_id, user, "edit")
+    sale = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user), {"_id": 0})
+    if not sale:
+        raise HTTPException(status_code=409, detail="This quotation has no order, so there is nothing to reopen.")
+    async with _sale_turn(sale["id"], user):
+        found, project = await _reopen_blockers(quote, sale, user)
+        if found:
+            raise HTTPException(status_code=409, detail=(
+                f"Order {sale.get('sale_no') or ''} has {', '.join(found)}, so the quotation can't be reopened. "
+                "Change the order instead (Amend order), or cancel it if the deal is off."))
+        removed = {"order": sale.get("sale_no", ""), "project": "", "wallets": 0, "incentives": 0, "tasks": 0}
+        refs = [sale["id"]]
+        if project:
+            refs.append(project["id"])
+            removed["project"] = project.get("project_no", "")
+            for coll, key in (("cashbooks", "wallets"), ("commission_payouts", "incentives")):
+                rows = await db[coll].find(tenancy.scope({"project_id": project["id"]}, coll, user),
+                                           {"_id": 0}).to_list(200)
+                for r in rows:
+                    await _to_recycle_bin(coll, r, user)
+                await db[coll].delete_many(tenancy.scope({"id": {"$in": [r["id"] for r in rows]}}, coll, user))
+                removed[key] = len(rows)
+        task_q = {"$or": [{"ref": {"$in": refs}}] + ([{"project_id": project["id"]}] if project else [])}
+        tasks = await db.tasks.find(tenancy.scope(task_q, "tasks", user), {"_id": 0}).to_list(500)
+        for t in tasks:
+            await _to_recycle_bin("tasks", t, user)
+        await db.tasks.delete_many(tenancy.scope({"id": {"$in": [t["id"] for t in tasks]}}, "tasks", user))
+        removed["tasks"] = len(tasks)
+        await db.sales_order_items.delete_many(tenancy.scope({"sale_id": sale["id"]}, "sales_order_items", user))
+        await db.fulfilment_outbox.delete_many(tenancy.scope({"sale_id": sale["id"]}, "fulfilment_outbox", user))
+        await _release_sale_reservation(sale["id"], user, why=f"{sale.get('sale_no') or 'Order'} reopened as a quotation")
+        if project:
+            await _to_recycle_bin("projects", project, user)
+            await db.projects.delete_one(tenancy.scope({"id": project["id"]}, "projects", user))
+        await _to_recycle_bin("sales", sale, user)
+        await db.sales.delete_one(tenancy.scope({"id": sale["id"]}, "sales", user))
+
+    stages = (await workflow_for("quote", user))[0]
+    target = tenancy.resolve_stage(stages, "Negotiation")
+    upd = {"status": "Negotiation", "reopened_at": now_iso(), "reopened_by": user.get("name", "")}
+    if target:
+        upd["stage"] = target["label"]
+    owned = tenancy.scope({"id": quote_id}, "quotes", user)
+    unset = {"project_id": ""} if project and quote.get("project_id") == project["id"] else {}
+    await db.quotes.update_one(owned, {"$set": upd, **({"$unset": unset} if unset else {})})
+    out = await db.quotes.find_one(owned, {"_id": 0})
+    if target and str(quote.get("stage") or "") != target["label"]:
+        await run_stage_automation("quotes", quote.get("stage"), out, user)
+    await _reopen_lead(quote.get("lead_id", ""), quote_id, user)
+    await record_activity("quote", quote_id, "reopen", user, note=f"Order {removed['order']} undone",
+                          before={"order": removed["order"]}, after={"order": ""})
+    await _audit("quote_reopen", user, f"{quote.get('quote_no', quote_id)} order {removed['order']} "
+                 f"project {removed['project']}")
+    await _sync_quote_opportunity(quote_id, user)
+    out["derived_status"] = lc.quote_status(out, stages)
+    return {"quote": out, "removed": removed}
+
+
+async def _reopen_lead(lead_id: str, quote_id: str, user: dict) -> None:
+    """The lead the order closed goes back to Negotiation, unless another of its quotations is still an order."""
+    if not lead_id or await db.sales.count_documents(tenancy.scope({"lead_id": lead_id}, "sales", user), limit=1):
+        return
+    owned = tenancy.scope({"id": lead_id}, "leads", user)
+    lead = await db.leads.find_one(owned, {"_id": 0})
+    if not lead:
+        return
+    stages = (await workflow_for("lead", user))[0]
+    field = tenancy.stage_field("lead")
+    current = tenancy.resolve_stage(stages, str(lead.get(field) or ""))
+    target = tenancy.resolve_stage(stages, "Negotiation")
+    if not target or not current or not current.get("won"):
+        return
+    await db.leads.update_one(owned, {"$set": {field: target["label"]}})
+    fresh = {**lead, field: target["label"]}
+    await run_stage_automation("leads", lead.get(field), fresh, user)
+    await _sync_lead_followup_task(fresh, user)
+
+
 @api.post("/quotes/{quote_id}/revise")
 async def quote_revise(quote_id: str, user: dict = Depends(get_current_user)):
     """

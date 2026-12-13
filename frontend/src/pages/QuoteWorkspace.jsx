@@ -23,7 +23,7 @@ import { useAuth } from "@/context/AuthContext";
 import { canOpenOrder } from "@/lib/openOrder";
 import StaffPicker from "@/components/StaffPicker";
 import { toast } from "sonner";
-import { ChevronLeft, ChevronDown, Plus, Trash2, ArrowRightCircle, GitBranch, FileDown, SlidersHorizontal, FolderPlus, ImagePlus, X, LayoutGrid, Paperclip, Eye, EyeOff, Package, PencilLine } from "lucide-react";
+import { ChevronLeft, ChevronDown, Plus, Trash2, ArrowRightCircle, GitBranch, FileDown, SlidersHorizontal, FolderPlus, ImagePlus, X, LayoutGrid, Paperclip, Eye, EyeOff, Package, PencilLine, Undo2 } from "lucide-react";
 import { displayPhone } from "@/lib/phone";
 
 // Landing prices and margins are shown only when the person asks (they can be on screen in front of a customer);
@@ -296,6 +296,20 @@ export default function QuoteWorkspace() {
     finally { setBusy(false); }
   };
 
+  // Reopen quotation (docs/LEAD_TO_CASH.md "Reopening a quotation"): undoes an order made by mistake while nothing
+  // real hangs off it; the server refuses, and says why, once money, an invoice, a PO or a spend is recorded.
+  const reopen = async () => {
+    if (busy || !ws.sale) return;
+    if (!window.confirm(`Reopen ${q.quote_no} as a quotation? Order ${ws.sale.sale_no} and the project made with it go to the recycle bin, and the quotation goes back to Negotiation.`)) return;
+    setBusy(true);
+    try {
+      await api.post(`/quotes/${id}/reopen`);
+      toast.success(`${q.quote_no} is back in Negotiation. Order ${ws.sale.sale_no} is in the recycle bin.`);
+      await load();
+    } catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't reopen the quotation"); }
+    finally { setBusy(false); }
+  };
+
   // Prepared by (owner): printed on the PDF; the server checks it is an active team member.
   const setOwner = async (name) => {
     if (busy || !name || name === q.by_user) return;
@@ -331,6 +345,11 @@ export default function QuoteWorkspace() {
                   <button onClick={() => nav(amendTo)} className="btn-primary" data-testid="quote-header-amend"
                           aria-label={`Amend order ${ws.sale.sale_no}`} title="Change the order's lines; each change is recorded on the order">
                     <PencilLine size={15} /><span className="hidden sm:inline"> Amend order</span></button>
+                )}
+                {canConvert && (
+                  <button onClick={reopen} disabled={busy} className="btn-ghost disabled:opacity-60" data-testid="quote-reopen"
+                          aria-label="Reopen quotation" title="Undo the order and put this quotation back to Negotiation (only while no money, invoice or PO is recorded)">
+                    <Undo2 size={15} /><span className="hidden sm:inline"> Reopen quotation</span></button>
                 )}
               </>
             ) : q.derived_status === "Lost" ? null : (
