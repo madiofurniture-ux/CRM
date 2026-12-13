@@ -202,3 +202,11 @@ Tests: `backend/tests/test_stock_counts.py`.
 - Screen: `frontend/src/pages/GoodsReceipts.jsx` (menu: Stock & Purchasing → Goods Receipts, rides the inventory
   grant). It reuses `components/purchasing/ReceiveGoodsDialog.jsx`.
 - Tests: `backend/tests/test_stock_flow.py`.
+
+## Editing or deleting a purchase order after goods arrive
+What has arrived (`received_qty`, one count per line position) is written only by Receive goods (and by the server's own
+order sheet and invoice paths); an edit never sends it. An edit can add lines at the end (they start at 0) and fix a line's
+wording in place, but a received line can't be removed, moved or have its quantity cut below what arrived (409). A PO that
+goods were received against, or that has a vendor payment (not Cancelled) or a cash-out entry (not Rejected or Cancelled), can't be
+deleted (409): cancel it instead. This follows Dynamics 365 Business Central, where a received purchase line can't be
+deleted and posted documents stay in the books.

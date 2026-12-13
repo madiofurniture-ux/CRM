@@ -6653,6 +6653,50 @@ def _clean_extra_costs(raw) -> list:
 
 # Set while an order sheet writes its purchase orders (docs/ORDER_SHEETS.md); only then may order_sheet_id be set.
 _FROM_ORDER_SHEET: contextvars.ContextVar = contextvars.ContextVar("from_order_sheet", default="")
+# Set while attaching a vendor invoice: that path removes only unreceived lines and rewrites received_qty itself.
+_FROM_PO_INVOICE: contextvars.ContextVar = contextvars.ContextVar("from_po_invoice", default=False)
+
+
+def _po_received_after_edit(existing: dict, new_lines: list) -> list:
+    """received_qty for an edited PO, kept index-aligned with its lines. received_qty is counted per line position, so a
+    received line can't be removed, moved or cut below what has arrived (the count would land on another item, or
+    stock already on the shelf would vanish from the PO). New lines go at the end and start at 0. Dynamics 365 Business
+    Central works the same way: a received purchase line can't be deleted, and its quantity can't go below received."""
+    old_lines = existing.get("line_items") or []
+    received = [lc.money(q) for q in (existing.get("received_qty") or [])]
+
+    def _key(ln) -> tuple:
+        ln = ln if isinstance(ln, dict) else {}
+        return (str(ln.get("sku") or "").strip().lower(), str(ln.get("description") or "").strip().lower())
+
+    def _match(a: tuple, b: tuple) -> bool:
+        return bool((a[0] and a[0] == b[0]) or (a[1] and a[1] == b[1]))
+
+    def _same(k: int, line: dict) -> bool:
+        """The line at position k is still the item that was received there: same SKU or wording, or (the PO kept its
+        length) wording fixed in place, as long as it isn't another of the PO's items moved here."""
+        if k >= len(old_lines):
+            return True
+        new_key = _key(line)
+        if _match(_key(old_lines[k]), new_key):
+            return True
+        moved = any(_match(_key(o), new_key) for j, o in enumerate(old_lines) if j != k)
+        return len(new_lines) == len(old_lines) and not moved
+
+    for k, got in enumerate(received):
+        if got <= 0:
+            continue
+        name = (old_lines[k].get("description") if k < len(old_lines) and isinstance(old_lines[k], dict) else "") or f"Item {k + 1}"
+        line = new_lines[k] if k < len(new_lines) else None
+        if not isinstance(line, dict) or not _same(k, line):
+            raise HTTPException(status_code=409, detail=(
+                f"“{name}” has already been received, so it can't be removed or moved. Keep it in its place and add "
+                "new items at the end."))
+        if lc.money(line.get("qty")) < got:
+            raise HTTPException(status_code=409, detail=(
+                f"{got:g} of “{name}” have already been received, so its quantity can't go below {got:g}."))
+    received = received[:len(new_lines)]
+    return received + [0.0] * (len(new_lines) - len(received))
 _PO_NO_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 /._-]{0,38}[A-Za-z0-9]$")
 
 
@@ -6790,6 +6834,11 @@ async def normalize_purchase_order(doc: dict, existing: dict | None, user: dict)
 
     if existing is None:
         doc["received_qty"] = [0.0] * len(lines)
+    elif not (_FROM_ORDER_SHEET.get() or _FROM_ORDER_LINES.get() or _FROM_PO_INVOICE.get()):
+        # Only Receive goods writes what has arrived; an edit never sends it.
+        doc.pop("received_qty", None)
+        if "line_items" in doc:
+            doc["received_qty"] = _po_received_after_edit(existing, lines)
 
 
 @api.post("/purchase-orders/{po_id}/approve")
@@ -8205,6 +8254,7 @@ async def purchase_order_invoice_attach(po_id: str, invoice_id: str, payload: Po
         if payload.cost_split:
             patch["cost_split"] = payload.cost_split
     if patch:
+        token = _FROM_PO_INVOICE.set(True)
         try:
             await _po_endpoint("PUT")(po_id, patch, user=user)
         except HTTPException as e:
@@ -8214,6 +8264,8 @@ async def purchase_order_invoice_attach(po_id: str, invoice_id: str, payload: Po
                     "This invoice raises the PO to a total that needs sign-off, but the PO is already Issued. Set the PO "
                     "back to Draft, attach the invoice, have it approved, then set it to Issued again."))
             raise
+        finally:
+            _FROM_PO_INVOICE.reset(token)
         if remove:
             await db.purchase_orders.update_one(tenancy.scope({"id": po_id}, "purchase_orders", user),
                                                 {"$set": {"received_qty": received}})
@@ -8267,6 +8319,23 @@ async def purchase_order_invoice_detach(po_id: str, invoice_id: str, user: dict 
 # module a role has no entry for), so a brand-new module id would 403 every
 # role-governed account until an admin edited every role. Procurement is the
 # buy side of stock, so inventory is the honest home for it.
+async def _po_delete_guard(existing: dict, user: dict) -> None:
+    """A PO that goods arrived against or money went out on is part of the books: deleting it would leave stock and
+    vendor payments pointing at nothing. Cancel it instead (as Business Central and Salesforce keep posted documents)."""
+    po_id, no = existing.get("id", ""), existing.get("po_no") or ""
+    if any(lc.money(q) > 0 for q in (existing.get("received_qty") or [])):
+        raise HTTPException(status_code=409, detail=(
+            f"Goods have been received against purchase order {no}, so it can't be deleted. Cancel it instead."))
+    paid = await db.vendor_payments.count_documents(tenancy.scope(
+        {"purchase_order_id": po_id, "status": {"$ne": "Cancelled"}}, "vendor_payments", user))
+    cash = await db.cashbook_entries.count_documents(tenancy.scope(
+        {"purchase_order_id": po_id, "type": "CASH_OUT", "status": {"$nin": ["Rejected", "Cancelled"]}}, "cashbook_entries", user))
+    if paid or cash:
+        raise HTTPException(status_code=409, detail=(
+            f"Money has been paid against purchase order {no}, so it can't be deleted. Cancel the payments first, or "
+            "cancel the purchase order instead."))
+
+
 async def _po_after_delete(po: dict, user: dict) -> None:
     """A deleted PO leaves no dangling pointer on its vendor order, and hands its order lines back."""
     await db.manufacturer_orders.update_many(tenancy.scope({"po_id": po["id"]}, "manufacturer_orders", user),
@@ -8819,7 +8888,8 @@ async def stock_count_stage(count_id: str, payload: dict, user: dict = Depends(g
 
 _PO_CRUD = make_crud(api, "purchase-orders", "purchase_orders", PurchaseOrderCreate, PurchaseOrder,
           module="inventory", owner_field="by_user", normalize=normalize_purchase_order,
-          redact=redact_purchase_order, after_delete=_po_after_delete, after_write=_po_after_write)
+          redact=redact_purchase_order, after_delete=_po_after_delete, after_write=_po_after_write,
+          delete_guard=_po_delete_guard)
 
 
 def _render_po_pdf(po: dict, tenant: dict, logo=None) -> bytes:
