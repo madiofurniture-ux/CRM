@@ -97,6 +97,7 @@ function ScanTag() {
 const StockLedger = lazy(() => import("@/pages/StockLedger"));
 const DataCentre = lazy(() => import("@/pages/DataCentre"));
 const DataHealth = lazy(() => import("@/pages/DataHealth"));
+const StaffNamesCleanup = lazy(() => import("@/pages/StaffNamesCleanup"));
 const FinancialYear = lazy(() => import("@/pages/FinancialYear"));
 const Workflows = lazy(() => import("@/pages/Workflows"));
 const FormBuilder = lazy(() => import("@/pages/FormBuilder"));
@@ -330,6 +331,7 @@ function App() {
           <Route path="/stock-ledger" element={<ProtectedRoute page="stock-ledger"><Layout><StockLedger /></Layout></ProtectedRoute>} />
           <Route path="/data-centre" element={<ProtectedRoute page="data-centre"><Layout><DataCentre /></Layout></ProtectedRoute>} />
           <Route path="/admin/data-health" element={<ProtectedRoute page="data-health"><Layout><DataHealth /></Layout></ProtectedRoute>} />
+          <Route path="/admin/staff-names" element={<ProtectedRoute page="data-health"><Layout><StaffNamesCleanup /></Layout></ProtectedRoute>} />
           <Route path="/admin/financial-year" element={<ProtectedRoute page="financial-year"><Layout><FinancialYear /></Layout></ProtectedRoute>} />
           <Route path="/admin/workflows" element={<ProtectedRoute page="workflows"><Layout><Workflows /></Layout></ProtectedRoute>} />
           <Route path="/admin/forms" element={<ProtectedRoute page="forms"><Layout><FormBuilder /></Layout></ProtectedRoute>} />

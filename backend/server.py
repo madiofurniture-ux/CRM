@@ -80,6 +80,7 @@ import po_store
 import dashboard_charts as dash_charts
 import dashboard_scorecard as dash_score
 import staff_names
+import staff_names_migration
 import tenant_cache
 import po_reader
 import material_stock
@@ -19110,6 +19111,72 @@ async def site_visits_backfill_undo(body: dict, user: dict = Depends(require_adm
         removed += 1
     await _audit("site_visits_backfill_undo", user, f"run {run_id}: removed {removed}, kept {kept}")
     return {"removed": removed, "kept": kept}
+
+
+# ── Staff names cleanup (docs/STAFF_NAMES.md): fold old spellings into staff accounts from the admin screen ──
+_STAFF_CLEANUP_LOCK = asyncio.Lock()
+_STAFF_MAPPING_FILE = Path(__file__).resolve().parent / "tools" / "staff_names_mapping.json"
+
+
+def _staff_cleanup_mapping(user: dict) -> dict:
+    """The owner-confirmed mapping for this company. Only the default company has one saved so far."""
+    if tenancy.tenant_of(user) != DEFAULT_TENANT or not _STAFF_MAPPING_FILE.exists():
+        raise HTTPException(status_code=404, detail="No confirmed name mapping is saved for this company.")
+    return json.loads(_STAFF_MAPPING_FILE.read_text(encoding="utf-8"))
+
+
+async def _staff_cleanup_runs(user: dict) -> list:
+    """Earlier applied runs, newest first, with how many records each changed."""
+    rows = await db.staff_name_migrations.aggregate([
+        {"$match": {"tenant_id": tenancy.tenant_of(user) or "__no_tenant__",
+                    "collection": {"$ne": staff_names_migration.SETTINGS}}},
+        {"$group": {"_id": "$run_id", "records": {"$sum": 1}, "at": {"$max": "$at"}}},
+        {"$sort": {"at": -1}}, {"$limit": 10}]).to_list(10)
+    return [{"run_id": r["_id"], "records": r["records"], "at": r["at"]} for r in rows]
+
+
+@api.get("/admin/staff-names/cleanup")
+async def staff_names_cleanup_preview(user: dict = Depends(require_admin)):
+    """Trial run: what folding the confirmed spellings would change. Writes nothing."""
+    mapping = _staff_cleanup_mapping(user)
+    async with _STAFF_CLEANUP_LOCK:
+        try:
+            report = await staff_names_migration.run(db, tenancy.tenant_of(user), mapping, apply=False,
+                                                     strict=False, out=lambda *_: None)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    report["no_login"] = list(mapping.get("no_login") or [])
+    report["runs"] = await _staff_cleanup_runs(user)
+    return report
+
+
+@api.post("/admin/staff-names/cleanup")
+async def staff_names_cleanup_apply(user: dict = Depends(require_admin)):
+    """Apply the confirmed mapping. Every changed record is backed up; the run id undoes it."""
+    mapping = _staff_cleanup_mapping(user)
+    async with _STAFF_CLEANUP_LOCK:
+        try:
+            report = await staff_names_migration.run(db, tenancy.tenant_of(user), mapping, apply=True,
+                                                     strict=False, out=lambda *_: None)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    await _audit("staff_names_cleanup", user, f"run {report['run_id']}: {report['total']} records, "
+                 f"{report['payouts']} payouts, {len(report['accounts'])} no-login accounts")
+    return report
+
+
+@api.post("/admin/staff-names/cleanup/undo")
+async def staff_names_cleanup_undo(body: dict, user: dict = Depends(require_admin)):
+    """Put back what a cleanup run changed, remove the no-login accounts it made and restore the name settings."""
+    run_id = str((body or {}).get("run_id") or "").strip()
+    if not run_id:
+        raise HTTPException(status_code=400, detail="run_id is needed")
+    async with _STAFF_CLEANUP_LOCK:
+        result = await staff_names_migration.undo(db, run_id, tenant=tenancy.tenant_of(user) or "__no_tenant__",
+                                                  out=lambda *_: None)
+    await _audit("staff_names_cleanup_undo", user, f"run {run_id}: {result['records']} records, "
+                 f"{result['accounts']} accounts")
+    return result
 
 
 # ── Finish selections for Madio Architectural Plasters (docs/DATA_MODEL_FIXES.md "Finish selections") ──

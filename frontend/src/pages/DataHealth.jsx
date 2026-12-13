@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import Topbar from "@/components/Topbar";
 import api from "@/lib/api";
-import { CheckCircle2, XCircle, RefreshCw } from "lucide-react";
+import { Link } from "react-router-dom";
+import { CheckCircle2, XCircle, RefreshCw, Users } from "lucide-react";
 
 export default function DataHealth() {
   const [data, setData] = useState(null);
@@ -19,9 +20,12 @@ export default function DataHealth() {
   return (
     <>
       <Topbar title="Data Health" subtitle="Business-rule integrity audit across your live data"
-        actions={<button className="btn-ghost" onClick={load} disabled={loading}>
-          <RefreshCw size={14} className={loading ? "animate-spin" : ""} /> Re-run
-        </button>} />
+        actions={<>
+          <Link className="btn-ghost" to="/admin/staff-names"><Users size={14} /> Staff names cleanup</Link>
+          <button className="btn-ghost" onClick={load} disabled={loading}>
+            <RefreshCw size={14} className={loading ? "animate-spin" : ""} /> Re-run
+          </button>
+        </>} />
       <div className="p-6 space-y-6" data-testid="data-health-page">
         <div className="grid grid-cols-2 gap-4 max-w-md">
           <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 p-5">

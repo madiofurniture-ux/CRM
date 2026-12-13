@@ -1,6 +1,7 @@
 """Staff names on records (docs/STAFF_NAMES.md): old spellings fold into one staff account, joint entries share the
 credit, the scorecard shows one row per person. Synthetic names only."""
 import asyncio
+import json
 import sys
 from datetime import date, timedelta
 from pathlib import Path
@@ -282,7 +283,7 @@ def test_migration_dry_run_apply_and_undo(capsys):
         mapping = {"aliases": {"A.R": ["Ann Rao"], "#NAME?": []}}
         await mig.run(db, t, mapping, apply=False, strict=False)
         assert (await db.visitors.find_one({"id": "v1"}))["attend_person"] == "A.R"      # dry run writes nothing
-        with pytest.raises(SystemExit):
+        with pytest.raises(ValueError):
             await mig.run(db, t, {"aliases": {"X": ["Nobody Here"]}}, apply=False, strict=False)
         await mig.run(db, t, mapping, apply=True, strict=True)
         v = {r["id"]: r for r in await db.visitors.find({}, {"_id": 0}).to_list(10)}
@@ -295,6 +296,7 @@ def test_migration_dry_run_apply_and_undo(capsys):
         assert setting["aliases"] == {"A.R": ["u-ann"], "#NAME?": []} and setting["strict"] is True
         run_id = setting["last_run"]
         await mig.undo(db, run_id)
+        assert await db.settings.find_one({"key": "staff_names", "tenant_id": t}) is None     # name settings put back
         v1 = await db.visitors.find_one({"id": "v1"})
         assert v1["attend_person"] == "A.R" and "owner_was" not in v1 and "attend_person_id" not in v1
         assert "team_credit" not in await db.visitors.find_one({"id": "v2"})
@@ -375,3 +377,52 @@ def test_madio_mapping_file_reads_every_scorecard_spelling():
         assert who(typed) == ("ok", [typed])
     assert who("Zed")[0] == "unknown"                           # anything else stays as typed and is listed
     assert {a["name"] for a in made} == set(mapping["no_login"])
+
+
+def test_cleanup_screen_trial_run_apply_and_undo(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from mongomock_motor import AsyncMongoMockClient
+
+    import auth
+    import server
+
+    t = server.DEFAULT_TENANT
+    db = AsyncMongoMockClient()["staff_cleanup"]
+    monkeypatch.setattr(server, "db", db)
+    monkeypatch.setattr(server.app.state, "db", db)
+    mapping = tmp_path / "mapping.json"
+    mapping.write_text(json.dumps({"aliases": {"A.R": ["Ann Rao"], "#NAME?": []}, "no_login": ["Old Hand"]}))
+    monkeypatch.setattr(server, "_STAFF_MAPPING_FILE", mapping)
+
+    async def seed():
+        await db.users.insert_many([{"id": "u-ann", "tenant_id": t, "username": "ann", "name": "Ann Rao",
+                                     "role": "admin"},
+                                    {"id": "u-bo", "tenant_id": t, "username": "bo", "name": "Bo", "role": "user"}])
+        await db.visitors.insert_many([{"id": "v1", "tenant_id": t, "attend_person": "A.R"},
+                                       {"id": "v2", "tenant_id": t, "attend_person": "Old Hand/Bo"},
+                                       {"id": "v3", "tenant_id": t, "attend_person": "#NAME?"}])
+    asyncio.run(seed())
+    admin = {"Authorization": "Bearer " + auth.create_token("u-ann", "ann", "admin")}
+    staff = {"Authorization": "Bearer " + auth.create_token("u-bo", "bo", "user")}
+    with TestClient(server.app) as api:
+        assert api.get("/api/admin/staff-names/cleanup", headers=staff).status_code == 403
+        trial = api.get("/api/admin/staff-names/cleanup", headers=admin)
+        assert trial.status_code == 200, trial.text
+        body = trial.json()
+        assert body["applied"] is False and body["collections"]["visitors"]["count"] == 3
+        assert body["accounts"] == ["Old Hand"] and body["runs"] == []
+        assert asyncio.run(db.visitors.find_one({"id": "v1"}))["attend_person"] == "A.R"       # trial writes nothing
+        assert asyncio.run(db.users.count_documents({"name": "Old Hand"})) == 0
+        done = api.post("/api/admin/staff-names/cleanup", headers=admin)
+        assert done.status_code == 200, done.text
+        run_id = done.json()["run_id"]
+        assert asyncio.run(db.visitors.find_one({"id": "v1"}))["attend_person"] == "Ann Rao"
+        old = asyncio.run(db.users.find_one({"name": "Old Hand"}))
+        assert old["active"] is False and old["no_login"] is True
+        assert [r["run_id"] for r in api.get("/api/admin/staff-names/cleanup", headers=admin).json()["runs"]] == [run_id]
+        back = api.post("/api/admin/staff-names/cleanup/undo", headers=admin, json={"run_id": run_id})
+        assert back.status_code == 200, back.text
+        assert back.json()["accounts"] == 1
+        assert asyncio.run(db.visitors.find_one({"id": "v1"}))["attend_person"] == "A.R"
+        assert asyncio.run(db.users.count_documents({"name": "Old Hand"})) == 0
+        assert asyncio.run(db.settings.find_one({"key": "staff_names", "tenant_id": t})) is None

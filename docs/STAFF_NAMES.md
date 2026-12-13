@@ -55,7 +55,7 @@ accounts are named (`[]` = nobody). Dry run by default: it lists, per collection
 the spellings the mapping doesn't cover. `--apply` changes the records, keeping the typed value in `owner_was` and each
 record's previous values in `staff_name_migrations`, renames commission payouts paid to one person, and saves the
 mapping as the company's aliases. `--strict` turns strict names on at the same time. `--undo RUN_ID` puts the records
-back, and removes the accounts the run made.
+back, removes the accounts the run made and restores the name settings from before the run.
 
 `no_login` in the mapping names people who keep their records but have no sign-in (staff who left, partners without a
 CRM login). Each gets a switched-off account with no password unless one with that name already exists, so their old
@@ -64,6 +64,12 @@ person can stay on an old record's shared credit when it is edited, but can't be
 one a sign-in later.
 
 MADIO's mapping is `backend/tools/staff_names_mapping.json` (the owner's answers of 13 Dec 2026).
+
+The same work runs from the admin screen **Staff names cleanup** (`/admin/staff-names`, linked from Data Health), so it
+needs no database shell: `GET /api/admin/staff-names/cleanup` is the trial run (counts and each spelling's change, nothing
+written), `POST` applies it and returns the run id, and `POST .../undo {run_id}` puts it back. Admins only, the caller's
+own company only, and only a company with a confirmed mapping (today the default company). Strict names stay off there.
+The code is `backend/staff_names_migration.py`; the command-line tool is a wrapper around it.
 
 Order of work: confirm the mapping with the owner; take a backup; dry run against production and check the lists;
 apply; check the scorecard; turn strict names on once nobody types names any more.
