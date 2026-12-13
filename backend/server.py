@@ -16117,9 +16117,11 @@ async def outstanding_report(user: dict = Depends(get_current_user)):
     invoices = await db.invoices.find(tenancy.scope({}, "invoices", user), {"_id": 0}).to_list(5000)
     quotes = await db.quotes.find(tenancy.scope({}, "quotes", user), {"_id": 0}).to_list(5000)
 
-    outstanding_sales = [s for s in sales if (s.get("balance") or 0) > 0]
-    # A sale-linked invoice's balance is the sale's balance; count it once.
-    outstanding_invoices = [i for i in invoices if lc.money(i.get("balance")) > 0 and not i.get("sale_id")]
+    import accounts_desk as desk
+    # The same rule as Accounts Desk and Receivables: a cancelled order, a Draft or a Cancelled invoice is not owed,
+    # and a sale-linked invoice's balance is the sale's balance (counted once).
+    outstanding_sales = [s for s in sales if desk.owed_on_order(s) > 0]
+    outstanding_invoices = [i for i in invoices if desk.owed_on_invoice(i) > 0]
     hot_quotes = [q for q in quotes if q.get("stage") in ("Negotiation", "Quoted") and (q.get("value") or 0) >= 100000]
 
     total_sales_out = sum((s.get("balance") or 0) for s in outstanding_sales)
@@ -25054,17 +25056,61 @@ async def _settle_sale_balance(sale: dict, user: dict) -> dict:
     return out or sale
 
 
+async def _next_receipt_no(user: dict) -> str:
+    """PY-YYMM-NNN, handed out once (_claim_series_no): read from this month's receipts only, so the count is
+    right however many receipts the company has, and two receipts saved at the same moment get two numbers."""
+    prefix = f"PY-{lc.yymm()}-"
+    this_month = await db.payments.find(
+        tenancy.scope({"payment_id": {"$regex": f"^{re.escape(prefix)}"}}, "payments", user),
+        {"payment_id": 1, "_id": 0}).to_list(None)
+    return await _claim_series_no("payments", "payment_id", lc.next_payment_id(this_month), user)
+
+
+async def _receipt_division(doc: dict, user: dict) -> None:
+    """A receipt against an order is that order's division's money (Collections by division), whatever the form
+    sent: the Invoices page sends none, and the model's default would put MAP and D&W money under Furniture."""
+    if doc.get("against_sale_id"):
+        sale = await db.sales.find_one(tenancy.scope({"id": doc["against_sale_id"]}, "sales", user),
+                                       {"_id": 0, "division": 1})
+        if sale and sale.get("division"):
+            doc["division"] = sale["division"]
+        return
+    if doc.get("against_invoice_id"):
+        inv = await db.invoices.find_one(tenancy.scope({"id": doc["against_invoice_id"]}, "invoices", user),
+                                         {"_id": 0, "division": 1, "sale_id": 1})
+        div = (inv or {}).get("division")
+        if not div and (inv or {}).get("sale_id"):
+            sale = await db.sales.find_one(tenancy.scope({"id": inv["sale_id"]}, "sales", user),
+                                           {"_id": 0, "division": 1})
+            div = (sale or {}).get("division")
+        if div:
+            doc["division"] = div
+
+
 async def _check_payment_links(doc: dict, user: dict) -> None:
     """A payment must be for something, and against records that exist in this company: otherwise
     it is saved as an orphan that no order or invoice will ever show."""
     if lc.money(doc.get("amount")) <= 0:
         raise HTTPException(status_code=400, detail="A payment must be for more than zero.")
-    if doc.get("against_sale_id") and not await db.sales.find_one(
-            tenancy.scope({"id": doc["against_sale_id"]}, "sales", user), {"_id": 1}):
-        raise HTTPException(status_code=404, detail="Sales order not found")
-    if doc.get("against_invoice_id") and not await db.invoices.find_one(
-            tenancy.scope({"id": doc["against_invoice_id"]}, "invoices", user), {"_id": 1}):
-        raise HTTPException(status_code=404, detail="Invoice not found")
+    money_in = str(doc.get("direction") or "In") == "In"     # a refund on a called-off deal is still allowed
+    import accounts_desk as desk
+    if doc.get("against_sale_id"):
+        sale = await db.sales.find_one(tenancy.scope({"id": doc["against_sale_id"]}, "sales", user),
+                                       {"_id": 0, "stage": 1, "status": 1, "sale_no": 1})
+        if not sale:
+            raise HTTPException(status_code=404, detail="Sales order not found")
+        if money_in and desk.order_cancelled(sale):
+            raise HTTPException(status_code=409, detail=(
+                f"Order {sale.get('sale_no') or ''} is cancelled, so money can't be received against it. Record a "
+                "refund if the customer is owed money back."))
+    if doc.get("against_invoice_id"):
+        inv = await db.invoices.find_one(tenancy.scope({"id": doc["against_invoice_id"]}, "invoices", user),
+                                         {"_id": 0, "status": 1, "invoice_no": 1})
+        if not inv:
+            raise HTTPException(status_code=404, detail="Invoice not found")
+        if money_in and inv.get("status") == "Cancelled":
+            raise HTTPException(status_code=409, detail=(
+                f"Invoice {inv.get('invoice_no') or ''} is cancelled, so money can't be received against it."))
 
 
 async def _wallet_for_receipt(doc: dict, user: dict) -> dict | None:
@@ -25325,11 +25371,10 @@ async def _record_receipt(doc: dict, user: dict, *, bank: bool) -> dict:
     doc["created_at"] = now_iso()
     if not doc.get("date"):
         doc["date"] = lc.today_iso()
-    existing = await db.payments.find(
-        tenancy.scope({}, "payments", user), {"payment_id": 1, "_id": 0}).to_list(5000)
-    doc["payment_id"] = lc.next_payment_id(existing)
+    doc["payment_id"] = await _next_receipt_no(user)
     if doc.get("against_sale_id") and doc.get("direction") == "Refund":
         doc["sale_paid_applied"] = True       # this refund takes its amount off the order (_sale_paid_effect)
+    await _receipt_division(doc, user)
     await _link("payments", doc, user)
     if bank:
         book = await _wallet_for_receipt(doc, user)
@@ -25799,11 +25844,10 @@ async def create_order_payment(payload: PaymentCreate, user: dict = Depends(get_
     doc["created_at"] = now_iso()
     if not doc.get("date"):
         doc["date"] = lc.today_iso()
-    existing = await db.payments.find(
-        tenancy.scope({}, "payments", user), {"payment_id": 1, "_id": 0}).to_list(5000)
-    doc["payment_id"] = lc.next_payment_id(existing)
+    doc["payment_id"] = await _next_receipt_no(user)
     if doc.get("against_sale_id") and doc.get("direction") == "Refund":
         doc["sale_paid_applied"] = True       # this refund takes its amount off the order (_sale_paid_effect)
+    await _receipt_division(doc, user)
     await _link("payments", doc, user)
     book = await _wallet_for_receipt(doc, user)
     stamp_fy(doc, "payments")
