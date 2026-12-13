@@ -28,6 +28,7 @@ import FormDialog from "@/components/forms/FormDialog";
 import { waNumber } from "@/components/products/productText";
 import { telHref, displayPhone, validatePhoneForCountry, phoneMatches } from "@/lib/phone";
 import PhoneField from "@/components/PhoneField";
+import BulkChangeToArchitectDialog from "@/components/BulkChangeToArchitectDialog";
 
 const waLink = (phone, text = "", code = "+91") => {
   const ph = waNumber(phone, code);
@@ -68,6 +69,8 @@ const VIEW_EMPTY_HINT = {
   balance_due: "No customer owes a balance right now.",
 };
 const CUSTOMER_STAGES = ["Prospect", "Active", "Dormant"];
+// Mass "Change to architect" (docs/CONTACTS.md "Customer → architect"): only customers not changed yet can be ticked.
+const tickable = (c) => c.record_type !== "architect";
 
 // Heading clicks (useTableSort): dates, numbers and amounts start newest / biggest first.
 const CUSTOMERS_SORT = { code: { first: "desc" }, customer_since: { first: "desc" }, lifetime_value: { first: "desc" }, balance: { first: "desc" } };
@@ -200,6 +203,23 @@ export default function Customers() {
   }, [scoped, search, fStage, boardView, customFilters, applyColumns]);
   const sorter = useTableSort("customers", CUSTOMERS_SORT);
   const sorted = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
+  // Row selection for the list view's mass action, as in Salesforce (tick rows → Change to architect).
+  const canChange = canEdit || canDo("architects", "edit");
+  const [selected, setSelected] = useState(() => new Set());
+  const [bulk, setBulk] = useState(false);
+  const shownTickable = useMemo(() => filtered.filter(tickable), [filtered]);
+  useEffect(() => {
+    setSelected((cur) => {
+      if (!cur.size) return cur;
+      const shown = new Set(shownTickable.map((r) => r.id));
+      const next = new Set([...cur].filter((id) => shown.has(id)));
+      return next.size === cur.size ? cur : next;
+    });
+  }, [shownTickable]);
+  const toggle = (id) => setSelected((cur) => { const n = new Set(cur); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const allTicked = shownTickable.length > 0 && shownTickable.every((r) => selected.has(r.id));
+  const toggleAll = () => setSelected(allTicked ? new Set() : new Set(shownTickable.map((r) => r.id)));
+  const picked = filtered.filter((r) => selected.has(r.id));
 
   // Board columns: the customer workflow's stages, plus any stage an older record still carries.
   const boardStages = useMemo(() => {
@@ -368,11 +388,29 @@ export default function Customers() {
             )}
           </div>
         ) : (
+        <>
+        {canChange && picked.length > 0 && (
+          <div className="mb-3 px-3 py-2 rounded-lg border border-[var(--color-primary)] bg-[var(--color-primary-soft,#eef4ff)] flex flex-wrap items-center gap-2 text-sm"
+               role="region" aria-label="Selected customers" data-testid="customers-bulk-bar">
+            <b>{picked.length} selected</b>
+            {!allTicked && <button type="button" className="text-[var(--color-primary)] underline" onClick={toggleAll}>Select all {shownTickable.length}</button>}
+            <div className="flex-1" />
+            <button type="button" onClick={() => setBulk(true)} data-testid="customers-bulk-architect"
+                    className="px-3 py-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm font-semibold hover:bg-[var(--color-surface-muted)]">Change to architect</button>
+            <button type="button" className="text-xs text-[var(--color-text-muted)] underline" onClick={() => setSelected(new Set())} data-testid="customers-bulk-clear">Clear</button>
+          </div>
+        )}
         <div className="bg-[var(--color-surface)] border border-[var(--color-primary-soft)] rounded-[var(--radius-lg)] overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="bg-[var(--color-surface-muted)]">
                 <tr className="text-left text-[11px] uppercase tracking-wider text-[var(--color-text-muted)]">
+                  {canChange && (
+                    <th className="pl-4 pr-1 py-3 w-8" aria-label="Select">
+                      <input type="checkbox" checked={allTicked} disabled={!shownTickable.length} onChange={toggleAll}
+                             aria-label="Select all customers listed" data-testid="customers-select-all" />
+                    </th>
+                  )}
                   <SortTh sorter={sorter} k="name" className="px-4 py-3">Name</SortTh>
                   <SortTh sorter={sorter} k="phone" className="hidden md:table-cell px-4 py-3">Phone</SortTh>
                   <SortTh sorter={sorter} k="stage" className="px-4 py-3">Stage</SortTh>
@@ -388,6 +426,7 @@ export default function Customers() {
               <tbody>
                 {loading && Array.from({ length: 6 }).map((_, i) => (
                   <tr key={i} className="border-t border-[var(--color-border)]">
+                    {canChange && <td className="pl-4 pr-1 py-3" />}
                     <td className="px-4 py-3"><Skeleton className="h-4 w-28" /></td>
                     <td className="hidden md:table-cell px-4 py-3"><Skeleton className="h-4 w-24" /></td>
                     <td className="px-4 py-3"><Skeleton className="h-6 w-20" /></td>
@@ -402,6 +441,14 @@ export default function Customers() {
                 ))}
                 {!loading && sorted.map((c) => (
                   <tr key={c.id} className="border-t border-[var(--color-border)] hover:bg-[var(--color-surface-muted)]" data-testid={`customer-${c.id}`}>
+                    {canChange && (
+                      <td className="pl-4 pr-1 py-3 w-8">
+                        {tickable(c) && (
+                          <input type="checkbox" checked={selected.has(c.id)} onChange={() => toggle(c.id)}
+                                 aria-label={`Select ${c.name || "customer"}`} data-testid={`customer-select-${c.id}`} />
+                        )}
+                      </td>
+                    )}
                     <td className="px-4 py-3">
                       <Link to={`/customers/${c.public_id || c.id}`} className="font-medium text-[var(--color-text)] hover:text-[var(--color-primary)] hover:underline" data-testid={`customer-open-${c.id}`}>{c.name}</Link>
                       {c.record_type === "architect" && <span className="ml-1.5 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]" title="Changed to an architect; earlier deals stay on this customer" data-testid={`customer-architect-${c.id}`}>Architect</span>}
@@ -448,7 +495,7 @@ export default function Customers() {
                   </tr>
                 ))}
                 {!loading && filtered.length === 0 && (
-                  <tr><td colSpan={7 + customFieldDefs.filter((d) => d.show_table).length}>
+                  <tr><td colSpan={(canChange ? 8 : 7) + customFieldDefs.filter((d) => d.show_table).length}>
                     {rows.length > 0 ? (
                       <EmptyState icon={Contact} title="No customers in this view" hint={VIEW_EMPTY_HINT[scope] || "Nothing matches these filters. Clear them, or pick another list view."} />
                     ) : (
@@ -461,8 +508,12 @@ export default function Customers() {
             </table>
           </div>
         </div>
+        </>
         )}
       </div>
+      {bulk && <BulkChangeToArchitectDialog kind="customer" people={picked.map((c) => ({ id: c.id, name: c.name }))}
+                                            onClose={() => setBulk(false)}
+                                            onDone={() => { setSelected(new Set()); load(); }} />}
 
       {show && (
         <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center sm:p-4" onClick={() => setShow(false)}>
