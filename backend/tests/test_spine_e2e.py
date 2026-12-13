@@ -63,8 +63,9 @@ async def _walk_the_spine():
     await update_lead(lead["id"], {"follow_up_date": "2026-10-05"}, user=ADMIN)
     quote = await server.lead_to_quote(lead["id"], user=ADMIN)
     await db.quotes.update_one({"id": quote["id"]}, {"$set": {"value": 400000, "grand_total": 400000}})
-    approved = await server.quote_approve(quote["id"], {"approved": True}, user=ADMIN)
-    sale, project = approved["sales_order"], approved["project"]
+    await server.quote_approve(quote["id"], {"approved": True}, user=ADMIN)    # signs off only
+    sale = await server.quote_to_sale(quote["id"], user=ADMIN)
+    project = await server.db.projects.find_one({"sale_id": sale["id"]}, {"_id": 0})
     await server.create_payment(PaymentCreate(date="2026-09-20", amount=400000, against_sale_id=sale["id"],
                                               phone=PHONE), user=ADMIN)
     return {"visitor": visitor, "lead": lead, "quote": quote, "sale": sale, "project": project}
@@ -88,7 +89,8 @@ def test_every_record_on_the_spine_is_linked():
         assert sale["quote_id"] == quote["id"] and sale["lead_id"] == lead["id"]
         # Closing the deal closes the lead and the quote on their workflows.
         assert (await db.leads.find_one({"id": lead["id"]}))["stage"] == "Won"
-        assert (await db.quotes.find_one({"id": quote["id"]}))["stage"] == "Won"
+        # Convert to Sale closes the quote too (its won stage, which MADIO's older workflow calls "Adv Received").
+        assert server.lc.quote_status(await db.quotes.find_one({"id": quote["id"]})) == "Won"
         assert project["sale_id"] == sale["id"]
         assert project["lead_id"] == lead["id"]
         assert project["quote_id"] == quote["id"]
@@ -217,8 +219,9 @@ def test_profit_is_counted_before_gst():
         quote = await server.lead_to_quote("L9", user=ADMIN)
         await db.quotes.update_one({"id": quote["id"]}, {"$set": {"value": 118000, "grand_total": 118000,
                                                                   "subtotal": 100000, "tax_total": 18000}})
-        approved = await server.quote_approve(quote["id"], {"approved": True}, user=ADMIN)
-        sale, project = approved["sales_order"], approved["project"]
+        await server.quote_approve(quote["id"], {"approved": True}, user=ADMIN)    # signs off only
+        sale = await server.quote_to_sale(quote["id"], user=ADMIN)
+        project = await server.db.projects.find_one({"sale_id": sale["id"]}, {"_id": 0})
         assert (sale["value"], sale["tax_total"], project["tax_total"]) == (118000, 18000, 18000)
         mo = {"actual_amount": 50000, "tax_amount": 9000, "final_total": 59000, "status": "Confirmed"}
         deal = server.fl.deal_lineage(visitor=None, lead=lead, quotes=[quote], sales=[sale], project=project,

@@ -199,9 +199,12 @@ def test_a_quote_awaiting_discount_approval_is_not_converted_around_the_approval
     r = _do(client, "boss", "POST", f"/api/convert/quote-to-sale/{q['id']}")
     assert r.status_code == 400 and "approval" in r.json()["detail"].lower()
     assert asyncio.run(db.sales.count_documents({"quote_id": q["id"]})) == 0
-    # approving it is the way through, and that converts it
+    # approving signs it off (no order yet); Convert is then the way through
     ok = _do(client, "boss", "POST", f"/api/quotes/{q['id']}/approve", {"approved": True})
-    assert ok.status_code == 200 and ok.json()["sales_order"]["quote_id"] == q["id"]
+    assert ok.status_code == 200 and "sales_order" not in ok.json()
+    assert asyncio.run(db.sales.count_documents({"quote_id": q["id"]})) == 0
+    conv = _do(client, "boss", "POST", f"/api/convert/quote-to-sale/{q['id']}")
+    assert conv.status_code == 200 and conv.json()["quote_id"] == q["id"]
     assert asyncio.run(db.sales.count_documents({"quote_id": q["id"]})) == 1
 
 
@@ -219,10 +222,11 @@ def test_a_converted_quote_cannot_be_rejected_afterwards(world):
     client, db = world
     q = _quote(client, "Q-C", 1000000, 400000)
     _do(client, "boss", "POST", f"/api/quotes/{q['id']}/approve", {"approved": True})
+    _do(client, "boss", "POST", f"/api/convert/quote-to-sale/{q['id']}")
     r = _do(client, "boss", "POST", f"/api/quotes/{q['id']}/approve", {"approved": False})
     assert r.status_code == 409 and "sale" in r.json()["detail"].lower()
     assert _row(db, "quotes", id=q["id"])["approval"] == "approved"
-    # approving again just returns the same order
+    # approving again makes no second order
     again = _do(client, "boss", "POST", f"/api/quotes/{q['id']}/approve", {"approved": True})
     assert again.status_code == 200 and asyncio.run(db.sales.count_documents({"quote_id": q["id"]})) == 1
 

@@ -259,7 +259,10 @@ def main():
     s, d, _ = call("POST", f"/api/convert/quote-to-sale/{quote.get('id')}", token=admin)
     check("converting around a pending approval is refused", s == 400, f"{s}")
     s, ap_, _ = call("POST", f"/api/quotes/{quote.get('id')}/approve", {"approved": True}, admin)
-    check("Approve converts it", s == 200, f"{s} {str(ap_)[:100]}")
+    check("Approve signs off the discount", s == 200, f"{s} {str(ap_)[:100]}")
+    s, sales0, _ = call("GET", "/api/sales", token=admin)
+    check("approving makes no order (Convert does)",
+          not [x for x in (sales0 if isinstance(sales0, list) else []) if x.get("quote_id") == quote.get("id")], "")
     s1, a, _ = call("POST", f"/api/convert/quote-to-sale/{quote.get('id')}", token=admin)
     s2, b, _ = call("POST", f"/api/convert/quote-to-sale/{quote.get('id')}", token=admin)
     check("pressing Convert again returns the same order", s1 == s2 == 200 and a.get("id") == b.get("id"), f"{s1} {s2}")

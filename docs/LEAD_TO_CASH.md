@@ -26,6 +26,22 @@ If a company already holds duplicates, its index can't be built. Admin → `GET 
 it is enforced, and the duplicate groups with their ids. After clearing them, `POST /admin/integrity/check` builds the
 indexes again.
 
+## Approving is not winning
+
+A quotation becomes an order only when someone presses **Convert to Sale** (`POST /convert/quote-to-sale/{id}`).
+Approving a discount (`POST /quotes/{id}/approve`) signs it off and nothing else: no sales order, no project, no
+wallet or incentives. Until 13 Dec 2026 approval also converted, so an admin approving their own discount while still
+building a quotation turned it into a Confirmed order (AF-2612-237 became MF 220).
+
+Stages: saving totals (`POST /quotes/{id}/save-total`) and an approval move an open quotation to **Negotiation**
+(`_quote_to_negotiation`): forward from New / Qualified / Quoted, and back from an approval-review stage once nothing
+waits for sign-off. A discount still waiting for sign-off leaves the stage as it is. Won, Lost, a stage the workflow
+doesn't list, a workflow without Negotiation, and a quotation that already has an order are never moved.
+
+Why: Salesforce leaves the opportunity open when a quote is approved (Closed Won is set by hand, and an order is made
+from the quote on purpose); Dynamics 365 keeps an approved quote Active until someone presses Win Quote, and
+Create Order is a separate step. Both treat "won" as a deliberate act, never a side effect of approval or saving.
+
 ## Locked once it is an order
 
 A quotation that became a sales order is the record of what was sold:
