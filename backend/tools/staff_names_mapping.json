@@ -1,50 +1,50 @@
 {
-  "_about": "MADIO staff name mapping (docs/STAFF_NAMES.md), from the owner's answers on 13 Dec 2026. Partners map to their own logins by username: pr_raghu (Raghunandan), pr_naveen (Naveen), promoter (Promoter - Kiran, a shared login).",
+  "_about": "MADIO staff name mapping (docs/STAFF_NAMES.md), from the owner's answers on 13 Dec 2026, named as the CRM logins are: GK - Ganesh Kumar, MF - Rooth, Prashasak - Jagadeesh (Jags), Mitwa; partners by username: pr_raghu (Raghunandan), pr_naveen (Naveen), promoter (Promoter - Kiran, a shared login). Reception and IT Team are logins of their own, so their records stay with them.",
   "aliases": {
     "GK": [
-      "Ganesh Kumar"
+      "GK - Ganesh Kumar"
     ],
     "G.K": [
-      "Ganesh Kumar"
+      "GK - Ganesh Kumar"
     ],
     "Gk": [
-      "Ganesh Kumar"
+      "GK - Ganesh Kumar"
     ],
     "GK - Ganesh Kumar": [
-      "Ganesh Kumar"
+      "GK - Ganesh Kumar"
     ],
     "Ganesh Kumar Kantam Reddy": [
-      "Ganesh Kumar"
+      "GK - Ganesh Kumar"
     ],
     "Rooth-Online": [
-      "Rooth"
+      "MF - Rooth"
     ],
     "Jagadish": [
-      "Jags"
+      "Prashasak - Jagadeesh"
     ],
     "Jagadish MF": [
-      "Jags"
+      "Prashasak - Jagadeesh"
     ],
     "Jagdish": [
-      "Jags"
+      "Prashasak - Jagadeesh"
     ],
     "Jagadeesh": [
-      "Jags"
+      "Prashasak - Jagadeesh"
     ],
     "Jagdeesh": [
-      "Jags"
+      "Prashasak - Jagadeesh"
     ],
     "Jagadeesh sir": [
-      "Jags"
+      "Prashasak - Jagadeesh"
     ],
     "Jagdish sir": [
-      "Jags"
+      "Prashasak - Jagadeesh"
     ],
     "Prashasak - Jagadeesh": [
-      "Jags"
+      "Prashasak - Jagadeesh"
     ],
     "Prashasak": [
-      "Jags"
+      "Prashasak - Jagadeesh"
     ],
     "Raghu Sir": [
       "pr_raghu"
@@ -65,8 +65,6 @@
     "?": [],
     "c": [],
     "Gowtham Hive": [],
-    "Reception": [],
-    "IT Team": [],
     "Promoter": [
       "promoter"
     ],
@@ -81,6 +79,15 @@
     ],
     "Kiran Smiley": [
       "promoter"
+    ],
+    "Ganesh Kumar": [
+      "GK - Ganesh Kumar"
+    ],
+    "Rooth": [
+      "MF - Rooth"
+    ],
+    "Jags": [
+      "Prashasak - Jagadeesh"
     ]
   },
   "no_login": [

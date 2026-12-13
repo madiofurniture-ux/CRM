@@ -346,9 +346,11 @@ def test_madio_mapping_file_reads_every_scorecard_spelling():
     import staff_names_migrate as mig
 
     mapping = json.loads((Path(__file__).resolve().parents[1] / "tools" / "staff_names_mapping.json").read_text())
-    users = [{"id": f"u-{n}", "name": n, "tenant_id": "madio"} for n in ("Ganesh Kumar", "Rooth", "Jags", "Mitwa")]
+    users = [{"id": f"u-{n}", "name": n, "tenant_id": "madio"}
+             for n in ("GK - Ganesh Kumar", "MF - Rooth", "Prashasak - Jagadeesh", "Mitwa", "Reception", "IT Team")]
     # Partners sign in with their own logins (matched by username); Kiran's is the shared Promoter login.
-    users += [{"id": "u-raghu", "name": "Raghunandan", "username": "pr_raghu", "tenant_id": "madio"},
+    users += [{"id": "u-kiran-b", "name": "Kiran B", "username": "pr_kiran", "tenant_id": "madio"},
+              {"id": "u-raghu", "name": "Raghunandan", "username": "pr_raghu", "tenant_id": "madio"},
               {"id": "u-naveen", "name": "Naveen", "username": "pr_naveen", "tenant_id": "madio"},
               {"id": "u-kiran", "name": "Promoter - Kiran", "username": "promoter", "shared_login": True,
                "role": "admin", "tenant_id": "madio"}]
@@ -362,23 +364,26 @@ def test_madio_mapping_file_reads_every_scorecard_spelling():
         return r["status"], [p["name"] for p in r["people"]]
 
     for typed in ("GK", "G.K", "GK - Ganesh Kumar", "Ganesh Kumar Kantam Reddy"):
-        assert who(typed) == ("ok", ["Ganesh Kumar"])
+        assert who(typed) == ("ok", ["GK - Ganesh Kumar"])
     for typed in ("Jagadish", "Jagadish MF", "Jagdish", "Jagadeesh sir", "Prashasak - Jagadeesh", "Jags"):
-        assert who(typed) == ("ok", ["Jags"])
+        assert who(typed) == ("ok", ["Prashasak - Jagadeesh"])
     for typed in ("Raghu", "Raghu MF", "Raghu Sir"):
         assert who(typed) == ("ok", ["Raghunandan"])
     for typed in ("Ram", "Ramakrishna", "Rama Kirshan"):
         assert who(typed) == ("ok", ["Ramakrishna"])
-    assert who("Rooth/Gk") == ("ok", ["Rooth", "Ganesh Kumar"])
-    assert who("GK/Jagadish") == ("ok", ["Ganesh Kumar", "Jags"])
-    assert who("Rooth/Nenmu") == ("ok", ["Rooth", "Nenmu"])
-    assert who("Jagdeesh&Rooth") == ("ok", ["Jags", "Rooth"])
-    assert who("Rooth\\Gk") == ("ok", ["Rooth", "Ganesh Kumar"])
+    assert who("Rooth/Gk") == ("ok", ["MF - Rooth", "GK - Ganesh Kumar"])
+    assert who("GK/Jagadish") == ("ok", ["GK - Ganesh Kumar", "Prashasak - Jagadeesh"])
+    assert who("Rooth/Nenmu") == ("ok", ["MF - Rooth", "Nenmu"])
+    assert who("Jagdeesh&Rooth") == ("ok", ["Prashasak - Jagadeesh", "MF - Rooth"])
+    assert who("Rooth\\Gk") == ("ok", ["MF - Rooth", "GK - Ganesh Kumar"])
     for typed in ("Kiran Sir", "Kiran Smiley", "Promoter"):
         assert who(typed) == ("ok", ["Promoter - Kiran"])
     assert who("Naveen Smiley") == ("ok", ["Naveen"])
     assert not {"Naveen Smiley", "Kiran Smiley"} & set(mapping["no_login"])     # partners get no switched-off record
-    for typed in ("#NAME?", "?", "c", "Reception", "IT Team", "Gowtham Hive"):
+    for typed in ("Reception", "IT Team", "Mitwa"):                 # logins of their own: records stay with them
+        assert who(typed) == ("ok", [typed])
+    assert who("Rooth") == ("ok", ["MF - Rooth"]) and who("Rooth-Online") == ("ok", ["MF - Rooth"])
+    for typed in ("#NAME?", "?", "c", "Gowtham Hive"):
         assert who(typed)[0] == "nobody"
     assert who("Mitwa") == ("ok", ["Mitwa"])
     for typed in ("KK", "Asad", "Venkat", "Mahesh"):            # left: kept under a no-login account
