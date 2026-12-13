@@ -50,14 +50,14 @@ can use it, because whoever may make an order may take it back.
 
 What happens:
 - The order, the project made with it, the project's wallet, its earned (not yet approved) incentives and the tasks
-  made for the order and project go to the recycle bin. Stock held for the order is let go.
+  linked to the order or project go to the recycle bin. Stock held for the order is let go.
 - The quotation goes back to **Negotiation** with its own lines and prices, editable again. Changes made later on the
   order (Amend order) are not carried back. The lead goes back to Negotiation if it has no other order.
 - Convert to Sale then makes a fresh order when the customer confirms.
 
 It is refused, with the reason, once anything real hangs off the order: money received, a payment, an invoice, a
 purchase order or vendor order, a delivery challan, installed items, a project that existed before the order, other
-quotations on the project, spends or wallet entries on the project, or an incentive already approved or paid. Those
+quotations on the project, spends or wallet entries for the project or the order (from any wallet), or an incentive already approved or paid. Those
 orders are changed with Amend order, or cancelled if the deal is off.
 
 How the big CRMs do it: Dynamics 365 Sales has **Reopen Opportunity** on a won opportunity and lets you revise its

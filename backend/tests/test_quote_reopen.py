@@ -137,3 +137,28 @@ def test_a_quotation_with_no_order_has_nothing_to_reopen():
             await server.quote_reopen("Q9", user=ADMIN)
         assert e.value.status_code == 409
     run(go())
+
+
+def test_a_spend_from_another_wallet_booked_to_the_project_keeps_the_order():
+    async def go():
+        sale = await _converted()
+        project = await server.db.projects.find_one({"sale_id": sale["id"]})
+        await server.db.cashbook_entries.insert_one(tenancy.stamp(
+            {"id": "E1", "cashbook_id": "GENERAL", "project_id": project["id"], "amount": 800}, "cashbook_entries", ADMIN))
+        with pytest.raises(HTTPException) as e:
+            await server.quote_reopen("Q1", user=ADMIN)
+        assert "wallet entries" in e.value.detail
+        assert await server.db.sales.count_documents({}) == 1
+    run(go())
+
+
+def test_tasks_linked_by_project_go_to_the_recycle_bin_too():
+    async def go():
+        sale = await _converted()
+        project = await server.db.projects.find_one({"sale_id": sale["id"]})
+        await server.db.tasks.insert_one(tenancy.stamp(
+            {"id": "T9", "title": "ZZ site visit", "project_id": project["id"], "ref": ""}, "tasks", ADMIN))
+        await server.quote_reopen("Q1", user=ADMIN)
+        assert await server.db.tasks.count_documents({"id": "T9"}) == 0
+        assert await server.db.recycle_bin.count_documents({"collection": "tasks"}) >= 1
+    run(go())

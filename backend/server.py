@@ -25184,9 +25184,12 @@ async def _reopen_blockers(quote: dict, sale: dict, user: dict) -> tuple[list, d
             found.append("spends on the project")
         wallets = [w["id"] async for w in db.cashbooks.find(
             tenancy.scope({"project_id": project["id"]}, "cashbooks", user), {"_id": 0, "id": 1})]
-        if wallets and await db.cashbook_entries.count_documents(tenancy.scope(
-                {"cashbook_id": {"$in": wallets}}, "cashbook_entries", user), limit=1):
-            found.append("entries in the project's wallet")
+        # Entries in the project's own wallet, and spends from any other wallet booked to the project or the order.
+        linked = [{"project_id": project["id"]}, {"sale_id": sale["id"]}] + \
+            ([{"cashbook_id": {"$in": wallets}}] if wallets else [])
+        if await db.cashbook_entries.count_documents(tenancy.scope({"$or": linked}, "cashbook_entries", user),
+                                                     limit=1):
+            found.append("wallet entries for the project")
         if await db.commission_payouts.count_documents(tenancy.scope(
                 {"project_id": project["id"], "status": {"$nin": ["", None, "Earned"]}}, "commission_payouts", user),
                 limit=1):
@@ -25229,7 +25232,8 @@ async def quote_reopen(quote_id: str, payload: dict | None = None, user: dict = 
                     await _to_recycle_bin(coll, r, user)
                 await db[coll].delete_many(tenancy.scope({"id": {"$in": [r["id"] for r in rows]}}, coll, user))
                 removed[key] = len(rows)
-        tasks = await db.tasks.find(tenancy.scope({"ref": {"$in": refs}}, "tasks", user), {"_id": 0}).to_list(500)
+        task_q = {"$or": [{"ref": {"$in": refs}}] + ([{"project_id": project["id"]}] if project else [])}
+        tasks = await db.tasks.find(tenancy.scope(task_q, "tasks", user), {"_id": 0}).to_list(500)
         for t in tasks:
             await _to_recycle_bin("tasks", t, user)
         await db.tasks.delete_many(tenancy.scope({"id": {"$in": [t["id"] for t in tasks]}}, "tasks", user))
