@@ -15,6 +15,8 @@ jest.mock("@/components/SectionTabs", () => () => null);
 jest.mock("@/components/PersonProfilePanel", () => ({ kind, id }) => <div data-testid="profile-mock">{kind}:{id}</div>);
 jest.mock("@/components/StaffPicker", () => ({ value, onChange }) => (
   <input data-testid="staff-mock" value={value} onChange={(e) => onChange(e.target.value, { id: "s1" })} />));
+jest.mock("@/components/PicklistSelect", () => ({ value, onChange, testId }) => (
+  <input data-testid={testId} value={value} onChange={(e) => onChange(e.target.value)} />));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 const mockCanDo = jest.fn(() => true);
 let mockUser = { id: "u1", role: "user" };
@@ -121,4 +123,32 @@ test("counts per role on the filters, role details on each row, and a new person
   await act(async () => { $("[data-testid=contact-save]").click(); });
   expect(api.post).toHaveBeenCalledWith("/contacts", expect.objectContaining({
     name: "ZZ New", roles: [{ role: "customer", division: "Furniture" }, { role: "architect", type: "Architect" }] }));
+});
+
+
+test("ticks customers and changes them to architects at once, with a result per person", async () => {
+  const ARCH = { id: "c3", name: "ZZ Already Arch", roles: ["customer", "architect"] };
+  api.get.mockResolvedValue({ data: [CARD, { id: "c2", name: "ZZ Kiran", roles: [] }, ARCH] });
+  await mount();
+  // only a customer who isn't an architect yet can be ticked
+  expect($$("[data-testid=contact-row-select]")).toHaveLength(1);
+  expect($("[data-testid=contacts-bulk-bar]")).toBeNull();
+  await act(async () => { $("[data-testid=contacts-select-all]").click(); });
+  expect($("[data-testid=contacts-bulk-bar]").textContent).toContain("1 selected");
+  await act(async () => { $("[data-testid=contacts-bulk-architect]").click(); });
+  expect($("[data-testid=bcta-names]").textContent).toContain("ZZ Anita Rao");
+  api.post.mockResolvedValueOnce({ data: { changed: 1, skipped: 0, failed: 0, can_open_architect: true,
+    results: [{ kind: "contact", id: "c1", name: "ZZ Anita Rao", status: "changed", architect_id: "a9", message: "New architect record" }] } });
+  await act(async () => { $("[data-testid=bcta-save]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/contacts-bulk/change-to-architect", { type: "Architect", note: "", contact_ids: ["c1"] });
+  expect($("[data-testid=bcta-count-changed]").textContent).toContain("1");
+  expect($("[data-testid=bcta-row]").textContent).toContain("New architect record");
+});
+
+test("no tick boxes for a Role that can't edit contacts", async () => {
+  api.get.mockResolvedValue({ data: [CARD] });
+  mockCanDo.mockReturnValue(false);
+  await mount();
+  expect($("[data-testid=contacts-select-all]")).toBeNull();
+  expect($("[data-testid=contact-row-select]")).toBeNull();
 });

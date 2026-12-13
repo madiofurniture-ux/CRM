@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { X, Search, UserPlus, Link2 } from "lucide-react";
 import StaffPicker from "@/components/StaffPicker";
 import { fmtDate, inr, todayIST } from "@/lib/format";
+import BulkChangeToArchitectDialog from "@/components/BulkChangeToArchitectDialog";
 
 /**
  * Contacts (docs/CONTACTS.md): one card per person, with the roles they play for the company — customer, architect /
@@ -541,6 +542,9 @@ function CleanUpDuplicates({ onDone }) {
   );
 }
 
+// A customer who isn't an architect yet can be ticked for the mass "Change to architect".
+const tickable = (r) => (r.roles || []).includes("customer") && !(r.roles || []).includes("architect");
+
 export default function Contacts() {
   const { canDo, user } = useAuth();
   const nav = useNavigate();
@@ -570,6 +574,24 @@ export default function Contacts() {
   useEffect(() => { loadCounts(); }, [loadCounts]);
 
   const canCreate = canDo("customers", "create") || canDo("architects", "create");
+  // Mass "Change to architect" (Salesforce list view: tick rows → action). Only customers who aren't architects yet
+  // can be ticked; whoever may edit contact information may run it (same rule as the card's own button).
+  const canChange = canDo("customers", "edit") || canDo("architects", "edit");
+  const [selected, setSelected] = useState(() => new Set());
+  const [bulk, setBulk] = useState(false);
+  const shownTickable = useMemo(() => rows.filter(tickable), [rows]);
+  useEffect(() => {
+    setSelected((cur) => {
+      if (!cur.size) return cur;
+      const shown = new Set(shownTickable.map((r) => r.id));
+      const next = new Set([...cur].filter((id) => shown.has(id)));
+      return next.size === cur.size ? cur : next;
+    });
+  }, [shownTickable]);
+  const toggle = (id) => setSelected((cur) => { const n = new Set(cur); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const allTicked = shownTickable.length > 0 && shownTickable.every((r) => selected.has(r.id));
+  const toggleAll = () => setSelected(allTicked ? new Set() : new Set(shownTickable.map((r) => r.id)));
+  const picked = rows.filter((r) => selected.has(r.id));
   // A row opens the person's record page (Salesforce: list view → record), not a panel beside the list.
   const open = (cid) => nav(`/contacts/${cid}`);
   // Role filters with nobody in them are left out (Vendor contact / Referrer are rarely used); the one picked stays.
@@ -616,10 +638,26 @@ export default function Contacts() {
             ))}
           </div>
         </div>
+        {canChange && picked.length > 0 && (
+          <div className="px-3 py-2 rounded-lg border border-[var(--color-primary)] bg-[var(--color-primary-soft,#eef4ff)] flex flex-wrap items-center gap-2 text-sm"
+               role="region" aria-label="Selected contacts" data-testid="contacts-bulk-bar">
+            <b>{picked.length} selected</b>
+            {!allTicked && <button type="button" className="text-[var(--color-primary)] underline" onClick={toggleAll}>Select all {shownTickable.length} customers</button>}
+            <div className="flex-1" />
+            <button type="button" className="lx-btn" onClick={() => setBulk(true)} data-testid="contacts-bulk-architect">Change to architect</button>
+            <button type="button" className="text-xs text-[var(--ink-3)] underline" onClick={() => setSelected(new Set())} data-testid="contacts-bulk-clear">Clear</button>
+          </div>
+        )}
         <div className="card overflow-x-auto">
           <table className="w-full text-sm" data-testid="contacts-list">
             <thead>
               <tr className="text-left text-[11px] uppercase tracking-wide text-[var(--ink-3)] border-b border-[var(--border)]">
+                {canChange && (
+                  <th className="pl-3 pr-1 py-2 w-8" aria-label="Select">
+                    <input type="checkbox" checked={allTicked} disabled={!shownTickable.length} onChange={toggleAll}
+                           aria-label="Select all customers listed" title="Select all customers listed" data-testid="contacts-select-all" />
+                  </th>
+                )}
                 <th className="px-3 py-2 font-semibold">Name</th>
                 <th className="px-3 py-2 font-semibold hidden md:table-cell">Phone</th>
                 <th className="px-3 py-2 font-semibold hidden lg:table-cell">Email</th>
@@ -630,12 +668,20 @@ export default function Contacts() {
             </thead>
             <tbody className="divide-y divide-[var(--border)]">
               {!loading && rows.length === 0 && (
-                <tr><td colSpan={6} className="p-6 text-sm text-[var(--ink-3)] text-center">
+                <tr><td colSpan={canChange ? 7 : 6} className="p-6 text-sm text-[var(--ink-3)] text-center">
                   No contacts {q || role ? "match" : "yet"}. Customers and architects you add get a card here by themselves.
                 </td></tr>
               )}
               {rows.map((r) => (
                 <tr key={r.id} onClick={() => open(r.id)} data-testid="contact-row" className="cursor-pointer hover:bg-[var(--surface-hover)]">
+                  {canChange && (
+                    <td className="pl-3 pr-1 py-2.5 w-8" onClick={(e) => e.stopPropagation()}>
+                      {tickable(r) && (
+                        <input type="checkbox" checked={selected.has(r.id)} onChange={() => toggle(r.id)}
+                               aria-label={`Select ${r.name}`} data-testid="contact-row-select" />
+                      )}
+                    </td>
+                  )}
                   <td className="px-3 py-2.5 min-w-0">
                     <Link to={`/contacts/${r.id}`} onClick={(e) => e.stopPropagation()} className="font-medium text-[var(--color-primary)] hover:underline" data-testid="contact-row-open">{r.name}</Link>
                     {/* On a phone the hidden columns fold under the name. */}
@@ -653,6 +699,9 @@ export default function Contacts() {
           </table>
         </div>
       </div>
+      {bulk && <BulkChangeToArchitectDialog kind="contact" people={picked.map((r) => ({ id: r.id, name: r.name }))}
+                                            onClose={() => setBulk(false)}
+                                            onDone={() => { setSelected(new Set()); load(); loadCounts(); }} />}
       {adding && <ContactForm initial={{}} onClose={() => setAdding(false)}
                               onSaved={(data) => { setAdding(false); loadCounts(); open(data.id); }} />}
     </>

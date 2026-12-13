@@ -15,6 +15,7 @@ from typing import Callable, Iterable, Optional
 import dashboard_charts as dc
 import lifecycle as lc
 import sales_dashboard as sdash
+import staff_names as sn
 import visit_types as vt
 
 # Each metric: label, the object it counts, and whether it is a "how many in the period" figure (compared with the
@@ -42,6 +43,7 @@ FUNNEL = ("walkins_customers", "walkins_converted", "walkins_quoted", "walkins_w
 FUNNEL_LABELS = {"walkins_customers": "Customer walk-ins", "walkins_converted": "Became leads", "walkins_quoted": "Got a quotation",
                  "walkins_won": "Won"}
 OWNER_OF = {"visitors": "attend_person", "leads": "assigned_to", "quotes": "by_user", "sales": "by_user"}
+OWNER_ID_OF = {"visitors": "attend_person_id", "leads": "assigned_to_id", "quotes": "by_user_id", "sales": "by_user_id"}
 FOLLOW_UP_FIELD = {"leads": "follow_up_date", "quotes": "next_follow_up"}
 KIND = {"visitors": "visitor", "leads": "lead", "quotes": "quote", "sales": "sale"}
 
@@ -244,10 +246,19 @@ def _day_of(row: dict) -> Optional[date]:
     return _date(row.get("date")) or _date(row.get("created_at"))
 
 
+def credits_of(obj: str, row: dict, staff: Optional[sn.Staff] = None) -> list:
+    """Who a record counts for on the scorecard (docs/STAFF_NAMES.md): [(identity, name, share)]. One person per
+    staff account however the name was typed; a shared record counts in full for each person on it, its money by
+    their shares (Salesforce team selling + opportunity splits)."""
+    return sn.credits(row, OWNER_OF[obj], OWNER_ID_OF.get(obj, ""), staff)
+
+
 def build(*, rows: dict, today: date, period: str = "month", date_from: str = "", date_to: str = "",
-          division: str = "", mine: Optional[Callable[[str, dict], bool]] = None) -> dict:
+          division: str = "", mine: Optional[Callable[[str, dict], bool]] = None,
+          staff: Optional[sn.Staff] = None) -> dict:
     """Metrics, funnel, trend and the per-person scorecard for the dashboard's filters. `rows` as for
-    dashboard_charts.build (already narrowed by visitor type, if one is picked)."""
+    dashboard_charts.build (already narrowed by visitor type, if one is picked). `staff`: the company's people and
+    confirmed old spellings, so one person is one row (staff_names.Staff); without it rows group by the typed name."""
     period = period if period in dc.PERIODS else "month"
     lo, hi = dc.bounds(period, today, date_from, date_to)
     prev = previous_bounds(period, lo, hi, today)
@@ -296,7 +307,7 @@ def build(*, rows: dict, today: date, period: str = "month", date_from: str = ""
         trend.append(point)
 
     out = {"metrics": metrics, "funnel": funnel, "trend": {"series": series, "points": trend},
-           "people": people(rows, lo, hi, **args)}
+           "people": people(rows, lo, hi, **args, staff=staff)}
     if rows.get("sales") is not None:
         out["divisions"] = divisions(rows, lo, hi, mine=mine, today=today, division=division)
     return out
@@ -343,46 +354,54 @@ def divisions(rows: dict, lo, hi, *, mine, today: date, division: str = "") -> l
     return out
 
 
-def people(rows: dict, lo, hi, *, division: str, mine, today: date) -> list:
+def people(rows: dict, lo, hi, *, division: str, mine, today: date, staff: Optional[sn.Staff] = None) -> list:
     """One row per person handling: walk-ins attended and made leads (with the rate), leads assigned and won,
-    quotations made and their value, won value, follow-ups overdue. Busiest first."""
+    quotations made and their value, won value, follow-ups overdue. Busiest first. One row per staff account (the
+    old spellings of a name fold into it); a shared record counts for each person on it, its money by their share
+    (`shared`: how many of the person's records were shared)."""
     acc: dict = {}
 
-    def row_for(name: str) -> dict:
-        n = _s(name) or dc.UNASSIGNED
-        return acc.setdefault(n.lower(), {"name": n, "walkins": 0, "customer_walkins": 0, "converted": 0, "leads": 0,
-                                          "leads_won": 0, "quotes": 0, "quote_value": 0.0, "won_value": 0.0,
-                                          "overdue": 0, **({"sales_value": 0.0, "collected": 0.0}
-                                                           if rows.get("sales") is not None else {})})
+    def rows_for(obj: str, row: dict) -> list:
+        out = []
+        for ident, name, share in credits_of(obj, row, staff):
+            x = acc.setdefault(ident, {"name": name, "walkins": 0, "customer_walkins": 0, "converted": 0, "leads": 0,
+                                       "leads_won": 0, "quotes": 0, "quote_value": 0.0, "won_value": 0.0,
+                                       "overdue": 0, "shared": 0, **({"sales_value": 0.0, "collected": 0.0}
+                                                                     if rows.get("sales") is not None else {})})
+            if share < 1:
+                x["shared"] += 1
+            out.append((x, share))
+        return out
 
     if rows.get("visitors") is not None:
         for v in _in_range("visitors", rows["visitors"], lo, hi, division, mine):
-            x = row_for(v.get("attend_person"))
-            x["walkins"] += 1
-            if customer_walkin(v):
-                x["customer_walkins"] += 1
-            if converted(v):
-                x["converted"] += 1
+            for x, _ in rows_for("visitors", v):
+                x["walkins"] += 1
+                if customer_walkin(v):
+                    x["customer_walkins"] += 1
+                if converted(v):
+                    x["converted"] += 1
     if rows.get("leads") is not None:
         for l in _in_range("leads", rows["leads"], lo, hi, division, mine):
-            x = row_for(l.get("assigned_to"))
-            x["leads"] += 1
-            if dc.record_state("leads", l) == "won":
-                x["leads_won"] += 1
+            for x, _ in rows_for("leads", l):
+                x["leads"] += 1
+                if dc.record_state("leads", l) == "won":
+                    x["leads_won"] += 1
     if rows.get("quotes") is not None:
         for q in _in_range("quotes", rows["quotes"], lo, hi, division, mine):
-            x = row_for(q.get("by_user"))
-            x["quotes"] += 1
-            x["quote_value"] += _worth("quotes", q)
-            if dc.record_state("quotes", q) == "won":
-                x["won_value"] += _worth("quotes", q)
+            for x, share in rows_for("quotes", q):
+                x["quotes"] += 1
+                x["quote_value"] += _worth("quotes", q) * share
+                if dc.record_state("quotes", q) == "won":
+                    x["won_value"] += _worth("quotes", q) * share
     if rows.get("sales") is not None:
         for s_ in _keep_sales(rows["sales"], lo, hi, division, mine):
-            x = row_for(s_.get("by_user"))
-            x["sales_value"] += sale_value(s_)
-            x["collected"] += sale_paid(s_)
+            for x, share in rows_for("sales", s_):
+                x["sales_value"] += sale_value(s_) * share
+                x["collected"] += sale_paid(s_) * share
     for o, r in _metric_rows("followups_overdue", rows, None, None, division=division, mine=mine, today=today):
-        row_for(r.get(OWNER_OF[o]))["overdue"] += 1
+        for x, _ in rows_for(o, r):
+            x["overdue"] += 1
     out = []
     for x in acc.values():
         base = x.pop("customer_walkins")
@@ -397,15 +416,23 @@ def people(rows: dict, lo, hi, *, division: str, mine, today: date) -> list:
     return out
 
 
-def _owner_is(obj: str, row: dict, person: str) -> bool:
-    name = _s(row.get(OWNER_OF[obj]))
-    return (name or dc.UNASSIGNED).lower() == person.lower()
+def _owner_is(obj: str, row: dict, person: str, staff: Optional[sn.Staff] = None) -> bool:
+    """A scorecard row's person: as the scorecard names them (an account's current name, or the typed name)."""
+    want = sn.key(person)
+    return any(sn.key(name) == want for _, name, _ in credits_of(obj, row, staff))
+
+
+def _share_of(obj: str, row: dict, person: str, staff: Optional[sn.Staff] = None) -> float:
+    """The scorecard row's person's share of a record (1 when it is theirs alone), so a drill-down adds up to the
+    scorecard's figure."""
+    want = sn.key(person)
+    return sum(share for _, name, share in credits_of(obj, row, staff) if sn.key(name) == want) or 1.0
 
 
 def metric_records(*, metric: str, rows: dict, today: date, period: str = "month", date_from: str = "",
                    date_to: str = "", division: str = "", mine: Optional[Callable[[str, dict], bool]] = None,
                    navaki_phones: Iterable[str] = (), person: str = "", day_from: str = "", day_to: str = "",
-                   limit: int = 500) -> dict:
+                   limit: int = 500, staff: Optional[sn.Staff] = None) -> dict:
     """The records behind a metric, a funnel step, a trend bar (`day_from` / `day_to` narrow the range to the bar)
     or a scorecard cell (`person`: the person handling, "Unassigned" for none), newest first."""
     if metric not in METRICS:
@@ -418,12 +445,18 @@ def metric_records(*, metric: str, rows: dict, today: date, period: str = "month
     hits = _metric_rows(metric, rows, lo, hi, division=division, mine=mine, today=today)
     person = _s(person)
     if person:
-        hits = [(o, r) for o, r in hits if _owner_is(o, r, person)]
+        hits = [(o, r) for o, r in hits if _owner_is(o, r, person, staff)]
     if metric.startswith("followups"):
         hits.sort(key=lambda h: _s(h[1].get(FOLLOW_UP_FIELD[h[0]])))
     else:
         hits.sort(key=lambda h: (_day_of(h[1]) or date.min).isoformat(), reverse=True)
     phones = set(navaki_phones or ())
+
+    def worth(o: str, r: dict) -> float:
+        # A shared record's money counts by the person's share when one person's records are listed.
+        v = sale_balance(r) if metric == "sales_balance" else _worth(o, r)
+        return round(v * _share_of(o, r, person, staff), 2) if person and v else v
+
     out = []
     for o, r in hits[:limit]:
         d = _date(r.get(FOLLOW_UP_FIELD.get(o, ""))) if metric.startswith("followups") else _day_of(r)
@@ -431,14 +464,15 @@ def metric_records(*, metric: str, rows: dict, today: date, period: str = "month
             "id": r.get("id", ""), "kind": KIND[o], "date": d.isoformat() if d else "",
             "name": _s(r.get("name") or r.get("customer") or r.get("customer_name")),
             "number": _s(r.get("quote_no") or r.get("sale_no") or r.get("so_no")),
-            "phone": _s(r.get("phone")), "division": _s(r.get("division")), "owner": _s(r.get(OWNER_OF[o])),
+            "phone": _s(r.get("phone")), "division": _s(r.get("division")),
+            "owner": " & ".join(name for _, name, _ in credits_of(o, r, staff)),
             "stage": (_s(r.get("stage") or r.get("status")) or "Open") if o == "sales" else dc.stage_of(o, r),
-            "value": sale_balance(r) if metric == "sales_balance" else _worth(o, r),
+            "value": worth(o, r),
             "type": vt.label(vt.type_of(r, phones)) if o == "visitors" else "",
             "lead_id": lead_of(r) if o == "visitors" else "",
         })
     return {"metric": metric, "label": METRICS[metric]["label"], "object": METRICS[metric]["obj"],
             "count": len(hits),
-            "total": round(sum(sale_balance(r) if metric == "sales_balance" else _worth(o, r) for o, r in hits), 2),
+            "total": round(sum(worth(o, r) for o, r in hits), 2),
             "rows": out,
             "more": len(hits) > limit}

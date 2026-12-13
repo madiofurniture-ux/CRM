@@ -193,6 +193,12 @@ export function PeopleScorecard({ people, canPick, onPick, onFilterPerson }) {
                         <span className="truncate">{p.name}</span><Filter size={11} className="shrink-0 text-[var(--color-text-muted)]" aria-hidden />
                       </button>
                     ) : <span className="truncate block">{p.name}</span>}
+                    {p.shared > 0 && (
+                      <span className="block text-[10px] font-normal text-[var(--color-text-muted)]" data-testid="score-person-shared"
+                            title="Records shared with others: each person counts them, money is split by their share">
+                        {p.shared} shared
+                      </span>
+                    )}
                   </td>
                   {columns.map((c) => {
                     const v = p[c.key];

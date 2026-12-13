@@ -1,7 +1,7 @@
 """Pydantic models for MADIO CRM."""
 import re
 from pydantic import AliasChoices, BaseModel, Field, ConfigDict, field_validator, model_validator, ValidationInfo
-from typing import List, Literal, Optional, Any
+from typing import Any, Dict, List, Literal, Optional
 from datetime import datetime, timezone
 import secrets
 import string
@@ -197,6 +197,9 @@ class VisitorBase(BaseModel):
     requirement: Optional[str] = ""
     attend_person: Optional[str] = ""     # display name, kept for legacy rows / CSV export
     attend_person_id: Optional[str] = ""  # Staff (users) id when linked via the picker
+    # Shared credit (docs/STAFF_NAMES.md): [{id, name, pct}] when two or three staff handled it together, the owner
+    # included, shares adding up to 100. Checked server-side (staff_names.shape_owner).
+    team_credit: List[dict] = Field(default_factory=list)
     site_visit: Optional[str] = ""
     customer_id: Optional[str] = ""       # Customer.id — set when resolved to (or created as) an existing customer
     # What the walk-in wants, possibly from several divisions (MAP + Furniture …): `divisions` in the order picked,
@@ -293,6 +296,9 @@ class LeadBase(BaseModel):
     remarks_history: List[RemarkEntry] = Field(default_factory=list)
     assigned_to: Optional[str] = ""     # display name, kept for legacy rows / CSV export
     assigned_to_id: Optional[str] = ""  # Staff (users) id when linked via the picker
+    # Shared credit (docs/STAFF_NAMES.md): [{id, name, pct}] when two or three staff handled it together, the owner
+    # included, shares adding up to 100. Checked server-side (staff_names.shape_owner).
+    team_credit: List[dict] = Field(default_factory=list)
     attended_by: Optional[str] = ""       # who met the lead — linked to Team/Users by name
     confidence_level: Optional[float] = None  # 0-100 — sales rep's read on close probability
     team_id: Optional[str] = ""           # direct team link for reporting; independent of assigned_to's own team_id
@@ -486,6 +492,9 @@ class QuoteBase(BaseModel):
     phone: Optional[str] = ""
     division: str = "Furniture"  # Furniture / MAP / D&W
     by_user: Optional[str] = ""
+    # Shared credit (docs/STAFF_NAMES.md): [{id, name, pct}] when two or three staff handled it together, the owner
+    # included, shares adding up to 100. Checked server-side (staff_names.shape_owner).
+    team_credit: List[dict] = Field(default_factory=list)
     stage: str = "Quoted"
     lead_id: Optional[str] = ""           # lineage back to the originating lead
     value: float = 0
@@ -587,6 +596,9 @@ class SaleBase(BaseModel):
     architect_id: Optional[str] = ""
     architect_name: Optional[str] = ""
     by_user: Optional[str] = ""
+    # Shared credit (docs/STAFF_NAMES.md): [{id, name, pct}] when two or three staff handled it together, the owner
+    # included, shares adding up to 100. Checked server-side (staff_names.shape_owner).
+    team_credit: List[dict] = Field(default_factory=list)
     value: float = 0
     paid: float = 0
     balance: float = 0                    # balance_due
@@ -860,6 +872,16 @@ class LineItem(BaseModel):
     actual_unit_cost: Optional[float] = None
 
 
+class PurchaseLineItem(LineItem):
+    """A purchase order line. Lines entered on an order sheet (docs/ORDER_SHEETS.md) also carry the sheet's columns
+    (finish, colour, the numbered material quantities) and which sheet row they are, so the sheet and the PO stay one."""
+    finish: Optional[str] = ""
+    colour: Optional[str] = ""
+    materials: Optional[List[Dict[str, Any]]] = None
+    sheet_id: Optional[str] = ""
+    sheet_row_id: Optional[str] = ""
+
+
 class PurchaseExtraCost(BaseModel):
     """A cost of getting the goods here that is not on the vendor's bill (transport paid in cash, unloading ...).
     Counted in the stock's landing cost only: pay and book it through Money requests / Cashbook as usual."""
@@ -896,7 +918,9 @@ class PurchaseOrderBase(BaseModel):
     # ManufacturerOrder.po_id, never taken from a client.
     manufacturer_order_id: Optional[str] = ""
     division: Optional[str] = ""
-    line_items: List[LineItem] = Field(default_factory=list)
+    line_items: List[PurchaseLineItem] = Field(default_factory=list)
+    # Raised from an order sheet (docs/ORDER_SHEETS.md): the sheet's id. Written by the server only.
+    order_sheet_id: Optional[str] = ""
     subtotal: float = 0
     tax_total: float = 0
     grand_total: float = 0
@@ -3017,6 +3041,7 @@ class WhatsAppConversationLink(BaseModel):
 class WhatsAppReplyCreate(BaseModel):
     model_config = ConfigDict(extra="ignore")
     text: str
+    menu: Optional[dict] = None     # reply buttons or a list (wa_menu.clean_menu)
 
 
 class StaffImportRow(BaseModel):

@@ -369,7 +369,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `contact-lookups-1` (admin `POST /contacts-record-links`).
 - Customer → architect (`docs/CONTACTS.md` "Customer → architect"): `POST /customers/{id}/change-to-architect` (Change record type;
   Customers or Architects edit) links / makes the architect, marks the customer `record_type: "architect"`, keeps every link, logs
-  `record-type` on their leads / quotations. Search boxes drop "+91" (`lc.search_digits`, `phone_search_regex`; frontend `matchesSearch`).
+  `record-type` on their leads / quotations. Many at once from the Customers / Contacts lists (tick rows → Change to architect,
+  `POST /contacts-bulk/change-to-architect`, per-row changed / skipped / failed). Search boxes drop "+91" (`lc.search_digits`, `phone_search_regex`; frontend `matchesSearch`).
 - People extras (`docs/PEOPLE_DATES.md`): birthday / anniversary / special dates on customers and architects
   (`birth_date`, `anniversary`, `special_dates`, deliberately outside the models so form saves never touch them),
   photos (`profile_photos`), links between people (`people_links`), dashboard calendar
@@ -394,6 +395,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Sales dashboard (`docs/SALES_DASHBOARD.md`): `pages/SalesDashboard.jsx` (Home's Sales figures tab, `/sales-dashboard`) (`GET /dashboard/sales?period=&who=`,
   `sales_dashboard.build`): walk-ins / leads / quotations / follow-ups / sales vs the period before, funnel, trend; `who` me / team,
   all or one person for admins and all-records Roles. Company view at `/overview`.
+- Staff names on records (`docs/STAFF_NAMES.md`, `staff_names.py`): walk-ins / leads / quotations / orders keep one owner per record (a staff
+  account, Salesforce OwnerId) plus optional `team_credit` [{id, name, pct}] (Salesforce splits / Dynamics sales team; owner included, ≤3, adds to 100),
+  set with `components/TeamCredit.jsx` and checked on save (`staff_names.shape_owner`, called from `_stamp_owner_id`). Settings `staff_names`:
+  confirmed old spellings (`aliases`) and `strict` (new names must be staff). The scorecard groups by account and splits money by share.
+  `tools/staff_names_migrate.py` applies an owner-confirmed mapping (dry run by default, `--undo RUN_ID`); never run without the owner's yes.
 - Sales dashboards (`docs/SALES_DASHBOARDS.md`, `/dashboards`, `pages/SalesDashboards.jsx`): Lightning donut components for leads / walk-ins /
   quotations by division, person handling and status (walk-ins also visitor type); filters date / division / status / person, count or value;
   a slice opens its records (`GET /dashboard/charts[/records]`, `dashboard_charts.py`), within the Role.
@@ -437,6 +443,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   workbook without replacing anything (`backend/po_import.py`, `POST /purchase-orders/import/preview|apply`): preview first, a PO
   number already there is skipped, vendors matched by name else made, stock ignored. New POs then continue the book's own series
   (`lifecycle.next_po_no`: `AF/26-27/179`), else `PO-YYMM-NNN`.
+- MAP order sheets (`docs/ORDER_SHEETS.md`, Purchase Orders → Order sheets, `/purchase-orders/sheets`, inventory grant): the
+  team's Excel-style material order (S no | Finish | Colour | Material Quantity | PO no, note row). `order_sheets` (OS-YYMM-NNN,
+  `backend/order_sheet.py`, routes `/order-sheets`); each save writes rows onto POs by the PO no column through the PO's own
+  create/update (blank: one new Draft PO; a received / cancelled / other vendor's PO is refused with nothing written). PO lines carry
+  finish, colour, materials, sheet_id, sheet_row_id; `order_sheet_id` on a PO is written only by the sheet. Grid helpers `lib/orderSheetGrid.js`.
 - Add stock from a vendor document (`docs/STOCK_DOCUMENT_IMPORT.md`, Inventory → Add from vendor document): reads a vendor's PDF / Excel /
   photo into a preview of stock items (code, name, category, picture, qty, landing cost, MRP = landing × catalogue markup), then
   creates the ticked ones and puts their quantities on the shelf (`POST /inventory/import-document/read|apply`, same reader and

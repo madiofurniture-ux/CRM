@@ -28,6 +28,9 @@ SEEDING = {"seed.py"}        # first-run demo data for the default company: ther
 
 # (file, function, collection, operation) -> why it is safe. Reviewed by hand.
 REVIEWED = {
+    # Staff names cleanup undo: the backup rows of one run. The admin screen passes its own company as `only`
+    # (tenant_id); the command-line tool is run by hand by the owner. Each restore writes by the row's tenant_id.
+    ("staff_names_migration.py", "undo", "<dynamic>", "find"): "one run's backups, narrowed to the caller's company",
     # Start-up, no route: lists which companies have Roles, then reads and writes each company's own Roles by tenant_id.
     ("server.py", "grant_sales_manager_convert_quotes", "roles", "find"): "start-up job: tenant ids only, then per company",
     ("server.py", "grant_sales_walkin_edit", "roles", "find"): "start-up job: tenant ids only, then per company",

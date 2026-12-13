@@ -3,6 +3,7 @@ import { EmptyTip } from "@/components/guide/GuideProvider";
 import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
 import SearchSelect from "@/components/SearchSelect";
+import TeamCredit from "@/components/TeamCredit";
 import RemarksEditor, { toRemarksArray } from "@/components/RemarksEditor";
 import api, { formatApiError } from "@/lib/api";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
@@ -781,6 +782,8 @@ export default function Visitors() {
                 {!form.attend_person_id && form.attend_person && (
                   <div className="text-[11px] text-[var(--ink-3)] mt-1">Currently: {form.attend_person} (unlinked — pick from the list to link)</div>
                 )}
+                <TeamCredit ownerName={form.attend_person} value={form.team_credit}
+                            onChange={(team_credit) => setForm((f) => ({ ...f, team_credit }))} testId="vf-team" />
               </div>
 
               {/* 5. Rarely changed on the shop floor: folded away, open when editing. Source follows the visitor type. */}

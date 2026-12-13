@@ -198,3 +198,56 @@ def test_an_architects_only_role_changes_it_from_the_contact_card(world):
     assert c.get(f"/api/contacts/{cust['id']}", headers=desk).json()["can_change_to_architect"] is False
     viewer = c.get(f"/api/contacts/{cust['id']}", headers=hdr("v1", "zzview", "user")).json()
     assert viewer["can_change_to_architect"] is False
+
+
+# ── bulk: many customers → architects from the list views ──────────────────
+BULK = "/api/contacts-bulk/change-to-architect"
+
+
+def _cust(c, name, phone, company=""):
+    return c.post("/api/customers", headers=hdr(), json={"name": name, "phone": phone, "company": company}).json()
+
+
+def test_bulk_changes_many_and_reports_each_row(world):
+    db, c = world
+    a = _cust(c, "ZZ Bulk A", "9000000011", "ZZ A Studio")
+    b = _cust(c, "ZZ Bulk B", "9000000012")
+    done = _cust(c, "ZZ Bulk Done", "9000000013")
+    c.post(f"/api/customers/{done['id']}/change-to-architect", headers=hdr(), json={})
+    r = c.post(BULK, headers=hdr("s1", "zzsales", "user"),
+               json={"customer_ids": [a["public_id"], b["id"], done["id"], "nope"], "type": "Designer", "note": "Bulk tidy"})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert (out["changed"], out["skipped"], out["failed"]) == (2, 1, 1)
+    by = {row["id"]: row for row in out["results"]}
+    assert by[a["public_id"]]["status"] == "changed" and by[done["id"]]["status"] == "skipped"
+    assert by["nope"]["status"] == "failed" and by["nope"]["message"]
+    arch_a = run(db.architects.find_one({"id": by[a["public_id"]]["architect_id"]}, {"_id": 0}))
+    assert arch_a["type"] == "Designer" and arch_a["firm"] == "ZZ A Studio"   # each keeps their own company
+    for cust in (a, b):
+        assert run(db.customers.find_one({"id": cust["id"]}))["record_type"] == "architect"
+    assert run(db.architects.count_documents({})) == 3
+
+
+def test_bulk_from_contact_cards_skips_non_customers_and_repeats(world):
+    db, c = world
+    a = _cust(c, "ZZ Card A", "9000000021")
+    card = run(db.contacts.find_one({"customer_id": a["id"]}, {"_id": 0}))
+    plain = c.post("/api/contacts", headers=hdr(), json={"name": "ZZ Just Person", "phone": "9000000022"}).json()
+    out = c.post(BULK, headers=hdr(), json={"contact_ids": [card["id"], plain["id"]],
+                                            "customer_ids": [a["id"]]}).json()
+    statuses = sorted(r["status"] + ":" + r["message"] for r in out["results"])
+    assert out["changed"] == 1 and out["skipped"] == 2 and out["failed"] == 0, statuses
+    assert any("Not a customer" in s for s in statuses) and any("twice" in s for s in statuses)
+
+
+def test_bulk_needs_edit_grant_stays_in_company_and_is_capped(world):
+    db, c = world
+    a = _cust(c, "ZZ Guard A", "9000000031")
+    assert c.post(BULK, headers=hdr("v1", "zzview", "user"), json={"customer_ids": [a["id"]]}).status_code == 403
+    other = c.post(BULK, headers=hdr("o1", "zzother"), json={"customer_ids": [a["id"]]}).json()
+    assert other["failed"] == 1 and other["changed"] == 0
+    assert run(db.customers.find_one({"id": a["id"]})).get("record_type") != "architect"
+    assert c.post(BULK, headers=hdr(), json={"customer_ids": []}).status_code == 400
+    many = [f"x{i}" for i in range(server.BULK_CHANGE_TO_ARCHITECT_MAX + 1)]
+    assert c.post(BULK, headers=hdr(), json={"customer_ids": many}).status_code == 400

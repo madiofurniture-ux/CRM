@@ -1068,6 +1068,7 @@ LIST_ORDER = {
     "purchase_orders": [("date", -1), ("po_no", -1)],
     "manufacturer_orders": [("date", -1), ("order_code", -1)],
     "vendor_rfqs": [("date", -1), ("rfq_no", -1)],
+    "order_sheets": [("date", -1), ("sheet_no", -1)],
     "dw_price_lists": [("price_date", -1), ("created_at", -1)],
     "delivery_challans": [("date", -1), ("dc_no", -1)],
     "payments": [("date", -1), ("payment_id", -1)],
@@ -1449,7 +1450,10 @@ def invoice_payment_state(total: Any, paid: Any, status: Any, credited: Any = 0)
     p = min(p, t) if t > 0 else p
     balance = round(max(0.0, t - p), 2)
     st = str(status or "Draft")
-    if st != "Cancelled":
+    # A Draft stays a Draft however much is received: issuing a tax invoice is a deliberate step (it locks the
+    # invoice, takes its stock out and queues it for Tally), never a side effect of a payment. Once issued, Paid
+    # follows the balance (Business Central: only a posted invoice is settled).
+    if st not in ("Cancelled", "Draft"):
         if t > 0 and balance == 0:
             st = "Paid"
         elif st == "Paid":

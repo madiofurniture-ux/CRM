@@ -48,6 +48,7 @@ const Inventory = lazyRetry(() => import("@/pages/Inventory"));
 const InventoryAnalytics = lazyRetry(() => import("@/pages/InventoryAnalytics"));
 const InventoryItemPage = lazyRetry(() => import("@/pages/InventoryItemPage"));
 const PurchaseOrders = lazyRetry(() => import("@/pages/PurchaseOrders"));
+const OrderSheets = lazyRetry(() => import("@/pages/OrderSheets"));
 const ManufacturerOrders = lazyRetry(() => import("@/pages/ManufacturerOrders"));
 const VendorOrderPage = lazyRetry(() => import("@/pages/VendorOrderPage"));
 const SalesOrderPage = lazyRetry(() => import("@/pages/SalesOrderPage"));
@@ -97,6 +98,7 @@ function ScanTag() {
 const StockLedger = lazyRetry(() => import("@/pages/StockLedger"));
 const DataCentre = lazyRetry(() => import("@/pages/DataCentre"));
 const DataHealth = lazyRetry(() => import("@/pages/DataHealth"));
+const StaffNamesCleanup = lazyRetry(() => import("@/pages/StaffNamesCleanup"));
 const FinancialYear = lazyRetry(() => import("@/pages/FinancialYear"));
 const Workflows = lazyRetry(() => import("@/pages/Workflows"));
 const FormBuilder = lazyRetry(() => import("@/pages/FormBuilder"));
@@ -264,6 +266,9 @@ function App() {
           <Route path="/inventory/analytics" element={<ProtectedRoute page="inv-analytics"><Layout><InventoryAnalytics /></Layout></ProtectedRoute>} />
           <Route path="/inventory/:id" element={<ProtectedRoute page="inventory"><Layout><InventoryItemPage /></Layout></ProtectedRoute>} />
           <Route path="/purchase-orders" element={<ProtectedRoute page="purchase-orders"><Layout><PurchaseOrders /></Layout></ProtectedRoute>} />
+          {/* MAP order sheets (docs/ORDER_SHEETS.md): the Excel-style material order; rides the Purchase Orders page. */}
+          <Route path="/purchase-orders/sheets" element={<ProtectedRoute page="purchase-orders"><Layout><OrderSheets /></Layout></ProtectedRoute>} />
+          <Route path="/purchase-orders/sheets/:id" element={<ProtectedRoute page="purchase-orders"><Layout><OrderSheets /></Layout></ProtectedRoute>} />
           <Route path="/manufacturer-orders" element={<ProtectedRoute page="manufacturer-orders"><Layout><ManufacturerOrders /></Layout></ProtectedRoute>} />
           <Route path="/manufacturer-orders/:id" element={<ProtectedRoute page="manufacturer-orders"><Layout><VendorOrderPage /></Layout></ProtectedRoute>} />
           {/* Procurement: vendor quotation requests (docs/VENDOR_RFQ.md); rides the Vendor Orders grant. */}
@@ -327,6 +332,7 @@ function App() {
           <Route path="/stock-ledger" element={<ProtectedRoute page="stock-ledger"><Layout><StockLedger /></Layout></ProtectedRoute>} />
           <Route path="/data-centre" element={<ProtectedRoute page="data-centre"><Layout><DataCentre /></Layout></ProtectedRoute>} />
           <Route path="/admin/data-health" element={<ProtectedRoute page="data-health"><Layout><DataHealth /></Layout></ProtectedRoute>} />
+          <Route path="/admin/staff-names" element={<ProtectedRoute page="data-health"><Layout><StaffNamesCleanup /></Layout></ProtectedRoute>} />
           <Route path="/admin/financial-year" element={<ProtectedRoute page="financial-year"><Layout><FinancialYear /></Layout></ProtectedRoute>} />
           <Route path="/admin/workflows" element={<ProtectedRoute page="workflows"><Layout><Workflows /></Layout></ProtectedRoute>} />
           <Route path="/admin/forms" element={<ProtectedRoute page="forms"><Layout><FormBuilder /></Layout></ProtectedRoute>} />

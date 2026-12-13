@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
 import wa_compose as wac
+import wa_menu
 
 IST = timezone(timedelta(hours=5, minutes=30))
 WINDOW_HOURS = 24                 # WhatsApp's customer-service window: free-form messages only inside it
@@ -430,6 +431,12 @@ def clean_rules(rows: Any) -> list:
         if kind not in RULE_KINDS:
             raise WaError(f"Auto-reply {i}: pick welcome, keyword or away.")
         reply = _s(r.get("reply"))
+        try:
+            menu = wa_menu.clean_menu(r.get("menu"))
+        except wa_menu.MenuError as e:
+            raise WaError(f"Auto-reply {i}: {e}")
+        if menu and not reply:
+            raise WaError(f"Auto-reply {i}: write the message that goes with the menu.")
         if not reply and not _s(r.get("assign_to")) and not _s(r.get("tag")):
             raise WaError(f"Auto-reply {i}: write the reply, or pick who it goes to.")
         if len(reply) > 1000:
@@ -446,7 +453,8 @@ def clean_rules(rows: Any) -> list:
             cooldown = DEFAULT_COOLDOWN_HOURS
         out.append({"id": _s(r.get("id")) or f"r{i}", "kind": kind, "name": _s(r.get("name"))[:60] or kind.title(),
                     "keywords": keywords, "match": match, "reply": reply, "assign_to": _s(r.get("assign_to"))[:80],
-                    "tag": clean_tag(r.get("tag")), "cooldown_hours": cooldown, "active": r.get("active", True) is not False})
+                    "tag": clean_tag(r.get("tag")), "cooldown_hours": cooldown, "active": r.get("active", True) is not False,
+                    "menu": menu})
     ids = [r["id"] for r in out]
     for i, r in enumerate(out):
         if ids.index(r["id"]) != i:
@@ -526,5 +534,7 @@ def ad_source(msg: dict) -> dict:
 def ad_label(src: dict) -> str:
     if not src:
         return ""
+    if _s(src.get("source_type")).lower() == "link":
+        return "From the click-to-chat link" + (f": {src['headline']}" if src.get("headline") else "")
     kind = "ad" if _s(src.get("source_type")).lower() == "ad" else "post"
     return f"From a click-to-WhatsApp {kind}" + (f": {src['headline']}" if src.get("headline") else "")

@@ -55,6 +55,7 @@ import mockups
 import vendor_catalogue as vcat
 import pictures as picmod
 import po_import
+import order_sheet as osheet
 import vendor_order_import as vo_import
 import vendor_rfq as rfq_mod
 import role_access
@@ -78,6 +79,8 @@ import validators as schema_rules
 import po_store
 import dashboard_charts as dash_charts
 import dashboard_scorecard as dash_score
+import staff_names
+import staff_names_migration
 import tenant_cache
 import po_reader
 import material_stock
@@ -1597,9 +1600,41 @@ async def _company_people(user: dict) -> list:
     return await db.users.find({"tenant_id": tid}, {"_id": 0, "id": 1, "name": 1}).to_list(2000)
 
 
+async def _staff_names_settings(user: dict) -> dict:
+    """The company's staff-name settings (docs/STAFF_NAMES.md): `aliases` {old spelling: [user id, ...]} confirmed by
+    the owner and saved by tools/staff_names_migrate.py, and `strict` (a new name must be a staff account)."""
+    doc = await db.settings.find_one(tenancy.scope({"key": "staff_names"}, "settings", user), {"_id": 0}) or {}
+    aliases = doc.get("aliases") if isinstance(doc.get("aliases"), dict) else {}
+    return {"aliases": aliases, "strict": bool(doc.get("strict"))}
+
+
+async def _staff_book(user: dict) -> "staff_names.Staff":
+    """The company's people and confirmed old spellings, for reading and saving who handles a record."""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    people = await db.users.find({"tenant_id": tid}, {"_id": 0, "id": 1, "name": 1, "username": 1, "active": 1,
+                                                      "shared_login": 1}).to_list(2000)
+    return staff_names.Staff(people, (await _staff_names_settings(user))["aliases"])
+
+
+async def _shape_staff_owner(collection: str, doc: dict, user: dict, existing: dict | None = None) -> None:
+    """Old spellings, joint entries and shared credit on walk-ins, leads, quotations and orders
+    (staff_names.shape_owner); a bad shared-credit list or, with strict names on, an unknown name is refused."""
+    if collection not in staff_names.OWNER_FIELDS:
+        return
+    name_f = staff_names.OWNER_FIELDS[collection][0]
+    if name_f not in doc and "team_credit" not in doc:
+        return
+    cfg = await _staff_names_settings(user)
+    try:
+        staff_names.shape_owner(collection, doc, existing, await _staff_book(user), strict=cfg["strict"])
+    except (staff_names.OwnerError, staff_names.TeamError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 async def _stamp_owner_id(collection: str, doc: dict, user: dict, existing: dict | None = None) -> None:
     """The owner's account id beside the owner's name (record_owners.py, docs/DATA_MODEL_FIXES.md "Owners are
     accounts"). Server-owned: worked out from the name being saved."""
+    await _shape_staff_owner(collection, doc, user, existing)
     if collection in record_owners.OWNER_FIELDS:
         name_f, id_f = record_owners.OWNER_FIELDS[collection]
         if name_f in doc or existing is None or id_f in doc:
@@ -1899,9 +1934,10 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             await after_delete(existing, user)
         return {"ok": True}
 
-    # The create handler, for a route that must make a record exactly as the screen would (Contacts: "Add as
-    # customer"). Callers that ignore the return are unaffected.
-    return {"create": _create}
+    # The create and update handlers, for a route that must make or change a record exactly as the screen would
+    # (Contacts: "Add as customer"; order sheets writing their purchase orders). Callers that ignore the return are
+    # unaffected.
+    return {"create": _create, "update": _update}
 
 
 DEFAULT_TENANT = os.environ.get("DEFAULT_TENANT", "madio")
@@ -6649,6 +6685,52 @@ def _clean_extra_costs(raw) -> list:
     return out
 
 
+# Set while an order sheet writes its purchase orders (docs/ORDER_SHEETS.md); only then may order_sheet_id be set.
+_FROM_ORDER_SHEET: contextvars.ContextVar = contextvars.ContextVar("from_order_sheet", default="")
+# Set while attaching a vendor invoice: that path removes only unreceived lines and rewrites received_qty itself.
+_FROM_PO_INVOICE: contextvars.ContextVar = contextvars.ContextVar("from_po_invoice", default=False)
+
+
+def _po_received_after_edit(existing: dict, new_lines: list) -> list:
+    """received_qty for an edited PO, kept index-aligned with its lines. received_qty is counted per line position, so a
+    received line can't be removed, moved or cut below what has arrived (the count would land on another item, or
+    stock already on the shelf would vanish from the PO). New lines go at the end and start at 0. Dynamics 365 Business
+    Central works the same way: a received purchase line can't be deleted, and its quantity can't go below received."""
+    old_lines = existing.get("line_items") or []
+    received = [lc.money(q) for q in (existing.get("received_qty") or [])]
+
+    def _key(ln) -> tuple:
+        ln = ln if isinstance(ln, dict) else {}
+        return (str(ln.get("sku") or "").strip().lower(), str(ln.get("description") or "").strip().lower())
+
+    def _match(a: tuple, b: tuple) -> bool:
+        return bool((a[0] and a[0] == b[0]) or (a[1] and a[1] == b[1]))
+
+    def _same(k: int, line: dict) -> bool:
+        """The line at position k is still the item that was received there: same SKU or wording, or (the PO kept its
+        length) wording fixed in place, as long as it isn't another of the PO's items moved here."""
+        if k >= len(old_lines):
+            return True
+        new_key = _key(line)
+        if _match(_key(old_lines[k]), new_key):
+            return True
+        moved = any(_match(_key(o), new_key) for j, o in enumerate(old_lines) if j != k)
+        return len(new_lines) == len(old_lines) and not moved
+
+    for k, got in enumerate(received):
+        if got <= 0:
+            continue
+        name = (old_lines[k].get("description") if k < len(old_lines) and isinstance(old_lines[k], dict) else "") or f"Item {k + 1}"
+        line = new_lines[k] if k < len(new_lines) else None
+        if not isinstance(line, dict) or not _same(k, line):
+            raise HTTPException(status_code=409, detail=(
+                f"“{name}” has already been received, so it can't be removed or moved. Keep it in its place and add "
+                "new items at the end."))
+        if lc.money(line.get("qty")) < got:
+            raise HTTPException(status_code=409, detail=(
+                f"{got:g} of “{name}” have already been received, so its quantity can't go below {got:g}."))
+    received = received[:len(new_lines)]
+    return received + [0.0] * (len(new_lines) - len(received))
 _PO_NO_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 /._-]{0,38}[A-Za-z0-9]$")
 
 
@@ -6689,6 +6771,11 @@ async def normalize_purchase_order(doc: dict, existing: dict | None, user: dict)
     doc.pop("manufacturer_order_id", None)
     if existing is None:
         doc["manufacturer_order_id"] = ""
+    # The order sheet that raised it (docs/ORDER_SHEETS.md): written only by the sheet's own save.
+    if not _FROM_ORDER_SHEET.get():
+        doc.pop("order_sheet_id", None)
+        if existing is None:
+            doc["order_sheet_id"] = ""
 
     if existing is None:
         if not doc.get("date"):
@@ -6781,6 +6868,11 @@ async def normalize_purchase_order(doc: dict, existing: dict | None, user: dict)
 
     if existing is None:
         doc["received_qty"] = [0.0] * len(lines)
+    elif not (_FROM_ORDER_SHEET.get() or _FROM_ORDER_LINES.get() or _FROM_PO_INVOICE.get()):
+        # Only Receive goods writes what has arrived; an edit never sends it.
+        doc.pop("received_qty", None)
+        if "line_items" in doc:
+            doc["received_qty"] = _po_received_after_edit(existing, lines)
 
 
 @api.post("/purchase-orders/{po_id}/approve")
@@ -8196,6 +8288,7 @@ async def purchase_order_invoice_attach(po_id: str, invoice_id: str, payload: Po
         if payload.cost_split:
             patch["cost_split"] = payload.cost_split
     if patch:
+        token = _FROM_PO_INVOICE.set(True)
         try:
             await _po_endpoint("PUT")(po_id, patch, user=user)
         except HTTPException as e:
@@ -8205,6 +8298,8 @@ async def purchase_order_invoice_attach(po_id: str, invoice_id: str, payload: Po
                     "This invoice raises the PO to a total that needs sign-off, but the PO is already Issued. Set the PO "
                     "back to Draft, attach the invoice, have it approved, then set it to Issued again."))
             raise
+        finally:
+            _FROM_PO_INVOICE.reset(token)
         if remove:
             await db.purchase_orders.update_one(tenancy.scope({"id": po_id}, "purchase_orders", user),
                                                 {"$set": {"received_qty": received}})
@@ -8258,6 +8353,23 @@ async def purchase_order_invoice_detach(po_id: str, invoice_id: str, user: dict 
 # module a role has no entry for), so a brand-new module id would 403 every
 # role-governed account until an admin edited every role. Procurement is the
 # buy side of stock, so inventory is the honest home for it.
+async def _po_delete_guard(existing: dict, user: dict) -> None:
+    """A PO that goods arrived against or money went out on is part of the books: deleting it would leave stock and
+    vendor payments pointing at nothing. Cancel it instead (as Business Central and Salesforce keep posted documents)."""
+    po_id, no = existing.get("id", ""), existing.get("po_no") or ""
+    if any(lc.money(q) > 0 for q in (existing.get("received_qty") or [])):
+        raise HTTPException(status_code=409, detail=(
+            f"Goods have been received against purchase order {no}, so it can't be deleted. Cancel it instead."))
+    paid = await db.vendor_payments.count_documents(tenancy.scope(
+        {"purchase_order_id": po_id, "status": {"$ne": "Cancelled"}}, "vendor_payments", user))
+    cash = await db.cashbook_entries.count_documents(tenancy.scope(
+        {"purchase_order_id": po_id, "type": "CASH_OUT", "status": {"$nin": ["Rejected", "Cancelled"]}}, "cashbook_entries", user))
+    if paid or cash:
+        raise HTTPException(status_code=409, detail=(
+            f"Money has been paid against purchase order {no}, so it can't be deleted. Cancel the payments first, or "
+            "cancel the purchase order instead."))
+
+
 async def _po_after_delete(po: dict, user: dict) -> None:
     """A deleted PO leaves no dangling pointer on its vendor order, and hands its order lines back."""
     await db.manufacturer_orders.update_many(tenancy.scope({"po_id": po["id"]}, "manufacturer_orders", user),
@@ -8808,9 +8920,10 @@ async def stock_count_stage(count_id: str, payload: dict, user: dict = Depends(g
     return await _sc_view(rec, user)
 
 
-make_crud(api, "purchase-orders", "purchase_orders", PurchaseOrderCreate, PurchaseOrder,
+_PO_CRUD = make_crud(api, "purchase-orders", "purchase_orders", PurchaseOrderCreate, PurchaseOrder,
           module="inventory", owner_field="by_user", normalize=normalize_purchase_order,
-          redact=redact_purchase_order, after_delete=_po_after_delete, after_write=_po_after_write)
+          redact=redact_purchase_order, after_delete=_po_after_delete, after_write=_po_after_write,
+          delete_guard=_po_delete_guard)
 
 
 def _render_po_pdf(po: dict, tenant: dict, logo=None) -> bytes:
@@ -8855,11 +8968,14 @@ def _render_po_pdf(po: dict, tenant: dict, logo=None) -> bytes:
     ]))
     story += [meta_table, Spacer(1, 5 * mm)]
 
+    import textwrap as _textwrap       # long descriptions (an order sheet's materials) wrap inside their column
     rows = [["#", "Description", "HSN/SAC", "Qty", "Rate", "Disc%", "GST%", "Amount"]]
     for i, line in enumerate(po.get("line_items") or [], start=1):
         rows.append([
-            str(i), line.get("description", "") or line.get("sku", ""), line.get("hsn", "") or "—",
-            f"{lc.money(line.get('qty')):g}", f"{lc.money(line.get('rate')):,.2f}",
+            str(i), "\n".join(_textwrap.wrap(line.get("description", "") or line.get("sku", ""), 46)) or "",
+            line.get("hsn", "") or "—",
+            f"{lc.money(line.get('qty')):g}" + (f" {line['unit']}" if line.get("unit") else ""),
+            f"{lc.money(line.get('rate')):,.2f}",
             f"{lc.money(line.get('discount_pct')):g}", f"{lc.money(line.get('tax_pct')):g}",
             f"{lc.po_line_amount(line):,.2f}",
         ])
@@ -8928,6 +9044,263 @@ async def purchase_order_pdf(po_id: str, user: dict = Depends(get_current_user))
         content=_render_po_pdf(po, tenant, logo), media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="{po.get("po_no", po_id)}.pdf"'},
     )
+
+
+# ---------- Order sheets (docs/ORDER_SHEETS.md) ----------
+# The MAP team's material order to a vendor, entered like their Excel sheet: S no | Finish | Colour | Material Quantity
+# | PO no, and a note at the foot. Each row is a purchase order line; saving writes those lines onto the POs named in
+# the PO no column (rows with none go on one new Draft PO) through the PO's own create / update, so sign-off, goods
+# receipts, payments and the P&L see them as any PO line. Rides the Stock ("inventory") grant, like purchase orders.
+def _sheet_out(sheet: dict) -> dict:
+    out = {k: v for k, v in sheet.items() if k not in ("_id", "tenant_id")}
+    out["rows"] = [{**r, "materials_text": osheet.materials_text(r.get("materials") or [])}
+                   for r in sheet.get("rows") or []]
+    return out
+
+
+async def _sheet_or_404(sheet_id: str, user: dict, action: str = "view") -> tuple:
+    roles = await _require_permission("inventory", action, user)
+    owned = tenancy.scope({"id": sheet_id}, "order_sheets", user)
+    sheet = await db.order_sheets.find_one(owned, {"_id": 0})
+    if not sheet:
+        raise HTTPException(status_code=404, detail="Order sheet not found")
+    owners = await _scope_owners(user, roles, "inventory")
+    if owners is not None and sheet.get("by_user") not in owners:
+        raise HTTPException(status_code=404, detail="Order sheet not found")
+    return sheet, owned
+
+
+async def _sheet_sync(sheet: dict, rows: list, user: dict) -> list:
+    """Write the sheet's rows onto purchase orders and return the rows with each one's PO id and number.
+
+    Everything is checked before anything is written: a PO no that is another vendor's, a PO already received or
+    cancelled, a number that isn't in the CRM (only an administrator may type a new one, as on a new PO) or a row of a
+    received PO taken off the sheet is refused with nothing changed."""
+    sid, vendor_id = sheet["id"], sheet.get("vendor_id") or ""
+    pos = await db.purchase_orders.find(tenancy.scope({}, "purchase_orders", user), {"_id": 0}).to_list(None)
+    by_key = {po_import.po_key(p.get("po_no")): p for p in pos if p.get("po_no")}
+    plan, touched = [], set()
+    for key, typed, group in osheet.po_groups(rows):
+        po = by_key.get(key) if key else None
+        if po:
+            if po.get("vendor_id") != vendor_id:
+                raise HTTPException(status_code=400, detail=(
+                    f"PO {po.get('po_no')} is with {po.get('vendor_name') or po.get('vendor_code') or 'another vendor'}, "
+                    f"not this sheet's vendor. Put another number, or leave PO no blank for a new PO."))
+            lock = osheet.po_lock(po)
+            if lock:
+                raise HTTPException(status_code=409, detail=(
+                    f"PO {po.get('po_no')} can't take changes from the sheet because {lock}. Change its rows on the PO."))
+            lines, problem = osheet.merge_lines(po.get("line_items") or [], sid, group)
+            if problem:
+                raise HTTPException(status_code=409, detail=f"PO {po.get('po_no')} can't take the sheet's rows: {problem}.")
+            _sheet_signoff_check(po, lines)
+            plan.append(("update", po, lines, group))
+            touched.add(po["id"])
+        else:
+            if key and user.get("role") != "admin":
+                raise HTTPException(status_code=400, detail=(
+                    f"PO {typed} isn't in the CRM. Leave PO no blank and the sheet raises a new purchase order."))
+            if not vendor_id:
+                raise HTTPException(status_code=400, detail="Pick the vendor this sheet goes to")
+            plan.append(("create", typed if key else "", [osheet.sheet_line(r, sid) for r in group], group))
+    # POs that carried this sheet's rows before and have none now: the rows come off them.
+    for po in pos:
+        if po["id"] in touched or not osheet.has_sheet_lines(po, sid):
+            continue
+        lock = osheet.po_lock(po)
+        if lock:
+            raise HTTPException(status_code=409, detail=(
+                f"PO {po.get('po_no')}'s rows can't come off the sheet because {lock}."))
+        lines, problem = osheet.merge_lines(po.get("line_items") or [], sid, [])
+        if problem:
+            raise HTTPException(status_code=409, detail=f"PO {po.get('po_no')}'s rows can't come off the sheet: {problem}.")
+        _sheet_signoff_check(po, lines)
+        plan.append(("strip", po, lines, []))
+
+    token = _FROM_ORDER_SHEET.set(sid)
+    made, changed = [], []                 # what this save wrote, so a refusal part-way leaves the POs as they were
+    try:
+        for kind, target, lines, group in plan:
+            if kind == "create":
+                body = PurchaseOrderCreate(
+                    vendor_id=vendor_id, date=sheet.get("date") or lc.today_iso(), division=sheet.get("division") or "",
+                    status="Draft", po_no=target, line_items=lines, order_sheet_id=sid,
+                    remarks=f"Raised from order sheet {sheet.get('sheet_no', '')}")
+                saved = await _PO_CRUD["create"](body, user=user)
+                made.append(saved["id"])
+                await record_activity("purchase_order", saved["id"], "create", user, after={"po_no": saved.get("po_no")},
+                                      note=f"Raised from order sheet {sheet.get('sheet_no', '')}")
+            else:
+                patch = {"line_items": lines, "received_qty": [0.0] * len(lines)}
+                if kind == "strip" and not lines and target.get("order_sheet_id") == sid and target.get("status") == "Draft":
+                    patch.update(status="Cancelled", remarks=(
+                        f"{target.get('remarks') or ''} Cancelled: its rows were taken off order sheet "
+                        f"{sheet.get('sheet_no', '')}.").strip())
+                changed.append(target)
+                saved = await _PO_CRUD["update"](target["id"], patch, user=user)
+                await record_activity("purchase_order", target["id"], "update", user,
+                                      before={"lines": len(target.get("line_items") or [])},
+                                      after={"lines": len(lines)},
+                                      note=f"Rows from order sheet {sheet.get('sheet_no', '')}")
+            for r in group:
+                r["po_id"], r["po_no"] = saved["id"], saved.get("po_no") or r.get("po_no") or ""
+    except Exception:
+        await _sheet_undo(made, changed, user)
+        raise
+    finally:
+        _FROM_ORDER_SHEET.reset(token)
+    return rows
+
+
+_SHEET_RESTORE = ("line_items", "received_qty", "status", "remarks", "subtotal", "tax_total", "grand_total", "cash_part",
+                  "landing_total", "payable_total", "extra_total", "stock_cost_total", "approval", "approved_by",
+                  "approved_at", "updated_at")
+
+
+async def _sheet_undo(made: list, changed: list, user: dict) -> None:
+    """A save refused part-way: POs it raised are removed (they were made a moment ago in this save) and POs it changed
+    get back what they had."""
+    for po_id in made:
+        await db.purchase_orders.delete_one(tenancy.scope({"id": po_id}, "purchase_orders", user))
+    for po in changed:
+        await db.purchase_orders.update_one(tenancy.scope({"id": po["id"]}, "purchase_orders", user),
+                                            {"$set": {k: po[k] for k in _SHEET_RESTORE if k in po}})
+
+
+def _sheet_signoff_check(po: dict, lines: list) -> None:
+    """An Issued PO above the sign-off limit can't change total without being signed off again (normalize_purchase_order
+    refuses it), so the sheet says so before it writes anything."""
+    if (po.get("status") or "Draft") != "Issued":
+        return
+    totals = lc.po_totals(lines)
+    payable = round(totals["grand_total"] + lc.po_cash_part(totals["subtotal"], po.get("billing_pct") or 100), 2)
+    if lc.po_needs_approval(payable) and abs(payable - lc.po_payable(po)) >= 0.005:
+        raise HTTPException(status_code=409, detail=(
+            f"PO {po.get('po_no')} is issued and above the sign-off limit, so its total can't change from the sheet. "
+            f"Set it back to Draft first, or leave PO no blank for a new PO."))
+
+
+async def _sheet_body(body: dict, existing: dict | None, user: dict) -> dict:
+    """The sheet's own fields, checked: vendor (this company's), date, division, status and the note."""
+    out = {}
+    if "vendor_id" in body or existing is None:
+        vid = str(body.get("vendor_id") or "")
+        vendor = await db.vendors.find_one(tenancy.scope({"id": vid}, "vendors", user), {"_id": 0}) if vid else None
+        if not vendor:
+            raise HTTPException(status_code=400, detail="Pick the vendor this sheet goes to")
+        if existing and existing.get("vendor_id") != vid and any(r.get("po_id") for r in existing.get("rows") or []):
+            raise HTTPException(status_code=409, detail=(
+                "This sheet's rows are on that vendor's purchase orders already. Start a new sheet for another vendor."))
+        out.update(vendor_id=vid, vendor_name=vendor.get("name", ""), vendor_code=vendor.get("code", ""))
+    if "date" in body or existing is None:
+        out["date"] = str(body.get("date") or "")[:10] or lc.today_iso()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", out["date"]):
+            raise HTTPException(status_code=400, detail="Give the date as YYYY-MM-DD")
+    if "division" in body or existing is None:
+        out["division"] = str(body.get("division") or "MAP").strip()[:40]
+    if "note" in body or existing is None:
+        out["note"] = osheet._text(body.get("note"), 300)
+    if "status" in body:
+        status = str(body.get("status") or "Draft")
+        if status not in osheet.STATUSES:
+            raise HTTPException(status_code=400, detail="An order sheet is Draft or Sent")
+        out["status"] = status
+        if status == "Sent" and (existing or {}).get("status") != "Sent":
+            out["sent_at"], out["sent_by"] = now_iso(), user.get("name", "")
+    elif existing is None:
+        out["status"] = "Draft"
+    return out
+
+
+@api.get("/order-sheets")
+async def order_sheets_list(user: dict = Depends(get_current_user)):
+    roles = await _require_permission("inventory", "view", user)
+    q = tenancy.scope({}, "order_sheets", user)
+    owners = await _scope_owners(user, roles, "inventory")
+    if owners is not None:
+        q["by_user"] = {"$in": owners}
+    rows = await db.order_sheets.find(q, {"_id": 0}).sort(lc.list_order("order_sheets")).to_list(1000)
+    return [osheet.summary(r) for r in rows]
+
+
+@api.get("/order-sheets/{sheet_id}")
+async def order_sheet_get(sheet_id: str, user: dict = Depends(get_current_user)):
+    sheet, _ = await _sheet_or_404(sheet_id, user)
+    return _sheet_out(sheet)
+
+
+@api.post("/order-sheets")
+async def order_sheet_create(body: dict, user: dict = Depends(get_current_user)):
+    await _require_permission("inventory", "create", user)
+    fields = await _sheet_body(body, None, user)
+    rows = osheet.clean_rows(body.get("rows"))
+    current = await db.order_sheets.find(tenancy.scope({}, "order_sheets", user), {"_id": 0, "sheet_no": 1}).to_list(None)
+    at = now_iso()
+    sheet = {**fields, "id": new_id(), "rows": [], "by_user": user.get("name", ""), "by_user_id": user.get("id", ""),
+             "created_at": at, "updated_at": at}
+    sheet["sheet_no"] = await _claim_series_no("order_sheets", "sheet_no", osheet.next_sheet_no(current), user)
+    sheet["rows"] = await _sheet_sync(sheet, rows, user)
+    tenancy.stamp(sheet, "order_sheets", user)
+    await db.order_sheets.insert_one(dict(sheet))
+    await record_activity("order_sheet", sheet["id"], "create", user, after=osheet.summary(sheet))
+    return _sheet_out(sheet)
+
+
+@api.put("/order-sheets/{sheet_id}")
+async def order_sheet_update(sheet_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """Save the sheet. `updated_at` from when the screen opened it, when sent, guards against two people saving over
+    each other (409: open it again)."""
+    sheet, owned = await _sheet_or_404(sheet_id, user, "edit")
+    seen = str(body.get("updated_at") or "") or str(sheet.get("updated_at") or "")
+    busy = 409, (f"{sheet.get('updated_by') or 'Someone'} saved this sheet after you opened it. "
+                 f"Open it again to see their changes.")
+    if seen != str(sheet.get("updated_at") or ""):
+        raise HTTPException(status_code=busy[0], detail=busy[1])
+    fields = await _sheet_body(body, sheet, user)
+    merged = {**sheet, **fields}
+    # Claim this version before any PO is touched, so two saves at the same moment can't both write POs.
+    stamp = now_iso()
+    claim = await db.order_sheets.update_one(
+        tenancy.scope({"id": sheet_id, "updated_at": sheet.get("updated_at")}, "order_sheets", user), {"$set": {"updated_at": stamp}})
+    if not claim.matched_count:
+        raise HTTPException(status_code=busy[0], detail=busy[1])
+    if "rows" in body:
+        # A row whose PO no was cleared goes on a new PO, as a blank PO no always does.
+        try:
+            fields["rows"] = await _sheet_sync(merged, osheet.clean_rows(body.get("rows")), user)
+        except Exception:
+            await db.order_sheets.update_one(tenancy.scope({"id": sheet_id, "updated_at": stamp}, "order_sheets", user),
+                                             {"$set": {"updated_at": sheet.get("updated_at")}})
+            raise
+    fields.update(updated_at=stamp, updated_by=user.get("name", ""))
+    await db.order_sheets.update_one(owned, {"$set": fields})
+    out = await db.order_sheets.find_one(owned, {"_id": 0})
+    await record_activity("order_sheet", sheet_id, "update", user, before=osheet.summary(sheet),
+                          after=osheet.summary(out))
+    return _sheet_out(out)
+
+
+@api.delete("/order-sheets/{sheet_id}")
+async def order_sheet_delete(sheet_id: str, user: dict = Depends(get_current_user)):
+    """Takes the sheet's rows off its purchase orders (a Draft PO the sheet raised and left empty is Cancelled), then
+    removes the sheet. Refused while a PO with its rows has been received."""
+    sheet, owned = await _sheet_or_404(sheet_id, user, "delete")
+    await _sheet_sync(sheet, [], user)
+    await db.order_sheets.delete_one(owned)
+    await record_activity("order_sheet", sheet_id, "delete", user, before=osheet.summary(sheet))
+    return {"ok": True}
+
+
+@api.get("/order-sheets/{sheet_id}/xlsx")
+async def order_sheet_xlsx(sheet_id: str, user: dict = Depends(get_current_user)):
+    sheet, _ = await _sheet_or_404(sheet_id, user)
+    tenant = await db.tenants.find_one({"id": tenancy.tenant_of(user)}, {"_id": 0, "name": 1}) or {}
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", f"Order sheet {sheet.get('sheet_no', '')}").strip("-")
+    return Response(
+        content=osheet.xlsx(sheet, tenant.get("name") or ""),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'})
 
 
 # ---------- Manufacturer Orders (Vendor Orders on screen; docs/VENDOR_ORDERS.md) ----------
@@ -15848,9 +16221,11 @@ async def outstanding_report(user: dict = Depends(get_current_user)):
     invoices = await db.invoices.find(tenancy.scope({}, "invoices", user), {"_id": 0}).to_list(5000)
     quotes = await db.quotes.find(tenancy.scope({}, "quotes", user), {"_id": 0}).to_list(5000)
 
-    outstanding_sales = [s for s in sales if (s.get("balance") or 0) > 0]
-    # A sale-linked invoice's balance is the sale's balance; count it once.
-    outstanding_invoices = [i for i in invoices if lc.money(i.get("balance")) > 0 and not i.get("sale_id")]
+    import accounts_desk as desk
+    # The same rule as Accounts Desk and Receivables: a cancelled order, a Draft or a Cancelled invoice is not owed,
+    # and a sale-linked invoice's balance is the sale's balance (counted once).
+    outstanding_sales = [s for s in sales if desk.owed_on_order(s) > 0]
+    outstanding_invoices = [i for i in invoices if desk.owed_on_invoice(i) > 0]
     hot_quotes = [q for q in quotes if q.get("stage") in ("Negotiation", "Quoted") and (q.get("value") or 0) >= 100000]
 
     total_sales_out = sum((s.get("balance") or 0) for s in outstanding_sales)
@@ -18810,6 +19185,72 @@ async def site_visits_backfill_undo(body: dict, user: dict = Depends(require_adm
     return {"removed": removed, "kept": kept}
 
 
+# ── Staff names cleanup (docs/STAFF_NAMES.md): fold old spellings into staff accounts from the admin screen ──
+_STAFF_CLEANUP_LOCK = asyncio.Lock()
+_STAFF_MAPPING_FILE = Path(__file__).resolve().parent / "tools" / "staff_names_mapping.json"
+
+
+def _staff_cleanup_mapping(user: dict) -> dict:
+    """The owner-confirmed mapping for this company. Only the default company has one saved so far."""
+    if tenancy.tenant_of(user) != DEFAULT_TENANT or not _STAFF_MAPPING_FILE.exists():
+        raise HTTPException(status_code=404, detail="No confirmed name mapping is saved for this company.")
+    return json.loads(_STAFF_MAPPING_FILE.read_text(encoding="utf-8"))
+
+
+async def _staff_cleanup_runs(user: dict) -> list:
+    """Earlier applied runs, newest first, with how many records each changed."""
+    rows = await db.staff_name_migrations.aggregate([
+        {"$match": {"tenant_id": tenancy.tenant_of(user) or "__no_tenant__",
+                    "collection": {"$ne": staff_names_migration.SETTINGS}}},
+        {"$group": {"_id": "$run_id", "records": {"$sum": 1}, "at": {"$max": "$at"}}},
+        {"$sort": {"at": -1}}, {"$limit": 10}]).to_list(10)
+    return [{"run_id": r["_id"], "records": r["records"], "at": r["at"]} for r in rows]
+
+
+@api.get("/admin/staff-names/cleanup")
+async def staff_names_cleanup_preview(user: dict = Depends(require_admin)):
+    """Trial run: what folding the confirmed spellings would change. Writes nothing."""
+    mapping = _staff_cleanup_mapping(user)
+    async with _STAFF_CLEANUP_LOCK:
+        try:
+            report = await staff_names_migration.run(db, tenancy.tenant_of(user), mapping, apply=False,
+                                                     strict=False, out=lambda *_: None)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    report["no_login"] = list(mapping.get("no_login") or [])
+    report["runs"] = await _staff_cleanup_runs(user)
+    return report
+
+
+@api.post("/admin/staff-names/cleanup")
+async def staff_names_cleanup_apply(user: dict = Depends(require_admin)):
+    """Apply the confirmed mapping. Every changed record is backed up; the run id undoes it."""
+    mapping = _staff_cleanup_mapping(user)
+    async with _STAFF_CLEANUP_LOCK:
+        try:
+            report = await staff_names_migration.run(db, tenancy.tenant_of(user), mapping, apply=True,
+                                                     strict=False, out=lambda *_: None)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    await _audit("staff_names_cleanup", user, f"run {report['run_id']}: {report['total']} records, "
+                 f"{report['payouts']} payouts, {len(report['accounts'])} no-login accounts")
+    return report
+
+
+@api.post("/admin/staff-names/cleanup/undo")
+async def staff_names_cleanup_undo(body: dict, user: dict = Depends(require_admin)):
+    """Put back what a cleanup run changed, remove the no-login accounts it made and restore the name settings."""
+    run_id = str((body or {}).get("run_id") or "").strip()
+    if not run_id:
+        raise HTTPException(status_code=400, detail="run_id is needed")
+    async with _STAFF_CLEANUP_LOCK:
+        result = await staff_names_migration.undo(db, run_id, tenant=tenancy.tenant_of(user) or "__no_tenant__",
+                                                  out=lambda *_: None)
+    await _audit("staff_names_cleanup_undo", user, f"run {run_id}: {result['records']} records, "
+                 f"{result['accounts']} accounts")
+    return result
+
+
 # ── Finish selections for Madio Architectural Plasters (docs/DATA_MODEL_FIXES.md "Finish selections") ──
 # shade / texture / sheen per area, Proposed → Approved (customer, when, photo) or Rejected; Sample Approval needs one
 # Approved; quotation / order lines carry finish_selection_id; such a quotation becomes an order only with every line's
@@ -21319,6 +21760,85 @@ async def change_contact_to_architect(contact_id: str, payload: ChangeToArchitec
     if not c.get("customer_id"):
         raise HTTPException(status_code=400, detail="This contact isn't a customer")
     return await change_customer_to_architect(c["customer_id"], payload, user)
+
+
+class BulkChangeToArchitect(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    customer_ids: List[str] = []          # ticked on the Customers list (id or page id)
+    contact_ids: List[str] = []           # ticked on the Contacts list (the card's customer is changed)
+    type: Optional[str] = "Architect"     # one type for all of them; each keeps their own company as the firm
+    note: Optional[str] = ""
+
+
+BULK_CHANGE_TO_ARCHITECT_MAX = 200
+
+
+@api.post("/contacts-bulk/change-to-architect")
+async def bulk_change_to_architect(payload: BulkChangeToArchitect, user: dict = Depends(get_current_user)):
+    """Mass action on the Contacts / Customers list views (Salesforce list view → select rows → action): change many
+    people saved as customers into architects at once. Each one goes through exactly the single change
+    (`change_customer_to_architect`: same grant, same links kept, same timeline entries), one after the other, and the
+    answer says what happened to each row: changed, skipped (already an architect, not a customer) or failed (with
+    the reason). One failure never stops the rest. Firm = each customer's own company; location is left blank."""
+    await _contact_grant("edit", user)
+    picks = [("customer", str(i)) for i in payload.customer_ids if str(i or "").strip()] + \
+            [("contact", str(i)) for i in payload.contact_ids if str(i or "").strip()]
+    seen, todo = set(), []
+    for kind, rid in picks:
+        if (kind, rid) not in seen:
+            seen.add((kind, rid))
+            todo.append((kind, rid))
+    if not todo:
+        raise HTTPException(status_code=400, detail="Tick at least one customer")
+    if len(todo) > BULK_CHANGE_TO_ARCHITECT_MAX:
+        raise HTTPException(status_code=400,
+                            detail=f"Up to {BULK_CHANGE_TO_ARCHITECT_MAX} at a time: tick fewer and run it again")
+    one = ChangeToArchitect(type=payload.type or "Architect", note=payload.note or "")
+    results, done_customers = [], set()
+    for kind, rid in todo:
+        row = {"kind": kind, "id": rid, "name": "", "status": "failed", "message": ""}
+        try:
+            if kind == "contact":
+                c = await db.contacts.find_one(tenancy.scope({"id": rid}, "contacts", user),
+                                               {"_id": 0, "name": 1, "customer_id": 1})
+                if not c:
+                    raise HTTPException(status_code=404, detail="Not found")
+                row["name"] = c.get("name", "")
+                if not c.get("customer_id"):
+                    row.update(status="skipped", message="Not a customer")
+                    results.append(row)
+                    continue
+                customer_id = c["customer_id"]
+            else:
+                cust = await _resolve_customer(rid, user)
+                row["name"] = cust.get("name", "")
+                customer_id = cust["id"]
+            if customer_id in done_customers:
+                row.update(status="skipped", message="Same person ticked twice")
+                results.append(row)
+                continue
+            done_customers.add(customer_id)
+            out = await change_customer_to_architect(customer_id, one, user)
+            row.update(status="changed", architect_id=out["architect_id"], created=out["created"],
+                       message="New architect record" if out["created"] else "Linked to their architect record")
+        except HTTPException as e:
+            d = e.detail
+            msg = d.get("message") if isinstance(d, dict) else str(d)
+            if e.status_code == 409:
+                row.update(status="skipped", message=msg or "Already an architect")
+                if isinstance(d, dict) and d.get("architect_id"):
+                    row["architect_id"] = d["architect_id"]
+            else:
+                row.update(status="failed", message=msg or "Couldn't change")
+        except Exception as e:                      # one bad record never stops the rest
+            logger.exception("bulk change to architect failed for %s %s", kind, rid)
+            row.update(status="failed", message="Couldn't change this one: try it from its own page")
+        results.append(row)
+    counts = {k: sum(1 for r in results if r["status"] == k) for k in ("changed", "skipped", "failed")}
+    await _audit("customer.bulk_changed_to_architect", user,
+                 f"{counts['changed']} changed, {counts['skipped']} skipped, {counts['failed']} failed")
+    return {"ok": True, **counts, "results": results,
+            "can_open_architect": await _may_view_module("architects", user)}
 
 
 @api.get("/contacts-backfill")
@@ -24384,7 +24904,11 @@ async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict
         "lead_id": quote.get("lead_id", ""),
         "customer_id": quote.get("customer_id", ""), "project_id": quote.get("project_id", ""),
         **architect,
-        "by_user": user.get("name", ""), "value": value, "paid": 0, "balance": value,
+        # The order belongs to whoever owned the quotation (Salesforce keeps the opportunity owner on the order), not to
+        # the manager who pressed Convert or Approve; their name is kept as converted_by.
+        **_order_owner(quote, user),
+        "converted_by": user.get("name", ""), "converted_by_id": user.get("id", ""),
+        "value": value, "paid": 0, "balance": value,
         # GST inside `value` (what the customer pays): P&L counts value − tax.
         "tax_total": _gst_in(quote, value),
         # Who the buyer is for GST and where the supply goes travel with the deal (docs/GST_DETAILS.md).
@@ -24540,6 +25064,17 @@ async def _ensure_project_artifacts(project: dict, user: dict) -> dict:
     return project
 
 
+def _order_owner(quote: dict, user: dict) -> dict:
+    """by_user / by_user_id for an order made from this quotation: the quotation's owner, else the person converting."""
+    name = str(quote.get("by_user") or "").strip()
+    if not name:
+        return {"by_user": user.get("name", ""), "by_user_id": user.get("id", "")}
+    uid = str(quote.get("by_user_id") or "")
+    if not uid and name == str(user.get("name") or "").strip():
+        uid = user.get("id", "")
+    return {"by_user": name, "by_user_id": uid}
+
+
 def _owns_quote(quote: dict, user: dict) -> bool:
     """The quotation is this person's: they are its owner (by_user / by_user_id) or made it (created_by_id)."""
     uid, name = str(user.get("id") or ""), str(user.get("name") or "").strip()
@@ -24566,6 +25101,8 @@ async def quote_approve(quote_id: str, payload: dict,
     if user.get("role") != "admin" and _owns_quote(quote, user):
         raise HTTPException(status_code=403, detail="You own this quotation, so someone else approves its discount.")
     ok = bool(payload.get("approved", True))
+    if ok:
+        await _ready_to_convert(quote, user)      # approving converts: refuse first, before the sign-off is written
     if not ok:
         sale = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user), {"_id": 0, "sale_no": 1})
         if sale:
@@ -24785,17 +25322,61 @@ async def _settle_sale_balance(sale: dict, user: dict) -> dict:
     return out or sale
 
 
+async def _next_receipt_no(user: dict) -> str:
+    """PY-YYMM-NNN, handed out once (_claim_series_no): read from this month's receipts only, so the count is
+    right however many receipts the company has, and two receipts saved at the same moment get two numbers."""
+    prefix = f"PY-{lc.yymm()}-"
+    this_month = await db.payments.find(
+        tenancy.scope({"payment_id": {"$regex": f"^{re.escape(prefix)}"}}, "payments", user),
+        {"payment_id": 1, "_id": 0}).to_list(None)
+    return await _claim_series_no("payments", "payment_id", lc.next_payment_id(this_month), user)
+
+
+async def _receipt_division(doc: dict, user: dict) -> None:
+    """A receipt against an order is that order's division's money (Collections by division), whatever the form
+    sent: the Invoices page sends none, and the model's default would put MAP and D&W money under Furniture."""
+    if doc.get("against_sale_id"):
+        sale = await db.sales.find_one(tenancy.scope({"id": doc["against_sale_id"]}, "sales", user),
+                                       {"_id": 0, "division": 1})
+        if sale and sale.get("division"):
+            doc["division"] = sale["division"]
+        return
+    if doc.get("against_invoice_id"):
+        inv = await db.invoices.find_one(tenancy.scope({"id": doc["against_invoice_id"]}, "invoices", user),
+                                         {"_id": 0, "division": 1, "sale_id": 1})
+        div = (inv or {}).get("division")
+        if not div and (inv or {}).get("sale_id"):
+            sale = await db.sales.find_one(tenancy.scope({"id": inv["sale_id"]}, "sales", user),
+                                           {"_id": 0, "division": 1})
+            div = (sale or {}).get("division")
+        if div:
+            doc["division"] = div
+
+
 async def _check_payment_links(doc: dict, user: dict) -> None:
     """A payment must be for something, and against records that exist in this company: otherwise
     it is saved as an orphan that no order or invoice will ever show."""
     if lc.money(doc.get("amount")) <= 0:
         raise HTTPException(status_code=400, detail="A payment must be for more than zero.")
-    if doc.get("against_sale_id") and not await db.sales.find_one(
-            tenancy.scope({"id": doc["against_sale_id"]}, "sales", user), {"_id": 1}):
-        raise HTTPException(status_code=404, detail="Sales order not found")
-    if doc.get("against_invoice_id") and not await db.invoices.find_one(
-            tenancy.scope({"id": doc["against_invoice_id"]}, "invoices", user), {"_id": 1}):
-        raise HTTPException(status_code=404, detail="Invoice not found")
+    money_in = str(doc.get("direction") or "In") == "In"     # a refund on a called-off deal is still allowed
+    import accounts_desk as desk
+    if doc.get("against_sale_id"):
+        sale = await db.sales.find_one(tenancy.scope({"id": doc["against_sale_id"]}, "sales", user),
+                                       {"_id": 0, "stage": 1, "status": 1, "sale_no": 1})
+        if not sale:
+            raise HTTPException(status_code=404, detail="Sales order not found")
+        if money_in and desk.order_cancelled(sale):
+            raise HTTPException(status_code=409, detail=(
+                f"Order {sale.get('sale_no') or ''} is cancelled, so money can't be received against it. Record a "
+                "refund if the customer is owed money back."))
+    if doc.get("against_invoice_id"):
+        inv = await db.invoices.find_one(tenancy.scope({"id": doc["against_invoice_id"]}, "invoices", user),
+                                         {"_id": 0, "status": 1, "invoice_no": 1})
+        if not inv:
+            raise HTTPException(status_code=404, detail="Invoice not found")
+        if money_in and inv.get("status") == "Cancelled":
+            raise HTTPException(status_code=409, detail=(
+                f"Invoice {inv.get('invoice_no') or ''} is cancelled, so money can't be received against it."))
 
 
 async def _wallet_for_receipt(doc: dict, user: dict) -> dict | None:
@@ -25056,11 +25637,10 @@ async def _record_receipt(doc: dict, user: dict, *, bank: bool) -> dict:
     doc["created_at"] = now_iso()
     if not doc.get("date"):
         doc["date"] = lc.today_iso()
-    existing = await db.payments.find(
-        tenancy.scope({}, "payments", user), {"payment_id": 1, "_id": 0}).to_list(5000)
-    doc["payment_id"] = lc.next_payment_id(existing)
+    doc["payment_id"] = await _next_receipt_no(user)
     if doc.get("against_sale_id") and doc.get("direction") == "Refund":
         doc["sale_paid_applied"] = True       # this refund takes its amount off the order (_sale_paid_effect)
+    await _receipt_division(doc, user)
     await _link("payments", doc, user)
     if bank:
         book = await _wallet_for_receipt(doc, user)
@@ -25530,11 +26110,10 @@ async def create_order_payment(payload: PaymentCreate, user: dict = Depends(get_
     doc["created_at"] = now_iso()
     if not doc.get("date"):
         doc["date"] = lc.today_iso()
-    existing = await db.payments.find(
-        tenancy.scope({}, "payments", user), {"payment_id": 1, "_id": 0}).to_list(5000)
-    doc["payment_id"] = lc.next_payment_id(existing)
+    doc["payment_id"] = await _next_receipt_no(user)
     if doc.get("against_sale_id") and doc.get("direction") == "Refund":
         doc["sale_paid_applied"] = True       # this refund takes its amount off the order (_sale_paid_effect)
+    await _receipt_division(doc, user)
     await _link("payments", doc, user)
     book = await _wallet_for_receipt(doc, user)
     stamp_fy(doc, "payments")
@@ -26582,6 +27161,26 @@ async def start_project(lead_id: str, user: dict = Depends(get_current_user)):
     return project
 
 
+async def _ready_to_convert(quote: dict, user: dict) -> dict:
+    """The quotation, with fresh totals, when it may become an order; 409 when it can't.
+
+    A lost quotation is closed (the company's own workflow decides which stage is Lost), and one with nothing
+    priced would make a ₹0 order with no lines: neither is a sale. A quotation that already has its order passes
+    unchanged, so a second convert or approve still returns that order. Both entry points (manual convert and
+    discount approval) call this before _generate_sales_order_and_project."""
+    quote_id = quote.get("id")
+    already = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user), {"_id": 0, "id": 1})
+    if already:
+        return quote
+    stages = (await workflow_for("quote", user))[0]
+    if _quote_closed(quote, stages):
+        raise HTTPException(status_code=409, detail="This quotation is marked Lost. Reopen it before converting it to an order.")
+    fresh = await _refresh_quote_totals(quote_id, user) or quote
+    if lc.money(fresh.get("grand_total") or fresh.get("value")) <= 0:
+        raise HTTPException(status_code=409, detail="This quotation has no priced items yet, so there is nothing to put on an order.")
+    return fresh
+
+
 @api.post("/convert/quote-to-sale/{quote_id}")
 async def quote_to_sale(quote_id: str, user: dict = Depends(get_current_user)):
     """
@@ -26609,6 +27208,7 @@ async def quote_to_sale(quote_id: str, user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=400, detail="This quote's discount is awaiting approval. Approve it (admin) to convert it.")
     if str(quote.get("approval") or "") == "rejected":
         raise HTTPException(status_code=400, detail="This quote's discount was rejected, so it can't be converted.")
+    quote = await _ready_to_convert(quote, user)
     sale, _project = await _generate_sales_order_and_project(quote, user)
     await db.quotes.update_one(tenancy.scope({"id": quote_id}, "quotes", user),
                                {"$set": {"stage": "Adv Received", "status": "Won"}})
@@ -29176,6 +29776,9 @@ async def whatsapp_webhook_receive(request: Request):
                 media = next((v for k, v in msg.items()
                               if k in ("image", "document", "audio", "video", "sticker") and isinstance(v, dict)), None)
                 text = msg.get("text", {}).get("body", "")
+                choice = wam.inbound_choice(msg)
+                if choice and not text:
+                    text = choice["title"]      # a tap on a menu reads as its title, so keyword auto-replies answer it
                 cards = wlc.contact_cards(msg)
                 if cards and not text:
                     text = wlc.cards_text(cards)
@@ -29191,6 +29794,8 @@ async def whatsapp_webhook_receive(request: Request):
                     "media_file_name": _whatsapp_file_name((media or {}).get("filename", "")) if media else "",
                     "wa_message_id": msg.get("id", ""), "status": "received", "created_at": now_iso(),
                 }
+                if choice:
+                    doc["choice_id"] = choice["id"]
                 try:
                     await db.whatsapp_messages.insert_one(dict(doc))
                 except DuplicateKeyError:
@@ -29199,6 +29804,13 @@ async def whatsapp_webhook_receive(request: Request):
                 conv_set = {"last_message_at": doc["created_at"], "last_message_text": summary,
                             "last_inbound_at": doc["created_at"]}
                 ad = wab.ad_source(msg)
+                if not ad and not conversation.get("ad_source") and wam.REF_RE.search(text or ""):
+                    # A chat started from one of the company's click-to-chat links or QR codes: kept like an ad.
+                    link = wam.find_link(text, (await _wa_setting("whatsapp_chat_links", _whatsapp_system_user(tenant_id))).get("links") or [])
+                    if link:
+                        ad = wam.link_source(link)
+                        if link.get("division") and not conversation.get("division"):
+                            conv_set["division"] = link["division"]
                 if ad:
                     # A click-to-WhatsApp ad (or a post's WhatsApp button): kept on the message, and on the
                     # conversation and its walk-in the first time, so the lead made from it says where it came from.
@@ -29404,19 +30016,29 @@ async def send_whatsapp_reply(conv_id: str, payload: WhatsAppReplyCreate, user: 
     templates, so this calls the Cloud API directly rather than notify()."""
     await _require_permission("whatsapp", "create", user)
     conv = await _whatsapp_conversation_or_404(conv_id, user)
+    try:
+        menu = wam.clean_menu(payload.menu)
+    except wam.MenuError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if not payload.text.strip():
         raise HTTPException(status_code=400, detail="Message can't be empty")
     meta: dict = {}
-    status, error = await asyncio.to_thread(notif._send_whatsapp, conv["phone"], payload.text, meta)
+    if menu:
+        status, error = await asyncio.to_thread(notif._post_message, conv["phone"], wam.interactive_body(payload.text, menu), meta)
+    else:
+        status, error = await asyncio.to_thread(notif._send_whatsapp, conv["phone"], payload.text, meta)
+    shown = wam.menu_text(payload.text, menu)
     doc = {"id": new_id(), "phone": conv["phone"], "direction": "outbound", "conversation_id": conv_id,
-          "text": payload.text, "wa_message_id": meta.get("wa_message_id", ""),
+          "text": shown, "wa_message_id": meta.get("wa_message_id", ""),
           "status": "sent" if status == "Sent" else "failed", "created_at": now_iso(), "by_user": user.get("name", "")}
+    if menu:
+        doc["menu"] = menu
     tenancy.stamp(doc, "whatsapp_messages", user)
     if status == "Sent":
         await db.whatsapp_messages.insert_one(dict(doc))
         await db.whatsapp_conversations.update_one(
             tenancy.scope({"id": conv_id}, "whatsapp_conversations", user),
-            {"$set": {"last_message_at": doc["created_at"], "last_message_text": payload.text}})
+            {"$set": {"last_message_at": doc["created_at"], "last_message_text": shown}})
         await _wa_person_replied(conv_id, user, doc["created_at"])
         doc.pop("_id", None)
         return doc
@@ -29675,6 +30297,8 @@ async def _lead_from_whatsapp(conv: dict, name: str, user: dict) -> dict:
     if conv.get("ad_source"):
         lead["ad_source"] = conv["ad_source"]
         lead["remarks"] = wab.ad_label(conv["ad_source"])
+        if conv["ad_source"].get("lead_source"):
+            lead["source"] = conv["ad_source"]["lead_source"]
     await _link("leads", lead, user)
     stamp_fy(lead, "leads")
     tenancy.stamp(lead, "leads", user)
@@ -29719,9 +30343,11 @@ async def _wa_conversation_lead(conv: dict, name: str, user: dict, *, how: str =
             lead = await visitor_to_lead(visitor["id"], user)
             if conv.get("ad_source") and not lead.get("ad_source"):
                 # The walk-in carries its ad as a remark (lead_fields copies it); the lead also keeps the ad itself.
-                await db.leads.update_one(tenancy.scope({"id": lead["id"]}, "leads", user),
-                                          {"$set": {"ad_source": conv["ad_source"]}})
-                lead["ad_source"] = conv["ad_source"]
+                patch = {"ad_source": conv["ad_source"]}
+                if conv["ad_source"].get("lead_source"):
+                    patch["source"] = conv["ad_source"]["lead_source"]      # a click-to-chat link's own lead source
+                await db.leads.update_one(tenancy.scope({"id": lead["id"]}, "leads", user), {"$set": patch})
+                lead.update(patch)
         else:
             lead = await _lead_from_whatsapp(conv, name, user)
         await record_activity("whatsapp_conversation", conv_id, "convert", user,
@@ -30070,6 +30696,7 @@ async def public_quote_pdf(token: str, download: bool = False):
 import wa_business as wab
 import wa_lead_capture as wlc
 import wa_inbox as wib
+import wa_menu as wam
 
 _WA_BROADCAST_RUNS: set = set()          # broadcast ids being sent by this server right now
 _WA_BROADCAST_TASKS: set = set()         # their tasks (kept so they aren't garbage-collected)
@@ -30442,6 +31069,71 @@ async def whatsapp_auto_replies_save(payload: dict, user: dict = Depends(require
     return await whatsapp_auto_replies(user)
 
 
+# ---------- click-to-chat links and QR codes (wa_menu.py; docs/WHATSAPP.md "Chat menus, links and reports") ----------
+
+def _wa_link_view(link: dict) -> dict:
+    return {**link, "url": wam.link_url(link), "first_message": wam.link_text(link)}
+
+
+@api.get("/whatsapp/links")
+async def whatsapp_links(user: dict = Depends(get_current_user)):
+    await _require_permission("whatsapp", "view", user)
+    row = await _wa_setting("whatsapp_chat_links", user)
+    links = row.get("links") or []
+    counts: dict = {}
+    if links:
+        async for c in db.whatsapp_conversations.find(
+                tenancy.scope({"ad_source.source_type": "link"}, "whatsapp_conversations", user),
+                {"_id": 0, "ad_source.source_id": 1, "lead_id": 1}):
+            code = (c.get("ad_source") or {}).get("source_id", "")
+            n = counts.setdefault(code, {"chats": 0, "leads": 0})
+            n["chats"] += 1
+            n["leads"] += 1 if c.get("lead_id") else 0
+    return {"links": [{**_wa_link_view(l), **counts.get(l["code"], {"chats": 0, "leads": 0})} for l in links]}
+
+
+@api.put("/whatsapp/links")
+async def whatsapp_links_save(payload: dict, user: dict = Depends(require_admin)):
+    try:
+        links = wam.clean_links((payload or {}).get("links") or [])
+    except wam.MenuError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await _wa_save_setting("whatsapp_chat_links", {"links": links}, user)
+    await record_activity("whatsapp_chat_links", "settings", "update", user, note=f"{len(links)} click-to-chat links")
+    return await whatsapp_links(user)
+
+
+WA_REPORT_MAX_CHATS = 20_000
+WA_REPORT_MAX_MESSAGES = 100_000
+
+
+@api.get("/whatsapp/reports")
+async def whatsapp_reports(days: int = 30, user: dict = Depends(get_current_user)):
+    """Chats, first reply times by person, where chats came from, and broadcasts, over the last `days` days. Totals
+    up everyone's chats, so it needs WhatsApp Inbox with the whole company's records."""
+    await _require_any_permission(("whatsapp",), "view", user, company_wide=True)
+    days = max(1, min(int(days or 30), 180))
+    since = (wab.now_utc() - wab.timedelta(days=days + 1)).isoformat()
+    convs = await db.whatsapp_conversations.find(
+        tenancy.scope({"created_at": {"$gte": since}}, "whatsapp_conversations", user),
+        {"_id": 0, "created_at": 1, "first_response_at": 1, "first_response_by": 1, "assigned_to": 1,
+         "ad_source": 1, "division": 1, "lead_id": 1}).to_list(WA_REPORT_MAX_CHATS + 1)
+    msgs = await db.whatsapp_messages.find(
+        tenancy.scope({"created_at": {"$gte": since}}, "whatsapp_messages", user),
+        {"_id": 0, "direction": 1, "created_at": 1, "by_user": 1}).to_list(WA_REPORT_MAX_MESSAGES + 1)
+    # Past these sizes the figures would be partial: say so rather than show them as complete.
+    partial = len(convs) > WA_REPORT_MAX_CHATS or len(msgs) > WA_REPORT_MAX_MESSAGES
+    convs, msgs = convs[:WA_REPORT_MAX_CHATS], msgs[:WA_REPORT_MAX_MESSAGES]
+    bcs = await db.whatsapp_broadcasts.find(
+        tenancy.scope({"created_at": {"$gte": since}}, "whatsapp_broadcasts", user), {"_id": 0}).to_list(500)
+    for b in bcs:
+        rows = await db.whatsapp_broadcast_recipients.find(
+            tenancy.scope({"broadcast_id": b["id"]}, "whatsapp_broadcast_recipients", user),
+            {"_id": 0, "status": 1}).to_list(wab.MAX_RECIPIENTS + 10)
+        b["stats"] = wab.stats(rows)
+    return {**wam.report(convs, msgs, bcs, days=days), "partial": partial}
+
+
 # ---------- Team inbox (wa_inbox.py; docs/WHATSAPP.md "Team inbox") ----------
 # Settings key whatsapp_routing: {enabled, by_owner, pools {division: [names]}, general [names], reply_within_minutes,
 # turns {pool: last name given a chat}}. Settings key whatsapp_quick_replies: {rows [{id, title, text, division}]}.
@@ -30602,12 +31294,16 @@ async def _wa_after_inbound(tenant_id: str, conv: dict, msg: dict, first_message
             if rule.get("tag") and rule["tag"] not in tags:
                 tags.append(rule["tag"])
             reply = wab.fill_reply(rule.get("reply") or "", values)
-            if reply and notif.whatsapp_connected():
+            menu = rule.get("menu") or {}
+            if (reply or menu) and notif.whatsapp_connected():
                 meta = {}
-                status, _ = await asyncio.to_thread(notif._send_whatsapp, conv["phone"], reply, meta)
+                if menu:
+                    status, _ = await asyncio.to_thread(notif._post_message, conv["phone"], wam.interactive_body(reply, menu), meta)
+                else:
+                    status, _ = await asyncio.to_thread(notif._send_whatsapp, conv["phone"], reply, meta)
                 if status == "Sent":
-                    await _wa_record_outbound(conv["phone"], reply, meta, sys_user, conv_id=conv["id"], by="Auto-reply",
-                                              extra={"auto_rule": rule["id"]})
+                    await _wa_record_outbound(conv["phone"], wam.menu_text(reply, menu), meta, sys_user, conv_id=conv["id"],
+                                              by="Auto-reply", extra={"auto_rule": rule["id"], **({"menu": menu} if menu else {})})
         if tags != list(fresh.get("tags") or []):
             patch["tags"] = wab.clean_tags(tags)
         if patch:
@@ -33811,8 +34507,9 @@ _QUOTE_CLAIM_TTL_S = 120
 _QUOTE_NO_LOCKS: dict = {}        # company -> lock: "next number" and "insert" must not interleave
 
 
-def _quote_closed(q: dict) -> bool:
-    return lc.quote_status(q) == "Lost" or str(q.get("stage") or "") in ("Lost", "Cancelled")
+def _quote_closed(q: dict, stages: list | None = None) -> bool:
+    """Lost or Cancelled. Pass the company's quote workflow (`stages`) so a custom Lost stage counts too."""
+    return lc.quote_status(q, stages) == "Lost" or str(q.get("stage") or "") in ("Lost", "Cancelled")
 
 
 async def _board_quote_requests(board: dict, items: list, prods: dict, user: dict, roles: list) -> list:
@@ -34426,22 +35123,23 @@ _CHART_SOURCES = {
     "leads": ("leads", "leads", "assigned_to",
               {"_id": 0, "id": 1, "name": 1, "phone": 1, "date": 1, "created_at": 1, "stage": 1, "status": 1,
                "assigned_to": 1, "assigned_to_id": 1, "division": 1, "divisions": 1, "value": 1, "budget": 1,
-               "follow_up_date": 1, "visitor_id": 1}),
+               "follow_up_date": 1, "visitor_id": 1, "team_credit": 1}),
     "visitors": ("visitors", "visitors", "",
                  {"_id": 0, "id": 1, "name": 1, "phone": 1, "date": 1, "created_at": 1, "stage": 1, "status": 1,
                   "attend_person": 1, "attend_person_id": 1, "division": 1, "divisions": 1, "visit_type": 1,
                   "visit_kind": 1, "referred_by": 1, "reference": 1, "reference_id": 1, "architect_came": 1,
                   "referrer_customer_id": 1, "ticket_value": 1, "lead_id": 1,
-                  "converted_lead_id": 1}),
+                  "converted_lead_id": 1, "team_credit": 1}),
     "quotes": ("quotes", "quotes", "by_user",
                {"_id": 0, "id": 1, "quote_no": 1, "customer": 1, "phone": 1, "date": 1, "created_at": 1, "stage": 1,
-                "status": 1, "by_user": 1, "value": 1, "grand_total": 1, "division": 1, "stage_entered_at": 1,
-                "revised_at": 1, "next_follow_up": 1, "lead_id": 1}),
+                "status": 1, "by_user": 1, "by_user_id": 1, "value": 1, "grand_total": 1, "division": 1,
+                "stage_entered_at": 1, "revised_at": 1, "next_follow_up": 1, "lead_id": 1, "team_credit": 1}),
 }
 _CHART_SOURCES["sales"] = ("sales", "sales", "by_user",
                             {"_id": 0, "id": 1, "sale_no": 1, "customer": 1, "customer_name": 1, "phone": 1, "date": 1,
-                             "created_at": 1, "stage": 1, "status": 1, "by_user": 1, "value": 1, "paid": 1,
-                             "balance": 1, "division": 1, "lead_id": 1, "quote_id": 1})
+                             "created_at": 1, "stage": 1, "status": 1, "by_user": 1, "by_user_id": 1, "value": 1,
+                             "paid": 1, "balance": 1, "division": 1, "lead_id": 1, "quote_id": 1,
+                             "team_credit": 1})
 _CHART_KIND = {"leads": "lead", "visitors": "visitor", "quotes": "quote", "sales": "sale"}
 PARTNER_ANALYTICS = "view_company_analytics"
 
@@ -34508,7 +35206,8 @@ async def sales_charts(period: str = "month", date_from: str = "", date_to: str 
     out = dash_charts.build(rows=rows, today=date.today(), period=period, date_from=date_from, date_to=date_to,
                             division=division[:80], state=state, mine=mine, navaki_phones=phones)
     out["scorecard"] = dash_score.build(rows=rows, today=date.today(), period=period, date_from=date_from,
-                                        date_to=date_to, division=division[:80], mine=mine)
+                                        date_to=date_to, division=division[:80], mine=mine,
+                                        staff=await _staff_book(user))
     out["visit_type"] = visit_type
     out["partner"] = _partner_analytics(user)
     out["visit_types"] = [{"key": k, "label": visit_types.label(k)} for k in visit_types.VISIT_TYPES]
@@ -34560,7 +35259,7 @@ async def sales_chart_metric(metric: str, period: str = "month", date_from: str 
     return dash_score.metric_records(metric=metric, rows=rows, today=date.today(), period=period,
                                      date_from=date_from, date_to=date_to, division=division[:80], mine=mine,
                                      navaki_phones=phones, person=person[:120], day_from=day_from[:10],
-                                     day_to=day_to[:10])
+                                     day_to=day_to[:10], staff=await _staff_book(user))
 
 
 # ── Lead-to-Cash uniqueness (docs/LEAD_TO_CASH.md "One record per conversion") ──

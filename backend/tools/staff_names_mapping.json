@@ -1,0 +1,103 @@
+{
+  "_about": "MADIO staff name mapping (docs/STAFF_NAMES.md), from the owner's answers on 13 Dec 2026, named as the CRM logins are: GK - Ganesh Kumar, MF - Rooth, Prashasak - Jagadeesh (Jags), Mitwa; partners by username: pr_raghu (Raghunandan), pr_naveen (Naveen), promoter (Promoter - Kiran, a shared login). Reception and IT Team are logins of their own, so their records stay with them.",
+  "aliases": {
+    "GK": [
+      "GK - Ganesh Kumar"
+    ],
+    "G.K": [
+      "GK - Ganesh Kumar"
+    ],
+    "Gk": [
+      "GK - Ganesh Kumar"
+    ],
+    "GK - Ganesh Kumar": [
+      "GK - Ganesh Kumar"
+    ],
+    "Ganesh Kumar Kantam Reddy": [
+      "GK - Ganesh Kumar"
+    ],
+    "Rooth-Online": [
+      "MF - Rooth"
+    ],
+    "Jagadish": [
+      "Prashasak - Jagadeesh"
+    ],
+    "Jagadish MF": [
+      "Prashasak - Jagadeesh"
+    ],
+    "Jagdish": [
+      "Prashasak - Jagadeesh"
+    ],
+    "Jagadeesh": [
+      "Prashasak - Jagadeesh"
+    ],
+    "Jagdeesh": [
+      "Prashasak - Jagadeesh"
+    ],
+    "Jagadeesh sir": [
+      "Prashasak - Jagadeesh"
+    ],
+    "Jagdish sir": [
+      "Prashasak - Jagadeesh"
+    ],
+    "Prashasak - Jagadeesh": [
+      "Prashasak - Jagadeesh"
+    ],
+    "Prashasak": [
+      "Prashasak - Jagadeesh"
+    ],
+    "Raghu Sir": [
+      "pr_raghu"
+    ],
+    "Raghu MF": [
+      "pr_raghu"
+    ],
+    "Ram": [
+      "Ramakrishna"
+    ],
+    "Rama Kirshan": [
+      "Ramakrishna"
+    ],
+    "Kiran Sir": [
+      "promoter"
+    ],
+    "#NAME?": [],
+    "?": [],
+    "c": [],
+    "Gowtham Hive": [],
+    "Promoter": [
+      "promoter"
+    ],
+    "Mitwa": [
+      "Mitwa"
+    ],
+    "Raghu": [
+      "pr_raghu"
+    ],
+    "Naveen Smiley": [
+      "pr_naveen"
+    ],
+    "Kiran Smiley": [
+      "promoter"
+    ],
+    "Ganesh Kumar": [
+      "GK - Ganesh Kumar"
+    ],
+    "Rooth": [
+      "MF - Rooth"
+    ],
+    "Jags": [
+      "Prashasak - Jagadeesh"
+    ]
+  },
+  "no_login": [
+    "Nenmu",
+    "Venkat",
+    "Sundari",
+    "Srikanth",
+    "Ramakrishna",
+    "Mahesh",
+    "KK",
+    "Asad"
+  ]
+}

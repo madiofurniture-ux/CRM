@@ -6,7 +6,8 @@ import { downloadPdf } from "@/lib/pdf";
 import api, { formatApiError } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
-import { X, Plus, Trash2, FileText, ScanText, Loader2, PackageCheck, Receipt, Upload, ShieldCheck } from "lucide-react";
+import { X, Plus, Trash2, FileText, ScanText, Loader2, PackageCheck, Receipt, Upload, ShieldCheck, FileSpreadsheet } from "lucide-react";
+import { Link } from "react-router-dom";
 import SortTh from "@/components/SortTh";
 import useTableSort from "@/hooks/useTableSort";
 import ReceiveGoodsDialog from "@/components/purchasing/ReceiveGoodsDialog";
@@ -254,7 +255,13 @@ export default function PurchaseOrders() {
         subtitle={`${filtered.length} orders · ${inrFull(grandTotal)}`}
         onAdd={openNew}
         addLabel="New PO"
-        actions={canDo("inventory", "create") && (
+        actions={(
+          <>
+            <Link to="/purchase-orders/sheets" className="btn-ghost text-sm" data-testid="po-order-sheets"
+              title="Material orders typed like the Excel sheet: S no, Finish, Colour, Material Quantity, PO no">
+              <FileSpreadsheet size={15} /><span className="hidden sm:inline">Order sheets</span>
+            </Link>
+            {canDo("inventory", "create") && (
           <>
             {user?.role === "admin" && (
               <button type="button" onClick={() => setShowImport(true)} className="btn-ghost text-sm" data-testid="po-import-open"
@@ -270,6 +277,8 @@ export default function PurchaseOrders() {
             </button>
             <input ref={fileRef} type="file" accept="application/pdf,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,image/jpeg,image/png,image/webp" className="hidden"
               data-testid="po-read-input" onChange={(e) => { readDocument(e.target.files?.[0]); e.target.value = ""; }} />
+          </>
+            )}
           </>
         )}
       />

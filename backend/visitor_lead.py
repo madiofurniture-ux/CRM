@@ -118,6 +118,8 @@ def lead_fields(visitor: dict, today: str) -> dict:
         "remarks_history": notes,
         "assigned_to": attended,
         "assigned_to_id": _s(visitor.get("attend_person_id")),
+        # Shared credit on the walk-in carries over, the attending person still first (docs/STAFF_NAMES.md).
+        "team_credit": [dict(t) for t in (visitor.get("team_credit") or []) if isinstance(t, dict)],
         "attended_by": attended,
         "value": visitor.get("ticket_value") or 0,
         "customer_id": _s(visitor.get("customer_id")),
@@ -151,6 +153,8 @@ def blank_fills(lead: dict, visitor: dict, today: str = "") -> dict:
         out.update({"reference_type": want["reference_type"], "reference_id": want["reference_id"]})
     if _blank(lead.get("assigned_to")) and _blank(lead.get("assigned_to_id")) and want["assigned_to"]:
         out["assigned_to"], out["assigned_to_id"] = want["assigned_to"], want["assigned_to_id"]
+        if want["team_credit"] and _blank(lead.get("team_credit")):
+            out["team_credit"] = want["team_credit"]
     if _blank(lead.get("remarks_history")) and want["remarks_history"]:
         if _blank(lead.get("remarks")):
             out["remarks_history"] = want["remarks_history"]
