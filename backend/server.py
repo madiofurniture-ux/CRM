@@ -29176,6 +29176,9 @@ async def whatsapp_webhook_receive(request: Request):
                 media = next((v for k, v in msg.items()
                               if k in ("image", "document", "audio", "video", "sticker") and isinstance(v, dict)), None)
                 text = msg.get("text", {}).get("body", "")
+                choice = wam.inbound_choice(msg)
+                if choice and not text:
+                    text = choice["title"]      # a tap on a menu reads as its title, so keyword auto-replies answer it
                 cards = wlc.contact_cards(msg)
                 if cards and not text:
                     text = wlc.cards_text(cards)
@@ -29191,6 +29194,8 @@ async def whatsapp_webhook_receive(request: Request):
                     "media_file_name": _whatsapp_file_name((media or {}).get("filename", "")) if media else "",
                     "wa_message_id": msg.get("id", ""), "status": "received", "created_at": now_iso(),
                 }
+                if choice:
+                    doc["choice_id"] = choice["id"]
                 try:
                     await db.whatsapp_messages.insert_one(dict(doc))
                 except DuplicateKeyError:
@@ -29199,6 +29204,13 @@ async def whatsapp_webhook_receive(request: Request):
                 conv_set = {"last_message_at": doc["created_at"], "last_message_text": summary,
                             "last_inbound_at": doc["created_at"]}
                 ad = wab.ad_source(msg)
+                if not ad and not conversation.get("ad_source") and wam.REF_RE.search(text or ""):
+                    # A chat started from one of the company's click-to-chat links or QR codes: kept like an ad.
+                    link = wam.find_link(text, (await _wa_setting("whatsapp_chat_links", _whatsapp_system_user(tenant_id))).get("links") or [])
+                    if link:
+                        ad = wam.link_source(link)
+                        if link.get("division") and not conversation.get("division"):
+                            conv_set["division"] = link["division"]
                 if ad:
                     # A click-to-WhatsApp ad (or a post's WhatsApp button): kept on the message, and on the
                     # conversation and its walk-in the first time, so the lead made from it says where it came from.
@@ -29404,19 +29416,29 @@ async def send_whatsapp_reply(conv_id: str, payload: WhatsAppReplyCreate, user: 
     templates, so this calls the Cloud API directly rather than notify()."""
     await _require_permission("whatsapp", "create", user)
     conv = await _whatsapp_conversation_or_404(conv_id, user)
+    try:
+        menu = wam.clean_menu(payload.menu)
+    except wam.MenuError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if not payload.text.strip():
         raise HTTPException(status_code=400, detail="Message can't be empty")
     meta: dict = {}
-    status, error = await asyncio.to_thread(notif._send_whatsapp, conv["phone"], payload.text, meta)
+    if menu:
+        status, error = await asyncio.to_thread(notif._post_message, conv["phone"], wam.interactive_body(payload.text, menu), meta)
+    else:
+        status, error = await asyncio.to_thread(notif._send_whatsapp, conv["phone"], payload.text, meta)
+    shown = wam.menu_text(payload.text, menu)
     doc = {"id": new_id(), "phone": conv["phone"], "direction": "outbound", "conversation_id": conv_id,
-          "text": payload.text, "wa_message_id": meta.get("wa_message_id", ""),
+          "text": shown, "wa_message_id": meta.get("wa_message_id", ""),
           "status": "sent" if status == "Sent" else "failed", "created_at": now_iso(), "by_user": user.get("name", "")}
+    if menu:
+        doc["menu"] = menu
     tenancy.stamp(doc, "whatsapp_messages", user)
     if status == "Sent":
         await db.whatsapp_messages.insert_one(dict(doc))
         await db.whatsapp_conversations.update_one(
             tenancy.scope({"id": conv_id}, "whatsapp_conversations", user),
-            {"$set": {"last_message_at": doc["created_at"], "last_message_text": payload.text}})
+            {"$set": {"last_message_at": doc["created_at"], "last_message_text": shown}})
         await _wa_person_replied(conv_id, user, doc["created_at"])
         doc.pop("_id", None)
         return doc
@@ -29675,6 +29697,8 @@ async def _lead_from_whatsapp(conv: dict, name: str, user: dict) -> dict:
     if conv.get("ad_source"):
         lead["ad_source"] = conv["ad_source"]
         lead["remarks"] = wab.ad_label(conv["ad_source"])
+        if conv["ad_source"].get("lead_source"):
+            lead["source"] = conv["ad_source"]["lead_source"]
     await _link("leads", lead, user)
     stamp_fy(lead, "leads")
     tenancy.stamp(lead, "leads", user)
@@ -29719,9 +29743,11 @@ async def _wa_conversation_lead(conv: dict, name: str, user: dict, *, how: str =
             lead = await visitor_to_lead(visitor["id"], user)
             if conv.get("ad_source") and not lead.get("ad_source"):
                 # The walk-in carries its ad as a remark (lead_fields copies it); the lead also keeps the ad itself.
-                await db.leads.update_one(tenancy.scope({"id": lead["id"]}, "leads", user),
-                                          {"$set": {"ad_source": conv["ad_source"]}})
-                lead["ad_source"] = conv["ad_source"]
+                patch = {"ad_source": conv["ad_source"]}
+                if conv["ad_source"].get("lead_source"):
+                    patch["source"] = conv["ad_source"]["lead_source"]      # a click-to-chat link's own lead source
+                await db.leads.update_one(tenancy.scope({"id": lead["id"]}, "leads", user), {"$set": patch})
+                lead.update(patch)
         else:
             lead = await _lead_from_whatsapp(conv, name, user)
         await record_activity("whatsapp_conversation", conv_id, "convert", user,
@@ -30070,6 +30096,7 @@ async def public_quote_pdf(token: str, download: bool = False):
 import wa_business as wab
 import wa_lead_capture as wlc
 import wa_inbox as wib
+import wa_menu as wam
 
 _WA_BROADCAST_RUNS: set = set()          # broadcast ids being sent by this server right now
 _WA_BROADCAST_TASKS: set = set()         # their tasks (kept so they aren't garbage-collected)
@@ -30442,6 +30469,64 @@ async def whatsapp_auto_replies_save(payload: dict, user: dict = Depends(require
     return await whatsapp_auto_replies(user)
 
 
+# ---------- click-to-chat links and QR codes (wa_menu.py; docs/WHATSAPP.md "Chat menus, links and reports") ----------
+
+def _wa_link_view(link: dict) -> dict:
+    return {**link, "url": wam.link_url(link), "first_message": wam.link_text(link)}
+
+
+@api.get("/whatsapp/links")
+async def whatsapp_links(user: dict = Depends(get_current_user)):
+    await _require_permission("whatsapp", "view", user)
+    row = await _wa_setting("whatsapp_chat_links", user)
+    links = row.get("links") or []
+    counts: dict = {}
+    if links:
+        async for c in db.whatsapp_conversations.find(
+                tenancy.scope({"ad_source.source_type": "link"}, "whatsapp_conversations", user),
+                {"_id": 0, "ad_source.source_id": 1, "lead_id": 1}):
+            code = (c.get("ad_source") or {}).get("source_id", "")
+            n = counts.setdefault(code, {"chats": 0, "leads": 0})
+            n["chats"] += 1
+            n["leads"] += 1 if c.get("lead_id") else 0
+    return {"links": [{**_wa_link_view(l), **counts.get(l["code"], {"chats": 0, "leads": 0})} for l in links]}
+
+
+@api.put("/whatsapp/links")
+async def whatsapp_links_save(payload: dict, user: dict = Depends(require_admin)):
+    try:
+        links = wam.clean_links((payload or {}).get("links") or [])
+    except wam.MenuError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await _wa_save_setting("whatsapp_chat_links", {"links": links}, user)
+    await record_activity("whatsapp_chat_links", "settings", "update", user, note=f"{len(links)} click-to-chat links")
+    return await whatsapp_links(user)
+
+
+@api.get("/whatsapp/reports")
+async def whatsapp_reports(days: int = 30, user: dict = Depends(get_current_user)):
+    """Chats, first reply times by person, where chats came from, and broadcasts, over the last `days` days. Totals
+    up everyone's chats, so it needs WhatsApp Inbox with the whole company's records."""
+    await _require_any_permission(("whatsapp",), "view", user, company_wide=True)
+    days = max(1, min(int(days or 30), 180))
+    since = (wab.now_utc() - wab.timedelta(days=days + 1)).isoformat()
+    convs = await db.whatsapp_conversations.find(
+        tenancy.scope({"created_at": {"$gte": since}}, "whatsapp_conversations", user),
+        {"_id": 0, "created_at": 1, "first_response_at": 1, "first_response_by": 1, "assigned_to": 1,
+         "ad_source": 1, "division": 1, "lead_id": 1}).to_list(20000)
+    msgs = await db.whatsapp_messages.find(
+        tenancy.scope({"created_at": {"$gte": since}}, "whatsapp_messages", user),
+        {"_id": 0, "direction": 1, "created_at": 1, "by_user": 1}).to_list(100000)
+    bcs = await db.whatsapp_broadcasts.find(
+        tenancy.scope({"created_at": {"$gte": since}}, "whatsapp_broadcasts", user), {"_id": 0}).to_list(500)
+    for b in bcs:
+        rows = await db.whatsapp_broadcast_recipients.find(
+            tenancy.scope({"broadcast_id": b["id"]}, "whatsapp_broadcast_recipients", user),
+            {"_id": 0, "status": 1}).to_list(wab.MAX_RECIPIENTS + 10)
+        b["stats"] = wab.stats(rows)
+    return wam.report(convs, msgs, bcs, days=days)
+
+
 # ---------- Team inbox (wa_inbox.py; docs/WHATSAPP.md "Team inbox") ----------
 # Settings key whatsapp_routing: {enabled, by_owner, pools {division: [names]}, general [names], reply_within_minutes,
 # turns {pool: last name given a chat}}. Settings key whatsapp_quick_replies: {rows [{id, title, text, division}]}.
@@ -30602,12 +30687,16 @@ async def _wa_after_inbound(tenant_id: str, conv: dict, msg: dict, first_message
             if rule.get("tag") and rule["tag"] not in tags:
                 tags.append(rule["tag"])
             reply = wab.fill_reply(rule.get("reply") or "", values)
-            if reply and notif.whatsapp_connected():
+            menu = rule.get("menu") or {}
+            if (reply or menu) and notif.whatsapp_connected():
                 meta = {}
-                status, _ = await asyncio.to_thread(notif._send_whatsapp, conv["phone"], reply, meta)
+                if menu:
+                    status, _ = await asyncio.to_thread(notif._post_message, conv["phone"], wam.interactive_body(reply, menu), meta)
+                else:
+                    status, _ = await asyncio.to_thread(notif._send_whatsapp, conv["phone"], reply, meta)
                 if status == "Sent":
-                    await _wa_record_outbound(conv["phone"], reply, meta, sys_user, conv_id=conv["id"], by="Auto-reply",
-                                              extra={"auto_rule": rule["id"]})
+                    await _wa_record_outbound(conv["phone"], wam.menu_text(reply, menu), meta, sys_user, conv_id=conv["id"],
+                                              by="Auto-reply", extra={"auto_rule": rule["id"], **({"menu": menu} if menu else {})})
         if tags != list(fresh.get("tags") or []):
             patch["tags"] = wab.clean_tags(tags)
         if patch:

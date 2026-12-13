@@ -374,11 +374,39 @@ customer wrote in the last 24 hours (a person should answer them), or a field co
 `via_flow` and `by_user` "Flow", so they don't clear the "waiting on us" timer. `GET /flows/meta` lists usable
 templates as `wa_templates` for the builder. Campaigns → Follow-ups lists flows that send WhatsApp.
 
+## Chat menus, links and reports
+
+AiSensy-style "interactive" messages, click-to-chat links and reporting (`wa_menu.py`, pure; routes in server.py).
+
+- **Chat menus**: up to 3 reply buttons, or a list of up to 10 choices behind one button (Meta's limits: button
+  title 20 characters, list row 24, row detail 72, list button 20, footer 60). An auto-reply can carry one (`menu`
+  on the rule, checked by `wab.clean_rules` → `wam.clean_menu`), and so can a reply from the Inbox
+  (`POST /whatsapp/conversations/{id}/messages` with `menu`). Like any free-form message it only reaches someone who
+  wrote in the last 24 hours. The thread stores the text with the choices shown as `[Sofas] | [Beds]` and the
+  menu itself on the message (`menu`). The customer's tap (`interactive.button_reply` / `list_reply`, or a template
+  quick-reply `button`) is stored as an inbound message whose `text` is the choice's title, with `choice_id`, so a
+  keyword auto-reply set to that word answers it. This gives a simple menu-driven bot; there is no flow designer.
+- **Click-to-chat links and QR codes** (setting `whatsapp_chat_links`; `GET /whatsapp/links` for anyone with
+  WhatsApp view, `PUT` admin only; Campaigns → Links & QR): each link has a name, a reference (`code`, letters and
+  numbers), the WhatsApp number, a first message, a division and a lead source. Its address is
+  `https://wa.me/<number>?text=<first message> (Ref CODE)`. When a new chat's message ends with an active link's
+  reference, the conversation keeps it in `ad_source` with `source_type` "link" (the same field a click-to-WhatsApp
+  ad uses), takes the link's division if it has none, the walk-in gets the remark "From the click-to-chat link:
+  …", and the lead made from the chat takes the link's lead source. The screen draws each link's QR code (and a
+  print-size PNG) in the browser and gives a copy-paste website button: a fixed green button, plain HTML with no
+  outside script, for the website's pages.
+- **Reports** (`GET /whatsapp/reports?days=7|30|90`, needs WhatsApp view with the whole company's records;
+  Campaigns → Reports): new chats each day, chats answered and not, the typical (median) first reply time overall
+  and per person (from `first_response_at` / `first_response_by`), messages in and out (auto-replies, flows and
+  CRM sends counted apart), where chats came from (link, ad, post or direct) and how many became leads, and
+  broadcast totals with each broadcast's figures.
+
 ## What's not built yet
 
 A per-number token for a second company on its own Meta business account, templates with a picture / document
 heading, a server-built invoice PDF to send in one click, linking a conversation to a quotation, historical `.txt`
-import, the AI-readiness fields, multi-step chatbot flows (auto-replies are single-step), and showing a
+import, the AI-readiness fields, a visual chatbot flow designer (menus plus keyword auto-replies cover simple
+menu bots), and showing a
 conversation's thread inline on the customer/lead 360 pages. `WhatsAppButton`'s click-to-chat path still never
 touches `whatsapp_messages` or a conversation. Ask for the current plan rather than assuming any of it exists.
 
@@ -445,7 +473,7 @@ inbound message.
   bytes were checked to be), `media_size`, `ref_type`/`ref_id` (a sent
   quotation), `wa_message_id`,
   `status` (`received`/`sent`/`delivered`/`read`/`failed`), `created_at`,
-  `by_user` (outbound only).
+  `by_user` (outbound only), `menu` (a sent chat menu), `choice_id` (a customer's tap on one).
 - `whatsapp_numbers`: `id`, `tenant_id`, `phone_number_id`, `display_phone`,
   `label`, `created_at`.
 - `whatsapp_conversations`: `id`, `tenant_id`, `phone` (the thread's own

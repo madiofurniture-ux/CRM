@@ -3017,6 +3017,7 @@ class WhatsAppConversationLink(BaseModel):
 class WhatsAppReplyCreate(BaseModel):
     model_config = ConfigDict(extra="ignore")
     text: str
+    menu: Optional[dict] = None     # reply buttons or a list (wa_menu.clean_menu)
 
 
 class StaffImportRow(BaseModel):
