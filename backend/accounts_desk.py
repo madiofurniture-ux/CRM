@@ -25,18 +25,34 @@ def _bucket(age: int) -> str:
     return AGE_BUCKETS[-1][0]
 
 
+def owed_on_order(sale: dict) -> float:
+    """What a customer still owes on an order: its balance, unless the order was cancelled. One rule for Outstanding,
+    Accounts Desk and anything else that adds up money owed."""
+    if str(sale.get("stage") or "").strip().lower() == "cancelled":
+        return 0.0
+    return max(0.0, lc.money(sale.get("balance")))
+
+
+def owed_on_invoice(inv: dict) -> float:
+    """What is owed on an invoice raised without an order (an order's invoice carries the order's balance, so it is
+    counted on the order). A Draft is not issued yet and a Cancelled one is void: neither is owed."""
+    if inv.get("sale_id") or inv.get("status") in ("Draft", "Cancelled"):
+        return 0.0
+    return max(0.0, lc.money(inv.get("balance")))
+
+
 def receivables(sales: Iterable[dict], invoices: Iterable[dict], today: date, top: int = 6) -> dict:
     """Money owed: order balances, plus invoices not raised against an order (an order's invoice carries the order's
     balance, so it is counted once — the same rule as the Outstanding screen). Aged from the order / invoice date."""
     owed = []
     for s in sales:
-        bal = lc.money(s.get("balance"))
-        if bal > 0 and str(s.get("stage") or "").lower() != "cancelled":
+        bal = owed_on_order(s)
+        if bal > 0:
             owed.append({"kind": "order", "id": s.get("id", ""), "ref": s.get("sale_no", ""), "customer": s.get("customer", ""),
                          "customer_id": s.get("customer_id", ""), "amount": bal, "date": str(s.get("date") or "")[:10]})
     for i in invoices:
-        bal = lc.money(i.get("balance"))
-        if bal > 0 and not i.get("sale_id") and i.get("status") not in ("Draft", "Cancelled"):
+        bal = owed_on_invoice(i)
+        if bal > 0:
             owed.append({"kind": "invoice", "id": i.get("id", ""), "ref": i.get("invoice_no", ""), "customer": i.get("customer", ""),
                          "customer_id": i.get("customer_id", ""), "amount": bal, "date": str(i.get("date") or "")[:10]})
     buckets = {k: 0.0 for k, _, _ in AGE_BUCKETS}

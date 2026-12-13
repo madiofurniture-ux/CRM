@@ -225,3 +225,17 @@ def test_company_pnl_counts_partner_invoices_loaded_without_a_po():
                            start=date(2026, 11, 1), end=date(2026, 11, 30), division="Furniture",
                            material_receipts=receipts)
     assert other["statement"]["vendor_cost"] == 0
+
+
+def test_a_cancelled_order_is_not_revenue():
+    live = {"id": "S1", "sale_no": "SO-1", "date": "2026-08-10", "value": 118000, "tax_total": 18000,
+            "division": "Furniture", "stage": "Confirmed"}
+    dead = {"id": "S2", "sale_no": "SO-2", "date": "2026-08-12", "value": 236000, "tax_total": 36000,
+            "division": "Furniture", "stage": "Cancelled"}
+    out = fl.company_pnl(sales=[live, dead], pos=[], mos=[], entries=[], petty=[], payouts=[], book_project={},
+                         projects={}, start=date(2026, 8, 1), end=date(2026, 8, 31))
+    assert out["statement"]["revenue"] == 100000
+    deal = fl.deal_lineage(visitor=None, lead=None, quotes=[], sales=[dead],
+                           project={"id": "P", "value": 236000, "tax_total": 36000}, pos=[], mos=[], entries=[],
+                           petty=[], requests=[], payments=[], payouts=[])
+    assert deal["pnl"]["revenue"] == 0 and deal["pnl"]["revenue_basis"] == "order cancelled"

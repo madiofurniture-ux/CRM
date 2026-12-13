@@ -221,6 +221,16 @@ Source: issued invoices (Sent or Paid) with a balance, from the CRM and from Tal
 date. Buckets: not yet due, 1–30, 31–60, 61–90, over 90 days. Sums are made in whole paise and returned as exact text, so the
 buckets add up to the total. Shown on the Outstanding page; reconciles with its "Invoice Outstanding" figure.
 
+## Money rules that keep the books honest
+- A Draft invoice stays a Draft however much is received against it or its order. Issuing it (Sent) is a deliberate step,
+  and only then does it read Paid once the balance is nil (`lc.invoice_payment_state`).
+- Money in can't be recorded against a cancelled order or a Cancelled invoice (409). A refund still can.
+- What is owed has one rule (`accounts_desk.owed_on_order` / `owed_on_invoice`), shared by Outstanding, Receivables and the
+  Accounts desk: a cancelled order owes nothing; a Draft, a Cancelled or a sale-linked invoice is not counted on its own.
+- A cancelled order is no revenue in the Deal P&L or the Company P&L (`finance_lineage.sale_cancelled`).
+- Receipt numbers PY-YYMM-NNN are claimed once (`_claim_series_no`), so two receipts saved together never share a number.
+- A receipt takes its division from its order (or its invoice's order), whatever the form sends.
+
 ## Recording a payment twice
 `POST /payments` accepts `request_id` (one per "Record payment" attempt, kept across retries). The same id again returns the
 saved payment instead of recording a second one. Without an id the old behaviour stands. The id is per company.
