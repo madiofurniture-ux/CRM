@@ -11,6 +11,7 @@ import { Link } from "react-router-dom";
 import SortTh from "@/components/SortTh";
 import useTableSort from "@/hooks/useTableSort";
 import ReceiveGoodsDialog from "@/components/purchasing/ReceiveGoodsDialog";
+import PoPaymentsPanel from "@/components/purchasing/PoPaymentsPanel";
 import PoInvoiceDialog from "@/components/purchasing/PoInvoiceDialog";
 import PoImportDialog from "@/components/purchasing/PoImportDialog";
 import ApprovalBar from "@/components/ApprovalBar";
@@ -70,7 +71,7 @@ export default function PurchaseOrders() {
   const [vendors, setVendors] = useState([]);
   const [projects, setProjects] = useState([]);
   const [sales, setSales] = useState([]);
-  const [payInfo, setPayInfo] = useState(null);
+  const [money, setMoney] = useState({ money: false, rows: {} });   // paid / balance / received per PO
   const [fStatus, setFStatus] = useState("All");
   const [search, setSearch] = useState("");
   const [show, setShow] = useState(false);
@@ -94,7 +95,10 @@ export default function PurchaseOrders() {
   };
   const [form, setForm] = useState(empty);
 
-  const load = () => api.get("/purchase-orders").then(({ data }) => setRows(data)).catch(() => setRows([]));
+  const load = () => {
+    api.get("/purchase-orders/money", { skipCache: true }).then(({ data }) => setMoney(data)).catch(() => setMoney({ money: false, rows: {} }));
+    return api.get("/purchase-orders").then(({ data }) => setRows(data)).catch(() => setRows([]));
+  };
   useEffect(() => {
     load();
     api.get("/vendors").then(({ data }) => setVendors(data)).catch(() => setVendors([]));
@@ -170,9 +174,6 @@ export default function PurchaseOrders() {
     });
     setEditingId(po.id);
     setReadNote(null);
-    setPayInfo(null);
-    // Paid / balance from the wallet entries that name this PO (needs cashbook access).
-    api.get(`/purchase-orders/${po.id}/payments`, { skipCache: true }).then(({ data }) => setPayInfo(data)).catch(() => setPayInfo(null));
     setShow(true);
   };
 
@@ -311,6 +312,9 @@ export default function PurchaseOrders() {
                   <SortTh sorter={sorter} k="subtotal" right className="text-right font-semibold px-4 py-2.5">Subtotal</SortTh>
                   <SortTh sorter={sorter} k="tax_total" right className="text-right font-semibold px-4 py-2.5">GST</SortTh>
                   <SortTh sorter={sorter} k="grand_total" right className="text-right font-semibold px-4 py-2.5">Total</SortTh>
+                  {money.money && <th className="text-right font-semibold px-4 py-2.5">Paid</th>}
+                  {money.money && <th className="text-right font-semibold px-4 py-2.5">Balance</th>}
+                  <th className="text-left font-semibold px-4 py-2.5">Received</th>
                   <SortTh sorter={sorter} k="status" className="text-left font-semibold px-4 py-2.5">Status</SortTh>
                   <th className="w-12"></th>
                 </tr>
@@ -329,6 +333,20 @@ export default function PurchaseOrders() {
                     <td className="px-4 py-3 text-right font-mono">{inrFull(po.subtotal)}</td>
                     <td className="px-4 py-3 text-right font-mono text-[var(--ink-2)]">{inrFull(po.tax_total)}</td>
                     <td className="px-4 py-3 text-right font-mono font-semibold">{inrFull(po.grand_total)}</td>
+                    {money.money && (
+                      <td className="px-4 py-3 text-right font-mono text-[var(--ink-2)]" data-testid={`po-paid-${po.id}`}>
+                        {money.rows[po.id]?.value ? inrFull(money.rows[po.id].paid) : "—"}
+                      </td>
+                    )}
+                    {money.money && (
+                      <td className={`px-4 py-3 text-right font-mono ${money.rows[po.id]?.balance > 0.5 ? "text-[var(--danger)]" : "text-[var(--ink-3)]"}`}
+                          data-testid={`po-balance-${po.id}`}>
+                        {money.rows[po.id]?.value ? inrFull(money.rows[po.id].balance) : "—"}
+                      </td>
+                    )}
+                    <td className="px-4 py-3 text-xs text-[var(--ink-2)]" data-testid={`po-received-${po.id}`}>
+                      {["Issued", "Received"].includes(po.status) ? `${Math.round(money.rows[po.id]?.received_pct || 0)}%` : "—"}
+                    </td>
                     <td className="px-4 py-3">
                       <StageBadge stage={po.status} />
                       {po.approval === "pending" && (
@@ -355,7 +373,7 @@ export default function PurchaseOrders() {
                   </tr>
                 ))}
                 {filtered.length === 0 && (
-                  <tr><td colSpan={9} className="text-center py-12 text-[var(--ink-3)]">No purchase orders yet</td></tr>
+                  <tr><td colSpan={money.money ? 12 : 10} className="text-center py-12 text-[var(--ink-3)]">No purchase orders yet</td></tr>
                 )}
               </tbody>
             </table>
@@ -482,13 +500,9 @@ export default function PurchaseOrders() {
                     Linking feeds this order's cost into the project's P&amp;L once it leaves Draft.
                   </div>
                 </div>
-                {editingId && payInfo && (
-                  <div className="col-span-2 text-xs bg-[var(--surface-2)] rounded-lg px-3 py-2 flex flex-wrap gap-x-6 gap-y-1" data-testid="po-paid-summary">
-                    <span>Value <b className="font-mono">{inrFull(payInfo.value)}</b></span>
-                    <span>Paid <b className="font-mono">{inrFull(payInfo.paid)}</b></span>
-                    {payInfo.pending > 0 && <span>Awaiting approval <b className="font-mono">{inrFull(payInfo.pending)}</b></span>}
-                    <span>Balance <b className="font-mono text-[var(--danger)]">{inrFull(payInfo.balance)}</b></span>
-                  </div>
+                {editingId && canDo("cashbook", "view") && (
+                  // Value, paid, balance and every payment against this PO; Record payment (docs/PO_PAYMENTS.md).
+                  <PoPaymentsPanel key={editingId} poId={editingId} onChanged={load} />
                 )}
                 <div>
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Against sales order</label>
