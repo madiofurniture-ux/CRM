@@ -4,7 +4,7 @@ import api from "@/lib/api";
 
 // One fetch of the team list per page load, shared by every picker on screen.
 let _staff = null;
-const loadStaff = () => {
+export const loadStaff = () => {
   if (!_staff) {
     _staff = api.get("/users/directory").then(({ data }) => (Array.isArray(data) ? data : [])).catch(() => {
       _staff = null;

@@ -394,6 +394,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Sales dashboard (`docs/SALES_DASHBOARD.md`): `pages/SalesDashboard.jsx` (Home's Sales figures tab, `/sales-dashboard`) (`GET /dashboard/sales?period=&who=`,
   `sales_dashboard.build`): walk-ins / leads / quotations / follow-ups / sales vs the period before, funnel, trend; `who` me / team,
   all or one person for admins and all-records Roles. Company view at `/overview`.
+- Staff names on records (`docs/STAFF_NAMES.md`, `staff_names.py`): walk-ins / leads / quotations / orders keep one owner per record (a staff
+  account, Salesforce OwnerId) plus optional `team_credit` [{id, name, pct}] (Salesforce splits / Dynamics sales team; owner included, ≤3, adds to 100),
+  set with `components/TeamCredit.jsx` and checked on save (`staff_names.shape_owner`, called from `_stamp_owner_id`). Settings `staff_names`:
+  confirmed old spellings (`aliases`) and `strict` (new names must be staff). The scorecard groups by account and splits money by share.
+  `tools/staff_names_migrate.py` applies an owner-confirmed mapping (dry run by default, `--undo RUN_ID`); never run without the owner's yes.
 - Sales dashboards (`docs/SALES_DASHBOARDS.md`, `/dashboards`, `pages/SalesDashboards.jsx`): Lightning donut components for leads / walk-ins /
   quotations by division, person handling and status (walk-ins also visitor type); filters date / division / status / person, count or value;
   a slice opens its records (`GET /dashboard/charts[/records]`, `dashboard_charts.py`), within the Role.

@@ -8,6 +8,7 @@ import Topbar from "@/components/Topbar";
 import SectionTabs from "@/components/SectionTabs";
 import StageBadge from "@/components/StageBadge";
 import SearchSelect from "@/components/SearchSelect";
+import TeamCredit from "@/components/TeamCredit";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
 import CustomerResolver from "@/components/CustomerResolver";
 import CustomFieldInput from "@/components/CustomFieldInput";
@@ -1177,6 +1178,8 @@ export default function Leads() {
                 {!form.assigned_to_id && form.assigned_to && (
                   <div className="text-[11px] text-[var(--color-text-muted)] mt-1">Currently: {form.assigned_to} (unlinked — pick from the list to link)</div>
                 )}
+                <TeamCredit ownerName={form.assigned_to} value={form.team_credit}
+                            onChange={(team_credit) => setForm((f) => ({ ...f, team_credit }))} testId="lf-team" />
               </div>
               <StarRating label="Confidence" testId="lead-confidence" value={form.confidence_level}
                 onChange={(pct) => setForm({ ...form, confidence_level: pct })} />
