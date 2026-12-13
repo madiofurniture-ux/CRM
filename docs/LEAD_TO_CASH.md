@@ -42,6 +42,29 @@ Why: Salesforce leaves the opportunity open when a quote is approved (Closed Won
 from the quote on purpose); Dynamics 365 keeps an approved quote Active until someone presses Win Quote, and
 Create Order is a separate step. Both treat "won" as a deliberate act, never a side effect of approval or saving.
 
+## Reopening a quotation
+
+An order made by mistake (the wrong quotation converted, or the customer had not confirmed) can be undone with
+**Reopen quotation** on the quotation's page. Administrators and anyone with the "Convert quotations to sales" access
+can use it, because whoever may make an order may take it back.
+
+What happens:
+- The order, the project made with it, the project's wallet, its earned (not yet approved) incentives and the tasks
+  made for the order and project go to the recycle bin. Stock held for the order is let go.
+- The quotation goes back to **Negotiation** with its own lines and prices, editable again. Changes made later on the
+  order (Amend order) are not carried back. The lead goes back to Negotiation if it has no other order.
+- Convert to Sale then makes a fresh order when the customer confirms.
+
+It is refused, with the reason, once anything real hangs off the order: money received, a payment, an invoice, a
+purchase order or vendor order, a delivery challan, installed items, a project that existed before the order, other
+quotations on the project, spends or wallet entries on the project, or an incentive already approved or paid. Those
+orders are changed with Amend order, or cancelled if the deal is off.
+
+How the big CRMs do it: Dynamics 365 Sales has **Reopen Opportunity** on a won opportunity and lets you revise its
+quote once the order is cancelled; Salesforce lets you move a Closed Won opportunity back to an open stage, while orders
+already activated stay as they are. MADIO follows the same idea and adds the guard: only an order with nothing
+recorded against it can be undone.
+
 ## Locked once it is an order
 
 A quotation that became a sales order is the record of what was sold:
