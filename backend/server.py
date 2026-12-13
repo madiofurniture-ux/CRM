@@ -8864,11 +8864,14 @@ def _render_po_pdf(po: dict, tenant: dict, logo=None) -> bytes:
     ]))
     story += [meta_table, Spacer(1, 5 * mm)]
 
+    import textwrap as _textwrap       # long descriptions (an order sheet's materials) wrap inside their column
     rows = [["#", "Description", "HSN/SAC", "Qty", "Rate", "Disc%", "GST%", "Amount"]]
     for i, line in enumerate(po.get("line_items") or [], start=1):
         rows.append([
-            str(i), line.get("description", "") or line.get("sku", ""), line.get("hsn", "") or "—",
-            f"{lc.money(line.get('qty')):g}", f"{lc.money(line.get('rate')):,.2f}",
+            str(i), "\n".join(_textwrap.wrap(line.get("description", "") or line.get("sku", ""), 46)) or "",
+            line.get("hsn", "") or "—",
+            f"{lc.money(line.get('qty')):g}" + (f" {line['unit']}" if line.get("unit") else ""),
+            f"{lc.money(line.get('rate')):,.2f}",
             f"{lc.money(line.get('discount_pct')):g}", f"{lc.money(line.get('tax_pct')):g}",
             f"{lc.po_line_amount(line):,.2f}",
         ])
@@ -8987,6 +8990,7 @@ async def _sheet_sync(sheet: dict, rows: list, user: dict) -> list:
             lines, problem = osheet.merge_lines(po.get("line_items") or [], sid, group)
             if problem:
                 raise HTTPException(status_code=409, detail=f"PO {po.get('po_no')} can't take the sheet's rows: {problem}.")
+            _sheet_signoff_check(po, lines)
             plan.append(("update", po, lines, group))
             touched.add(po["id"])
         else:
@@ -9007,9 +9011,11 @@ async def _sheet_sync(sheet: dict, rows: list, user: dict) -> list:
         lines, problem = osheet.merge_lines(po.get("line_items") or [], sid, [])
         if problem:
             raise HTTPException(status_code=409, detail=f"PO {po.get('po_no')}'s rows can't come off the sheet: {problem}.")
+        _sheet_signoff_check(po, lines)
         plan.append(("strip", po, lines, []))
 
     token = _FROM_ORDER_SHEET.set(sid)
+    made, changed = [], []                 # what this save wrote, so a refusal part-way leaves the POs as they were
     try:
         for kind, target, lines, group in plan:
             if kind == "create":
@@ -9018,6 +9024,7 @@ async def _sheet_sync(sheet: dict, rows: list, user: dict) -> list:
                     status="Draft", po_no=target, line_items=lines, order_sheet_id=sid,
                     remarks=f"Raised from order sheet {sheet.get('sheet_no', '')}")
                 saved = await _PO_CRUD["create"](body, user=user)
+                made.append(saved["id"])
                 await record_activity("purchase_order", saved["id"], "create", user, after={"po_no": saved.get("po_no")},
                                       note=f"Raised from order sheet {sheet.get('sheet_no', '')}")
             else:
@@ -9026,6 +9033,7 @@ async def _sheet_sync(sheet: dict, rows: list, user: dict) -> list:
                     patch.update(status="Cancelled", remarks=(
                         f"{target.get('remarks') or ''} Cancelled: its rows were taken off order sheet "
                         f"{sheet.get('sheet_no', '')}.").strip())
+                changed.append(target)
                 saved = await _PO_CRUD["update"](target["id"], patch, user=user)
                 await record_activity("purchase_order", target["id"], "update", user,
                                       before={"lines": len(target.get("line_items") or [])},
@@ -9033,9 +9041,40 @@ async def _sheet_sync(sheet: dict, rows: list, user: dict) -> list:
                                       note=f"Rows from order sheet {sheet.get('sheet_no', '')}")
             for r in group:
                 r["po_id"], r["po_no"] = saved["id"], saved.get("po_no") or r.get("po_no") or ""
+    except Exception:
+        await _sheet_undo(made, changed, user)
+        raise
     finally:
         _FROM_ORDER_SHEET.reset(token)
     return rows
+
+
+_SHEET_RESTORE = ("line_items", "received_qty", "status", "remarks", "subtotal", "tax_total", "grand_total", "cash_part",
+                  "landing_total", "payable_total", "extra_total", "stock_cost_total", "approval", "approved_by",
+                  "approved_at", "updated_at")
+
+
+async def _sheet_undo(made: list, changed: list, user: dict) -> None:
+    """A save refused part-way: POs it raised are removed (they were made a moment ago in this save) and POs it changed
+    get back what they had."""
+    for po_id in made:
+        await db.purchase_orders.delete_one(tenancy.scope({"id": po_id}, "purchase_orders", user))
+    for po in changed:
+        await db.purchase_orders.update_one(tenancy.scope({"id": po["id"]}, "purchase_orders", user),
+                                            {"$set": {k: po[k] for k in _SHEET_RESTORE if k in po}})
+
+
+def _sheet_signoff_check(po: dict, lines: list) -> None:
+    """An Issued PO above the sign-off limit can't change total without being signed off again (normalize_purchase_order
+    refuses it), so the sheet says so before it writes anything."""
+    if (po.get("status") or "Draft") != "Issued":
+        return
+    totals = lc.po_totals(lines)
+    payable = round(totals["grand_total"] + lc.po_cash_part(totals["subtotal"], po.get("billing_pct") or 100), 2)
+    if lc.po_needs_approval(payable) and abs(payable - lc.po_payable(po)) >= 0.005:
+        raise HTTPException(status_code=409, detail=(
+            f"PO {po.get('po_no')} is issued and above the sign-off limit, so its total can't change from the sheet. "
+            f"Set it back to Draft first, or leave PO no blank for a new PO."))
 
 
 async def _sheet_body(body: dict, existing: dict | None, user: dict) -> dict:
@@ -9109,21 +9148,28 @@ async def order_sheet_update(sheet_id: str, body: dict, user: dict = Depends(get
     """Save the sheet. `updated_at` from when the screen opened it, when sent, guards against two people saving over
     each other (409: open it again)."""
     sheet, owned = await _sheet_or_404(sheet_id, user, "edit")
-    seen = str(body.get("updated_at") or "")
-    if seen and seen != str(sheet.get("updated_at") or ""):
-        raise HTTPException(status_code=409, detail=(
-            f"{sheet.get('updated_by') or 'Someone'} saved this sheet after you opened it. Open it again to see their changes."))
+    seen = str(body.get("updated_at") or "") or str(sheet.get("updated_at") or "")
+    busy = 409, (f"{sheet.get('updated_by') or 'Someone'} saved this sheet after you opened it. "
+                 f"Open it again to see their changes.")
+    if seen != str(sheet.get("updated_at") or ""):
+        raise HTTPException(status_code=busy[0], detail=busy[1])
     fields = await _sheet_body(body, sheet, user)
     merged = {**sheet, **fields}
+    # Claim this version before any PO is touched, so two saves at the same moment can't both write POs.
+    stamp = now_iso()
+    claim = await db.order_sheets.update_one(
+        tenancy.scope({"id": sheet_id, "updated_at": sheet.get("updated_at")}, "order_sheets", user), {"$set": {"updated_at": stamp}})
+    if not claim.matched_count:
+        raise HTTPException(status_code=busy[0], detail=busy[1])
     if "rows" in body:
-        before = {r["id"]: r for r in sheet.get("rows") or [] if r.get("id")}
-        rows = osheet.clean_rows(body.get("rows"))
-        for r in rows:                     # a row keeps the PO it is on unless its PO no was changed
-            old = before.get(r["id"])
-            if old and old.get("po_id") and not r.get("po_no"):
-                r["po_no"] = old.get("po_no") or ""
-        fields["rows"] = await _sheet_sync(merged, rows, user)
-    fields.update(updated_at=now_iso(), updated_by=user.get("name", ""))
+        # A row whose PO no was cleared goes on a new PO, as a blank PO no always does.
+        try:
+            fields["rows"] = await _sheet_sync(merged, osheet.clean_rows(body.get("rows")), user)
+        except Exception:
+            await db.order_sheets.update_one(tenancy.scope({"id": sheet_id, "updated_at": stamp}, "order_sheets", user),
+                                             {"$set": {"updated_at": sheet.get("updated_at")}})
+            raise
+    fields.update(updated_at=stamp, updated_by=user.get("name", ""))
     await db.order_sheets.update_one(owned, {"$set": fields})
     out = await db.order_sheets.find_one(owned, {"_id": 0})
     await record_activity("order_sheet", sheet_id, "update", user, before=osheet.summary(sheet),

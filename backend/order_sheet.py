@@ -133,10 +133,13 @@ def po_groups(rows: list) -> list:
 
 
 def line_description(row: dict) -> str:
-    """What the PO line (and its PDF, goods receipt and stock item) calls the row: the finish, with the colour."""
+    """What the PO line (and its PDF, goods receipt and stock item) calls the row: the finish, with the colour, then the
+    materials as typed ("Pearl polo (Same as Pannel): Pearl polo 4 kg; ABC 2 kg"), so the vendor reads the whole row."""
     finish = " / ".join(_lines(row.get("finish"), 160)) or "Material"
     colour = " / ".join(_lines(row.get("colour"), 120))
-    return f"{finish} ({colour})" if colour else finish
+    head = f"{finish} ({colour})" if colour else finish
+    mats = "; ".join(material_line(m) for m in row.get("materials") or [])
+    return f"{head}: {mats}" if mats else head
 
 
 def line_qty(materials: list) -> tuple:

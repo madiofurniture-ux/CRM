@@ -51,6 +51,7 @@ def test_a_sheet_row_becomes_a_po_line_with_the_finish_colour_and_summed_quantit
     assert line["sheet_id"] == "s1" and line["sheet_row_id"] == row["id"]
     assert line["qty"] == 6 and line["unit"] == "kg"
     assert "Cimento BD" in line["description"] and "Same as Pannel" in line["description"]
+    assert line["description"].endswith(": Cimento 4kg; ABC 2kg")      # the vendor reads every material on the PO
     mixed = osheet.clean_rows([{"finish": "Silcol", "materials_text": "80sft\nABC 2kg"}])[0]
     assert osheet.sheet_line(mixed, "s1")["qty"] == 1          # mixed units: one lot, details in the materials
 
@@ -219,4 +220,18 @@ def test_the_sheet_downloads_as_excel(db):
         sheet = await _route("/order-sheets", "POST")({"vendor_id": "v1", "rows": ROWS}, user=ADMIN)
         res = await _route("/order-sheets/{sheet_id}/xlsx", "GET")(sheet["id"], user=ADMIN)
         assert res.body[:2] == b"PK" and "spreadsheetml" in res.media_type
+    run(go())
+
+
+@needs_server
+def test_clearing_a_rows_po_number_moves_it_to_a_new_po(db):
+    async def go():
+        sheet = await _route("/order-sheets", "POST")({"vendor_id": "v1", "rows": ROWS}, user=ADMIN)
+        first = sheet["rows"][0]["po_id"]
+        rows = [{**r} for r in sheet["rows"]]
+        rows[1]["po_no"] = ""
+        out = await _route("/order-sheets/{sheet_id}", "PUT")(sheet["id"], {"rows": rows}, user=ADMIN)
+        assert out["rows"][0]["po_id"] == first and out["rows"][1]["po_id"] != first
+        po = await db.purchase_orders.find_one({"id": first}, {"_id": 0})
+        assert len(po["line_items"]) == 1
     run(go())
