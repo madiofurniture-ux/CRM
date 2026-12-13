@@ -12,7 +12,10 @@ import { useTenantConfig } from "@/context/TenantConfigContext";
 import useWorkflow from "@/hooks/useWorkflow";
 import usePicklists from "@/hooks/usePicklists";
 import { toast } from "sonner";
-import { Megaphone, RefreshCw, Plus, Trash2, Ban, Repeat, Bot, FileText, UserX, UserPlus, Users, Route as RouteIcon, ShieldCheck } from "lucide-react";
+import { Megaphone, RefreshCw, Plus, Trash2, Ban, Repeat, Bot, FileText, UserX, UserPlus, Users, Route as RouteIcon, ShieldCheck, QrCode, BarChart3 } from "lucide-react";
+import WhatsAppMenuEditor from "@/components/WhatsAppMenuEditor";
+import WhatsAppLinks from "@/components/WhatsAppLinks";
+import WhatsAppReports from "@/components/WhatsAppReports";
 
 // WhatsApp campaigns (docs/WHATSAPP.md "Templates, broadcasts and auto-replies"): Meta-approved template messages,
 // broadcasts to a list of leads / customers / chats with delivery and read figures, auto-replies, and the opt-out list.
@@ -25,6 +28,8 @@ const TABS = [
   { id: "team", label: "Team inbox", icon: Users },
   { id: "journeys", label: "Follow-ups", icon: RouteIcon },
   { id: "optouts", label: "Consent", icon: ShieldCheck },
+  { id: "links", label: "Links & QR", icon: QrCode },
+  { id: "reports", label: "Reports", icon: BarChart3 },
 ];
 
 const err = (e, fallback) => formatApiError(e?.response?.data?.detail) || fallback;
@@ -84,7 +89,7 @@ export default function WhatsAppCampaigns() {
 
   return (
     <>
-      <Topbar title="WhatsApp Campaigns" subtitle="Approved templates, broadcasts, auto-replies and opt-outs" />
+      <Topbar title="WhatsApp Campaigns" subtitle="Templates, broadcasts, auto-replies, chat links and reports" />
       <SectionTabs group="whatsapp" />
       <div className="p-4 sm:p-6 space-y-4" data-testid="wa-campaigns-page">
         {tplData && !tplData.connected && (
@@ -108,6 +113,8 @@ export default function WhatsAppCampaigns() {
         {tab === "team" && <TeamInbox isAdmin={isAdmin} />}
         {tab === "journeys" && <Journeys isAdmin={isAdmin} />}
         {tab === "optouts" && <><Consent canEdit={canEdit} isAdmin={isAdmin} /><OptOuts canEdit={canEdit} /></>}
+        {tab === "links" && <WhatsAppLinks isAdmin={isAdmin} />}
+        {tab === "reports" && <WhatsAppReports />}
       </div>
     </>
   );
@@ -588,6 +595,7 @@ function AutoReplies({ isAdmin }) {
             </div>
           )}
           <textarea rows={3} disabled={ro} className={`${input} py-2`} aria-label="Reply" value={r.reply} onChange={(e) => setRule(i, { reply: e.target.value })} />
+          <WhatsAppMenuEditor value={r.menu} disabled={ro} onChange={(m) => setRule(i, { menu: m })} />
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
             <div><span className={label}>Give the chat to</span>{ro ? <div className="text-sm">{r.assign_to || "—"}</div> : <StaffPicker value={r.assign_to} onChange={(v) => setRule(i, { assign_to: v })} placeholder="Nobody" />}</div>
             <div><label className={label} htmlFor={`ar-tag-${i}`}>Tag the chat</label><input id={`ar-tag-${i}`} disabled={ro} className={input} value={r.tag || ""} onChange={(e) => setRule(i, { tag: e.target.value })} /></div>

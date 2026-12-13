@@ -14,8 +14,9 @@ import { toast } from "sonner";
 import { displayPhone, matchesSearch } from "@/lib/phone";
 import {
   Send, Link2, Unlink, Search, X, ExternalLink, ChevronLeft, UserPlus, ListTodo, Paperclip, FileText, Mic, Download,
-  MessageSquareText, Clock, BellOff, Bell, Tag, Megaphone, Zap, Hourglass,
+  MessageSquareText, Clock, BellOff, Bell, Tag, Megaphone, Zap, Hourglass, ListChecks,
 } from "lucide-react";
+import WhatsAppMenuEditor from "@/components/WhatsAppMenuEditor";
 
 const POLL_MS = 15000;
 // What the server accepts for a file sent from here (see WHATSAPP_SEND_TYPES in server.py).
@@ -73,6 +74,7 @@ export default function WhatsAppInbox() {
   const [activeId, setActiveId] = useState(null);
   const [detail, setDetail] = useState(null); // { conversation, messages }
   const [text, setText] = useState("");
+  const [menu, setMenu] = useState(null);     // null = no menu; {} or a menu = the menu editor is open
   const [sending, setSending] = useState(false);
   const [panel, setPanel] = useState(null); // null | "link" | "lead" | "task" | "quote" | "template"
   const [attachment, setAttachment] = useState(null); // a File picked to send with the next reply
@@ -128,7 +130,7 @@ export default function WhatsAppInbox() {
   const assignees = useMemo(() => [...new Set(rows.map((r) => r.assigned_to).filter(Boolean))].sort(), [rows]);
   const tagsSeen = useMemo(() => [...new Set([...rows.flatMap((r) => r.tags || []), fTag].filter(Boolean))].sort(), [rows, fTag]);
 
-  const openConversation = (id) => { setActiveId(id); setPanel(null); setAttachment(null); setText(""); setQuick(null); };
+  const openConversation = (id) => { setActiveId(id); setPanel(null); setAttachment(null); setText(""); setQuick(null); setMenu(null); };
   const toggleQuick = async () => {
     if (quick) { setQuick(null); return; }
     try {
@@ -167,6 +169,7 @@ export default function WhatsAppInbox() {
     if (!file) return;
     if (file.size > MAX_SEND_BYTES) { toast.error("That file is over 20 MB. Send a smaller one."); return; }
     setAttachment(file);
+    setMenu(null);                       // a file goes without a menu; don't keep a hidden one for the next text
   };
 
   const send = async () => {
@@ -181,9 +184,12 @@ export default function WhatsAppInbox() {
         const { data: msg } = await api.post(`/whatsapp/conversations/${activeId}/media`, form);
         addSent(msg, `📎 ${msg.media_file_name}`);
         setAttachment(null);
+        setMenu(null);
       } else {
-        const { data: msg } = await api.post(`/whatsapp/conversations/${activeId}/messages`, { text: body });
-        addSent(msg, body);
+        const withMenu = menu && menu.kind ? menu : null;
+        const { data: msg } = await api.post(`/whatsapp/conversations/${activeId}/messages`, withMenu ? { text: body, menu: withMenu } : { text: body });
+        addSent(msg, msg.text || body);
+        setMenu(null);
       }
       setText("");
     } catch (e) {
@@ -461,6 +467,11 @@ export default function WhatsAppInbox() {
                           aria-label="Remove the file" data-testid="whatsapp-attachment-remove"><X size={12} /></button>
                       </div>
                     )}
+                    {menu && !attachment && (
+                      <div className="mb-2 rounded-md border border-[var(--border)] bg-white p-2" data-testid="whatsapp-menu">
+                        <WhatsAppMenuEditor value={menu} onChange={setMenu} compact />
+                      </div>
+                    )}
                     {quick && (
                       <div className="mb-2 max-h-48 overflow-y-auto rounded-md border border-[var(--border)] bg-white" data-testid="whatsapp-quick-list">
                         {quick.length === 0 && (
@@ -482,6 +493,11 @@ export default function WhatsAppInbox() {
                         className={`px-2.5 rounded-lg border border-[var(--border)] text-[var(--ink-2)] hover:bg-[var(--surface-2)] disabled:opacity-60 ${quick ? "bg-[var(--surface-2)]" : ""}`}
                         aria-label="Saved replies" title="Saved replies" data-testid="whatsapp-quick">
                         <Zap size={15} />
+                      </button>
+                      <button type="button" onClick={() => setMenu(menu ? null : { kind: "buttons", buttons: [{ title: "" }], footer: "" })} disabled={sending || !!attachment}
+                        className={`px-2.5 rounded-lg border border-[var(--border)] text-[var(--ink-2)] hover:bg-[var(--surface-2)] disabled:opacity-60 ${menu ? "bg-[var(--surface-2)]" : ""}`}
+                        aria-label="Add buttons or a list" title="Add buttons or a list the customer can tap" data-testid="whatsapp-menu-toggle">
+                        <ListChecks size={15} />
                       </button>
                       <input ref={fileRef} type="file" accept={SEND_ACCEPT} onChange={pickFile} className="hidden" data-testid="whatsapp-file-input" />
                       <button onClick={() => fileRef.current?.click()} disabled={sending}
