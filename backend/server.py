@@ -79,6 +79,7 @@ import validators as schema_rules
 import po_store
 import dashboard_charts as dash_charts
 import dashboard_scorecard as dash_score
+import staff_names
 import tenant_cache
 import po_reader
 import material_stock
@@ -1598,9 +1599,41 @@ async def _company_people(user: dict) -> list:
     return await db.users.find({"tenant_id": tid}, {"_id": 0, "id": 1, "name": 1}).to_list(2000)
 
 
+async def _staff_names_settings(user: dict) -> dict:
+    """The company's staff-name settings (docs/STAFF_NAMES.md): `aliases` {old spelling: [user id, ...]} confirmed by
+    the owner and saved by tools/staff_names_migrate.py, and `strict` (a new name must be a staff account)."""
+    doc = await db.settings.find_one(tenancy.scope({"key": "staff_names"}, "settings", user), {"_id": 0}) or {}
+    aliases = doc.get("aliases") if isinstance(doc.get("aliases"), dict) else {}
+    return {"aliases": aliases, "strict": bool(doc.get("strict"))}
+
+
+async def _staff_book(user: dict) -> "staff_names.Staff":
+    """The company's people and confirmed old spellings, for reading and saving who handles a record."""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    people = await db.users.find({"tenant_id": tid}, {"_id": 0, "id": 1, "name": 1, "username": 1, "active": 1,
+                                                      "shared_login": 1}).to_list(2000)
+    return staff_names.Staff(people, (await _staff_names_settings(user))["aliases"])
+
+
+async def _shape_staff_owner(collection: str, doc: dict, user: dict, existing: dict | None = None) -> None:
+    """Old spellings, joint entries and shared credit on walk-ins, leads, quotations and orders
+    (staff_names.shape_owner); a bad shared-credit list or, with strict names on, an unknown name is refused."""
+    if collection not in staff_names.OWNER_FIELDS:
+        return
+    name_f = staff_names.OWNER_FIELDS[collection][0]
+    if name_f not in doc and "team_credit" not in doc:
+        return
+    cfg = await _staff_names_settings(user)
+    try:
+        staff_names.shape_owner(collection, doc, existing, await _staff_book(user), strict=cfg["strict"])
+    except (staff_names.OwnerError, staff_names.TeamError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 async def _stamp_owner_id(collection: str, doc: dict, user: dict, existing: dict | None = None) -> None:
     """The owner's account id beside the owner's name (record_owners.py, docs/DATA_MODEL_FIXES.md "Owners are
     accounts"). Server-owned: worked out from the name being saved."""
+    await _shape_staff_owner(collection, doc, user, existing)
     if collection in record_owners.OWNER_FIELDS:
         name_f, id_f = record_owners.OWNER_FIELDS[collection]
         if name_f in doc or existing is None or id_f in doc:
@@ -34791,22 +34824,23 @@ _CHART_SOURCES = {
     "leads": ("leads", "leads", "assigned_to",
               {"_id": 0, "id": 1, "name": 1, "phone": 1, "date": 1, "created_at": 1, "stage": 1, "status": 1,
                "assigned_to": 1, "assigned_to_id": 1, "division": 1, "divisions": 1, "value": 1, "budget": 1,
-               "follow_up_date": 1, "visitor_id": 1}),
+               "follow_up_date": 1, "visitor_id": 1, "team_credit": 1}),
     "visitors": ("visitors", "visitors", "",
                  {"_id": 0, "id": 1, "name": 1, "phone": 1, "date": 1, "created_at": 1, "stage": 1, "status": 1,
                   "attend_person": 1, "attend_person_id": 1, "division": 1, "divisions": 1, "visit_type": 1,
                   "visit_kind": 1, "referred_by": 1, "reference": 1, "reference_id": 1, "architect_came": 1,
                   "referrer_customer_id": 1, "ticket_value": 1, "lead_id": 1,
-                  "converted_lead_id": 1}),
+                  "converted_lead_id": 1, "team_credit": 1}),
     "quotes": ("quotes", "quotes", "by_user",
                {"_id": 0, "id": 1, "quote_no": 1, "customer": 1, "phone": 1, "date": 1, "created_at": 1, "stage": 1,
-                "status": 1, "by_user": 1, "value": 1, "grand_total": 1, "division": 1, "stage_entered_at": 1,
-                "revised_at": 1, "next_follow_up": 1, "lead_id": 1}),
+                "status": 1, "by_user": 1, "by_user_id": 1, "value": 1, "grand_total": 1, "division": 1,
+                "stage_entered_at": 1, "revised_at": 1, "next_follow_up": 1, "lead_id": 1, "team_credit": 1}),
 }
 _CHART_SOURCES["sales"] = ("sales", "sales", "by_user",
                             {"_id": 0, "id": 1, "sale_no": 1, "customer": 1, "customer_name": 1, "phone": 1, "date": 1,
-                             "created_at": 1, "stage": 1, "status": 1, "by_user": 1, "value": 1, "paid": 1,
-                             "balance": 1, "division": 1, "lead_id": 1, "quote_id": 1})
+                             "created_at": 1, "stage": 1, "status": 1, "by_user": 1, "by_user_id": 1, "value": 1,
+                             "paid": 1, "balance": 1, "division": 1, "lead_id": 1, "quote_id": 1,
+                             "team_credit": 1})
 _CHART_KIND = {"leads": "lead", "visitors": "visitor", "quotes": "quote", "sales": "sale"}
 PARTNER_ANALYTICS = "view_company_analytics"
 
@@ -34873,7 +34907,8 @@ async def sales_charts(period: str = "month", date_from: str = "", date_to: str 
     out = dash_charts.build(rows=rows, today=date.today(), period=period, date_from=date_from, date_to=date_to,
                             division=division[:80], state=state, mine=mine, navaki_phones=phones)
     out["scorecard"] = dash_score.build(rows=rows, today=date.today(), period=period, date_from=date_from,
-                                        date_to=date_to, division=division[:80], mine=mine)
+                                        date_to=date_to, division=division[:80], mine=mine,
+                                        staff=await _staff_book(user))
     out["visit_type"] = visit_type
     out["partner"] = _partner_analytics(user)
     out["visit_types"] = [{"key": k, "label": visit_types.label(k)} for k in visit_types.VISIT_TYPES]
@@ -34925,7 +34960,7 @@ async def sales_chart_metric(metric: str, period: str = "month", date_from: str 
     return dash_score.metric_records(metric=metric, rows=rows, today=date.today(), period=period,
                                      date_from=date_from, date_to=date_to, division=division[:80], mine=mine,
                                      navaki_phones=phones, person=person[:120], day_from=day_from[:10],
-                                     day_to=day_to[:10])
+                                     day_to=day_to[:10], staff=await _staff_book(user))
 
 
 # ── Lead-to-Cash uniqueness (docs/LEAD_TO_CASH.md "One record per conversion") ──

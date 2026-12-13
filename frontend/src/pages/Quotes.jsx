@@ -31,6 +31,7 @@ import ProductGallery from "@/components/ProductGallery";
 import useColumnFilters from "@/hooks/useColumnFilters";
 import { useWhyLost } from "@/components/LostReasonDialog";
 import StaffPicker from "@/components/StaffPicker";
+import TeamCredit from "@/components/TeamCredit";
 import { matchesSearch } from "@/lib/phone";
 
 // Fallback only: the live list is the tenant's quotation workflow (Admin → Workflows).
@@ -571,6 +572,8 @@ export default function Quotes() {
                   <label className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">Prepared by</label>
                   <StaffPicker value={form.by_user || ""} onChange={(name) => setForm((f) => ({ ...f, by_user: name }))}
                                placeholder={editing ? "Pick a team member…" : "You (pick to change)"} testId="quote-form-by-user" />
+                  <TeamCredit ownerName={form.by_user} value={form.team_credit}
+                              onChange={(team_credit) => setForm((f) => ({ ...f, team_credit }))} testId="quote-form-team" />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[var(--color-text-muted)] mb-1">GST %</label>

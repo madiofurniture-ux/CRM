@@ -197,6 +197,9 @@ class VisitorBase(BaseModel):
     requirement: Optional[str] = ""
     attend_person: Optional[str] = ""     # display name, kept for legacy rows / CSV export
     attend_person_id: Optional[str] = ""  # Staff (users) id when linked via the picker
+    # Shared credit (docs/STAFF_NAMES.md): [{id, name, pct}] when two or three staff handled it together, the owner
+    # included, shares adding up to 100. Checked server-side (staff_names.shape_owner).
+    team_credit: List[dict] = Field(default_factory=list)
     site_visit: Optional[str] = ""
     customer_id: Optional[str] = ""       # Customer.id — set when resolved to (or created as) an existing customer
     # What the walk-in wants, possibly from several divisions (MAP + Furniture …): `divisions` in the order picked,
@@ -293,6 +296,9 @@ class LeadBase(BaseModel):
     remarks_history: List[RemarkEntry] = Field(default_factory=list)
     assigned_to: Optional[str] = ""     # display name, kept for legacy rows / CSV export
     assigned_to_id: Optional[str] = ""  # Staff (users) id when linked via the picker
+    # Shared credit (docs/STAFF_NAMES.md): [{id, name, pct}] when two or three staff handled it together, the owner
+    # included, shares adding up to 100. Checked server-side (staff_names.shape_owner).
+    team_credit: List[dict] = Field(default_factory=list)
     attended_by: Optional[str] = ""       # who met the lead — linked to Team/Users by name
     confidence_level: Optional[float] = None  # 0-100 — sales rep's read on close probability
     team_id: Optional[str] = ""           # direct team link for reporting; independent of assigned_to's own team_id
@@ -486,6 +492,9 @@ class QuoteBase(BaseModel):
     phone: Optional[str] = ""
     division: str = "Furniture"  # Furniture / MAP / D&W
     by_user: Optional[str] = ""
+    # Shared credit (docs/STAFF_NAMES.md): [{id, name, pct}] when two or three staff handled it together, the owner
+    # included, shares adding up to 100. Checked server-side (staff_names.shape_owner).
+    team_credit: List[dict] = Field(default_factory=list)
     stage: str = "Quoted"
     lead_id: Optional[str] = ""           # lineage back to the originating lead
     value: float = 0
@@ -587,6 +596,9 @@ class SaleBase(BaseModel):
     architect_id: Optional[str] = ""
     architect_name: Optional[str] = ""
     by_user: Optional[str] = ""
+    # Shared credit (docs/STAFF_NAMES.md): [{id, name, pct}] when two or three staff handled it together, the owner
+    # included, shares adding up to 100. Checked server-side (staff_names.shape_owner).
+    team_credit: List[dict] = Field(default_factory=list)
     value: float = 0
     paid: float = 0
     balance: float = 0                    # balance_due
