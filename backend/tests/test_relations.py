@@ -101,7 +101,7 @@ def test_workflow_customer_project_meeting_quote_order():
         assert p["customer"] == "Ravi Kumar" and p["phone"] == "9876543210"   # auto-filled from the customer
         m = await create_meet(MeetCreate(title="Site visit", date=TODAY, project_id=p["id"]), user=ADMIN)
         assert m["customer_id"] == c["id"]
-        q = await _quote(project_id=p["id"])                                  # from the project page
+        q = await _quote(project_id=p["id"], value=100000)                    # from the project page (priced: a ₹0 quote can't be converted)
         assert q["customer_id"] == c["id"] and q["customer"] == "Ravi Kumar" and q["phone"] == "9876543210"
         sale = await quote_to_sale(q["id"], user=ADMIN)
         assert sale["customer_id"] == c["id"] and sale["project_id"] == p["id"]
