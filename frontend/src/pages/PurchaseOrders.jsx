@@ -2,7 +2,7 @@ import { useEffect, useState, useMemo, useRef } from "react";
 import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
 import SearchSelect from "@/components/SearchSelect";
-import { downloadPdf } from "@/lib/pdf";
+import { downloadFile, downloadPdf } from "@/lib/pdf";
 import api, { formatApiError } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { inrFull, fmtDate, todayIST } from "@/lib/format";
@@ -48,6 +48,14 @@ const totalsOf = (lines) => {
   const tax = +lines.reduce((a, l) => a + lineTax(l), 0).toFixed(2);
   return { subtotal, tax, grand: +(subtotal + tax).toFixed(2) };
 };
+
+async function downloadPoExcel(po) {
+  try {
+    await downloadFile(`/purchase-orders/${po.id}/xlsx`, `Purchase Order ${po.po_no || po.id}.xlsx`);
+  } catch {
+    toast.error("Could not make the Excel file");
+  }
+}
 
 async function openPoPdf(po) {
   try {
@@ -350,6 +358,14 @@ export default function PurchaseOrders() {
                         data-testid={`po-pdf-${po.id}`}
                       >
                         <FileText size={15} strokeWidth={1.8} />
+                      </button>
+                      <button
+                        onClick={(e) => { e.stopPropagation(); downloadPoExcel(po); }}
+                        className="p-1.5 rounded-md hover:bg-[var(--surface-2)] text-[var(--ink-3)] hover:text-[var(--brand)]"
+                        title="Download as Excel" aria-label={`Download ${po.po_no} as Excel`}
+                        data-testid={`po-xlsx-${po.id}`}
+                      >
+                        <FileSpreadsheet size={15} strokeWidth={1.8} />
                       </button>
                     </td>
                   </tr>

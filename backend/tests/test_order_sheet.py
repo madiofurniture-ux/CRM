@@ -235,3 +235,67 @@ def test_clearing_a_rows_po_number_moves_it_to_a_new_po(db):
         po = await db.purchase_orders.find_one({"id": first}, {"_id": 0})
         assert len(po["line_items"]) == 1
     run(go())
+
+
+# ---------- Excel in: a sheet typed in Excel read back into rows ----------
+def _sheet_cells(raw: bytes):
+    import po_reader
+    return po_reader.sheet_rows(raw, po_reader.sniff_sheet(raw, "s.xlsx"))[0]
+
+
+def test_the_crms_own_excel_reads_back_into_the_same_rows():
+    pytest.importorskip("openpyxl")
+    rows = osheet.clean_rows(ROWS + [{"finish": "Silcol", "colour": "8301", "materials_text": "80sft",
+                                      "po_no": "AF/26-27/235", "remarks": "urgent"}])
+    raw = osheet.xlsx({"sheet_no": "OS-1", "vendor_name": "ZZ", "note": "Send stainer separately", "rows": rows}, "ZZ Co")
+    got = osheet.rows_from_sheet(_sheet_cells(raw))
+    assert got["layout"] == "sheet" and got["note"] == "Send stainer separately"
+    assert [r["finish"] for r in got["rows"]] == ["Pearl polo 24020509", "2D Metalic S-12", "Silcol"]
+    assert got["rows"][0]["materials"] == [{"name": "Pearl polo", "qty": 4, "unit": "kg"}, {"name": "ABC", "qty": 2, "unit": "kg"}]
+    assert (got["rows"][2]["po_no"], got["rows"][2]["remarks"]) == ("AF/26-27/235", "urgent")
+    assert all("id" not in r for r in got["rows"])
+
+
+def test_a_plain_item_list_becomes_one_material_a_row():
+    openpyxl = pytest.importorskip("openpyxl")
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Material request, site 4"])
+    ws.append([])
+    ws.append(["Sl", "Item Description", "Quantity", "UOM", "PO"])
+    ws.append([1, "White plaster 25kg bag", 40, "bags", ""])
+    ws.append([2, "Primer", 6.5, "L", "af / 26-27 / 9"])
+    ws.append([3, "", "", "", ""])
+    buf = io.BytesIO()
+    wb.save(buf)
+    got = osheet.rows_from_sheet(_sheet_cells(buf.getvalue()))
+    assert got["layout"] == "items" and len(got["rows"]) == 2
+    assert got["rows"][0]["materials"] == [{"name": "White plaster 25kg bag", "qty": 40, "unit": "bags"}]
+    assert got["rows"][1]["po_no"] == "AF/26-27/9" and got["rows"][1]["materials_text"] == "Primer 6.5l"
+    assert osheet.rows_from_sheet([["just", "text"], ["no", "headings"]])["rows"] == []
+
+
+@needs_server
+def test_the_read_route_and_the_po_excel(db):
+    pytest.importorskip("openpyxl")
+    import openpyxl
+    from starlette.datastructures import UploadFile
+
+    async def go():
+        raw = osheet.xlsx({"rows": osheet.clean_rows(ROWS)})
+        got = await _route("/order-sheets/read", "POST")(UploadFile(io.BytesIO(raw), filename="s.xlsx"), user=ADMIN)
+        assert len(got["rows"]) == 2
+        with pytest.raises(HTTPException) as bad:
+            await _route("/order-sheets/read", "POST")(UploadFile(io.BytesIO(b"%PDF-1.4 x"), filename="s.pdf"), user=ADMIN)
+        assert bad.value.status_code == 415
+        sheet = await _route("/order-sheets", "POST")({"vendor_id": "v1", "rows": ROWS}, user=ADMIN)
+        po_id = (await server.db.purchase_orders.find_one({"tenant_id": TENANT}, {"_id": 0, "id": 1}))["id"]
+        await server.db.purchase_orders.update_one({"id": po_id}, {"$set": {"line_items.0.rate": 500}})
+        res = await _route("/purchase-orders/{po_id}/xlsx", "GET")(po_id, user=ADMIN)
+        ws = openpyxl.load_workbook(io.BytesIO(res.body)).active
+        values = [c.value for row in ws.iter_rows() for c in row if c.value is not None]
+        assert "Description" in values and 500 in values and any(str(v).startswith("=ROUND(") for v in values)
+        with pytest.raises(HTTPException):
+            await _route("/purchase-orders/{po_id}/xlsx", "GET")(po_id, user=OTHER)
+        assert sheet["rows"]
+    run(go())
