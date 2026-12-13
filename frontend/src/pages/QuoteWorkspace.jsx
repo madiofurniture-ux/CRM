@@ -287,7 +287,11 @@ export default function QuoteWorkspace() {
     if (pending) { toast.error("Approve the discount before converting"); return; }
     if (!window.confirm(`Convert ${q.quote_no} to a sale?`)) return;
     setBusy(true);
-    try { const { data } = await api.post(`/convert/quote-to-sale/${id}`); toast.success(`Sale ${data.sale_no} created`); await load(); }
+    try {
+      const { data } = await api.post(`/convert/quote-to-sale/${id}`);
+      toast.success(`Sale ${data.sale_no} created`);
+      if (data.id) nav(`/sales/${data.id}`); else await load();
+    } catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't convert to a sale"); }
     finally { setBusy(false); }
   };
 
@@ -320,7 +324,7 @@ export default function QuoteWorkspace() {
             {!ws.sale && <button onClick={revise} disabled={busy} className="btn-ghost disabled:opacity-60" aria-label="Revise"><GitBranch size={14} /><span className="hidden sm:inline"> Revise</span></button>}
             {ws.sale ? (
               <>
-                <button onClick={() => nav(`/sales?q=${encodeURIComponent(ws.sale.sale_no || "")}`)} className={canAmend ? "btn-ghost" : "btn-primary"} data-testid="quote-open-sale"
+                <button onClick={() => nav(ws.sale.id ? `/sales/${ws.sale.id}` : `/sales?q=${encodeURIComponent(ws.sale.sale_no || "")}`)} className={canAmend ? "btn-ghost" : "btn-primary"} data-testid="quote-open-sale"
                         aria-label={`Open sale ${ws.sale.sale_no}`}><ArrowRightCircle size={15} /><span className="hidden sm:inline"> Sale {ws.sale.sale_no}</span></button>
                 {canAmend && (
                   <button onClick={() => nav(amendTo)} className="btn-primary" data-testid="quote-header-amend"
@@ -328,7 +332,7 @@ export default function QuoteWorkspace() {
                     <PencilLine size={15} /><span className="hidden sm:inline"> Amend order</span></button>
                 )}
               </>
-            ) : (
+            ) : q.derived_status === "Lost" ? null : (
               <button onClick={convert} disabled={pending || busy || !canConvert} aria-label="Convert to Sale" data-testid="quote-convert"
                 title={!canConvert ? "Ask an admin to convert this quotation to a sale" : undefined}
                 className={`btn-primary ${pending || busy || !canConvert ? "opacity-50 cursor-not-allowed" : ""}`}><ArrowRightCircle size={15} /><span className="hidden sm:inline"> Convert to Sale</span></button>

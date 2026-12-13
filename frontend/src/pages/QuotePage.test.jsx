@@ -107,12 +107,22 @@ test("an admin converts an approved quotation from the page", async () => {
   mockUser = { id: "a", name: "ZZ Admin", role: "admin" };
   const fresh = { ...CONTEXT, quote: { ...CONTEXT.quote, approval: "approved" }, sale: null, records: {} , deal: { quoted: 67260 } };
   api.get.mockResolvedValue({ data: fresh });
-  api.post.mockResolvedValue({ data: { sale_no: "SO-2" } });
+  api.post.mockResolvedValue({ data: { id: "S2", sale_no: "SO-2" } });
   window.confirm = jest.fn(() => true);
   await mount();
   expect($("[data-testid=quote-side-money]")).toBeNull();                               // no order money without orders
   await act(async () => { $("[data-testid=quote-page-convert]").click(); });
   expect(api.post).toHaveBeenCalledWith("/convert/quote-to-sale/Q1");
+  expect(mockNavigate).toHaveBeenCalledWith("/sales/S2");                               // straight to the new order
+});
+
+test("a lost quotation offers no Convert", async () => {
+  mockUser = { id: "a", name: "ZZ Admin", role: "admin" };
+  const lost = { ...CONTEXT, quote: { ...CONTEXT.quote, approval: "approved", stage: "Lost", derived_status: "Lost" },
+                 sale: null, records: {}, deal: { quoted: 67260 } };
+  api.get.mockResolvedValue({ data: lost });
+  await mount();
+  expect($("[data-testid=quote-page-convert]")).toBeNull();
 });
 
 test("a missing quotation says so", async () => {

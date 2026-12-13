@@ -24653,7 +24653,11 @@ async def _create_sales_order_and_project(quote: dict, user: dict) -> tuple[dict
         "lead_id": quote.get("lead_id", ""),
         "customer_id": quote.get("customer_id", ""), "project_id": quote.get("project_id", ""),
         **architect,
-        "by_user": user.get("name", ""), "value": value, "paid": 0, "balance": value,
+        # The order belongs to whoever owned the quotation (Salesforce keeps the opportunity owner on the order), not to
+        # the manager who pressed Convert or Approve; their name is kept as converted_by.
+        **_order_owner(quote, user),
+        "converted_by": user.get("name", ""), "converted_by_id": user.get("id", ""),
+        "value": value, "paid": 0, "balance": value,
         # GST inside `value` (what the customer pays): P&L counts value − tax.
         "tax_total": _gst_in(quote, value),
         # Who the buyer is for GST and where the supply goes travel with the deal (docs/GST_DETAILS.md).
@@ -24807,6 +24811,17 @@ async def _ensure_project_artifacts(project: dict, user: dict) -> dict:
         tenancy.stamp(task, "tasks", user)
         await db.tasks.insert_one(dict(task))
     return project
+
+
+def _order_owner(quote: dict, user: dict) -> dict:
+    """by_user / by_user_id for an order made from this quotation: the quotation's owner, else the person converting."""
+    name = str(quote.get("by_user") or "").strip()
+    if not name:
+        return {"by_user": user.get("name", ""), "by_user_id": user.get("id", "")}
+    uid = str(quote.get("by_user_id") or "")
+    if not uid and name == str(user.get("name") or "").strip():
+        uid = user.get("id", "")
+    return {"by_user": name, "by_user_id": uid}
 
 
 def _owns_quote(quote: dict, user: dict) -> bool:
@@ -26878,6 +26893,15 @@ async def quote_to_sale(quote_id: str, user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=400, detail="This quote's discount is awaiting approval. Approve it (admin) to convert it.")
     if str(quote.get("approval") or "") == "rejected":
         raise HTTPException(status_code=400, detail="This quote's discount was rejected, so it can't be converted.")
+    already = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user), {"_id": 0, "id": 1})
+    if not already:
+        # A lost quotation is closed, and one with nothing priced would make a ₹0 order with no lines: neither is a sale.
+        if _quote_closed(quote):
+            raise HTTPException(status_code=409, detail="This quotation is marked Lost. Reopen it before converting it to an order.")
+        fresh = await _refresh_quote_totals(quote_id, user) or quote
+        if lc.money(fresh.get("grand_total") or fresh.get("value")) <= 0:
+            raise HTTPException(status_code=409, detail="This quotation has no priced items yet, so there is nothing to put on an order.")
+        quote = fresh
     sale, _project = await _generate_sales_order_and_project(quote, user)
     await db.quotes.update_one(tenancy.scope({"id": quote_id}, "quotes", user),
                                {"$set": {"stage": "Adv Received", "status": "Won"}})
