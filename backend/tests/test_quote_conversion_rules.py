@@ -175,3 +175,12 @@ def test_a_won_or_lost_quotation_is_not_moved_by_a_save():
         out = await server.quote_save_total("Q1", {"discount": 0, "transport": 0, "tax_pct": 18}, user=ADMIN)
         assert out["stage"] == "Lost"
     run(go())
+
+
+def test_an_expired_quotation_is_not_moved_to_negotiation():
+    async def go():
+        await _quote(status="Expired")
+        await server.quote_save_total("Q1", {"discount": 0, "transport": 0, "tax_pct": 18}, user=ADMIN)
+        q = await server.db.quotes.find_one({"id": "Q1"}, {"_id": 0})
+        assert q["stage"] == "Quoted" and q["status"] == "Expired"
+    run(go())

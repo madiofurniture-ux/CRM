@@ -21762,6 +21762,85 @@ async def change_contact_to_architect(contact_id: str, payload: ChangeToArchitec
     return await change_customer_to_architect(c["customer_id"], payload, user)
 
 
+class BulkChangeToArchitect(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    customer_ids: List[str] = []          # ticked on the Customers list (id or page id)
+    contact_ids: List[str] = []           # ticked on the Contacts list (the card's customer is changed)
+    type: Optional[str] = "Architect"     # one type for all of them; each keeps their own company as the firm
+    note: Optional[str] = ""
+
+
+BULK_CHANGE_TO_ARCHITECT_MAX = 200
+
+
+@api.post("/contacts-bulk/change-to-architect")
+async def bulk_change_to_architect(payload: BulkChangeToArchitect, user: dict = Depends(get_current_user)):
+    """Mass action on the Contacts / Customers list views (Salesforce list view → select rows → action): change many
+    people saved as customers into architects at once. Each one goes through exactly the single change
+    (`change_customer_to_architect`: same grant, same links kept, same timeline entries), one after the other, and the
+    answer says what happened to each row: changed, skipped (already an architect, not a customer) or failed (with
+    the reason). One failure never stops the rest. Firm = each customer's own company; location is left blank."""
+    await _contact_grant("edit", user)
+    picks = [("customer", str(i)) for i in payload.customer_ids if str(i or "").strip()] + \
+            [("contact", str(i)) for i in payload.contact_ids if str(i or "").strip()]
+    seen, todo = set(), []
+    for kind, rid in picks:
+        if (kind, rid) not in seen:
+            seen.add((kind, rid))
+            todo.append((kind, rid))
+    if not todo:
+        raise HTTPException(status_code=400, detail="Tick at least one customer")
+    if len(todo) > BULK_CHANGE_TO_ARCHITECT_MAX:
+        raise HTTPException(status_code=400,
+                            detail=f"Up to {BULK_CHANGE_TO_ARCHITECT_MAX} at a time: tick fewer and run it again")
+    one = ChangeToArchitect(type=payload.type or "Architect", note=payload.note or "")
+    results, done_customers = [], set()
+    for kind, rid in todo:
+        row = {"kind": kind, "id": rid, "name": "", "status": "failed", "message": ""}
+        try:
+            if kind == "contact":
+                c = await db.contacts.find_one(tenancy.scope({"id": rid}, "contacts", user),
+                                               {"_id": 0, "name": 1, "customer_id": 1})
+                if not c:
+                    raise HTTPException(status_code=404, detail="Not found")
+                row["name"] = c.get("name", "")
+                if not c.get("customer_id"):
+                    row.update(status="skipped", message="Not a customer")
+                    results.append(row)
+                    continue
+                customer_id = c["customer_id"]
+            else:
+                cust = await _resolve_customer(rid, user)
+                row["name"] = cust.get("name", "")
+                customer_id = cust["id"]
+            if customer_id in done_customers:
+                row.update(status="skipped", message="Same person ticked twice")
+                results.append(row)
+                continue
+            done_customers.add(customer_id)
+            out = await change_customer_to_architect(customer_id, one, user)
+            row.update(status="changed", architect_id=out["architect_id"], created=out["created"],
+                       message="New architect record" if out["created"] else "Linked to their architect record")
+        except HTTPException as e:
+            d = e.detail
+            msg = d.get("message") if isinstance(d, dict) else str(d)
+            if e.status_code == 409:
+                row.update(status="skipped", message=msg or "Already an architect")
+                if isinstance(d, dict) and d.get("architect_id"):
+                    row["architect_id"] = d["architect_id"]
+            else:
+                row.update(status="failed", message=msg or "Couldn't change")
+        except Exception as e:                      # one bad record never stops the rest
+            logger.exception("bulk change to architect failed for %s %s", kind, rid)
+            row.update(status="failed", message="Couldn't change this one: try it from its own page")
+        results.append(row)
+    counts = {k: sum(1 for r in results if r["status"] == k) for k in ("changed", "skipped", "failed")}
+    await _audit("customer.bulk_changed_to_architect", user,
+                 f"{counts['changed']} changed, {counts['skipped']} skipped, {counts['failed']} failed")
+    return {"ok": True, **counts, "results": results,
+            "can_open_architect": await _may_view_module("architects", user)}
+
+
 @api.get("/contacts-backfill")
 async def contacts_backfill_preview(user: dict = Depends(require_admin)):
     """What linking existing customers and architects to contact cards would do (nothing is written)."""
@@ -25009,11 +25088,11 @@ def _owns_quote(quote: dict, user: dict) -> bool:
 async def _quote_to_negotiation(quote: dict, user: dict) -> dict:
     """Save totals and an approved discount move an open quotation to Negotiation: it has been priced and is with the
     customer. Only forward from an earlier open stage (New, Qualified, Quoted, or an approval-review stage after
-    Negotiation), never out of a closed one (Won, Lost) and never when the company's workflow has no Negotiation stage.
+    Negotiation), never out of a closed or expired one (Won, Lost, Expired) and never when the company's workflow has no Negotiation stage.
     Nothing here makes an order: that is Convert to Sale."""
     stages = (await workflow_for("quote", user))[0]
     target = tenancy.resolve_stage(stages, "Negotiation")
-    if not target or _quote_closed(quote, stages) or lc.quote_status(quote, stages) == "Won" \
+    if not target or _quote_closed(quote, stages) or lc.quote_status(quote, stages) not in lc._OPEN_STATUSES \
             or await _quote_sale(quote.get("id", ""), user):
         return quote
     keys = [s["key"] for s in stages]

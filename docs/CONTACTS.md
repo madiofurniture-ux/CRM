@@ -230,6 +230,18 @@ page (and on the Contact card when it is a customer but not yet an architect) ma
   or unlinked on their number), a
   `record_type_changed` row in the record history (customer timeline) and the audit log. A second change answers 409.
 
+**Many at once** (built 2026-12-13; jags: "a lot of architects are still tagged as customers"). Salesforce list-view mass
+action: on the Customers list (table) and the Contacts list, whoever may edit contact information sees a tick box on
+each customer that isn't an architect yet (Contacts: a card with the Customer role and no Architect role), a
+select-all for the rows listed, and a bar "N selected · Change to architect · Clear". The dialog takes one Type for all
+and an optional note, then shows a result per person: Changed (new architect record, or linked to the one under their
+number), Skipped (already an architect, not a customer, the same person ticked twice) or Failed (with the reason).
+`POST /contacts-bulk/change-to-architect` {customer_ids | contact_ids, type, note}, up to 200 a time
+(`BULK_CHANGE_TO_ARCHITECT_MAX`); each person goes through `change_customer_to_architect` one after the other (same
+grant, links kept, timeline entries), firm = their own company; one failure never stops the rest; one audit row with
+the counts. Components: `components/BulkChangeToArchitectDialog.jsx`. Tests in `tests/test_customer_to_architect.py`,
+`pages/Contacts.test.jsx`.
+
 Contact information edits on the card (name, number, email, company, address) now reach both the customer and the
 architect record with either edit grant (jags: everyone keeps contact information right); other fields keep their grants.
 
