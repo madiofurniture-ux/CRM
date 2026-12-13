@@ -24850,6 +24850,8 @@ async def quote_approve(quote_id: str, payload: dict,
     if user.get("role") != "admin" and _owns_quote(quote, user):
         raise HTTPException(status_code=403, detail="You own this quotation, so someone else approves its discount.")
     ok = bool(payload.get("approved", True))
+    if ok:
+        await _ready_to_convert(quote, user)      # approving converts: refuse first, before the sign-off is written
     if not ok:
         sale = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user), {"_id": 0, "sale_no": 1})
         if sale:
@@ -26866,6 +26868,26 @@ async def start_project(lead_id: str, user: dict = Depends(get_current_user)):
     return project
 
 
+async def _ready_to_convert(quote: dict, user: dict) -> dict:
+    """The quotation, with fresh totals, when it may become an order; 409 when it can't.
+
+    A lost quotation is closed (the company's own workflow decides which stage is Lost), and one with nothing
+    priced would make a ₹0 order with no lines: neither is a sale. A quotation that already has its order passes
+    unchanged, so a second convert or approve still returns that order. Both entry points (manual convert and
+    discount approval) call this before _generate_sales_order_and_project."""
+    quote_id = quote.get("id")
+    already = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user), {"_id": 0, "id": 1})
+    if already:
+        return quote
+    stages = (await workflow_for("quote", user))[0]
+    if _quote_closed(quote, stages):
+        raise HTTPException(status_code=409, detail="This quotation is marked Lost. Reopen it before converting it to an order.")
+    fresh = await _refresh_quote_totals(quote_id, user) or quote
+    if lc.money(fresh.get("grand_total") or fresh.get("value")) <= 0:
+        raise HTTPException(status_code=409, detail="This quotation has no priced items yet, so there is nothing to put on an order.")
+    return fresh
+
+
 @api.post("/convert/quote-to-sale/{quote_id}")
 async def quote_to_sale(quote_id: str, user: dict = Depends(get_current_user)):
     """
@@ -26893,15 +26915,7 @@ async def quote_to_sale(quote_id: str, user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=400, detail="This quote's discount is awaiting approval. Approve it (admin) to convert it.")
     if str(quote.get("approval") or "") == "rejected":
         raise HTTPException(status_code=400, detail="This quote's discount was rejected, so it can't be converted.")
-    already = await db.sales.find_one(tenancy.scope({"quote_id": quote_id}, "sales", user), {"_id": 0, "id": 1})
-    if not already:
-        # A lost quotation is closed, and one with nothing priced would make a ₹0 order with no lines: neither is a sale.
-        if _quote_closed(quote):
-            raise HTTPException(status_code=409, detail="This quotation is marked Lost. Reopen it before converting it to an order.")
-        fresh = await _refresh_quote_totals(quote_id, user) or quote
-        if lc.money(fresh.get("grand_total") or fresh.get("value")) <= 0:
-            raise HTTPException(status_code=409, detail="This quotation has no priced items yet, so there is nothing to put on an order.")
-        quote = fresh
+    quote = await _ready_to_convert(quote, user)
     sale, _project = await _generate_sales_order_and_project(quote, user)
     await db.quotes.update_one(tenancy.scope({"id": quote_id}, "quotes", user),
                                {"$set": {"stage": "Adv Received", "status": "Won"}})
@@ -34200,8 +34214,9 @@ _QUOTE_CLAIM_TTL_S = 120
 _QUOTE_NO_LOCKS: dict = {}        # company -> lock: "next number" and "insert" must not interleave
 
 
-def _quote_closed(q: dict) -> bool:
-    return lc.quote_status(q) == "Lost" or str(q.get("stage") or "") in ("Lost", "Cancelled")
+def _quote_closed(q: dict, stages: list | None = None) -> bool:
+    """Lost or Cancelled. Pass the company's quote workflow (`stages`) so a custom Lost stage counts too."""
+    return lc.quote_status(q, stages) == "Lost" or str(q.get("stage") or "") in ("Lost", "Cancelled")
 
 
 async def _board_quote_requests(board: dict, items: list, prods: dict, user: dict, roles: list) -> list:

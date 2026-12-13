@@ -116,6 +116,21 @@ test("an admin converts an approved quotation from the page", async () => {
   expect(mockNavigate).toHaveBeenCalledWith("/sales/S2");                               // straight to the new order
 });
 
+test("when the new order won't open for this person, the page stays on the quotation", async () => {
+  mockUser = { id: "a", name: "ZZ Admin", role: "admin" };
+  const fresh = { ...CONTEXT, quote: { ...CONTEXT.quote, approval: "approved" }, sale: null, records: {}, deal: { quoted: 67260 } };
+  // The order belongs to the quotation's owner, outside this person's sales scope: its page would refuse them.
+  api.get.mockImplementation((url) => url.startsWith("/sales/")
+    ? Promise.reject({ response: { status: 404 } }) : Promise.resolve({ data: fresh }));
+  api.post.mockResolvedValue({ data: { id: "S2", sale_no: "SO-2" } });
+  window.confirm = jest.fn(() => true);
+  await mount();
+  await act(async () => { $("[data-testid=quote-page-convert]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/convert/quote-to-sale/Q1");
+  expect(api.get).toHaveBeenCalledWith("/sales/S2/context", { skipCache: true });
+  expect(mockNavigate).not.toHaveBeenCalled();                                          // reloads the quotation instead
+});
+
 test("a lost quotation offers no Convert", async () => {
   mockUser = { id: "a", name: "ZZ Admin", role: "admin" };
   const lost = { ...CONTEXT, quote: { ...CONTEXT.quote, approval: "approved", stage: "Lost", derived_status: "Lost" },

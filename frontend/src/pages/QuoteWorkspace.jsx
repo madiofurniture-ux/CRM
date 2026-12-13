@@ -20,6 +20,7 @@ import { shrinkImage } from "@/lib/image";
 import CurrencyInput from "@/components/CurrencyInput";
 import usePicklists from "@/hooks/usePicklists";
 import { useAuth } from "@/context/AuthContext";
+import { canOpenOrder } from "@/lib/openOrder";
 import StaffPicker from "@/components/StaffPicker";
 import { toast } from "sonner";
 import { ChevronLeft, ChevronDown, Plus, Trash2, ArrowRightCircle, GitBranch, FileDown, SlidersHorizontal, FolderPlus, ImagePlus, X, LayoutGrid, Paperclip, Eye, EyeOff, Package, PencilLine } from "lucide-react";
@@ -290,7 +291,7 @@ export default function QuoteWorkspace() {
     try {
       const { data } = await api.post(`/convert/quote-to-sale/${id}`);
       toast.success(`Sale ${data.sale_no} created`);
-      if (data.id) nav(`/sales/${data.id}`); else await load();
+      if (await canOpenOrder(api, canDo, data.id)) nav(`/sales/${data.id}`); else await load();
     } catch (e) { toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't convert to a sale"); }
     finally { setBusy(false); }
   };

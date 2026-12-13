@@ -56,6 +56,43 @@ def test_a_quotation_with_nothing_priced_cant_become_an_order():
     run(go())
 
 
+def test_a_custom_lost_stage_counts_as_lost():
+    async def go():
+        # The company calls its lost stage "Dropped by client"; the screen hides Convert, so the API must refuse too.
+        await server.db.workflows.insert_one(tenancy.stamp({"entity": "quote", "enforced": False, "stages": [
+            {"key": "quoted", "label": "Quoted"},
+            {"key": "dropped_by_client", "label": "Dropped by client", "terminal": True, "won": False},
+        ]}, "workflows", ADMIN))
+        await _quote(stage="Dropped by client")
+        with pytest.raises(HTTPException) as e:
+            await server.quote_to_sale("Q1", user=ADMIN)
+        assert e.value.status_code == 409
+        assert await server.db.sales.count_documents({}) == 0
+    run(go())
+
+
+def test_approving_a_lost_or_unpriced_quotation_makes_no_order():
+    async def go():
+        await _quote("Q1", stage="Lost", approval="pending")
+        await _quote("Q2", lines=0, approval="pending")
+        for qid in ("Q1", "Q2"):
+            with pytest.raises(HTTPException) as e:
+                await server.quote_approve(qid, {"approved": True}, user=ADMIN)
+            assert e.value.status_code == 409
+            q = await server.db.quotes.find_one({"id": qid})
+            assert q["approval"] == "pending"            # refused before the sign-off was written
+        assert await server.db.sales.count_documents({}) == 0
+    run(go())
+
+
+def test_approving_a_priced_quotation_still_converts_it():
+    async def go():
+        await _quote(approval="pending", by_user="ZZ Ravi", by_user_id="u7")
+        out = await server.quote_approve("Q1", {"approved": True}, user=ADMIN)
+        assert out["sales_order"]["value"] > 0 and out["sales_order"]["by_user_id"] == "u7"
+    run(go())
+
+
 def test_the_order_belongs_to_the_quotation_owner_and_records_who_converted():
     async def go():
         await _quote(by_user="ZZ Ravi", by_user_id="u7")
