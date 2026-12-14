@@ -85,8 +85,15 @@ export default function Deals() {
     if (!d || !movable(d) || d.stage === stage) return;
     try {
       // Dropped on a lost stage: the server asks why first; closing the question leaves the card where it was.
-      if (!await withWhyLost((extra) => api.post(`/opportunities/${d.id}/stage`, { stage, ...extra }))) return;
-      toast.success(`${d.name || "Deal"} moved to ${stage}`);
+      const res = await withWhyLost((extra) => api.post(`/opportunities/${d.id}/stage`, { stage, ...extra }));
+      if (!res) return;
+      // The deal follows its primary quotation, except when the quotation closed and another open one took over.
+      const opp = res.data?.opportunity;
+      if (opp && opp.status === "Open" && opp.stage && opp.stage !== stage) {
+        toast.info(`${d.name || "Deal"}: its quotation moved to ${stage}, but another open quotation keeps the deal open at ${opp.stage}`);
+      } else {
+        toast.success(`${d.name || "Deal"} moved to ${stage}`);
+      }
       load();
     } catch (e) {
       toast.error(formatApiError(e.response?.data?.detail) || "Couldn't move the deal");
@@ -322,7 +329,7 @@ function DealDialog({ id, canEdit, onClose, onChanged }) {
                       <span className="font-mono text-xs">{inr(q.value)}</span>
                       {primary ? (
                         <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-success)]"><Star size={12} /> Primary</span>
-                      ) : canEdit && deal.status === "Open" && !["Won", "Lost"].includes(q.status) ? (
+                      ) : canEdit && deal.status === "Open" && (q.open ?? !["Won", "Lost", "Expired"].includes(q.status)) ? (
                         <button type="button" className="btn-ghost text-xs px-2 py-1" disabled={busy === q.id}
                                 onClick={() => makePrimary(q)} data-testid={`deal-make-primary-${q.id}`}>
                           {busy === q.id ? "Saving…" : "Make primary"}

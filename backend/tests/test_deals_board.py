@@ -140,3 +140,18 @@ def test_a_deal_outside_the_callers_scope_reads_as_missing(ctx):
     r = c.post(f"/api/opportunities/{mine['id']}/stage", headers=REP, json={"stage": "Negotiation"})
     assert r.status_code == 200, r.text
     assert _deal(db, mine_lead["id"])["stage"] == "Negotiation"
+
+
+def test_the_deal_page_shows_each_quotations_status_from_its_stage(ctx):
+    c, db = ctx
+    lead = _lead(c, "9000000088")
+    first = _quote(c, lead, 100000)
+    second = _quote(c, lead, 80000)
+    deal = _deal(db, lead["id"])
+    # A quotation closed by its stage alone has no stored status; the deal page still reads it as Lost, not open.
+    run(db.quotes.update_one({"id": second["id"]}, {"$set": {"stage": "Lost", "status": ""}}))
+    r = c.get(f"/api/opportunities/{deal['id']}", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    rows = {q["id"]: q for q in r.json()["quotes"]}
+    assert rows[second["id"]]["status"] == "Lost" and rows[second["id"]]["open"] is False
+    assert rows[first["id"]]["open"] is True

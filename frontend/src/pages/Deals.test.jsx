@@ -2,6 +2,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import Deals, { columnTotals, weighted } from "./Deals";
 import api from "@/lib/api";
+import { toast } from "sonner";
 
 // Deals board (docs/DEALS_BOARD.md): one card per deal, column totals, and a drag that saves through the deal's own route.
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn() },
@@ -17,7 +18,7 @@ jest.mock("@/hooks/useWorkflow", () => ({ __esModule: true, default: () => ({
 jest.mock("@/context/TenantConfigContext", () => ({ useTenantConfig: () => ({ divisions: [{ id: "d1", slug: "Furniture" }] }) }));
 let mockCanEdit = true;
 jest.mock("@/context/AuthContext", () => ({ useAuth: () => ({ canDo: () => mockCanEdit }) }));
-jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), info: jest.fn() } }));
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
 const DEALS = [
@@ -96,4 +97,14 @@ test("an empty board says where leads without a quotation are", async () => {
   api.get.mockImplementation(() => Promise.resolve({ data: [] }));
   await mount();
   expect(document.body.textContent).toContain("Leads without a quotation stay on the Leads board");
+});
+
+test("when another open quotation keeps the deal open, the move says so instead of claiming the deal moved", async () => {
+  api.post.mockResolvedValue({ data: { opportunity: { id: "o1", status: "Open", stage: "Quoted" } } });
+  await mount();
+  const board = $("[data-testid=deals-board]");
+  await act(async () => { board.querySelector("[data-testid=deal-card-o1]").dispatchEvent(new Event("dragstart", { bubbles: true })); });
+  await act(async () => { $("[data-testid=deals-col-Lost]").dispatchEvent(new Event("drop", { bubbles: true })); });
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(toast.info.mock.calls[0][0]).toMatch(/another open quotation keeps the deal open at Quoted/);
 });

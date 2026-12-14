@@ -32273,7 +32273,14 @@ async def get_opportunity(opp_id: str, user: dict = Depends(get_current_user)):
     opp["quotes"] = await db.quotes.find(
         tenancy.scope({"opportunity_id": opp_id}, "quotes", user),
         {"_id": 0, "id": 1, "quote_no": 1, "date": 1, "stage": 1, "status": 1, "value": 1, "version": 1,
-         "is_primary": 1, "by_user": 1}).sort([("date", -1), ("quote_no", -1)]).to_list(500)
+         "is_primary": 1, "by_user": 1, "stage_entered_at": 1, "revised_at": 1}
+    ).sort([("date", -1), ("quote_no", -1)]).to_list(500)
+    # The status the quotation page shows, worked out from its stage when none is stored (a quotation saved to Lost
+    # through an ordinary save has no stored status), and `open`, which is what Make primary checks.
+    stages, _enforced = await workflow_for("quote", user)
+    for q in opp["quotes"]:
+        q["status"] = lc.quote_status(q, stages)
+        q["open"] = lc.quote_is_open(q, stages)
     return opp
 
 
