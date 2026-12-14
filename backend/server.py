@@ -21755,22 +21755,26 @@ async def _hand_product_code_locked(lid: str, user: dict) -> dict | None:
                 tenancy.scope({"id": item.get("source_line_id")}, "quote_lines", user), {"_id": 0, "id": 1}):
             await db.virtual_items.update_one(tenancy.scope({"id": item["id"]}, "virtual_items", user),
                                               {"$set": {"source_line_id": lid}})
-            await db.quote_lines.update_one(tenancy.scope({"id": lid}, "quote_lines", user),
-                                            {"$set": {"hand_code": True}})
-            line["hand_code"] = True
+            keep = {"hand_code": True}
+            if not str(line.get("model_no") or "").strip():
+                keep["model_no"] = line["sku"]          # the form sends its rows back without the model number
+            await db.quote_lines.update_one(tenancy.scope({"id": lid}, "quote_lines", user), {"$set": keep})
+            line.update(keep)
     if line.get("hand_code") and line.get("sku"):
         # Still this line's own item: it follows what the line now says.
+        given = {"sku": line["sku"], "hand_code": True, **({"model_no": line["model_no"]} if line.get("model_no") else {})}
         fields = _hand_item_fields(line, quote)
         if not fields["name"]:
-            return None
-        if not fields["images"]:
-            fields.pop("images")
-        else:
-            fields["thumb"] = await asyncio.to_thread(vcat.thumb, fields["images"][0])
+            return given
+        if await db.quote_lines.find_one(tenancy.scope({"sku": line["sku"], "id": {"$ne": lid}}, "quote_lines", user),
+                                         {"_id": 0, "id": 1}):
+            return given                        # quoted again elsewhere: no longer this line's alone to change
+        # A photo taken off the line comes off the item too.
+        fields["thumb"] = (await asyncio.to_thread(vcat.thumb, fields["images"][0])) if fields["images"] else ""
         await db.virtual_items.update_one(
             tenancy.scope({"sku": line["sku"], "origin": "quote", "source_line_id": lid}, "virtual_items", user),
             {"$set": {**fields, "updated_at": now, "updated_by": user.get("name", "")}})
-        return {"sku": line["sku"], "hand_code": True}
+        return given
     settings = await _quote_settings(user)
     preset = await _quote_preset_for(quote, user, settings)
     if not _hand_code_wanted(line, (preset or {}).get("layout", "")):

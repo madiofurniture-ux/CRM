@@ -38,6 +38,9 @@ def run(c):
     return asyncio.run(c)
 
 
+PNG = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+
+
 @pytest.fixture(autouse=True)
 def db(monkeypatch):
     mock = AsyncMongoMockClient()["quote_hand_codes"]
@@ -133,6 +136,7 @@ def test_the_form_saving_its_lines_afresh_keeps_the_same_item(db):
     run(db.quote_lines.delete_many({"id": first["id"]}))          # the Quotations form re-saves its lines
     redo = line(q["id"], sku=first["sku"], description="Ottoman round")
     assert redo["sku"] == first["sku"] and stored(db, redo["id"])["hand_code"] is True
+    assert redo["model_no"] == stored(db, redo["id"])["model_no"] == first["sku"]   # model number back too
     item = run(db.virtual_items.find_one({"sku": first["sku"]}, {"_id": 0}))
     assert item["source_line_id"] == redo["id"] and item["name"] == "Ottoman round"
     assert run(db.virtual_items.count_documents({"origin": "quote"})) == 1
@@ -148,3 +152,20 @@ def test_each_company_counts_its_own_codes(db):
 def test_a_partner_product_prints_its_mv_code_as_model_number(db):
     products = run(server._products_by_sku(["MV-0001", "SOFA-1"], A, ("name", "mrp", "model_no")))
     assert products["MV-0001"]["model_no"] == "MV-0001" and products["MV-0001"]["virtual"] is True
+
+
+def test_a_photo_taken_off_the_line_comes_off_the_item(db):
+    q = quote()
+    made = line(q["id"], description="Pouf", image_url=PNG)
+    assert run(db.virtual_items.find_one({"sku": made["sku"]}, {"_id": 0}))["images"] == [PNG]
+    run(update_line(made["id"], {"image_url": ""}, user=A))
+    item = run(db.virtual_items.find_one({"sku": made["sku"]}, {"_id": 0}))
+    assert item["images"] == [] and item["thumb"] == ""
+
+
+def test_a_code_quoted_again_elsewhere_stops_following_the_first_line(db):
+    first = line(quote()["id"], description="Rocking chair", rate=30000)
+    line(quote()["id"], sku=first["sku"], description="Rocking chair")
+    run(update_line(first["id"], {"description": "Rocking chair, walnut", "rate": 35000}, user=A))
+    item = run(db.virtual_items.find_one({"sku": first["sku"]}, {"_id": 0}))
+    assert item["name"] == "Rocking chair" and item["mrp"] == 30000
