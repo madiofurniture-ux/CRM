@@ -11,6 +11,7 @@ import { shrinkImage } from "@/lib/image";
 import { Package, Grid3x3, List, X, Tag, Camera, History, Images, FileUp, AlertTriangle, PackageX, Clock, ExternalLink } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
+import { useTenantConfig } from "@/context/TenantConfigContext";
 import TallyStockCompare from "@/components/TallyStockCompare";
 import StockPictures from "@/components/stock/StockPictures";
 import BulkPicturesDialog from "@/components/stock/BulkPicturesDialog";
@@ -194,12 +195,25 @@ export default function Inventory() {
     } finally { setSavingVendor(false); }
   };
   const empty = {
-    sku: "", name: "", category: "", vendor_id: "", vendor: "", vendor_code: "", model_no: "",
+    sku: "", name: "", category: "", division: "", vendor_id: "", vendor: "", vendor_code: "", model_no: "",
     qty: 1, cost: 0, mrp: 0, margin: 0, status: "In Stock", location: "", image_url: "",
     width_mm: "", height_mm: "", depth_mm: "", dimension_unit: "mm", material_finish: "", dimensions: "",
     price_tiers: [], places: [], reorder_level: "", reorder_qty: "",
   };
   const [form, setForm] = useState(empty);
+  const { divisions: divisionRoster, divisionLabel } = useTenantConfig();
+  // A new item left without a code gets the next one in its division's series on save (docs/STOCK_SKU.md);
+  // the form shows which code that would be. Nothing is handed out until the item is saved.
+  const [nextSku, setNextSku] = useState("");
+  useEffect(() => {
+    if (!show || editingId) { setNextSku(""); return undefined; }
+    let live = true;
+    const q = form.division ? `?division=${encodeURIComponent(form.division)}` : "";
+    api.get(`/inventory/next-sku${q}`, { skipCache: true })
+      .then(({ data }) => { if (live) setNextSku(data?.sku || ""); })
+      .catch(() => { if (live) setNextSku(""); });
+    return () => { live = false; };
+  }, [show, editingId, form.division]);
 
   const vendorOptions = useMemo(() => vendors.map((v) => ({
     id: v.id,
@@ -211,7 +225,7 @@ export default function Inventory() {
   const openEdit = (item) => {
     // copy only the editable fields so stray keys (id/created_at) never round-trip into the form
     setForm({
-      sku: item.sku || "", name: item.name || "", category: item.category || "",
+      sku: item.sku || "", name: item.name || "", category: item.category || "", division: item.division || "",
       vendor_id: item.vendor_id || "", vendor: item.vendor || "", vendor_code: item.vendor_code || "",
       model_no: item.model_no || "", qty: item.qty ?? 1,
       // Only carried into the form when the API actually sent them. A viewer
@@ -355,7 +369,8 @@ export default function Inventory() {
 
   const save = async () => {
     if (saving) return;
-    if (!form.sku.trim() || !form.name.trim()) { toast.error("SKU and Name are required"); return; }
+    if (!form.name.trim()) { toast.error("Name is required"); return; }
+    if (editingId && !form.sku.trim()) { toast.error("SKU is required"); return; }
     if (!editingId && !form.vendor_code.trim()) { toast.error("Vendor code is required for new items"); return; }
     if ((form.qty ?? 0) < 0 || (form.mrp ?? 0) < 0 || (showCost && (form.cost ?? 0) < 0)) { toast.error("Qty and prices cannot be negative"); return; }
     if ([form.reorder_level, form.reorder_qty].some((v) => v !== "" && v != null && !(Number(v) >= 0))) { toast.error("Reorder level and quantity can't be negative"); return; }
@@ -388,8 +403,8 @@ export default function Inventory() {
         await api.put(`/inventory/${editingId}`, payload);
         toast.success("Item updated");
       } else {
-        await api.post("/inventory", payload);
-        toast.success("Item added");
+        const { data } = await api.post("/inventory", payload);
+        toast.success(data?.sku && !form.sku.trim() ? `Item added as ${data.sku}` : "Item added");
       }
       setShow(false); setForm(empty); setEditingId(null); load();
     } catch (e) { toast.error(e?.response?.data?.detail?.toString?.() || "Save failed"); }
@@ -652,7 +667,25 @@ export default function Inventory() {
               <button onClick={() => { setShow(false); setEditingId(null); }} className="p-1.5 rounded-md hover:bg-[var(--surface-hover)]"><X size={16} /></button>
             </div>
             <div className="p-5 grid grid-cols-2 gap-4">
-              <F l="SKU" v={form.sku} oc={(v) => setForm({ ...form, sku: v })} t2="if-sku" />
+              <div>
+                <F l="SKU" v={form.sku} oc={(v) => setForm({ ...form, sku: v })} t2="if-sku"
+                   placeholder={editingId ? "" : (nextSku ? `Auto: ${nextSku}` : "Given on save")} />
+                {!editingId && !form.sku.trim() && (
+                  <p className="text-[11px] text-[var(--ink-3)] mt-1" data-testid="if-sku-auto">
+                    Leave blank to number it automatically{nextSku ? ` (${nextSku})` : ""}.
+                  </p>
+                )}
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">{divisionLabel || "Division"}</label>
+                <select value={form.division} onChange={(e) => setForm((f) => ({ ...f, division: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="if-division">
+                  <option value="">Not set</option>
+                  {(divisionRoster || []).map((d) => <option key={d.id || d.slug} value={d.slug}>{d.name || d.slug}</option>)}
+                  {form.division && !(divisionRoster || []).some((d) => d.slug === form.division) &&
+                    <option value={form.division}>{form.division}</option>}
+                </select>
+              </div>
               <F l="Name" v={form.name} oc={(v) => setForm({ ...form, name: v })} t2="if-name" />
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Category</label>

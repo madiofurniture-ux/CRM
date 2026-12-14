@@ -722,6 +722,8 @@ class InventoryBase(BaseModel):
 
 
 class InventoryCreate(InventoryBase):
+    # Left blank, the server gives the next code in the item's division series (docs/STOCK_SKU.md).
+    sku: Optional[str] = ""
     # Required (no default) so a payload that omits the key entirely can't
     # skip the validator below the way InventoryBase's "" default would let
     # it — new items only, the ~2000 historical rows are not backfilled.

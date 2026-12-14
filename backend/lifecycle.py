@@ -2338,3 +2338,72 @@ def command_centre_overview(*, quotes: Iterable[dict], sales: Iterable[dict],
             for q in pending[:5]
         ],
     }
+
+
+# ------------------------------------------------- automatic stock codes (SKUs), docs/STOCK_SKU.md
+# A new stock item left without a code gets the next one in its division's series: the division's SKU prefix
+# (Business Settings → Divisions, MADIO: Furniture MF, MAP MAP, D&W DW), then a running number ("MF-0644"). The
+# series follows how the company already writes that prefix (separator and number width), carries on from the
+# highest number in use and never repeats one. A code typed by hand is kept as typed; existing codes never change.
+SKU_DEFAULT_WIDTH = 4
+SKU_DEFAULT_SEPARATOR = "-"
+_SKU_PREFIX_OK = re.compile(r"^[A-Z][A-Z0-9&]{0,9}$")
+
+
+def clean_sku_prefix(text: Any) -> str:
+    """"MF" for " mf- "; "" for anything that can't head a stock code (1-10 letters / digits / &, a letter first)."""
+    s = re.sub(r"[\s\-_/]+", "", str(text or "")).upper()
+    return s if _SKU_PREFIX_OK.match(s) else ""
+
+
+def sku_series(prefix: str, taken: Iterable[str]) -> tuple[str, int, int]:
+    """(series text, number width, highest number in use) for `prefix` among the codes in use.
+
+    "MF" with MF-0643 and MF-0012 in use → ("MF-", 4, 643). The separator and width are the ones the company
+    already uses most for that prefix ("MF0643" style keeps no separator); with none in use, "MF-" and 4 digits.
+    Codes of a longer prefix ("MFX-0001") and suffixed ones ("MF-0643-R1") are not part of the series."""
+    p = clean_sku_prefix(prefix)
+    if not p:
+        raise ValueError("A stock code prefix needs 1-10 letters or digits, starting with a letter")
+    pat = re.compile(rf"^{re.escape(p)}([-/ ]?)(\d+)$", re.IGNORECASE)
+    seps: dict = {}
+    widths: dict = {}
+    top = 0
+    for code in taken or ():
+        m = pat.match(str(code or "").strip())
+        if not m:
+            continue
+        seps[m.group(1)] = seps.get(m.group(1), 0) + 1
+        widths[len(m.group(2))] = widths.get(len(m.group(2)), 0) + 1
+        top = max(top, int(m.group(2)))
+    sep = max(seps, key=lambda k: (seps[k], k == SKU_DEFAULT_SEPARATOR)) if seps else SKU_DEFAULT_SEPARATOR
+    width = max(widths, key=lambda k: (widths[k], k)) if widths else SKU_DEFAULT_WIDTH
+    return f"{p}{sep}", width, top
+
+
+def format_sku(series: str, n: int, width: int) -> str:
+    return f"{series}{int(n):0{int(width)}d}"
+
+
+def next_sku(prefix: str, taken: Iterable[str], after: int = 0) -> str:
+    """The next free code in `prefix`'s series: one past the highest in use (or past `after`, the running counter,
+    when that is higher), skipping any code already taken, compared without case."""
+    taken = list(taken or ())
+    series, width, top = sku_series(prefix, taken)
+    used = {str(t or "").strip().lower() for t in taken}
+    n = max(top, int(after or 0)) + 1
+    while format_sku(series, n, width).lower() in used:
+        n += 1
+    return format_sku(series, n, width)
+
+
+def division_sku_prefix(divisions: Iterable[dict], division: Any) -> str:
+    """The SKU prefix set for `division` (matched on its slug, id or name, any case), else ""."""
+    want = str(division or "").strip().lower()
+    if not want:
+        return ""
+    for d in divisions or ():
+        d = d if isinstance(d, dict) else getattr(d, "model_dump", lambda: {})()
+        if want in {str(d.get(k) or "").strip().lower() for k in ("slug", "id", "name")}:
+            return clean_sku_prefix(d.get("custom_sku_prefix"))
+    return ""

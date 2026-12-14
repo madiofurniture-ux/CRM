@@ -4190,6 +4190,49 @@ async def _normalize_inventory_picture(doc: dict, existing: dict | None) -> None
     doc["images"] = [pic["url"]] + have[1:]
 
 
+async def _sku_prefix_and_taken(division, user: dict) -> tuple[str, list]:
+    """(the prefix new codes for `division` take, every stock and Virtual Catalogue code in use). The prefix is the
+    division's SKU prefix (Business Settings → Divisions); a division without one, or an item without a division,
+    carries on the company's most used series, as Receive goods does (`_sku_series`)."""
+    (series, taken), profile = await asyncio.gather(_sku_series(user), _get_business_profile(user))
+    prefix = lc.division_sku_prefix((profile or {}).get("divisions") or [], division)
+    if not prefix:
+        prefix = lc.clean_sku_prefix(re.sub(r"[-/ ]?\d+$", "", series)) or "ITEM"
+    return prefix, list(taken)
+
+
+def _sku_counter_key(series: str) -> str:
+    return f"inventory.sku:{series}"        # the same record_counters key `_claim_series_no` keeps for this series
+
+
+async def _next_item_sku(division, user: dict) -> str:
+    """Hand out the next stock code in the division's series once (Salesforce Auto Number / Dynamics number
+    sequence): the series' counter is raised to the highest code already in use, then moved on atomically, so two
+    items saved together never share a code and a code typed or imported earlier is never handed out again."""
+    prefix, taken = await _sku_prefix_and_taken(division, user)
+    series, width, top = lc.sku_series(prefix, taken)
+    used = {str(t).strip().lower() for t in taken}
+    candidate = lc.format_sku(series, top + 1, width)
+    for _ in range(20):
+        sku = await _claim_series_no("inventory", "sku", candidate, user)
+        if sku.lower() not in used:
+            return sku
+        candidate = lc.format_sku(series, int(re.search(r"(\d+)$", sku).group(1)) + 1, width)
+    raise HTTPException(status_code=409, detail="Could not find a free stock code. Type one in.")
+
+
+@api.get("/inventory/next-sku")
+async def inventory_next_sku(division: str = "", user: dict = Depends(get_current_user)):
+    """The code a new item in `division` would get if saved now with SKU left blank (shown in the Add Item form).
+    Nothing is handed out: the code is given on save, so it can differ when someone else saves first."""
+    await _require_permission("inventory", "create", user)
+    prefix, taken = await _sku_prefix_and_taken(division, user)
+    series, _w, _t = lc.sku_series(prefix, taken)
+    row = await db.record_counters.find_one(tenancy.scope({"key": _sku_counter_key(series)}, "record_counters", user),
+                                            {"_id": 0, "seq": 1}) or {}
+    return {"sku": lc.next_sku(prefix, taken, after=int(row.get("seq") or 0)), "prefix": prefix}
+
+
 async def normalize_inventory(doc: dict, existing: dict | None, user: dict) -> None:
     """Server-side guard for every inventory write (create AND update).
 
@@ -4243,6 +4286,9 @@ async def normalize_inventory(doc: dict, existing: dict | None, user: dict) -> N
     if "status" in doc and doc["status"] not in INVENTORY_STATUSES:
         raise HTTPException(status_code=400, detail=f"Status must be one of {', '.join(INVENTORY_STATUSES)}")
 
+    if existing is None and not str(doc.get("sku") or "").strip():
+        # Left blank on a new item: the next code in its division's series (docs/STOCK_SKU.md).
+        doc["sku"] = await _next_item_sku(doc.get("division"), user)
     if "sku" in doc:
         sku = str(doc.get("sku") or "").strip()
         if not sku:
@@ -6942,6 +6988,14 @@ async def _sku_series(user: dict) -> tuple[str, set]:
     return max(counts[prefix], key=lambda t: int(re.fullmatch(r".*?(\d+)", t).group(1))), taken
 
 
+async def _division_sku_seed(division, user: dict) -> tuple[str, set]:
+    """Like `_sku_series`, but in `division`'s own series (its SKU prefix, docs/STOCK_SKU.md): (the last code of the
+    series as `_next_free_sku` reads it, every code in use). Suggested codes are checked again when saved."""
+    prefix, taken = await _sku_prefix_and_taken(division, user)
+    series, width, top = lc.sku_series(prefix, taken)
+    return lc.format_sku(series, top, width), set(taken)
+
+
 @api.get("/purchase-orders/{po_id}/receive-plan")
 async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_current_user)):
     """What the Receive goods dialog shows for each line: what is still to come, the stock item it goes to (already
@@ -6964,7 +7018,7 @@ async def purchase_order_receive_plan(po_id: str, user: dict = Depends(get_curre
     cats = (await _picklists(user)).get("inventory_categories", {}).get("values") or []
     division = po.get("division") or "Furniture"
     markup = await _catalogue_markup(division, user)
-    series, taken = await _sku_series(user)
+    series, taken = await _division_sku_seed(division, user)
     see_cost = _can_see_cost_prices(user)
     out = []
     for idx, line in enumerate(lines):
@@ -7409,7 +7463,7 @@ async def _stock_doc_preview(got: dict, file_name: str, vendor_id: str, division
     by_name = {picmod.name_key(i.get("name")): i for i in items if i.get("name")}
     cats = (await _picklists(user)).get("inventory_categories", {}).get("values") or []
     markup = await _catalogue_markup(division, user)
-    series, taken = await _sku_series(user)
+    series, taken = await _division_sku_seed(division, user)
     see_cost = _can_see_cost_prices(user)
     out = []
     for idx, line in enumerate(lines):

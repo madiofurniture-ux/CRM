@@ -8,7 +8,8 @@ jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), pos
 jest.mock("react-router-dom", () => ({ Link: ({ to, children, ...p }) => <a href={to} {...p}>{children}</a>,
   useSearchParams: () => [new URLSearchParams(), jest.fn()] }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
-jest.mock("@/components/Topbar", () => ({ __esModule: true, default: ({ title, actions }) => <div><h1>{title}</h1>{actions}</div> }));
+jest.mock("@/components/Topbar", () => ({ __esModule: true, default: ({ title, actions, onAdd, addLabel }) => (
+  <div><h1>{title}</h1>{actions}{onAdd && <button type="button" data-testid="topbar-add" onClick={onAdd}>{addLabel}</button>}</div>) }));
 jest.mock("@/components/TallyStockCompare", () => ({ __esModule: true, default: () => null }));
 jest.mock("@/components/stock/StockPictures", () => ({ __esModule: true, default: () => null }));
 jest.mock("@/components/stock/BulkPicturesDialog", () => ({ __esModule: true, default: () => null }));
@@ -105,4 +106,33 @@ test("tick items and mark them sold out; the not-updated view narrows the list",
   await act(async () => {});
   expect(document.body.textContent).toContain("ZZ Chair");
   expect(document.body.textContent).not.toContain("ZZ Sofa");
+});
+
+
+test("a new item's SKU can be left blank: the form shows the code its division would get", async () => {
+  await mount([row()]);
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/inventory" ? [row()]
+    : url === "/inventory/next-sku" ? { sku: "MF-0002", prefix: "MF" }
+    : url === "/inventory/next-sku?division=D%26W" ? { sku: "DW-0001", prefix: "DW" } : [] }));
+  await act(async () => { $("[data-testid=topbar-add]").click(); });
+  expect($("[data-testid=if-sku]").placeholder).toBe("Auto: MF-0002");
+  expect($("[data-testid=if-sku-auto]").textContent).toContain("MF-0002");
+
+  const division = $("[data-testid=if-division]");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(division, "D&W");
+    division.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(api.get).toHaveBeenCalledWith("/inventory/next-sku?division=D%26W", { skipCache: true });
+  expect($("[data-testid=if-sku]").placeholder).toBe("Auto: DW-0001");
+});
+
+test("editing an item keeps its code and asks no new one", async () => {
+  await mount([row()]);
+  await act(async () => { $('[title="List"]').click(); });
+  const cell = $$("tbody td").find((td) => td.textContent === "MF-0001");
+  await act(async () => { cell.closest("tr").click(); });
+  expect($("[data-testid=if-sku]").value).toBe("MF-0001");
+  expect($("[data-testid=if-sku-auto]")).toBeNull();
+  expect(api.get.mock.calls.some(([url]) => String(url).startsWith("/inventory/next-sku"))).toBe(false);
 });
