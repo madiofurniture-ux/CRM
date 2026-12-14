@@ -450,7 +450,7 @@ export default function Visitors() {
           <ListBulkBar selected={selected} setSelected={setSelected} pageIds={sorted.map((v) => v.id)}
                        endpoint="/visitors/bulk" noun="walk-ins" one="walk-in" testId="visitor-bulk"
                        ownerLabel="Change who attends" staffOptions={staffOptions} stages={STAGES}
-                       stageOf={vw.stageOf} onDone={load} />
+                       stageOf={vw.stageOf} asksWhyLost={false} onDone={load} />
         )}
         <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl overflow-hidden">
           <div className="overflow-x-auto">

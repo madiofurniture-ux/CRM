@@ -43,7 +43,8 @@ beforeEach(() => {
   localStorage.clear();
   mockCanEdit = true;
   api.get.mockImplementation((url) => Promise.resolve({ data: url === "/quotes" ? [quote(1), quote(2), quote(3)]
-    : url === "/staff" ? [{ id: "u2", name: "Kiran" }] : [] }));
+    : url === "/staff" ? [{ id: "u2", name: "Kiran" }, { id: "u9", name: "Front Desk", shared_login: true },
+      { id: "u8", name: "Gone", active: false }] : [] }));
   api.post.mockImplementation((url, body) => Promise.resolve({ data: {
     batch_id: "b1", action: body.action, done: body.ids.map((id) => ({ id, name: id })), skipped: [], held_messages: [] } }));
 });
@@ -70,6 +71,8 @@ test("select every quotation shown and give them to someone else", async () => {
   expect($("[data-testid=quote-bulk-select-all]")).toBeNull();          // the list already holds every match
   await choose("[data-testid=quote-bulk-action]", "owner");
   await act(async () => {});
+  // People only: not a shared front-desk login, not someone switched off.
+  expect([...$("[data-testid=quote-bulk-owner]").options].map((o) => o.textContent)).toEqual(["Choose a person…", "Kiran"]);
   await choose("[data-testid=quote-bulk-owner]", "u2");
   await click("[data-testid=quote-bulk-apply]");
   expect($("[data-testid=quote-bulk-confirm]").textContent).toContain("Give 3 quotations to Kiran?");

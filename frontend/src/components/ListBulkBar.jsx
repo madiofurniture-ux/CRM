@@ -12,16 +12,17 @@ const box = "min-h-[36px] px-2 rounded border border-[var(--color-border)] bg-[v
  * Bulk actions on Walk-ins and Quotations (docs/BULK_ACTIONS.md): change the owner or the stage of the ticked rows
  * through `endpoint` (POST /visitors/bulk, /quotes/bulk). These lists load whole, so the page's own tick box already
  * selects every row that matches. `stages` are the stage labels the bar offers (Quotations leaves Won out: Convert
- * to Sale makes the sale), `stageOf` the workflow stage for a label.
+ * to Sale makes the sale), `stageOf` the workflow stage for a label. `asksWhyLost`: the record keeps a lost reason
+ * (quotations do, walk-ins don't), so a move to a lost stage asks for one.
  */
 export default function ListBulkBar({
   selected, setSelected, pageIds, endpoint, noun, one, testId, ownerLabel = "Change owner",
-  staffOptions, stages, stageOf, onDone,
+  staffOptions, stages, stageOf, onDone, asksWhyLost = true,
 }) {
   const count = selected.size;
   const staff = useBulkStaff(staffOptions, count > 0);
   const staffName = (id) => staff.find((s) => s.id === id)?.label || "";
-  const lostStage = (s) => { const st = stageOf(s); return !!st && st.terminal && !st.won; };
+  const lostStage = (s) => { const st = stageOf(s); return asksWhyLost && !!st && st.terminal && !st.won; };
   const many = (c) => `${c.toLocaleString("en-IN")} ${c === 1 ? one : noun}`;
 
   const actions = useMemo(() => [
@@ -60,7 +61,7 @@ export default function ListBulkBar({
       describe: (v, c) => `Move ${many(c)} to ${v?.stage}${v?.lost_reason ? ` (${v.lost_reason})` : ""}?`
         + ` Ones the stage rules don't allow are skipped and listed.`,
     },
-  ], [staff, stages, ownerLabel]); // eslint-disable-line react-hooks/exhaustive-deps
+  ], [staff, stages, ownerLabel, asksWhyLost]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = async (action, value, onProgress) => {
     const res = await runBulk((body) => api.post(endpoint, body).then(({ data }) => data),

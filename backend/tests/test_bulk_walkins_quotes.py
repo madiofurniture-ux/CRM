@@ -137,3 +137,13 @@ def test_quotes_lost_needs_a_reason_and_won_is_refused(ctx):
     for q in run(db.quotes.find({}).to_list(5)):
         assert (q["stage"], q["lost_reason"]) == ("Lost", "Price too high")
     assert post(c, "quotes", {"ids": ["Q001"], "action": "team", "value": ""}, status=400)["detail"] == "Unknown action."
+
+
+def test_a_shared_login_cant_be_given_records(ctx):
+    c, db = ctx
+    run(db.users.insert_one({"id": "desk", "tenant_id": T, "username": "desk", "name": "Front Desk", "role": "user",
+                             "shared_login": True}))
+    run(db.quotes.insert_one(quote(1)))
+    r = c.post("/api/quotes/bulk", json={"ids": ["Q001"], "action": "owner", "value": "desk"}, headers=ADMIN)
+    assert r.status_code == 400 and "shared login" in r.json()["detail"]
+    assert run(db.quotes.find_one({"id": "Q001"}))["by_user"] == "Boss"

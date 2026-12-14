@@ -4985,9 +4985,13 @@ async def lead_filter_options(user: dict = Depends(get_current_user)):
 async def _bulk_new_owner(owner_id: str, roles: list, user: dict, module: str, noun: str) -> dict:
     tid = tenancy.tenant_of(user) or "__no_tenant__"
     person = await db.users.find_one({"tenant_id": tid, "id": owner_id, "active": {"$ne": False}},
-                                     {"_id": 0, "id": 1, "name": 1})
+                                     {"_id": 0, "id": 1, "name": 1, "shared_login": 1})
     if not person or not str(person.get("name") or "").strip():
         raise HTTPException(status_code=400, detail="That person isn't an active account here.")
+    if person.get("shared_login"):
+        # A shared front-desk login isn't one person: records given to it would have no one to follow them up.
+        raise HTTPException(status_code=400, detail="A shared login can't own records. Pick a person.")
+    person.pop("shared_login", None)
     owners = await _scope_owners(user, roles, module)
     if owners is not None and person["name"] not in owners:
         raise HTTPException(status_code=403, detail=f"You can give {noun} only to people in your team. Giving them to "
