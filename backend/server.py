@@ -38,6 +38,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ReturnDocument
 
 import tenancy
+import list_cap
 import api_canonical
 import record_owners
 import api_hr
@@ -1661,6 +1662,10 @@ async def _lean_list_rows(collection: str, scoped: dict, stages: list, limit: in
     return [by_key[k] for k in keys if k in by_key]
 
 
+# Rows a make_crud list sends at most; past it the answer is marked as cut (list_cap.py, docs/PERFORMANCE.md).
+LIST_LIMIT = 3000
+
+
 def make_crud(router: APIRouter, base: str, collection: str, create_model, out_model,
               after_write=None, module: str = None, owner_field: str = None, on_create=None,
               normalize=None, redact=None, mask=None, personal: bool = False,
@@ -1761,7 +1766,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
 
     @router.get(f"/{base}")
     async def _list(request: Request = None, mask_other: bool = True,
-                    user: dict = Depends(get_current_user)):
+                    user: dict = Depends(get_current_user), response: Response = None):
         if module:
             # The company's hide rules and the caller's Role at the same time: two round trips in one.
             q, roles = await asyncio.gather(fy_query(collection, user=user), _require_permission(module, "view", user))
@@ -1786,13 +1791,18 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             # leave it (a stock list used to read every item's full-size pictures only to throw them away).
             stages, row_fn = lean_list
             try:
-                items = [row_fn(r) for r in await _lean_list_rows(collection, tenancy.scope(q, collection, user), stages)]
+                items = [row_fn(r) for r in await _lean_list_rows(collection, tenancy.scope(q, collection, user), stages,
+                                                                  limit=LIST_LIMIT + 1)]
             except PyMongoError:
                 # Never let the faster read be the reason a list does not open: read the full rows as before.
                 logger.warning("lean list of %s failed; reading full rows", collection, exc_info=True)
-                items = await db[collection].find(q, {"_id": 0}).sort(lc.list_order(collection)).to_list(3000)
+                items = await db[collection].find(q, {"_id": 0}).sort(lc.list_order(collection)).to_list(LIST_LIMIT + 1)
         else:
-            items = await db[collection].find(q, {"_id": 0}).sort(lc.list_order(collection)).to_list(3000)
+            items = await db[collection].find(q, {"_id": 0}).sort(lc.list_order(collection)).to_list(LIST_LIMIT + 1)
+        # One row past the limit says the list was cut: the answer says so in its headers (list_cap.py) and the
+        # website shows a line on the page, instead of the list quietly stopping at 3,000.
+        items, truncated = list_cap.cut(items, LIST_LIMIT)
+        list_cap.mark(response, LIST_LIMIT, truncated, collection)
         if mask and mask_other:
             items = [mask(i) for i in items]
         return [redact(i, user) for i in items] if redact else items
@@ -37030,6 +37040,8 @@ app.add_middleware(
     allow_origin_regex=_cors_origin_regex,
     allow_methods=["*"],
     allow_headers=["*"],
+    # The website reads these on a list that reached its limit (list_cap.py); a cross-origin answer hides other headers.
+    expose_headers=list_cap.EXPOSE_HEADERS,
     # The website calls the API on another address, so the browser asks permission (an OPTIONS request, one more trip
     # to the server) before each call it hasn't asked about recently. Remember the answer for a day (browsers cap it,
     # Chrome at 2 hours) instead of Starlette's 10 minutes.
@@ -37086,6 +37098,11 @@ async def _agent_task_dispatch_loop():
 # Lookups by quote / record that a page makes on every open and that had nothing to use.
 EXTRA_INDEXES = (
     ("quote_lines", [("tenant_id", 1), ("quote_id", 1)]),
+    # The Leads list's own filters (list_cap.py guard, build plan session 1): own / team scope by owner and the
+    # division a Role sees, each in list order, and the stage filter. Paging Leads on the server reuses them.
+    ("leads", [("tenant_id", 1), ("assigned_to", 1), ("date", -1)]),
+    ("leads", [("tenant_id", 1), ("division", 1), ("date", -1)]),
+    ("leads", [("tenant_id", 1), ("stage", 1)]),
     ("users", [("id", 1)]),                    # read on every request (auth.get_current_user), before a tenant is known
     ("sessions", [("id", 1)]),                 # the signed-in device, same moment
     ("sessions", [("user_id", 1)]),            # "signed-in devices" and sign out everywhere

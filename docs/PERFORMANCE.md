@@ -206,3 +206,34 @@ What only the owner can do, still in order:
    browser's `OPTIONS` permission trips go away entirely. Try it on staging first.
 3. The Vercel project "madio" is an older Vite build on vercel.app addresses only; it does not serve crm.madio.in, so
    the paid Vercel plan doesn't change the CRM's speed.
+
+
+# Lists that stop short (2026-12-14)
+
+Every list is read whole and filtered in the browser, so each list read stops at a fixed number of rows: 3,000 for the
+lists made by `make_crud` (Leads, Quotations, Walk-ins, Customers, Tasks, Stock and the other 23), and 3,000 or 5,000
+for about 100 lists with their own routes. Until now a list that reached its limit simply ended, and nobody could tell
+the rest were missing.
+
+**The guard** (`backend/list_cap.py`, MADIO CRM build plan session 1):
+
+- A `make_crud` list reads one row more than its limit (`server.LIST_LIMIT`, 3,000). When that row is there, the answer
+  is cut back to 3,000 and carries `X-List-Truncated: true` and `X-List-Limit: 3000`. The body is still the same JSON
+  list, so every screen, picker and export that reads it is unchanged. The server logs a warning naming the list.
+- The headers are exposed to the website through CORS (`expose_headers`), since a cross-origin answer hides them
+  otherwise.
+- `frontend/src/lib/api.js` hands every GET answer, fresh or from its cache, to `lib/listCap.js`, which keeps which
+  lists were cut on the screen the person is on. `components/ListCapBanner.jsx`, mounted once in `Layout.jsx` above every
+  page, then says "Showing the newest 3,000 leads. Older ones aren't in this list yet; find them with the search at the
+  top." A full answer for the same address clears it; notes from screens the person has left are dropped.
+- New Leads indexes for the list's own filters (`EXTRA_INDEXES`): owner + date (own / team scope), division + date
+  (the divisions a Role sees) and stage. Server-side paging for Leads (build plan session 4) reuses them.
+
+**Compared with Salesforce and Dynamics 365.** Both load a page at a time from the server and show the total, and
+neither cuts a list without saying so: Dynamics shows "5000+" on a very large count, Salesforce list views page through
+every record. This guard is the "never silent" half; paging Leads on the server (session 4) is the other half, after
+which the Leads list no longer stops at 3,000 at all.
+
+**Not covered yet.** The ~100 lists with their own routes (not `make_crud`) still stop at their limits without the
+headers; they are added to the guard as each is moved to paging, or one by one where a list is found to be near its
+limit. Use `list_cap.read(cursor, limit, response, "name")` in such a route.
