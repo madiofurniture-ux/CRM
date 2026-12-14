@@ -22,6 +22,7 @@ import { canOpenOrder } from "@/lib/openOrder";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import ContactRolesCard from "@/components/record/ContactRolesCard";
 import GstDetailsCard from "@/components/record/GstDetailsCard";
+import { quoteGstLabel } from "@/lib/gst";
 import ChangeOwnerDialog from "@/components/quotes/ChangeOwnerDialog";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, fmtDateTime, inrFull } from "@/lib/format";
@@ -290,7 +291,7 @@ export default function QuotePage() {
                 : totals.discount ? `${inrFull(totals.discount)}${totals.discount_pct ? ` (${totals.discount_pct}%)` : ""}` : "" },
             { label: "Saved by line discounts", value: discounts.saved > 0 ? inrFull(discounts.saved) : "" },
             { label: "Transport", value: totals.transport ? inrFull(totals.transport) : "" },
-            { label: `GST (${q.tax_pct ?? 18}%)`, value: inrFull(totals.tax_total || 0) },
+            { label: quoteGstLabel(q.tax_pct), value: inrFull(totals.tax_total || 0) },
             { label: "Grand total", value: inrFull(totals.grand_total || 0) },
             { label: "Discount approval", value: q.approval ? `${q.approval}${q.approved_by ? ` by ${q.approved_by}` : ""}` : "" },
           ]} />
@@ -490,7 +491,7 @@ function LinesTab({ data, quote, canEdit }) {
         <dt className="text-[var(--color-text-muted)]">Lines total</dt><dd className="text-right">{inrFull(totals.subtotal || 0)}</dd>
         {Number(totals.discount) > 0 && <><dt className="text-[var(--color-text-muted)]">{totals.deal_price > 0 ? "Special discount (deal price)" : "Discount"}</dt><dd className="text-right">− {inrFull(totals.discount)}</dd></>}
         {Number(totals.transport) > 0 && <><dt className="text-[var(--color-text-muted)]">Transport</dt><dd className="text-right">{inrFull(totals.transport)}</dd></>}
-        <dt className="text-[var(--color-text-muted)]">GST ({quote.tax_pct ?? 18}%)</dt><dd className="text-right">{inrFull(totals.tax_total || 0)}</dd>
+        <dt className="text-[var(--color-text-muted)]" data-testid="quote-gst-label">{quoteGstLabel(quote.tax_pct)}</dt><dd className="text-right">{inrFull(totals.tax_total || 0)}</dd>
         {Number(totals.round_off) !== 0 && totals.round_off !== undefined && <><dt className="text-[var(--color-text-muted)]">Round off</dt><dd className="text-right">{inrFull(totals.round_off)}</dd></>}
         <dt className="font-semibold">Grand total</dt><dd className="text-right font-semibold">{inrFull(totals.grand_total || 0)}</dd>
       </dl>

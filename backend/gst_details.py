@@ -184,14 +184,48 @@ def shape(doc: dict, prev: Optional[dict], home_state: Any) -> None:
                is_igst=interstate(pos, home_state, kind))
 
 
+# What a customer reads on a quotation (docs/GST_DETAILS.md "GST rate on quotations"): the GST rate is printed
+# only at the standard 18%. A rate below it was negotiated (part of the value billed, an effective rate), so the
+# quotation shows the GST in rupees and the grand total, never the percentage. Staff still see and set the rate.
+STANDARD_QUOTE_RATE = 18.0
+
+# "GST @ 9%", "GST (9%)", "GST 9%", "GST at 9%", "GST of 9%", "CGST @ 4.5 %", "IGST(12%)": a GST word with the rate
+# right after it; and "9% GST" / "9 % CGST": the rate right before it.
+_GST_WITH_RATE = re.compile(r"\b((?:[CSI]|UT)?GST)\s*(?:(?:@|\bat\b|\bof\b)\s*\d+(?:\.\d+)?\s*%|\(\s*\d+(?:\.\d+)?\s*%\s*\)"
+                           r"|\d+(?:\.\d+)?\s*%)", re.IGNORECASE)
+_RATE_BEFORE_GST = re.compile(r"(?<![\w.])\d+(?:\.\d+)?\s*%\s*(?=(?:[CSI]|UT)?GST\b)", re.IGNORECASE)
+
+
+def quote_rate(tax_pct: Any) -> float:
+    """A quotation's GST rate as a number: blank means the standard 18%, as everywhere else on a quotation."""
+    try:
+        return float(tax_pct) if tax_pct not in (None, "") else STANDARD_QUOTE_RATE
+    except (TypeError, ValueError):
+        return STANDARD_QUOTE_RATE
+
+
+def shows_rate(tax_pct: Any) -> bool:
+    """True when a quotation may print this GST rate: only the standard 18%."""
+    return abs(quote_rate(tax_pct) - STANDARD_QUOTE_RATE) < 0.005
+
+
+def hide_rate(text: Any, tax_pct: Any) -> str:
+    """`text` as a customer reads it: below or above 18% every "GST @ 9%" / "GST (9%)" in it is just "GST"; at 18%
+    it is unchanged. Only a rate written right after GST / CGST / SGST / IGST is touched, not other percentages
+    (a 50% advance stays)."""
+    text = str(text if text is not None else "")
+    if shows_rate(tax_pct):
+        return text
+    return _RATE_BEFORE_GST.sub("", _GST_WITH_RATE.sub(lambda m: m.group(1), text))
+
+
 def tax_label_rows(tax_total: Any, tax_pct: Any, is_igst: bool, mixed: bool = False) -> list:
     """[(label, amount)] for the GST on a printed quotation once its place of supply is known: "IGST @ 18%", or
-    "CGST @ 9%" and "SGST @ 9%". `mixed` (lines at more than one rate) leaves the rate off."""
+    "CGST @ 9%" and "SGST @ 9%". `mixed` (lines at more than one rate) leaves the rate off, and so does any rate
+    other than 18% (a negotiated rate is not printed, see `shows_rate`)."""
     parts = split(tax_total, is_igst)
-    try:
-        pct = float(tax_pct) if tax_pct not in (None, "") else 18.0
-    except (TypeError, ValueError):
-        pct = 18.0
+    pct = quote_rate(tax_pct)
+    mixed = mixed or not shows_rate(pct)
     if is_igst:
         return [("IGST" if mixed else f"IGST @ {pct:g}%", parts["igst"])]
     half = "" if mixed else f" @ {pct / 2:g}%"
