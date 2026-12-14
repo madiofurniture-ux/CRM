@@ -5,14 +5,14 @@ import { useAuth } from "@/context/AuthContext";
 
 /**
  * The strip under a page's header that ties one job's screens together: Leads · Follow-ups · Call Log, or
- * Quotes · Pipeline board · Follow-ups · Quote Builder. The app's tab row carries only the first of each
+ * Quotes · Deals board · Quotation board · Follow-ups · Quote Builder. The app's tab row carries only the first of each
  * (lib/apps.js TAB_GROUPS); the rest are reached from here. Every screen keeps its own route, tests and
  * permission grant: this is only how you move between them, the same idea as Daily Planner's PlannerTabs.
  * A screen the person can't open is left out, and with fewer than two the strip isn't drawn.
  */
 const LABELS = {
   leads: { followups: "Follow-ups" },
-  quotes: { quotes: "Quotes", pipeline: "Pipeline board", "quote-followups": "Follow-ups" },
+  quotes: { quotes: "Quotes", deals: "Deals board", pipeline: "Quotation board", "quote-followups": "Follow-ups" },
   whatsapp: { whatsapp: "Inbox", "whatsapp-campaigns": "Campaigns" },
 };
 
