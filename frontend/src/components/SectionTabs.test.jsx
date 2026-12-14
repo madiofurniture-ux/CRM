@@ -37,11 +37,16 @@ test("Leads ties its follow-ups and the call log together, with the current scre
   expect(lit.map((a) => a.textContent)).toEqual(["Leads"]);
 });
 
-test("Quotes carries the board, the follow-ups and the builder", async () => {
+test("Quotes carries the two boards, the follow-ups and the builder", async () => {
   mockPath = "/pipeline";
   await mount("quotes");
-  expect(labels()).toEqual(["Quotes", "Pipeline board", "Follow-ups", "Quote Builder"]);
-  expect([...host.querySelectorAll("a")].find((a) => a.className.includes("bg-white")).textContent).toBe("Pipeline board");
+  expect(labels()).toEqual(["Quotes", "Deals board", "Quotation board", "Follow-ups", "Quote Builder"]);
+  expect([...host.querySelectorAll("a")].find((a) => a.className.includes("bg-white")).textContent).toBe("Quotation board");
+  act(() => root.unmount());
+  host.remove();
+  mockPath = "/deals";
+  await mount("quotes");
+  expect([...host.querySelectorAll("a")].find((a) => a.className.includes("bg-white")).textContent).toBe("Deals board");
 });
 
 test("vendor brochures show only to people who may see landing prices", async () => {

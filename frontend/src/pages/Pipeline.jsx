@@ -159,7 +159,7 @@ export default function Pipeline() {
 
   return (
     <>
-      <Topbar title="Pipeline" subtitle="Drag deals between stages" onAdd={canCreate ? openNew : undefined} addLabel="New Deal" actions={<ColorKey />} />
+      <Topbar title="Quotation board" subtitle="One card per quotation. For one card per deal, open Deals." onAdd={canCreate ? openNew : undefined} addLabel="New Deal" actions={<ColorKey />} />
       <SectionTabs group="quotes" />
       <div className="p-6" data-testid="pipeline-page">
         {loadError ? (

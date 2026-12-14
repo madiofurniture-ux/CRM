@@ -229,6 +229,14 @@ wallet:
 Vouchers that only touch unlinked ledgers are skipped (the import log says so) and come in on the next refresh after
 linking, within `days_back`. Petty-cash wallets not in Tally stay CRM-only.
 
+**Counted once in P&L.** Linking keeps the wallet's earlier CRM entries (e.g. go-live's Daily Book in "B.T"), and the
+connector re-sends `days_back` days, so the same payment can sit in the wallet twice: once from the CRM, once from
+Tally. Company P&L, the annual report, Deal P&L and analytics spend therefore count a linked wallet's CRM entries only
+up to the day before its earliest Tally entry; from that day Tally is the record (`finance_lineage.tally_overlap`).
+A Tally Payment from a bank to a cash or petty-cash ledger (one listed in Tally's bank & cash ledgers, or mapped to a
+petty wallet) is a **Transfer**, kept out of P&L, because the petty wallet's own spends are the cost. Company P&L
+shows what it left out as `tally_overlap` (count and amount; hidden while privacy mode is on).
+
 An installed connector picks up both kinds once its program file is updated (re-run the setup from Finance → Tally);
 its settings file needs no edit (`kinds` with the old default list is read as everything).
 

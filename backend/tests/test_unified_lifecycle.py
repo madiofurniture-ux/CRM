@@ -75,14 +75,19 @@ def test_visitor_to_lead_preserves_architect_attribution_and_assignment():
     asyncio.run(run())
 
 
-def test_deal_won_provisions_project_wallet_and_both_incentives():
+async def _make_architect_lead(user=ADMIN):
+    """A lead carrying the architect attribution, as a real conversion would produce."""
+    await _make_architect(user)
+    await server.db.leads.insert_one(stamp({
+        "id": "lead1", "created_at": "2026-01-01T00:00:00+00:00", "name": "Ramesh Kumar",
+        "architect_id": "arch1", "stage": "Qualified", "value": 500000,
+    }, "leads", user))
+
+
+def test_deal_won_provisions_project_wallet_and_the_architect_incentive():
+    """The rep's incentive is not made at deal-won: reps earn when the money comes in."""
     async def run():
-        await _make_architect()
-        # A lead carrying the architect attribution, as a real conversion would produce.
-        await server.db.leads.insert_one(stamp({
-            "id": "lead1", "created_at": "2026-01-01T00:00:00+00:00", "name": "Ramesh Kumar",
-            "architect_id": "arch1", "stage": "Qualified", "value": 500000,
-        }, "leads", ADMIN))
+        await _make_architect_lead()
         quote = await _make_quote()
 
         sale, project = await server._generate_sales_order_and_project(quote, ADMIN)  # noqa: SLF001
@@ -99,16 +104,13 @@ def test_deal_won_provisions_project_wallet_and_both_incentives():
         assert project["customer"] in wallet["book_name"]
 
         payouts = await server.db.commission_payouts.find({"project_id": project["id"]}).to_list(10)
-        assert {p["payee_type"] for p in payouts} == {"user", "architect"}
-        rep_payout = next(p for p in payouts if p["payee_type"] == "user")
-        arch_payout = next(p for p in payouts if p["payee_type"] == "architect")
-        assert rep_payout["payee"] == "Priya Rep"
-        assert rep_payout["commission_amount"] == 10000  # 2% default
+        assert {p["payee_type"] for p in payouts} == {"architect"}
+        arch_payout = payouts[0]
         assert arch_payout["payee"] == "Kavya Studios"
         assert arch_payout["commission_amount"] == 15000  # 3% default
-        assert rep_payout["status"] == "Earned"
+        assert arch_payout["status"] == "Earned"
 
-        assert project["incentive_total"] == 25000
+        assert project["incentive_total"] == 15000
     asyncio.run(run())
 
 
@@ -123,7 +125,7 @@ def test_deal_won_provisioning_is_idempotent_on_retry():
         wallets = await server.db.cashbooks.find({"project_id": project1["id"]}).to_list(10)
         assert len(wallets) == 1
         payouts = await server.db.commission_payouts.find({"project_id": project1["id"]}).to_list(10)
-        assert len(payouts) == 1  # only the sales-rep payout — no lead/architect attached here
+        assert payouts == []  # no architect attached here, and the rep's comes with the money
     asyncio.run(run())
 
 
@@ -135,21 +137,26 @@ def test_tenant_default_incentive_rate_overrides_the_hardcoded_default():
             "division": "", "active": True,
         }, "commission_rules", ADMIN))
         quote = await _make_quote()
-        _sale, project = await server._generate_sales_order_and_project(quote, ADMIN)  # noqa: SLF001
-        payouts = await server.db.commission_payouts.find({"project_id": project["id"]}).to_list(10)
-        assert payouts[0]["rate_pct"] == 5
-        assert payouts[0]["commission_amount"] == 25000  # 5% of 500000
+        sale, _project = await server._generate_sales_order_and_project(quote, ADMIN)  # noqa: SLF001
+        await server.db.payments.insert_one(stamp({
+            "id": "pay1", "direction": "In", "date": "2026-02-10", "amount": 500000,
+            "against_sale_id": sale["id"]}, "payments", ADMIN))
+        rows = await server.analytics_commissions(period="2026-02", user=ADMIN)
+        rep = next(r for r in rows if r["payee"] == "Priya Rep")
+        assert rep["rate_pct"] == 5
+        assert rep["commission_amount"] == 25000  # 5% of the 500000 received
     asyncio.run(run())
 
 
 def test_pnl_reflects_approved_incentives_in_net_margin():
     async def run():
+        await _make_architect_lead()
         quote = await _make_quote()
         _sale, project = await server._generate_sales_order_and_project(quote, ADMIN)  # noqa: SLF001
         pnl = await csv_engine.compute_project_pnl(server.db, ADMIN)
         row = next(p for p in pnl["projects"] if p["project_id"] == project["id"])
         # Fresh payout is Earned (pending), not yet counted against net margin.
-        assert row["pending_incentives"] == 10000
+        assert row["pending_incentives"] == 15000
         assert row["approved_incentives"] == 0
         assert row["net_margin"] == row["contract_value"] - row["approved_petty_cash"]
 
@@ -158,14 +165,15 @@ def test_pnl_reflects_approved_incentives_in_net_margin():
 
         pnl2 = await csv_engine.compute_project_pnl(server.db, ADMIN)
         row2 = next(p for p in pnl2["projects"] if p["project_id"] == project["id"])
-        assert row2["approved_incentives"] == 10000
+        assert row2["approved_incentives"] == 15000
         assert row2["pending_incentives"] == 0
-        assert row2["net_margin"] == row2["contract_value"] - row2["approved_petty_cash"] - 10000
+        assert row2["net_margin"] == row2["contract_value"] - row2["approved_petty_cash"] - 15000
     asyncio.run(run())
 
 
 def test_approve_existing_commission_payout_advances_earned_to_approved_to_paid():
     async def run():
+        await _make_architect_lead()
         quote = await _make_quote()
         _sale, project = await server._generate_sales_order_and_project(quote, ADMIN)  # noqa: SLF001
         payout = (await server.db.commission_payouts.find({"project_id": project["id"]}).to_list(10))[0]

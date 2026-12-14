@@ -194,14 +194,15 @@ def test_deal_won_seeds_project_float_at_ten_percent_imprest():
     run(body)
 
 
-def test_deal_won_accrues_incentives_for_rep_and_referring_architect():
+def test_deal_won_accrues_the_architect_incentive_and_leaves_the_rep_to_money_received():
+    """Reps earn when the customer's money comes in (GET /analytics/commissions), not when the deal is won."""
     async def body():
         _, _, _, project = await _walk_in_to_won_deal()
 
         payouts = await server.db.commission_payouts.find(
             {"project_id": project["id"]}, {"_id": 0}).to_list(20)
         by_type = {p["payee_type"]: p for p in payouts}
-        assert "user" in by_type, "sales rep incentive must accrue on deal-won"
+        assert "user" not in by_type, "the rep's incentive waits for the money"
         assert "architect" in by_type, "referring architect incentive must accrue"
         assert all(p["status"] == "Earned" for p in payouts)
         assert all(p["commission_amount"] > 0 for p in payouts)
@@ -222,7 +223,7 @@ def test_cascade_is_idempotent_so_a_retry_never_double_provisions():
         sales = await server.db.sales.find({"quote_id": quote["id"]}, {"_id": 0}).to_list(20)
         assert len(wallets) == 1
         assert len(sales) == 1
-        assert len(payouts) == 2   # one rep + one architect, not four
+        assert len(payouts) == 1   # one architect, not two (the rep's comes with the money)
     run(body)
 
 

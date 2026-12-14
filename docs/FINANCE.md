@@ -94,7 +94,7 @@ and receipts. Next to the cards is the deal's statement:
 | − Vendor orders & POs | Committed only (drafts, quotes and cancelled orders are excluded) |
 | **Gross margin** | Revenue − vendor cost (sale value − total PO cost) |
 | − Expenses | Approved wallet spend and money-request payouts tagged to the deal (from any wallet) + approved petty cash. Payouts to a vendor order aren't counted twice |
-| − Incentives | Approved or paid commission payouts on the deal |
+| − Incentives | Approved or paid commission payouts on the deal (the architect's; a rep's is earned on money received and counts in Company P&L) |
 | **Net profit** | Gross margin − expenses − incentives |
 
 It also shows cash collected (net of refunds), what's still to collect, paid
@@ -120,6 +120,15 @@ server until the PIN unlocks them.
 
 API: `GET /api/finance/deal-pnl`, `/api/finance/deals`, `/api/finance/pnl`.
 Logic: `backend/finance_lineage.py`. Tests: `backend/tests/test_finance_lineage.py`.
+
+## One incentive per sale
+A sales rep earns when the customer's money comes in, not when the deal is won (decided Dec 14, 2026). The month view
+of incentives (`GET /analytics/commissions`) adds up each rep's money received in the month at their rule's rate, or
+2% when they have no rule of their own. A won deal makes only the referring architect's Earned payout
+(`_provision_project_wallet_and_incentives`). Deals won before this change may already carry an Earned rep payout; the
+month view skips those sales, so they are not paid twice. Approving a month's row a second time for the same person,
+period and division is refused (409), also when two approvals arrive at once. A rep's incentive has no project, so it
+counts in Company P&L but not on one deal's P&L. Tests: `backend/tests/test_pnl_tally_overlap_and_incentives.py`.
 
 ## Quotations, invoices and payroll
 
