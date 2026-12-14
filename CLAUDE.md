@@ -312,6 +312,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   server (`lead_paging.py`, `_leads_page`) and answers `{rows,total,page,size,value_total[,stages]}`; without `page` the old full
   list is unchanged. `GET /leads/filter-options` feeds the column filter choices. Leads.jsx never loads every lead: the table
   pages by 50, the board reads per-stage counts (`facets=stage`) and 20 cards a column with Load more.
+- Bulk actions (`docs/BULK_ACTIONS.md`): `POST /leads/bulk {ids ≤ 200, action owner|stage|follow_up|team, value}` saves each lead
+  through make_crud's own update (returned as `_LEADS_CRUD["update"]`), lists skipped leads with the reason, gives every
+  audit row one `batch_id`, and holds back customer messages while `_BULK_BATCH` is set (`_held_in_bulk`). Owner change
+  moves the lead's open tasks. UI: `components/BulkActionBar.jsx` (shared), `LeadBulkBar.jsx`, `lib/bulk.js`.
 - Colour coding (`frontend/src/lib/statusColors.js`): every stage / status pill (`StageBadge`), kanban accent and due date reads by meaning,
   Salesforce picklist colours (`toneOf`: new / working / proposal / closing / moving / won / lost / hold; a workflow's closed stage wins:
   won green, else red), `.tone-*` classes in index.css (4.5:1+); due dates `dueState` + `DueDate` (overdue red, today amber, row bar

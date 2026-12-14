@@ -41,6 +41,7 @@ import { useOpenLeadCheck } from "@/components/OpenLeadDialog";
 import ColorKey from "@/components/ColorKey";
 import DueDate from "@/components/DueDate";
 import ResponseChip from "@/components/ResponseChip";
+import LeadBulkBar from "@/components/LeadBulkBar";
 import { BOARD_SIZE, PAGE_SIZE, lastPage, leadsQuery, pageLabel, stageFacet } from "@/lib/leadsPaging";
 import { toneOf, toneAccentClass, toneDotClass, dueState } from "@/lib/statusColors";
 
@@ -353,6 +354,9 @@ export default function Leads() {
   const queryKey = JSON.stringify([base, boardView ? "" : fStage, boardView ? null : sorter.sort, boardView]);
   // A new search, filter or sort starts again at page 1.
   const [pageState, setPageState] = useState({ key: "", page: 1 });
+  // Ticked rows for a bulk action (docs/BULK_ACTIONS.md); a new search, filter or sort starts with none ticked.
+  const [selected, setSelected] = useState(() => new Set());
+  useEffect(() => { setSelected(new Set()); }, [queryKey]);
   const page = pageState.key === queryKey ? pageState.page : 1;
   const setPage = (n) => setPageState({ key: queryKey, page: n });
   const [total, setTotal] = useState(0);
@@ -897,11 +901,28 @@ export default function Leads() {
           </>
           )
         ) : (
+        <>
+        {canEdit && (
+          <LeadBulkBar selected={selected} setSelected={setSelected} pageIds={rows.map((l) => l.id)} total={total}
+                       query={{ ...base, stage: fStage, sort: sorter.sort }} staffOptions={staffOptions}
+                       stages={STAGES} stageOf={lw.stageOf} onDone={load} />
+        )}
         <div className="bg-[var(--color-surface)] border border-[var(--color-primary-soft)] rounded-[var(--radius-lg)] overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="bg-[var(--color-surface-muted)]">
                 <tr className="text-[11px] uppercase tracking-wider text-[var(--color-text-muted)]">
+                  {canEdit && (
+                    <th className="w-8 px-2 py-2.5">
+                      <input type="checkbox" aria-label="Select every lead on this page" data-testid="lead-select-page"
+                             checked={rows.length > 0 && rows.every((l) => selected.has(l.id))}
+                             onChange={(e) => setSelected((cur) => {
+                               const next = new Set(cur);
+                               rows.forEach((l) => (e.target.checked ? next.add(l.id) : next.delete(l.id)));
+                               return next;
+                             })} />
+                    </th>
+                  )}
                   <SortTh sorter={sorter} k="date" className="hidden lg:table-cell text-center font-semibold px-4 py-2.5">Date</SortTh>
                   <SortTh sorter={sorter} k="name" className="text-center font-semibold px-4 py-2.5">Name</SortTh>
                   <th className="hidden md:table-cell text-center font-semibold px-4 py-2.5">Phone</th>
@@ -919,6 +940,7 @@ export default function Leads() {
               <tbody>
                 {loading && Array.from({ length: 6 }).map((_, i) => (
                   <tr key={i} className="border-t border-[var(--color-border)]">
+                    {canEdit && <td className="px-2 py-3" />}
                     <td className="hidden lg:table-cell px-4 py-3"><Skeleton className="h-4 w-16" /></td>
                     <td className="px-4 py-3"><Skeleton className="h-4 w-28" /></td>
                     <td className="hidden md:table-cell px-4 py-3"><Skeleton className="h-4 w-24" /></td>
@@ -939,6 +961,17 @@ export default function Leads() {
                       const overdue = due === "overdue";
                   return (
                     <tr key={l.id} className={`border-t border-[var(--color-border)] hover:bg-[var(--color-surface-muted)]/50 ${due === "overdue" || due === "today" ? `row-flag--${due}` : ""}`} data-due={due}>
+                      {canEdit && (
+                        <td className="px-2 py-3">
+                          <input type="checkbox" aria-label={`Select ${l.name || "lead"}`} data-testid={`lead-select-${l.id}`}
+                                 checked={selected.has(l.id)}
+                                 onChange={() => setSelected((cur) => {
+                                   const next = new Set(cur);
+                                   if (next.has(l.id)) next.delete(l.id); else next.add(l.id);
+                                   return next;
+                                 })} />
+                        </td>
+                      )}
                       <td className="hidden lg:table-cell px-4 py-3 text-[var(--color-text-muted)] whitespace-nowrap">{fmtDate(l.date)}</td>
                       <td className="px-4 py-3">
                         <Link to={`/leads/${l.id}`} className="font-medium text-left hover:underline" data-testid={`lead-open-${l.id}`}>{leadDisplayName(l)}</Link>
@@ -1008,7 +1041,7 @@ export default function Leads() {
                   );
                 })}
                 {!loading && rows.length === 0 && (
-                  <tr><td colSpan={9 + customFieldDefs.filter((d) => d.show_table).length}>
+                  <tr><td colSpan={(canEdit ? 10 : 9) + customFieldDefs.filter((d) => d.show_table).length}>
                     {narrowed ? (
                       <EmptyState icon={Sparkles} title="No leads in this view" hint={VIEW_EMPTY_HINT[scope] || "Nothing matches these filters. Clear them, or pick another list view."} />
                     ) : (
@@ -1032,6 +1065,7 @@ export default function Leads() {
             </div>
           )}
         </div>
+        </>
         )}
       </div>
 
