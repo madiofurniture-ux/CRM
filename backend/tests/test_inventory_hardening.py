@@ -73,7 +73,9 @@ def test_non_admin_cannot_set_cost_on_create_or_update():
 
 @pytest.mark.parametrize("bad", [
     dict(qty=-1), dict(mrp=-5), dict(cost=-5), dict(width_mm=0), dict(height_mm=-3),
-    dict(depth_mm=200000), dict(status="Lost"), dict(sku="  "),
+    dict(depth_mm=200000), dict(status="Lost"),
+    # A blank SKU on a new item is no longer refused: it gets the next code in its division (docs/STOCK_SKU.md,
+    # tests/test_stock_sku.py). A blank SKU on an edit still is.
 ])
 def test_invalid_values_rejected(bad):
     async def body():
