@@ -100,6 +100,58 @@ def vendor_cost(pos: Iterable[dict], mos: Iterable[dict]) -> float:
                  + sum(lc.mo_net(m) for m in counted_mos(pos, mos) if m.get("status") in MO_COMMITTED_STATUSES), 2)
 
 
+def _entry_day(e: dict) -> Optional[date]:
+    return lc.parse_date(e.get("date")) or lc.parse_date(e.get("approved_at")) or lc.parse_date(e.get("created_at"))
+
+
+def tally_overlap(entries: Iterable[dict], books: Iterable[dict],
+                  cash_ledgers: Iterable[str] = ()) -> tuple[list, list]:
+    """(kept, left out) wallet entries, so money a Tally voucher brings in is counted once (docs/FINANCE.md
+    "Wallets that follow Tally").
+
+    * A wallet linked to a Tally cash / bank ledger (`cashbooks.tally_ledger`) takes its entries from Tally's Payment,
+      Receipt and Contra vouchers from then on. Entries typed in the CRM or loaded at go-live in that wallet (the old
+      Daily Book's "Bank Transfer" column, say) are kept when linking, and Tally then sends the same payments again for
+      the days it covers. So an entry in a linked wallet that did not come from Tally, dated on or after the first day
+      Tally has sent for that wallet, is the same money and is left out. Earlier ones stay: Tally never sent those days.
+    * A Tally payment whose other side is another cash / bank ledger (`cash_ledgers`: bank to a petty cash ledger
+      booked as a Payment rather than a Contra) is money moving between the business's own accounts, not spending: the
+      spends come from that wallet itself."""
+    entries = list(entries or ())
+    linked = {b.get("id") for b in books or () if b.get("id") and str(b.get("tally_ledger") or "").strip()}
+    cash = {str(n) for n in cash_ledgers or () if n}
+    first: dict[str, date] = {}
+    for e in entries:
+        if e.get("source") == "tally" and e.get("cashbook_id") in linked:
+            d = _entry_day(e)
+            if d and (e["cashbook_id"] not in first or d < first[e["cashbook_id"]]):
+                first[e["cashbook_id"]] = d
+    kept, out = [], []
+    for e in entries:
+        book = e.get("cashbook_id")
+        if e.get("source") == "tally":
+            between_own = (e.get("type") == "CASH_OUT" and str(e.get("tally_party") or "") in cash
+                           and not e.get("pnl_exclude"))
+            (out if between_own else kept).append(e)
+            continue
+        d = _entry_day(e)
+        (out if book in first and d and d >= first[book] else kept).append(e)
+    return kept, out
+
+
+def overlap_summary(left_out: Iterable[dict], start: date, end: date) -> dict:
+    """What tally_overlap kept out of spending in [start, end]: approved money out that the P&L would otherwise have
+    counted."""
+    n, amount = 0, 0.0
+    for e in left_out or ():
+        if e.get("type") != "CASH_OUT" or e.get("status") != "Approved" or costed_elsewhere(e):
+            continue
+        if _in(_entry_day(e), start, end):
+            n += 1
+            amount += spend_cost(e)
+    return {"entries": n, "amount": round(amount, 2)}
+
+
 def _pct(part: float, whole: float) -> Optional[float]:
     return round(100.0 * part / whole, 1) if whole else None
 
@@ -424,5 +476,6 @@ def mask_company(out: dict) -> dict:
           "gross_profit": None, "gross_margin_pct": None}
     series = [{**r, "project_expenses": None, "overheads": None, "net_profit": None} for r in out["series"]]
     divisions = [{**d, "expenses": None, "gross_margin": None} for d in out["by_division"]]
+    extra = {"tally_overlap": None} if "tally_overlap" in out else {}
     return {**out, "statement": st, "series": series, "by_division": divisions,
-            "overheads_by_category": [], "project_expenses_by_category": [], "masked": True}
+            "overheads_by_category": [], "project_expenses_by_category": [], "masked": True, **extra}

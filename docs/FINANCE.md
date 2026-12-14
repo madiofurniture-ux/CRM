@@ -121,6 +121,13 @@ server until the PIN unlocks them.
 API: `GET /api/finance/deal-pnl`, `/api/finance/deals`, `/api/finance/pnl`.
 Logic: `backend/finance_lineage.py`. Tests: `backend/tests/test_finance_lineage.py`.
 
+## One incentive per sale
+A rep's incentive on a sale is made once. When a deal is won the CRM makes an Earned payout for the rep on that
+project (`_provision_project_wallet_and_incentives`). The month view of incentives on money received
+(`GET /analytics/commissions`) skips any sale that already has one, so the same sale is not paid twice; older sales
+with no deal-won payout still earn on money received. Approving a month's row a second time for the same person,
+period and division is refused (409). Tests: `backend/tests/test_pnl_tally_overlap_and_incentives.py`.
+
 ## Quotations, invoices and payroll
 
 **Quotations.** Discount sign-off only happens through
