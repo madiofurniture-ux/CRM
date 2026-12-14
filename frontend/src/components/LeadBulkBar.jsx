@@ -8,6 +8,7 @@ import { leadsQuery } from "@/lib/leadsPaging";
 import useBulkStaff from "@/hooks/useBulkStaff";
 
 const box = "min-h-[36px] px-2 rounded border border-[var(--color-border)] bg-[var(--color-surface)]";
+const CLEAR_DATE = "__clear__";                   // the follow-up action's "no date" choice
 
 /**
  * Bulk actions on the Leads list (docs/BULK_ACTIONS.md): change owner, change stage, set follow-up date, set team for
@@ -74,11 +75,21 @@ export default function LeadBulkBar({
     {
       key: "follow_up", label: "Set follow-up date",
       Input: ({ value, onChange }) => (
-        <input type="date" value={value || ""} onChange={(e) => onChange(e.target.value)} className={box}
-               aria-label="Follow-up date" data-testid="lead-bulk-date" />
+        <>
+          <input type="date" value={value === CLEAR_DATE ? "" : (value || "")} disabled={value === CLEAR_DATE}
+                 onChange={(e) => onChange(e.target.value)} className={box}
+                 aria-label="Follow-up date" data-testid="lead-bulk-date" />
+          <label className="inline-flex items-center gap-1 text-sm">
+            <input type="checkbox" checked={value === CLEAR_DATE} onChange={(e) => onChange(e.target.checked ? CLEAR_DATE : "")}
+                   data-testid="lead-bulk-date-clear" />
+            No follow-up date
+          </label>
+        </>
       ),
       ready: (v) => !!v,
-      describe: (v, c) => `Set the follow-up date of ${leads(c)} to ${v}?`,
+      describe: (v, c) => (v === CLEAR_DATE
+        ? `Clear the follow-up date of ${leads(c)}? Their follow-up reminders are removed.`
+        : `Set the follow-up date of ${leads(c)} to ${v}?`),
     },
     {
       key: "team", label: "Set team",
@@ -106,8 +117,9 @@ export default function LeadBulkBar({
   };
 
   const run = async (action, value, onProgress) => {
+    const send = action === "follow_up" && value === CLEAR_DATE ? "" : value;   // "" clears the date on the server
     const res = await runBulk((body) => api.post("/leads/bulk", body).then(({ data }) => data),
-      [...selected], action, value, onProgress);
+      [...selected], action, send, onProgress);
     const line = resultLine(res, "leads");
     if (res.error) toast.error(line); else if (res.skipped_count) toast.warning(line); else toast.success(line);
     const done = new Set((res.done || []).map((d) => d.id));

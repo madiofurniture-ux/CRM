@@ -128,3 +128,17 @@ test("select the page, then every lead that matches", async () => {
   await click("[data-testid=lead-bulk-clear]");
   expect($("[data-testid=lead-bulk-bar]")).toBeNull();
 });
+
+test("the follow-up date can be cleared as well as set", async () => {
+  await mount();
+  await click("[data-testid=lead-select-L3]");
+  await choose("[data-testid=lead-bulk-action]", "follow_up");
+  expect($("[data-testid=lead-bulk-apply]").disabled).toBe(true);
+  await click("[data-testid=lead-bulk-date-clear]");
+  expect($("[data-testid=lead-bulk-date]").disabled).toBe(true);
+  expect($("[data-testid=lead-bulk-apply]").disabled).toBe(false);
+  await click("[data-testid=lead-bulk-apply]");
+  expect($("[data-testid=lead-bulk-confirm]").textContent).toContain("Clear the follow-up date of 1 lead?");
+  await click("[data-testid=lead-bulk-confirm-yes]");
+  expect(api.post.mock.calls[0][1]).toEqual({ ids: ["L3"], action: "follow_up", value: "" });
+});

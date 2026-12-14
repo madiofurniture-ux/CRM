@@ -402,16 +402,20 @@ export default function Leads() {
   const loadMore = async (s) => {
     if (moreLoading) return;
     const next = (board[s]?.page || 1) + 1;
+    const req = reqRef.current;                       // the board this page belongs to
     setMoreLoading(s);
     try {
       const { data } = await api.get(`/leads?${leadsQuery({ ...base, stage: s, size: BOARD_SIZE, page: next })}`, { skipCache: true });
+      // The search or a filter changed (or the board reloaded) while this page was on its way: it belongs to the
+      // old board, so it's dropped rather than mixed into the new one.
+      if (req !== reqRef.current) return;
       setBoard((b) => {
         const have = b[s]?.rows || [];
         const ids = new Set(have.map((x) => x.id));
         return { ...b, [s]: { rows: [...have, ...((data?.rows) || []).filter((x) => !ids.has(x.id))], page: next } };
       });
     } catch {
-      toast.error("Couldn't load more leads");
+      if (req === reqRef.current) toast.error("Couldn't load more leads");
     } finally { setMoreLoading(""); }
   };
   const boardCards = useMemo(() => Object.values(board).flatMap((c) => c.rows || []), [board]);
