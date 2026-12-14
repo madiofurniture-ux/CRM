@@ -2,6 +2,7 @@ import { Suspense, useEffect } from "react";
 import { useLocation } from "react-router-dom";
 import Header from "@/components/Header";
 import ErrorBoundary from "@/components/ErrorBoundary";
+import ListCapBanner from "@/components/ListCapBanner";
 import LightAppShell from "@/components/light/LightAppShell";
 import LightningShell from "@/components/lightning/LightningShell";
 import ModernShell from "@/components/modern/ModernShell";
@@ -33,6 +34,8 @@ export default function Layout({ children }) {
   // tabs and header on screen (the app-wide loader in App.js blanked the whole window on every first visit).
   const page = (
     <ErrorBoundary key={pathname}>
+      {/* A list on this screen that stopped at the server's limit says so here (lib/listCap.js). */}
+      <ListCapBanner />
       <Suspense fallback={<PageAreaLoader />}>{children}</Suspense>
     </ErrorBoundary>
   );

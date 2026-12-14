@@ -1,5 +1,6 @@
 import axios from "axios";
 import { startLoading, stopLoading } from "@/lib/loadingStore";
+import { noteListAnswer } from "@/lib/listCap";
 
 // If REACT_APP_BACKEND_URL is unset the old code produced the literal string
 // "undefined/api" and every request failed. Fall back to same-origin "/api",
@@ -56,7 +57,7 @@ const rawGet = api.get.bind(api);
 const _inflight = new Map();
 let _generation = 0;
 const copyOf = (response) => ({ ...response, data: cloneData(response.data) });
-api.get = (url, config) => {
+const cachedGet = (url, config) => {
   if (config?.skipCache) return rawGet(url, config);
   const cached = _cache.get(url);
   if (cached) {
@@ -84,6 +85,9 @@ api.get = (url, config) => {
   }
   return request.then(copyOf);
 };
+// Every answer, fresh or from the cache, tells lib/listCap.js whether its list was cut at the server's limit.
+const noted = (url) => (response) => { noteListAnswer(url, response); return response; };
+api.get = (url, config) => cachedGet(url, config).then(noted(url));
 
 for (const method of ["post", "put", "patch", "delete"]) {
   const raw = api[method].bind(api);

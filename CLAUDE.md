@@ -606,6 +606,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `_sync_lead_opportunities` after every quotation / lead save; unique tenant+lead+`division_key`); quotes carry
   server-owned `opportunity_id`; `lc.one_per_lead(..., opportunities)` feeds the sales dashboard and Sales Tracker;
   `GET /opportunities[/{id}]` (quotes grant), admin `GET|POST /admin/opportunities/backfill` (dry run / backfill); lead page `OpportunitiesCard`.
+  Deals board `/deals` (`pages/Deals.jsx`, `docs/DEALS_BOARD.md`): one card per opportunity; `POST /opportunities/{id}/stage` saves the
+  primary quotation through `_QUOTE_CRUD["update"]` (all quotation rules), `POST /opportunities/{id}/primary` runs Make primary. Old board is "Quotation board".
   Payment allocations (next phase 2): `payment_allocations` place each receipt on invoices (`allocations.py`; default =
   on its order, else its invoice; split via `allocations` on `POST /payments` or `PUT /payments/{id}/allocations`);
   invoice paid = placed + the order's unplaced money oldest first; admin `GET|POST /admin/payment-allocations/backfill`.
@@ -676,7 +678,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   cause of "slow"; the owner's fixes are in that doc. In code, `tenant_cache.py` remembers a company's Roles and hide rules for 10 s
   (`TENANT_CACHE_SECONDS`, 0 = off; dropped by `_roles_changed` / `_save_fy_settings`; never the user's own record), and
   independent reads in one request should run together (`asyncio.gather`, as `/my-day` does). A write to Roles or the `fy` settings must
-  drop the cache.
+  drop the cache. A `make_crud` list past `LIST_LIMIT` (3,000) is cut and marked `X-List-Truncated` / `X-List-Limit`
+  (`backend/list_cap.py`); `lib/listCap.js` + `components/ListCapBanner.jsx` (in `Layout`) say so on the page
+  (PERFORMANCE.md "Lists that stop short"). A custom list route can use `list_cap.read`.
   The app shell loads through one call, `GET /bootstrap` (profile, company, Roles, business profile, guide, linked accounts;
   `lib/bootstrap.js`, shared by `AuthContext`, `TenantConfigContext`, `GuideProvider`, `OrgSwitcher`, each with its own call as fallback).
   Memory (512 MB server): pictures decode at a reduced scale (`pictures._open(raw, target)`) and go through `server._prepare_picture`

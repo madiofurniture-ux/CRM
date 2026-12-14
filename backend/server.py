@@ -38,6 +38,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ReturnDocument
 
 import tenancy
+import list_cap
 import api_canonical
 import record_owners
 import api_hr
@@ -1664,6 +1665,10 @@ async def _lean_list_rows(collection: str, scoped: dict, stages: list, limit: in
     return [by_key[k] for k in keys if k in by_key]
 
 
+# Rows a make_crud list sends at most; past it the answer is marked as cut (list_cap.py, docs/PERFORMANCE.md).
+LIST_LIMIT = 3000
+
+
 def make_crud(router: APIRouter, base: str, collection: str, create_model, out_model,
               after_write=None, module: str = None, owner_field: str = None, on_create=None,
               normalize=None, redact=None, mask=None, personal: bool = False,
@@ -1769,7 +1774,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
 
     @router.get(f"/{base}")
     async def _list(request: Request = None, mask_other: bool = True,
-                    user: dict = Depends(get_current_user)):
+                    user: dict = Depends(get_current_user), response: Response = None):
         if module:
             # The company's hide rules and the caller's Role at the same time: two round trips in one.
             q, roles = await asyncio.gather(fy_query(collection, user=user), _require_permission(module, "view", user))
@@ -1796,13 +1801,18 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             # leave it (a stock list used to read every item's full-size pictures only to throw them away).
             stages, row_fn = lean_list
             try:
-                items = [row_fn(r) for r in await _lean_list_rows(collection, tenancy.scope(q, collection, user), stages)]
+                items = [row_fn(r) for r in await _lean_list_rows(collection, tenancy.scope(q, collection, user), stages,
+                                                                  limit=LIST_LIMIT + 1)]
             except PyMongoError:
                 # Never let the faster read be the reason a list does not open: read the full rows as before.
                 logger.warning("lean list of %s failed; reading full rows", collection, exc_info=True)
-                items = await db[collection].find(q, {"_id": 0}).sort(lc.list_order(collection)).to_list(3000)
+                items = await db[collection].find(q, {"_id": 0}).sort(lc.list_order(collection)).to_list(LIST_LIMIT + 1)
         else:
-            items = await db[collection].find(q, {"_id": 0}).sort(lc.list_order(collection)).to_list(3000)
+            items = await db[collection].find(q, {"_id": 0}).sort(lc.list_order(collection)).to_list(LIST_LIMIT + 1)
+        # One row past the limit says the list was cut: the answer says so in its headers (list_cap.py) and the
+        # website shows a line on the page, instead of the list quietly stopping at 3,000.
+        items, truncated = list_cap.cut(items, LIST_LIMIT)
+        list_cap.mark(response, LIST_LIMIT, truncated, collection)
         if mask and mask_other:
             items = [mask(i) for i in items]
         return [redact(i, user) for i in items] if redact else items
@@ -14484,7 +14494,19 @@ async def _lineage_data(user: dict) -> dict:
         data[coll] = await db[coll].find(tenancy.scope({}, coll, user), proj).to_list(50000)
     data["book_project"] = {b["id"]: b.get("project_id") or "" for b in data["cashbooks"]}
     data["material_use"] = await _project_use_moves(user)        # stock material used on projects
+    # Money a Tally voucher brings into a wallet is counted once (finance_lineage.tally_overlap).
+    data["cashbook_entries"], data["tally_overlap"] = fl.tally_overlap(
+        data["cashbook_entries"], data["cashbooks"], await _tally_cash_ledger_names(user))
     return data
+
+
+async def _tally_cash_ledger_names(user: dict) -> set:
+    """Every Tally cash / bank ledger name the CRM knows: the ones the connector sent, and the ledgers CRM-only petty
+    cash wallets are sent to Tally as."""
+    names = {r["name"] async for r in db.tally_cash_ledgers.find(tenancy.scope({}, "tally_cash_ledgers", user),
+                                                                  {"_id": 0, "name": 1}) if r.get("name")}
+    petty = (await _petty_mapping(user) or {}).get("wallet_ledgers") or {}
+    return names | {str(n) for n in petty.values() if n}
 
 
 def _narrow_deal(data: dict, *, project_id="", sale_id="", quote_id="", lead_id="") -> Optional[dict]:
@@ -14636,7 +14658,9 @@ async def company_pnl(start: str = "", end: str = "", division: str = "", mask_o
             tenancy.scope({"status": {"$ne": "Undone"}}, "material_receipts", user),
             {"_id": 0, "status": 1, "date": 1, "invoice_date": 1, "division": 1, "subtotal": 1,
              "purchase_order_id": 1}).to_list(50000))
-    out.update(start=s_.isoformat(), end=e_.isoformat(), division=division)
+    out.update(start=s_.isoformat(), end=e_.isoformat(), division=division,
+               # Wallet money left out because Tally's own voucher already counts it (whole company, not by division).
+               tally_overlap=fl.overlap_summary(data["tally_overlap"], s_, e_))
     return fl.mask_company(out) if mask_other else out
 
 
@@ -15304,6 +15328,7 @@ async def _material_receipt_for_bills(refs: list, user: dict) -> dict | None:
 async def _ingest_money_vouchers(records: list, user: dict, counts: dict, errors: list) -> None:
     linked_books = await _tally_linked_books(user)
     linked = {name: b["id"] for name, b in linked_books.items()}
+    cash_ledgers = await _tally_cash_ledger_names(user)
     unlinked = 0
     for rec in records:
         try:
@@ -15337,7 +15362,10 @@ async def _ingest_money_vouchers(records: list, user: dict, counts: dict, errors
                 paying = mv["type"] == "CASH_OUT" and mv["kind"] == "payment"
                 po = await _po_for_bills(mv["bill_refs"], user) if paying and not own_vendor_pay else None
                 bill = await _material_receipt_for_bills(mv["bill_refs"], user) if paying and not po else None
-                transfer = mv["kind"] == "contra" or mv["party_is_wallet"] or bool(own_petty and own_petty[0] == tally.PETTY_TOPUP)
+                # Between two of the business's own cash / bank ledgers (linked or not, e.g. bank to a petty cash
+                # ledger booked as a Payment): a transfer, never spending.
+                transfer = (mv["kind"] == "contra" or mv["party_is_wallet"] or mv["party"] in cash_ledgers
+                            or bool(own_petty and own_petty[0] == tally.PETTY_TOPUP))
                 label = {"payment": "Payment", "receipt": "Receipt", "contra": "Transfer"}.get(mv["kind"], "Tally")
                 fields = {
                     "cashbook_id": mv["cashbook_id"], "type": mv["type"], "amount": mv["amount"],
@@ -18650,13 +18678,24 @@ async def analytics_commissions(period: str = "", user: dict = Depends(get_curre
     await _require_permission("commissions", "view", user)
     period = period or now_iso()[:7]
 
-    payments, sales, rules, existing = await asyncio.gather(
+    payments, sales, rules, existing, deal_won = await asyncio.gather(
         db.payments.find(tenancy.scope({"direction": "In"}, "payments", user), {"_id": 0}).to_list(5000),
         db.sales.find(tenancy.scope({}, "sales", user), {"_id": 0}).to_list(5000),
         db.commission_rules.find(tenancy.scope({}, "commission_rules", user), {"_id": 0}).to_list(500),
         db.commission_payouts.find(tenancy.scope({"period": period}, "commission_payouts", user), {"_id": 0}).to_list(500),
+        # A rep's incentive already made for the deal when it was won (_provision_project_wallet_and_incentives).
+        db.commission_payouts.find(tenancy.scope({"payee_type": "user", "project_id": {"$nin": ["", None]}},
+                                                 "commission_payouts", user),
+                                   {"_id": 0, "project_id": 1, "quote_id": 1, "payee": 1}).to_list(20000),
     )
     sales_by_id = {s["id"]: s for s in sales}
+    won_projects = {p["project_id"] for p in deal_won if p.get("project_id")}
+    won_quotes = {p["quote_id"] for p in deal_won if p.get("quote_id")}
+    won_sales = set()
+    if won_projects:
+        won_sales = {pr["sale_id"] async for pr in db.projects.find(
+            tenancy.scope({"id": {"$in": list(won_projects)}}, "projects", user), {"_id": 0, "sale_id": 1})
+            if pr.get("sale_id")}
     grouped: dict[tuple, float] = {}
     for p in payments:
         if (p.get("date") or "")[:7] != period:
@@ -18665,6 +18704,8 @@ async def analytics_commissions(period: str = "", user: dict = Depends(get_curre
         payee = sale.get("by_user") if sale else ""
         if not sale or not payee:
             continue
+        if sale["id"] in won_sales or (sale.get("quote_id") and sale["quote_id"] in won_quotes):
+            continue                 # one sale, one incentive: this deal's was made when it was won
         key = (payee, sale.get("division") or "")
         grouped[key] = grouped.get(key, 0.0) + (p.get("amount") or 0)
 
@@ -18675,13 +18716,14 @@ async def analytics_commissions(period: str = "", user: dict = Depends(get_curre
             rows.append(existing_by_key[(payee, division)])
             continue
         rule = _match_commission_rule(rules, payee, division)
-        rate_pct = rule.get("rate_pct", 0) if rule else 0
+        # No rule of its own: the same default rate a won deal used to pay the rep.
+        rate_pct = rule.get("rate_pct", 0) if rule else DEFAULT_SALES_REP_INCENTIVE_PCT
         flat_amount = rule.get("flat_amount", 0) if rule else 0
         rows.append({
             "id": "", "period": period, "payee": payee, "payee_type": "user", "division": division,
             "base_amount": base_amount, "rate_pct": rate_pct, "flat_amount": flat_amount,
             "commission_amount": round(base_amount * rate_pct / 100 + flat_amount, 2),
-            "status": "Draft" if rule else "No Rule",
+            "status": "Draft",
         })
     # Architect payouts have no live "cleared payments" computation above (no
     # per-sale architect attribution to group by) — surface whatever's
@@ -18710,8 +18752,19 @@ async def approve_commission(payload: dict, user: dict = Depends(get_current_use
     }
     if not doc["period"] or not doc["payee"]:
         raise HTTPException(status_code=400, detail="period and payee are required")
+    # One payout per person, division and month: a second press (or a second manager) must not pay it twice.
+    # The fixed _id makes it atomic: two approvals at the same moment can't both insert.
+    taken = HTTPException(status_code=409, detail=f"{doc['payee']}'s incentive for {doc['period']} is already approved")
+    if await db.commission_payouts.find_one(tenancy.scope(
+            {"period": doc["period"], "payee": doc["payee"], "payee_type": doc["payee_type"],
+             "division": doc["division"], "project_id": {"$in": ["", None]}}, "commission_payouts", user), {"_id": 1}):
+        raise taken
     tenancy.stamp(doc, "commission_payouts", user)
-    await db.commission_payouts.insert_one(dict(doc))
+    key = "|".join(["month", doc.get("tenant_id", ""), doc["period"], doc["payee_type"], doc["payee"], doc["division"]])
+    try:
+        await db.commission_payouts.insert_one({**doc, "_id": key})
+    except DuplicateKeyError:
+        raise taken
     doc.pop("_id", None)
     return doc
 
@@ -25308,9 +25361,11 @@ DEFAULT_ARCHITECT_INCENTIVE_PCT = 3
 
 
 async def _provision_project_wallet_and_incentives(project: dict, quote: dict, user: dict) -> dict:
-    """Deal-won side effects: an imprest Cashbook wallet and Earned
-    CommissionPayout rows for the sales rep and (if attributed via the
-    originating lead) the referring architect. Idempotent on project_id —
+    """Deal-won side effects: an imprest Cashbook wallet and an Earned
+    CommissionPayout for the referring architect (if attributed via the
+    originating lead). The sales rep's incentive is not made here: reps earn
+    when the customer's money comes in (GET /analytics/commissions), so one
+    sale pays its rep once. Idempotent on project_id —
     safe to call from every return path through
     _generate_sales_order_and_project, including retries after a partial
     failure, without ever double-provisioning."""
@@ -25356,16 +25411,6 @@ async def _provision_project_wallet_and_incentives(project: dict, quote: dict, u
 
     incentive_total = sum(p.get("commission_amount", 0) for p in existing_payouts)
     new_payouts = []
-    if sales_rep and "user" not in have_types:
-        rule = _match_commission_rule(rules, sales_rep, division, payee_type="user")
-        pct = rule.get("rate_pct") if rule else DEFAULT_SALES_REP_INCENTIVE_PCT
-        flat = rule.get("flat_amount", 0) if rule else 0
-        new_payouts.append({
-            "id": new_id(), "created_at": now_iso(), "period": period, "payee": sales_rep,
-            "payee_type": "user", "division": division, "base_amount": value,
-            "rate_pct": pct, "flat_amount": flat, "commission_amount": round(value * pct / 100 + flat, 2),
-            "status": "Earned", "project_id": project["id"], "quote_id": quote.get("id", ""),
-        })
     if architect_id and "architect" not in have_types:
         architect = await db.architects.find_one(tenancy.scope({"id": architect_id}, "architects", user), {"_id": 0})
         architect_name = architect.get("name", "") if architect else ""
@@ -32859,8 +32904,69 @@ async def get_opportunity(opp_id: str, user: dict = Depends(get_current_user)):
     opp["quotes"] = await db.quotes.find(
         tenancy.scope({"opportunity_id": opp_id}, "quotes", user),
         {"_id": 0, "id": 1, "quote_no": 1, "date": 1, "stage": 1, "status": 1, "value": 1, "version": 1,
-         "is_primary": 1, "by_user": 1}).sort([("date", -1), ("quote_no", -1)]).to_list(500)
+         "is_primary": 1, "by_user": 1, "stage_entered_at": 1, "revised_at": 1}
+    ).sort([("date", -1), ("quote_no", -1)]).to_list(500)
+    # The status the quotation page shows, worked out from its stage when none is stored (a quotation saved to Lost
+    # through an ordinary save has no stored status), and `open`, which is what Make primary checks.
+    stages, _enforced = await workflow_for("quote", user)
+    for q in opp["quotes"]:
+        q["status"] = lc.quote_status(q, stages)
+        q["open"] = lc.quote_is_open(q, stages)
     return opp
+
+
+async def _opportunity_for_edit(opp_id: str, user: dict) -> dict:
+    """A deal the caller may change: the Quotations edit grant, and the deal inside their own / team scope."""
+    roles = await _require_permission("quotes", "edit", user)
+    query = await _in_scope(tenancy.scope({"id": opp_id}, "opportunities", user), user, roles, "quotes", "owner")
+    opp = await db.opportunities.find_one(query, {"_id": 0})
+    if not opp:
+        raise HTTPException(status_code=404, detail="Opportunity not found")
+    return opp
+
+
+async def _opportunity_fresh(opp: dict, user: dict) -> dict:
+    """The deal as it stands after its quotations moved (it may have been re-planned under the same lead)."""
+    fresh = await db.opportunities.find_one(tenancy.scope({"id": opp["id"]}, "opportunities", user), {"_id": 0})
+    if fresh is None and opp.get("lead_id"):
+        fresh = await db.opportunities.find_one(tenancy.scope(
+            {"lead_id": opp["lead_id"], "division_key": opp.get("division_key") or ""}, "opportunities", user),
+            {"_id": 0})
+    return fresh or opp
+
+
+@api.post("/opportunities/{opp_id}/stage")
+async def move_opportunity_stage(opp_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Move a deal on the Deals board (docs/DEALS_BOARD.md). A deal has no stage of its own: its primary quotation is
+    saved with the new stage through the ordinary quotation save, so stage rules, the lost-reason question
+    (400 lost_reason_required, answered by sending lost_reason / lost_note), automations and the activity log all apply,
+    and the deal follows (_sync_quote_opportunity). Salesforce: dragging an opportunity on its Kanban."""
+    opp = await _opportunity_for_edit(opp_id, user)
+    if opp.get("status") in ("Won", "Lost"):
+        raise HTTPException(status_code=400, detail=f"This deal is already {opp['status']}. Open its quotation to change it.")
+    stage = str((payload or {}).get("stage") or "").strip()
+    if not stage:
+        raise HTTPException(status_code=400, detail="Pick the stage to move the deal to.")
+    quote_id = str(opp.get("primary_quote_id") or "")
+    if not quote_id:
+        raise HTTPException(status_code=400, detail="This deal has no open quotation to move.")
+    change = {"stage": stage, **{k: payload[k] for k in ("lost_reason", "lost_note") if k in payload}}
+    saved = await _QUOTE_CRUD["update"](quote_id, change, user=user)
+    return {"opportunity": await _opportunity_fresh(opp, user),
+            "quote": {"id": quote_id, "stage": saved.get("stage"), "quote_no": saved.get("quote_no")}}
+
+
+@api.post("/opportunities/{opp_id}/primary")
+async def set_opportunity_primary(opp_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Choose which of a deal's quotations it counts (Salesforce: Start sync on a quote; Dynamics: the quote you
+    activate). Runs the quotation's own Make primary, so its rules (open quotations only, the edit grant on that
+    quotation) hold."""
+    opp = await _opportunity_for_edit(opp_id, user)
+    quote_id = str((payload or {}).get("quote_id") or "")
+    if not quote_id or quote_id not in (opp.get("quote_ids") or []):
+        raise HTTPException(status_code=400, detail="That quotation isn't one of this deal's.")
+    await quote_make_primary(quote_id, user=user)
+    return {"opportunity": await _opportunity_fresh(opp, user)}
 
 
 _OPPORTUNITY_LOCKS: dict = {}
@@ -37616,6 +37722,8 @@ app.add_middleware(
     allow_origin_regex=_cors_origin_regex,
     allow_methods=["*"],
     allow_headers=["*"],
+    # The website reads these on a list that reached its limit (list_cap.py); a cross-origin answer hides other headers.
+    expose_headers=list_cap.EXPOSE_HEADERS,
     # The website calls the API on another address, so the browser asks permission (an OPTIONS request, one more trip
     # to the server) before each call it hasn't asked about recently. Remember the answer for a day (browsers cap it,
     # Chrome at 2 hours) instead of Starlette's 10 minutes.
@@ -37673,6 +37781,11 @@ async def _agent_task_dispatch_loop():
 # Lookups by quote / record that a page makes on every open and that had nothing to use.
 EXTRA_INDEXES = (
     ("quote_lines", [("tenant_id", 1), ("quote_id", 1)]),
+    # The Leads list's own filters (list_cap.py guard, build plan session 1): own / team scope by owner and the
+    # division a Role sees, each in list order, and the stage filter. Paging Leads on the server reuses them.
+    ("leads", [("tenant_id", 1), ("assigned_to", 1), ("date", -1)]),
+    ("leads", [("tenant_id", 1), ("division", 1), ("date", -1)]),
+    ("leads", [("tenant_id", 1), ("stage", 1)]),
     ("users", [("id", 1)]),                    # read on every request (auth.get_current_user), before a tenant is known
     ("sessions", [("id", 1)]),                 # the signed-in device, same moment
     ("sessions", [("user_id", 1)]),            # "signed-in devices" and sign out everywhere
