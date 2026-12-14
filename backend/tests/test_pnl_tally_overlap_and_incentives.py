@@ -168,3 +168,22 @@ def test_two_approvals_at_once_still_pay_once(db, monkeypatch):
         assert e.value.status_code == 409 and first["status"] == "Approved"
         assert await db.commission_payouts.count_documents({"period": "2026-11"}) == 1
     run(go())
+
+
+def test_a_won_deal_pays_the_rep_when_money_comes_in(db):
+    async def go():
+        await _put(db, "projects", [{"id": "P9", "sale_id": "S9", "value": 200000, "division": "Furniture",
+                                     "customer": "ZZ", "project_no": "PR-9"}])
+        await _put(db, "architects", [{"id": "A1", "name": "Ar. Test"}])
+        project = {"id": "P9", "value": 200000, "division": "Furniture", "architect_id": "A1"}
+        await server._provision_project_wallet_and_incentives(project, {"id": "Q9", "by_user": "Ravi"}, ADMIN)
+        made = await db.commission_payouts.find({}, {"_id": 0}).to_list(10)
+        assert [p["payee_type"] for p in made] == ["architect"]          # the rep's waits for the money
+        await _put(db, "sales", [{"id": "S9", "quote_id": "Q9", "by_user": "Ravi", "division": "Furniture"}])
+        await _put(db, "payments", [{"id": "pay9", "direction": "In", "date": "2026-12-03", "amount": 80000,
+                                     "against_sale_id": "S9"}])
+        rows = [r for r in await server.analytics_commissions(period="2026-12", user=ADMIN) if r["payee"] == "Ravi"]
+        # no rule of his own: the same 2% a won deal used to pay
+        assert len(rows) == 1 and rows[0]["base_amount"] == 80000 and rows[0]["commission_amount"] == 1600
+        assert rows[0]["status"] == "Draft"
+    run(go())

@@ -18129,13 +18129,14 @@ async def analytics_commissions(period: str = "", user: dict = Depends(get_curre
             rows.append(existing_by_key[(payee, division)])
             continue
         rule = _match_commission_rule(rules, payee, division)
-        rate_pct = rule.get("rate_pct", 0) if rule else 0
+        # No rule of its own: the same default rate a won deal used to pay the rep.
+        rate_pct = rule.get("rate_pct", 0) if rule else DEFAULT_SALES_REP_INCENTIVE_PCT
         flat_amount = rule.get("flat_amount", 0) if rule else 0
         rows.append({
             "id": "", "period": period, "payee": payee, "payee_type": "user", "division": division,
             "base_amount": base_amount, "rate_pct": rate_pct, "flat_amount": flat_amount,
             "commission_amount": round(base_amount * rate_pct / 100 + flat_amount, 2),
-            "status": "Draft" if rule else "No Rule",
+            "status": "Draft",
         })
     # Architect payouts have no live "cleared payments" computation above (no
     # per-sale architect attribution to group by) — surface whatever's
@@ -24771,9 +24772,11 @@ DEFAULT_ARCHITECT_INCENTIVE_PCT = 3
 
 
 async def _provision_project_wallet_and_incentives(project: dict, quote: dict, user: dict) -> dict:
-    """Deal-won side effects: an imprest Cashbook wallet and Earned
-    CommissionPayout rows for the sales rep and (if attributed via the
-    originating lead) the referring architect. Idempotent on project_id —
+    """Deal-won side effects: an imprest Cashbook wallet and an Earned
+    CommissionPayout for the referring architect (if attributed via the
+    originating lead). The sales rep's incentive is not made here: reps earn
+    when the customer's money comes in (GET /analytics/commissions), so one
+    sale pays its rep once. Idempotent on project_id —
     safe to call from every return path through
     _generate_sales_order_and_project, including retries after a partial
     failure, without ever double-provisioning."""
@@ -24819,16 +24822,6 @@ async def _provision_project_wallet_and_incentives(project: dict, quote: dict, u
 
     incentive_total = sum(p.get("commission_amount", 0) for p in existing_payouts)
     new_payouts = []
-    if sales_rep and "user" not in have_types:
-        rule = _match_commission_rule(rules, sales_rep, division, payee_type="user")
-        pct = rule.get("rate_pct") if rule else DEFAULT_SALES_REP_INCENTIVE_PCT
-        flat = rule.get("flat_amount", 0) if rule else 0
-        new_payouts.append({
-            "id": new_id(), "created_at": now_iso(), "period": period, "payee": sales_rep,
-            "payee_type": "user", "division": division, "base_amount": value,
-            "rate_pct": pct, "flat_amount": flat, "commission_amount": round(value * pct / 100 + flat, 2),
-            "status": "Earned", "project_id": project["id"], "quote_id": quote.get("id", ""),
-        })
     if architect_id and "architect" not in have_types:
         architect = await db.architects.find_one(tenancy.scope({"id": architect_id}, "architects", user), {"_id": 0})
         architect_name = architect.get("name", "") if architect else ""
