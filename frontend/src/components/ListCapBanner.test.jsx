@@ -28,7 +28,7 @@ test("says how many rows the cut list shows, and goes when a full answer comes",
   act(() => root.render(<ListCapBanner />));
   act(() => noteListAnswer("/leads", { headers: { "x-list-truncated": "true", "x-list-limit": "3000" } }));
   const banner = host.querySelector("[data-testid='list-cap-banner']");
-  expect(banner.textContent).toContain("Showing the newest 3,000 leads");
+  expect(banner.textContent).toContain("Showing the first 3,000 leads in this list's order");
   expect(banner.getAttribute("role")).toBe("status");
   act(() => noteListAnswer("/leads", { headers: {} }));
   expect(host.querySelector("[data-testid='list-cap-banner']")).toBeNull();

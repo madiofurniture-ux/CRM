@@ -224,8 +224,9 @@ the rest were missing.
   otherwise.
 - `frontend/src/lib/api.js` hands every GET answer, fresh or from its cache, to `lib/listCap.js`, which keeps which
   lists were cut on the screen the person is on. `components/ListCapBanner.jsx`, mounted once in `Layout.jsx` above every
-  page, then says "Showing the newest 3,000 leads. Older ones aren't in this list yet; find them with the search at the
-  top." A full answer for the same address clears it; notes from screens the person has left are dropped.
+  page, then says "Showing the first 3,000 leads in this list's order. The rest aren't loaded here, so this page's search
+  and filters won't find them." It says "first" in list order (lifecycle.LIST_ORDER), not "newest", because some lists
+  sort by name or code. A full answer for the same address clears it; notes from screens the person has left are dropped.
 - New Leads indexes for the list's own filters (`EXTRA_INDEXES`): owner + date (own / team scope), division + date
   (the divisions a Role sees) and stage. Server-side paging for Leads (build plan session 4) reuses them.
 

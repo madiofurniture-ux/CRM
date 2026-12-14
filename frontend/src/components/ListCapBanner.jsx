@@ -23,8 +23,8 @@ export default function ListCapBanner() {
       <div>
         {caps.map((c) => (
           <p key={c.key} data-testid={`list-cap-${c.name.replace(/\s+/g, "-")}`}>
-            Showing the newest {count(c.limit)} {c.name}. Older ones aren&apos;t in this list yet; find them with the
-            search at the top.
+            Showing the first {count(c.limit)} {c.name} in this list&apos;s order. The rest aren&apos;t loaded here, so
+            this page&apos;s search and filters won&apos;t find them.
           </p>
         ))}
       </div>
