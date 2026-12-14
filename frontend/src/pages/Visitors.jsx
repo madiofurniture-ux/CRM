@@ -39,6 +39,8 @@ import { useNavigate } from "react-router-dom";
 import CustomerResolver from "@/components/CustomerResolver";
 import ProductModal from "@/components/products/ProductModal";
 import ShortlistPanel from "@/components/products/ShortlistPanel";
+import ListBulkBar from "@/components/ListBulkBar";
+import { keepVisible } from "@/lib/bulk";
 
 // Fallback only: the live list is the tenant's visitor workflow (Admin → Workflows).
 const DEFAULT_STAGES = ["New", "Qualified", "Quoted", "Negotiation", "Won", "Lost", "Delivered"];
@@ -96,7 +98,9 @@ export default function Visitors() {
   const [archDraft, setArchDraft] = useState(null);
   const [savingArch, setSavingArch] = useState(false);
   const { values: pick } = usePicklists();
-  const { user, canAccess } = useAuth();
+  const { user, canAccess, canDo } = useAuth();
+  const canBulk = canDo("visitors", "edit");
+  const [selected, setSelected] = useState(() => new Set());   // ticked walk-ins, for the bulk bar
   const empty = {
     date: todayIST(), name: "", first_name: "", surname: "", customer_type: "Male", location: "",
     source: "Walk-in", reference: "", reference_id: "", phone: "", phone_country_code: "+91", requirement: "",
@@ -230,6 +234,11 @@ export default function Visitors() {
   }, [rows, search, fStage, fType, applyColumns, view, leadByVisitor, today]); // eslint-disable-line react-hooks/exhaustive-deps
   const sorter = useTableSort("visitors", VISITORS_SORT);
   const sorted = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
+  // A tick on a row the filters now hide is dropped, so a bulk change only reaches rows on screen.
+  useEffect(() => { setSelected((s) => keepVisible(s, sorted)); }, [sorted]);
+  const allTicked = sorted.length > 0 && sorted.every((v) => selected.has(v.id));
+  const tickAll = () => setSelected(allTicked ? new Set() : new Set(sorted.map((v) => v.id)));
+  const tick = (id) => setSelected((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
   const phoneCheck = useMemo(() => validatePhoneForCountry(form.phone, form.phone_country_code), [form.phone, form.phone_country_code]);
 
@@ -437,11 +446,23 @@ export default function Visitors() {
           <ColumnFilters filters={cf} rows={rows} shown={filtered.length} testid="visitors-filters" />
         </div>
 
+        {canBulk && (
+          <ListBulkBar selected={selected} setSelected={setSelected} pageIds={sorted.map((v) => v.id)}
+                       endpoint="/visitors/bulk" noun="walk-ins" one="walk-in" testId="visitor-bulk"
+                       ownerLabel="Change who attends" staffOptions={staffOptions} stages={STAGES}
+                       stageOf={vw.stageOf} asksWhyLost={false} onDone={load} />
+        )}
         <div className="bg-[var(--surface)] border border-blue-100/80 rounded-2xl overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="bg-[var(--surface-2)]">
                 <tr className="text-[11px] uppercase tracking-wider text-[var(--ink-3)]">
+                  {canBulk && (
+                    <th className="w-8 pl-4 pr-1 py-2.5">
+                      <input type="checkbox" checked={allTicked} onChange={tickAll} aria-label="Select all walk-ins shown"
+                             data-testid="visitor-select-page" />
+                    </th>
+                  )}
                   <SortTh sorter={sorter} k="date" className="text-left font-semibold px-4 py-2.5">Date</SortTh>
                   <SortTh sorter={sorter} k="name" className="text-left font-semibold px-4 py-2.5">Name</SortTh>
                   <th className="text-left font-semibold px-4 py-2.5">Visitor type</th>
@@ -458,6 +479,12 @@ export default function Visitors() {
                   <tr key={v.id} className={`border-t border-[var(--border-light)] ${isConverted(v)
                     ? "bg-emerald-50/70 hover:bg-emerald-50 shadow-[inset_3px_0_0_#059669]" : "hover:bg-[var(--surface-2)]/50"}`}
                       data-converted={isConverted(v) ? "yes" : "no"}>
+                    {canBulk && (
+                      <td className="pl-4 pr-1 py-3">
+                        <input type="checkbox" checked={selected.has(v.id)} onChange={() => tick(v.id)}
+                               aria-label={`Select ${v.name || "walk-in"}`} data-testid={`visitor-select-${v.id}`} />
+                      </td>
+                    )}
                     <td className="px-4 py-3 text-[var(--ink-2)] whitespace-nowrap">{fmtDate(v.date)}</td>
                     <td className="px-4 py-3 font-medium">
                       <button type="button" onClick={() => openEdit(v)} className="text-left hover:underline hover:text-[var(--brand)]"
@@ -556,7 +583,7 @@ export default function Visitors() {
                   </tr>
                 ))}
                 {filtered.length === 0 && (
-                  <tr><td colSpan="9" className="text-center py-10 text-[var(--ink-3)]">
+                  <tr><td colSpan={canBulk ? 10 : 9} className="text-center py-10 text-[var(--ink-3)]">
                     No visitors
                     <EmptyTip tour="walkin">When a customer walks in, tap “Log Visitor” and type their phone number first.</EmptyTip>
                   </td></tr>

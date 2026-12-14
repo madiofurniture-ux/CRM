@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import Topbar from "@/components/Topbar";
 import SectionTabs from "@/components/SectionTabs";
@@ -10,6 +10,14 @@ import { AlarmClock, Phone, MessageCircle, CheckCircle2 } from "lucide-react";
 import { waNumber } from "@/components/products/productText";
 import GoingColdPanel from "@/components/GoingColdPanel";
 import { telHref } from "@/lib/phone";
+import LeadBulkBar from "@/components/LeadBulkBar";
+import { keepVisible } from "@/lib/bulk";
+import { useAuth } from "@/context/AuthContext";
+
+// Bulk actions here (docs/BULK_ACTIONS.md): the rows are leads, so the bar is the Leads one, with the two actions a
+// follow-up list needs. Every lead in the bucket is on screen, so the page tick box selects them all.
+const FOLLOWUP_BULK = ["follow_up", "owner"];
+const LEAD_BUCKETS = new Set(["overdue", "today", "upcoming", "later", "no_follow_up", "no_next_action", "unassigned"]);
 
 const BUCKETS = [
   { id: "overdue", label: "Overdue", tone: "text-red-700 bg-red-50 border-red-200" },
@@ -38,6 +46,9 @@ export default function FollowUps() {
   const [editing, setEditing] = useState(null); // lead id whose next action is being edited
   const [nextAction, setNextAction] = useState("");
   const [coldCount, setColdCount] = useState(null);
+  const { canDo } = useAuth();
+  const canBulk = canDo("leads", "edit");
+  const [selected, setSelected] = useState(() => new Set());
 
   const load = async () => {
     setFailed(false);
@@ -62,7 +73,11 @@ export default function FollowUps() {
     }
   };
 
-  const rows = data ? data[bucket] || [] : [];
+  const rows = useMemo(() => (data ? data[bucket] || [] : []), [data, bucket]);
+  const leadRows = useMemo(() => (LEAD_BUCKETS.has(bucket) ? rows : []), [rows, bucket]);
+  useEffect(() => { setSelected((s) => keepVisible(s, leadRows)); }, [leadRows]);
+  const allTicked = leadRows.length > 0 && leadRows.every((l) => selected.has(l.id));
+  const tick = (id) => setSelected((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
   return (
     <>
@@ -128,10 +143,25 @@ export default function FollowUps() {
                 tip="Check the other boxes above (Today, Next 7 days). After every call, set the next follow-up date." />
             ) : (
               <div className="space-y-2">
+                {canBulk && (
+                  <>
+                    <LeadBulkBar selected={selected} setSelected={setSelected} pageIds={leadRows.map((l) => l.id)}
+                                 total={leadRows.length} only={FOLLOWUP_BULK} testId="fu-bulk" onDone={load} />
+                    <label className="inline-flex items-center gap-2 text-xs text-[var(--ink-2)] px-1">
+                      <input type="checkbox" checked={allTicked} data-testid="fu-select-page"
+                             onChange={() => setSelected(allTicked ? new Set() : new Set(leadRows.map((l) => l.id)))} />
+                      Select all {leadRows.length} in this list
+                    </label>
+                  </>
+                )}
                 {rows.map((l) => (
                   <div key={l.id} className="bg-white border border-[var(--border)] rounded-2xl p-3" data-testid={`fu-${l.id}`}>
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
+                      {canBulk && (
+                        <input type="checkbox" className="mt-1 shrink-0" checked={selected.has(l.id)} onChange={() => tick(l.id)}
+                               aria-label={`Select ${l.name || "lead"}`} data-testid={`fu-select-${l.id}`} />
+                      )}
+                      <div className="min-w-0 flex-1">
                         <Link to={`/leads/${l.id}`} className="font-semibold text-[var(--ink)] hover:underline">{l.name}</Link>
                         <div className="text-xs text-[var(--ink-3)]">
                           {[l.stage, l.division, l.source, l.assigned_to || "Unassigned", l.value ? inrFull(l.value) : ""].filter(Boolean).join(" · ")}

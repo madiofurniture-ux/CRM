@@ -1,4 +1,4 @@
-import { chunks, resultLine, runBulk } from "./bulk";
+import { chunks, resultLine, runBulk, keepVisible } from "./bulk";
 
 test("a big selection goes in turns of 200 as one batch", async () => {
   const ids = Array.from({ length: 450 }, (_, i) => `L${i}`);
@@ -37,4 +37,12 @@ test("the result line", () => {
   expect(resultLine({ done_count: 0, skipped_count: 0 }, "leads")).toBe("No leads changed");
   expect(resultLine({ done_count: 2, skipped_count: 0, held_messages: [{}, {}] }))
     .toBe("2 changed, 2 customer messages held back");
+});
+
+test("keepVisible drops ticks on rows that are no longer shown, and keeps the same set when none dropped", () => {
+  const ticked = new Set(["a", "b"]);
+  expect(keepVisible(ticked, [{ id: "a" }, { id: "b" }, { id: "c" }])).toBe(ticked);
+  expect([...keepVisible(ticked, [{ id: "b" }])]).toEqual(["b"]);
+  const none = new Set();
+  expect(keepVisible(none, [])).toBe(none);
 });

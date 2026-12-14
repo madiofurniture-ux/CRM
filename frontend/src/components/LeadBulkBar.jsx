@@ -5,25 +5,31 @@ import BulkActionBar from "@/components/BulkActionBar";
 import PicklistSelect from "@/components/PicklistSelect";
 import { resultLine, runBulk } from "@/lib/bulk";
 import { leadsQuery } from "@/lib/leadsPaging";
+import useBulkStaff from "@/hooks/useBulkStaff";
 
 const box = "min-h-[36px] px-2 rounded border border-[var(--color-border)] bg-[var(--color-surface)]";
 const CLEAR_DATE = "__clear__";                   // the follow-up action's "no date" choice
 
 /**
  * Bulk actions on the Leads list (docs/BULK_ACTIONS.md): change owner, change stage, set follow-up date, set team for
- * the ticked leads, through POST /leads/bulk. `query` is the list's own filters, for "Select all N that match".
+ * the ticked leads, through POST /leads/bulk. `query` is the list's own filters, for "Select all N that match"
+ * (left out on a page that already shows every match, like Follow-ups). `only` limits the actions a page offers.
  */
-export default function LeadBulkBar({ selected, setSelected, pageIds, total, query, staffOptions, stages, stageOf, onDone }) {
+export default function LeadBulkBar({
+  selected, setSelected, pageIds, total, query, staffOptions: given, stages = [], stageOf = () => null, onDone, only,
+  testId = "lead-bulk",
+}) {
   const [teams, setTeams] = useState(null);
   const [selecting, setSelecting] = useState(false);
   const [allMatching, setAllMatching] = useState(null);       // {capped} once "select all that match" was used
   const count = selected.size;
+  const staffOptions = useBulkStaff(given, count > 0);
 
   useEffect(() => { if (!count) setAllMatching(null); }, [count]);
   useEffect(() => {
-    if (!count || teams) return;
+    if (!count || teams || (only && !only.includes("team"))) return;
     api.get("/teams").then(({ data }) => setTeams((data || []).filter((t) => t.active !== false))).catch(() => setTeams([]));
-  }, [count, teams]);
+  }, [count, teams, only]);
 
   const staffName = (id) => staffOptions.find((s) => s.id === id)?.label || "";
   const teamName = (id) => (teams || []).find((t) => t.id === id)?.name || "";
@@ -97,7 +103,7 @@ export default function LeadBulkBar({ selected, setSelected, pageIds, total, que
       ready: (v) => !!v,
       describe: (v, c) => `Put ${leads(c)} in the team ${teamName(v)}?`,
     },
-  ], [staffOptions, stages, teams]); // eslint-disable-line react-hooks/exhaustive-deps
+  ].filter((a) => !only || only.includes(a.key)), [staffOptions, stages, teams, only]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const selectAllMatching = async () => {
     setSelecting(true);
@@ -125,7 +131,7 @@ export default function LeadBulkBar({ selected, setSelected, pageIds, total, que
   return (
     <BulkActionBar count={count} noun="leads" pageCount={pageIds.length} matchTotal={total}
                    allMatching={!!allMatching} capped={!!allMatching?.capped} selecting={selecting}
-                   onSelectAllMatching={selectAllMatching} onClear={() => setSelected(new Set())}
-                   actions={actions} onRun={run} testId="lead-bulk" />
+                   onSelectAllMatching={query ? selectAllMatching : undefined} onClear={() => setSelected(new Set())}
+                   actions={actions} onRun={run} testId={testId} />
   );
 }
