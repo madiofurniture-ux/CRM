@@ -2397,13 +2397,33 @@ def next_sku(prefix: str, taken: Iterable[str], after: int = 0) -> str:
     return format_sku(series, n, width)
 
 
-def division_sku_prefix(divisions: Iterable[dict], division: Any) -> str:
-    """The SKU prefix set for `division` (matched on its slug, id or name, any case), else ""."""
+def division_sku_setting(divisions: Iterable[dict], division: Any) -> str:
+    """The SKU prefix exactly as saved for `division` (matched on its slug, id or name, any case), else ""."""
     want = str(division or "").strip().lower()
     if not want:
         return ""
     for d in divisions or ():
         d = d if isinstance(d, dict) else getattr(d, "model_dump", lambda: {})()
         if want in {str(d.get(k) or "").strip().lower() for k in ("slug", "id", "name")}:
-            return clean_sku_prefix(d.get("custom_sku_prefix"))
+            return str(d.get("custom_sku_prefix") or "").strip()
     return ""
+
+
+def division_sku_prefix(divisions: Iterable[dict], division: Any) -> str:
+    """The usable SKU prefix set for `division`, else "" (none set, or one that can't head a code)."""
+    return clean_sku_prefix(division_sku_setting(divisions, division))
+
+
+SKU_PREFIX_RULE = "1 to 10 letters or numbers, starting with a letter (like MF)"
+
+
+def sku_prefix_problems(divisions: Iterable[dict]) -> list[str]:
+    """One line per division whose SKU prefix is set but can't head a stock code (Business Settings → Divisions)."""
+    out = []
+    for d in divisions or ():
+        d = d if isinstance(d, dict) else getattr(d, "model_dump", lambda: {})()
+        raw = str(d.get("custom_sku_prefix") or "").strip()
+        if raw and not clean_sku_prefix(raw):
+            out.append(f'{d.get("name") or d.get("slug") or "A division"}: the SKU prefix "{raw}" can\'t be used. '
+                       f"Use {SKU_PREFIX_RULE}.")
+    return out

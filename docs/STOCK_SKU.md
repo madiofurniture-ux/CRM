@@ -23,6 +23,15 @@ Decided 2026-12-14 (Jags: "SKU is not automatically generated and to be manually
   the highest code in use, then moved on with one atomic `$inc`. Two items saved at the same moment get two codes; a
   code typed ahead of the series ("MF-0700") is never handed out later. A save refused after the code was given
   (a bad field) leaves a gap, as Salesforce Auto Number does.
+- A code typed by hand and the same code handed out automatically at the same moment can't both be saved: from its
+  duplicate check until the item is written, a code is held for that save (`_hold_sku`, released in
+  `_inventory_after_write`, let go after 30 s if the save fails; one server process). A blank save skips a held code;
+  a typed one that is held is refused ("being given to another item"). The database itself does not yet refuse a
+  second item with the same code: a unique (tenant, sku) index waits on a check of the live data for duplicates
+  (docs/INVENTORY_REVAMP_PLAN.md, step 4).
+- A division's SKU prefix must be 1 to 10 letters or numbers, starting with a letter. Business Settings refuses
+  another (`lc.sku_prefix_problems`); one saved before that check stops the automatic code with a message naming the
+  setting (a typed code still saves) rather than quietly using another series.
 - `GET /inventory/next-sku?division=` (inventory create grant) previews the next code without claiming it.
 
 ## How Salesforce and Dynamics do it (and what we took)
@@ -36,5 +45,5 @@ Decided 2026-12-14 (Jags: "SKU is not automatically generated and to be manually
 Best of both: Dynamics' per-line number sequence with a manual override, and Salesforce's atomic hand-out.
 
 ## Tests
-`backend/tests/test_stock_sku.py` (series rules, API create / edit / preview / prefix change / items saved together),
+`backend/tests/test_stock_sku.py` (series rules, API create / edit / preview / prefix change / unusable prefix / items saved together / typed and automatic code at once),
 `frontend/src/pages/Inventory.test.jsx` (the form's Auto code and Division field).

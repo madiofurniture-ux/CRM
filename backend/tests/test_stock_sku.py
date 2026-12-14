@@ -44,6 +44,15 @@ def test_prefix_is_cleaned_and_bad_ones_refused():
         lc.sku_series("", [])
 
 
+def test_unusable_division_prefixes_are_named():
+    divs = [{"name": "Madio Furniture", "custom_sku_prefix": "MF"}, {"name": "Madio Doors & Windows", "custom_sku_prefix": "9DW"},
+            {"name": "MAP", "custom_sku_prefix": ""}, {"name": "Lucente", "custom_sku_prefix": "LUCENTEKITCHENS"}]
+    bad = lc.sku_prefix_problems(divs)
+    assert len(bad) == 2 and '"9DW"' in bad[0] and "Madio Doors & Windows" in bad[0] and "Lucente" in bad[1]
+    assert lc.division_sku_setting(divs, "Madio Doors & Windows") == "9DW"
+    assert lc.division_sku_prefix(divs, "Madio Doors & Windows") == ""
+
+
 def test_division_prefix_is_found_by_slug_id_or_name():
     divs = [{"id": "dw", "name": "Madio Doors & Windows", "slug": "D&W", "custom_sku_prefix": "dw"},
             {"id": "furniture", "name": "Madio Furniture", "slug": "Furniture", "custom_sku_prefix": ""}]
@@ -142,3 +151,37 @@ def test_items_saved_together_never_share_a_code(api):
 
     codes = asyncio.run(many())
     assert len(set(codes)) == 8 and min(codes) == "MF-0651"
+
+
+def test_a_typed_code_and_the_same_automatic_code_saved_at_once_never_both_land(api):
+    client, db = api
+    me = {"id": "a1", "tenant_id": T, "role": "admin", "name": "Boss"}
+    someone = {"id": "s9", "tenant_id": T, "role": "admin", "name": "Other"}
+    # Someone typed MF-0651 (the code the form showed) and their save is still on its way to the database.
+    assert server._hold_sku("MF-0651", someone)
+    # A blank save at that moment (anyone's, theirs too) skips the held code.
+    assert asyncio.run(server._next_item_sku("Furniture", someone)) == "MF-0652"
+    # The other way round: an automatic code being saved can't be typed by someone else meanwhile.
+    r = _new(client, division="Furniture", sku="MF-0652")
+    assert r.status_code == 400 and "being given to another item" in r.json()["detail"]
+    # Once the item is written its code is let go, and the database check takes over.
+    server._release_sku("MF-0652", someone)
+    assert _new(client, division="Furniture", sku="MF-0652").status_code == 200
+    assert server._SKU_HOLDS[T].get("mf-0652") is None
+    # The same person saving again after a refused save takes their own hold over.
+    assert server._hold_sku("SOFA-Z9", me) and server._hold_sku("SOFA-Z9", me)
+    assert not server._hold_sku("SOFA-Z9", someone)
+
+
+def test_a_prefix_no_code_can_start_with_is_refused_not_ignored(api):
+    client, db = api
+    profile = client.get("/api/settings/business-profile", headers=ADMIN).json()
+    divisions = [dict(d, custom_sku_prefix="9DW") if d["slug"] == "D&W" else d for d in profile["divisions"]]
+    r = client.put("/api/settings/business-profile", headers=ADMIN,
+                   json={"divisions": divisions, "division_label": "Division"})
+    assert r.status_code == 400 and '"9DW"' in r.json()["detail"]
+    # One saved earlier (before this check) stops the automatic code with a message, never a code from another series.
+    asyncio.run(db.business_profiles.update_one({"tenant_id": T}, {"$set": {"divisions": divisions}}))
+    r = _new(client, division="D&W")
+    assert r.status_code == 400 and "Business Settings" in r.json()["detail"]
+    assert _new(client, division="D&W", sku="DW-0100").status_code == 200        # a typed code still saves

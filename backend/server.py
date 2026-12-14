@@ -4195,10 +4195,46 @@ async def _sku_prefix_and_taken(division, user: dict) -> tuple[str, list]:
     division's SKU prefix (Business Settings → Divisions); a division without one, or an item without a division,
     carries on the company's most used series, as Receive goods does (`_sku_series`)."""
     (series, taken), profile = await asyncio.gather(_sku_series(user), _get_business_profile(user))
-    prefix = lc.division_sku_prefix((profile or {}).get("divisions") or [], division)
+    divisions = (profile or {}).get("divisions") or []
+    set_as = lc.division_sku_setting(divisions, division)
+    prefix = lc.clean_sku_prefix(set_as)
+    if set_as and not prefix:                 # a prefix is set but can't head a code: say so, never use another series
+        raise HTTPException(status_code=400, detail=(
+            f'The {division} division\'s SKU prefix "{set_as}" can\'t be used for stock codes. An admin can change it in '
+            f"Business Settings → Divisions ({lc.SKU_PREFIX_RULE}), or type the item's code."))
     if not prefix:
         prefix = lc.clean_sku_prefix(re.sub(r"[-/ ]?\d+$", "", series)) or "ITEM"
     return prefix, list(taken)
+
+
+# Stock codes in a save that hasn't reached the database yet, per company: {tenant: {code: expiry}}. A code handed
+# out (or typed) is held here from its check until the item is written (released in _inventory_after_write), so an
+# automatic code and the same code typed by hand at the same moment can't both pass the duplicate check. Holding is
+# one step with no await, so it can't interleave; a save that fails lets go after _SKU_HOLD_SECONDS. One server
+# process (render.yaml runs one uvicorn worker).
+_SKU_HOLDS: dict = {}
+_SKU_HOLD_SECONDS = 30
+
+
+def _hold_sku(sku: str, user: dict, retake: bool = True) -> bool:
+    """Hold `sku` for this save; False when someone else's save in flight holds it. The same person saving again
+    (after a save of theirs was refused for another reason) takes their own hold over, unless `retake` is off (an
+    automatic code is never one already held)."""
+    now = time.monotonic()
+    holds = _SKU_HOLDS.setdefault(tenancy.tenant_of(user) or "__no_tenant__", {})
+    for code in [c for c, (until, _who) in holds.items() if until <= now]:
+        holds.pop(code, None)
+    key, me = str(sku or "").strip().lower(), str(user.get("id") or "")
+    if not key or (key in holds and (not retake or holds[key][1] != me)):
+        return False
+    holds[key] = (now + _SKU_HOLD_SECONDS, me)
+    return True
+
+
+def _release_sku(sku: str, user: dict) -> None:
+    holds = _SKU_HOLDS.get(tenancy.tenant_of(user) or "__no_tenant__")
+    if holds is not None:
+        holds.pop(str(sku or "").strip().lower(), None)
 
 
 def _sku_counter_key(series: str) -> str:
@@ -4215,7 +4251,7 @@ async def _next_item_sku(division, user: dict) -> str:
     candidate = lc.format_sku(series, top + 1, width)
     for _ in range(20):
         sku = await _claim_series_no("inventory", "sku", candidate, user)
-        if sku.lower() not in used:
+        if sku.lower() not in used and _hold_sku(sku, user, retake=False):
             return sku
         candidate = lc.format_sku(series, int(re.search(r"(\d+)$", sku).group(1)) + 1, width)
     raise HTTPException(status_code=409, detail="Could not find a free stock code. Type one in.")
@@ -4286,8 +4322,9 @@ async def normalize_inventory(doc: dict, existing: dict | None, user: dict) -> N
     if "status" in doc and doc["status"] not in INVENTORY_STATUSES:
         raise HTTPException(status_code=400, detail=f"Status must be one of {', '.join(INVENTORY_STATUSES)}")
 
-    if existing is None and not str(doc.get("sku") or "").strip():
-        # Left blank on a new item: the next code in its division's series (docs/STOCK_SKU.md).
+    generated = existing is None and not str(doc.get("sku") or "").strip()
+    if generated:
+        # Left blank on a new item: the next code in its division's series (docs/STOCK_SKU.md), held for this save.
         doc["sku"] = await _next_item_sku(doc.get("division"), user)
     if "sku" in doc:
         sku = str(doc.get("sku") or "").strip()
@@ -4304,6 +4341,9 @@ async def normalize_inventory(doc: dict, existing: dict | None, user: dict) -> N
             vq = tenancy.scope({"sku": q["sku"]}, "virtual_items", user)
             if await db.virtual_items.find_one(vq, {"_id": 0, "id": 1}):
                 raise HTTPException(status_code=400, detail=f"SKU \"{sku}\" is a Virtual Catalogue product's code")
+            if not generated and not _hold_sku(sku, user):
+                raise HTTPException(status_code=400, detail=(
+                    f'SKU "{sku}" is being given to another item saved just now. Leave SKU blank for the next free code.'))
 
     if "cost" in doc or "mrp" in doc:
         cost = float(doc.get("cost", (existing or {}).get("cost")) or 0)
@@ -6469,6 +6509,7 @@ def _inventory_thumb(image_url: str) -> str:
 
 async def _inventory_after_write(doc: dict, user: dict) -> None:
     """Keep the gallery thumbnail in step with the item's picture (made once per picture, not per search)."""
+    _release_sku(doc.get("sku"), user)          # the item is written: its code no longer needs holding
     src = str(doc.get("image_url") or "")
     key = hashlib.sha1(src.encode()).hexdigest() if src else ""
     if doc.get("thumb_key", "") != key:
@@ -7111,6 +7152,8 @@ async def _stock_item_from_po(po: dict, line: dict, spec: dict, user: dict, land
         await db.inventory.insert_one(doc)
     except DuplicateKeyError:
         raise HTTPException(status_code=400, detail=f"SKU \"{doc['sku']}\" already exists in inventory")
+    finally:
+        _release_sku(doc.get("sku"), user)
     doc.pop("_id", None)
     pics = await db.po_pictures.find_one(tenancy.scope({"id": line.get("picture_id")}, "po_pictures", user),
                                          {"_id": 0}) if line.get("picture_id") else None
@@ -16797,6 +16840,9 @@ async def get_business_profile(user: dict = Depends(get_current_user)):
 async def update_business_profile(payload: TenantBusinessProfileUpdate,
                                    user: dict = Depends(require_admin)):
     data = payload.model_dump()
+    bad = lc.sku_prefix_problems(data.get("divisions") or [])
+    if bad:                                   # a prefix new stock codes can't take is refused here, not ignored later
+        raise HTTPException(status_code=400, detail=" ".join(bad))
     data["division_label"] = re.sub(r"\s+", " ", str(data.get("division_label") or "")).strip()[:40] or "Division"
     owned = tenancy.scope({}, "business_profiles", user)
     await db.business_profiles.update_one(owned, {"$set": data}, upsert=True)
