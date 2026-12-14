@@ -30,6 +30,7 @@ const HomeDashboards = lazyRetry(() => import("@/pages/HomeDashboards"));
 const SalesDashboards = lazyRetry(() => import("@/pages/SalesDashboards"));
 const AccountsHome = lazyRetry(() => import("@/pages/AccountsHome"));
 const Pipeline = lazyRetry(() => import("@/pages/Pipeline"));
+const Deals = lazyRetry(() => import("@/pages/Deals"));
 const Quotes = lazyRetry(() => import("@/pages/Quotes"));
 const Sales = lazyRetry(() => import("@/pages/Sales"));
 const DeliveryChallans = lazyRetry(() => import("@/pages/DeliveryChallans"));
@@ -247,6 +248,7 @@ function App() {
             }
           />
           <Route path="/pipeline" element={<ProtectedRoute page="pipeline"><Layout><Pipeline /></Layout></ProtectedRoute>} />
+          <Route path="/deals" element={<ProtectedRoute page="quotes"><Layout><Deals /></Layout></ProtectedRoute>} />
           <Route path="/quotes" element={<ProtectedRoute page="quotes"><Layout><Quotes /></Layout></ProtectedRoute>} />
           <Route path="/sales" element={<ProtectedRoute page="sales"><Layout><Sales /></Layout></ProtectedRoute>} />
           <Route path="/sales/:id" element={<ProtectedRoute page="sales"><Layout><SalesOrderPage /></Layout></ProtectedRoute>} />

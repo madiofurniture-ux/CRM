@@ -49,7 +49,7 @@ test("Sales is ten tabs along the way a sale goes, with Store Walk on its own", 
 
 test("every page that lost its tab is still reached from a strip", () => {
   const before = ["start-here", "dashboard", "leads", "followups", "store-walk", "quotes", "quote-followups", "tasks", "meetplan",
-    "customers", "sales", "visitors", "calls", "pipeline", "architects", "catalogues", "virtual-catalogue", "architect-studio",
+    "customers", "sales", "visitors", "calls", "pipeline", "deals", "architects", "catalogues", "virtual-catalogue", "architect-studio",
     "vendor-brochures", "quote-builder", "contacts"];
   const sales = tabItems(app("sales"));
   before.forEach((page) => expect(activeTabId(page, sales)).not.toBeNull());
@@ -75,6 +75,7 @@ test("a tab is lit on the pages reached from its strip", () => {
   expect(activeTabId("followups", sales)).toBe("leads");
   expect(activeTabId("calls", sales)).toBe("leads");
   expect(activeTabId("pipeline", sales)).toBe("quotes");
+  expect(activeTabId("deals", sales)).toBe("quotes");
   expect(activeTabId("quote-builder", sales)).toBe("quotes");
   expect(activeTabId("store-walk", sales)).toBe("store-walk");
   expect(activeTabId("architects", sales)).toBe("contacts");                  // Contacts leads the people pages
