@@ -164,6 +164,12 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   in step. A qty typed on the item is written to the ledger as an Adjustment (`make_crud` `after_update` →
   `_inventory_qty_to_ledger`, `apply_qty=False`); `POST /stock-movements` with a `request_id` records once
   (`_STOCK_MOVE_LOCKS`). See docs/STOCK_FLOW.md "The stock ledger is the record of every change". An item whose every piece is held by sales orders reads Sold (`_sync_sold_by_orders`, `sold_by_orders` + `status_before_sold`, back on sale when pieces are free; STOCK_FLOW.md "Sold when the order holds every piece").
+- Stock codes (docs/STOCK_SKU.md): a new stock item saved with SKU blank gets the next code in its division's series
+  (division `custom_sku_prefix`, Business Settings → Divisions; MADIO MF / MAP / DW): `lc.sku_series` / `lc.next_sku`,
+  handed out once by `_next_item_sku` (`record_counters` key `inventory.sku:<series>`, raised to the highest code in
+  stock + Virtual Catalogue first). `GET /inventory/next-sku?division=` previews it for the Add Item form without
+  claiming. Receive goods / stock document import suggest codes in the PO's division series (`_division_sku_seed`).
+  Typed codes are kept; existing codes never change. Revamp plan: docs/INVENTORY_REVAMP_PLAN.md.
 - File storage: `backend/storage.py`, `STORAGE_BACKEND=local|s3|sharepoint`.
   SharePoint goes through Microsoft Graph (app registration, client
   credentials) into `Documents/<SHAREPOINT_FOLDER>/<tenant>/<entity>/`

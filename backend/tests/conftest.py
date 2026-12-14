@@ -50,6 +50,15 @@ def _restore_app_state_db():
     server.app.state.db = _REAL_APP_STATE_DB
 
 
+@pytest.fixture(autouse=True)
+def _clear_stock_code_holds():
+    # Stock codes held by a save in flight live in the server process (server._SKU_HOLDS, docs/STOCK_SKU.md); each
+    # test starts with none, so a save a test meant to fail doesn't hold a code into the next test.
+    server._SKU_HOLDS.clear()
+    yield
+    server._SKU_HOLDS.clear()
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "strict_roles: run with the production default (no Role, no access)")
 
