@@ -189,9 +189,11 @@ def shape(doc: dict, prev: Optional[dict], home_state: Any) -> None:
 # quotation shows the GST in rupees and the grand total, never the percentage. Staff still see and set the rate.
 STANDARD_QUOTE_RATE = 18.0
 
-# "GST @ 9%", "GST (9%)", "GST 9%", "CGST @ 4.5 %", "IGST(12%)": a GST word with the rate right after it.
-_GST_WITH_RATE = re.compile(r"\b((?:[CSI]|UT)?GST)\s*(?:@\s*\d+(?:\.\d+)?\s*%|\(\s*\d+(?:\.\d+)?\s*%\s*\)|\d+(?:\.\d+)?\s*%)",
-                           re.IGNORECASE)
+# "GST @ 9%", "GST (9%)", "GST 9%", "GST at 9%", "GST of 9%", "CGST @ 4.5 %", "IGST(12%)": a GST word with the rate
+# right after it; and "9% GST" / "9 % CGST": the rate right before it.
+_GST_WITH_RATE = re.compile(r"\b((?:[CSI]|UT)?GST)\s*(?:(?:@|\bat\b|\bof\b)\s*\d+(?:\.\d+)?\s*%|\(\s*\d+(?:\.\d+)?\s*%\s*\)"
+                           r"|\d+(?:\.\d+)?\s*%)", re.IGNORECASE)
+_RATE_BEFORE_GST = re.compile(r"(?<![\w.])\d+(?:\.\d+)?\s*%\s*(?=(?:[CSI]|UT)?GST\b)", re.IGNORECASE)
 
 
 def quote_rate(tax_pct: Any) -> float:
@@ -212,7 +214,9 @@ def hide_rate(text: Any, tax_pct: Any) -> str:
     it is unchanged. Only a rate written right after GST / CGST / SGST / IGST is touched, not other percentages
     (a 50% advance stays)."""
     text = str(text if text is not None else "")
-    return text if shows_rate(tax_pct) else _GST_WITH_RATE.sub(lambda m: m.group(1), text)
+    if shows_rate(tax_pct):
+        return text
+    return _RATE_BEFORE_GST.sub("", _GST_WITH_RATE.sub(lambda m: m.group(1), text))
 
 
 def tax_label_rows(tax_total: Any, tax_pct: Any, is_igst: bool, mixed: bool = False) -> list:

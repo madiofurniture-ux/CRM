@@ -83,6 +83,12 @@ def test_hide_rate_touches_only_a_rate_written_after_gst():
     assert gstd.hide_rate("GST @ 18% will be applied on all applicable charges.", 18) == \
         "GST @ 18% will be applied on all applicable charges."
     assert gstd.hide_rate(None, 9) == ""
+    # other common wordings: "GST at 9%", "GST of 9%", "9% GST" (the rate before the word)
+    assert gstd.hide_rate("GST at 9% extra.", 9) == "GST extra."
+    assert gstd.hide_rate("Prices include GST of 12.5%.", 12.5) == "Prices include GST."
+    assert gstd.hide_rate("9% GST will be applied; 50% advance.", 9) == "GST will be applied; 50% advance."
+    assert gstd.hide_rate("4.5 % CGST and 4.5% SGST", 9) == "CGST and SGST"
+    assert gstd.hide_rate("Rated at 9%, GST payable", 9) == "Rated at 9%, GST payable"     # not a GST rate
 
 
 def test_totals_rows_label_the_gst_with_its_rate_only_at_18():
