@@ -105,6 +105,7 @@ import relations as rel
 import activity
 import lifecycle as lc
 import lead_response as lresp
+import lead_paging
 import credit_notes
 import eway_bill
 import payment_split as psplit
@@ -1667,7 +1668,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
               normalize=None, redact=None, mask=None, personal: bool = False,
               list_filters: tuple = (), entity: str = None, after_delete=None,
               admin_writes: bool = False, write_module: str = None, delete_guard=None, after_update=None,
-              lean_list=None, delete_actions: tuple = ("delete",)):
+              lean_list=None, delete_actions: tuple = ("delete",), pager=None):
     """`after_write`, when given, runs after a successful create/update with the
     saved document and the acting user — for side effects that must stay in
     lockstep with this collection's own writes (e.g. leads syncing a
@@ -1753,6 +1754,11 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
     (a quotation's line items) passes ("delete", "create", "edit"): removing a
     row is part of writing the quotation, as in Salesforce, where editing a
     Quote edits its Quote Line Items (docs/QUOTATIONS.md "Removing line items").
+
+    `pager(q, request, user)` — optional async hook for a list read one page at a
+    time: when the request carries `page`, it answers instead of the full list, with
+    `q` already holding every scope rule above (tenant, financial year, Role, division).
+    Without `page` the list answers as before (docs/LEADS_PAGING.md).
     """
     async def _check_writer(user: dict, action: str) -> None:
         if admin_writes and user.get("role") != "admin":
@@ -1782,6 +1788,8 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
             q = _merge_visibility(q, _division_clause(user, roles, module))
         if personal:
             q = _merge_visibility(q, personal_visibility_query(user, collection))
+        if pager and request is not None and request.query_params.get("page"):
+            return await pager(q, request, user)
         if lean_list:
             # (stages, row_fn): the list is read without its heaviest fields, which the database drops before the rows
             # leave it (a stock list used to read every item's full-size pictures only to throw them away).
@@ -4859,9 +4867,76 @@ async def lead_response_backfill(user: dict = Depends(require_admin)):
     return {"checked": checked, "marked": marked}
 
 
+# ---------- Leads one page at a time (build plan session 4; lead_paging.py, docs/LEADS_PAGING.md) ----------
+async def _lead_stage_labels(user: dict) -> list:
+    doc = await workflow_doc("lead", user)
+    return [st.get("label") or st.get("key") for st in ((doc or {}).get("stages") or tenancy.default_workflow("lead"))]
+
+
+async def _leads_page(q: dict, request: Request, user: dict) -> dict:
+    """GET /leads?page=…: one page of the list, with the total and the pipeline value of everything that matches.
+    `q` is the list's own scope (make_crud): tenant, financial year, the caller's Role and division. `facets=stage`
+    adds the board's per-column count and value."""
+    params = request.query_params
+    try:
+        page, size = lead_paging.page_and_size(params)
+        _first, closed = await _lead_stage_names(user)
+        match, meta = lead_paging.build_filter(params, user, closed)
+        sort_key, direction = lead_paging.sort_spec(params, meta["view"])
+    except lead_paging.PagingError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    # q already holds the tenant (fy_query); scoped again here so the audit (tests/test_tenant_scope_audit.py) sees it.
+    full = tenancy.scope({"$and": [q, match]} if match else q, "leads", user)
+    totals = await db.leads.aggregate([
+        {"$match": tenancy.scope(full, "leads", user)},
+        {"$group": {"_id": None, "total": {"$sum": 1}, "value": {"$sum": "$value"}}},
+    ]).to_list(1)
+    total = int(totals[0]["total"]) if totals else 0
+    value_total = float(totals[0].get("value") or 0) if totals else 0.0
+    skip = (page - 1) * size
+    if meta["view"] == "recent" and not sort_key:
+        # "Recently viewed" in the order opened: at most 100 leads, ordered here.
+        rows = lead_paging.order_recent(await db.leads.find(full, {"_id": 0}).to_list(lead_paging.MAX_RECENT_IDS),
+                                        meta["ids"])[skip:skip + size]
+    else:
+        rows = await db.leads.aggregate(lead_paging.pipeline(tenancy.scope(full, "leads", user), sort_key, direction, skip, size)).to_list(size)
+    out = {"rows": [_lead_out(r, user) for r in rows], "total": total, "page": page, "size": size,
+           "value_total": round(value_total, 2)}
+    if params.get("facets") == "stage":
+        board, _ = lead_paging.build_filter(params, user, closed, skip_stage=True)
+        board_q = {"$and": [q, board]} if board else q
+        groups = await db.leads.aggregate([
+            {"$match": tenancy.scope(board_q, "leads", user)},
+            {"$group": {"_id": "$stage", "count": {"$sum": 1}, "value": {"$sum": "$value"}}},
+        ]).to_list(500)
+        out["stages"] = lead_paging.fold_stage_counts(groups, await _lead_stage_labels(user))
+    return out
+
+
 make_crud(api, "leads", "leads", LeadCreate, Lead, after_write=_lead_after_write,
           module="leads", owner_field="assigned_to", on_create=_lead_created,
-          normalize=normalize_lead_configured, redact=_lead_out, entity="lead", delete_guard=_lead_delete_guard)
+          normalize=normalize_lead_configured, redact=_lead_out, entity="lead", delete_guard=_lead_delete_guard,
+          pager=_leads_page)
+
+
+@api.get("/leads/filter-options")
+async def lead_filter_options(user: dict = Depends(get_current_user)):
+    """The choices of the Leads page's select filters (Reference, Architect, Stage, Division, Priority, Attended by),
+    from the leads this person can see. With paging the page no longer holds every lead to list them from."""
+    q, roles = await asyncio.gather(fy_query("leads", user=user), _require_permission("leads", "view", user))
+    owners = await _scope_owners(user, roles, "leads")
+    if owners is not None:
+        q["assigned_to"] = {"$in": owners}
+    q = tenancy.scope(_merge_visibility(q, _division_clause(user, roles, "leads")), "leads", user)
+    out = {}
+    for key in lead_paging.SELECT_COLUMNS:
+        values = await db.leads.distinct(key, q)
+        if key == "stage":
+            values = [v if str(v or "").strip() else "New" for v in values] or []
+        blank_q = tenancy.scope({"$and": [q, lead_paging.blank_clause(key)]}, "leads", user)
+        missing = await db.leads.count_documents(blank_q, limit=1)
+        out[key] = lead_paging.distinct_options(list(values) + ([""] if missing and key != "stage" else []))
+    return out
 
 
 # ── Configurable forms ────────────────────────────────────────────────────
