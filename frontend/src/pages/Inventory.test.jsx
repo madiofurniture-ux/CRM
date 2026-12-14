@@ -129,9 +129,9 @@ test("a new item's SKU can be left blank: the form shows the code its division w
 
 test("editing an item keeps its code and asks no new one", async () => {
   await mount([row()]);
-  await act(async () => { $('[title="List"]').click(); });
-  const cell = $$("tbody td").find((td) => td.textContent === "MF-0001");
-  await act(async () => { cell.closest("tr").click(); });
+  // The item's card (grid) or row (list, if a view was remembered) opens it for editing.
+  const item = $$('[role=button], tbody tr').find((el) => el.textContent.includes("ZZ Sofa"));
+  await act(async () => { item.click(); });
   expect($("[data-testid=if-sku]").value).toBe("MF-0001");
   expect($("[data-testid=if-sku-auto]")).toBeNull();
   expect(api.get.mock.calls.some(([url]) => String(url).startsWith("/inventory/next-sku"))).toBe(false);
