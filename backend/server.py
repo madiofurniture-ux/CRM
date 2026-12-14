@@ -21799,7 +21799,7 @@ async def _hand_product_code_locked(lid: str, user: dict) -> dict | None:
         return None
     await db.quote_lines.update_one(tenancy.scope({"id": lid}, "quote_lines", user),
                                     {"$set": {"sku": doc["sku"], "model_no": doc["sku"], "hand_code": True}})
-    await record_activity("quote", line.get("quote_id", ""), "line_update", user,
+    await record_activity("quote", line.get("quote_id", ""), "line_code", user,
                           after={"sku": doc["sku"], "line_id": lid},
                           note=f"{_line_label(line)}: added by hand, given MADIO code {doc['sku']}")
     return {"sku": doc["sku"], "model_no": doc["sku"], "hand_code": True}
