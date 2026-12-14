@@ -26,6 +26,8 @@ import useTableSort from "@/hooks/useTableSort";
 import ColumnFilters from "@/components/ColumnFilters";
 import ProductPicker, { StockSplit, rateFromMrp } from "@/components/ProductPicker";
 import PicklistSelect from "@/components/PicklistSelect";
+import ListBulkBar from "@/components/ListBulkBar";
+import { keepVisible } from "@/lib/bulk";
 import useStockCheck, { isSpecDivision, toOrderNames } from "@/lib/useStockCheck";
 import ProductGallery from "@/components/ProductGallery";
 import useColumnFilters from "@/hooks/useColumnFilters";
@@ -176,6 +178,14 @@ export default function Quotes() {
 
   const sorter = useTableSort("quotes", QUOTE_SORT);
   const sorted = useMemo(() => sorter.apply(filtered), [sorter, filtered]);
+  // Bulk actions (docs/BULK_ACTIONS.md): a tick on a row the filters now hide is dropped.
+  const [selected, setSelected] = useState(() => new Set());
+  useEffect(() => { setSelected((s) => keepVisible(s, sorted)); }, [sorted]);
+  const allTicked = sorted.length > 0 && sorted.every((r) => selected.has(r.id));
+  const tickAll = () => setSelected(allTicked ? new Set() : new Set(sorted.map((r) => r.id)));
+  const tick = (id) => setSelected((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  // Won is left out: a won quotation is made one at a time with Convert to Sale.
+  const bulkStages = useMemo(() => STAGES.filter((s) => !qwf.stageOf(s)?.won), [STAGES, qwf]);
 
   const openNew = (prefill = {}) => {
     setEditing(null);
@@ -413,11 +423,23 @@ export default function Quotes() {
             onRetry={loadError === "unauthorized" ? undefined : loadData}
           />
         ) : (
+        <>
+        {canEdit && (
+          <ListBulkBar selected={selected} setSelected={setSelected} pageIds={sorted.map((r) => r.id)}
+                       endpoint="/quotes/bulk" noun="quotations" one="quotation" testId="quote-bulk"
+                       stages={bulkStages} stageOf={qwf.stageOf} onDone={loadData} />
+        )}
         <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--radius-lg)] overflow-hidden shadow-sm">
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="bg-[var(--color-surface-muted)] text-[11px] uppercase tracking-wider text-[var(--color-text-muted)] border-b border-[var(--color-border)]">
                 <tr>
+                  {canEdit && (
+                    <th className="w-8 pl-4 pr-1 py-3">
+                      <input type="checkbox" checked={allTicked} onChange={tickAll} aria-label="Select all quotations shown"
+                             data-testid="quote-select-page" />
+                    </th>
+                  )}
                   <SortTh sorter={sorter} k="quote_no" className="text-left font-semibold px-4 py-3">Quote #</SortTh>
                   <SortTh sorter={sorter} k="date" className="text-left font-semibold px-4 py-3">Date</SortTh>
                   <SortTh sorter={sorter} k="customer" className="text-left font-semibold px-4 py-3">Customer</SortTh>
@@ -430,11 +452,17 @@ export default function Quotes() {
               <tbody className="divide-y divide-[var(--color-border)]">
                 {loading && Array.from({ length: 5 }).map((_, i) => (
                   <tr key={i}>
-                    <td className="px-4 py-3" colSpan={7}><Skeleton className="h-5 w-full" /></td>
+                    <td className="px-4 py-3" colSpan={canEdit ? 8 : 7}><Skeleton className="h-5 w-full" /></td>
                   </tr>
                 ))}
                 {!loading && sorted.map((r) => (
                   <tr key={r.id} className="hover:bg-[var(--color-surface-muted)]/50 transition">
+                    {canEdit && (
+                      <td className="pl-4 pr-1 py-3">
+                        <input type="checkbox" checked={selected.has(r.id)} onChange={() => tick(r.id)}
+                               aria-label={`Select ${r.quote_no || "quotation"}`} data-testid={`quote-select-${r.id}`} />
+                      </td>
+                    )}
                     <td className="px-4 py-3 font-mono text-xs font-semibold"><Link to={`/quotes/${r.id}`} className="text-[var(--color-text)] hover:text-[var(--color-primary)] hover:underline" data-testid={`quote-open-${r.id}`}>{r.quote_no}</Link></td>
                     <td className="px-4 py-3 text-xs text-[var(--color-text-muted)] whitespace-nowrap">{fmtDate(r.date)}</td>
                     <td className="px-4 py-3">
@@ -478,7 +506,7 @@ export default function Quotes() {
                 ))}
                 {!loading && filtered.length === 0 && (
                   <tr>
-                    <td colSpan={7}>
+                    <td colSpan={canEdit ? 8 : 7}>
                       <EmptyState
                         icon={FileCheck}
                         title="No quotations yet"
@@ -493,6 +521,7 @@ export default function Quotes() {
             </table>
           </div>
         </div>
+        </>
         )}
       </div>
 

@@ -23,6 +23,10 @@ LEAD_ACTIONS = {
     "follow_up": "Set follow-up date",
     "team": "Set team",
 }
+# Walk-ins and quotations: give them to someone else, or move them to another stage.
+VISITOR_ACTIONS = {"owner": "Change who attends", "stage": "Change stage"}
+QUOTE_ACTIONS = {"owner": "Change owner", "stage": "Change stage"}
+ACTIONS = {"lead": LEAD_ACTIONS, "visitor": VISITOR_ACTIONS, "quote": QUOTE_ACTIONS}
 
 
 class BulkError(ValueError):
@@ -58,7 +62,12 @@ def clean_batch_id(raw) -> str:
 def lead_change(action: str, value) -> dict:
     """The request's value, checked for the action. Owner and team carry an id the server resolves; stage carries
     the stage and, for a lost stage, the reason; follow-up carries a date or blank to clear it."""
-    if action not in LEAD_ACTIONS:
+    return change("lead", action, value)
+
+
+def change(entity: str, action: str, value) -> dict:
+    """`lead_change` for any list with bulk actions: the action must be one that list offers."""
+    if action not in ACTIONS.get(entity, {}):
         raise BulkError("Unknown action.")
     if action == "owner":
         if not isinstance(value, str) or not _ID.match(value):

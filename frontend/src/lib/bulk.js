@@ -56,3 +56,12 @@ export function resultLine(result, noun = "records") {
   if (held) parts.push(`${n(held)} customer message${held === 1 ? "" : "s"} held back`);
   return result.done_count || result.skipped_count ? parts.join(", ") : `No ${noun} changed`;
 }
+
+/** The ticked ids that are still among `rows` (by id). The same Set comes back when nothing dropped, so a page can
+ * call this on every new list without re-rendering for nothing. */
+export function keepVisible(selected, rows) {
+  if (!selected.size) return selected;
+  const shown = new Set((rows || []).map((r) => r.id));
+  const kept = [...selected].filter((id) => shown.has(id));
+  return kept.length === selected.size ? selected : new Set(kept);
+}
