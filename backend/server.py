@@ -107,6 +107,7 @@ import activity
 import lifecycle as lc
 import lead_response as lresp
 import lead_paging
+import bulk_actions as bulk
 import credit_notes
 import eway_bill
 import payment_split as psplit
@@ -2352,6 +2353,19 @@ FLOW_SCHEDULE_EVERY_S = 600       # scheduled flows are checked every 10 minutes
 _last_flow_schedule = 0.0
 # How many flow-started stage moves deep this save is (flows.MAX_CHAIN_DEPTH stops A -> B -> A loops).
 _FLOW_DEPTH: contextvars.ContextVar = contextvars.ContextVar("flow_depth", default=0)
+# Set while a bulk action runs (docs/BULK_ACTIONS.md): {"id": batch id, "held": [customer messages not sent]}.
+_BULK_BATCH: contextvars.ContextVar = contextvars.ContextVar("bulk_batch", default=None)
+
+
+def _held_in_bulk(entity: str, record: dict, what: str) -> str:
+    """During a bulk change a customer message is held back and listed, never sent: reassigning 200 leads must not
+    WhatsApp 200 customers. Answers the flow log's line when held, "" when no bulk change is running."""
+    batch = _BULK_BATCH.get()
+    if not batch:
+        return ""
+    batch["held"].append({"entity": entity, "record_id": record.get("id", ""),
+                          "record": wf.record_title(record), "message": what})
+    return f"held back: '{what}' not sent during a bulk change"
 
 
 def _flow_engine_user(tenant_id: str) -> dict:
@@ -2564,11 +2578,15 @@ async def _run_flow_step(step: dict, entity: str, collection: str, owned: dict, 
         phone = wf.record_phone(record)
         if not phone:
             return "skipped: no phone on the record"
+        if held := _held_in_bulk(entity, record, step["event"]):
+            return held
         await notif.notify(db, user, step["event"], to=phone,
                            customer_name=record.get("customer") or record.get("name", ""),
                            ref_type=entity, ref_id=wf.record_title(record))
         return f"message '{step['event']}' to {phone}"
     if kind == "whatsapp_template":
+        if held := _held_in_bulk(entity, record, "WhatsApp template message"):
+            return held
         return await _wa_flow_template(step, entity, record, stage_label, user)
     raise ValueError(f"unknown step {kind}")
 
@@ -2662,7 +2680,9 @@ async def _run_rule(entity: str, collection: str, owned: dict, rule: dict, recor
                 done.append(f"set {action['field']}")
             elif kind == "notify_customer":
                 phone = wf.record_phone(record)
-                if phone:
+                if phone and (held := _held_in_bulk(entity, record, action["event"])):
+                    done.append(held)
+                elif phone:
                     await notif.notify(db, user, action["event"], to=phone,
                                        customer_name=record.get("customer") or record.get("name", ""),
                                        ref_type=entity, ref_id=wf.record_title(record))
@@ -4910,6 +4930,17 @@ async def _leads_page(q: dict, request: Request, user: dict) -> dict:
     total = int(totals[0]["total"]) if totals else 0
     value_total = float(totals[0].get("value") or 0) if totals else 0.0
     skip = (page - 1) * size
+    if params.get("ids_only"):
+        # "Select all that match" for a bulk action (docs/BULK_ACTIONS.md): the ids alone, in list order, capped.
+        cap = bulk.MAX_SELECT_ALL
+        if meta["view"] == "recent" and not sort_key:
+            found = lead_paging.order_recent(await db.leads.find(full, {"_id": 0, "id": 1}).to_list(cap), meta["ids"])
+        else:
+            found = await db.leads.aggregate(
+                lead_paging.pipeline(tenancy.scope(full, "leads", user), sort_key, direction, 0, cap)
+                + [{"$project": {"_id": 0, "id": 1}}]).to_list(cap)
+        ids = [r["id"] for r in found if r.get("id")]
+        return {"ids": ids, "total": total, "capped": total > len(ids)}
     if meta["view"] == "recent" and not sort_key:
         # "Recently viewed" in the order opened: at most 100 leads, ordered here.
         rows = lead_paging.order_recent(await db.leads.find(full, {"_id": 0}).to_list(lead_paging.MAX_RECENT_IDS),
@@ -4929,7 +4960,7 @@ async def _leads_page(q: dict, request: Request, user: dict) -> dict:
     return out
 
 
-make_crud(api, "leads", "leads", LeadCreate, Lead, after_write=_lead_after_write,
+_LEADS_CRUD = make_crud(api, "leads", "leads", LeadCreate, Lead, after_write=_lead_after_write,
           module="leads", owner_field="assigned_to", on_create=_lead_created,
           normalize=normalize_lead_configured, redact=_lead_out, entity="lead", delete_guard=_lead_delete_guard,
           pager=_leads_page)
@@ -4953,6 +4984,114 @@ async def lead_filter_options(user: dict = Depends(get_current_user)):
         missing = await db.leads.count_documents(blank_q, limit=1)
         out[key] = lead_paging.distinct_options(list(values) + ([""] if missing and key != "stage" else []))
     return out
+
+
+# ── Bulk actions on Leads (bulk_actions.py, docs/BULK_ACTIONS.md) ─────────────────────────────────────────────
+# Tick boxes on the Leads list, then change owner, stage, follow-up date or team for up to 200 leads in one call. Each
+# lead goes through the same save as one edit (Role and scope, stage gates, automations, the audit trail), and the ones
+# that can't change are listed with the reason. Customer messages a flow would send are held back and listed.
+
+async def _bulk_lead_owner(owner_id: str, roles: list, user: dict) -> dict:
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    person = await db.users.find_one({"tenant_id": tid, "id": owner_id, "active": {"$ne": False}},
+                                     {"_id": 0, "id": 1, "name": 1})
+    if not person or not str(person.get("name") or "").strip():
+        raise HTTPException(status_code=400, detail="That person isn't an active account here.")
+    owners = await _scope_owners(user, roles, "leads")
+    if owners is not None and person["name"] not in owners:
+        raise HTTPException(status_code=403, detail="You can give leads only to people in your team. Giving them to "
+                                                    "someone outside it needs access to all leads.")
+    return person
+
+
+async def _move_lead_open_tasks(lead_id: str, before: dict, person: dict, user: dict) -> int:
+    """A lead given to someone else takes its open tasks with it, the previous owner's and unassigned ones (as
+    Salesforce's Mass Transfer does with open activities). Someone else's task on the lead stays theirs."""
+    prev = str((before or {}).get("assigned_to") or "")
+    mine = [{"assigned_to": {"$in": [prev, "", None]}}] if prev else [{"assigned_to": {"$in": ["", None]}}]
+    res = await db.tasks.update_many(
+        tenancy.scope({"ref": lead_id, "ref_type": "lead", "done": {"$ne": True}, "$or": mine}, "tasks", user),
+        {"$set": {"assigned_to": person["name"], "assigned_to_id": person["id"], "updated_at": now_iso()}})
+    return int(res.modified_count or 0)
+
+
+def _bulk_already(action: str, lead: dict, put: dict, stage_key) -> bool:
+    if action == "owner":
+        if lead.get("assigned_to_id"):
+            return lead["assigned_to_id"] == put["assigned_to_id"]
+        return str(lead.get("assigned_to") or "").strip().lower() == put["assigned_to"].strip().lower()
+    if action == "team":
+        return (lead.get("team_id") or "") == put["team_id"]
+    if action == "follow_up":
+        return (lead.get("follow_up_date") or "") == put["follow_up_date"]
+    return stage_key(lead.get("stage")) == stage_key(put["stage"])
+
+
+@api.post("/leads/bulk")
+async def bulk_leads(payload: dict, user: dict = Depends(get_current_user)):
+    """{ids, action: owner | stage | follow_up | team, value, batch_id?} -> what was done, what was skipped and why,
+    and the customer messages held back. Every lead is saved through the Leads edit, so nothing here widens access."""
+    roles = await _require_permission("leads", "edit", user)
+    try:
+        ids = bulk.clean_ids((payload or {}).get("ids"))
+        action = str((payload or {}).get("action") or "")
+        change = bulk.lead_change(action, (payload or {}).get("value"))
+        batch_id = bulk.clean_batch_id((payload or {}).get("batch_id")) or new_id()
+    except bulk.BulkError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    person = None
+    if action == "owner":
+        person = await _bulk_lead_owner(change["owner_id"], roles, user)
+        put = {"assigned_to": person["name"], "assigned_to_id": person["id"]}
+    elif action == "team":
+        if change["team_id"] and not await db.teams.find_one(
+                tenancy.scope({"id": change["team_id"]}, "teams", user), {"_id": 0, "id": 1}):
+            raise HTTPException(status_code=400, detail="That team doesn't exist here.")
+        put = change
+    else:
+        put = change
+    # The leads this person may change, read once with their scope: one outside it reads as not found.
+    seen = {"id": {"$in": ids}}
+    owners = await _scope_owners(user, roles, "leads")
+    if owners is not None:
+        seen["assigned_to"] = {"$in": owners}
+    seen = tenancy.scope(_merge_visibility(seen, _division_clause(user, roles, "leads")), "leads", user)
+    visible = {r["id"]: r async for r in db.leads.find(
+        seen, {"_id": 0, "id": 1, "name": 1, "stage": 1, "assigned_to": 1, "assigned_to_id": 1, "team_id": 1,
+               "follow_up_date": 1})}
+    stages = (await workflow_for("lead", user))[0] if action == "stage" else []
+
+    def stage_key(v):
+        hit = tenancy.resolve_stage(stages, str(v or "New"))
+        return hit["key"] if hit else str(v or "").strip().lower()
+
+    done, skipped, held = [], [], []
+    token = _BULK_BATCH.set({"id": batch_id, "held": held})
+    try:
+        for lid in ids:
+            lead = visible.get(lid)
+            if not lead:
+                skipped.append({"id": lid, "name": "", "reason": bulk.skip_reason("Not found")})
+                continue
+            if _bulk_already(action, lead, put, stage_key):
+                skipped.append({"id": lid, "name": lead.get("name", ""), "reason": "Already set"})
+                continue
+            try:
+                out = await _LEADS_CRUD["update"](lid, dict(put), mask_other=True, user=user)
+            except HTTPException as e:
+                skipped.append({"id": lid, "name": lead.get("name", ""), "reason": bulk.skip_reason(e.detail)})
+                continue
+            except Exception as e:                 # one lead failing must not stop the others
+                logger.warning("Bulk %s on lead %s failed: %s", action, lid, e)
+                skipped.append({"id": lid, "name": lead.get("name", ""), "reason": "Couldn't be saved"})
+                continue
+            row = {"id": lid, "name": out.get("name", "")}
+            if person:
+                row["tasks_moved"] = await _move_lead_open_tasks(lid, lead, person, user)
+            done.append(row)
+    finally:
+        _BULK_BATCH.reset(token)
+    return bulk.result(batch_id, action, done, skipped, held)
 
 
 # ── Configurable forms ────────────────────────────────────────────────────
@@ -23260,6 +23399,8 @@ async def record_activity(entity: str, entity_id: str, action: str, user: dict,
         doc = {"id": new_id(), "entity": entity, "entity_id": entity_id, "action": action,
                "before": before or {}, "after": after or {}, "note": note,
                "by_user": user.get("name", ""), "by_id": user.get("id", ""), "at": now_iso()}
+        if batch := _BULK_BATCH.get():
+            doc["batch_id"] = batch["id"]          # one bulk change reads as one group in the Audit Trail
         # The customer / project it belongs to, so a timeline is one query.
         src = {**(before or {}), **(after or {})}
         doc["customer_id"] = entity_id if entity == "customer" else (src.get("customer_id") or "")
