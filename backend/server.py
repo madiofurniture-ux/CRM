@@ -13910,7 +13910,19 @@ async def _lineage_data(user: dict) -> dict:
         data[coll] = await db[coll].find(tenancy.scope({}, coll, user), proj).to_list(50000)
     data["book_project"] = {b["id"]: b.get("project_id") or "" for b in data["cashbooks"]}
     data["material_use"] = await _project_use_moves(user)        # stock material used on projects
+    # Money a Tally voucher brings into a wallet is counted once (finance_lineage.tally_overlap).
+    data["cashbook_entries"], data["tally_overlap"] = fl.tally_overlap(
+        data["cashbook_entries"], data["cashbooks"], await _tally_cash_ledger_names(user))
     return data
+
+
+async def _tally_cash_ledger_names(user: dict) -> set:
+    """Every Tally cash / bank ledger name the CRM knows: the ones the connector sent, and the ledgers CRM-only petty
+    cash wallets are sent to Tally as."""
+    names = {r["name"] async for r in db.tally_cash_ledgers.find(tenancy.scope({}, "tally_cash_ledgers", user),
+                                                                  {"_id": 0, "name": 1}) if r.get("name")}
+    petty = (await _petty_mapping(user) or {}).get("wallet_ledgers") or {}
+    return names | {str(n) for n in petty.values() if n}
 
 
 def _narrow_deal(data: dict, *, project_id="", sale_id="", quote_id="", lead_id="") -> Optional[dict]:
@@ -14062,7 +14074,9 @@ async def company_pnl(start: str = "", end: str = "", division: str = "", mask_o
             tenancy.scope({"status": {"$ne": "Undone"}}, "material_receipts", user),
             {"_id": 0, "status": 1, "date": 1, "invoice_date": 1, "division": 1, "subtotal": 1,
              "purchase_order_id": 1}).to_list(50000))
-    out.update(start=s_.isoformat(), end=e_.isoformat(), division=division)
+    out.update(start=s_.isoformat(), end=e_.isoformat(), division=division,
+               # Wallet money left out because Tally's own voucher already counts it (whole company, not by division).
+               tally_overlap=fl.overlap_summary(data["tally_overlap"], s_, e_))
     return fl.mask_company(out) if mask_other else out
 
 
@@ -14730,6 +14744,7 @@ async def _material_receipt_for_bills(refs: list, user: dict) -> dict | None:
 async def _ingest_money_vouchers(records: list, user: dict, counts: dict, errors: list) -> None:
     linked_books = await _tally_linked_books(user)
     linked = {name: b["id"] for name, b in linked_books.items()}
+    cash_ledgers = await _tally_cash_ledger_names(user)
     unlinked = 0
     for rec in records:
         try:
@@ -14763,7 +14778,10 @@ async def _ingest_money_vouchers(records: list, user: dict, counts: dict, errors
                 paying = mv["type"] == "CASH_OUT" and mv["kind"] == "payment"
                 po = await _po_for_bills(mv["bill_refs"], user) if paying and not own_vendor_pay else None
                 bill = await _material_receipt_for_bills(mv["bill_refs"], user) if paying and not po else None
-                transfer = mv["kind"] == "contra" or mv["party_is_wallet"] or bool(own_petty and own_petty[0] == tally.PETTY_TOPUP)
+                # Between two of the business's own cash / bank ledgers (linked or not, e.g. bank to a petty cash
+                # ledger booked as a Payment): a transfer, never spending.
+                transfer = (mv["kind"] == "contra" or mv["party_is_wallet"] or mv["party"] in cash_ledgers
+                            or bool(own_petty and own_petty[0] == tally.PETTY_TOPUP))
                 label = {"payment": "Payment", "receipt": "Receipt", "contra": "Transfer"}.get(mv["kind"], "Tally")
                 fields = {
                     "cashbook_id": mv["cashbook_id"], "type": mv["type"], "amount": mv["amount"],
@@ -18073,13 +18091,24 @@ async def analytics_commissions(period: str = "", user: dict = Depends(get_curre
     await _require_permission("commissions", "view", user)
     period = period or now_iso()[:7]
 
-    payments, sales, rules, existing = await asyncio.gather(
+    payments, sales, rules, existing, deal_won = await asyncio.gather(
         db.payments.find(tenancy.scope({"direction": "In"}, "payments", user), {"_id": 0}).to_list(5000),
         db.sales.find(tenancy.scope({}, "sales", user), {"_id": 0}).to_list(5000),
         db.commission_rules.find(tenancy.scope({}, "commission_rules", user), {"_id": 0}).to_list(500),
         db.commission_payouts.find(tenancy.scope({"period": period}, "commission_payouts", user), {"_id": 0}).to_list(500),
+        # A rep's incentive already made for the deal when it was won (_provision_project_wallet_and_incentives).
+        db.commission_payouts.find(tenancy.scope({"payee_type": "user", "project_id": {"$nin": ["", None]}},
+                                                 "commission_payouts", user),
+                                   {"_id": 0, "project_id": 1, "quote_id": 1, "payee": 1}).to_list(20000),
     )
     sales_by_id = {s["id"]: s for s in sales}
+    won_projects = {p["project_id"] for p in deal_won if p.get("project_id")}
+    won_quotes = {p["quote_id"] for p in deal_won if p.get("quote_id")}
+    won_sales = set()
+    if won_projects:
+        won_sales = {pr["sale_id"] async for pr in db.projects.find(
+            tenancy.scope({"id": {"$in": list(won_projects)}}, "projects", user), {"_id": 0, "sale_id": 1})
+            if pr.get("sale_id")}
     grouped: dict[tuple, float] = {}
     for p in payments:
         if (p.get("date") or "")[:7] != period:
@@ -18088,6 +18117,8 @@ async def analytics_commissions(period: str = "", user: dict = Depends(get_curre
         payee = sale.get("by_user") if sale else ""
         if not sale or not payee:
             continue
+        if sale["id"] in won_sales or (sale.get("quote_id") and sale["quote_id"] in won_quotes):
+            continue                 # one sale, one incentive: this deal's was made when it was won
         key = (payee, sale.get("division") or "")
         grouped[key] = grouped.get(key, 0.0) + (p.get("amount") or 0)
 
@@ -18098,13 +18129,14 @@ async def analytics_commissions(period: str = "", user: dict = Depends(get_curre
             rows.append(existing_by_key[(payee, division)])
             continue
         rule = _match_commission_rule(rules, payee, division)
-        rate_pct = rule.get("rate_pct", 0) if rule else 0
+        # No rule of its own: the same default rate a won deal used to pay the rep.
+        rate_pct = rule.get("rate_pct", 0) if rule else DEFAULT_SALES_REP_INCENTIVE_PCT
         flat_amount = rule.get("flat_amount", 0) if rule else 0
         rows.append({
             "id": "", "period": period, "payee": payee, "payee_type": "user", "division": division,
             "base_amount": base_amount, "rate_pct": rate_pct, "flat_amount": flat_amount,
             "commission_amount": round(base_amount * rate_pct / 100 + flat_amount, 2),
-            "status": "Draft" if rule else "No Rule",
+            "status": "Draft",
         })
     # Architect payouts have no live "cleared payments" computation above (no
     # per-sale architect attribution to group by) — surface whatever's
@@ -18133,8 +18165,19 @@ async def approve_commission(payload: dict, user: dict = Depends(get_current_use
     }
     if not doc["period"] or not doc["payee"]:
         raise HTTPException(status_code=400, detail="period and payee are required")
+    # One payout per person, division and month: a second press (or a second manager) must not pay it twice.
+    # The fixed _id makes it atomic: two approvals at the same moment can't both insert.
+    taken = HTTPException(status_code=409, detail=f"{doc['payee']}'s incentive for {doc['period']} is already approved")
+    if await db.commission_payouts.find_one(tenancy.scope(
+            {"period": doc["period"], "payee": doc["payee"], "payee_type": doc["payee_type"],
+             "division": doc["division"], "project_id": {"$in": ["", None]}}, "commission_payouts", user), {"_id": 1}):
+        raise taken
     tenancy.stamp(doc, "commission_payouts", user)
-    await db.commission_payouts.insert_one(dict(doc))
+    key = "|".join(["month", doc.get("tenant_id", ""), doc["period"], doc["payee_type"], doc["payee"], doc["division"]])
+    try:
+        await db.commission_payouts.insert_one({**doc, "_id": key})
+    except DuplicateKeyError:
+        raise taken
     doc.pop("_id", None)
     return doc
 
@@ -24729,9 +24772,11 @@ DEFAULT_ARCHITECT_INCENTIVE_PCT = 3
 
 
 async def _provision_project_wallet_and_incentives(project: dict, quote: dict, user: dict) -> dict:
-    """Deal-won side effects: an imprest Cashbook wallet and Earned
-    CommissionPayout rows for the sales rep and (if attributed via the
-    originating lead) the referring architect. Idempotent on project_id —
+    """Deal-won side effects: an imprest Cashbook wallet and an Earned
+    CommissionPayout for the referring architect (if attributed via the
+    originating lead). The sales rep's incentive is not made here: reps earn
+    when the customer's money comes in (GET /analytics/commissions), so one
+    sale pays its rep once. Idempotent on project_id —
     safe to call from every return path through
     _generate_sales_order_and_project, including retries after a partial
     failure, without ever double-provisioning."""
@@ -24777,16 +24822,6 @@ async def _provision_project_wallet_and_incentives(project: dict, quote: dict, u
 
     incentive_total = sum(p.get("commission_amount", 0) for p in existing_payouts)
     new_payouts = []
-    if sales_rep and "user" not in have_types:
-        rule = _match_commission_rule(rules, sales_rep, division, payee_type="user")
-        pct = rule.get("rate_pct") if rule else DEFAULT_SALES_REP_INCENTIVE_PCT
-        flat = rule.get("flat_amount", 0) if rule else 0
-        new_payouts.append({
-            "id": new_id(), "created_at": now_iso(), "period": period, "payee": sales_rep,
-            "payee_type": "user", "division": division, "base_amount": value,
-            "rate_pct": pct, "flat_amount": flat, "commission_amount": round(value * pct / 100 + flat, 2),
-            "status": "Earned", "project_id": project["id"], "quote_id": quote.get("id", ""),
-        })
     if architect_id and "architect" not in have_types:
         architect = await db.architects.find_one(tenancy.scope({"id": architect_id}, "architects", user), {"_id": 0})
         architect_name = architect.get("name", "") if architect else ""
