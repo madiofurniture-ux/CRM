@@ -4572,6 +4572,12 @@ async def _lead_after_write(doc: dict, user: dict) -> None:
             at = now_iso()
             if await _lead_mark_contacted(user, lead_ids=[doc.get("id", "")], at=at):
                 doc["first_contacted_at"] = at
+        elif str(doc.get("stage") or "").strip().lower() in {n.lower() for n in closed}:
+            # Won or lost before anyone logged contact: nothing is left to chase, so its alert task closes too.
+            try:
+                await _lead_response_close_tasks([doc.get("id", "")], user)
+            except Exception as e:
+                logger.warning("Response task of lead %s not closed: %s", doc.get("id", ""), e)
     # A lead won or lost closes its deals; a reopened one opens them (docs/DATA_MODEL_FIXES.md "Opportunities").
     try:
         await _sync_lead_opportunities(doc.get("id", ""), user)
