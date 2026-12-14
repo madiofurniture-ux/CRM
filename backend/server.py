@@ -37976,14 +37976,48 @@ async def startup():
     # made during the deploy (po_store.migrate refreshes only copies nobody has changed since).
     await _merge_vendor_orders("start-up")
     asyncio.create_task(_merge_vendor_orders_later(900))
-    # Everything below is upkeep that is already done on a running database (indexes, seeded logins, backfills,
-    # one-time grants). It took 20-35 s of every start on the hosted server, and nobody could open the CRM until it
+    # The indexes that stop duplicates go first. Everything after them is upkeep that is already done on a running
+    # database (other indexes, seeded logins, backfills, one-time grants). It took 20-35 s of every start on the hosted server, and nobody could open the CRM until it
     # finished, so it now runs in the background once the server is answering. Tests still wait for it.
+    await _unique_indexes()
     global _upkeep_task
     if "pytest" in sys.modules:
         await _startup_upkeep()
     else:
         _upkeep_task = asyncio.create_task(_startup_upkeep())
+
+
+async def _unique_indexes():
+    """The indexes that stop duplicates (logins, customer phones and ids, one quotation per lead and division, auto
+    numbers). Awaited before the server answers, so on a fresh database no two saves can slip in before they exist;
+    on a running database each is a quick check. They run side by side, each failure logged on its own."""
+    async def one(label, make):
+        try:
+            await make()
+        except Exception as e:
+            logger.warning(f"{label} not created: {e}")
+
+    async def integrity():
+        # Lead-to-Cash uniqueness (ensure_integrity_indexes logs its own failures).
+        await ensure_integrity_indexes()
+
+    await asyncio.gather(
+        one("Login username-uniqueness index", lambda: db.users.create_index("username", unique=True)),
+        # partialFilterExpression (not sparse) so a blank phone never collides; only actual non-blank duplicates
+        # within the same tenant are rejected. Atlas rejects $ne/$exists:true-with-$ne in partial indexes, which is
+        # why this index once silently never existed in production; a string strictly greater than "" is exactly
+        # "non-blank".
+        one("Customer phone-uniqueness index", lambda: db.customers.create_index(
+            [("tenant_id", 1), ("phone", 1)], unique=True,
+            partialFilterExpression={"phone": {"$type": "string", "$gt": ""}})),
+        # public_id is checked for uniqueness across all tenants (relations._unique_public_id), so this index is
+        # global too, not per-tenant like the one above.
+        one("Customer public_id-uniqueness index", lambda: db.customers.create_index(
+            "public_id", unique=True, partialFilterExpression={"public_id": {"$type": "string", "$gt": ""}})),
+        one("Lead-to-Cash unique indexes", integrity),
+        # One counter per company and series: two first saves can't make two (server._next_quote_no).
+        one("Auto-number counter index", lambda: db.record_counters.create_index(
+            [("tenant_id", 1), ("key", 1)], unique=True)))
 
 
 _upkeep_task = None
@@ -38002,7 +38036,6 @@ async def _startup_upkeep_steps():
         logger.warning("ALLOW_ROLELESS_ACCOUNTS is on: accounts with no Role keep unrestricted module access. "
                        "Assign Roles (Admin > Role migration) and remove this setting.")
     try:
-        await db.users.create_index("username", unique=True)
         await db.login_throttle.create_index("expires_at", expireAfterSeconds=0)
         # Only the role logins auto-seed on a fresh/empty tenant database — not
         # demo business data (visitors, leads, quotes, inventory, etc. — see
@@ -38021,37 +38054,6 @@ async def _startup_upkeep_steps():
                     tenanted, stamped)
     except Exception as e:
         logger.warning(f"MongoDB connection skipped or unavailable on local machine: {e}")
-
-    # Own try/except: an index failure here (e.g. pre-existing duplicate
-    # phones in seeded data) must not abort the seed/backfill block above,
-    # and vice versa. partialFilterExpression (not sparse) so a blank phone
-    # never collides — only actual non-blank duplicates within the same
-    # tenant are rejected.
-    try:
-        await db.customers.create_index(
-            [("tenant_id", 1), ("phone", 1)], unique=True,
-            # Atlas rejects $ne/$exists:true-with-$ne in partial indexes
-            # ("Expression not supported in partial index: $not"), which is
-            # why this index silently never existed in production. A string
-            # strictly greater than "" is exactly "non-blank".
-            partialFilterExpression={"phone": {"$type": "string", "$gt": ""}})
-    except Exception as e:
-        logger.warning(f"Customer phone-uniqueness index not created: {e}")
-
-    # public_id is checked for uniqueness across all tenants (relations._unique_public_id),
-    # so this index is global too, not per-tenant like the one above.
-    try:
-        await db.customers.create_index(
-            "public_id", unique=True,
-            partialFilterExpression={"public_id": {"$type": "string", "$gt": ""}})
-    except Exception as e:
-        logger.warning(f"Customer public_id-uniqueness index not created: {e}")
-
-    # Lead-to-Cash uniqueness: each on its own, never blocking start-up (ensure_integrity_indexes logs its own failures).
-    try:
-        await ensure_integrity_indexes()
-    except Exception as e:
-        logger.warning(f"Lead-to-Cash unique indexes not checked: {e}")
 
     # Schema validators (docs/DATA_MODEL_FIXES.md "Schema validators"): held back, not forced, where stored rows fail.
     try:
@@ -38084,11 +38086,6 @@ async def _startup_upkeep_steps():
             db.fulfilment_outbox.create_index([("tenant_id", 1), ("sale_id", 1), ("created_at", -1)]))
     except Exception as e:
         logger.warning(f"Hybrid fulfilment indexes not created: {e}")
-    try:
-        # One counter per company and series: two first saves can't make two (server._next_quote_no).
-        await db.record_counters.create_index([("tenant_id", 1), ("key", 1)], unique=True)
-    except Exception as e:
-        logger.warning(f"Auto-number counter index not created: {e}")
     # Virtual Catalogue: one MADIO code per company (two imports committing
     # at once can't hand out the same MV- code), and a vendor's items found
     # quickly when their next catalogue is imported.

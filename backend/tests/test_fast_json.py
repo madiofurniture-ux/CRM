@@ -139,7 +139,11 @@ def test_start_up_does_not_wait_for_upkeep(monkeypatch):
     async def nothing(*a, **k):
         return None
 
+    async def uniques():
+        held["uniques"] = True
+
     monkeypatch.setattr(server, "_startup_upkeep", slow_upkeep)
+    monkeypatch.setattr(server, "_unique_indexes", uniques)
     monkeypatch.setattr(server, "_agent_task_dispatch_loop", nothing)
     monkeypatch.setattr(server, "_merge_vendor_orders", nothing)
     monkeypatch.setattr(server, "_merge_vendor_orders_later", nothing)
@@ -149,6 +153,7 @@ def test_start_up_does_not_wait_for_upkeep(monkeypatch):
         await asyncio.wait_for(server.startup(), timeout=5)    # would hang for an hour if it waited
         await asyncio.sleep(0)
         task = server._upkeep_task
+        assert held.get("uniques")                             # duplicates are blocked before anyone can save
         assert task is not None and not task.done() and held.get("started")
         task.cancel()
 
@@ -163,3 +168,15 @@ def test_upkeep_errors_are_logged_not_raised(monkeypatch, caplog):
     monkeypatch.setattr(server, "_startup_upkeep_steps", broken)
     asyncio.run(server._startup_upkeep())
     assert "Start-up upkeep stopped early" in caplog.text
+
+
+def test_unique_indexes_exist_before_the_server_answers(monkeypatch):
+    db = AsyncMongoMockClient()["fast_json_uniques"]
+    monkeypatch.setattr(server, "db", db)
+    asyncio.run(server._unique_indexes())
+    customers = asyncio.run(db.customers.index_information())
+    assert any(i.get("unique") and i["key"] == [("tenant_id", 1), ("phone", 1)] for i in customers.values())
+    counters = asyncio.run(db.record_counters.index_information())
+    assert any(i.get("unique") for i in counters.values())
+    users = asyncio.run(db.users.index_information())
+    assert any(i.get("unique") and i["key"] == [("username", 1)] for i in users.values())
