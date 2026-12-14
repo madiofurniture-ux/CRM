@@ -128,9 +128,12 @@ test("a new item's SKU can be left blank: the form shows the code its division w
 });
 
 test("editing an item keeps its code and asks no new one", async () => {
+  localStorage.clear();        // filters remembered by earlier tests (like "not updated in 90 days") would hide the item
   await mount([row()]);
+  await act(async () => {});   // let the item list arrive
   // The item's card (grid) or row (list, if a view was remembered) opens it for editing.
-  const item = $$('[role=button], tbody tr').find((el) => el.textContent.includes("ZZ Sofa"));
+  const item = $("[data-testid=item-i1]") || $$("tbody tr").find((el) => el.textContent.includes("ZZ Sofa"));
+  expect(item).toBeTruthy();
   await act(async () => { item.click(); });
   expect($("[data-testid=if-sku]").value).toBe("MF-0001");
   expect($("[data-testid=if-sku-auto]")).toBeNull();
