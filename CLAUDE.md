@@ -661,7 +661,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   cause of "slow"; the owner's fixes are in that doc. In code, `tenant_cache.py` remembers a company's Roles and hide rules for 10 s
   (`TENANT_CACHE_SECONDS`, 0 = off; dropped by `_roles_changed` / `_save_fy_settings`; never the user's own record), and
   independent reads in one request should run together (`asyncio.gather`, as `/my-day` does). A write to Roles or the `fy` settings must
-  drop the cache.
+  drop the cache. A `make_crud` list past `LIST_LIMIT` (3,000) is cut and marked `X-List-Truncated` / `X-List-Limit`
+  (`backend/list_cap.py`); `lib/listCap.js` + `components/ListCapBanner.jsx` (in `Layout`) say so on the page
+  (PERFORMANCE.md "Lists that stop short"). A custom list route can use `list_cap.read`.
   The app shell loads through one call, `GET /bootstrap` (profile, company, Roles, business profile, guide, linked accounts;
   `lib/bootstrap.js`, shared by `AuthContext`, `TenantConfigContext`, `GuideProvider`, `OrgSwitcher`, each with its own call as fallback).
   Memory (512 MB server): pictures decode at a reduced scale (`pictures._open(raw, target)`) and go through `server._prepare_picture`
