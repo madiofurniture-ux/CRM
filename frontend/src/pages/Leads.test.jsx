@@ -24,7 +24,7 @@ jest.mock("@/components/LostReasonDialog", () => ({ useWhyLost: () => (fn) => fn
 jest.mock("@/components/OpenLeadDialog", () => ({ useOpenLeadCheck: () => [(fn) => fn({}), null] }));
 jest.mock("@/hooks/useWorkflow", () => ({ __esModule: true, default: () => ({ labels: ["New"], stages: [], stageOf: () => null,
   isKnownStage: () => true }), stageErrorMessage: () => "" }));
-jest.mock("@/hooks/useColumnFilters", () => () => ({ apply: (r) => r }));
+jest.mock("@/hooks/useColumnFilters", () => () => ({ apply: (r) => r, values: {}, active: [] }));
 jest.mock("@/hooks/useCustomFields", () => () => ({ defs: [], fields: [] }));
 jest.mock("@/hooks/useListViews", () => ({ __esModule: true,
   default: () => ({ views: [], current: { id: "all", filters: {} }, recentIds: [], markViewed: () => {}, select: () => {} }),

@@ -7,7 +7,10 @@ import { fmtDate } from "@/lib/format";
  * removable chips, "Clear filters" and the match count. Pair with
  * useColumnFilters(page, columns): <ColumnFilters filters={cf} rows={rows} shown={n} />
  */
-export default function ColumnFilters({ filters, rows = [], shown, testid = "column-filters" }) {
+export default function ColumnFilters({ filters, rows = [], shown, of, testid = "column-filters" }) {
+  // "12 of 300 match" counts against the rows given; a list read page by page passes of={false} ("12 match"), since
+  // it doesn't hold every row.
+  const matchText = shown == null ? "" : of === false ? `${shown} match` : `${shown} of ${of ?? rows.length} match`;
   const { columns, values, set, clear, active, read } = filters;
   const [open, setOpen] = useState(false);
 
@@ -67,7 +70,7 @@ export default function ColumnFilters({ filters, rows = [], shown, testid = "col
             <button type="button" onClick={() => clear()} className="text-xs font-medium text-[var(--color-primary)] px-1" data-testid={`${testid}-clear`}>
               Clear filters
             </button>
-            {shown != null && <span className="text-xs text-[var(--color-text-muted)]" data-testid={`${testid}-count`}>{shown} of {rows.length} match</span>}
+            {shown != null && <span className="text-xs text-[var(--color-text-muted)]" data-testid={`${testid}-count`}>{matchText}</span>}
           </>
         )}
       </div>
@@ -105,7 +108,7 @@ export default function ColumnFilters({ filters, rows = [], shown, testid = "col
             </label>
           ))}
           <div className="sm:col-span-2 lg:col-span-4 flex items-center justify-between text-xs">
-            <span className="text-[var(--color-text-muted)]">{shown != null ? `${shown} of ${rows.length} match` : ""}</span>
+            <span className="text-[var(--color-text-muted)]">{matchText}</span>
             <span className="flex gap-3">
               <button type="button" onClick={() => clear()} className="text-[var(--color-text)]">Clear filters</button>
               <button type="button" onClick={() => setOpen(false)} className="font-medium text-[var(--color-primary)]">Done</button>

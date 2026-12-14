@@ -308,6 +308,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   call/visit log entries and stage moves set `first_contacted_at` (`_lead_mark_contacted`); `run_lead_response_checks` every
   10 min gives the owner, then the manager, a High "Lead response" task. Imports get no clock. UI: `ResponseChip`, the
   "New, not contacted" Leads view, Daily Planner `not_contacted`, Business Settings `LeadResponseSettings`.
+- Leads paging (`docs/LEADS_PAGING.md`): `GET /leads?page=&size=` (size ≤ 200, default 50) filters, searches, sorts and counts on the
+  server (`lead_paging.py`, `_leads_page`) and answers `{rows,total,page,size,value_total[,stages]}`; without `page` the old full
+  list is unchanged. `GET /leads/filter-options` feeds the column filter choices. Leads.jsx never loads every lead: the table
+  pages by 50, the board reads per-stage counts (`facets=stage`) and 20 cards a column with Load more.
 - Colour coding (`frontend/src/lib/statusColors.js`): every stage / status pill (`StageBadge`), kanban accent and due date reads by meaning,
   Salesforce picklist colours (`toneOf`: new / working / proposal / closing / moving / won / lost / hold; a workflow's closed stage wins:
   won green, else red), `.tone-*` classes in index.css (4.5:1+); due dates `dueState` + `DueDate` (overdue red, today amber, row bar
