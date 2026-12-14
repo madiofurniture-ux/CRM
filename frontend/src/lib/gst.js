@@ -66,3 +66,11 @@ export function checkGstForm(form) {
   if (type !== "Export" && form.place_of_supply === "Other Country") return { problem: "Other Country is for an export only." };
   return { patch: { gst_type: type, gstin, gst_legal_name: String(form.gst_legal_name || "").trim(), place_of_supply: form.place_of_supply || "" } };
 }
+
+// The GST rate on a quotation is shown only at the standard 18% (backend gst_details.shows_rate, docs/GST_DETAILS.md
+// "GST rate on quotations"): a lower rate was negotiated, so the quotation shows the GST in rupees without the %.
+export const STANDARD_QUOTE_RATE = 18;
+const quoteRate = (pct) => (pct === null || pct === undefined || pct === "" || Number.isNaN(Number(pct)) ? STANDARD_QUOTE_RATE : Number(pct));
+export const showsQuoteRate = (pct) => Math.abs(quoteRate(pct) - STANDARD_QUOTE_RATE) < 0.005;
+/** "GST (18%)" at the standard rate, plain "GST" at any other. */
+export const quoteGstLabel = (pct) => (showsQuoteRate(pct) ? `GST (${STANDARD_QUOTE_RATE}%)` : "GST");

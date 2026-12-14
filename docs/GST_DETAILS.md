@@ -45,6 +45,28 @@ The home state is `settings.home_state` (default Telangana, code 36). Rules live
 
 Quotations without GST details print and behave exactly as before.
 
+## GST rate on quotations
+
+GST on a quotation is often negotiated below 18% (part of the value billed, so an effective rate such as 9%). The
+customer's copy then shows the GST in rupees and the grand total, never the percentage. The rate is printed only at
+the standard 18% (`gst_details.shows_rate`; a blank rate counts as 18%).
+
+- PDF and Excel (`quote_pdf.totals_rows`, `quote_xlsx`), and so the PDF behind a WhatsApp quotation link: the row
+  reads "GST" (MAP: "GST" above the grand total), and CGST / SGST / IGST carry no rate.
+- Terms, highlights, a builder quotation's text blocks and the note: "GST @ 9%" / "GST (9%)" is printed as "GST"
+  (`gst_details.hide_rate`, only a rate written right after GST / CGST / SGST / IGST; a 50% advance stays). The terms
+  stored on the quotation are unchanged, so moving the rate back to 18% prints it again.
+- A builder quotation's "GST %" column: "18%" on a line at 18%, blank on any other.
+- Quotation page (`QuotePage.jsx`, `quoteGstLabel` in `lib/gst.js`): "GST (18%)" or plain "GST". Staff still set and see
+  the rate in the quotation editor (Quote Workspace, Quotations form); invoices are unchanged and print the rate, as
+  a tax invoice must.
+
+How Salesforce and Dynamics 365 handle it: neither puts a tax percentage on a quotation by default. Salesforce's
+standard Quote carries Tax and Grand Total as amounts, and the quote PDF template prints only the fields chosen for
+it; Dynamics 365 Sales keeps Tax per quote product and Total Tax on the quote, both amounts. The rate appears where the
+tax engine works it out (Dynamics 365 Finance India GST, Salesforce Revenue Cloud tax treatment), on the invoice side.
+So the closest match is what is built here: amounts on the quotation, the rate only where it is the standard one.
+
 ## Fits the Finance module plan
 
 The invoice engine, HSN codes, e-way bill Part-A (company GSTIN, godown PIN codes) and Tally export are built in the

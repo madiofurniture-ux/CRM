@@ -137,14 +137,24 @@ def totals_rows(quote: dict, totals: dict, preset: dict, line_discounts: bool = 
         # MAP: the value (+ H & T), then the GST on it in rupees, then the grand total with it (the CRM's order value),
         # so the sheet adds up on its own; it used to print "GST (18%) Extra" with no amount and a total without it.
         rows.append(("Total Before GST", totals.get("before_tax"), True))
-        rows.extend(_gst_rows(quote, totals, f"GST ({float(tax_pct):g}%)", tax_pct))
+        rows.extend(_gst_rows(quote, totals, f"GST ({float(tax_pct):g}%)" if gstd.shows_rate(tax_pct) else "GST", tax_pct))
         if abs(float(totals.get("round_off") or 0)) >= 0.5:         # a few paise is not worth a row of "₹0"
             rows.append(("Round Off", totals.get("round_off"), False))
     else:
-        rows.extend(_gst_rows(quote, totals, totals.get("tax_label") or f"GST @ {float(tax_pct):g}%", tax_pct))
+        rows.extend(_gst_rows(quote, totals, totals.get("tax_label") or gst_label(tax_pct), tax_pct))
         if float(totals.get("round_off") or 0):
             rows.append(("Round Off", totals.get("round_off"), False))
     return rows
+
+
+def gst_label(tax_pct) -> str:
+    """The GST row's label: "GST @ 18%" at the standard rate, plain "GST" at a negotiated one (gst_details.shows_rate)."""
+    return f"GST @ {gstd.quote_rate(tax_pct):g}%" if gstd.shows_rate(tax_pct) else "GST"
+
+
+def line_gst_text(rate) -> str:
+    """A builder line's "GST %" cell: "18%" at the standard rate, blank at any other (a negotiated rate isn't printed)."""
+    return f"{gstd.quote_rate(rate or 0):g}%" if gstd.shows_rate(rate or 0) else ""
 
 
 def _gst_rows(quote: dict, totals: dict, label: str, tax_pct) -> list:
@@ -167,13 +177,15 @@ def payable(totals: dict, preset: dict) -> tuple:
 _OLD_GST_EXTRA = re.compile(r"GST \((\d+(?:\.\d+)?)%\) is extra and will be added to the invoice: the amount above is before GST\.")
 
 
-def print_terms(terms: list, preset: dict) -> list:
+def print_terms(terms: list, preset: dict, tax_pct=None) -> list:
     """The terms as printed: for a GST-extra division an earlier "amount above is before GST" wording (kept on older
-    quotations) is restated so it agrees with the totals above it."""
-    if not preset.get("gst_extra"):
-        return list(terms or [])
-    return [_OLD_GST_EXTRA.sub(lambda m: f"GST ({m.group(1)}%) is shown above and included in the grand total.", str(t))
-            for t in terms or []]
+    quotations) is restated so it agrees with the totals above it. At a GST rate other than 18% a term's
+    "GST @ 9%" reads "GST" (gst_details.hide_rate): the rate is printed only at 18%."""
+    out = list(terms or [])
+    if preset.get("gst_extra"):
+        out = [_OLD_GST_EXTRA.sub(lambda m: f"GST ({m.group(1)}%) is shown above and included in the grand total.", str(t))
+               for t in out]
+    return [gstd.hide_rate(t, tax_pct) for t in out]
 
 
 def day(value) -> str:
@@ -364,7 +376,7 @@ def _render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: di
             return [P(str(n), centre), P(cell, small), P(e(l.get("dimensions")), small),
                     P(_num(l.get("qty"), 0), centre), P(inr(l.get("rate"), 2), right),
                     P(f"{float(l.get('discount_pct') or 0):g}%", centre),
-                    P(f"{float(l.get('gst_rate') or 0):g}%", centre), P(inr(l.get("amount"), 2), right)]
+                    P(line_gst_text(l.get("gst_rate")), centre), P(inr(l.get("amount"), 2), right)]
         if pricelist:
             img = _image(l.get("image_url"), cw[1] * width - 4, 55 * mm)
             mrp, offer = float(l.get("mrp") or 0), float(l.get("rate") or 0)
@@ -513,20 +525,22 @@ def _render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: di
         bar = Table([[P(e(title).upper(), band)]], colWidths=[width])
         bar.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), navy), ("TOPPADDING", (0, 0), (-1, -1), pad(4)),
                                  ("BOTTOMPADDING", (0, 0), (-1, -1), pad(4))]))
+        # Highlights, a builder quote's text blocks and the terms: a GST rate in them is printed only at 18%.
+        items = [gstd.hide_rate(x, quote.get("tax_pct")) for x in items]
         body = [P(f"{n} | {e(x)}" if numbered else e(x), base) for n, x in enumerate(items, 1)]
         return [Spacer(1, 5 * mm), bar, Spacer(1, 2 * mm)] + body
 
     if preset.get("note") or preset.get("contact"):
         story.append(Spacer(1, 4 * mm))
         if preset.get("note"):
-            story.append(P(f"<font color='#B3261E'>NOTE:</font> {e(preset['note'])}", base))
+            story.append(P(f"<font color='#B3261E'>NOTE:</font> {e(gstd.hide_rate(preset['note'], quote.get('tax_pct')))}", base))
         if preset.get("contact"):
             story.append(P(f"If you have any questions concerning this quotation, please contact: "
                            f"{e(preset['contact'])}", base))
     story += section("Executive Highlights", preset.get("highlights") or [], False)
     for extra in extras or []:
         story += section(extra.get("title") or "", extra.get("items") or [], bool(extra.get("numbered")))
-    story += section("Terms & Conditions", print_terms(terms, preset), True)
+    story += section("Terms & Conditions", print_terms(terms, preset, quote.get("tax_pct")), True)
     if preset.get("bank"):
         story += [Spacer(1, 3 * mm), P("<b>Bank details</b>", base)] + [P(e(b), base) for b in preset["bank"]]
 
