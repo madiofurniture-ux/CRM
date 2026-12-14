@@ -150,3 +150,21 @@ def test_a_month_is_approved_once(db):
         again = await server.analytics_commissions(period="2026-11", user=ADMIN)
         assert [r["id"] for r in again] == [first["id"]]
     run(go())
+
+
+def test_two_approvals_at_once_still_pay_once(db, monkeypatch):
+    async def go():
+        await _seed_sales(db)
+        row = (await server.analytics_commissions(period="2026-11", user=ADMIN))[0]
+        first = await server.approve_commission({**row, "period": "2026-11"}, user=ADMIN)
+        # the second request read before the first one wrote: its lookup finds nothing
+        real = db.commission_payouts.find_one
+
+        async def missed(q, *a, **k):
+            return None if "payee" in q else await real(q, *a, **k)
+        monkeypatch.setattr(db.commission_payouts, "find_one", missed)
+        with pytest.raises(HTTPException) as e:
+            await server.approve_commission({**row, "period": "2026-11"}, user=ADMIN)
+        assert e.value.status_code == 409 and first["status"] == "Approved"
+        assert await db.commission_payouts.count_documents({"period": "2026-11"}) == 1
+    run(go())

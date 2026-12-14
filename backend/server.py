@@ -18165,13 +18165,18 @@ async def approve_commission(payload: dict, user: dict = Depends(get_current_use
     if not doc["period"] or not doc["payee"]:
         raise HTTPException(status_code=400, detail="period and payee are required")
     # One payout per person, division and month: a second press (or a second manager) must not pay it twice.
+    # The fixed _id makes it atomic: two approvals at the same moment can't both insert.
+    taken = HTTPException(status_code=409, detail=f"{doc['payee']}'s incentive for {doc['period']} is already approved")
     if await db.commission_payouts.find_one(tenancy.scope(
             {"period": doc["period"], "payee": doc["payee"], "payee_type": doc["payee_type"],
              "division": doc["division"], "project_id": {"$in": ["", None]}}, "commission_payouts", user), {"_id": 1}):
-        raise HTTPException(status_code=409, detail=(
-            f"{doc['payee']}'s incentive for {doc['period']} is already approved"))
+        raise taken
     tenancy.stamp(doc, "commission_payouts", user)
-    await db.commission_payouts.insert_one(dict(doc))
+    key = "|".join(["month", doc.get("tenant_id", ""), doc["period"], doc["payee_type"], doc["payee"], doc["division"]])
+    try:
+        await db.commission_payouts.insert_one({**doc, "_id": key})
+    except DuplicateKeyError:
+        raise taken
     doc.pop("_id", None)
     return doc
 
