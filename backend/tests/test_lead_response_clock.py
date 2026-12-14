@@ -98,3 +98,10 @@ def test_due_actions_once_each():
     assert lr.due_actions(lead, ist(2026, 12, 15, 15)) == ["alert", "escalate"]
     assert lr.due_actions({**lead, "first_contacted_at": "x"}, ist(2026, 12, 15, 15)) == []
     assert lr.due_actions({**lead, "stage": "Lost"}, ist(2026, 12, 15, 15), ["won", "lost"]) == []
+
+
+def test_a_tiny_working_window_still_gives_a_due_time():
+    # One working minute a day: 72 working hours is 4,320 working days away, not "never".
+    s = {**S, "start": "10:00", "end": "10:01"}
+    due = lr.add_working_hours(ist(2026, 12, 15, 9), 72, s)
+    assert due is not None and due > ist(2036, 1, 1, 0)

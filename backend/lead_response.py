@@ -132,7 +132,11 @@ def add_working_hours(start: Any, hours: float, settings: dict) -> Optional[date
         return None
     cur = cur.astimezone(IST)
     left = timedelta(hours=float(hours))
-    for _ in range(400):                       # a year of closed days at most
+    # Enough calendar days for the working days `hours` needs (a short window needs many), each of which can sit
+    # in a week with one working day, plus a year of holidays. Only a calendar with no working day at all runs out.
+    first, last = _window(cur.date(), s)
+    per_day = max((last - first).total_seconds(), 60.0)
+    for _ in range(int(left.total_seconds() / per_day + 2) * 7 + 400):
         d = cur.date()
         if _working_day(d, s):
             open_at, close_at = _window(d, s)

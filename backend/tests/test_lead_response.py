@@ -225,3 +225,15 @@ def test_daily_planner_lists_my_leads_not_contacted(client):
     body = r.json()["not_contacted"]
     assert body["count"] == 1 and body["rows"][0]["id"] == lead["id"]
     assert body["rows"][0]["state"] in ("waiting", "due_soon", "overdue")
+
+
+def test_a_lead_won_or_lost_before_contact_closes_its_alert_task(client):
+    c, db = client
+    lead = make_lead(c)
+    row = lead_row(db, lead["id"])
+    run(db, at_due(row))
+    assert tasks(db)[0]["done"] is not True
+    r = c.put(f"/api/leads/{lead['id']}", headers=hdr(), json={"stage": "Lost", "lost_reason": "Price too high"})
+    assert r.status_code == 200, r.text
+    t = tasks(db)[0]
+    assert t["done"] is True and t["status"] == "Completed"
