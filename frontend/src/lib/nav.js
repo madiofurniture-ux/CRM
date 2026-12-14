@@ -37,7 +37,9 @@ export const NAV = [
   { app: "sell", id: "calls", to: "/calls", label: "Call Log", icon: PhoneOutgoing },
   { app: "sell", id: "whatsapp", to: "/whatsapp", label: "WhatsApp Inbox", icon: MessageCircle },
   { app: "sell", id: "whatsapp-campaigns", perm: "whatsapp", to: "/whatsapp/campaigns", label: "WhatsApp Campaigns", icon: Megaphone },
-  { app: "sell", id: "pipeline", to: "/pipeline", label: "Pipeline", icon: Columns3 },
+  // Deals board (docs/DEALS_BOARD.md): one card per deal (lead + division), read with the Quotations grant like /opportunities.
+  { app: "sell", id: "deals", perm: "quotes", to: "/deals", label: "Deals", icon: Columns3 },
+  { app: "sell", id: "pipeline", to: "/pipeline", label: "Quotation Board", icon: Columns3 },
   { app: "sell", id: "quotes", to: "/quotes", label: "Deals / Quotes", icon: FileText },
   { app: "sell", id: "quote-builder", to: "/quotes/builder", label: "Quote Builder", icon: LayoutTemplate },
   { app: "sell", id: "store-walk", perm: "quotes", to: "/quotes/walk", label: "Store Walk Quote", icon: Footprints },

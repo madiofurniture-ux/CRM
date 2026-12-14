@@ -36,7 +36,8 @@ export const ALL_BASEPLATE_SUBNAV = {
     { code: "EX", label: "Executive Analytics", to: "/executive", page: "executive" },
   ],
   sales: [
-    { code: "PI", label: "Pipeline", to: "/pipeline", page: "pipeline" },
+    { code: "DL", label: "Deals", to: "/deals", page: "quotes" },
+    { code: "PI", label: "Quotation Board", to: "/pipeline", page: "pipeline" },
     { code: "LD", label: "Leads", to: "/leads", page: "leads" },
     { code: "LF", label: "Lead Follow-ups", to: "/follow-ups", page: "leads" },
     { code: "CL", label: "Call Log", to: "/calls", page: "calls" },

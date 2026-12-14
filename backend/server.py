@@ -6292,7 +6292,7 @@ async def restore_recycle_bin_item(bin_id: str, user: dict = Depends(require_adm
     return {"ok": True, "collection": coll, "id": rid, "notes": notes}
 
 
-make_crud(api, "quotes", "quotes", QuoteCreate, Quote, module="quotes", owner_field="by_user",
+_QUOTE_CRUD = make_crud(api, "quotes", "quotes", QuoteCreate, Quote, module="quotes", owner_field="by_user",
           on_create=_notify_quote_created, normalize=normalize_quote_template, entity="quote",
           after_write=_quote_after_write, delete_guard=_quote_delete_guard, after_delete=_quote_after_delete)
 async def _sale_after_write(doc: dict, user: dict):
@@ -32318,8 +32318,69 @@ async def get_opportunity(opp_id: str, user: dict = Depends(get_current_user)):
     opp["quotes"] = await db.quotes.find(
         tenancy.scope({"opportunity_id": opp_id}, "quotes", user),
         {"_id": 0, "id": 1, "quote_no": 1, "date": 1, "stage": 1, "status": 1, "value": 1, "version": 1,
-         "is_primary": 1, "by_user": 1}).sort([("date", -1), ("quote_no", -1)]).to_list(500)
+         "is_primary": 1, "by_user": 1, "stage_entered_at": 1, "revised_at": 1}
+    ).sort([("date", -1), ("quote_no", -1)]).to_list(500)
+    # The status the quotation page shows, worked out from its stage when none is stored (a quotation saved to Lost
+    # through an ordinary save has no stored status), and `open`, which is what Make primary checks.
+    stages, _enforced = await workflow_for("quote", user)
+    for q in opp["quotes"]:
+        q["status"] = lc.quote_status(q, stages)
+        q["open"] = lc.quote_is_open(q, stages)
     return opp
+
+
+async def _opportunity_for_edit(opp_id: str, user: dict) -> dict:
+    """A deal the caller may change: the Quotations edit grant, and the deal inside their own / team scope."""
+    roles = await _require_permission("quotes", "edit", user)
+    query = await _in_scope(tenancy.scope({"id": opp_id}, "opportunities", user), user, roles, "quotes", "owner")
+    opp = await db.opportunities.find_one(query, {"_id": 0})
+    if not opp:
+        raise HTTPException(status_code=404, detail="Opportunity not found")
+    return opp
+
+
+async def _opportunity_fresh(opp: dict, user: dict) -> dict:
+    """The deal as it stands after its quotations moved (it may have been re-planned under the same lead)."""
+    fresh = await db.opportunities.find_one(tenancy.scope({"id": opp["id"]}, "opportunities", user), {"_id": 0})
+    if fresh is None and opp.get("lead_id"):
+        fresh = await db.opportunities.find_one(tenancy.scope(
+            {"lead_id": opp["lead_id"], "division_key": opp.get("division_key") or ""}, "opportunities", user),
+            {"_id": 0})
+    return fresh or opp
+
+
+@api.post("/opportunities/{opp_id}/stage")
+async def move_opportunity_stage(opp_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Move a deal on the Deals board (docs/DEALS_BOARD.md). A deal has no stage of its own: its primary quotation is
+    saved with the new stage through the ordinary quotation save, so stage rules, the lost-reason question
+    (400 lost_reason_required, answered by sending lost_reason / lost_note), automations and the activity log all apply,
+    and the deal follows (_sync_quote_opportunity). Salesforce: dragging an opportunity on its Kanban."""
+    opp = await _opportunity_for_edit(opp_id, user)
+    if opp.get("status") in ("Won", "Lost"):
+        raise HTTPException(status_code=400, detail=f"This deal is already {opp['status']}. Open its quotation to change it.")
+    stage = str((payload or {}).get("stage") or "").strip()
+    if not stage:
+        raise HTTPException(status_code=400, detail="Pick the stage to move the deal to.")
+    quote_id = str(opp.get("primary_quote_id") or "")
+    if not quote_id:
+        raise HTTPException(status_code=400, detail="This deal has no open quotation to move.")
+    change = {"stage": stage, **{k: payload[k] for k in ("lost_reason", "lost_note") if k in payload}}
+    saved = await _QUOTE_CRUD["update"](quote_id, change, user=user)
+    return {"opportunity": await _opportunity_fresh(opp, user),
+            "quote": {"id": quote_id, "stage": saved.get("stage"), "quote_no": saved.get("quote_no")}}
+
+
+@api.post("/opportunities/{opp_id}/primary")
+async def set_opportunity_primary(opp_id: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Choose which of a deal's quotations it counts (Salesforce: Start sync on a quote; Dynamics: the quote you
+    activate). Runs the quotation's own Make primary, so its rules (open quotations only, the edit grant on that
+    quotation) hold."""
+    opp = await _opportunity_for_edit(opp_id, user)
+    quote_id = str((payload or {}).get("quote_id") or "")
+    if not quote_id or quote_id not in (opp.get("quote_ids") or []):
+        raise HTTPException(status_code=400, detail="That quotation isn't one of this deal's.")
+    await quote_make_primary(quote_id, user=user)
+    return {"opportunity": await _opportunity_fresh(opp, user)}
 
 
 _OPPORTUNITY_LOCKS: dict = {}

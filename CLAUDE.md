@@ -591,6 +591,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `_sync_lead_opportunities` after every quotation / lead save; unique tenant+lead+`division_key`); quotes carry
   server-owned `opportunity_id`; `lc.one_per_lead(..., opportunities)` feeds the sales dashboard and Sales Tracker;
   `GET /opportunities[/{id}]` (quotes grant), admin `GET|POST /admin/opportunities/backfill` (dry run / backfill); lead page `OpportunitiesCard`.
+  Deals board `/deals` (`pages/Deals.jsx`, `docs/DEALS_BOARD.md`): one card per opportunity; `POST /opportunities/{id}/stage` saves the
+  primary quotation through `_QUOTE_CRUD["update"]` (all quotation rules), `POST /opportunities/{id}/primary` runs Make primary. Old board is "Quotation board".
   Payment allocations (next phase 2): `payment_allocations` place each receipt on invoices (`allocations.py`; default =
   on its order, else its invoice; split via `allocations` on `POST /payments` or `PUT /payments/{id}/allocations`);
   invoice paid = placed + the order's unplaced money oldest first; admin `GET|POST /admin/payment-allocations/backfill`.
