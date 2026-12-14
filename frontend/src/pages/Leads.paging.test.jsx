@@ -120,3 +120,30 @@ test("the board shows each column's full count and loads more cards on demand", 
   expect($$("[data-testid^=lead-kanban-card-]")).toHaveLength(25);
   expect($("[data-testid=lead-kanban-more-New]")).toBeNull();
 });
+
+test("a Load more page that arrives after the search changed is dropped, not mixed into the new board", async () => {
+  localStorage.setItem("madio.filter.leads.boardView", "true");
+  let release;
+  const plain = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => {
+    const p = url.startsWith("/leads?") ? params(url) : {};
+    if (p.stage === "New" && p.page === "2" && !p.q) return new Promise((res) => { release = res; });
+    return plain(url);
+  });
+  jest.useFakeTimers();
+  try {
+    await mount();
+    await act(async () => { $("[data-testid=lead-kanban-more-New]").click(); });
+    const box = $("[data-testid=leads-search]");
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    await act(async () => { setValue.call(box, "kavya"); box.dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => { jest.advanceTimersByTime(300); });
+    await act(async () => {});
+    expect(params(leadCalls().at(-1)).q).toBe("kavya");
+    await act(async () => { release({ data: { rows: [lead(21), lead(22), lead(23)], total: 23 } }); });
+    await act(async () => {});
+  } finally { jest.useRealTimers(); }
+  // The new search's board: its own first 20 New cards and 2 Won, none of the old search's page 2.
+  expect($$("[data-testid^=lead-kanban-card-]")).toHaveLength(22);
+  expect($("[data-testid=lead-kanban-card-L21]")).toBeNull();
+});
