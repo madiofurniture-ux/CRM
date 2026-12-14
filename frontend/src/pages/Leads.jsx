@@ -40,6 +40,8 @@ import { useWhyLost } from "@/components/LostReasonDialog";
 import { useOpenLeadCheck } from "@/components/OpenLeadDialog";
 import ColorKey from "@/components/ColorKey";
 import DueDate from "@/components/DueDate";
+import ResponseChip from "@/components/ResponseChip";
+import { notContacted } from "@/lib/leadResponse";
 import { toneOf, toneAccentClass, toneDotClass, dueState } from "@/lib/statusColors";
 
 // Fallback only: the live stage list is the tenant's lead workflow
@@ -95,12 +97,14 @@ const baseColumns = (divisionLabel) => [
 const LEAD_VIEWS = [
   { id: "recent", scope: "recent", label: "Recently viewed" },
   { id: "mine_open", scope: "mine_open", label: "My open leads" },
+  { id: "not_contacted", scope: "not_contacted", label: "New, not contacted" },
   { id: "all", scope: "all", label: "All leads" },
 ];
 
 const VIEW_EMPTY_HINT = {
   recent: "Leads you open (timeline, edit) show up here, the latest first.",
   mine_open: "No open leads are assigned to you. Leads that are won or lost leave this view.",
+  not_contacted: "Every new lead has been called, messaged or met. A lead leaves this view at its first contact.",
 };
 
 const LEADS_SORT = { date: { first: "desc" }, follow_up_date: { first: "desc" }, value: { first: "desc" } };
@@ -343,6 +347,11 @@ export default function Leads() {
   const stageOf = lw.stageOf;
   const scoped = useMemo(() => {
     if (scope === "recent") return recentRows(rows, recentIds);
+    if (scope === "not_contacted") {
+      // Most urgent first: the earliest response time at the top.
+      return rows.filter((r) => notContacted(r, new Date(), (x) => !!stageOf(x.stage || "New")?.terminal))
+        .sort((a, b) => String(a.response_due_at).localeCompare(String(b.response_due_at)));
+    }
     if (scope !== "mine_open") return rows;
     const me = String(user?.name || "").trim().toLowerCase();
     return rows.filter((r) => {
@@ -428,6 +437,12 @@ export default function Leads() {
   };
 
   const today = todayIST();
+  // The "Not contacted" chips move from waiting to due soon to overdue as the minutes pass.
+  const [nowTick, setNowTick] = useState(() => new Date());
+  useEffect(() => {
+    const t = setInterval(() => setNowTick(new Date()), 60000);
+    return () => clearInterval(t);
+  }, []);
 
   const openNew = () => { setEditing(null); setForm(empty); setArchDraft(null); setAbandonPrompt(false); setShow(true); };
   const openEdit = (l) => {
@@ -783,6 +798,7 @@ export default function Leads() {
                           </button>
                           <div className="flex flex-wrap items-center gap-1 mb-2">
                             {divisionsOf(l).map((d, i) => <span key={d} className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${i === 0 ? "bg-[var(--color-primary-soft)] text-[var(--color-primary)]" : "bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"}`}>{d}</span>)}
+                            <ResponseChip lead={l} now={nowTick} closed={isClosedStage(l.stage)} />
                           </div>
                           <div className="flex items-center justify-between gap-2">
                             <DueDate date={l.follow_up_date} closed={isClosedStage(l.stage)} today={today} empty="no follow-up" icon={false} className="text-[11px] font-mono text-[var(--color-text-muted)]" testid={`lead-kanban-due-${l.id}`} />
@@ -834,6 +850,7 @@ export default function Leads() {
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="font-semibold text-sm text-[var(--color-text)]">{leadDisplayName(l)}</div>
+                          <ResponseChip lead={l} now={nowTick} closed={isClosedStage(l.stage)} className="ml-auto" />
                           <span className="font-mono text-xs font-semibold text-[var(--color-text)]">{inr(l.value)}</span>
                         </div>
                         <div className="flex items-center justify-between gap-2 mt-1 text-[10px] text-[var(--color-text-muted)]">
@@ -898,6 +915,7 @@ export default function Leads() {
                         <div className="flex flex-wrap items-center gap-1 mt-0.5">
                           {divisionsOf(l).map((d, i) => <span key={d} className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${i === 0 ? "bg-[var(--color-primary-soft)] text-[var(--color-primary)]" : "bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"}`}>{d}</span>)}
                           {l.priority && PRIORITY_TONE[l.priority] && <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${PRIORITY_TONE[l.priority]}`}>{l.priority}</span>}
+                          <ResponseChip lead={l} now={nowTick} closed={isClosedStage(l.stage)} />
                           {l.customer_id && <Link to={`/customers/${l.customer_id}`} className="text-[10px] text-[var(--color-primary)] hover:underline" title="Open the customer">Customer →</Link>}
                           {(l.shortlist || []).length > 0 && (
                             <button type="button" onClick={() => openLead(l)} className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"

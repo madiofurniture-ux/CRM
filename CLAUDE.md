@@ -303,6 +303,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (`components/ListViewPicker.jsx`, `hooks/useListViews.js`): built-ins Recently viewed (`/recent-views`,
   `recent_views`), My open leads / Open customers / Balance due, All; saved views (`/saved-views`: filters +
   `layout` table|board; only an admin shares) and a table / Kanban toggle (Customers' board by workflow stage).
+- New leads not contacted (`docs/LEAD_RESPONSE.md`): live leads get server-owned `response_due_at` /
+  `response_escalate_at` in working hours (`lead_response.py`, settings key `lead_response`); calls, person-sent WhatsApp,
+  call/visit log entries and stage moves set `first_contacted_at` (`_lead_mark_contacted`); `run_lead_response_checks` every
+  10 min gives the owner, then the manager, a High "Lead response" task. Imports get no clock. UI: `ResponseChip`, the
+  "New, not contacted" Leads view, Daily Planner `not_contacted`, Business Settings `LeadResponseSettings`.
 - Colour coding (`frontend/src/lib/statusColors.js`): every stage / status pill (`StageBadge`), kanban accent and due date reads by meaning,
   Salesforce picklist colours (`toneOf`: new / working / proposal / closing / moving / won / lost / hold; a workflow's closed stage wins:
   won green, else red), `.tone-*` classes in index.css (4.5:1+); due dates `dueState` + `DueDate` (overdue red, today amber, row bar

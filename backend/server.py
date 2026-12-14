@@ -105,6 +105,7 @@ import safe_fetch
 import relations as rel
 import activity
 import lifecycle as lc
+import lead_response as lresp
 import credit_notes
 import eway_bill
 import payment_split as psplit
@@ -3891,6 +3892,8 @@ async def normalize_lead(doc: dict, existing: dict | None, user: dict) -> None:
     number only raises the open-lead duplicate alert (_alert_open_lead), answered with `confirm_new_lead`."""
     doc.pop("shortlist", None)          # server-owned: /shortlist routes only
     doc.pop("architect_came", None)     # server-owned: set only from the walk-in (visitor_to_lead)
+    for key in lresp.SERVER_FIELDS:     # server-owned: the response clock (docs/LEAD_RESPONSE.md)
+        doc.pop(key, None)
     confirmed = bool(doc.pop("confirm_new_lead", None))
     phone_changed = False
     # First/Surname are the structured input; `name` (search, CSV, relations,
@@ -4572,6 +4575,19 @@ async def _lead_delete_guard(existing: dict, user: dict) -> None:
 
 async def _lead_after_write(doc: dict, user: dict) -> None:
     await _sync_lead_followup_task(doc, user)
+    # Moved on from its first stage: someone has worked it (docs/LEAD_RESPONSE.md).
+    if doc.get("response_due_at") and not doc.get("first_contacted_at"):
+        first, closed = await _lead_stage_names(user)
+        if lresp.moved_on(doc.get("stage"), first, closed):
+            at = now_iso()
+            if await _lead_mark_contacted(user, lead_ids=[doc.get("id", "")], at=at):
+                doc["first_contacted_at"] = at
+        elif str(doc.get("stage") or "").strip().lower() in {n.lower() for n in closed}:
+            # Won or lost before anyone logged contact: nothing is left to chase, so its alert task closes too.
+            try:
+                await _lead_response_close_tasks([doc.get("id", "")], user)
+            except Exception as e:
+                logger.warning("Response task of lead %s not closed: %s", doc.get("id", ""), e)
     # A lead won or lost closes its deals; a reopened one opens them (docs/DATA_MODEL_FIXES.md "Opportunities").
     try:
         await _sync_lead_opportunities(doc.get("id", ""), user)
@@ -4579,8 +4595,288 @@ async def _lead_after_write(doc: dict, user: dict) -> None:
         logger.warning("Opportunities of lead %s not synced: %s", doc.get("id", ""), e)
 
 
+# ── New-lead response clock (lead_response.py, docs/LEAD_RESPONSE.md) ──────────────────────────────────────────
+# A lead made live (the form, a WhatsApp enquiry) is given a time by which someone should have reached the customer.
+# Imports never are. Contact is marked as it happens (a call, a WhatsApp reply, a call / visit note, a stage move) and
+# checked again before anyone is alerted.
+
+async def _lead_response_settings(user: dict) -> dict:
+    doc = await db.settings.find_one(tenancy.scope({"key": "lead_response"}, "settings", user), {"_id": 0}) or {}
+    try:
+        return lresp.clean_settings({k: v for k, v in doc.items() if k in lresp.DEFAULTS})
+    except lresp.ResponseSettingsError:
+        return dict(lresp.DEFAULTS)
+
+
+async def _lead_stage_names(user: dict) -> tuple:
+    """(names of the lead workflow's first stage, names of its closed stages): keys and labels both."""
+    doc = await workflow_doc("lead", user)
+    stages = (doc or {}).get("stages") or tenancy.default_workflow("lead")
+    first = [stages[0]["key"], stages[0]["label"]] if stages else []
+    closed = [n for st in stages if st.get("terminal") for n in (st["key"], st["label"])]
+    return first, closed
+
+
+async def _lead_response_start(lead: dict, user: dict, *, contacted: bool = False) -> dict:
+    """Give a lead just made live its response clock, on `lead` in place; returns what was set. `contacted`: the
+    customer was already reached as the lead was made (a walk-in, a call turned into a lead, a quotation)."""
+    try:
+        s = await _lead_response_settings(user)
+        if not s["enabled"]:
+            return {}
+        fields = lresp.clock_for(lead.get("created_at") or now_iso(), s)
+        if not fields["response_due_at"]:
+            return {}
+        if not contacted:
+            first, closed = await _lead_stage_names(user)
+            contacted = lresp.moved_on(lead.get("stage"), first, closed)
+        if contacted:
+            fields["first_contacted_at"] = lead.get("created_at") or now_iso()
+        lead.update(fields)
+        return fields
+    except Exception as e:                      # never let the clock stop a lead being saved
+        logger.warning("Lead response clock not started for %s: %s", lead.get("id", ""), e)
+        return {}
+
+
+async def _lead_response_close_tasks(lead_ids: list, user: dict) -> None:
+    if lead_ids:
+        await db.tasks.update_many(
+            tenancy.scope({"ref": {"$in": lead_ids}, "ref_type": "lead", "category": LEAD_RESPONSE_TASK,
+                           "done": {"$ne": True}}, "tasks", user),
+            {"$set": {"done": True, "status": "Completed", "completed_at": now_iso(), "updated_at": now_iso()}})
+
+
+async def _lead_mark_contacted(user: dict, *, lead_ids=(), phone: str = "", at: str = "") -> int:
+    """Someone reached the customer: every lead still waiting on a first contact (by id, or on this number) is marked,
+    and its response alert task closes. Never raises."""
+    try:
+        at = at or now_iso()
+        ors = []
+        ids = [i for i in lead_ids if i]
+        if ids:
+            ors.append({"id": {"$in": ids}})
+        suffix = activity.phone_suffix(phone)
+        if suffix:
+            ors.append({"phone": {"$regex": lc.phone_regex(suffix)}})
+        if not ors:
+            return 0
+        q = tenancy.scope({"$or": ors, "response_due_at": {"$nin": ["", None]},
+                           "first_contacted_at": {"$in": ["", None]}, "created_at": {"$lte": at}}, "leads", user)
+        found = [r["id"] for r in await db.leads.find(q, {"_id": 0, "id": 1}).to_list(50)]
+        if not found:
+            return 0
+        await db.leads.update_many(tenancy.scope({"id": {"$in": found}}, "leads", user),
+                                   {"$set": {"first_contacted_at": at}})
+        await _lead_response_close_tasks(found, user)
+        return len(found)
+    except Exception as e:
+        logger.warning("Lead first contact not marked: %s", e)
+        return 0
+
+
+async def _lead_contact_evidence(lead: dict, user: dict, first: list, closed: list) -> str:
+    """When someone first reached this lead's customer since it came in, from the records themselves, or ''."""
+    since = lead.get("created_at") or ""
+    suffix = activity.phone_suffix(lead.get("phone"))
+    call_or = [{"lead_id": lead["id"]}]
+    if suffix:
+        call_or.append({"phone": {"$regex": lc.phone_regex(suffix)}})
+    calls = await db.calls.find(tenancy.scope({"$or": call_or, "created_at": {"$gte": since}}, "calls", user),
+                                {"_id": 0, "created_at": 1, "date": 1}).to_list(50)
+    msgs = []
+    if suffix:
+        rows = await db.whatsapp_messages.find(
+            tenancy.scope({"direction": "outbound", "phone": {"$regex": lc.phone_regex(suffix)},
+                           "created_at": {"$gte": since}}, "whatsapp_messages", user),
+            {"_id": 0, "created_at": 1, "direction": 1, "by_user": 1, "broadcast_id": 1, "via_flow": 1}).to_list(50)
+        msgs = [m for m in rows if wib.is_person_reply(m.get("by_user") or "", m)]
+    return lresp.first_contact(lead, calls=calls, messages=msgs, first_stages=first, closed_stages=closed)
+
+
+LEAD_RESPONSE_TASK = "Lead response"
+
+
+async def _lead_response_people(lead: dict, s: dict, tid: str) -> tuple:
+    """(owner names, manager names) for a lead's alerts. No owner: the escalation person, else the admins. Manager:
+    the escalation person set in Business Settings, else the owner's Reports to, else the admins."""
+    users = db.users
+
+    async def admins() -> list:
+        rows = await users.find({"tenant_id": tid, "role": "admin", "active": {"$ne": False}},
+                                {"_id": 0, "name": 1}).to_list(3)
+        return [r["name"] for r in rows if r.get("name")]
+
+    chosen = None
+    if s.get("escalate_to"):
+        chosen = await users.find_one({"tenant_id": tid, "id": s["escalate_to"], "active": {"$ne": False}},
+                                      {"_id": 0, "name": 1})
+    owner_name = str(lead.get("assigned_to") or "").strip()
+    owner = None
+    if lead.get("assigned_to_id"):
+        owner = await users.find_one({"tenant_id": tid, "id": lead["assigned_to_id"]},
+                                     {"_id": 0, "name": 1, "reports_to": 1})
+    elif owner_name:
+        owner = await users.find_one({"tenant_id": tid, "name": owner_name}, {"_id": 0, "name": 1, "reports_to": 1})
+    owners = [owner_name] if owner_name else ([chosen["name"]] if chosen and chosen.get("name") else await admins())
+    managers = []
+    if chosen and chosen.get("name"):
+        managers = [chosen["name"]]
+    elif owner and owner.get("reports_to"):
+        mgr = await users.find_one({"tenant_id": tid, "id": owner["reports_to"], "active": {"$ne": False}},
+                                   {"_id": 0, "name": 1})
+        if mgr and mgr.get("name"):
+            managers = [mgr["name"]]
+    if not managers:
+        managers = await admins()
+    return owners, [m for m in managers if m not in owners] or managers
+
+
+async def _lead_response_task(lead: dict, user: dict, *, to: str, title: str, notes: str) -> None:
+    """A high-priority task that pops up on the person's screen now (the bell reads open tasks with a time)."""
+    from datetime import datetime as _dt
+    now_ist = _dt.now(lresp.IST)
+    day = now_ist.date().isoformat()
+    task = {"id": new_id(), "title": title, "priority": "High", "due_date": day, "date": day,
+            "due_time": now_ist.strftime("%H:%M"), "remind_minutes": 0, "assigned_to": to,
+            "category": LEAD_RESPONSE_TASK, "division": lead.get("division") or "",
+            "customer_id": lead.get("customer_id") or "", "project_id": "", "ref": lead["id"], "ref_type": "lead",
+            "linked_entity_name": lead.get("name") or "", "notes": notes, "done": False, "status": "Pending",
+            "created_at": now_iso(), "updated_at": now_iso(), "created_by": "Lead response check"}
+    stamp_fy(task, "tasks")
+    tenancy.stamp(task, "tasks", user)
+    await db.tasks.insert_one(dict(task))
+
+
+_LEAD_RESPONSE_OPEN = {"response_due_at": {"$nin": ["", None]}, "first_contacted_at": {"$in": ["", None]},
+                       "response_escalated_at": {"$in": ["", None]}}
+
+
+async def run_lead_response_checks(*, tenant_id: str = "", now=None) -> dict:
+    """Alert owners of new leads nobody has reached by their response time, and tell the manager at the escalation
+    time. Each lead is alerted once and escalated once; evidence of contact found now marks it instead."""
+    out = {"alerted": 0, "escalated": 0, "contacted": 0}
+    tenants = [tenant_id] if tenant_id else [t for t in await db.leads.distinct("tenant_id", dict(_LEAD_RESPONSE_OPEN))
+                                             if t]
+    for tid in tenants:
+        sys_user = _flow_engine_user(tid)
+        try:
+            s = await _lead_response_settings(sys_user)
+            if not s["enabled"]:
+                continue
+            first, closed = await _lead_stage_names(sys_user)
+            q = {**_LEAD_RESPONSE_OPEN, "stage": {"$nin": closed}}
+            rows = await db.leads.find(tenancy.scope(q, "leads", sys_user), {"_id": 0}).to_list(2000)
+            for lead in rows:
+                acts = lresp.due_actions(lead, now, closed)
+                if not acts:
+                    continue
+                seen = await _lead_contact_evidence(lead, sys_user, first, closed)
+                if seen:
+                    await _lead_mark_contacted(sys_user, lead_ids=[lead["id"]], at=seen)
+                    out["contacted"] += 1
+                    continue
+                owners, managers = await _lead_response_people(lead, s, tid)
+                who = lead.get("name") or "a new lead"
+                came = lresp.ist_label(lead.get("created_at"))
+                src = f" from {lead['source']}" if lead.get("source") else ""
+                done: dict = {}
+                if "alert" in acts:
+                    for name in owners:
+                        await _lead_response_task(
+                            lead, sys_user, to=name, title=f"Call {who}: new lead not contacted yet",
+                            notes=f"This lead came in{src} at {came} and nobody has called, messaged or met them yet. "
+                                  f"It was due a first contact by {lresp.ist_label(lead.get('response_due_at'))}.")
+                    done["response_alerted_at"] = now_iso()
+                    out["alerted"] += 1
+                if "escalate" in acts:
+                    owner = lead.get("assigned_to") or "nobody (unassigned)"
+                    for name in managers:
+                        await _lead_response_task(
+                            lead, sys_user, to=name, title=f"{who} still not contacted (owner: {owner})",
+                            notes=f"This lead came in{src} at {came}. Its owner was alerted at "
+                                  f"{lresp.ist_label(lead.get('response_due_at'))} and it is still waiting for a "
+                                  f"first call, message or visit.")
+                    done["response_escalated_at"] = now_iso()
+                    done.setdefault("response_alerted_at", lead.get("response_alerted_at") or now_iso())
+                    out["escalated"] += 1
+                await db.leads.update_one(tenancy.scope({"id": lead["id"]}, "leads", sys_user), {"$set": done})
+                await record_activity("lead", lead["id"], "automation", sys_user, after=done,
+                                      note="Not contacted by its response time: "
+                                           + (" and ".join(n for n, a in (("owner alerted", "alert"),
+                                                                          ("manager told", "escalate")) if a in acts)))
+        except Exception as e:
+            logger.warning(f"Lead response checks failed for {tid}: {e}")
+    return out
+
+
+_last_lead_response_check: float | None = None
+
+
+async def _maybe_run_lead_response_checks():
+    """Every 10 minutes, on the background loop."""
+    global _last_lead_response_check
+    import time as _time
+    if _last_lead_response_check is not None and _time.monotonic() - _last_lead_response_check < 600:
+        return
+    _last_lead_response_check = _time.monotonic()
+    try:
+        await run_lead_response_checks()
+    except Exception:
+        logger.exception("lead response check tick failed")
+
+
+async def _lead_created(doc: dict, user: dict) -> None:
+    """A lead made from the Leads form (or the API): its response clock starts, then the 48-hour follow-up check."""
+    fields = await _lead_response_start(doc, user)
+    if fields:
+        await db.leads.update_one(tenancy.scope({"id": doc["id"]}, "leads", user), {"$set": fields})
+    await _schedule_lead_followup_reminder(doc, user)
+
+
+@api.get("/lead-response/settings")
+async def lead_response_settings(user: dict = Depends(get_current_user)):
+    return await _lead_response_settings(user)
+
+
+@api.put("/lead-response/settings")
+async def lead_response_settings_save(payload: dict, user: dict = Depends(require_admin)):
+    try:
+        data = lresp.clean_settings(payload)
+    except lresp.ResponseSettingsError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if data["escalate_to"] and not await db.users.find_one(
+            {"id": data["escalate_to"], "tenant_id": tenancy.tenant_of(user) or "__no_tenant__"}):
+        raise HTTPException(status_code=400, detail="Pick someone from your staff list")
+    await db.settings.update_one(tenancy.scope({"key": "lead_response"}, "settings", user),
+                                 {"$set": tenancy.stamp({"key": "lead_response", **data}, "settings", user)},
+                                 upsert=True)
+    await record_activity("lead_response", "settings", "update", user, after=data)
+    return data
+
+
+@api.post("/lead-response/backfill")
+async def lead_response_backfill(user: dict = Depends(require_admin)):
+    """One-off, safe to repeat: open leads from before the clock that already show a call, a WhatsApp reply, a call or
+    visit note or a stage move get their first-contact time. No due time is given to old leads."""
+    first, closed = await _lead_stage_names(user)
+    q = tenancy.scope({"first_contacted_at": {"$in": ["", None]}, "response_due_at": {"$in": ["", None]},
+                       "stage": {"$nin": closed}}, "leads", user)
+    marked = checked = 0
+    for lead in await db.leads.find(q, {"_id": 0, "id": 1, "created_at": 1, "phone": 1, "log": 1,
+                                        "stage_history": 1}).to_list(5000):
+        checked += 1
+        seen = await _lead_contact_evidence(lead, user, first, closed)
+        if seen:
+            await db.leads.update_one(tenancy.scope({"id": lead["id"]}, "leads", user),
+                                      {"$set": {"first_contacted_at": seen}})
+            marked += 1
+    await record_activity("lead_response", "backfill", "update", user, after={"checked": checked, "marked": marked})
+    return {"checked": checked, "marked": marked}
+
+
 make_crud(api, "leads", "leads", LeadCreate, Lead, after_write=_lead_after_write,
-          module="leads", owner_field="assigned_to", on_create=_schedule_lead_followup_reminder,
+          module="leads", owner_field="assigned_to", on_create=_lead_created,
           normalize=normalize_lead_configured, redact=_lead_out, entity="lead", delete_guard=_lead_delete_guard)
 
 
@@ -4969,6 +5265,8 @@ async def call_lookup(phone: str = "", user: dict = Depends(get_current_user)):
 async def _call_after_write(doc: dict, user: dict) -> None:
     await _call_follow_up(doc, user)
     await _timeline_touch_refs(doc, user)
+    # A logged call is a first contact for a new lead on this number (docs/LEAD_RESPONSE.md).
+    await _lead_mark_contacted(user, lead_ids=[doc.get("lead_id") or ""], phone=doc.get("phone") or "")
 
 
 make_crud(api, "calls", "calls", CallCreate, Call, module="calls", owner_field="by_user",
@@ -5013,6 +5311,7 @@ async def convert_call_to_lead(call_id: str, user: dict = Depends(get_current_us
     stamp_fy(doc, "leads")
     stamp_closure(doc, "leads")
     tenancy.stamp(doc, "leads", user)
+    await _lead_response_start(doc, user, contacted=True)     # the call already reached them
     await db.leads.insert_one(doc)
     doc.pop("_id", None)
     await _sync_lead_followup_task(doc, user)
@@ -5292,6 +5591,7 @@ async def _new_lead_for_quote(quote: dict, user: dict, *, stage: str, note: str 
     stamp_fy(lead, "leads")
     stamp_closure(lead, "leads")
     tenancy.stamp(lead, "leads", user)
+    await _lead_response_start(lead, user, contacted=True)    # a quotation was made for them
     await db.leads.insert_one(dict(lead))
     lead.pop("_id", None)
     await record_activity("lead", lead["id"], "create", user, after=lead,
@@ -12641,11 +12941,22 @@ async def my_day(date: str = "", user: dict = Depends(get_current_user)):
     alerts = {"count": len(alert_items), "by_group": alert_counts,
               "rows": [{"title": a.get("title"), "detail": a.get("detail"), "icon": a.get("icon"), "group": a.get("group")}
                        for a in alert_items if a.get("group") in ("overdue", "today")][:8]}
+    # Their new leads nobody has called, messaged or met yet, the most urgent first (docs/LEAD_RESPONSE.md).
+    _first, closed = await _lead_stage_names(user) if alert_leads else ([], [])
+    closed_names = {str(c).lower() for c in closed}
+    waiting = sorted(({"id": x["id"], "name": x.get("name", ""), "phone": x.get("phone", ""),
+                       "source": x.get("source", ""), "response_due_at": x["response_due_at"],
+                       "state": lresp.state(x)} for x in alert_leads
+                      if lresp.state(x) in ("waiting", "due_soon", "overdue")
+                      and str(x.get("stage") or "").lower() not in closed_names),
+                     key=lambda x: x["response_due_at"])
+    not_contacted = {"count": len(waiting), "rows": waiting[:8]}
     return {"date": day, "is_today": board["is_today"], "start_hour": board["start_hour"],
             "end_hour": board["end_hour"], "me": row, "stock": board["stock"], "quote_followups": quotes,
-            "going_cold": going_cold, "alerts": alerts,
+            "going_cold": going_cold, "alerts": alerts, "not_contacted": not_contacted,
             "stats": {**row["stats"], "quote_followups": len(quotes), "stock": len(board["stock"]),
-                      "going_cold": going_cold["count"], "alerts": alerts["count"]}}
+                      "going_cold": going_cold["count"], "alerts": alerts["count"],
+                      "not_contacted": not_contacted["count"]}}
 
 
 class ScheduleTaskIn(BaseModel):
@@ -15365,6 +15676,9 @@ async def append_log(entity: str, item_id: str, payload: dict, user: dict = Depe
     record.update(update.get("$set", {}))
     if entity == "lead" and "follow_up_date" in update.get("$set", {}):
         await _sync_lead_followup_task(record, user)
+    if entity == "lead" and entry["kind"].lower() in lresp.CONTACT_LOG_KINDS and not record.get("first_contacted_at"):
+        if await _lead_mark_contacted(user, lead_ids=[record.get("id", "")], at=entry["at"]):
+            record["first_contacted_at"] = entry["at"]
     if entity == "project":
         return _shape_project(record, user, await _may_see_project_financials(user))
     if entity == "vendor_order":
@@ -27216,6 +27530,7 @@ async def _visitor_to_lead(visitor_id: str, user: dict):
     await _link("leads", lead, user)
     stamp_fy(lead, "leads")
     tenancy.stamp(lead, "leads", user)
+    await _lead_response_start(lead, user, contacted=True)    # they came to the store
     try:
         await db.leads.insert_one(dict(lead))
     except DuplicateKeyError:
@@ -30509,6 +30824,7 @@ async def _lead_from_whatsapp(conv: dict, name: str, user: dict) -> dict:
     await _link("leads", lead, user)
     stamp_fy(lead, "leads")
     tenancy.stamp(lead, "leads", user)
+    await _lead_response_start(lead, user, contacted=bool(conv.get("first_response_at")))
     await db.leads.insert_one(dict(lead))
     lead.pop("_id", None)
     await record_activity("lead", lead["id"], "convert", user,
@@ -31366,6 +31682,10 @@ async def _wa_person_replied(conv_id: str, user: dict, at: str) -> None:
                                               {"first_response_at": {"$in": ["", None]}}]},
                       "whatsapp_conversations", user),
         {"$set": {"first_response_at": at, "first_response_by": user.get("name", "")}})
+    # A WhatsApp reply a person sent is a first contact for a new lead on this number (docs/LEAD_RESPONSE.md).
+    conv = await db.whatsapp_conversations.find_one(owned, {"_id": 0, "phone": 1, "lead_id": 1})
+    if conv:
+        await _lead_mark_contacted(user, lead_ids=[conv.get("lead_id") or ""], phone=conv.get("phone") or "", at=at)
 
 
 async def _wa_route_new(tenant_id: str, conv_id: str) -> None:
@@ -31926,6 +32246,7 @@ async def _wa_lead_from_card(wa: str, name: str, who: dict, settings: dict, user
     await _link("leads", lead, user)
     stamp_fy(lead, "leads")
     tenancy.stamp(lead, "leads", user)
+    await _lead_response_start(lead, user)
     await db.leads.insert_one(dict(lead))
     lead.pop("_id", None)
     await record_activity("lead", lead["id"], "create", user, after={"customer_id": lead.get("customer_id", "")},
@@ -37184,6 +37505,7 @@ async def _agent_task_dispatch_loop():
             logger.exception("agent_task dispatch tick failed")
         await _maybe_run_scheduled_flows()
         await _maybe_run_payment_reminders()
+        await _maybe_run_lead_response_checks()
         await _maybe_run_wa_broadcasts()
         await asyncio.sleep(15)
 

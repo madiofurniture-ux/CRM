@@ -8,7 +8,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, inrFull, todayIST } from "@/lib/format";
 import { toast } from "sonner";
-import { ChevronLeft, ChevronRight, Calendar, RotateCcw, Plus, PartyPopper, ListTodo, History, FileText, CalendarClock, Snowflake, Bell } from "lucide-react";
+import { ChevronLeft, ChevronRight, Calendar, RotateCcw, Plus, PartyPopper, ListTodo, History, FileText, CalendarClock, Snowflake, Bell, PhoneCall } from "lucide-react";
+import { dueLabel } from "@/lib/leadResponse";
 import {
   PRIORITIES, shiftDate, dayLabel, hourLabel, hourOf, pad, isDone, nowHourIST, TaskCard, MeetCard, StockCard, Stat,
 } from "@/components/schedule/cards";
@@ -238,6 +239,26 @@ export default function DailyPlanner() {
                         <span className={r.group === "overdue" ? "text-[var(--danger)]" : ""}>{r.icon}</span>
                         <span className="font-medium">{r.title}</span>
                         <span className="text-xs text-[var(--ink-3)]">{r.detail}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {data.not_contacted?.count > 0 && (
+                <section className="rounded-xl border border-[var(--border)] bg-white" data-testid="dp-not-contacted">
+                  <div className="px-4 py-3 border-b border-[var(--border)] flex items-center gap-2">
+                    <PhoneCall size={15} className="text-red-600" />
+                    <h2 className="text-sm font-semibold">Your new leads not contacted yet ({data.not_contacted.count})</h2>
+                    <span className="text-xs text-[var(--ink-3)]">no call, message or visit since they came in</span>
+                  </div>
+                  <ul className="divide-y divide-[var(--border)]">
+                    {data.not_contacted.rows.map((r) => (
+                      <li key={r.id} className="px-4 py-2.5 flex flex-wrap items-center gap-2 text-sm" data-testid={`dp-not-contacted-${r.id}`}>
+                        <Link to={`/leads/${r.id}`} className="font-medium hover:underline">{r.name}</Link>
+                        <span className="text-xs text-[var(--ink-3)]">{[r.phone, r.source].filter(Boolean).join(" · ")}</span>
+                        <span className={`ml-auto text-xs font-semibold ${r.state === "overdue" ? "text-[var(--danger)]" : r.state === "due_soon" ? "text-amber-700" : "text-[var(--ink-3)]"}`}>
+                          {r.state === "overdue" ? `Was due by ${dueLabel(r.response_due_at)}` : `Contact by ${dueLabel(r.response_due_at)}`}
+                        </span>
                       </li>
                     ))}
                   </ul>

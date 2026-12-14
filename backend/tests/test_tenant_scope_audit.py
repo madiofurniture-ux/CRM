@@ -39,6 +39,9 @@ REVIEWED = {
     # Start-up retry of the "raise vendor POs" outbox (docs/HYBRID_FULFILMENT.md): one worker for every company; each
     # event is then processed as its own company's user (tenant_id from the event), every read and write scoped by it.
     ("server.py", "fulfilment_outbox_sweep", "fulfilment_outbox", "find"): "start-up job: then per company's event",
+    # New-lead response check (docs/LEAD_RESPONSE.md): one background job for every company; lists which companies
+    # have leads still waiting on a first contact, then reads and writes each company's leads as its own system user.
+    ("server.py", "run_lead_response_checks", "leads", "distinct"): "background job: tenant ids only, then per company",
     # The queue has one worker for every company by design; each claimed task carries its tenant_id and the
     # handlers scope by it (see _handle_lead_followup_reminder).
     ("agent_tasks.py", "schedule_task", "agent_tasks", "update_one"): "id of a row just read through a scoped query",
