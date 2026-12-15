@@ -23,6 +23,8 @@ export function TenantConfigProvider({ children }) {
   // everywhere the word is shown. Defaults to "Division".
   const [divisionLabel, setDivisionLabel] = useState("Division");
   const [loading, setLoading] = useState(true);
+  // The company's look (docs/THEMES.md), set by an admin; null until the profile has loaded.
+  const [uiSkin, setUiSkin] = useState(null);
 
   const first = useRef(true);
   const reload = useCallback(async () => {
@@ -38,6 +40,7 @@ export function TenantConfigProvider({ children }) {
       const data = boot?.business_profile || (await api.get("/settings/business-profile")).data;
       if (data?.divisions?.length) setDivisions(data.divisions);
       if (data?.division_label) setDivisionLabel(data.division_label);
+      if (data?.ui_skin) setUiSkin(data.ui_skin);
       return data;
     } catch {
       return null; // keep the fallback roster
@@ -49,7 +52,7 @@ export function TenantConfigProvider({ children }) {
   useEffect(() => { reload(); }, [reload]);
 
   return (
-    <TenantConfigContext.Provider value={{ divisions, divisionLabel, loading, reload, setDivisions }}>
+    <TenantConfigContext.Provider value={{ divisions, divisionLabel, uiSkin, loading, reload, setDivisions }}>
       {children}
     </TenantConfigContext.Provider>
   );
@@ -59,7 +62,7 @@ export function TenantConfigProvider({ children }) {
  * "Division" (divisionLabel) for the signed-in tenant. */
 export function useTenantConfig() {
   return useContext(TenantConfigContext) || {
-    divisions: FALLBACK_DIVISIONS, divisionLabel: "Division", loading: false,
+    divisions: FALLBACK_DIVISIONS, divisionLabel: "Division", uiSkin: null, loading: false,
     reload: async () => null, setDivisions: () => {},
   };
 }

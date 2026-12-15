@@ -17405,6 +17405,13 @@ async def update_office_settings(payload: OfficeSettings, user: dict = Depends(r
 
 
 # ---------- Tenant Business Profile (per-tenant division roster) ----------
+# Looks (docs/THEMES.md): each look is a palette, a font pairing and a corner style. The company's look is set by
+# an admin (`business_profiles.ui_skin`, default Pebble); each person may pick their own (`users.ui_prefs.skin`),
+# which wins on their screen. A look changes only how the screens are drawn, never what anyone may open.
+UI_SKINS = ("classic", "pebble", "pebble-night", "heritage", "midnight", "sage")
+DEFAULT_UI_SKIN = "pebble"
+
+
 async def _get_business_profile(user: dict):
     owned = tenancy.scope({}, "business_profiles", user)
     doc = await db.business_profiles.find_one(owned, {"_id": 0})
@@ -17413,7 +17420,9 @@ async def _get_business_profile(user: dict):
         tenancy.stamp(default, "business_profiles", user)
         await db.business_profiles.insert_one(dict(default))
         default.pop("_id", None)
-        return default
+        doc = default
+    if doc.get("ui_skin") not in UI_SKINS:
+        doc["ui_skin"] = DEFAULT_UI_SKIN
     return doc
 
 
@@ -17433,6 +17442,18 @@ async def update_business_profile(payload: TenantBusinessProfileUpdate,
     owned = tenancy.scope({}, "business_profiles", user)
     await db.business_profiles.update_one(owned, {"$set": data}, upsert=True)
     return await _get_business_profile(user)
+
+
+@api.put("/settings/ui-skin")
+async def update_company_skin(body: dict, user: dict = Depends(require_admin)):
+    """Set the company's look (admin). Everyone who hasn't picked a look of their own sees it."""
+    skin = (body or {}).get("skin")
+    if skin not in UI_SKINS:
+        raise HTTPException(status_code=400, detail=f"skin must be one of: {', '.join(UI_SKINS)}")
+    await _get_business_profile(user)          # makes the company's profile if it has none yet
+    owned = tenancy.scope({}, "business_profiles", user)
+    await db.business_profiles.update_one(owned, {"$set": {"ui_skin": skin}})
+    return {"skin": skin}
 
 
 # ---------- Attendance with geofencing ----------
@@ -30612,13 +30633,15 @@ async def my_guide_update(payload: GuideUpdate, user: dict = Depends(get_current
 # ── Screen preferences (docs/NAVIGATION.md "Top or left menu"): each person's own choices for how the app looks,
 # kept on their user record as `ui_prefs` and sent back with their profile (/auth/me, /bootstrap). Only the
 # person themselves sets them; nothing here changes what they may open.
-UI_PREF_CHOICES = {"menu_layout": ("top", "left")}
+UI_PREF_CHOICES = {"menu_layout": ("top", "left"), "skin": UI_SKINS}
+UI_PREF_CLEARABLE = {"skin"}                   # null = follow the company's look again
 
 
 @api.put("/me/preferences")
 async def my_preferences_update(body: dict, user: dict = Depends(get_current_user)):
     """Set your own screen preferences. `menu_layout`: "top" (the app's tabs along the top) or "left" (the grouped
-    left-hand menu). Unknown keys are ignored; a value outside the choices is refused."""
+    left-hand menu). `skin`: one of UI_SKINS, or null to follow the company's look. Unknown keys are ignored; a
+    value outside the choices is refused."""
     q = {"id": user["id"], "tenant_id": tenancy.tenant_of(user) or "__no_tenant__"}
     u = await db.users.find_one(q, {"_id": 0, "ui_prefs": 1})
     if u is None:
@@ -30627,6 +30650,9 @@ async def my_preferences_update(body: dict, user: dict = Depends(get_current_use
     for key, choices in UI_PREF_CHOICES.items():
         if key in (body or {}):
             value = body[key]
+            if value is None and key in UI_PREF_CLEARABLE:
+                prefs.pop(key, None)
+                continue
             if value not in choices:
                 raise HTTPException(status_code=400, detail=f"{key} must be one of: {', '.join(choices)}")
             prefs[key] = value

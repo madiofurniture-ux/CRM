@@ -11,6 +11,7 @@ import ReminderCenter from "@/components/lightning/ReminderCenter";
 import TeamPanel from "@/components/team/TeamPanel";
 import OrgSwitcher from "@/components/OrgSwitcher";
 import MenuLayoutSwitch from "@/components/MenuLayoutSwitch";
+import SkinSwitch from "@/components/SkinSwitch";
 import MobileTabBar, { showsTabBar } from "@/components/modern/MobileTabBar";
 
 // Same reversible module gating as the sidebar shell (featureFlags.js).
@@ -103,6 +104,7 @@ export default function LightningShell({ children }) {
                   <div className="text-xs text-[var(--color-text-muted)]">{tenant?.name}</div>
                 </div>
                 <MenuLayoutSwitch onDone={() => setProfile(false)} />
+                <SkinSwitch />
                 {user?.role === "admin" && (
                   <Link to="/admin/master-data" onClick={() => setProfile(false)} className="flex items-center gap-2 px-4 py-2 text-sm hover:bg-[var(--color-surface-muted)]">
                     <Settings2 size={15} /> Setup
