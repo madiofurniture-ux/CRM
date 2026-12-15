@@ -32,6 +32,7 @@ services.
 | 6 | **Variants** (fabric / finish / shade) under one product, each with its own code (`MF-0644-01`) and stock | D365 product masters + dimensions (best fit); SF has none natively | Large |
 | 7 | **Scan to count and receive** with the QR already on price tags | D365 Warehouse Management mobile app; SF Field Service mobile | Medium |
 | 8 | **MV codes for products added by hand to a quotation**, which also become the line's model number; partner products print their MV code (docs/QUOTATIONS.md "Products added by hand get an MV code") | SF needs a Product on every line (placeholder product); D365 write-in products have no number | Done in PR |
+| 9 | **Pictures from the phone camera**: "Take photo" on the item's pictures and on the new-item form opens the back camera; every picture is made small on the phone (≤1600 px JPEG) before it uploads, then cleaned up on the server as before (docs/STOCK_PICTURES.md "Taking pictures with the phone camera") | SF mobile app attaches a camera photo to a record as a file, full size; D365 product images are added from a file on a computer, and the Warehouse app takes no product pictures. Neither shrinks the photo, so ours is lighter on mobile data and on the 512 MB database | Done in PR |
 
 Each step lands as its own pull request with tests; merging to the live CRM waits on Jags' yes.
 

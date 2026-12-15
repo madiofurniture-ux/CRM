@@ -51,3 +51,36 @@ export function dataUrlKb(dataUrl) {
   const b64 = String(dataUrl).split(",")[1] || "";
   return Math.round((b64.length * 3) / 4 / 1024);
 }
+
+/** A data URL (from shrinkImage) back to a File, for a multipart upload. */
+export function dataUrlToFile(dataUrl, name = "photo.jpg") {
+  const [head, b64 = ""] = String(dataUrl || "").split(",");
+  const type = (head.match(/^data:([^;]+)/) || [])[1] || "image/jpeg";
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  const base = String(name || "photo").replace(/\.[^.]+$/, "") || "photo";
+  return new File([bytes], `${base}.jpg`, { type });
+}
+
+/**
+ * Make a phone photo small before it is uploaded (stock pictures: docs/STOCK_PICTURES.md "Taking pictures with the
+ * phone camera"). A camera shot is 3–8 MB; this sends a JPEG of at most `maxPx` on the long side (a few hundred KB),
+ * which uploads fast on mobile data and keeps the server's memory low. The server still cleans it up and stores
+ * ≤1000 px, so 1600 px leaves room for its border trim. Files already small enough, and any the browser can't decode
+ * in time, go as they are (the server checks and shrinks them as before).
+ */
+export async function shrinkForUpload(file, { maxPx = 1600, quality = 0.85, skipBelowBytes = 600_000, timeoutMs = 20_000 } = {}) {
+  if (!file || !/^image\//.test(file.type || "")) return file;
+  if (file.size && file.size <= skipBelowBytes) return file;
+  try {
+    const url = await Promise.race([
+      shrinkImage(file, maxPx, quality),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("too slow")), timeoutMs)),
+    ]);
+    const out = dataUrlToFile(url, file.name);
+    return out.size && out.size < (file.size || Infinity) ? out : file;
+  } catch {
+    return file;
+  }
+}
