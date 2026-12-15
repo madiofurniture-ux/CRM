@@ -699,6 +699,10 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `lib/bootstrap.js`, shared by `AuthContext`, `TenantConfigContext`, `GuideProvider`, `OrgSwitcher`, each with its own call as fallback).
   Memory (512 MB server): pictures decode at a reduced scale (`pictures._open(raw, target)`) and go through `server._prepare_picture`
   (one at a time, `malloc_trim` after); start-up sets `M_ARENA_MAX=2` and a one-minute `malloc_trim`. New picture paths use `_prepare_picture`. Pictures never go into the activity trail (`_slim_for_log`, read with `ACTIVITY_LEAN`); stock reads that don't show pictures project them out (`NO_PICTURES`).
+- Looks (`docs/THEMES.md`): six looks (Pebble default, Pebble Night, Classic, Heritage, Midnight, Sage) in `src/skins.css`
+  (`html[data-skin]`), chosen by `lib/skin.js`: the person's `ui_prefs.skin` (account menu `SkinSwitch`, `PUT /me/preferences`)
+  → company `business_profiles.ui_skin` (admin, Business Settings `CompanySkinSettings`, `PUT /settings/ui-skin`) → Pebble.
+  Dark looks remap fixed Tailwind greys / tints; new fixed colours should use the tokens.
 - Team status: heartbeat (`POST /presence/heartbeat`), `GET /presence`, `PUT /presence/me` (`backend/presence.py`,
   `presence` collection); header Team panel with quick chat (`components/team/TeamPanel.jsx`, `lib/presence.jsx`).
 

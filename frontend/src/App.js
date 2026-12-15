@@ -17,6 +17,7 @@ import { GuideProvider, isSalesPerson, useGuide } from "@/components/guide/Guide
 import { LostReasonProvider } from "@/components/LostReasonDialog";
 import { UI_THEME, UI_SHELL } from "@/lib/featureFlags";
 import { MenuLayoutSync } from "@/components/MenuLayoutSwitch";
+import { SkinSync } from "@/components/SkinSwitch";
 import { useShell } from "@/lib/menuLayout";
 
 // Login is the only screen every visitor needs before auth, so it stays in
@@ -210,6 +211,7 @@ function App() {
       <MenuLayoutSync />
       <RouteTracker />
       <TenantConfigProvider>
+      <SkinSync />
       <PrivacyModeProvider>
       <a
         href="#main-content"
