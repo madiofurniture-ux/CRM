@@ -20,13 +20,13 @@ const LABELS = {
 const SUB_PAGES = ["contacts"];
 
 export default function SectionTabs({ group }) {
-  const { user, canAccess, canSeeCost } = useAuth();
+  const { user, canAccess, canOpen, canSeeCost } = useAuth();
   const tabs = [group, ...(TAB_GROUPS[group] || [])]
     .map((id) => NAV.find((n) => n.id === id))
     .filter((item) => item
       && !(item.adminOnly && user?.role !== "admin")
       && !(item.costOnly && !canSeeCost)
-      && canAccess(item.perm || item.id));
+      && (canOpen ? canOpen(item) : canAccess(item.perm || item.id)));
   if (tabs.length < 2) return null;
   return (
     <div className="px-4 sm:px-6 -mt-1 mb-4">

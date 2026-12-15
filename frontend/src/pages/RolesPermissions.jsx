@@ -8,6 +8,7 @@ import { Save, Plus, Trash2, Users, History, ShieldCheck } from "lucide-react";
 import SalesAccessDialog from "@/components/SalesAccessDialog";
 import AccessPanel from "@/components/AccessPanel";
 import AccessTabs from "@/components/AccessTabs";
+import ScreenTicks from "@/components/ScreenTicks";
 import { MODULES, MODULE_GROUPS, MODULE_LABELS, ACTIONS, SCOPES, SCOPE_LABELS, SPECIAL_ACCESS, isPermissionSet } from "@/lib/access";
 
 function emptyPerm(module) {
@@ -23,6 +24,7 @@ export default function RolesPermissions() {
   const [roleDivisions, setRoleDivisions] = useState([]);
   const [special, setSpecial] = useState([]);
   const [description, setDescription] = useState("");
+  const [screens, setScreens] = useState({});
   const [newKind, setNewKind] = useState("role");
   const { divisions } = useTenantConfig();
   const { refreshRoles } = useAuth();
@@ -58,6 +60,7 @@ export default function RolesPermissions() {
     setRoleDivisions((role.divisions || []).filter(Boolean));
     setSpecial(role.special || []);
     setDescription(role.description || "");
+    setScreens(role.screens || {});
     setPerms(MODULES.map((m) => (role.permissions || []).find((p) => p.module === m) || emptyPerm(m)));
   };
   const selected = roles.find((r) => r.id === selectedId);
@@ -74,7 +77,7 @@ export default function RolesPermissions() {
     if (!selectedId || saving) return;
     setSaving(true);
     try {
-      await api.put(`/roles/${selectedId}`, { name, description, special, ...(isSet ? {} : { divisions: roleDivisions }),
+      await api.put(`/roles/${selectedId}`, { name, description, special, screens, ...(isSet ? {} : { divisions: roleDivisions }),
                                               permissions: perms.filter((p) => ACTIONS.some((a) => p[a])) });
       toast.success(`${kindWord} saved`);
       load();
@@ -261,6 +264,7 @@ export default function RolesPermissions() {
               and tasks in their own name, which is why a Role can have every box ticked and still show an almost empty list.
               Choose <b>Everyone's</b> for people who must see the whole company's records, or <b>Their team's</b> once they are in a team.
             </p>
+            <div className="mt-5"><ScreenTicks value={screens} onChange={setScreens} isSet={isSet} /></div>
             <button onClick={save} disabled={saving} className="btn-primary mt-4 disabled:opacity-60" data-testid="roles-save">
               <Save size={14} /> {saving ? "Saving…" : "Save"}
             </button>

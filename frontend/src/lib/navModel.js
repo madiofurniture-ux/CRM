@@ -94,11 +94,11 @@ export function buildSections(isVisible, nav = NAV) {
 }
 
 /** The visibility rule shared with the other shells. */
-export function makeVisible({ user, canAccess, canSeeCost }) {
+export function makeVisible({ user, canAccess, canOpen, canSeeCost }) {
   return (item) => {
     if (item.id in ITEM_FLAG && !ITEM_FLAG[item.id]) return false;
     if (item.adminOnly && user?.role !== "admin") return false;
     if (item.costOnly && !canSeeCost) return false;
-    return Boolean(canAccess(item.perm || item.id));
+    return Boolean((canOpen ? canOpen(item) : canAccess(item.perm || item.id)));
   };
 }
