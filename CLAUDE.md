@@ -529,6 +529,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `fulfilment_outbox` (unique `open_key`, line `po_claim`, PO `auto_key`), PO lines carry `sales_order_item_id`; GRN takes
   `vendor_invoice_no` + `actual_unit_cost` (margin variance, `vendor_bills`); `vendor_payments` per PO; Tally kinds
   `purchase_bill` / `vendor_payment` (HSN / SAC apart). SQL-shaped contract `db/migrations/004_hybrid_fulfilment.sql`.
+- One stock status list (`docs/INVENTORY_REVAMP_PLAN.md` "One status list"): `lifecycle.INVENTORY_STATUSES` (In Stock / Display /
+  Sold / Missing / Reserved, `SELLABLE_STATUSES`) is the only list; older words fixed by Inventory → Fix statuses
+  (`/inventory/statuses/review|apply|undo/{run}`, `stock_status_runs`, admin).
 - Reorder levels (`docs/STOCK_REORDER.md`): items carry `reorder_level` / `reorder_qty` (None = not watched); low = on hand −
   order reservations ≤ level (`lc.low_stock`, `GET /inventory/low-stock`); Inventory "Low stock" filter + "Reorder N".
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a

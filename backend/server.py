@@ -4189,7 +4189,7 @@ async def normalize_floor(doc: dict, existing: dict | None, user: dict) -> None:
         raise HTTPException(status_code=400, detail=f"color must be one of {PALETTE_KEYS}")
 
 
-INVENTORY_STATUSES = ("In Stock", "Display", "Sold", "Missing", "Reserved")
+INVENTORY_STATUSES = tuple(lc.INVENTORY_STATUSES)      # the one list (lifecycle.py); Inventory → Fix statuses tidies older words
 NO_PICTURES = {"_id": 0, "images": 0, "image_url": 0}      # a projection for stock reads that never use the pictures
 MAX_DIMENSION_MM = 100_000  # 100 m — anything above is a typo, not furniture
 
@@ -17283,6 +17283,107 @@ async def stock_categories_apply(payload: StockCategoryApply, user: dict = Depen
                                                  f"{len(by_category)} categories; list now {len(values)} values")
     return {"changed": changed, "categories": sorted(by_category, key=str.lower), "list": values[:300]}
 
+
+
+# ---------- Stock statuses: one list, older words tidied (docs/INVENTORY_REVAMP_PLAN.md step 3) ----------
+_STOCK_STATUS_LOCKS: dict = {}
+STOCK_STATUS_MAX_ITEMS = 50000
+
+
+class StockStatusChange(BaseModel):
+    from_status: str = Field("", max_length=80)      # the word stored today, exactly as the review listed it ("" = blank)
+    to_status: str = Field(..., max_length=40)
+
+
+class StockStatusApply(BaseModel):
+    changes: list[StockStatusChange] = Field(default_factory=list, max_length=200)
+
+
+def _stock_status_filter(word: str) -> dict:
+    """Items whose stored status is exactly `word`; a blank one also matches a missing status."""
+    return {"$or": [{"status": {"$exists": False}}, {"status": None}, {"status": ""}]} if word == "" else {"status": word}
+
+
+@api.get("/inventory/statuses/review")
+async def stock_statuses_review(user: dict = Depends(require_admin)):
+    """Every status word stored on the company's stock items that is not on the one list (blank included), with how
+    many items carry it, the status it most likely means and a few of the items. Changes nothing."""
+    items = await db.inventory.find(tenancy.scope({"status": {"$nin": list(INVENTORY_STATUSES)}}, "inventory", user),
+                                    {"_id": 0, "id": 1, "sku": 1, "name": 1, "status": 1, "qty": 1}
+                                    ).to_list(STOCK_STATUS_MAX_ITEMS)
+    groups: dict = {}
+    for it in items:
+        word = it.get("status") if isinstance(it.get("status"), str) else ""
+        g = groups.setdefault(word, {"status": word, "items": 0, "suggested": lc.suggest_stock_status(word), "sample": []})
+        g["items"] += 1
+        if len(g["sample"]) < 5:
+            g["sample"].append({"id": it.get("id"), "sku": it.get("sku", ""), "name": it.get("name", "")})
+    counts = {s: await db.inventory.count_documents(tenancy.scope({"status": s}, "inventory", user))
+              for s in INVENTORY_STATUSES}
+    runs = await db.stock_status_runs.find(tenancy.scope({"undone_at": {"$exists": False}}, "stock_status_runs", user),
+                                           {"_id": 0, "items": 0}).sort("created_at", -1).to_list(5)
+    return {"statuses": list(INVENTORY_STATUSES), "counts": counts,
+            "rows": sorted(groups.values(), key=lambda g: (-g["items"], g["status"].lower())),
+            "off_list": len(items), "recent_runs": runs}
+
+
+@api.post("/inventory/statuses/apply")
+async def stock_statuses_apply(payload: StockStatusApply, user: dict = Depends(require_admin)):
+    """Give every item carrying an older status word the status picked for it. Only the status changes (stock,
+    prices and history stay); each item's old word is kept with the run so Undo can put it back."""
+    wanted: dict = {}
+    for ch in payload.changes:
+        if ch.to_status not in INVENTORY_STATUSES:
+            raise HTTPException(status_code=400, detail=f"Pick one of {', '.join(INVENTORY_STATUSES)} for every ticked status.")
+        if ch.from_status in INVENTORY_STATUSES:
+            continue                            # already on the list
+        wanted[ch.from_status] = ch.to_status
+    if not wanted:
+        raise HTTPException(status_code=400, detail="Nothing is ticked to change.")
+    run = {"id": new_id(), "created_at": now_iso(), "by": user.get("name", ""), "changes": [], "items": []}
+    async with _tenant_turn(_STOCK_STATUS_LOCKS, user):
+        for word, to in wanted.items():
+            found = await db.inventory.find(tenancy.scope(_stock_status_filter(word), "inventory", user),
+                                            {"_id": 0, "id": 1, "status": 1}).to_list(STOCK_STATUS_MAX_ITEMS)
+            if not found:
+                continue
+            ids = [f["id"] for f in found]
+            await db.inventory.update_many(tenancy.scope({"id": {"$in": ids}}, "inventory", user),
+                                           {"$set": {"status": to, "updated_at": run["created_at"]}})
+            run["changes"].append({"from_status": word, "to_status": to, "items": len(ids)})
+            run["items"].extend({"id": i, "status": word, "to": to} for i in ids)
+        if run["items"]:
+            tenancy.stamp(run, "stock_status_runs", user)
+            await db.stock_status_runs.insert_one(dict(run))
+    changed = len(run["items"])
+    if changed:
+        await _audit("stock_statuses_fixed", user, "; ".join(
+            f"{c['items']} from '{c['from_status'] or 'blank'}' to {c['to_status']}" for c in run["changes"]))
+    return {"run_id": run["id"] if changed else "", "changed": changed, "changes": run["changes"]}
+
+
+@api.post("/inventory/statuses/undo/{run_id}")
+async def stock_statuses_undo(run_id: str, user: dict = Depends(require_admin)):
+    """Put back the old status words of one Fix statuses run. An item whose status has changed since (sold, edited)
+    keeps its new one and is counted as kept."""
+    async with _tenant_turn(_STOCK_STATUS_LOCKS, user):
+        run = await db.stock_status_runs.find_one(tenancy.scope({"id": run_id}, "stock_status_runs", user), {"_id": 0})
+        if not run:
+            raise HTTPException(status_code=404, detail="Not found")
+        if run.get("undone_at"):
+            raise HTTPException(status_code=409, detail="This change has already been undone")
+        restored = kept = 0
+        for e in run.get("items", []):
+            res = await db.inventory.update_one(tenancy.scope({"id": e["id"], "status": e.get("to")}, "inventory", user),
+                                                {"$set": {"status": e.get("status", ""), "updated_at": now_iso()}})
+            if res.modified_count:
+                restored += 1
+            else:
+                kept += 1
+        await db.stock_status_runs.update_one(tenancy.scope({"id": run_id}, "stock_status_runs", user),
+                                              {"$set": {"undone_at": now_iso(), "undone_by": user.get("name", "")}})
+    await _audit("stock_statuses_undone", user, f"{restored} stock statuses put back, {kept} kept")
+    return {"restored": restored, "kept": kept}
 
 async def _feature_flags(user: dict) -> dict[str, bool]:
     saved = await db.settings.find_one(tenancy.scope({"key": "feature_flags"}, "settings", user), {"_id": 0}) or {}
