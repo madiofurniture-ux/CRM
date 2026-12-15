@@ -4,7 +4,7 @@
 import {
   LayoutDashboard, Bell, Columns3, FileText, Receipt, UserPlus, Sparkles,
   Building2, CalendarDays, Hammer, DoorOpen, Package, BarChart3, ListTodo,
-  Users, IndianRupee, AlertTriangle, FileSpreadsheet, PieChart, Fingerprint,
+  Users, ClipboardCheck, IndianRupee, AlertTriangle, FileSpreadsheet, PieChart, Fingerprint,
   Layers, Database, Contact, PhoneCall, TrendingUp, Wallet, LineChart, CalendarCheck2, HandCoins,
   LayoutTemplate, CalendarClock, PackageCheck, Footprints, Landmark, ShoppingCart, Factory, ClipboardSignature, MessageSquare, PhoneOutgoing,
   AlarmClock, ClipboardList, LifeBuoy, Workflow, Zap, LayoutList, BookOpen, Images, BookLock, Palette, Truck, Link2, Compass,
@@ -112,6 +112,9 @@ export const NAV = [
   { app: "command", id: "payroll", to: "/people/payroll", label: "Payroll", icon: IndianRupee },
   { app: "command", id: "data-centre", to: "/data-centre", label: "Data Centre", icon: Database },
   { app: "command", id: "discussions", to: "/discussions", label: "Discussion Board", icon: MessageSquare },
+  // Promoters' weekly meeting (docs/PROMOTER_MEETINGS.md): administrators and Partner analytics holders only;
+  // perm keeps it off the Role grid, AuthContext.canAccess decides it.
+  { app: "command", id: "promoter-meetings", perm: "promoter-meetings", to: "/promoter-meetings", label: "Promoters' Meeting", icon: ClipboardCheck },
   { app: "command", id: "record-chain", to: "/record-chain", label: "Record Chain", icon: TrendingUp },
   { app: "command", id: "audit-trail", to: "/audit", label: "Audit Trail", icon: AlertTriangle, adminOnly: true },
   { app: "command", id: "roles", to: "/admin/roles", label: "Users & access", icon: Users, adminOnly: true },

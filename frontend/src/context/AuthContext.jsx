@@ -188,6 +188,9 @@ export function AuthProvider({ children }) {
     if (user.needs_role) return false;
     if (tenant && Array.isArray(tenant.enabled_modules) && !TENANT_TOGGLE_EXEMPT_MODULES.includes(pageId)
       && !tenant.enabled_modules.includes(TENANT_TOGGLE_OF[pageId] || pageId)) return false;
+    // The promoters' weekly meeting is for administrators and Partner analytics holders, not a Role grant
+    // (backend _is_promoter; docs/PROMOTER_MEETINGS.md).
+    if (pageId === "promoter-meetings") return user.role === "admin" || hasSpecial("view_company_analytics");
     if (user.role === "admin") return true;
     if (user.role === "accountant" && HR_ROLE_BYPASS_MODULES.includes(pageId)) return true;
     if (pageId === "payroll" && hasSpecial("run_payroll")) return true;

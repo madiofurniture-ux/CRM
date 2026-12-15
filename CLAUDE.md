@@ -574,6 +574,11 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   task can carry `end_time`/`location`/`attendees` and is then a timed appointment, same as a meeting; an admin can
   move every meeting into Tasks from Meet Planner (`POST /meets/merge-into-tasks`, archived not deleted,
   `/meets/merge-into-tasks/undo` to reverse) — Meet Planner itself isn't retired until step 2.
+- Promoters' meeting (`docs/PROMOTER_MEETINGS.md`, `/promoter-meetings`): weekly minutes, topics, decisions and
+  action items; every promoter marked present agrees from their own login to one `version`, any change clears the
+  agreements, all agreed = locked and each action item becomes a task (`ref_type` `promoter_meeting`). Promoters =
+  admins + Partner analytics holders (`_is_promoter`, AuthContext `canAccess`), shared logins left out. Rules
+  `backend/promoter_meetings.py`, routes `/promoter-meetings*` in server.py, `pages/PromoterMeetings.jsx` (reads again every 4 s).
 - Stock reception and delivery (`docs/STOCK_FLOW.md`): `goods_receipts` (one per issued PO, Expected → Arrived →
   Checked → Received, `_sync_grn`, `pages/GoodsReceipts.jsx`) and delivery challans (`delivery_by`) are workflow
   entities `goods_receipt` / `delivery_challan`; starter rules `tenancy.DEFAULT_RULES` make a task per step (due from a
