@@ -44,3 +44,10 @@ person's own pick.
   `index.css` already loads.
 - Builds on the older dark-header theme (`REACT_APP_UI_THEME=baseplate`) keep their one look.
 - A new look: add its block to `skins.css`, its entry to `SKINS` in `lib/skin.js` and its id to `server.UI_SKINS`.
+
+## A company brand colour
+
+A colour saved in Business Settings (`primary_color`, `lib/theme.js` `applyTenantTheme`) is set on the page root and
+replaces the light looks' button and link colour; the text on it is worked out from the colour (`onColor`: white
+at 4.5:1 or better, else near-black). The dark looks (Pebble Night, Midnight) keep their own colours
+(`!important` rules at the end of `skins.css`), so a company colour never ends up dark on dark.

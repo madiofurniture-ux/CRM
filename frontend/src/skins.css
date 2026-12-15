@@ -460,3 +460,30 @@ html[data-skin-mode="dark"][data-ui-theme="light"] .border-fuchsia-100, html[dat
 html[data-skin-mode="dark"][data-ui-theme="light"] .bg-blue-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-indigo-50, html[data-skin-mode="dark"][data-ui-theme="light"] .bg-blue-100 { background-color: var(--color-primary-soft); }
 html[data-skin-mode="dark"][data-ui-theme="light"] .text-blue-600, html[data-skin-mode="dark"][data-ui-theme="light"] .text-blue-700, html[data-skin-mode="dark"][data-ui-theme="light"] .text-indigo-700 { color: var(--color-primary); }
 }
+
+/* A company brand colour is set inline on the page root (lib/theme.js). In the dark looks the
+   look's own palette wins, so buttons and links stay readable on the dark background. */
+@media screen {
+html[data-skin="pebble-night"][data-ui-theme="light"] {
+  --color-primary: #a99cff !important;
+  --color-primary-hover: #c4baff !important;
+  --color-primary-soft: #2d2850 !important;
+  --color-on-primary: #15131f !important;
+  --brand: var(--color-primary) !important;
+  --brand-hover: var(--color-primary-hover) !important;
+  --brand-soft: var(--color-primary-soft) !important;
+  --primary: 248 100% 81% !important;
+  --ring: 248 100% 81% !important;
+}
+html[data-skin="midnight"][data-ui-theme="light"] {
+  --color-primary: #d4af37 !important;
+  --color-primary-hover: #e6c65c !important;
+  --color-primary-soft: #2b2512 !important;
+  --color-on-primary: #141414 !important;
+  --brand: var(--color-primary) !important;
+  --brand-hover: var(--color-primary-hover) !important;
+  --brand-soft: var(--color-primary-soft) !important;
+  --primary: 46 65% 52% !important;
+  --ring: 46 65% 52% !important;
+}
+}
