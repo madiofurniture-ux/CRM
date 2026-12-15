@@ -101,6 +101,17 @@ export default function PromoterMeetings() {
     }
   };
 
+  // Close (or reopen) an agreed action's task from this screen: a promoter may not have the Tasks screen.
+  const closeAction = async (meetingId, itemId, done) => {
+    try {
+      const { data } = await api.post(`/promoter-meetings/${meetingId}/items/${itemId}/done`, { done });
+      if (meetingId === meeting?.id) apply(data); else loadMeeting(selectedId);
+      toast.success(done ? "Marked done" : "Opened again");
+    } catch (e) {
+      toast.error(errText(e, "That didn't save. Try again."));
+    }
+  };
+
   const createMeeting = async () => {
     try {
       const { data } = await api.post("/promoter-meetings", {});
@@ -140,14 +151,15 @@ export default function PromoterMeetings() {
           </ul>
         </aside>
         <main className="flex-1 min-w-0">
-          {meeting && <MeetingView meeting={meeting} me={user} people={people} send={send} />}
+          {meeting && <MeetingView meeting={meeting} me={user} people={people} send={send} closeAction={closeAction} />}
         </main>
       </div>
     </div>
   );
 }
 
-function MeetingView({ meeting, me, people, send }) {
+function MeetingView({ meeting, me, people, send, closeAction }) {
+  const canClose = (ownerId) => me?.role === "admin" || (ownerId && ownerId === me?.id);
   const locked = meeting.status === "Agreed";
   const present = (meeting.attendees || []).filter((a) => a.present);
   const agreedIds = new Set((meeting.signoffs || []).map((s) => s.user_id));
@@ -249,6 +261,10 @@ function MeetingView({ meeting, me, people, send }) {
               <li key={a.task_id} className="flex flex-wrap gap-x-2">
                 <span className="text-[var(--ink)]">{a.text}</span>
                 <span className="text-[var(--ink-2)]">{a.owner}{a.due_date ? `, due ${fmtDate(a.due_date)}` : ""} · {a.task_status}</span>
+                {canClose(a.owner_id) && a.item_id && (
+                  <button type="button" className="underline text-[var(--brand)]" data-testid={`pm-earlier-done-${a.item_id}`}
+                    onClick={() => closeAction(a.meeting_id, a.item_id, true)}>Mark done</button>
+                )}
               </li>
             ))}
           </ul>
@@ -258,7 +274,7 @@ function MeetingView({ meeting, me, people, send }) {
       <div className="grid gap-4 xl:grid-cols-2">
         {SECTIONS.map((s) => (
           <ItemSection key={s.kind} section={s} meeting={meeting} people={meeting.attendees || people}
-            locked={locked} send={send} />
+            locked={locked} send={send} canClose={canClose} closeAction={closeAction} />
         ))}
       </div>
 
@@ -300,7 +316,7 @@ function HeaderCard({ meeting, locked, send }) {
   );
 }
 
-function ItemSection({ section, meeting, people, locked, send }) {
+function ItemSection({ section, meeting, people, locked, send, canClose, closeAction }) {
   const items = (meeting.items || []).filter((i) => i.kind === section.kind);
   const promoters = people.filter((p) => p.user_id);
   const [text, setText] = useState("");
@@ -324,7 +340,8 @@ function ItemSection({ section, meeting, people, locked, send }) {
       {items.length === 0 && <p className="text-sm text-[var(--ink-2)] mb-2">{section.empty}</p>}
       <ul className="space-y-2 mb-3">
         {items.map((i) => (
-          <ItemRow key={i.id} item={i} kind={section.kind} promoters={promoters} locked={locked} send={send} />
+          <ItemRow key={i.id} item={i} kind={section.kind} promoters={promoters} locked={locked} send={send}
+            canClose={canClose(i.owner_id)} onDone={(done) => closeAction(meeting.id, i.id, done)} />
         ))}
       </ul>
       {!locked && (
@@ -349,13 +366,19 @@ function ItemSection({ section, meeting, people, locked, send }) {
   );
 }
 
-function ItemRow({ item, kind, promoters, locked, send }) {
+function ItemRow({ item, kind, promoters, locked, send, canClose, onDone }) {
   const [draft, setDraft] = useState(null);           // the text while this person edits it
+  const [outcome, setOutcome] = useState(null);       // what came of a topic, while this person edits it
   const path = `/items/${item.id}`;
   const saveText = async () => {
     const t = draft;
     setDraft(null);
     if (t != null && t.trim() && t !== item.text) await send("patch", path, { text: t });
+  };
+  const saveOutcome = async () => {
+    const t = outcome;
+    setOutcome(null);
+    if (t != null && t !== (item.outcome || "")) await send("patch", path, { outcome: t });
   };
   return (
     <li className="border border-[var(--border)] rounded-lg p-2" data-testid={`pm-item-${item.id}`}>
@@ -385,8 +408,16 @@ function ItemRow({ item, kind, promoters, locked, send }) {
         )}
         {kind === "action" && (
           locked ? (
-            <span>{item.owner}{item.due_date ? `, due ${fmtDate(item.due_date)}` : ""}
-              {item.task_status ? ` · Task: ${item.task_status}` : ""}</span>
+            <>
+              <span>{item.owner}{item.due_date ? `, due ${fmtDate(item.due_date)}` : ""}
+                {item.task_status ? ` · Task: ${item.task_status}` : ""}</span>
+              {canClose && item.task_status && (
+                <button type="button" className="underline text-[var(--brand)]" data-testid={`pm-done-${item.id}`}
+                  onClick={() => onDone(item.task_status !== "Completed")}>
+                  {item.task_status === "Completed" ? "Open again" : "Mark done"}
+                </button>
+              )}
+            </>
           ) : (
             <>
               <select className={INPUT_SM} value={item.owner_id} data-testid={`pm-owner-${item.id}`}
@@ -401,6 +432,13 @@ function ItemRow({ item, kind, promoters, locked, send }) {
         )}
         <span>by {item.edited_by || item.added_by}</span>
       </div>
+      {kind === "topic" && (locked ? (
+        item.outcome ? <p className="mt-1 text-sm text-[var(--ink)]"><span className="text-[var(--ink-2)]">Outcome: </span>{item.outcome}</p> : null
+      ) : (
+        <input className={`${INPUT_SM} w-full mt-1`} placeholder="What came of it (optional)" value={outcome ?? item.outcome ?? ""}
+          onFocus={() => setOutcome(item.outcome || "")} onChange={(e) => setOutcome(e.target.value)} onBlur={saveOutcome}
+          data-testid={`pm-outcome-${item.id}`} />
+      ))}
     </li>
   );
 }

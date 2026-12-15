@@ -166,6 +166,19 @@ def test_agree_lock_tasks_reopen(world):
     assert [r["date"] for r in rows] == ["2026-12-22", "2026-12-15"]
     assert rows[1]["status"] == "Agreed" and rows[1]["agreed"] == 3 and rows[1]["needed"] == 3
 
+    # Raghu may not have the Tasks screen, so he closes his action from the meeting; only he (or an admin) can
+    earlier = nxt["earlier_open_actions"][0]
+    assert (earlier["meeting_id"], earlier["item_id"], earlier["owner_id"]) == (mid, action["id"], "r")
+    assert call(client, "n", "POST", f"/promoter-meetings/{mid}/items/{action['id']}/done", {"done": True}).status_code == 403
+    assert call(client, "r", "POST", f"/promoter-meetings/{nxt['id']}/items/{action['id']}/done", {}).status_code == 404
+    m = call(client, "r", "POST", f"/promoter-meetings/{mid}/items/{action['id']}/done", {"done": True}).json()
+    assert next(i for i in m["items"] if i["kind"] == "action")["task_status"] == "Completed"
+    t = asyncio.run(db.tasks.find_one({}, {"_id": 0}))
+    assert t["done"] is True and t["status"] == "Completed"
+    assert call(client, "n", "GET", f"/promoter-meetings/{nxt['id']}").json()["earlier_open_actions"] == []
+    m = call(client, "j", "POST", f"/promoter-meetings/{mid}/items/{action['id']}/done", {"done": False}).json()
+    assert next(i for i in m["items"] if i["kind"] == "action")["task_status"] == "Pending"
+
 
 def test_withdraw_and_delete_a_draft(world):
     client, _ = world
@@ -178,3 +191,32 @@ def test_withdraw_and_delete_a_draft(world):
     assert m["signoffs"] == []
     assert call(client, "j", "DELETE", f"/promoter-meetings/{mid}").json() == {"deleted": True}
     assert call(client, "j", "GET", f"/promoter-meetings/{mid}").status_code == 404
+
+
+def test_two_people_marked_away_at_once_both_stay_away(world, monkeypatch):
+    """The roster is written over the version it was worked out from; a change read from an older copy is worked out
+    again rather than undoing the other person's change."""
+    client, _ = world
+    mid = call(client, "j", "POST", "/promoter-meetings", {}).json()["id"]
+    me = {"id": "j", "tenant_id": T, "role": "admin", "name": "Jags"}
+    stale = asyncio.run(server._pm_get(mid, me))                       # what Raghu's screen had
+    call(client, "j", "PATCH", f"/promoter-meetings/{mid}", {"attendees": [{"user_id": "n", "present": False}]})
+    real, calls = server._pm_get, []
+
+    async def first_stale(meeting_id, user):
+        calls.append(meeting_id)
+        return dict(stale) if len(calls) == 1 else await real(meeting_id, user)
+    monkeypatch.setattr(server, "_pm_get", first_stale)
+    m = call(client, "r", "PATCH", f"/promoter-meetings/{mid}", {"attendees": [{"user_id": "k", "present": False}]}).json()
+    away = sorted(a["user_id"] for a in m["attendees"] if not a["present"])
+    assert away == ["k", "n"]
+
+
+def test_a_topic_keeps_what_came_of_it(world):
+    client, _ = world
+    mid = call(client, "j", "POST", "/promoter-meetings", {}).json()["id"]
+    m = call(client, "j", "POST", f"/promoter-meetings/{mid}/items", {"kind": "topic", "text": "Kondapur rent"}).json()
+    tid = m["items"][0]["id"]
+    m = call(client, "n", "PATCH", f"/promoter-meetings/{mid}/items/{tid}",
+             {"outcome": "Renew for two years at the same rent", "state": "agreed"}).json()
+    assert (m["items"][0]["outcome"], m["items"][0]["state"]) == ("Renew for two years at the same rent", "agreed")

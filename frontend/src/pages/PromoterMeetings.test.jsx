@@ -104,10 +104,20 @@ test("agreed minutes are locked: no editing, and reopening asks for a reason", a
   expect(q("pm-agree")).toBeNull();
   expect(q("pm-add-note")).toBeNull();
   expect(el.textContent).toContain("Task: Pending");
+  api.post.mockResolvedValue({ data: meeting });
+  await click(q("pm-done-a1"));
+  expect(api.post).toHaveBeenCalledWith("/promoter-meetings/M1/items/a1/done", { done: true });
+  api.post.mockClear();
   await click(q("pm-reopen"));
   expect(q("pm-reopen-confirm").disabled).toBe(true);
   await type(q("pm-reopen-reason"), "Raghu's due date was wrong");
   api.post.mockResolvedValue({ data: draft() });
   await click(q("pm-reopen-confirm"));
   expect(api.post).toHaveBeenCalledWith("/promoter-meetings/M1/reopen", { reason: "Raghu's due date was wrong" });
+});
+
+test("a topic shows the box for what came of it while the minutes are open", async () => {
+  await mount(draft({ items: [{ id: "t1", kind: "topic", text: "Kondapur rent", state: "open", added_by: "Naveen" }] }));
+  expect(q("pm-outcome-t1")).not.toBeNull();
+  expect(q("pm-state-t1").value).toBe("open");
 });

@@ -18,7 +18,7 @@ as a promoter who has to agree. The page is not on the Role grid, because it is 
 
 1. Someone presses **New meeting**. Every promoter is added as present; the title defaults to
    "Promoters' weekly meeting, 15 Dec 2026".
-2. During the meeting anyone adds and edits points under **Minutes**, **Topics** (Agreed / Still open / Parked),
+2. During the meeting anyone adds and edits points under **Minutes**, **Topics** (Agreed / Still open / Parked, with what came of each),
    **Decisions** and **Action items** (each with an owner, who must be a promoter, and an optional due date).
    Someone who isn't there can be marked away; they are then not waited on.
 3. Each promoter present presses **I agree to these minutes**. The agreement is to the version on their screen.
@@ -31,12 +31,14 @@ as a promoter who has to agree. The page is not on the Role grid, because it is 
    again the same tasks are updated (no duplicates; a task already done is left alone).
 
 The next meeting shows the open action items from earlier agreed meetings, so the group starts with what's pending.
+The owner of an action (or an administrator) can mark it done right on this screen, because a promoter with only
+Partner analytics may not have the Tasks screen.
 A draft can be deleted only while nobody has agreed to it (it stays in the database, marked deleted). Every change is kept in
 the meeting's history (last 200), and starting, locking, reopening and deleting a meeting are in the Audit Trail.
 
 All four see the same screen because each one reads the meeting again every 4 seconds while the page is open
 (paused when the tab is hidden). Each change is one small server update on that point alone, so two people typing at
-once don't overwrite each other's points.
+once don't overwrite each other's points; the attendance list is only written over the version it was read from.
 
 ## API
 
@@ -52,6 +54,7 @@ once don't overwrite each other's points.
 | `POST /promoter-meetings/{id}/agree` | Agree to `{version}`; 409 if the minutes changed since |
 | `POST /promoter-meetings/{id}/withdraw` | Take back my agreement |
 | `POST /promoter-meetings/{id}/reopen` | Unlock agreed minutes, `{reason}` required |
+| `POST /promoter-meetings/{id}/items/{item_id}/done` | Owner or admin marks an agreed action's task done (`{done}`) |
 | `DELETE /promoter-meetings/{id}` | Delete a draft nobody has agreed to |
 
 ## How Salesforce and Dynamics do it

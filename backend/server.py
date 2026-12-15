@@ -30747,6 +30747,7 @@ async def _pm_view(m: dict, user: dict) -> dict:
             t = open_tasks.get(i.get("task_id"))
             if i.get("kind") == "action" and t:
                 earlier.append({"meeting_id": p["id"], "meeting_title": p.get("title", ""), "meeting_date": p.get("date", ""),
+                                "item_id": i.get("id", ""), "owner_id": i.get("owner_id", ""),
                                 "text": i.get("text", ""), "owner": t.get("assigned_to") or i.get("owner", ""),
                                 "due_date": t.get("due_date") or i.get("due_date", ""),
                                 "task_id": t["id"], "task_status": t.get("status", "Pending")})
@@ -30754,9 +30755,13 @@ async def _pm_view(m: dict, user: dict) -> dict:
     return out
 
 
-async def _pm_write(m: dict, user: dict, update: dict, what: str, detail: str = "") -> dict:
+PM_STALE = "Someone else changed this meeting at the same moment. Try again."
+
+
+async def _pm_write(m: dict, user: dict, update: dict, what: str, detail: str = "", stale: str = "") -> dict:
     """One content change on a Draft meeting: applied atomically, `version` + 1, agreements cleared (noted in the
-    history when there were any). 409 when the minutes were agreed and locked meanwhile."""
+    history when there were any). 409 when the minutes were agreed and locked meanwhile, or (`stale` given, with a
+    `version` in `_filter`) when someone else changed the meeting since `m` was read."""
     had = pmeet.signed_ids(m)
     update.setdefault("$set", {}).update({"updated_at": now_iso(), "updated_by": user.get("name", ""), "signoffs": []})
     update["$inc"] = {"version": 1}
@@ -30774,6 +30779,8 @@ async def _pm_write(m: dict, user: dict, update: dict, what: str, detail: str = 
         cur = await _pm_get(m["id"], user)
         if cur.get("status") == pmeet.AGREED:
             raise HTTPException(status_code=409, detail="These minutes were agreed and locked. Reopen them to change anything.")
+        if stale:
+            raise HTTPException(status_code=409, detail=stale)
         raise HTTPException(status_code=404, detail="That item wasn't found")
     return await _pm_view(await _pm_get(m["id"], user), user)
 
@@ -30836,7 +30843,7 @@ async def promoter_meeting_update(meeting_id: str, body: dict, user: dict = Depe
     _require_promoter(user)
     m = await _pm_get(meeting_id, user)
     body = body or {}
-    sets, changed = {}, []
+    sets = {}
     try:
         if "title" in body:
             sets["title"] = pmeet.clean_text(body["title"], pmeet.TITLE_MAX) or pmeet.default_title(m.get("date", ""))
@@ -30848,26 +30855,37 @@ async def promoter_meeting_update(meeting_id: str, body: dict, user: dict = Depe
             sets["location"] = pmeet.clean_text(body["location"], 120)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    wanted = None
     if "attendees" in body:
         wanted = {str(a.get("user_id") or ""): bool(a.get("present", True)) for a in body.get("attendees") or []
                   if isinstance(a, dict)}
         people = {p["user_id"]: p for p in await _promoter_people(user)}
-        current = {a["user_id"]: a for a in m.get("attendees") or []}
-        for uid in wanted:
-            if uid not in people and uid not in current:
-                raise HTTPException(status_code=400, detail="Only the promoters can be on this meeting")
-        merged = [{**a, "present": wanted.get(a["user_id"], a.get("present", True))} for a in m.get("attendees") or []]
-        merged += [{"user_id": uid, "name": people[uid]["name"], "present": wanted[uid]}
-                   for uid in wanted if uid in people and uid not in current]
-        if not any(a["present"] for a in merged):
-            raise HTTPException(status_code=400, detail="At least one promoter has to be present")
-        sets["attendees"] = merged
-    for k, v in sets.items():
-        if m.get(k) != v:
-            changed.append(k)
-    if not changed:
-        return await _pm_view(m, user)
-    return await _pm_write(m, user, {"$set": {k: sets[k] for k in changed}}, "details changed", ", ".join(changed))
+    # The roster is rewritten whole, so it is written only over the version it was worked out from: two promoters
+    # marking different people away at once both land (the second is worked out again on the first one's result).
+    for attempt in range(3):
+        if wanted is not None:
+            current = {a["user_id"]: a for a in m.get("attendees") or []}
+            for uid in wanted:
+                if uid not in people and uid not in current:
+                    raise HTTPException(status_code=400, detail="Only the promoters can be on this meeting")
+            merged = [{**a, "present": wanted.get(a["user_id"], a.get("present", True))} for a in m.get("attendees") or []]
+            merged += [{"user_id": uid, "name": people[uid]["name"], "present": wanted[uid]}
+                       for uid in wanted if uid in people and uid not in current]
+            if not any(a["present"] for a in merged):
+                raise HTTPException(status_code=400, detail="At least one promoter has to be present")
+            sets["attendees"] = merged
+        changed = [k for k, v in sets.items() if m.get(k) != v]
+        if not changed:
+            return await _pm_view(m, user)
+        update = {"$set": {k: sets[k] for k in changed}}
+        if "attendees" in changed:
+            update["_filter"] = {"version": m.get("version")}
+        try:
+            return await _pm_write(m, user, update, "details changed", ", ".join(changed), stale=PM_STALE)
+        except HTTPException as e:
+            if e.detail != PM_STALE or attempt == 2:
+                raise
+            m = await _pm_get(meeting_id, user)
 
 
 @api.post("/promoter-meetings/{meeting_id}/items")
@@ -31022,6 +31040,35 @@ async def promoter_meeting_reopen(meeting_id: str, body: dict, user: dict = Depe
          "$inc": {"version": 1},
          "$push": {"history": {"$each": [_pm_event(user, "reopened", reason)], "$slice": -pmeet.HISTORY_KEEP}}})
     await _audit("promoter_meeting_reopened", user, f"{m.get('title', '')}: {reason}")
+    return await _pm_view(await _pm_get(meeting_id, user), user)
+
+
+@api.post("/promoter-meetings/{meeting_id}/items/{item_id}/done")
+async def promoter_meeting_action_done(meeting_id: str, item_id: str, body: dict = None,
+                                       user: dict = Depends(get_current_user)):
+    """Mark the task of an agreed action item done (`done`: true) or not done (false), from the meeting screen. A
+    promoter may not have the Tasks screen (Partner analytics alone doesn't grant it), so the owner closes their own
+    action here; an administrator can close anyone's. The minutes themselves don't change."""
+    _require_promoter(user)
+    m = await _pm_get(meeting_id, user)
+    item = next((i for i in m.get("items") or [] if i.get("id") == item_id and i.get("kind") == "action"), None)
+    if not item:
+        raise HTTPException(status_code=404, detail="That action item wasn't found")
+    if m.get("status") != pmeet.AGREED or not item.get("task_id"):
+        raise HTTPException(status_code=409, detail="An action item becomes a task once everyone has agreed the minutes")
+    if user.get("role") != "admin" and item.get("owner_id") != user.get("id"):
+        raise HTTPException(status_code=403, detail="Only the person who owns this action (or an administrator) can close it")
+    done = bool((body or {}).get("done", True))
+    sets = {"done": done, "status": "Completed" if done else "Pending", "updated_at": now_iso(),
+            "completed_at": now_iso() if done else None}
+    r = await db.tasks.update_one(tenancy.scope({"id": item["task_id"]}, "tasks", user), {"$set": sets})
+    if not r.matched_count:
+        raise HTTPException(status_code=404, detail="That action's task wasn't found")
+    await db.promoter_meetings.update_one(
+        tenancy.scope({"id": m["id"]}, "promoter_meetings", user),
+        {"$push": {"history": {"$each": [_pm_event(user, "action done" if done else "action reopened",
+                                                   item.get("text", "")[:120])],
+                               "$slice": -pmeet.HISTORY_KEEP}}})
     return await _pm_view(await _pm_get(meeting_id, user), user)
 
 
