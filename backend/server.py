@@ -4312,6 +4312,20 @@ async def inventory_next_sku(division: str = "", user: dict = Depends(get_curren
     return {"sku": lc.next_sku(prefix, taken, after=int(row.get("seq") or 0)), "prefix": prefix}
 
 
+def _refuse_vendor_removal(doc: dict, existing: dict | None) -> None:
+    """A new item can be saved with no vendor (quick add), but an item whose vendor is set keeps one:
+    it can be changed to another vendor, not cleared. Old items with no vendor_id are left as they were."""
+    if not existing:
+        return
+    if "vendor_id" in doc:
+        removed = bool(existing.get("vendor_id")) and not doc.get("vendor_id")
+    else:
+        removed = ("vendor_code" in doc and bool(str(existing.get("vendor_code") or "").strip())
+                   and not str(doc.get("vendor_code") or "").strip())
+    if removed:
+        raise HTTPException(status_code=400, detail="This item's vendor can be changed but not removed.")
+
+
 async def normalize_inventory(doc: dict, existing: dict | None, user: dict) -> None:
     """Server-side guard for every inventory write (create AND update).
 
@@ -4326,7 +4340,10 @@ async def normalize_inventory(doc: dict, existing: dict | None, user: dict) -> N
     * margin is never taken from the client — it is recomputed from cost and
       MRP here, so it can't drift from the figures it is derived from.
     * quantities, prices and dimensions are range-checked, status is checked
-      against the known list and SKU is unique within the tenant."""
+      against the known list and SKU is unique within the tenant.
+    * a new item may have no vendor yet ("Vendor missing"); a vendor that is
+      set can be changed but not removed."""
+    _refuse_vendor_removal(doc, existing)
     if "price_tiers" in doc:
         doc["price_tiers"] = lc.clean_price_tiers(doc.get("price_tiers"))
     await _normalize_inventory_picture(doc, existing)
