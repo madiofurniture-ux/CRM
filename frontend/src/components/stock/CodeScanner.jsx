@@ -18,10 +18,14 @@ export default function CodeScanner({ onCode, onClose, title = "Scan a price tag
     let stream; let stop = false; let timer;
     (async () => {
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
-        if (stop) return;
+        const got = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+        // Closed while the camera permission was being asked: the clean-up below already ran without a stream, so
+        // turn this one off here or the camera stays on after the overlay has gone.
+        if (stop) { got.getTracks().forEach((t) => t.stop()); return; }
+        stream = got;
         video.current.srcObject = stream;
         await video.current.play();
+        if (stop) return;
         const det = new window.BarcodeDetector();
         const tick = async () => {
           if (stop) return;
@@ -32,7 +36,7 @@ export default function CodeScanner({ onCode, onClose, title = "Scan a price tag
           timer = setTimeout(tick, 250);
         };
         tick();
-      } catch { setErr("The camera isn't available. Allow camera access, or search by code instead."); }
+      } catch { if (!stop) setErr("The camera isn't available. Allow camera access, or search by code instead."); }
     })();
     return () => { stop = true; clearTimeout(timer); stream?.getTracks().forEach((t) => t.stop()); };
   }, []);
