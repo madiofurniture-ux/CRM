@@ -40,6 +40,8 @@ function Probe() {
     leaveView: canAccess("leave"),
     payrollView: canAccess("payroll"), // still toggle-gated: IS in ALL_MODULE_IDS
     vendorOrdersEdit: canDo("vendor-orders", "edit"),
+    documentsView: canAccess("documents"),        // Catalogues and brochure rebranding (App.js, nav.js)
+    documentsCreate: canDo("documents", "create"),
   };
   return null;
 }
@@ -137,4 +139,35 @@ test("Vendor Orders is off when the company switched its page off", async () => 
   mockTenantResponse = { enabled_modules: ["dashboard"] };
   await mount();
   expect(seen.vendorOrdersEdit).toBe(false);
+});
+
+test("Catalogues and rebranding open with the Documents & Catalogues grant alone, no Quotations needed", async () => {
+  mockTenantResponse = { enabled_modules: ["dashboard", "quotes"] };   // the server never lists "documents"
+  mockMeResponse = { id: "u1", role: "user", role_id: "role-it", must_set_password: false };
+  mockRolesResponse = [{ id: "role-it", name: "IT", permissions: [
+    { module: "documents", view: true, create: true, edit: false, delete: false, approve: false, export: false },
+  ] }];
+  await mount();
+  expect(seen.documentsView).toBe(true);
+  expect(seen.documentsCreate).toBe(true);
+});
+
+test("Catalogues follow the company's Quotations switch, and stay shut without the documents grant", async () => {
+  mockTenantResponse = { enabled_modules: ["dashboard"] };              // Quotations switched off company-wide
+  mockMeResponse = { id: "u1", role: "user", role_id: "role-it", must_set_password: false };
+  mockRolesResponse = [{ id: "role-it", name: "IT", permissions: [
+    { module: "documents", view: true, create: true, edit: false, delete: false, approve: false, export: false },
+  ] }];
+  await mount();
+  expect(seen.documentsView).toBe(false);
+});
+
+test("a Role with Quotations but no documents grant no longer sees Catalogues (the server refuses its lists)", async () => {
+  mockTenantResponse = { enabled_modules: ["dashboard", "quotes"] };
+  mockMeResponse = { id: "u1", role: "user", role_id: "role-q", must_set_password: false };
+  mockRolesResponse = [{ id: "role-q", name: "Q", permissions: [
+    { module: "quotes", view: true, create: true, edit: true, delete: false, approve: false, export: false },
+  ] }];
+  await mount();
+  expect(seen.documentsView).toBe(false);
 });

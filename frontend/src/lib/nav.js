@@ -44,7 +44,7 @@ export const NAV = [
   { app: "sell", id: "quote-builder", to: "/quotes/builder", label: "Quote Builder", icon: LayoutTemplate },
   { app: "sell", id: "store-walk", perm: "quotes", to: "/quotes/walk", label: "Store Walk Quote", icon: Footprints },
   { app: "sell", id: "quote-followups", to: "/quotes/followups", label: "Quote Follow-ups", icon: PhoneCall },
-  { app: "sell", id: "catalogues", perm: "quotes", to: "/catalogues", label: "Catalogues", icon: BookOpen },
+  { app: "sell", id: "catalogues", perm: "documents", to: "/catalogues", label: "Catalogues", icon: BookOpen },
   // The showroom's catalogue: whoever quotes, or meets visitors and leads (reception, sales).
   { app: "sell", id: "architect-studio", perm: ["quotes", "visitors", "leads"], to: "/architect-studio", label: "Architect Studio", icon: Palette },
   { app: "sell", id: "virtual-catalogue", perm: ["quotes", "visitors", "leads"], to: "/virtual-catalogue", label: "Virtual Catalogue", icon: Images },

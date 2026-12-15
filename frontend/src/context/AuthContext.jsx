@@ -24,7 +24,9 @@ const HR_ROLE_BYPASS_MODULES = ["payroll", "leave"];
 const TENANT_TOGGLE_EXEMPT_MODULES = ["leave", "hr-attendance"];
 // Role modules that are not page ids follow the company switch of the page that shows them: Vendor Orders
 // is switched on or off with the "manufacturer-orders" page (server.ALL_MODULE_IDS never lists "vendor-orders").
-const TENANT_TOGGLE_OF = { "vendor-orders": "manufacturer-orders" };
+// Catalogues (and brochure rebranding) are opened by the "Documents & Catalogues" grant, the one the server checks, and
+// stay switched on or off with Quotations, the company switch they always followed.
+const TENANT_TOGGLE_OF = { "vendor-orders": "manufacturer-orders", documents: "quotes" };
 
 // Pages whose data comes from another module's routes (server.py checks that module): a Role must grant view on it
 // as well, or the menu would offer a page whose every request is refused (the accounts login opened Stock Ledger,
