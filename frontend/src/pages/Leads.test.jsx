@@ -67,9 +67,13 @@ test("Source Architect + the architect fills the Reference", async () => {
   await mount();
   await pickOption("lf-source", "Architect");
   await pickOption("lf-architect", "Ar. Kiran");
+  // The architect is asked once: the Reference box folds to one line saying it is the architect above.
+  expect($("[data-testid=lf-reference]")).toBeNull();
+  expect($("[data-testid=lf-reference-architect]")).not.toBeNull();
+  // "Someone else referred them" opens it, already holding the architect.
+  await act(async () => { $("[data-testid=lf-reference-other]").click(); });
   expect($("[data-testid=lf-reference]").value).toBe("Kiran");
   expect($("[data-testid=lf-reference-linked]").textContent).toBe("Architect");
-  expect($("[data-testid=lf-reference-architect]")).not.toBeNull();
 });
 
 test("an architect picked as the Reference fills Source and the Architect box", async () => {
@@ -85,4 +89,50 @@ test("an architect picked as the Reference fills Source and the Architect box", 
   } finally { jest.useRealTimers(); }
   expect($("[data-testid=lf-source]").textContent).toContain("Architect");
   expect($("[data-testid=lf-architect]").textContent).toContain("Ar. Kiran");
+});
+
+test("New Lead starts with the phone: no separate customer search box, rarely used fields folded away", async () => {
+  await mount();
+  expect(document.body.textContent).not.toContain("Search Existing Customer");
+  expect($("[data-testid=lf-phone]")).not.toBeNull();
+  expect($("[data-testid=lf-find-by-name]")).not.toBeNull();
+  const more = $("[data-testid=lf-more]");
+  expect(more.open).toBe(false);
+  for (const id of ["lf-whatsapp", "lf-email", "lf-address", "lf-map-link", "lf-date", "lf-attended-by", "lf-next-action"]) {
+    expect(more.querySelector(`[data-testid=${id}]`)).not.toBeNull();
+  }
+  // One staff box up front: the Owner.
+  expect(document.body.textContent).not.toContain("Assigned to (Staff)");
+  expect($("[data-testid=lf-assigned]")).not.toBeNull();
+});
+
+test("a number already on a customer offers that customer", async () => {
+  jest.useFakeTimers();
+  api.get.mockImplementation((url) => {
+    if (url.startsWith("/customers/search")) return Promise.resolve({ data: [{ id: "c1", name: "Ravi Kumar", phone: "9876543210", recent: {} }] });
+    return Promise.resolve({ data: DATA[url.split("?")[0]] ?? [] });
+  });
+  try {
+    await mount();
+    const input = $("[data-testid=lf-phone]");
+    const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    await act(async () => { set.call(input, "9876543210"); input.dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => { jest.advanceTimersByTime(400); });
+    await act(async () => {});
+  } finally { jest.useRealTimers(); }
+  expect($("[data-testid=lf-phone-owner]").textContent).toContain("Ravi Kumar");
+  await act(async () => { $("[data-testid=lf-phone-owner-use]").click(); });
+  expect($("[data-testid=lf-first-name]").value).toBe("Ravi");
+  expect($("[data-testid=lf-linked-customer]")).not.toBeNull();
+});
+
+test("Attended by keeps saving the person's user id, which the lists show by name", async () => {
+  const prev = DATA["/users/directory"];
+  DATA["/users/directory"] = [{ id: "u7", name: "Mitwa" }];
+  try {
+    await mount();
+    const opts = [...$("[data-testid=lf-attended-by]").querySelectorAll("option")];
+    expect(opts.find((o) => o.textContent === "Mitwa").value).toBe("u7");
+    expect(opts[0].value).toBe("");
+  } finally { DATA["/users/directory"] = prev; }
 });

@@ -7,7 +7,7 @@ import TeamCredit from "@/components/TeamCredit";
 import RemarksEditor, { toRemarksArray } from "@/components/RemarksEditor";
 import api, { formatApiError } from "@/lib/api";
 import useWorkflow, { stageErrorMessage } from "@/hooks/useWorkflow";
-import { fmtDate, inrFull, isoDateIST, todayIST } from "@/lib/format";
+import { fmtDate, isoDateIST, todayIST } from "@/lib/format";
 import { toneOf } from "@/lib/statusColors";
 import { validatePhoneForCountry, displayPhone, phoneMatches, splitPhone } from "@/lib/phone";
 import PhoneField from "@/components/PhoneField";
@@ -32,7 +32,6 @@ const COLUMNS = [
   { key: "attend_person", label: "Attended by", type: "select" },
   { key: "division", label: "Division", type: "select", get: (r) => divisionsOf(r) },
   { key: "stage", label: "Stage", type: "select", get: (r) => r.stage || "New" },
-  { key: "ticket_value", label: "Value", type: "number" },
 ];
 import { Trash2, X, Phone, Pencil, Sparkles, CheckCircle2, Sofa, FileText, ChevronDown } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -44,7 +43,6 @@ import { keepVisible } from "@/lib/bulk";
 
 // Fallback only: the live list is the tenant's visitor workflow (Admin → Workflows).
 const DEFAULT_STAGES = ["New", "Qualified", "Quoted", "Negotiation", "Won", "Lost", "Delivered"];
-const CUSTOMER_TYPES = ["Male", "Female", "Company"];
 const LBL = "text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1";
 const ARCHITECT_SOURCE = "Architect";
 // The list's views. Keys stay as they were (saved filters and test ids); labels say what each one means.
@@ -63,7 +61,7 @@ const telHref = (phone, code) => {
 };
 
 // Heading clicks (useTableSort): dates, numbers and amounts start newest / biggest first.
-const VISITORS_SORT = { date: { first: "desc" }, ticket_value: { first: "desc" } };
+const VISITORS_SORT = { date: { first: "desc" } };
 
 export default function Visitors() {
   const vw = useWorkflow("visitor", DEFAULT_STAGES);
@@ -102,7 +100,7 @@ export default function Visitors() {
   const canBulk = canDo("visitors", "edit");
   const [selected, setSelected] = useState(() => new Set());   // ticked walk-ins, for the bulk bar
   const empty = {
-    date: todayIST(), name: "", first_name: "", surname: "", customer_type: "Male", location: "",
+    date: todayIST(), name: "", first_name: "", surname: "", customer_type: "", location: "",
     source: "Walk-in", reference: "", reference_id: "", phone: "", phone_country_code: "+91", requirement: "",
     attend_person: "", attend_person_id: "", remarks: [], status: "New", stage: "New", ticket_value: 0,
     customer_id: "", divisions: [], visit_kind: "", architect_came: false,
@@ -292,7 +290,7 @@ export default function Visitors() {
     setEditing(v);
     const legacy = splitLegacyName(v.name);
     setForm({
-      ...empty, ...v, customer_type: v.customer_type || "Male",
+      ...empty, ...v, customer_type: v.customer_type || "",
       first_name: v.first_name || legacy.first_name, surname: v.surname || legacy.surname,
       divisions: divisionsOf(v), visit_type: visitTypeOf(v), date: isoDay(v.date),
     });
@@ -312,7 +310,7 @@ export default function Visitors() {
       setCreateNewCustomer(false);
       setForm((f) => (toArch
         ? { ...f, visit_type: t, visit_kind: "architect", architect_came: false, referrer_customer_id: "", customer_id: "", customer_type: "", first_name: "", surname: "", phone: "", location: "" }
-        : { ...f, visit_type: t, visit_kind: "", customer_type: "Male", name: "", first_name: "", surname: "", phone: "", reference: "", reference_id: "",
+        : { ...f, visit_type: t, visit_kind: "", customer_type: "", name: "", first_name: "", surname: "", phone: "", reference: "", reference_id: "",
             architect_came: t === "with_architect", source: f.source === ARCHITECT_SOURCE ? "Walk-in" : f.source }));
       return;
     }
@@ -469,7 +467,6 @@ export default function Visitors() {
                   <th className="text-left font-semibold px-4 py-2.5">Requirement</th>
                   <th className="text-left font-semibold px-4 py-2.5">Attended by</th>
                   <SortTh sorter={sorter} k="stage" className="text-left font-semibold px-4 py-2.5">Stage</SortTh>
-                  <SortTh sorter={sorter} k="ticket_value" right className="text-right font-semibold px-4 py-2.5">Value</SortTh>
                   <th className="text-left font-semibold px-4 py-2.5">Lead &amp; quotations</th>
                   <th className="w-28"></th>
                 </tr>
@@ -528,12 +525,16 @@ export default function Visitors() {
                     <td className="px-4 py-3 text-[var(--ink-2)] max-w-[200px] truncate">{v.requirement}</td>
                     <td className="px-4 py-3 text-[var(--ink-2)]">{v.attend_person}</td>
                     <td className="px-4 py-3">
+                      {isConverted(v) ? (
+                        <span className="text-xs text-[var(--ink-3)]" title="This walk-in's stage is now its lead's stage"
+                              data-testid={`visitor-stage-on-lead-${v.id}`}>On the lead</span>
+                      ) : (
                       <select value={v.stage || "New"} onChange={(e) => updateStage(v, e.target.value)} className={`tone-pill tone-pill--${toneOf(v.stage || "New", vw.stageOf(v.stage || "New"))} !rounded-md border border-transparent !py-1 cursor-pointer`} title={!isKnownStage(v.stage) ? "Legacy/imported value — pick a stage to normalize it" : undefined}>
                         {v.stage && !isKnownStage(v.stage) && <option value={v.stage}>{v.stage} (unrecognized)</option>}
                         {STAGES.map((s) => <option key={s}>{s}</option>)}
                       </select>
+                      )}
                     </td>
-                    <td className="px-4 py-3 text-right font-mono">{inrFull(v.ticket_value)}</td>
                     <td className="px-4 py-3" data-testid={`visitor-lineage-${v.id}`}>
                       {isArchVisit(v) ? <span className="text-xs text-[var(--ink-3)]">Architect visit</span>
                         : isConverted(v) ? (() => {
@@ -583,7 +584,7 @@ export default function Visitors() {
                   </tr>
                 ))}
                 {filtered.length === 0 && (
-                  <tr><td colSpan={canBulk ? 10 : 9} className="text-center py-10 text-[var(--ink-3)]">
+                  <tr><td colSpan={canBulk ? 9 : 8} className="text-center py-10 text-[var(--ink-3)]">
                     No visitors
                     <EmptyTip tour="walkin">When a customer walks in, tap “Log Visitor” and type their phone number first.</EmptyTip>
                   </td></tr>
@@ -712,17 +713,13 @@ export default function Visitors() {
                 )}
               </div>
 
-              {/* 3. Name and area. */}
-              <div className="sm:col-span-2">
-                <div className="flex gap-1.5" role="radiogroup" aria-label="Customer type">
-                  {CUSTOMER_TYPES.map((t) => (
-                    <button key={t} type="button" role="radio" aria-checked={form.customer_type === t}
-                            onClick={() => setForm({ ...form, customer_type: t })}
-                            className={`px-3 py-1 rounded-full border text-xs font-medium transition ${form.customer_type === t ? "bg-[var(--brand)] text-white border-[var(--brand)]" : "border-[var(--border)] bg-white text-[var(--ink-2)] hover:bg-[var(--surface-2)]"}`}
-                            data-testid={`vf-ctype-${t.toLowerCase()}`}>{t}</button>
-                  ))}
-                </div>
-              </div>
+              {/* 3. Name and area. An older walk-in's Male / Female stays as saved; only "company or person" is asked. */}
+              <label className="sm:col-span-2 inline-flex items-center gap-2 text-sm text-[var(--ink-2)] cursor-pointer">
+                <input type="checkbox" checked={isCompany} data-testid="vf-company"
+                       onChange={(e) => setForm({ ...form, customer_type: e.target.checked ? "Company"
+                         : (["Male", "Female"].includes(editing?.customer_type) ? editing.customer_type : "") })} />
+                This is a company
+              </label>
               {isCompany ? (
                 <Fld l="Company name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="vf-name" cls="sm:col-span-2" />
               ) : (
@@ -813,10 +810,11 @@ export default function Visitors() {
                             onChange={(team_credit) => setForm((f) => ({ ...f, team_credit }))} testId="vf-team" />
               </div>
 
-              {/* 5. Rarely changed on the shop floor: folded away, open when editing. Source follows the visitor type. */}
+              {/* 5. Rarely changed on the shop floor: folded away, open when editing. Source follows the visitor type. Stage is not
+                  asked here: a new walk-in starts New, the list's Stage pill moves it, and once it has a lead the lead's stage counts. */}
               <details className="sm:col-span-2 group rounded-lg border border-[var(--border)]" open={Boolean(editing) || undefined} data-testid="vf-more">
                 <summary className="cursor-pointer select-none px-3 py-2.5 text-sm font-medium text-[var(--ink-2)] flex items-center justify-between">
-                  <span>More details <span className="font-normal text-[var(--ink-3)]">· {[!archVisit && (form.source || "Walk-in"), form.stage || "New",
+                  <span>More details <span className="font-normal text-[var(--ink-3)]">· {[!archVisit && (form.source || "Walk-in"),
                     toRemarksArray(form.remarks).length ? `${toRemarksArray(form.remarks).length} remark${toRemarksArray(form.remarks).length > 1 ? "s" : ""}` : ""].filter(Boolean).join(" · ")}</span></span>
                   <ChevronDown size={14} className="transition group-open:rotate-180 text-[var(--ink-3)]" />
                 </summary>
@@ -836,12 +834,6 @@ export default function Visitors() {
                     />
                   </div>
                   )}
-                  <div>
-                    <label className={LBL}>Stage</label>
-                    <select value={form.stage} onChange={(e) => setForm({ ...form, stage: e.target.value, status: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" data-testid="vf-stage">
-                      {STAGES.map((s) => <option key={s}>{s}</option>)}
-                    </select>
-                  </div>
                   <div className="sm:col-span-2">
                     <label className={LBL}>Remarks</label>
                     <RemarksEditor remarks={form.remarks} onChange={(remarks) => setForm({ ...form, remarks })} testPrefix="vf-remark" />

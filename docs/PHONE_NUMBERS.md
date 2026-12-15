@@ -63,7 +63,7 @@ Used by the header search, Contacts list (`phone_key` and `phone`), the Referenc
 screen's own search box (Architects now searches phone, Quotes, Sales, Invoices, Projects, Calls, Service, Delivery
 Challans, Going cold, Vendors, WhatsApp lead link, `SearchSelect` pickers).
 
-`GET /customers/search` (Search Existing Customer on Log Visitor / New Lead, the quotation customer picker) also finds
+`GET /customers/search` (the phone check and "Find them by name" on Log Visitor / New Lead, the quotation customer picker) also finds
 a customer through the records that carry the number and point at them (contact card, lead, walk-in, quotation:
 `matched_by`), and with `people=1` lists someone on a lead / walk-in / contact / quotation with no customer card yet
 (`kind`, `id` ""; picking fills name and number, the save links or makes the customer), only from lists the Role may
