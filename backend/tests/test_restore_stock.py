@@ -96,3 +96,14 @@ def test_a_load_that_would_shrink_the_stock_is_refused_unless_asked(db, monkeypa
     assert run(db.inventory.count_documents({})) == 32                           # nothing archived or cleared
     check = run(server._go_live_stock_check({"records": {"inventory": []}}, A))
     assert check == {"current": 32, "incoming": 0, "shrinks": True}
+
+
+def test_two_archived_items_on_one_code_come_back_with_two_codes(db):
+    """Stock codes are unique per company (docs/INVENTORY_REVAMP_PLAN.md step 4), so a second archived item carrying
+    the same code is put back under the next free one instead of failing the whole restore."""
+    run(db.data_reset_archive.insert_one({"reset_id": "R1", "tenant_id": T, "collection": "inventory",
+                                          "doc": item("i5", "MF-0004", "Lounge Chair Twin")}))
+    run(restore("R1", {"confirm": "restore stock"}, user=A))
+    inv = {i["name"]: i["sku"] for i in run(db.inventory.find({}, {"_id": 0}).to_list(50))}
+    assert {inv["Lounge Chair"], inv["Lounge Chair Twin"]} & {"MF-0004"} == {"MF-0004"}   # one keeps the code
+    assert len(set(inv.values())) == len(inv)
