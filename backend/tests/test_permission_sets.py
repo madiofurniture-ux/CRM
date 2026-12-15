@@ -70,8 +70,9 @@ def test_a_permission_set_is_never_anyones_role():
 
 def test_special_access_keeps_what_accounts_had_and_adds_from_roles_and_sets():
     assert perm.special_access({"role": "admin"}) == frozenset(perm.SPECIAL_ACCESS)
-    assert perm.special_access({"role": "accountant"}) == frozenset(perm.SPECIAL_ACCESS) - {"convert_quotes", "amend_sales", "view_company_analytics"}
-    assert perm.special_access({"role": "user", "can_view_cost": True}) == {"view_cost"}
+    assert perm.special_access({"role": "accountant"}) == (frozenset(perm.SPECIAL_ACCESS) - perm.GUARDED_SPECIAL
+                                                           - {"convert_quotes", "amend_sales", "view_company_analytics"})
+    assert perm.special_access({"role": "user", "can_view_cost": True}) == frozenset()     # the old tick grants nothing
     assert perm.special_access({"role": "user"}) == frozenset()
     u = {"role": "user", "role_id": "r1", "permission_set_ids": ["p1"]}
     assert perm.special_access(u, [ROLE, SET_STOCK]) == {"view_cost"}
@@ -90,6 +91,31 @@ def test_the_review_names_sets_and_special_access():
     assert any(o["module"] == "inventory" and o["from_sets"] == ["ZZ Stock viewer"] for o in one["opens"])
     assert any("switched off" in x for x in one["problems"])
     assert any("permission set, not a Role" in x for x in people["u2"]["problems"])
+
+
+def test_landing_prices_and_cash_come_only_from_a_permission_set():
+    role = {**ROLE, "special": ["view_cost", "view_cash", "split_payments", "run_payroll"]}
+    promoters = {**SET_STOCK, "id": "p9", "name": "ZZ Landing prices and cash", "special": sorted(perm.GUARDED_SPECIAL)}
+    in_role = {"role": "user", "role_id": "r1"}
+    assert perm.special_access(in_role, [role]) == {"run_payroll"}            # a Role's guarded ticks count for nothing
+    promoter = {"role": "user", "role_id": "r1", "permission_set_ids": ["p9"]}
+    assert perm.special_access(promoter, [ROLE, promoters]) >= perm.GUARDED_SPECIAL
+    acct = {"role": "accountant", "role_id": "r1", "permission_set_ids": ["p9"]}
+    assert perm.GUARDED_SPECIAL <= perm.special_access(acct, [ROLE, promoters])     # an administrator can give it back
+
+
+def test_the_guarded_report_lists_who_sees_and_what_no_longer_counts():
+    role = {**ROLE, "name": "ZZ Manager", "special": ["view_cost"]}
+    promoters = {**SET_STOCK, "id": "p9", "name": "ZZ Landing prices and cash", "special": sorted(perm.GUARDED_SPECIAL)}
+    users = [{"id": "a", "name": "Boss", "role": "admin"},
+             {"id": "k", "name": "Kiran", "role": "user", "role_id": "r1", "permission_set_ids": ["p9"]},
+             {"id": "m", "name": "Manager", "role": "user", "role_id": "r1", "can_view_cost": True},
+             {"id": "c", "name": "Accounts", "role": "accountant", "role_id": "r1"},
+             {"id": "x", "name": "Gone", "role": "user", "role_id": "r1", "permission_set_ids": ["p9"], "active": False}]
+    out = perm.guarded_report(users, [role, promoters])
+    assert [h["name"] for h in out["holders"]] == ["Boss", "Kiran"]
+    assert out["holders"][1]["via"] == ["ZZ Landing prices and cash"]
+    assert out["stale"] == {"roles": ["ZZ Manager"], "ticks": ["Manager"], "accountants": ["Accounts"]}
 
 
 # ---- through the API ----

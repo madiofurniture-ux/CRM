@@ -44,11 +44,15 @@ export const SPECIAL_ACCESS = [
   { id: "amend_sales", label: "Amend sales orders", hint: "Change a converted order's lines, quantities and prices, with a record of each change (admins always can)" },
   { id: "view_company_analytics", label: "Partner analytics", hint: "Company-wide dashboards with sales and collections, read-only (promoters / partners)" },
   { id: "split_payments", label: "Set payment split", hint: "How a sales order's full value is paid, by bank and in cash (admins always can)" },
+  { id: "view_cash", label: "See cash amounts", hint: "Cash parts of payments, the payment split, cashbook and other privacy-masked figures" },
 ];
+// permissions.py GUARDED_SPECIAL: landing prices and cash only from a permission set given by name, never from a Role,
+// an account type or the person's old "Can see landing price" tick (owner, Dec 16 2026: audits).
+export const GUARDED_SPECIAL = ["view_cost", "view_cash", "split_payments"];
 export const SPECIAL_LABELS = Object.fromEntries(SPECIAL_ACCESS.map((s) => [s.id, s.label]));
 // Account types that carry special access of their own (permissions.py ACCOUNT_TYPE_SPECIAL).
 export const ACCOUNT_TYPE_SPECIAL = {
-  accountant: ["view_cost", "view_supplier_names", "view_project_money", "run_payroll", "manage_attendance", "split_payments"],
+  accountant: ["view_supplier_names", "view_project_money", "run_payroll", "manage_attendance"],
 };
 
 export const isPermissionSet = (r) => r?.kind === "permission_set";
@@ -93,7 +97,8 @@ export function specialAccess(user, roles) {
   if (Array.isArray(user.special_access)) return user.special_access;
   if (user.role === "admin") return SPECIAL_ACCESS.map((s) => s.id);
   const out = new Set(ACCOUNT_TYPE_SPECIAL[user.role] || []);
-  if (user.can_view_cost) out.add("view_cost");
-  for (const g of grantsFor(user, roles)) (g.special || []).forEach((k) => out.add(k));
+  for (const g of grantsFor(user, roles)) {
+    (g.special || []).forEach((k) => { if (isPermissionSet(g) || !GUARDED_SPECIAL.includes(k)) out.add(k); });
+  }
   return [...out];
 }

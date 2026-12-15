@@ -5,6 +5,7 @@ import api, { formatApiError } from "@/lib/api";
 import { MODULE_LABELS, SPECIAL_LABELS, SCOPE_LABELS } from "@/lib/access";
 import ScreensMove from "@/components/ScreensMove";
 import WhoCanOpen from "@/components/WhoCanOpen";
+import GuardedAccess from "@/components/GuardedAccess";
 
 /**
  * Roles & Permissions → People and access (administrators). Who holds the selected Role, give it to more people,
@@ -110,6 +111,7 @@ export default function AccessPanel({ roleId, roleName, isSet = false, version =
         </section>
       )}
 
+      <GuardedAccess version={version} />
       <WhoCanOpen version={version * 1000 + moves} />
       <ScreensMove version={version} onChanged={async () => { setMoves((m) => m + 1); await load(); onChanged?.(); }} />
 

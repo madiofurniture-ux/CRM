@@ -155,9 +155,6 @@ export default function RoleManager() {
                   {u.active === false && (
                     <span className="text-[10px] uppercase tracking-wider font-bold text-[var(--danger)]">Inactive</span>
                   )}
-                  {u.can_view_cost && u.role !== "admin" && u.role !== "accountant" && (
-                    <span className="text-[10px] uppercase tracking-wider font-bold text-[var(--moss)]">Landing price</span>
-                  )}
                   {u.has_password === false && u.active !== false && (
                     <span className="text-[10px] uppercase tracking-wider font-bold text-[var(--warn)]" title="Still on a PIN: they choose a password at their next sign-in" data-testid={`pin-only-${u.id}`}>PIN only</span>
                   )}
@@ -324,11 +321,13 @@ export default function RoleManager() {
                   </span>
                 </label>
               )}
-              {form.role !== "admin" && form.role !== "accountant" && (
+              {/* The old per-person tick no longer grants anything (permissions.py GUARDED_SPECIAL). Shown only while
+                  still on, so an administrator can clear it. */}
+              {form.role !== "admin" && !!form.can_view_cost && (
                 <label className="flex items-start gap-2 text-sm col-span-2">
                   <input type="checkbox" checked={!!form.can_view_cost} onChange={(e) => setForm({ ...form, can_view_cost: e.target.checked })} className="accent-[var(--brand)] mt-0.5" data-testid="user-can-view-cost" />
-                  <span>Can see landing price (this person only)
-                    <span className="block text-xs text-[var(--ink-3)]">Landing (cost) price and margin on stock and quotations. Admins and Accountants always see it. For several people, tick "See landing prices" on their Role or a permission set instead.</span>
+                  <span>Old "Can see landing price" tick
+                    <span className="block text-xs text-[var(--ink-3)]">This no longer shows landing prices. Only administrators and people given the "Landing prices and cash" permission set see them. Untick to tidy up.</span>
                   </span>
                 </label>
               )}

@@ -138,3 +138,12 @@ def summary(sale: dict, payments: list) -> dict:
         "warnings": warnings,
         "cash_limit": CASH_LIMIT,
     }
+
+
+def without_cash(view: dict) -> dict:
+    """The card for someone without view_cash: no split, no bank / cash legs, no cash warnings and no received total
+    (bank received and the total together would give the cash part away). The frontend card shows nothing without
+    legs. The order's own value, balance and status stay, as they show on the order anyway."""
+    return {"value": view.get("value"), "tax_total": view.get("tax_total"), "balance": view.get("balance"),
+            "status": view.get("status"), "plan": None, "legs": None, "warnings": [], "cash_hidden": True,
+            "can_edit": False}

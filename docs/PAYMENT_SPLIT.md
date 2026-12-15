@@ -24,8 +24,8 @@ figures on the order, and each receipt keeps its own mode and reference.
 - **Sales order page → Payment split** (side panel): planned bank and cash parts, with received and due on each. Without
   a split it still shows the receipts so far by mode.
 - **Set split / Change split / Remove**: only for people with special access `split_payments` ("Set payment split").
-  Administrators have it; the accountant account type has it too (the owner's request). Anyone who can open the order
-  sees the card. Typing the bank part fills the cash part with the rest of the order value.
+  Seeing the card needs `view_cash`. Since Dec 16 2026 both come only from an administrator account or a permission set
+  (docs/ROLE_ACCESS.md "Landing prices and cash"); the accountant account type no longer carries them. Typing the bank part fills the cash part with the rest of the order value.
 - **Record payment** takes a UTR / UPI reference or cheque number for a bank receipt (`payments.utr`). "Other" is shown
   as "Other (cash)", which is what this CRM calls cash (Direct Settlement).
 - The UTR / reference shows on the order's payment rows ("Ref ...") for reconciliation.
