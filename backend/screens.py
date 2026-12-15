@@ -61,15 +61,18 @@ def move_plan(users: list, roles: list) -> list:
     """Who would have their "Other pages" ticks moved into a permission set of their own, and what it would hold.
 
     Only people with a Role who are not administrators and have not been moved yet. Nobody's access narrows: the set
-    holds exactly the person screens they open today."""
-    role_ids = {r.get("id") for r in roles if r.get("kind") != SET_KIND}
+    holds the person screens their own ticks open today, less any their Role switches off (a set's tick would win over
+    the Role's Off and reopen it, so those stay out)."""
+    role_map = {r.get("id"): r for r in roles if r.get("kind") != SET_KIND}
     plan = []
     for u in users:
         if u.get("role") == "admin" or not u.get("role_id") or u.get("screens_in_sets"):
             continue
-        if u.get("role_id") not in role_ids:
+        role = role_map.get(u.get("role_id"))
+        if role is None:
             continue
+        off = {k for k, v in (role.get("screens") or {}).items() if v is False}
         plan.append({"id": u.get("id"), "name": u.get("name") or u.get("username") or "",
                      "username": u.get("username") or "", "active": u.get("active", True) is not False,
-                     "set_name": set_name_for(u), "screens": person_screens(u)})
+                     "set_name": set_name_for(u), "screens": [p for p in person_screens(u) if p not in off]})
     return plan

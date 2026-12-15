@@ -72,6 +72,13 @@ def test_the_move_plan_keeps_each_persons_screens():
     assert plan["u2"]["screens"] == list(screens.PERSON)
 
 
+def test_the_move_plan_leaves_out_screens_the_role_switches_off():
+    # A set's tick wins over the Role's Off, so copying a closed screen into the set would reopen it.
+    roles = [{"id": "r1", "name": "R", "screens": {"pnl": False, "alerts": True}}]
+    plan = screens.move_plan([{"id": "u1", "name": "ZZ One", "role_id": "r1", "pages": ["pnl", "alerts", "dashboard"]}], roles)
+    assert plan[0]["screens"] == ["dashboard", "alerts"]
+
+
 @pytest.fixture()
 def api(monkeypatch):
     db = AsyncMongoMockClient()["screens"]

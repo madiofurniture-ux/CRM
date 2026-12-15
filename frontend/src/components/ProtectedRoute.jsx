@@ -1,7 +1,7 @@
 import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
-import { NAV, firstAccessiblePath, landingPagePath } from "@/lib/nav";
-import { RIDING_SCREENS } from "@/lib/screens";
+import { firstAccessiblePath, landingPagePath } from "@/lib/nav";
+import { ridingItemFor } from "@/lib/screenRoutes";
 import ChoosePassword from "@/components/auth/ChoosePassword";
 
 // `landing` marks the routes a signed-in user is sent to by default ("/" and
@@ -11,11 +11,7 @@ import ChoosePassword from "@/components/auth/ChoosePassword";
 // choice if it's still open to them, then falls back to the first page in
 // nav order they can open if Dashboard itself is blocked. Everywhere else,
 // being blocked is the real answer and stays a "No access" screen.
-// The menu screen a route belongs to, when it rides another module's row (Deals rides Quotations): its own page and
-// the pages under it (/product-sets/:id). A Role can hide such a screen (lib/screens.js), so its route closes too.
-const RIDING_ITEMS = NAV.filter((n) => RIDING_SCREENS.includes(n.id) && n.to && n.to !== "/")
-  .sort((a, b) => b.to.length - a.to.length);
-export const ridingItemFor = (path) => RIDING_ITEMS.find((n) => path === n.to || String(path || "").startsWith(`${n.to}/`)) || null;
+export { ridingItemFor };
 
 export default function ProtectedRoute({ children, page, landing }) {
   const { user, loading, canAccess, canOpen, screenHidden } = useAuth();
