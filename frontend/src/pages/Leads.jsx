@@ -22,10 +22,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import useCustomFields from "@/hooks/useCustomFields";
 import api, { formatApiError } from "@/lib/api";
 import { fmtDate, inr, inrFull, todayIST } from "@/lib/format";
-import { validateIndianPhone, validatePhoneForCountry, COUNTRY_CODES, telHref, displayPhone } from "@/lib/phone";
+import { validateIndianPhone, validatePhoneForCountry, telHref, displayPhone, phoneMatches } from "@/lib/phone";
+import PhoneField from "@/components/PhoneField";
 import { splitLegacyName } from "@/lib/personName";
 import { toast } from "sonner";
-import { Phone, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks, LayoutGrid, List, GripVertical, Mic, FilePlus2 } from "lucide-react";
+import { Phone, X, Trash2, Pencil, MessageSquare, Sparkles, Download, Upload, ListChecks, LayoutGrid, List, GripVertical, Mic, FilePlus2, ChevronDown } from "lucide-react";
 import SortTh from "@/components/SortTh";
 import useTableSort from "@/hooks/useTableSort";
 import WhatsAppButton from "@/components/WhatsAppButton";
@@ -224,59 +225,38 @@ export default function Leads() {
   const phoneCheck = useMemo(() => validatePhoneForCountry(form.phone, form.phone_country_code), [form.phone, form.phone_country_code]);
   const waCheck = useMemo(() => validateIndianPhone(form.whatsapp), [form.whatsapp]);
 
-  // Type-to-search on the form's own Name fields — on top of, not instead
-  // of, the "Search Existing Customer" box above it. Typing a First Name/
-  // Surname searches the same /customers/search the box uses and offers a
-  // one-click pick, same shape as CustomerResolver's own dropdown.
-  const [nameMatches, setNameMatches] = useState([]);
-  const [showNameMatches, setShowNameMatches] = useState(false);
-  const nameTimer = useRef(null);
+  // Finding the customer (docs/UI_BASELINE.md, as on Log Visitor): the mobile number first. A number that already
+  // belongs to a customer, an earlier lead or a walk-in offers that person ("Use this customer"); without the number to
+  // hand, "Find them by name" opens the customer search. One way in, not three (the old top search box, the name-match
+  // popup and the phone-lookup name prompt are gone).
+  const [findByName, setFindByName] = useState(false);
+  const [phoneOwner, setPhoneOwner] = useState(null);
+  const ownerTimer = useRef(null);
   useEffect(() => {
-    if (!show) return;
-    const q = `${form.first_name} ${form.surname}`.trim();
-    clearTimeout(nameTimer.current);
-    if (q.length < 2) { setNameMatches([]); setShowNameMatches(false); return; }
-    nameTimer.current = setTimeout(async () => {
+    setPhoneOwner(null);
+    clearTimeout(ownerTimer.current);
+    if (!show || editing || form.customer_id) return;
+    const digits = String(phoneCheck.normalized || "").replace(/\D/g, "");
+    if (!phoneCheck.valid || digits.length < 10) return;
+    let current = true;              // a reply for a number since changed (or a customer since picked) is dropped
+    ownerTimer.current = setTimeout(async () => {
       try {
-        const { data } = await api.get(`/customers/search?q=${encodeURIComponent(q)}`);
-        setNameMatches(data);
-        setShowNameMatches(data.length > 0);
-      } catch { setNameMatches([]); setShowNameMatches(false); }
+        const { data } = await api.get(`/customers/search?q=${encodeURIComponent(digits)}&include_walkins=true`, { skipCache: true });
+        if (!current) return;
+        const same = (data || []).filter((c) => phoneMatches(c.phone, digits) || phoneMatches(c.alt_phone, digits) || c.matched_by);
+        setPhoneOwner(same.find((c) => c.id) || same[0] || null);
+      } catch { if (current) setPhoneOwner(null); }
     }, 350);
-    return () => clearTimeout(nameTimer.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form.first_name, form.surname, show]);
-
-  const pickNameMatch = (c) => {
-    setForm((f) => fromCustomer(f, c));
-    setShowNameMatches(false);
+    return () => { current = false; clearTimeout(ownerTimer.current); };
+  }, [show, editing, phoneCheck.normalized, phoneCheck.valid, form.customer_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const usePhoneOwner = () => {
+    if (!phoneOwner) return;
+    setForm((f) => fromCustomer(f, phoneOwner));
+    setPhoneOwner(null);
   };
-
-  // Phone-match name-correction prompt: typing in a phone that already
-  // belongs to a saved Lead/Customer under a different name spelling
-  // suggests that name — it never overwrites what the rep typed on its own.
-  const [phoneSuggestion, setPhoneSuggestion] = useState(null);
-  const phoneTimer = useRef(null);
-  useEffect(() => {
-    setPhoneSuggestion(null);
-    if (!show) return;
-    const raw = form.phone.trim();
-    if (!raw || !phoneCheck.valid) return;
-    clearTimeout(phoneTimer.current);
-    phoneTimer.current = setTimeout(async () => {
-      try {
-        const params = new URLSearchParams({ phone: raw, country_code: form.phone_country_code || "+91" });
-        if (editing?.id) params.set("exclude_id", editing.id);
-        const { data } = await api.get(`/leads/phone-lookup?${params.toString()}`);
-        if (data?.found) {
-          const typedName = `${form.first_name} ${form.surname}`.trim();
-          if (data.name && data.name.toLowerCase() !== typedName.toLowerCase()) setPhoneSuggestion(data);
-        }
-      } catch { /* best-effort — never blocks typing */ }
-    }, 400);
-    return () => clearTimeout(phoneTimer.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form.phone, form.phone_country_code, phoneCheck.valid, show, editing]);
+  // 2. The architect once: with Source Architect, the architect picked is the Reference too, so the Reference box
+  // folds to one line unless someone else referred them ("Someone else referred them").
+  const [refOther, setRefOther] = useState(false);
 
   // Old links (/leads?open=<id>) open the lead's own page.
   useEffect(() => {
@@ -466,7 +446,7 @@ export default function Leads() {
     return () => clearInterval(t);
   }, []);
 
-  const openNew = () => { setEditing(null); setForm(empty); setArchDraft(null); setAbandonPrompt(false); setShow(true); };
+  const openNew = () => { setEditing(null); setForm(empty); setArchDraft(null); setAbandonPrompt(false); setFindByName(false); setRefOther(false); setShow(true); };
   const openEdit = (l) => {
     setEditing(l);
     const legacy = splitLegacyName(l.name);
@@ -478,6 +458,8 @@ export default function Leads() {
       custom_fields: l.custom_fields || {}, remarks_history: l.remarks_history || [],
     });
     setArchDraft(null);
+    setFindByName(false);
+    setRefOther(false);
     setShow(true);
   };
 
@@ -584,7 +566,8 @@ export default function Leads() {
     }
     setSaving(true);
     const { reference_from_last, ...rest } = form;   // eslint-disable-line no-unused-vars
-    const payload = { ...rest, phone: phoneCheck.normalized, whatsapp: waCheck.normalized, email: (form.email || "").trim() };
+    const payload = { ...rest, phone: phoneCheck.normalized, whatsapp: waCheck.normalized, email: (form.email || "").trim(),
+                      attended_by: form.attended_by || (editing ? "" : form.assigned_to || "") };
     try {
       if (editing) {
         // Marked Lost here? The server asks why; the question pops up and the save goes again with the reason.
@@ -1080,79 +1063,55 @@ export default function Leads() {
               <h3 className="font-heading font-semibold text-lg">{editing ? "Edit Lead" : "New Lead"}</h3>
               <button onClick={attemptClose} className="p-1.5 rounded-md hover:bg-[var(--color-surface-muted)]"><X size={16} /></button>
             </div>
-            <div className="px-5 pt-4">
-              <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Search Existing Customer</label>
-              <CustomerResolver includeWalkIns onSelect={(c) => setForm((f) => fromCustomer(f, c))} />
-            </div>
             <div className="p-5 grid grid-cols-2 gap-4">
-              <Fld l="Date" t="date" v={form.date} oc={(v) => setForm({ ...form, date: v })} />
-              <div />
-              <div className="relative">
-                <Fld l="First Name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="lf-first-name" />
-              </div>
-              <div className="relative">
-                <Fld l="Surname" v={form.surname} oc={(v) => setForm({ ...form, surname: v })} t2="lf-surname" />
-                {showNameMatches && (
-                  <div className="absolute z-20 mt-1 left-0 right-0 bg-white border border-[var(--color-border)] rounded-lg shadow-lg max-h-56 overflow-y-auto" data-testid="lf-name-matches">
-                    {nameMatches.map((c) => (
-                      <button key={c.id} type="button" onClick={() => pickNameMatch(c)}
-                        className="w-full text-left px-3 py-2 hover:bg-[var(--color-surface-muted)] border-b border-[var(--color-border)] last:border-0"
-                        data-testid={`lf-name-match-${c.id}`}>
-                        <div className="text-sm font-medium">{c.name}</div>
-                        <div className="text-xs font-mono text-[var(--color-text-muted)]">{displayPhone(c.phone, c.phone_country_code)}</div>
-                      </button>
-                    ))}
-                    <button type="button" onClick={() => setShowNameMatches(false)}
-                      className="w-full text-left px-3 py-2 text-xs text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)]">
-                      None of these
+              {/* 1. The mobile number first: a returning customer is found from it. */}
+              <div className="col-span-2">
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1" htmlFor="lf-phone-input">Phone {!form.check_with_manager && "*"}</label>
+                <PhoneField id="lf-phone-input" value={form.phone} code={form.phone_country_code || "+91"} invalid={!phoneCheck.valid} testId="lf-phone"
+                            onChange={(phone) => setForm((f) => ({ ...f, phone }))}
+                            onCodeChange={(c) => setForm((f) => ({ ...f, phone_country_code: c }))} />
+                {!phoneCheck.valid && <div className="text-[11px] text-[var(--color-danger)] mt-1" data-testid="lf-phone-error">{phoneCheck.message}</div>}
+                {phoneOwner && (
+                  <div className="mt-1.5 text-xs bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5" data-testid="lf-phone-owner">
+                    <span>
+                      {phoneOwner.id
+                        ? <>This number belongs to customer <b>{phoneOwner.name}</b>{phoneOwner.code ? ` (${phoneOwner.code})` : ""}.</>
+                        : <>This number is on an earlier {phoneOwner.kind === "lead" ? "lead" : "walk-in"} for <b>{phoneOwner.name}</b>.</>}
+                    </span>{" "}
+                    <button type="button" className="font-semibold text-[var(--color-primary)] underline" onClick={usePhoneOwner} data-testid="lf-phone-owner-use">
+                      Use {phoneOwner.id ? "this customer" : "their details"}
                     </button>
                   </div>
                 )}
-              </div>
-              <div className="col-span-2">
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Phone {!form.check_with_manager && "*"}</label>
-                <div className="flex gap-2">
-                  <select
-                    aria-label="Phone country code"
-                    value={form.phone_country_code || "+91"}
-                    onChange={(e) => setForm({ ...form, phone_country_code: e.target.value })}
-                    className="px-2 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm w-28"
-                    data-testid="lf-phone-cc"
-                  >
-                    {COUNTRY_CODES.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}
-                  </select>
-                  <input
-                    value={form.phone}
-                    onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                    placeholder={form.phone_country_code === "+91" ? "9876543210 or +919876543210" : "Phone number"}
-                    className={`flex-1 px-3 py-2 rounded-lg border bg-[var(--color-surface)] text-sm outline-none ${phoneCheck.valid ? "border-[var(--color-border)] focus:border-[var(--color-primary)]" : "border-[var(--color-danger)] focus:border-[var(--color-danger)]"}`}
-                    data-testid="lf-phone"
-                  />
-                </div>
-                {!phoneCheck.valid && <div className="text-[11px] text-[var(--color-danger)] mt-1" data-testid="lf-phone-error">{phoneCheck.message}</div>}
+                {!editing && !form.customer_id && !findByName && (
+                  <button type="button" onClick={() => setFindByName(true)} data-testid="lf-find-by-name"
+                          className="mt-1.5 block text-xs font-medium text-[var(--color-primary)] hover:underline">
+                    Returning customer without their number? Find them by name
+                  </button>
+                )}
+                {findByName && !form.customer_id && (
+                  <div className="mt-2">
+                    <CustomerResolver includeWalkIns onSelect={(c) => { setForm((f) => fromCustomer(f, c)); setFindByName(false); }}
+                      onCreateNew={(query) => { setForm((f) => ({ ...f, first_name: f.first_name.trim() ? f.first_name : query })); setFindByName(false); }} />
+                  </div>
+                )}
+                {!editing && form.customer_id && (
+                  <div className="mt-1.5 text-xs text-[var(--color-text-muted)]" data-testid="lf-linked-customer">
+                    Linked to customer <b>{form.name || form.first_name}</b>.{" "}
+                    <button type="button" className="font-medium text-[var(--color-primary)] hover:underline" data-testid="lf-unlink-customer"
+                            onClick={() => setForm((f) => ({ ...f, customer_id: "", name: "", first_name: "", surname: "" }))}>Not them</button>
+                  </div>
+                )}
                 <label className="flex items-center gap-2 mt-2 text-xs text-[var(--color-text-muted)]">
                   <input type="checkbox" checked={!!form.check_with_manager}
                     onChange={(e) => setForm({ ...form, check_with_manager: e.target.checked })}
                     data-testid="lf-check-with-manager" />
                   Check with manager (phone not available yet)
                 </label>
-                {phoneSuggestion && (
-                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs bg-amber-50 border border-amber-200 rounded-lg px-3 py-2" data-testid="lf-phone-suggestion">
-                    <span>This phone is already saved as <strong>{phoneSuggestion.name}</strong>. Use that name?</span>
-                    <div className="flex gap-3 shrink-0">
-                      <button type="button" className="font-semibold text-[var(--color-primary)] hover:underline"
-                        onClick={() => { setForm((f) => ({ ...f, ...splitLegacyName(phoneSuggestion.name) })); setPhoneSuggestion(null); }}
-                        data-testid="lf-phone-suggestion-use">
-                        Use this name
-                      </button>
-                      <button type="button" className="text-[var(--color-text-muted)] hover:underline"
-                        onClick={() => setPhoneSuggestion(null)} data-testid="lf-phone-suggestion-dismiss">
-                        Keep mine
-                      </button>
-                    </div>
-                  </div>
-                )}
               </div>
+              <Fld l="First Name *" v={form.first_name} oc={(v) => setForm({ ...form, first_name: v })} t2="lf-first-name" />
+              <Fld l="Surname" v={form.surname} oc={(v) => setForm({ ...form, surname: v })} t2="lf-surname" />
+              <Fld l="Location *" v={form.location || ""} oc={(v) => setForm({ ...form, location: v })} t2="lf-location" cls="col-span-2" />
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Source *</label>
                 {/* Master Data → Lists → Lead sources: type to filter, then pick. */}
@@ -1206,64 +1165,38 @@ export default function Leads() {
                   )}
                 </div>
               )}
-              <div>
-                <label htmlFor="lf-reference" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Reference *</label>
-                <ReferencePicker id="lf-reference" testId="lf-reference"
-                  value={{ reference: form.reference, reference_type: form.reference_type, reference_id: form.reference_id }}
-                  onChange={onReference} />
-                {form.reference_from_last && (
-                  <div className="text-[11px] text-[var(--color-text-muted)] mt-1" data-testid="lf-reference-from-last">From this customer's last enquiry. Change it if someone else referred them.</div>
-                )}
-                {form.source === "Architect" && form.architect_id && form.reference_type === "architect" && form.reference_id === form.architect_id && (
-                  <div className="text-[11px] text-[var(--color-text-muted)] mt-1" data-testid="lf-reference-architect">Same as the architect above.</div>
-                )}
-              </div>
+              {(() => {
+                const sameAsArchitect = form.source === "Architect" && form.architect_id && form.reference_type === "architect"
+                  && form.reference_id === form.architect_id;
+                if (sameAsArchitect && !refOther) {
+                  return (
+                    <div className="col-span-2 text-xs text-[var(--color-text-muted)]" data-testid="lf-reference-architect">
+                      Reference: the architect above.{" "}
+                      <button type="button" className="font-medium text-[var(--color-primary)] hover:underline" onClick={() => setRefOther(true)}
+                              data-testid="lf-reference-other">Someone else referred them</button>
+                    </div>
+                  );
+                }
+                return (
+                  <div>
+                    <label htmlFor="lf-reference" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Reference *</label>
+                    <ReferencePicker id="lf-reference" testId="lf-reference"
+                      value={{ reference: form.reference, reference_type: form.reference_type, reference_id: form.reference_id }}
+                      onChange={onReference} />
+                    {form.reference_from_last && (
+                      <div className="text-[11px] text-[var(--color-text-muted)] mt-1" data-testid="lf-reference-from-last">From this customer's last enquiry. Change it if someone else referred them.</div>
+                    )}
+                  </div>
+                );
+              })()}
               <div className="sm:col-span-2">
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">{divisionLabel}</label>
                 <DivisionPicker value={divisionsOf(form)} testId="lf-division"
                   onChange={(list) => setForm({ ...form, divisions: list, division: list[0] || "" })} />
               </div>
-              <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">WhatsApp (if different)</label>
-                <input value={form.whatsapp || ""} onChange={(e) => setForm({ ...form, whatsapp: e.target.value })} inputMode="tel"
-                  className={`w-full px-3 py-2 rounded-lg border bg-[var(--color-surface)] text-sm outline-none ${waCheck.valid ? "border-[var(--color-border)]" : "border-[var(--color-danger)]"}`} data-testid="lf-whatsapp" />
-                {!waCheck.valid && <div className="text-[11px] text-[var(--color-danger)] mt-1">{waCheck.message}</div>}
-              </div>
-              <Fld l="Email" t="email" v={form.email || ""} oc={(v) => setForm({ ...form, email: v })} t2="lf-email" />
-              <Fld l="Location *" v={form.location || ""} oc={(v) => setForm({ ...form, location: v })} t2="lf-location" />
-              <Fld l="Address (full)" v={form.address || ""} oc={(v) => setForm({ ...form, address: v })} cls="col-span-2" t2="lf-address" />
-              <Fld l="Map Link / Pin" v={form.map_link || ""} oc={(v) => setForm({ ...form, map_link: v })} cls="col-span-2" placeholder="https://maps.app.goo.gl/… or a dropped-pin link" t2="lf-map-link" />
               <Fld l="Requirement" v={form.requirement || ""} oc={(v) => setForm({ ...form, requirement: v })} cls="col-span-2" t2="lf-requirement" />
-              <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Priority</label>
-                <select aria-label="Priority" value={form.priority || "Medium"} onChange={(e) => setForm({ ...form, priority: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm" data-testid="lf-priority">
-                  {PRIORITIES.map((p) => <option key={p}>{p}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Attended by</label>
-                <select aria-label="Attended by" value={form.attended_by} onChange={(e) => setForm({ ...form, attended_by: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
-                  <option value="">— Select —</option>
-                  {/* People only, as on Visitors: a shared role login or a switched-off account attended no one. The saved
-                      choice always stays listed so an older lead keeps it. */}
-                  {users.filter((u) => u.id === form.attended_by || (u.name && !u.shared_login && u.active !== false))
-                    .map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Stage</label>
-                <select aria-label="Stage" value={form.stage} onChange={(e) => setForm({ ...form, stage: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
-                  {STAGES.map((s) => <option key={s}>{s}</option>)}
-                </select>
-              </div>
-              {/* min nudges the picker away from past dates (a date input still displays an
-                  already-overdue value fine even when it's before min — only picking a NEW
-                  earlier one is discouraged); save() is what actually enforces this, and only
-                  for a date being newly changed, so an existing overdue date stays editable. */}
-              <Fld l="Follow up" t="date" v={form.follow_up_date} oc={(v) => setForm({ ...form, follow_up_date: v })} min={todayIST()} />
-              <Fld l="Next action" v={form.next_action || ""} oc={(v) => setForm({ ...form, next_action: v })} cls="col-span-2" t2="lf-next-action" />
-              <div>
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Assigned to (Staff)</label>
+              <div className="col-span-2">
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Owner</label>
                 <SearchSelect
                   options={staffOptions}
                   value={form.assigned_to_id}
@@ -1278,8 +1211,17 @@ export default function Leads() {
                 <TeamCredit ownerName={form.assigned_to} value={form.team_credit}
                             onChange={(team_credit) => setForm((f) => ({ ...f, team_credit }))} testId="lf-team" />
               </div>
-              <StarRating label="Confidence" testId="lead-confidence" value={form.confidence_level}
-                onChange={(pct) => setForm({ ...form, confidence_level: pct })} />
+              {/* min nudges the picker away from past dates (a date input still displays an
+                  already-overdue value fine even when it's before min — only picking a NEW
+                  earlier one is discouraged); save() is what actually enforces this, and only
+                  for a date being newly changed, so an existing overdue date stays editable. */}
+              <Fld l="Follow up" t="date" v={form.follow_up_date} oc={(v) => setForm({ ...form, follow_up_date: v })} min={todayIST()} />
+              <div>
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Priority</label>
+                <select aria-label="Priority" value={form.priority || "Medium"} onChange={(e) => setForm({ ...form, priority: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm" data-testid="lf-priority">
+                  {PRIORITIES.map((p) => <option key={p}>{p}</option>)}
+                </select>
+              </div>
               <div>
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Estimated budget / value (₹)</label>
                 <CurrencyInput value={form.value} onChange={(n) => setForm({ ...form, value: n })}
@@ -1302,6 +1244,47 @@ export default function Leads() {
                   onChange={(v) => setForm({ ...form, custom_fields: { ...form.custom_fields, [d.key]: v } })}
                 />
               ))}
+              {/* 4. Rarely filled when the lead comes in: folded away, open when editing. */}
+              <details className="col-span-2 group rounded-lg border border-[var(--color-border)]" open={Boolean(editing) || undefined} data-testid="lf-more">
+                <summary className="cursor-pointer select-none px-3 py-2.5 text-sm font-medium text-[var(--color-text-muted)] flex items-center justify-between">
+                  <span>More details <span className="font-normal">· contact, address, stage, confidence</span></span>
+                  <ChevronDown size={14} className="transition group-open:rotate-180" />
+                </summary>
+                <div className="px-3 pb-3 grid grid-cols-2 gap-4">
+                  <Fld l="Date" t="date" v={form.date} oc={(v) => setForm({ ...form, date: v })} t2="lf-date" />
+                  <div>
+                    <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Stage</label>
+                    <select aria-label="Stage" value={form.stage} onChange={(e) => setForm({ ...form, stage: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm">
+                      {STAGES.map((s) => <option key={s}>{s}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">WhatsApp (if different)</label>
+                    <input value={form.whatsapp || ""} onChange={(e) => setForm({ ...form, whatsapp: e.target.value })} inputMode="tel"
+                      className={`w-full px-3 py-2 rounded-lg border bg-[var(--color-surface)] text-sm outline-none ${waCheck.valid ? "border-[var(--color-border)]" : "border-[var(--color-danger)]"}`} data-testid="lf-whatsapp" />
+                    {!waCheck.valid && <div className="text-[11px] text-[var(--color-danger)] mt-1">{waCheck.message}</div>}
+                  </div>
+                  <Fld l="Email" t="email" v={form.email || ""} oc={(v) => setForm({ ...form, email: v })} t2="lf-email" />
+                  <Fld l="Address (full)" v={form.address || ""} oc={(v) => setForm({ ...form, address: v })} cls="col-span-2" t2="lf-address" />
+                  <Fld l="Map Link / Pin" v={form.map_link || ""} oc={(v) => setForm({ ...form, map_link: v })} cls="col-span-2" placeholder="https://maps.app.goo.gl/… or a dropped-pin link" t2="lf-map-link" />
+                  <div>
+                    <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Attended by</label>
+                    {/* Same as the Owner unless someone else met them. Saved by name, as a walk-in's lead carries it; an older
+                        lead's saved value (a user id) stays listed under that person's name. */}
+                    <select aria-label="Attended by" value={form.attended_by || ""} onChange={(e) => setForm({ ...form, attended_by: e.target.value })}
+                            className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm" data-testid="lf-attended-by">
+                      <option value="">{form.assigned_to ? `Same as owner (${form.assigned_to})` : "— Same as owner —"}</option>
+                      {form.attended_by && !users.some((u) => u.name === form.attended_by) && (
+                        <option value={form.attended_by}>{userName(form.attended_by) || form.attended_by}</option>
+                      )}
+                      {users.filter((u) => u.name && !u.shared_login && u.active !== false).map((u) => <option key={u.id} value={u.name}>{u.name}</option>)}
+                    </select>
+                  </div>
+                  <StarRating label="Confidence" testId="lead-confidence" value={form.confidence_level}
+                    onChange={(pct) => setForm({ ...form, confidence_level: pct })} />
+                  <Fld l="Next action" v={form.next_action || ""} oc={(v) => setForm({ ...form, next_action: v })} cls="col-span-2" t2="lf-next-action" />
+                </div>
+              </details>
             </div>
             <div className="px-5 py-4 border-t flex justify-end gap-2">
               <button className="btn-ghost" onClick={attemptClose}>Cancel</button>

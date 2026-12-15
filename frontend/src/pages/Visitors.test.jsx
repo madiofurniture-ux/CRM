@@ -113,6 +113,11 @@ test("a converted walk-in links to its lead and its quotations; the others offer
     expect($("[data-testid=visitor-quote-q1]").textContent).toContain("AF-2612-240");
     expect($("[data-testid=visitor-convert-v2]").textContent).toContain("Make lead");
     expect($("[data-testid=visitor-convert-v1]")).toBeNull();
+    // One stage per walk-in: once it has a lead, the lead's stage counts (shown on the lead chip), not a second one here.
+    expect($("[data-testid=visitor-stage-on-lead-v1]")).not.toBeNull();
+    expect($("[data-testid=visitor-stage-on-lead-v2]")).toBeNull();
+    // No Value column: the walk-in form never asks for one.
+    expect([...document.querySelectorAll("th")].map((th) => th.textContent)).not.toContain("Value");
   } finally { DATA["/visitors"] = []; delete DATA["/visitor-links"]; }
 });
 
@@ -134,7 +139,8 @@ test("Save & make lead saves the walk-in, makes its lead, and says why when it c
   expect(require("sonner").toast.error).toHaveBeenCalledWith("Not permitted: create leads");
 });
 
-// docs/UI_BASELINE.md "Visitors": the number comes first, and Source, Stage and Remarks fold under "More details".
+// docs/UI_BASELINE.md "Visitors": the number comes first, and Source and Remarks fold under "More details" (no Stage:
+// a new walk-in starts New and, once it has a lead, the lead's stage counts).
 test("Log Visitor starts with the mobile number and folds the rarely changed fields away", async () => {
   await mount();
   const form = $("[data-testid=visitor-form]");
@@ -143,7 +149,8 @@ test("Log Visitor starts with the mobile number and folds the rarely changed fie
   expect(order).toEqual(["vf-phone", "vf-first-name", "vf-location", "vf-req"]);
   const more = $("[data-testid=vf-more]");
   expect(more.open).toBe(false);
-  for (const id of ["vf-source", "vf-stage"]) expect(more.contains($(`[data-testid=${id}]`))).toBe(true);
+  expect(more.contains($("[data-testid=vf-source]"))).toBe(true);
+  expect($("[data-testid=vf-stage]")).toBeNull();
   expect(more.querySelector("summary").textContent).toContain("Walk-in");
 });
 
@@ -198,4 +205,14 @@ describe("visit date", () => {
       expect(api.put).toHaveBeenCalledWith("/visitors/v1", expect.objectContaining({ date: "2026-12-08" }));
     } finally { DATA["/visitors"] = []; }
   });
+});
+
+// Male / Female is no longer asked (nothing else reads it); one switch says the visitor is a company.
+test("a company switch replaces the Male / Female / Company chips", async () => {
+  await mount();
+  expect($("[data-testid=vf-ctype-male]")).toBeNull();
+  expect($("[data-testid=vf-surname]")).not.toBeNull();
+  await act(async () => { $("[data-testid=vf-company]").click(); });
+  expect($("[data-testid=vf-surname]")).toBeNull();
+  expect($("[data-testid=vf-name]")).not.toBeNull();
 });
