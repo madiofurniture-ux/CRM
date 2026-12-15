@@ -120,12 +120,39 @@ def test_quote_builder_quotations_keep_totals_gst_and_sign_off():
     async def go():
         sections = [{"type": "ITEM_GRID", "items": [
             {"name": "Sofa", "qty": 2, "unit_rate": 50000, "discount_pct": 40, "gst_rate": 18},
-            {"name": "Bad", "qty": -3, "unit_rate": 1000, "discount_pct": 250, "gst_rate": 99}]}]
+            {"name": "Bad", "qty": 1, "unit_rate": 1000, "discount_pct": 250, "gst_rate": 99}]}]
         q = await _quote("Furniture", sections=sections)
-        # The bad row is clamped: no negative quantity (a blank one counts as 1), at most 100% off, GST at most 28%.
+        # The bad row is clamped: at most 100% off, GST at most 28%.
         assert q["subtotal"] == 101000 and q["value"] == 60000 and q["tax_total"] == 10800
         assert q["grand_total"] == 70800 and q["approval"] == "pending"
         assert server._gst_in(q, q["grand_total"]) == 10800
+    run(go())
+
+
+def test_a_negative_builder_quantity_is_refused_and_never_billed():
+    sections = [{"type": "ITEM_GRID", "items": [{"name": "Chair", "qty": -3, "unit_rate": 1000}]}]
+    with pytest.raises(HTTPException) as e:
+        run(_quote("Furniture", sections=sections))
+    assert e.value.status_code == 400 and "Chair" in e.value.detail
+    # An older saved row with one prints at nothing, not as one unit.
+    _, subtotal, _, _ = server._price_item({"qty": -3, "unit_rate": 1000})
+    assert subtotal == 0
+
+
+def test_revising_a_builder_quotation_keeps_its_discount_waiting_for_sign_off(monkeypatch):
+    async def nothing(*a, **k):
+        return None
+    monkeypatch.setattr(server, "_keep_quote_pdf", nothing)
+
+    async def go():
+        sections = [{"type": "ITEM_GRID", "items": [
+            {"name": "Sofa", "qty": 2, "unit_rate": 50000, "discount_pct": 40, "gst_rate": 18}]}]
+        await _quote("Furniture", sections=sections)
+        assert (await _stored())["approval"] == "pending"
+        out = await server.quote_revise("q1", user=ADMIN)
+        assert out["version"] == 2 and out["approval"] == "pending"
+        with pytest.raises(HTTPException):
+            await server.quote_to_sale("q1", user=ADMIN)
     run(go())
 
 
@@ -254,6 +281,7 @@ def test_a_quotation_with_only_a_stored_amount_prints_it(monkeypatch):
                                            "value": 50000, "tax_total": 9000, "grand_total": 59000})
         await server.quote_pdf("old", user=ADMIN)
         assert seen["totals"]["grand_total"] == 59000
+        assert seen["totals"]["before_tax"] == 50000          # MAP's "Total Before GST" reads this
     run(go())
 
 

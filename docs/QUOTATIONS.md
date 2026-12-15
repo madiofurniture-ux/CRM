@@ -700,7 +700,8 @@ a deal price set in the Quote Workspace.
 
 A Quote Builder quotation (priced by its sections) now keeps the same totals as any other quotation: `subtotal`,
 `value` (before GST) and `tax_total`, so its order books its GST. Its item discounts go through the same threshold
-(`lc.needs_approval`) and wait for an admin's Approve past it.
+(`lc.needs_approval`) and wait for an admin's Approve past it. A revision rechecks them from its sections
+(`_builder_approval`), so revising doesn't drop a waiting sign-off.
 
 ### Numbers a line accepts
 
@@ -708,7 +709,8 @@ A Quote Builder quotation (priced by its sections) now keeps the same totals as 
   description is up to 1,500 characters (longer ones could not be laid out on the PDF).
 - A line can't be moved to another quotation or another version. A new line goes on the version being worked on.
 - A D&W line sent without `dim_unit` is measured in millimetres (it used to bill 1200 × 1500 as 18 lakh sft).
-- Quote Builder rows: nothing below zero, a discount up to 100%, GST up to 28%.
+- Quote Builder rows: nothing below zero, a discount up to 100%, GST up to 28%. A negative quantity is refused when
+  saved (a blank or 0 one still counts as 1); an older saved row with one prices at nothing, not as one unit.
 - A quotation's version moves only with Revise; a plain edit that sends another version is refused.
 - `GET /quote-lines` lists only the lines of quotations the person may open (own / team / division scope).
 
@@ -732,6 +734,8 @@ The header also shows the customer's GSTIN as the quotation's GST details state 
 per GST, place of supply), and text starting with "=" is kept as text, never run as a formula.
 
 ### Other printing fixes
+
+- A quotation with only a stored amount also prints its "Total Before GST" (MAP), not ₹0.
 
 - A typed or imported quotation with no lines prints the amount it was saved with, not ₹0.
 - A quotation saved without a GST rate prints its terms at 18%, the rate it is billed at.

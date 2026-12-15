@@ -5734,12 +5734,15 @@ def _price_item(item: dict) -> dict:
     — with qty then read as a count of openings, not units."""
     # Nothing below zero, a discount up to 100% and GST up to the highest slab: a 250% discount used to make a
     # negative line, and a negative GST rate took tax off the total (docs/QUOTATIONS.md "Numbers a line accepts").
+    # A quantity below zero prices the row at nothing (a blank or 0 quantity still counts as 1): clamping it to 0 let
+    # the "blank means 1" rule bill it as one unit. Saving one is refused (_check_builder_quantities).
+    negative_qty = lc.money(item.get("qty", 1)) < 0
     for k in ("qty", "unit_rate", "w", "h"):
         if k in item and lc.money(item.get(k)) < 0:
             item[k] = 0
     item["discount_pct"] = min(max(lc.money(item.get("discount_pct")), 0), 100)
     item["gst_rate"] = min(max(lc.money(item.get("gst_rate")), 0), QUOTE_GST_MAX)
-    qty = lc.money(item.get("qty", 1)) or 1
+    qty = 0.0 if negative_qty else (lc.money(item.get("qty", 1)) or 1)
     rate = lc.money(item.get("unit_rate"))
     w, h = lc.money(item.get("w")), lc.money(item.get("h"))
     if w > 0 and h > 0:
@@ -5800,6 +5803,23 @@ def _guard_quote_approval(doc: dict, existing: dict | None) -> None:
         # A discount brought under the threshold needs no sign-off. Typing a bigger subtotal under the same discount
         # doesn't clear a sign-off that is waiting or was refused (it used to, so a rep could convert around it).
         doc.update(approval="", approved_by="", approved_at="")
+
+
+def _check_builder_quantities(sections: list) -> None:
+    """A Quote Builder row can't be saved with a quantity below zero (docs/QUOTATIONS.md "Numbers a line accepts")."""
+    for sec in sections or []:
+        if sec.get("type") != "ITEM_GRID":
+            continue
+        for item in sec.get("items") or []:
+            if lc.money(item.get("qty", 1)) < 0:
+                name = str(item.get("name") or "A row").strip() or "A row"
+                raise HTTPException(status_code=400, detail=f"{name}: the quantity can not be below zero.")
+
+
+def _builder_approval(q: dict) -> str:
+    """Whether a Quote Builder quotation's item discounts need sign-off, from its section totals."""
+    fs = q.get("financial_summary") or _compute_quote_financials(q.get("sections") or [])
+    return "pending" if lc.needs_approval(lc.money(fs.get("subtotal")), lc.money(fs.get("total_discount"))) else ""
 
 
 def _builder_totals_and_approval(doc: dict, existing: dict | None) -> None:
@@ -6260,6 +6280,7 @@ async def normalize_quote_template(doc: dict, existing: dict | None, user: dict)
                 for item in sec.get("items") or []:
                     if item.get("image_url"):
                         item["image_url"] = _form_line_picture(str(item["image_url"]))
+        _check_builder_quantities(doc["sections"])
         doc["financial_summary"] = _compute_quote_financials(doc["sections"])
         doc["grand_total"] = doc["financial_summary"]["grand_total"]
         _builder_totals_and_approval(doc, existing)
@@ -6571,6 +6592,8 @@ async def _branded_quote_pdf(quote: dict, lines: list, user: dict, render=None) 
                       discount=lc.money(quote.get("discount")), tax_total=lc.money(quote.get("tax_total")),
                       transport=lc.money(quote.get("transport")), round_off=lc.money(quote.get("round_off")),
                       grand_total=stored, value=lc.money(quote.get("value")) or stored)
+        # MAP prints "Total Before GST" from before_tax: the saved value plus its transport.
+        totals["before_tax"] = round(totals["value"] + totals["transport"], 2)
     view = _quote_view(quote, lines, preset)
     totals["list_total"] = view["discounts"]["list_total"]          # the lines at their list prices (line discounts)
     preset["highlights"] = [quotation_templates.glass_highlight(h, view["lines"]) for h in preset.get("highlights") or []]
@@ -26431,8 +26454,9 @@ async def quote_revise(quote_id: str, user: dict = Depends(get_current_user)):
     # needs approval instead of blanket-clearing: otherwise revising an
     # over-threshold quote would silently drop its pending flag and re-enable
     # conversion without anyone signing off.
-    approval = "pending" if lc.needs_approval(
-        lc.lines_subtotal(carried), lc.money(q.get("discount"))) else ""
+    # A Quote Builder quotation's discounts live in its sections, not its lines.
+    approval = _builder_approval(q) if q.get("sections") else ("pending" if lc.needs_approval(
+        lc.lines_subtotal(carried), lc.money(q.get("discount"))) else "")
     owned = tenancy.scope({"id": quote_id}, "quotes", user)
     await db.quotes.update_one(owned, {"$set": {
         "version": new_version, "status": "Sent",
