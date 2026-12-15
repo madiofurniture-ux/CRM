@@ -335,9 +335,9 @@ export default function Quotes() {
         await Promise.all(formLineIds.map((lid) => api.delete(`/quote-lines/${lid}`)));
       }
       let quoteId = editing?.id;
-      // Edit always re-sends the discount (even 0, to clear a previously-set one); create only when one was
-      // actually typed — a brand-new quote already starts at 0, no call needed to say so.
-      let sendDiscount = Boolean(editing);
+      // Edit sends the discount % only when it was changed (to 0 too, to clear one), so re-saving the form keeps a
+      // ₹ discount or a deal price set in the Quote Workspace; create only when one was actually typed.
+      let sendDiscount = Boolean(editing) && Number(overallDiscountPct || 0) !== Number(editing?.discount_pct || 0);
       if (editing) {
         // Marked Lost: the server asks why, and the save goes again with the reason.
         if (!await withWhyLost((extra) => api.put(`/quotes/${editing.id}`, { ...payload, ...extra }))) return;

@@ -167,6 +167,26 @@ def _gst_rows(quote: dict, totals: dict, label: str, tax_pct) -> list:
     return [(lbl, amt, False) for lbl, amt in gstd.tax_label_rows(tax, tax_pct, bool(quote.get("is_igst")), mixed)]
 
 
+def customer_gstin(quote: dict, customer: dict | None) -> str:
+    """The buyer's GSTIN as this quotation states it: the quotation's own GST details once they are filled in (an
+    Unregistered buyer has none, whatever their customer card holds), else the customer card's."""
+    if quote.get("gst_type") or quote.get("place_of_supply"):
+        return "" if str(quote.get("gst_type") or "Unregistered") == "Unregistered" else str(quote.get("gstin") or "")
+    return str(quote.get("gstin") or (customer or {}).get("gstin") or "")
+
+
+def gst_info_lines(quote: dict, customer: dict | None, preset: dict) -> list:
+    """The GST lines of the quotation's header box, as plain text: MADIO's own GSTIN (docs/QUOTATIONS.md "Our GSTIN
+    and bank details on every quotation"), the buyer's, their name as per GST and the place of supply."""
+    pos = quote.get("place_of_supply")
+    code = gstd.STATE_CODE.get(pos, "") if pos else ""
+    return [x for x in (
+        f"Our GSTIN : {preset['seller_gstin']}" if preset.get("seller_gstin") else "",
+        f"Customer GSTIN : {customer_gstin(quote, customer) or 'NA'}",
+        f"Name as per GST : {quote.get('gst_legal_name')}" if quote.get("gst_legal_name") else "",
+        f"Place of Supply : {code}{'-' if code else ''}{pos}" if pos else "") if x]
+
+
 def payable(totals: dict, preset: dict) -> tuple:
     """(label, amount) of the closing line: the grand total (with GST, which a GST-extra division now shows above it)."""
     label = preset.get("total_label") or "NET AMOUNT PAYABLE (₹)"
@@ -289,7 +309,6 @@ def _render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: di
 
     cust = customer or {}
     bill = [f"<b>Bill To:</b>", f"Client Name : {e(quote.get('customer'))}",
-            f"Name as per GST : {e(quote.get('gst_legal_name'))}" if quote.get("gst_legal_name") else "",
             f"Customer ID : {e(cust.get('code'))}" if cust.get("code") else "",
             f"Address : {e(cust.get('address') or quote.get('location') or '')}",
             f"Contact No. : {e(quote.get('phone') or cust.get('phone'))}" if (quote.get("phone") or cust.get("phone")) else "",
@@ -298,10 +317,7 @@ def _render(*, quote: dict, lines: list, totals: dict, summary: dict, preset: di
     qdate = day(quote.get("date"))
     info = ["<b>QUOTATION</b>", f"Quotation No. : {e(quote.get('quote_no'))}", f"Quotation Date : {e(qdate)}",
             f"Valid Until : {e(day(quote.get('valid_until')))}" if quote.get("valid_until") else "",
-            f"GST No. : {e(quote.get('gstin') or cust.get('gstin') or 'NA')}",
-            f"Place of Supply : {e(gstd.STATE_CODE.get(quote['place_of_supply'], ''))}"
-            f"{'-' if gstd.STATE_CODE.get(quote['place_of_supply']) else ''}{e(quote['place_of_supply'])}"
-            if quote.get("place_of_supply") else "",
+            *[e(x) for x in gst_info_lines(quote, cust, preset)],
             f"Prepared by : {e(quote.get('by_user'))}" if quote.get("by_user") else ""]
     t = Table([[P("<br/>".join(bill)), P("<br/>".join(x for x in info if x))]], colWidths=[width * .55, width * .45])
     t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), pale), ("VALIGN", (0, 0), (-1, -1), "TOP"),
