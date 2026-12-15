@@ -718,7 +718,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   only the formats differ. Division presets (`division_preset(tenant, division, settings)`:
   layout, mm/ft lines, rounding, GST, standard terms, highlights, bank, logo in
   `backend/assets/brand/<tenant>/`) drive the workspace and the branded PDF
-  (`backend/quote_pdf.py`, `GET /quotes/{id}/pdf`). Quote Builder quotes
+  (`backend/quote_pdf.py`, `GET /quotes/{id}/pdf`). Quote Builder's starting sheet offers one card per
+  division (Furniture, MAP, D&W; no industry templates, no Blank Quote) that makes the quotation and opens the
+  workspace (docs/QUOTATIONS.md "Quote Builder starts a division quotation"). Older Quote Builder quotes
   (sections, no lines) print in the same branded format (`layout="builder"`);
   workspace lines carry `group` (printed with subtotals) and `image_url`
   (typology / product picture). Money rules per division/company:
