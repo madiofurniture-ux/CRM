@@ -53,7 +53,7 @@ Phones with a notch or home bar: the header, bottom menu, floating "New" and bot
 New Lead (`pages/Leads.jsx`) follows the same pattern (Dec 2026 tidy-up): the phone first with "Use this customer" and
 "Find them by name" (no separate search box or name-match popup); the architect asked once (with Source Architect the
 Reference folds to "the architect above" unless someone else referred them); one staff box up front, Owner, with
-Attended by under "More details" and saved as the owner's name when left blank; WhatsApp, email, address, map link,
+Attended by under "More details" (left blank, the lists show the Owner); WhatsApp, email, address, map link,
 date, stage, confidence and next action under "More details". On Log Visitor, Stage is not asked (the list's pill moves
 it; once there is a lead its stage counts and the list says "On the lead"), Male / Female is not asked (a "This is a
 company" switch only; older values are kept), and the list has no Value column (the form never asked for one).

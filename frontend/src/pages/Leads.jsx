@@ -566,8 +566,7 @@ export default function Leads() {
     }
     setSaving(true);
     const { reference_from_last, ...rest } = form;   // eslint-disable-line no-unused-vars
-    const payload = { ...rest, phone: phoneCheck.normalized, whatsapp: waCheck.normalized, email: (form.email || "").trim(),
-                      attended_by: form.attended_by || (editing ? "" : form.assigned_to || "") };
+    const payload = { ...rest, phone: phoneCheck.normalized, whatsapp: waCheck.normalized, email: (form.email || "").trim() };
     try {
       if (editing) {
         // Marked Lost here? The server asks why; the question pops up and the save goes again with the reason.
@@ -1083,7 +1082,7 @@ export default function Leads() {
                     </button>
                   </div>
                 )}
-                {!editing && !form.customer_id && !findByName && (
+                {!form.customer_id && !findByName && (
                   <button type="button" onClick={() => setFindByName(true)} data-testid="lf-find-by-name"
                           className="mt-1.5 block text-xs font-medium text-[var(--color-primary)] hover:underline">
                     Returning customer without their number? Find them by name
@@ -1269,15 +1268,16 @@ export default function Leads() {
                   <Fld l="Map Link / Pin" v={form.map_link || ""} oc={(v) => setForm({ ...form, map_link: v })} cls="col-span-2" placeholder="https://maps.app.goo.gl/… or a dropped-pin link" t2="lf-map-link" />
                   <div>
                     <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] block mb-1">Attended by</label>
-                    {/* Same as the Owner unless someone else met them. Saved by name, as a walk-in's lead carries it; an older
-                        lead's saved value (a user id) stays listed under that person's name. */}
+                    {/* Same as the Owner unless someone else met them: left blank, the lists show the Owner. Saved as the
+                        person's user id, as before; any saved value that isn't a current person stays listed. */}
                     <select aria-label="Attended by" value={form.attended_by || ""} onChange={(e) => setForm({ ...form, attended_by: e.target.value })}
                             className="w-full px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm" data-testid="lf-attended-by">
                       <option value="">{form.assigned_to ? `Same as owner (${form.assigned_to})` : "— Same as owner —"}</option>
-                      {form.attended_by && !users.some((u) => u.name === form.attended_by) && (
-                        <option value={form.attended_by}>{userName(form.attended_by) || form.attended_by}</option>
+                      {form.attended_by && !users.some((u) => u.id === form.attended_by) && (
+                        <option value={form.attended_by}>{form.attended_by}</option>
                       )}
-                      {users.filter((u) => u.name && !u.shared_login && u.active !== false).map((u) => <option key={u.id} value={u.name}>{u.name}</option>)}
+                      {users.filter((u) => u.id === form.attended_by || (u.name && !u.shared_login && u.active !== false))
+                        .map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
                     </select>
                   </div>
                   <StarRating label="Confidence" testId="lead-confidence" value={form.confidence_level}

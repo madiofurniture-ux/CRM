@@ -125,3 +125,14 @@ test("a number already on a customer offers that customer", async () => {
   expect($("[data-testid=lf-first-name]").value).toBe("Ravi");
   expect($("[data-testid=lf-linked-customer]")).not.toBeNull();
 });
+
+test("Attended by keeps saving the person's user id, which the lists show by name", async () => {
+  const prev = DATA["/users/directory"];
+  DATA["/users/directory"] = [{ id: "u7", name: "Mitwa" }];
+  try {
+    await mount();
+    const opts = [...$("[data-testid=lf-attended-by]").querySelectorAll("option")];
+    expect(opts.find((o) => o.textContent === "Mitwa").value).toBe("u7");
+    expect(opts[0].value).toBe("");
+  } finally { DATA["/users/directory"] = prev; }
+});
