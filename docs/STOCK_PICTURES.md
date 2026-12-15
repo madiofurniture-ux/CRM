@@ -54,6 +54,18 @@ API (Stock edit rights for writes; tenant-scoped like every inventory route):
 | `DELETE /api/inventory/{id}/pictures/{index}` | removes one; the next becomes main |
 | `POST /api/inventory-pictures/match` | `{names: [file names]}` → the item each names (this company's stock only) |
 
+## Taking pictures with the phone camera
+On a phone, the item's pictures show a **Take photo** tile beside **Add pictures**, and the new-item form shows
+**Take photo** beside **Upload**. Take photo opens the back camera (`capture="environment"`); one picture per tap, so
+a few taps fill the gallery. Every picture, taken or picked, is made small on the phone before it is sent
+(`lib/image.js` `shrinkForUpload`: JPEG, at most 1600 px on the long side, quality 0.85; a JPG / PNG / WebP under
+600 KB, or one the browser can't read within 20 seconds, goes as it is). Any other type (an iPhone HEIC) is always
+turned into a JPEG on the phone; if the browser can't read it, that photo is left out with the message "... set the
+camera to Most Compatible (JPEG) or pick another photo" and the others still upload, because the server reads only
+JPG, PNG and WebP. A 3–8 MB camera shot becomes a few hundred KB, so it uploads
+quickly on mobile data and the 512 MB server decodes a small picture. The server then cleans it up and stores it at
+most 1000 px, exactly as before; nothing on the server changed.
+
 ## Bulk upload (Stock → Upload pictures)
 
 Name each photo after the item's SKU, for example `SOFA-12.jpg`.
