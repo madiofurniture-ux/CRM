@@ -292,9 +292,9 @@ function App() {
           <Route path="/samples/:id" element={<ProtectedRoute page={["inventory", "quotes"]}><Layout><SamplePage /></Layout></ProtectedRoute>} />
           <Route path="/projects" element={<ProtectedRoute page="projects"><Layout><Projects /></Layout></ProtectedRoute>} />
           <Route path="/projects/:id" element={<ProtectedRoute page="projects"><Layout><ProjectPage /></Layout></ProtectedRoute>} />
-          <Route path="/catalogues" element={<ProtectedRoute page="quotes"><Layout><Catalogues /></Layout></ProtectedRoute>} />
+          <Route path="/catalogues" element={<ProtectedRoute page="documents"><Layout><Catalogues /></Layout></ProtectedRoute>} />
           <Route path="/catalogues/stock" element={<ProtectedRoute page="inventory"><Layout><StockCatalogue /></Layout></ProtectedRoute>} />
-          <Route path="/catalogues/rebrand" element={<ProtectedRoute page="quotes"><Layout><BrochureRebrand /></Layout></ProtectedRoute>} />
+          <Route path="/catalogues/rebrand" element={<ProtectedRoute page="documents"><Layout><BrochureRebrand /></Layout></ProtectedRoute>} />
           <Route path="/architect-studio" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><ArchitectStudio /></Layout></ProtectedRoute>} />
           <Route path="/architect-studio/boards" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><Moodboards /></Layout></ProtectedRoute>} />
           <Route path="/architect-studio/boards/:id" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><Moodboards /></Layout></ProtectedRoute>} />

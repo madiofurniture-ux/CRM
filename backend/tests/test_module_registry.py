@@ -79,17 +79,26 @@ UNUSED_ENFORCED = UNUSED_ENFORCED | NO_SCREEN_YET
 NOT_A_PAGE = {"documents"}                   # attachments live inside other records, there is no Documents screen
 
 
+def _toggled_by_another_module() -> set:
+    """Role modules that AuthContext's TENANT_TOGGLE_OF switches on and off with a real company module
+    ("documents" follows "quotes"): a company can switch them, through that module."""
+    m = re.search(r"const\s+TENANT_TOGGLE_OF\s*=\s*\{(.*?)\};", _read(FRONTEND / "context" / "AuthContext.jsx"), re.S)
+    assert m, "TENANT_TOGGLE_OF not found"
+    pairs = re.findall(r'"?([a-z-]+)"?\s*:\s*"([a-z-]+)"', m.group(1))
+    return {k for k, v in pairs if v in ALL_MODULES}
+
+
 def test_every_screen_the_app_routes_is_a_module_a_company_can_switch_on():
     routed = set(re.findall(r'ProtectedRoute page="([a-z0-9-]+)"', _read(FRONTEND / "App.js")))
     nav_ids = {i for i, perms in _nav_rows() if not perms}                     # a `perm` row rides another grant
-    missing = sorted((routed | nav_ids) - ALL_MODULES)
+    missing = sorted((routed | nav_ids) - ALL_MODULES - _toggled_by_another_module())
     assert not missing, f"screens not in server.ALL_MODULE_IDS (they vanish for everyone once a company saves its modules): {missing}"
 
 
 def test_a_screen_that_rides_another_grant_rides_a_real_one():
     for page, perms in _nav_rows():
         for target in perms:
-            assert target in ALL_MODULES, f"{page} rides '{target}', which is not a module"
+            assert target in ALL_MODULES | _toggled_by_another_module(), f"{page} rides '{target}', which is not a module"
 
 
 def test_the_role_manager_offers_every_module_the_server_checks():

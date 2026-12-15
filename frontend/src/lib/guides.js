@@ -143,7 +143,7 @@ export const TASKS = [
   },
   {
     id: "catalogue", title: "Share a catalogue or price list", blurb: "Send a link on WhatsApp; it always shows the latest version.",
-    perm: "quotes", to: "/catalogues",
+    perm: "quotes", grant: "documents", to: "/catalogues",
     steps: [
       "Open Catalogues.",
       "Find the brochure or price list.",
