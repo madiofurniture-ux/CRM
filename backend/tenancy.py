@@ -136,6 +136,8 @@ TENANT_COLLECTIONS = {
     "profile_photos", "people_links",
     # Team status heartbeats (presence.py).
     "presence",
+    # The promoters' weekly meeting: minutes, topics, decisions, action items and sign-offs (promoter_meetings.py).
+    "promoter_meetings",
     # Pictures of purchase order lines read from a vendor's PDF (po_reader.pdf_row_pictures).
     "po_pictures",
     # Attendance: per-person timings / work locations / tracking, holidays, route points (attendance_rules.py).

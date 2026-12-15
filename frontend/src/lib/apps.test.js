@@ -39,7 +39,7 @@ test("no app shows a strip's pages as tabs beside the tab that stands for them",
       if (ids.includes(lead)) pages.forEach((p) => expect(ids).not.toContain(p));
     });
   });
-  expect(tabsFor(app("people"), everything)).toEqual(["daily-planner", "approvals", "attendance", "payroll", "discussions"]);
+  expect(tabsFor(app("people"), everything)).toEqual(["daily-planner", "approvals", "attendance", "payroll", "discussions", "promoter-meetings"]);
 });
 
 test("Sales is ten tabs along the way a sale goes, with Store Walk on its own", () => {
@@ -57,7 +57,7 @@ test("every page that lost its tab is still reached from a strip", () => {
 
 test("someone who can't open a group's first page gets its other pages as tabs instead", () => {
   const noPlanner = (id) => id !== "daily-planner";
-  expect(tabsFor(app("people"), noPlanner)).toEqual(["tasks", "meetplan", "work-schedule", "approvals", "attendance", "payroll", "discussions"]);
+  expect(tabsFor(app("people"), noPlanner)).toEqual(["tasks", "meetplan", "work-schedule", "approvals", "attendance", "payroll", "discussions", "promoter-meetings"]);
   expect(tabsFor(app("people"), (id) => id === "tasks" || id === "attendance")).toEqual(["tasks", "attendance"]);
   // No Catalogues grant, but the Virtual Catalogue opens with the leads grant and the Sample Library with Stock: they keep a tab.
   const noCatalogues = (id) => id !== "catalogues" && id !== "vendor-brochures";

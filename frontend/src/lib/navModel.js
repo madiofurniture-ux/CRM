@@ -35,7 +35,7 @@ export const SECTIONS = [
   { id: "catalogue", label: "Catalogues & Studio", ids: ["catalogues", "virtual-catalogue", "architect-studio", "vendor-brochures", "samples"] },
   { id: "stock", label: "Stock & Purchasing", ids: ["inventory", "product-sets", "map-materials", "stock-ledger", "purchase-orders", "goods-receipts", "stock-counts", "inv-analytics"] },
   { id: "insights", label: "Reports", ids: ["sales-charts", "sales-tracker", "analytics", "reports", "executive", "record-chain"] },
-  { id: "people", label: "People & Admin", ids: ["attendance", "discussions", "roles", "audit-trail", "recycle-bin", "greetings"] },
+  { id: "people", label: "People & Admin", ids: ["attendance", "discussions", "promoter-meetings", "roles", "audit-trail", "recycle-bin", "greetings"] },
   { id: "setup", label: "Setup", ids: ["forms", "workflows", "flows", "data-centre", "go-live", "staff-import", "data-check"] },
 ];
 

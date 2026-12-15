@@ -87,6 +87,7 @@ const Reports = lazyRetry(() => import("@/pages/Reports"));
 const ExecutiveDashboard = lazyRetry(() => import("@/pages/ExecutiveDashboard"));
 const Alerts = lazyRetry(() => import("@/pages/Alerts"));
 const Discussions = lazyRetry(() => import("@/pages/Discussions"));
+const PromoterMeetings = lazyRetry(() => import("@/pages/PromoterMeetings"));
 const DWSurvey = lazyRetry(() => import("@/pages/DWSurvey"));
 const QuoteWorkspace = lazyRetry(() => import("@/pages/QuoteWorkspace"));
 const QuoteBuilder = lazyRetry(() => import("@/pages/QuoteBuilder"));
@@ -293,9 +294,9 @@ function App() {
           <Route path="/samples/:id" element={<ProtectedRoute page={["inventory", "quotes"]}><Layout><SamplePage /></Layout></ProtectedRoute>} />
           <Route path="/projects" element={<ProtectedRoute page="projects"><Layout><Projects /></Layout></ProtectedRoute>} />
           <Route path="/projects/:id" element={<ProtectedRoute page="projects"><Layout><ProjectPage /></Layout></ProtectedRoute>} />
-          <Route path="/catalogues" element={<ProtectedRoute page="quotes"><Layout><Catalogues /></Layout></ProtectedRoute>} />
+          <Route path="/catalogues" element={<ProtectedRoute page="documents"><Layout><Catalogues /></Layout></ProtectedRoute>} />
           <Route path="/catalogues/stock" element={<ProtectedRoute page="inventory"><Layout><StockCatalogue /></Layout></ProtectedRoute>} />
-          <Route path="/catalogues/rebrand" element={<ProtectedRoute page="quotes"><Layout><BrochureRebrand /></Layout></ProtectedRoute>} />
+          <Route path="/catalogues/rebrand" element={<ProtectedRoute page="documents"><Layout><BrochureRebrand /></Layout></ProtectedRoute>} />
           <Route path="/architect-studio" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><ArchitectStudio /></Layout></ProtectedRoute>} />
           <Route path="/architect-studio/boards" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><Moodboards /></Layout></ProtectedRoute>} />
           <Route path="/architect-studio/boards/:id" element={<ProtectedRoute page={["quotes", "visitors", "leads"]}><Layout><Moodboards /></Layout></ProtectedRoute>} />
@@ -325,6 +326,7 @@ function App() {
           <Route path="/items-to-approve" element={<ProtectedRoute page="approvals"><Layout><Approvals /></Layout></ProtectedRoute>} />
           <Route path="/alerts" element={<ProtectedRoute page="alerts"><Layout><Alerts /></Layout></ProtectedRoute>} />
           <Route path="/discussions" element={<ProtectedRoute page="discussions"><Layout><Discussions /></Layout></ProtectedRoute>} />
+          <Route path="/promoter-meetings" element={<ProtectedRoute page="promoter-meetings"><Layout><PromoterMeetings /></Layout></ProtectedRoute>} />
           <Route path="/dw-survey" element={<ProtectedRoute page="dwsurvey"><Layout><DWSurvey /></Layout></ProtectedRoute>} />
           <Route path="/quotes/ws/:id" element={<ProtectedRoute page="quotes"><Layout><QuoteWorkspace /></Layout></ProtectedRoute>} />
           <Route path="/quotes/:id" element={<ProtectedRoute page="quotes"><Layout><QuotePage /></Layout></ProtectedRoute>} />

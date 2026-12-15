@@ -12,6 +12,7 @@ import PicklistSelect from "@/components/PicklistSelect";
 import VendorSelect from "@/components/VendorSelect";
 import ShareDialog, { downloadPptx, openCatalogueFile } from "@/components/CatalogueShare";
 import { useAuth } from "@/context/AuthContext";
+import { effectiveGrant } from "@/lib/access";
 import { useTenantConfig } from "@/context/TenantConfigContext";
 import api, { formatApiError } from "@/lib/api";
 import { downloadFile } from "@/lib/pdf";
@@ -36,8 +37,8 @@ function useDocsPermission() {
     if (!user) return false;
     if (user.role === "admin") return true;
     if (!user.role_id) return ["view", "create", "edit", "delete"].includes(action);
-    const role = (roles || []).find((r) => r.id === user.role_id);
-    return !!role?.permissions?.find((p) => p.module === "documents")?.[action];
+    // The Role and any permission sets given on top of it (a permission set can grant Documents & Catalogues alone).
+    return !!effectiveGrant(user, roles, "documents")[action];
   }, [user, roles]);
 }
 
