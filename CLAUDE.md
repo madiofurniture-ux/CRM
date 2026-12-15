@@ -457,7 +457,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Stock pictures (`docs/STOCK_PICTURES.md`): every picture goes through `pictures.prepare` (rotate, flatten, optional
   auto clean-up: trim border / contrast / sharpen; JPEG ≤1000 px, never enlarged). Up to 8 per item in `images`, first
   mirrored in `image_url`; gallery routes `/inventory/{id}/pictures`; bulk upload matched by file name
-  (`/inventory-pictures/match`); an empty `image_url` on edit keeps the pictures. Go-live "Reload sharper" replaces
+  (`/inventory-pictures/match`); an empty `image_url` on edit keeps the pictures. "Take photo" (back camera) on the gallery and the new-item form; pictures are shrunk on the phone first
+  (`lib/image.js` `shrinkForUpload`, ≤1600 px JPEG). Go-live "Reload sharper" replaces
   only small (<400 px) main pictures.
 - Read vendor document (`docs/PO_READER.md`): `POST /purchase-orders/read` turns a vendor's PDF / Excel (.xlsx,
   .xls, .csv: `po_reader.sheet_rows` + `read_sheet`, heading row or PDF-style text) / photo into a draft PO
@@ -531,6 +532,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   `fulfilment_outbox` (unique `open_key`, line `po_claim`, PO `auto_key`), PO lines carry `sales_order_item_id`; GRN takes
   `vendor_invoice_no` + `actual_unit_cost` (margin variance, `vendor_bills`); `vendor_payments` per PO; Tally kinds
   `purchase_bill` / `vendor_payment` (HSN / SAC apart). SQL-shaped contract `db/migrations/004_hybrid_fulfilment.sql`.
+- One stock status list (`docs/INVENTORY_REVAMP_PLAN.md` "One status list"): `lifecycle.INVENTORY_STATUSES` (In Stock / Display /
+  Sold / Missing / Reserved, `SELLABLE_STATUSES`) is the only list; older words fixed by Inventory → Fix statuses
+  (`/inventory/statuses/review|apply|undo/{run}`, `stock_status_runs`, admin).
 - Stock codes are unique per company: `INTEGRITY_INDEXES` rule `inventory.sku` (built once no duplicates; Data check lists them),
   `_raise_duplicate` names the item holding a code (`docs/INVENTORY_REVAMP_PLAN.md` "Unique stock codes").
 - Reorder levels (`docs/STOCK_REORDER.md`): items carry `reorder_level` / `reorder_qty` (None = not watched); low = on hand −

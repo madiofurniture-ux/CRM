@@ -17,6 +17,7 @@ import StockPictures from "@/components/stock/StockPictures";
 import BulkPicturesDialog from "@/components/stock/BulkPicturesDialog";
 import StockDocumentDialog from "@/components/stock/StockDocumentDialog";
 import StockCategoriesDialog from "@/components/stock/StockCategoriesDialog";
+import StockStatusesDialog from "@/components/stock/StockStatusesDialog";
 import PlacesEditor, { placesTotal, stockPlaces } from "@/components/stock/PlacesEditor";
 import PicklistSelect from "@/components/PicklistSelect";
 import CurrencyInput from "@/components/CurrencyInput";
@@ -67,7 +68,7 @@ function ItemHistory({ itemId }) {
   );
 }
 
-const STATUSES = ["In Stock", "Display", "Sold", "Missing", "Reserved"];
+const STATUSES = ["In Stock", "Display", "Sold", "Missing", "Reserved"];   // = lifecycle.INVENTORY_STATUSES (the one list)
 
 // Dimensions are always STORED in mm (the price-tag PDF and every report read
 // *_mm directly). This toggle only changes the unit they are entered and shown
@@ -166,6 +167,7 @@ export default function Inventory() {
   const [fLoc, setFLoc] = usePersistedState("inventory.location", "All");
   const [fDiv, setFDiv] = usePersistedState("inventory.division", "All");
   const [fixCats, setFixCats] = useState(false);
+  const [fixStatuses, setFixStatuses] = useState(false);
   // Row selection for the bulk actions (Mark sold out, price tags), as in a Salesforce list view.
   const [selected, setSelected] = useState(() => new Set());
   const [soldOut, setSoldOut] = useState(null);            // ids being marked sold out
@@ -296,6 +298,17 @@ export default function Inventory() {
   }, [inDivision]);
   const categories = useMemo(() => Object.keys(categoryCounts).filter(Boolean).sort((a, b) => a.localeCompare(b)), [categoryCounts]);
   const uncategorised = categoryCounts[""] || 0;
+  // Items carrying an older or blank status (not on the one list): an admin tidies them in Fix statuses.
+  // The server counts them over every item (the list stops at its row cap), so an admin is asked whenever any are left.
+  const [offListServer, setOffListServer] = useState(null);
+  const offListRows = useMemo(() => rows.filter((r) => !r.virtual && !STATUSES.includes(r.status || "")).length, [rows]);
+  useEffect(() => {
+    if (authUser?.role !== "admin") return;
+    api.get("/inventory/statuses/review", { skipCache: true })
+      .then(({ data }) => setOffListServer(Number(data?.off_list) || 0))
+      .catch(() => setOffListServer(null));
+  }, [rows, authUser?.role]); // eslint-disable-line react-hooks/exhaustive-deps
+  const offListStatus = offListServer ?? offListRows;
 
   // Locations come from the data plus the tenant's own Floor records — this
   // app has no fixed warehouse list, floors are configurable on Stock Ledger.
@@ -479,6 +492,7 @@ export default function Inventory() {
       {bulkPics && <BulkPicturesDialog onClose={() => setBulkPics(false)} onDone={load} />}
       {stockDoc && <StockDocumentDialog onClose={() => setStockDoc(false)} onDone={load} />}
       {fixCats && <StockCategoriesDialog onClose={() => setFixCats(false)} onDone={load} />}
+      {fixStatuses && <StockStatusesDialog onClose={() => setFixStatuses(false)} onDone={load} />}
       {soldOut && <SoldOutDialog ids={soldOut} onClose={() => setSoldOut(null)}
                                  onDone={() => { setSelected(new Set()); setShow(false); setEditingId(null); load(); }} />}
       <div className="p-6" data-testid="inventory-page">
@@ -544,6 +558,11 @@ export default function Inventory() {
           {authUser?.role === "admin" && (
             <button type="button" onClick={() => setFixCats(true)} className="btn-ghost text-sm" data-testid="inv-fix-categories">
               <Tag size={15} /> Fix categories{uncategorised > 0 ? ` (${uncategorised} with none)` : ""}
+            </button>
+          )}
+          {authUser?.role === "admin" && offListStatus > 0 && (
+            <button type="button" onClick={() => setFixStatuses(true)} className="btn-ghost text-sm" data-testid="inv-fix-statuses">
+              <Tag size={15} /> Fix statuses ({offListStatus})
             </button>
           )}
         </div>
@@ -828,12 +847,17 @@ export default function Inventory() {
               ) : (
               <div className="col-span-2">
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Product picture</label>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
                   {form.image_url
                     ? <img src={form.image_url} alt="" className="w-16 h-12 object-cover rounded border border-[var(--border)]" />
                     : <div className="w-16 h-12 rounded border border-dashed border-[var(--border)] flex items-center justify-center text-[var(--ink-3)]"><Package size={16} /></div>}
                   <label className="btn-ghost cursor-pointer text-xs">
-                    <Camera size={14} /> {uploading ? "Processing…" : "Upload"}
+                    <Camera size={14} /> {uploading ? "Processing…" : "Take photo"}
+                    <input type="file" accept="image/*" capture="environment" className="hidden" data-testid="if-camera"
+                      onChange={(e) => { pickImage(e.target.files?.[0]); e.target.value = ""; }} />
+                  </label>
+                  <label className="btn-ghost cursor-pointer text-xs">
+                    <Images size={14} /> Upload
                     <input type="file" accept="image/*" className="hidden" data-testid="if-image"
                       onChange={(e) => { pickImage(e.target.files?.[0]); e.target.value = ""; }} />
                   </label>
