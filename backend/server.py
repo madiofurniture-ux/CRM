@@ -24121,13 +24121,14 @@ async def access_backups_restore(backup_id: str, user: dict = Depends(require_ad
         people_done = 0
         for u in doc.get("users") or []:
             fields = {k: u[k] for k in access_review.RESTORE_USER_FIELDS if k in u}
-            fields.update({k: bool(u.get(k)) for k in access_review.RESTORE_USER_FLAGS})
             if fields.get("role_id") and fields["role_id"] not in role_ids:
                 fields.pop("role_id")
             if "permission_set_ids" in fields:
                 fields["permission_set_ids"] = [i for i in (fields["permission_set_ids"] or []) if i in role_ids]
             if not u.get("id") or not fields:
                 continue
+            # Only for someone the backup has access to put back (an administrator has none, and screens don't apply).
+            fields.update({k: bool(u.get(k)) for k in access_review.RESTORE_USER_FLAGS})
             res = await db.users.update_one({"tenant_id": tid, "id": u["id"]}, {"$set": fields})
             people_done += res.matched_count
         _roles_changed(user)
