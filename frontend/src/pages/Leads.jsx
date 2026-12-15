@@ -45,6 +45,7 @@ import ResponseChip from "@/components/ResponseChip";
 import LeadBulkBar from "@/components/LeadBulkBar";
 import { BOARD_SIZE, PAGE_SIZE, lastPage, leadsQuery, pageLabel, stageFacet } from "@/lib/leadsPaging";
 import { toneOf, toneAccentClass, toneDotClass, dueState } from "@/lib/statusColors";
+import { LeadScoreChip } from "@/components/LeadScore";
 
 // Fallback only: the live stage list is the tenant's lead workflow
 // (Admin → Workflows), loaded by useWorkflow below.
@@ -803,6 +804,7 @@ export default function Leads() {
                           </button>
                           <div className="flex flex-wrap items-center gap-1 mb-2">
                             {divisionsOf(l).map((d, i) => <span key={d} className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${i === 0 ? "bg-[var(--color-primary-soft)] text-[var(--color-primary)]" : "bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"}`}>{d}</span>)}
+                            <LeadScoreChip score={l.smart_score} testid={`lead-kanban-score-${l.id}`} />
                             <ResponseChip lead={l} now={nowTick} closed={isClosedStage(l.stage)} />
                           </div>
                           <div className="flex items-center justify-between gap-2">
@@ -964,6 +966,7 @@ export default function Leads() {
                         <div className="flex flex-wrap items-center gap-1 mt-0.5">
                           {divisionsOf(l).map((d, i) => <span key={d} className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${i === 0 ? "bg-[var(--color-primary-soft)] text-[var(--color-primary)]" : "bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"}`}>{d}</span>)}
                           {l.priority && PRIORITY_TONE[l.priority] && <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${PRIORITY_TONE[l.priority]}`}>{l.priority}</span>}
+                          <LeadScoreChip score={l.smart_score} testid={`lead-score-${l.id}`} />
                           <ResponseChip lead={l} now={nowTick} closed={isClosedStage(l.stage)} />
                           {l.customer_id && <Link to={`/customers/${l.customer_id}`} className="text-[10px] text-[var(--color-primary)] hover:underline" title="Open the customer">Customer →</Link>}
                           {(l.shortlist || []).length > 0 && (

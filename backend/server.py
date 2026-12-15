@@ -108,6 +108,7 @@ import activity
 import lifecycle as lc
 import lead_response as lresp
 import lead_paging
+import lead_score
 import bulk_actions as bulk
 import credit_notes
 import eway_bill
@@ -5029,6 +5030,29 @@ async def lead_response_backfill(user: dict = Depends(require_admin)):
     return {"checked": checked, "marked": marked}
 
 
+async def _lead_scorer(user: dict):
+    """score(lead, has_quote=None) for this company's lead workflow (closed stages, stage probabilities)
+    (docs/LEAD_SCORE.md). Read once per request, used for every row."""
+    doc = await workflow_doc("lead", user)
+    stages = (doc or {}).get("stages") or tenancy.default_workflow("lead")
+    closed = [n for st in stages if st.get("terminal") for n in (st.get("key"), st.get("label"))]
+    points = {}
+    for st in stages:
+        if st.get("probability") is not None:
+            for n in (st.get("key"), st.get("label")):
+                if n:
+                    points[str(n)] = st["probability"]
+    today = lc.parse_date(lc.today_iso())
+
+    def run(lead: dict, has_quote=None):
+        try:
+            return lead_score.score(lead, closed=closed, stage_points=points, today=today, has_quote=has_quote)
+        except Exception:                      # a score is a hint: never break the list for one odd row
+            logger.exception("lead score failed")
+            return None
+    return run
+
+
 # ---------- Leads one page at a time (build plan session 4; lead_paging.py, docs/LEADS_PAGING.md) ----------
 async def _lead_stage_labels(user: dict) -> list:
     doc = await workflow_doc("lead", user)
@@ -5073,7 +5097,8 @@ async def _leads_page(q: dict, request: Request, user: dict) -> dict:
                                         meta["ids"])[skip:skip + size]
     else:
         rows = await db.leads.aggregate(lead_paging.pipeline(tenancy.scope(full, "leads", user), sort_key, direction, skip, size)).to_list(size)
-    out = {"rows": [_lead_out(r, user) for r in rows], "total": total, "page": page, "size": size,
+    scorer = await _lead_scorer(user)
+    out = {"rows": [{**_lead_out(r, user), "smart_score": scorer(r)} for r in rows], "total": total, "page": page, "size": size,
            "value_total": round(value_total, 2)}
     if params.get("facets") == "stage":
         board, _ = lead_paging.build_filter(params, user, closed, skip_stage=True)
@@ -21219,7 +21244,10 @@ async def lead_context(lead_id: str, user: dict = Depends(get_current_user)):
             tenancy.scope(oq, "leads", user),
             {"_id": 0, "id": 1, "name": 1, "stage": 1, "division": 1, "divisions": 1, "date": 1, "value": 1,
              "assigned_to": 1, "requirement": 1}).sort("date", -1).to_list(50)
-    return {"lead": _lead_out(lead, user), "customer": customer, "records": records, "other_leads": other_leads,
+    scorer = await _lead_scorer(user)
+    has_quote = bool([q for q in records.get("quotes") or [] if str(q.get("stage") or "").lower() != "lost"])
+    return {"lead": {**_lead_out(lead, user), "smart_score": scorer(lead, has_quote=has_quote)},
+            "customer": customer, "records": records, "other_leads": other_leads,
             "totals": {k: len(v) for k, v in records.items()},
             "timeline": _with_record_events(timeline, {**records, "leads": [lead]})}
 
