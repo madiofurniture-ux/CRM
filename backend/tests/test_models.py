@@ -85,12 +85,11 @@ def test_customer_requires_phone():
         CustomerCreate(**_customer(phone=""))
 
 
-def test_inventory_requires_vendor_code_on_create():
-    InventoryCreate(sku="SKU1", name="Item", vendor_code="V-01")  # baseline valid
-    with pytest.raises(ValidationError):
-        InventoryCreate(sku="SKU1", name="Item", vendor_code="")
-    with pytest.raises(ValidationError):
-        InventoryCreate(sku="SKU1", name="Item")  # key omitted entirely
+def test_inventory_saves_without_a_vendor_on_create():
+    # Quick add: a new item can be saved before its vendor is known (shown as "Vendor missing").
+    assert InventoryCreate(sku="SKU1", name="Item", vendor_code="V-01").vendor_code == "V-01"
+    assert InventoryCreate(sku="SKU1", name="Item", vendor_code="").vendor_code == ""
+    assert InventoryCreate(name="Item").vendor_code == ""   # key omitted entirely, no code typed either
 
 
 def test_dw_handle_position_accepts_rhs_lhs_and_blank():
