@@ -292,7 +292,16 @@ export default function Inventory() {
   const categories = useMemo(() => Object.keys(categoryCounts).filter(Boolean).sort((a, b) => a.localeCompare(b)), [categoryCounts]);
   const uncategorised = categoryCounts[""] || 0;
   // Items carrying an older or blank status (not on the one list): an admin tidies them in Fix statuses.
-  const offListStatus = useMemo(() => rows.filter((r) => !r.virtual && !STATUSES.includes(r.status || "")).length, [rows]);
+  // The server counts them over every item (the list stops at its row cap), so an admin is asked whenever any are left.
+  const [offListServer, setOffListServer] = useState(null);
+  const offListRows = useMemo(() => rows.filter((r) => !r.virtual && !STATUSES.includes(r.status || "")).length, [rows]);
+  useEffect(() => {
+    if (authUser?.role !== "admin") return;
+    api.get("/inventory/statuses/review", { skipCache: true })
+      .then(({ data }) => setOffListServer(Number(data?.off_list) || 0))
+      .catch(() => setOffListServer(null));
+  }, [rows, authUser?.role]); // eslint-disable-line react-hooks/exhaustive-deps
+  const offListStatus = offListServer ?? offListRows;
 
   // Locations come from the data plus the tenant's own Floor records — this
   // app has no fixed warehouse list, floors are configurable on Stock Ledger.

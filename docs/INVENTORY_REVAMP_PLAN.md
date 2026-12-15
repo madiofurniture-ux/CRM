@@ -43,7 +43,7 @@ Each step lands as its own pull request with tests; merging to the live CRM wait
 - The dead-stock alert (`lifecycle.build_alerts`) now reads items as they are stored: a sellable status, pieces on the
   shelf, and 90+ days since `date_added` or else `created_at`; value = MRP × pieces. Before, it only looked for
   "Available" / `date_added`, which saved items never carry, so it never fired.
-- Older words on stored items: Inventory → **Fix statuses** (admin, shown when any item carries one).
+- Older words on stored items: Inventory → **Fix statuses** (admin, shown when any item carries one; the count comes from `GET /inventory/statuses/review` over every item, not only the rows the list loaded).
   `GET /inventory/statuses/review` groups the words off the list (blank included) with counts and a suggestion
   (`lifecycle.suggest_stock_status`: Available → In Stock, Showroom → Display, Lost → Missing …; Damaged / Blocked get
   none, the admin picks). `POST /inventory/statuses/apply` sets only the status; each run is kept in
