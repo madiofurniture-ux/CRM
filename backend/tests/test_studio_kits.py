@@ -17,6 +17,8 @@ import auth  # noqa: E402
 import server  # noqa: E402
 from test_architect_studio import NOW, SECRET_COST, SECRET_VENDOR, TENANT, _do, world  # noqa: E402,F401
 
+STRICT_ROLES = True    # the production default: an account with no Role gets nothing (tests/conftest.py)
+
 LEAKS = (SECRET_VENDOR, "VEN-9", "SUP-77", "12345", "1500.0", "match_key")
 
 
@@ -250,3 +252,17 @@ def test_the_kit_pdf_prints_prices_only_for_sales(kits):
     assert swapped.status_code == 200
     assert _do(client, "rep1", "GET", f"/api/studio/kits/{k['id']}/pdf?selections=nope").status_code == 400
     assert _do(client, "outsider", "GET", f"/api/studio/kits/{k['id']}/pdf").status_code == 404
+
+
+def test_the_kit_product_search_finds_catalogue_and_stock_furniture(kits):
+    client, _ = kits
+    r = _do(client, "boss", "GET", "/api/studio/kits/products?q=st")
+    assert r.status_code == 200, r.text
+    found = {p["sku"]: p for p in r.json()["items"]}
+    assert found["ST-1"]["stock"] is True and found["ST-1"]["price"] == 4000      # a stock item can go in a kit
+    assert "MV-0003" not in found and "MV-0004" not in found                       # not MAP, not archived
+    assert not any(x in r.text for x in LEAKS)
+    assert _do(client, "boss", "GET", "/api/studio/kits/products?q=oak").json()["items"][0]["stock"] is False
+    assert _do(client, "rep1", "GET", "/api/studio/kits/products?q=st").status_code == 403
+    assert _do(client, "boss", "GET", "/api/studio/kits").json()["can_set_rules"] is True
+    assert _cost_rep(client, "GET", "/api/studio/kits").json()["can_set_rules"] is False

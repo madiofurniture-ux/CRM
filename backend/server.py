@@ -36416,6 +36416,36 @@ async def studio_kit_settings_update(payload: dict, user: dict = Depends(require
     return clean
 
 
+@api.get("/studio/kits/products")
+async def studio_kit_products(q: str = "", user: dict = Depends(get_current_user)):
+    """The kit builder's product search: furniture from the Virtual Catalogue AND from stock (the Studio's own
+    catalogue shows catalogue items only). Never a landing cost or vendor."""
+    await _kit_access(user, manage=True)
+    term = re.escape(str(q or "").strip())[:60]
+    if len(term) < 2:
+        return {"items": []}
+    fields = ("name", "sku", "category", "model_no")
+    tenant_id = tenancy.tenant_of(user)
+    out: list = []
+    seen: set = set()
+    keep = {"_id": 0, "sku": 1, "name": 1, "division": 1, "category": 1, "mrp": 1, "status": 1, "thumb": 1}
+    vq = tenancy.scope({"status": {"$ne": "Archived"}, "$or": [{f: {"$regex": term, "$options": "i"}} for f in fields]},
+                       "virtual_items", user)
+    for v in await db.virtual_items.find(vq, keep).sort("sku", 1).limit(40).to_list(40):
+        if quotation_templates.division_key(v.get("division")) == "Furniture" and v["sku"] not in seen:
+            seen.add(v["sku"])
+            out.append({"sku": v["sku"], "name": v.get("name", ""), "category": v.get("category", ""), "stock": False,
+                        "price": lc.money(v.get("mrp")), "thumb": _studio_thumb(v, tenant_id)})
+    iq = tenancy.scope({"$or": [{f: {"$regex": term, "$options": "i"}} for f in fields]}, "inventory", user)
+    for i in await db.inventory.find(iq, {"_id": 0, "sku": 1, "name": 1, "division": 1, "category": 1, "mrp": 1,
+                                          "image_url": 1}).sort("sku", 1).limit(40).to_list(40):
+        if quotation_templates.division_key(i.get("division")) == "Furniture" and i.get("sku") and i["sku"] not in seen:
+            seen.add(i["sku"])
+            out.append({"sku": i["sku"], "name": i.get("name", ""), "category": i.get("category", ""), "stock": True,
+                        "price": lc.money(i.get("mrp")), "thumb": _studio_thumb(i, tenant_id)})
+    return {"items": out[:16]}
+
+
 @api.get("/studio/kits")
 async def studio_kits_list(status: str = "", q: str = "", user: dict = Depends(get_current_user)):
     roles = await _kit_access(user)
@@ -36439,7 +36469,8 @@ async def studio_kits_list(status: str = "", q: str = "", user: dict = Depends(g
         k["slots"] = len(slots)
         k["pieces"] = sum(int(s.get("qty") or 0) for s in slots)
         out.append(k)
-    return {"kits": out, "can_manage": _can_see_cost_prices(user)}
+    return {"kits": out, "can_manage": _can_see_cost_prices(user),
+            "can_set_rules": user.get("role") == "admin" and _can_see_cost_prices(user)}
 
 
 @api.post("/studio/kits")
@@ -36652,14 +36683,29 @@ async def studio_kit_request_quotation(kit_id: str, payload: Optional[dict] = No
              "log": log}
     if rid:
         quote["kit_request_id"] = rid
+    # One quotation at a time per kit, start to finish, so a retry of the same request waits for the first one's
+    # lines and totals and then gets that finished quotation, never a half-built one.
+    async with _QUOTE_NO_LOCKS.setdefault(f"kitquote:{tenancy.tenant_of(user)}:{kit['id']}", asyncio.Lock()):
+        if rid:                                       # a repeat of a request already made: the same quotation
+            done = await db.quotes.find_one(tenancy.scope({"kit_id": kit["id"], "kit_request_id": rid}, "quotes", user), {"_id": 0})
+            if done:
+                return _kit_quote_reply(done, False)
+        quote = await _kit_build_quote(quote, plan, user)
+    await record_activity("quote", quote["id"], "create", user, note=f"Draft from kit {kit.get('code')} v{kit.get('version')}")
+    await record_activity("studio_kit", kit["id"], "request_quotation", user, note=f"Draft quotation {quote.get('quote_no', '')}")
+    try:
+        await run_stage_automation("quotes", None, quote, user, created=True)
+    except Exception:
+        logger.exception("stage automation failed for a kit draft quote")
+    return _kit_quote_reply(quote, True)
+
+
+async def _kit_build_quote(quote: dict, plan: dict, user: dict) -> dict:
+    """Number and insert the draft, then add its lines and totals; on any failure nothing is left behind."""
     made = None
     lock = _QUOTE_NO_LOCKS.setdefault(tenancy.tenant_of(user) or "__no_tenant__", asyncio.Lock())
     try:
         async with lock:
-            if rid:                                   # a repeat of a request already made: the same quotation
-                done = await db.quotes.find_one(tenancy.scope({"kit_id": kit["id"], "kit_request_id": rid}, "quotes", user), {"_id": 0})
-                if done:
-                    return _kit_quote_reply(done, False)
             await normalize_quote_template(quote, None, user)
             await _link("quotes", quote, user)
             stamp_fy(quote, "quotes")
@@ -36679,13 +36725,7 @@ async def studio_kit_request_quotation(kit_id: str, payload: Optional[dict] = No
             await db.quote_lines.delete_many(tenancy.scope({"quote_id": made}, "quote_lines", user))
             await db.quotes.delete_one(tenancy.scope({"id": made}, "quotes", user))
         raise
-    await record_activity("quote", quote["id"], "create", user, note=f"Draft from kit {kit.get('code')} v{kit.get('version')}")
-    await record_activity("studio_kit", kit["id"], "request_quotation", user, note=f"Draft quotation {quote.get('quote_no', '')}")
-    try:
-        await run_stage_automation("quotes", None, quote, user, created=True)
-    except Exception:
-        logger.exception("stage automation failed for a kit draft quote")
-    return _kit_quote_reply(quote, True)
+    return quote
 
 
 def _kit_quote_reply(quote: dict, created: bool) -> dict:

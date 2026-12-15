@@ -43,6 +43,12 @@ the default kit, which is turned into the % that reaches it, so swaps move the p
 
 Making a quotation needs `quotes` create. Kit margin rules (`settings`, key `studio_kits`) are read by landing-price
 holders and changed by an administrator who is one.
+The administrator sets them in **Kit margin rules** at the top of the kits page (`GET/PUT /api/studio/kits/settings`).
+
+The builder's product search (`GET /api/studio/kits/products?q=`, builders only) finds furniture in the Virtual
+Catalogue **and** in stock (the Studio's own catalogue lists catalogue items only); stock items are tagged.
+Making a quotation runs one request at a time per kit, start to finish, so a retried request waits and then gets the
+finished quotation, never one still being filled.
 
 ## The margin card (landing-price holders only)
 

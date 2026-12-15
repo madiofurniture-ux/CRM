@@ -74,6 +74,7 @@ function KitList() {
             <button type="submit" disabled={busy || !form.name.trim()} className={primary}><Plus size={14} /> {busy ? "Creating…" : "Create kit"}</button>
           </form>
         )}
+        {data?.can_set_rules && <KitRules />}
         {err && <ErrorState title="Couldn't load kits" hint={err} onRetry={load} />}
         {!err && !kits && <div className="h-32 rounded bg-black/5 animate-pulse" aria-busy="true" />}
         {kits && kits.length === 0 && (
@@ -332,6 +333,55 @@ function KitEditor({ kit, busy, onSave }) {
 }
 
 /** Search the Studio catalogue (furniture first) and pick one product. */
+const RULE_FIELDS = [
+  ["margin_floor_pct", "Lowest margin %", "Blank = not decided yet"],
+  ["oc_pct", "Architect commission %", ""],
+  ["delivery_pct", "Delivery and installation %", ""],
+  ["band_min", "Target band from (₹)", ""],
+  ["band_max", "Target band to (₹)", ""],
+];
+
+/** Administrators only: the company's kit margin rules, read by every kit's margin card. */
+function KitRules() {
+  const [open, setOpen] = useState(false);
+  const [f, setF] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!open || f) return;
+    api.get("/studio/kits/settings", { skipCache: true })
+      .then(({ data }) => setF(Object.fromEntries(RULE_FIELDS.map(([k]) => [k, data[k] == null ? "" : String(data[k])]))))
+      .catch((e) => toast.error(errText(e)));
+  }, [open, f]);
+  const save = async (e) => {
+    e.preventDefault();
+    if (busy || !f) return;
+    setBusy(true);
+    try {
+      const body = Object.fromEntries(RULE_FIELDS.map(([k]) => [k, f[k].trim() === "" ? null : Number(f[k])]));
+      const { data } = await api.put("/studio/kits/settings", body);
+      setF(Object.fromEntries(RULE_FIELDS.map(([k]) => [k, data[k] == null ? "" : String(data[k])])));
+      toast.success("Kit margin rules saved");
+    } catch (x) { toast.error(errText(x)); } finally { setBusy(false); }
+  };
+  return (
+    <details className="max-w-3xl rounded border border-[var(--color-border)] bg-[var(--color-surface)] p-3"
+             onToggle={(e) => setOpen(e.currentTarget.open)} data-testid="kit-rules">
+      <summary className="cursor-pointer text-sm font-semibold">Kit margin rules (administrators)</summary>
+      {!f ? <div className="h-16 mt-2 rounded bg-black/5 animate-pulse" aria-busy="true" /> : (
+        <form onSubmit={save} className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {RULE_FIELDS.map(([k, label, hint]) => (
+            <label key={k} className="text-xs text-[var(--color-text-muted)]">{label}
+              <input type="number" min="0" step="any" value={f[k]} placeholder={hint}
+                     onChange={(e) => setF({ ...f, [k]: e.target.value })} className={`${field} w-full mt-1`} />
+            </label>
+          ))}
+          <div className="sm:col-span-2"><button type="submit" disabled={busy} className={primary}>{busy ? "Saving…" : "Save rules"}</button></div>
+        </form>
+      )}
+    </details>
+  );
+}
+
 function ProductPicker({ onPick, compact = false }) {
   const [q, setQ] = useState("");
   const [rows, setRows] = useState([]);
@@ -340,7 +390,7 @@ function ProductPicker({ onPick, compact = false }) {
     if (term.length < 2) { setRows([]); return undefined; }
     let live = true;
     const t = setTimeout(() => {
-      api.get(`/studio/products?division=Furniture&page_size=8&q=${encodeURIComponent(term)}`, { skipCache: true })
+      api.get(`/studio/kits/products?q=${encodeURIComponent(term)}`, { skipCache: true })
         .then(({ data }) => { if (live) setRows(data.items || []); }).catch(() => { if (live) setRows([]); });
     }, 300);
     return () => { live = false; clearTimeout(t); };
@@ -356,7 +406,8 @@ function ProductPicker({ onPick, compact = false }) {
               <button type="button" onClick={() => { onPick(p); setQ(""); setRows([]); }}
                       className="w-full text-left px-2 py-1.5 flex items-center gap-2 hover:bg-black/5">
                 <span className="w-10 shrink-0"><ProductImage src={p.thumb} alt={p.name} ratio="1 / 1" /></span>
-                <span className="text-xs"><span className="font-mono">{p.sku}</span> {p.name}{p.price != null ? ` · ${money(p.price)}` : ""}</span>
+                <span className="text-xs"><span className="font-mono">{p.sku}</span> {p.name}{p.price != null ? ` · ${money(p.price)}` : ""}
+                  {p.stock && <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded-full bg-black/5">Stock item</span>}</span>
               </button>
             </li>
           ))}
@@ -414,7 +465,7 @@ function Configurator({ kit, sel, setSel, exclude, setExclude, card }) {
 const FLOOR_TEXT = {
   ok: ["Above the lowest margin", "text-emerald-700"],
   below: ["Below the lowest margin", "text-[var(--color-danger)]"],
-  not_set: ["The lowest margin isn't set yet (Admin, kit settings)", "text-[var(--color-text-muted)]"],
+  not_set: ["The lowest margin isn't set yet (an administrator sets it under Kit margin rules on the kits page)", "text-[var(--color-text-muted)]"],
   incomplete: ["Some pieces have no landing cost, so the margin is incomplete", "text-amber-700"],
 };
 const BAND_TEXT = { within: "Inside the target band", below: "Below the target band", above: "Above the target band" };
