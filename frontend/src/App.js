@@ -1,7 +1,7 @@
 import "@/App.css";
 import { Suspense, useEffect } from "react";
 import lazyRetry from "@/lib/lazyRetry";
-import { BrowserRouter, Routes, Route, Navigate, useLocation, useParams } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { Toaster } from "sonner";
 
 import { AuthProvider, useAuth } from "@/context/AuthContext";
@@ -93,11 +93,8 @@ const QuoteWorkspace = lazyRetry(() => import("@/pages/QuoteWorkspace"));
 const QuoteBuilder = lazyRetry(() => import("@/pages/QuoteBuilder"));
 const QuotePage = lazyRetry(() => import("@/pages/QuotePage"));
 const StoreWalk = lazyRetry(() => import("@/pages/StoreWalk"));
-// A price tag's QR code (…/scan/<code>), opened with the phone's own camera: Store Walk with that product added.
-function ScanTag() {
-  const { code } = useParams();
-  return <Navigate to={`/quotes/walk?add=${encodeURIComponent(code || "")}`} replace />;
-}
+// A price tag's QR code (…/scan/<code>): Store Walk for sales, the stock item for store staff (pages/ScanTag.jsx).
+const ScanTag = lazyRetry(() => import("@/pages/ScanTag"));
 const StockLedger = lazyRetry(() => import("@/pages/StockLedger"));
 const DataCentre = lazyRetry(() => import("@/pages/DataCentre"));
 const DataHealth = lazyRetry(() => import("@/pages/DataHealth"));
@@ -334,7 +331,7 @@ function App() {
           <Route path="/quotes/ws/:id" element={<ProtectedRoute page="quotes"><Layout><QuoteWorkspace /></Layout></ProtectedRoute>} />
           <Route path="/quotes/:id" element={<ProtectedRoute page="quotes"><Layout><QuotePage /></Layout></ProtectedRoute>} />
           <Route path="/feedback" element={<ProtectedRoute page="projects"><Layout><Feedback /></Layout></ProtectedRoute>} />
-          <Route path="/scan/:code" element={<ProtectedRoute page="quotes"><ScanTag /></ProtectedRoute>} />
+          <Route path="/scan/:code" element={<ProtectedRoute page={["quotes", "inventory"]}><Layout><ScanTag /></Layout></ProtectedRoute>} />
           <Route path="/quotes/walk" element={<ProtectedRoute page="quotes"><Layout><StoreWalk /></Layout></ProtectedRoute>} />
           <Route path="/quotes/builder" element={<ProtectedRoute page="quote-builder"><Layout><QuoteBuilder /></Layout></ProtectedRoute>} />
           <Route path="/quotes/builder/:id" element={<ProtectedRoute page="quote-builder"><Layout><QuoteBuilder /></Layout></ProtectedRoute>} />

@@ -80,9 +80,9 @@ NOT_A_PAGE = {"documents"}                   # attachments live inside other rec
 
 
 def _toggled_by_another_module() -> set:
-    """Role modules that AuthContext's TENANT_TOGGLE_OF switches on and off with a real company module
+    """Role modules that lib/pageAccess.js's TENANT_TOGGLE_OF switches on and off with a real company module
     ("documents" follows "quotes"): a company can switch them, through that module."""
-    m = re.search(r"const\s+TENANT_TOGGLE_OF\s*=\s*\{(.*?)\};", _read(FRONTEND / "context" / "AuthContext.jsx"), re.S)
+    m = re.search(r"const\s+TENANT_TOGGLE_OF\s*=\s*\{(.*?)\};", _read(FRONTEND / "lib" / "pageAccess.js"), re.S)
     assert m, "TENANT_TOGGLE_OF not found"
     pairs = re.findall(r'"?([a-z-]+)"?\s*:\s*"([a-z-]+)"', m.group(1))
     return {k for k, v in pairs if v in ALL_MODULES}
