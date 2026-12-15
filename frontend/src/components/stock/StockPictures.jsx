@@ -33,8 +33,15 @@ export default function StockPictures({ itemId, canEdit, onChange }) {
     setBusy("add");
     try {
       const fd = new FormData();
-      const small = await Promise.all(Array.from(files).map((f) => shrinkForUpload(f)));
-      small.forEach((f) => fd.append("files", f));
+      // A photo that can't be read here (an iPhone HEIC the browser can't open) is left out with its own message;
+      // the rest still go.
+      const small = await Promise.all(Array.from(files).map((f) => shrinkForUpload(f).catch((err) => {
+        toast.error(err?.message || `Couldn't read ${f.name}`);
+        return null;
+      })));
+      const ready = small.filter(Boolean);
+      if (!ready.length) return;
+      ready.forEach((f) => fd.append("files", f));
       fd.append("clean", clean ? "true" : "false");
       const { data: d } = await api.post(`/inventory/${itemId}/pictures`, fd, { timeout: 120000 });
       done(d, `${d.added} picture${d.added === 1 ? "" : "s"} added` + (d.skipped ? ` (${d.skipped} over the limit of 8)` : "")

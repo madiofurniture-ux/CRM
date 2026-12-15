@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import StockPictures from "./StockPictures";
 import api from "@/lib/api";
 import { shrinkForUpload } from "@/lib/image";
+import { toast } from "sonner";
 
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
   formatApiError: (d) => (typeof d === "string" ? d : "") }));
@@ -42,6 +43,36 @@ test("Take photo opens the back camera and sends the picture made small on the p
   expect(fd.getAll("files")[0].name).toBe("small.jpg");
   expect(fd.get("clean")).toBe("true");
   expect($("[data-testid=picture-0]")).not.toBeNull();
+});
+
+test("a photo that can't be read is left out with a message, and the others still upload", async () => {
+  const good = new File(["g"], "good.jpg", { type: "image/jpeg" });
+  const heic = new File(["h"], "IMG_9.HEIC", { type: "image/heic" });
+  shrinkForUpload.mockImplementation(async (f) => {
+    if (f === heic) throw new Error("IMG_9.HEIC is in a format that can't be read here.");
+    return f;
+  });
+  api.post.mockResolvedValue({ data: { images: ["data:image/jpeg;base64,AA"], added: 1, picture_count: 1 } });
+  await mount();
+  const cam = $("[data-testid=pictures-camera]");
+  Object.defineProperty(cam, "files", { value: [heic, good] });
+  await act(async () => { cam.dispatchEvent(new Event("change", { bubbles: true })); });
+  await act(async () => {});
+
+  expect(toast.error).toHaveBeenCalledWith("IMG_9.HEIC is in a format that can't be read here.");
+  const [, fd] = api.post.mock.calls[0];
+  expect(fd.getAll("files").map((f) => f.name)).toEqual(["good.jpg"]);
+});
+
+test("nothing is sent when no photo could be read", async () => {
+  shrinkForUpload.mockImplementation(async () => { throw new Error("can't be read"); });
+  await mount();
+  const cam = $("[data-testid=pictures-camera]");
+  Object.defineProperty(cam, "files", { value: [new File(["h"], "a.heic", { type: "image/heic" })] });
+  await act(async () => { cam.dispatchEvent(new Event("change", { bubbles: true })); });
+  await act(async () => {});
+  expect(api.post).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenCalled();
 });
 
 test("no camera or upload tiles for someone who can't edit stock", async () => {
