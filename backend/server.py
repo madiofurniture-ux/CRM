@@ -1205,6 +1205,13 @@ async def _raise_duplicate(collection: str, doc: dict, user: dict):
                 "message": "A customer with this phone number already exists.",
                 "existing_id": dupe["id"], "existing_name": dupe.get("name", ""),
             })
+    if collection == "inventory" and str(doc.get("sku") or "").strip():
+        dupe = await db.inventory.find_one(tenancy.scope({"sku": doc["sku"], "id": {"$ne": doc.get("id")}}, "inventory", user),
+                                           {"_id": 0, "id": 1, "name": 1})
+        raise HTTPException(status_code=409, detail={
+            "message": f"Stock code {doc['sku']} is already used" + (f" by {dupe.get('name')}." if dupe and dupe.get("name") else "."),
+            "existing_id": (dupe or {}).get("id", ""), "existing_name": (dupe or {}).get("name", ""),
+        })
     raise HTTPException(status_code=409, detail="A record with this value already exists.")
 
 
@@ -34828,6 +34835,7 @@ async def go_live_restore_stock(reset_id: str, payload: dict = None, user: dict 
     picture_fields = ("image_url", "thumb", "thumb_key")
     to_insert, pictures, renamed, same = [], [], [], 0
     sku_map = {}                                       # archived code -> code it comes back under (inserted items)
+    claimed: set = set()                               # codes given to items put back in this run (unique stock codes)
     for item in archived["inventory"]:
         old, key = item.get("sku") or "", name_key(item)
         twin = by_sku.get(old) if old and name_key(by_sku.get(old, {})) == key else None
@@ -34839,13 +34847,15 @@ async def go_live_restore_stock(reset_id: str, payload: dict = None, user: dict 
                 pictures.append((twin["id"], {f: item.get(f, "") for f in picture_fields if item.get(f) is not None}))
             continue
         doc = dict(item)
-        if old in by_sku:                              # that code now belongs to a different product
+        if old in by_sku or old in claimed:            # that code now belongs to a different product (or one put back)
             doc["sku"] = _next_free_sku(old, taken)
             taken.add(doc["sku"])
             renamed.append({"name": item.get("name", ""), "from": old, "to": doc["sku"]})
+        if doc.get("sku"):
+            claimed.add(doc["sku"])                    # two archived items with one code: the second gets a new one
         if doc.get("id") in ids_now or not doc.get("id"):
             doc["id"] = new_id()
-        sku_map[old] = doc["sku"]
+        sku_map.setdefault(old, doc["sku"])            # two archived items on one code: movements follow the first
         to_insert.append(tenancy.stamp(doc, "inventory", user))
     moves = []
     for m in archived["stock_movements"]:
@@ -38162,6 +38172,9 @@ INTEGRITY_INDEXES = (
     ("site_visits", "visit_no", "A visit number is used once"),
     # Timeline events: one row per source item on a record's timeline.
     ("timeline_events", "entity_id", "A timeline item is stored once", ("entity", "source_key")),
+    # Stock codes (docs/INVENTORY_REVAMP_PLAN.md step 4): two items never share one code. Built only once no two
+    # items of a company share one; until then Admin → Data check lists them for the admin to decide.
+    ("inventory", "sku", "A stock code is used once"),
 )
 
 
