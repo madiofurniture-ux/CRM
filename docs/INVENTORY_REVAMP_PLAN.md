@@ -31,5 +31,6 @@ services.
 | 5 | **Quick add**: vendor optional on a new item, flagged "vendor missing" until set | D365 allows released products without a vendor | Small |
 | 6 | **Variants** (fabric / finish / shade) under one product, each with its own code (`MF-0644-01`) and stock | D365 product masters + dimensions (best fit); SF has none natively | Large |
 | 7 | **Scan to count and receive** with the QR already on price tags | D365 Warehouse Management mobile app; SF Field Service mobile | Medium |
+| 8 | **MV codes for products added by hand to a quotation**, which also become the line's model number; partner products print their MV code (docs/QUOTATIONS.md "Products added by hand get an MV code") | SF needs a Product on every line (placeholder product); D365 write-in products have no number | Done in PR |
 
 Each step lands as its own pull request with tests; merging to the live CRM waits on Jags' yes.
