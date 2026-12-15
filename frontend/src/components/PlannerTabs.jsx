@@ -14,8 +14,8 @@ const TAB_IDS = ["daily-planner", "tasks", "meetplan", "work-schedule"];
 const SHORT_LABEL = { "daily-planner": "Today", meetplan: "Meetings", "work-schedule": "Team" };
 
 export default function PlannerTabs() {
-  const { canAccess } = useAuth();
-  const tabs = TAB_IDS.map((id) => NAV.find((n) => n.id === id)).filter((item) => item && canAccess(item.perm || item.id));
+  const { canAccess, canOpen } = useAuth();
+  const tabs = TAB_IDS.map((id) => NAV.find((n) => n.id === id)).filter((item) => item && (canOpen ? canOpen(item) : canAccess(item.perm || item.id)));
   if (tabs.length < 2) return null;
   return (
     <div className="px-4 sm:px-6 -mt-1 mb-4">

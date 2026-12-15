@@ -52,3 +52,18 @@ Tags printed before this have no QR; reprint them from Inventory to get one.
 `components/purchasing/ReceiveGoodsDialog.jsx`, `components/stock/StockDocumentDialog.jsx`, `pages/Inventory.jsx`.
 Tests: `backend/tests/test_price_tags.py`, `test_stock_reorder_and_qr.py`, `StockDocumentDialog.test.jsx`,
 `pages/StoreWalk.scan.test.js`.
+
+## Where a scan opens
+A tag's QR code holds `<app>/scan/<code>` (any phone camera opens it); `pages/ScanTag.jsx` decides where it lands
+(`lib/scanTarget.js` `scanTarget`):
+- Quotations access only (sales): Store Walk with the product added, as before.
+- Stock access only (store staff): the stock item's own page, `/inventory/:id` (stock, places, pictures, history). The
+  item is found by `GET /inventory/by-code?code=` (exact code, any case, this company only; stock view grant; 404 when no
+  stock item has it, e.g. a vendor-catalogue MV code).
+- Both: a choice of "Open the stock item" or "Add to a quotation", with "Always do this on this phone" (kept in the
+  browser, `madio.scanTarget`). A code that isn't a stock item goes to Store Walk.
+
+Inventory also has a **Scan** button (`components/stock/CodeScanner.jsx`) on phones whose browser can read codes from
+the camera (Chrome on Android; iPhone Safari can't, so there the phone's own camera app reads the tag and opens the
+link). It opens the scanned item straight away.
+

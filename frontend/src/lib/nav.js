@@ -137,11 +137,11 @@ export const ALL_PAGES = NAV.filter((n) => (!n.adminOnly || n.id === "roles") &&
 // this picks the first page in NAV order they can actually open, for
 // ProtectedRoute to send them to instead of a blank "No access" screen.
 // Returns null when nothing is accessible at all (e.g. no Role yet).
-export function firstAccessiblePath(canAccess, isAdmin) {
+export function firstAccessiblePath(canAccess, isAdmin, canOpen) {
   for (const item of NAV) {
     if (item.id === "dashboard" || item.id === "start-here") continue;     // Start here is a guide, not a work page
     if (item.adminOnly && !isAdmin) continue;
-    if (canAccess(item.perm || item.id)) return item.to;
+    if (canOpen ? canOpen(item) : canAccess(item.perm || item.id)) return item.to;
   }
   return null;
 }
@@ -150,9 +150,9 @@ export function firstAccessiblePath(canAccess, isAdmin) {
 // (users.landing_page, a NAV id). Returns the route only if that page still
 // exists and the person can still open it — a Role change since it was set
 // doesn't leave them stuck, it's just not honored, same as a removed grant.
-export function landingPagePath(pageId, canAccess) {
+export function landingPagePath(pageId, canAccess, canOpen) {
   if (!pageId) return null;
   const item = NAV.find((n) => n.id === pageId);
-  if (!item || !canAccess(item.perm || item.id)) return null;
+  if (!item || !(canOpen ? canOpen(item) : canAccess(item.perm || item.id))) return null;
   return item.to;
 }

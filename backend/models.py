@@ -65,6 +65,9 @@ class UserBase(BaseModel):
     all_divisions: Optional[bool] = None
     # Permission sets (roles with kind "permission_set") given to this person on top of their Role: they only add.
     permission_set_ids: List[str] = Field(default_factory=list)
+    # True once this person's own "Other pages" ticks have moved into a permission set (backend/screens.py): their
+    # Role and permission sets then decide those screens, not `pages`. Set only by the move, or a restore.
+    screens_in_sets: bool = False
     # --- Payroll (all optional with defaults: every account that existed
     # before this feature reads back as an unpaid 'monthly' record with a zero
     # rate, which produces a zero payout rather than a crash or a guess.) ---
@@ -2629,6 +2632,9 @@ class RoleBase(BaseModel):
     description: str = ""
     # Special access (permissions.SPECIAL_ACCESS): landing price, supplier names, project money, payroll, attendance.
     special: List[str] = Field(default_factory=list)
+    # Screen ticks (backend/screens.py): menu screen id -> True (open) / False (closed). Not ticked = as before.
+    # A permission set keeps only True. docs/ROLE_ACCESS.md "Screens on a Role".
+    screens: Dict[str, bool] = Field(default_factory=dict)
 
     @field_validator("kind", mode="before")
     @classmethod

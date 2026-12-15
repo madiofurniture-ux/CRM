@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import usePersistedState from "@/hooks/usePersistedState";
 import Topbar from "@/components/Topbar";
 import StageBadge from "@/components/StageBadge";
@@ -8,7 +8,7 @@ import { downloadPdf, downloadFile } from "@/lib/pdf";
 import api from "@/lib/api";
 import { inrFull, fmtDate } from "@/lib/format";
 import { shrinkImage } from "@/lib/image";
-import { Package, Grid3x3, List, X, Tag, Camera, History, Images, FileUp, AlertTriangle, PackageX, Clock, ExternalLink } from "lucide-react";
+import { Package, Grid3x3, List, X, Tag, Camera, History, Images, FileUp, AlertTriangle, PackageX, Clock, ExternalLink, ScanLine } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import { useTenantConfig } from "@/context/TenantConfigContext";
@@ -22,6 +22,8 @@ import PlacesEditor, { placesTotal, stockPlaces } from "@/components/stock/Place
 import PicklistSelect from "@/components/PicklistSelect";
 import CurrencyInput from "@/components/CurrencyInput";
 import SoldOutDialog from "@/components/stock/SoldOutDialog";
+import CodeScanner, { canScanCodes } from "@/components/stock/CodeScanner";
+import { codeFromScan } from "@/lib/scanTarget";
 
 // Dimensions line for cards/list: always shown from the canonical mm values,
 // in the unit the item was entered in.
@@ -440,8 +442,24 @@ export default function Inventory() {
     } catch { toast.error("Delete failed"); }
   };
 
+  // Scan a price tag (Chrome on Android; an iPhone's own camera opens /scan/<code> instead): open that stock item.
+  const navigate = useNavigate();
+  const [scanning, setScanning] = useState(false);
+  const openScanned = async (raw) => {
+    setScanning(false);
+    const code = codeFromScan(raw);
+    if (!code) return;
+    try {
+      const { data } = await api.get(`/inventory/by-code?code=${encodeURIComponent(code)}`, { skipCache: true });
+      navigate(`/inventory/${data.id}`);
+    } catch {
+      toast.error(`No stock item has the code ${code}`);
+    }
+  };
+
   return (
     <>
+      {scanning && <CodeScanner onCode={openScanned} onClose={() => setScanning(false)} />}
       <Topbar
         title="Inventory"
         subtitle={`${filtered.length === rows.length ? rows.length : `${filtered.length} of ${rows.length}`} items · MRP ${inrFull(totalMrp)}${seesCost ? ` · Cost ${inrFull(totalCost)}` : ""}`}
@@ -449,6 +467,11 @@ export default function Inventory() {
         addLabel="Add Item"
         actions={
           <div className="flex items-center gap-2">
+          {canScanCodes() && (
+            <button type="button" onClick={() => setScanning(true)} className="btn-ghost text-sm" data-testid="inv-scan">
+              <ScanLine size={15} /> <span className="hidden sm:inline">Scan</span>
+            </button>
+          )}
           {canDo("inventory", "create") && (
             <button type="button" onClick={() => setStockDoc(true)} className="btn-ghost text-sm" data-testid="inv-stock-document">
               <FileUp size={15} /> <span className="hidden sm:inline">Add from vendor document</span>
@@ -824,12 +847,17 @@ export default function Inventory() {
               ) : (
               <div className="col-span-2">
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Product picture</label>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
                   {form.image_url
                     ? <img src={form.image_url} alt="" className="w-16 h-12 object-cover rounded border border-[var(--border)]" />
                     : <div className="w-16 h-12 rounded border border-dashed border-[var(--border)] flex items-center justify-center text-[var(--ink-3)]"><Package size={16} /></div>}
                   <label className="btn-ghost cursor-pointer text-xs">
-                    <Camera size={14} /> {uploading ? "Processing…" : "Upload"}
+                    <Camera size={14} /> {uploading ? "Processing…" : "Take photo"}
+                    <input type="file" accept="image/*" capture="environment" className="hidden" data-testid="if-camera"
+                      onChange={(e) => { pickImage(e.target.files?.[0]); e.target.value = ""; }} />
+                  </label>
+                  <label className="btn-ghost cursor-pointer text-xs">
+                    <Images size={14} /> Upload
                     <input type="file" accept="image/*" className="hidden" data-testid="if-image"
                       onChange={(e) => { pickImage(e.target.files?.[0]); e.target.value = ""; }} />
                   </label>

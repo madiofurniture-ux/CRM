@@ -457,7 +457,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Stock pictures (`docs/STOCK_PICTURES.md`): every picture goes through `pictures.prepare` (rotate, flatten, optional
   auto clean-up: trim border / contrast / sharpen; JPEG ≤1000 px, never enlarged). Up to 8 per item in `images`, first
   mirrored in `image_url`; gallery routes `/inventory/{id}/pictures`; bulk upload matched by file name
-  (`/inventory-pictures/match`); an empty `image_url` on edit keeps the pictures. Go-live "Reload sharper" replaces
+  (`/inventory-pictures/match`); an empty `image_url` on edit keeps the pictures. "Take photo" (back camera) on the gallery and the new-item form; pictures are shrunk on the phone first
+  (`lib/image.js` `shrinkForUpload`, ≤1600 px JPEG). Go-live "Reload sharper" replaces
   only small (<400 px) main pictures.
 - Read vendor document (`docs/PO_READER.md`): `POST /purchase-orders/read` turns a vendor's PDF / Excel (.xlsx,
   .xls, .csv: `po_reader.sheet_rows` + `read_sheet`, heading row or PDF-style text) / photo into a draft PO
@@ -491,7 +492,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   take Material, Dimensions and a multiplier typed at loading: MRP = landing × multiplier, worked out on the server
   (`mrp_auto` + `markup`, `_mrp_from_landing`; a typed MRP is kept).
   Each tag carries a QR code (`price_tags.qr_text`: `<app>/scan/<sku>`, `link_base` from the browser, checked): any phone
-  camera opens `/scan/:code` → Store Walk `?add=<code>`; Store Walk's scanner reads it too (`codeFromScan`).
+  camera opens `/scan/:code` (`pages/ScanTag.jsx`, `lib/scanTarget.js`): sales → Store Walk `?add=<code>`, stock staff → the item
+  page (`GET /inventory/by-code`), both → a choice kept per phone; Store Walk's scanner and Inventory's Scan button
+  (`components/stock/CodeScanner.jsx`) read it too (`codeFromScan`, now in `lib/scanTarget.js`).
 - Vendor Orders (`docs/VENDOR_ORDERS.md`, Stock → Vendor Orders, `manufacturer_orders`): D&W tracking-sheet columns, half billing
   (`billing_pct`, GST on the billed share; BT part / cash part), settlement (Unbilled / Unpaid / Partially / Fully Settled), Pay vendor
   oldest first (`POST /manufacturer-orders/vendor-payment`, preview first), sheet import (`vendor_order_import.py`,
