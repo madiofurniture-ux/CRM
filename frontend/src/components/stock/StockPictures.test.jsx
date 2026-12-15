@@ -6,7 +6,7 @@ import { shrinkForUpload } from "@/lib/image";
 
 jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
   formatApiError: (d) => (typeof d === "string" ? d : "") }));
-jest.mock("@/lib/image", () => ({ shrinkForUpload: jest.fn(async (f) => new File(["s"], "small.jpg", { type: "image/jpeg" })) }));
+jest.mock("@/lib/image", () => ({ shrinkForUpload: jest.fn() }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() } }));
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -24,6 +24,7 @@ async function mount(props = {}) {
 }
 
 test("Take photo opens the back camera and sends the picture made small on the phone", async () => {
+  shrinkForUpload.mockImplementation(async () => new File(["s"], "small.jpg", { type: "image/jpeg" }));
   api.post.mockResolvedValue({ data: { images: ["data:image/jpeg;base64,AA"], added: 1, picture_count: 1 } });
   await mount();
   const cam = $("[data-testid=pictures-camera]");
