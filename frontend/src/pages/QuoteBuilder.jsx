@@ -8,13 +8,28 @@ import NameOnlyCustomer from "@/components/NameOnlyCustomer";
 import PdfPreviewModal from "@/components/PdfPreviewModal";
 import CurrencyInput from "@/components/CurrencyInput";
 import PicklistSelect from "@/components/PicklistSelect";
+import { DivisionLogo } from "@/components/BrandLogo";
+import { useAuth } from "@/context/AuthContext";
+import { useTenantConfig } from "@/context/TenantConfigContext";
 import { shrinkImage } from "@/lib/image";
 import { inrFull, todayIST } from "@/lib/format";
 import { toast } from "sonner";
 import {
   GripVertical, Plus, X, FileText, Table2, Wallet, ClipboardList, PenTool,
-  LayoutTemplate, Eye, Save, Camera,
+  Eye, Save, Camera, FilePlus,
 } from "lucide-react";
+
+// The starting points: one quotation per division, in that division's own format (the Quote Workspace, the same
+// screen Leads, Store Walk and New Quotation open). The old industry templates (Interior & Modular Joinery, …) and
+// "Blank Quote" are gone from here: jags (2026-12-15) wants only Furniture, MAP and Doors & Windows quotations.
+const DIVISION_QUOTES = {
+  Furniture: { title: "Furniture Quotation", about: "Madio Furniture · picture, model no., colour and price per item" },
+  MAP: { title: "MAP Quotation", about: "Madio Architectural Plasters · finish, area (sft) and rate per sft" },
+  "D&W": { title: "Doors & Windows Quotation", about: "Madio Doors & Windows · window type, width × height (mm), sft" },
+};
+// Another company's own divisions (e.g. Kitchens) still get a card, named after the division.
+const divisionQuoteCard = (d) => DIVISION_QUOTES[d.slug]
+  || { title: `${d.name || d.slug} Quotation`, about: "In this division's own quotation format" };
 
 const BLOCK_TYPES = [
   { type: "ITEM_GRID", label: "Room Section / Item Table", icon: Table2 },
@@ -81,7 +96,11 @@ export default function QuoteBuilder() {
   const { id } = useParams();
   const navigate = useNavigate();
   const [quote, setQuote] = useState(null);
-  const [templates, setTemplates] = useState([]);
+  const { user, allowedDivisions } = useAuth();
+  const { divisions: allDivisions } = useTenantConfig();
+  // A Role limited to some divisions quotes in those only (same rule as the Quotations page).
+  const divisions = allowedDivisions ? allDivisions.filter((d) => allowedDivisions.includes(d.slug)) : allDivisions;
+  const [starting, setStarting] = useState("");
   const [showTemplates, setShowTemplates] = useState(!id);
   const [selected, setSelected] = useState(null); // { sectionId } | { sectionId, itemIndex }
   const [saving, setSaving] = useState(false);
@@ -99,7 +118,6 @@ export default function QuoteBuilder() {
   const [typologies, setTypologies] = useState([]);
 
   useEffect(() => {
-    api.get("/quotation-templates").then(({ data }) => setTemplates(data)).catch(() => setTemplates([]));
     api.get("/quote-settings").then(({ data }) => setTypologies(data?.typologies || [])).catch(() => setTypologies([]));
     if (id) {
       setLoading(true);
@@ -135,19 +153,22 @@ export default function QuoteBuilder() {
   };
   const hasFor = Boolean(forWhom.customer_id || forWhom.customer.trim());
 
-  const createQuote = async (extra) => {
+  // Makes the quotation in the chosen division (its own logo, layout, terms, GST and validity come from the
+  // division's preset on the server) and opens it in the Quote Workspace.
+  const startQuotation = async (division) => {
     if (!hasFor) { toast.error("Pick who the quotation is for first"); return; }
+    if (starting) return;
+    setStarting(division);
     try {
       const { data } = await api.post("/quotes", {
         quote_no: "", date: todayIST(), customer: forWhom.customer.trim(), customer_id: forWhom.customer_id,
-        project_id: forWhom.project_id, phone: forWhom.phone, ...extra,
+        project_id: forWhom.project_id, phone: forWhom.phone, division, by_user: user?.name || "",
       });
       setShowTemplates(false);
-      navigate(`/quotes/builder/${data.id}`, { replace: true });
+      navigate(`/quotes/ws/${data.id}`, { replace: true });
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); }
+    finally { setStarting(""); }
   };
-  const applyTemplate = (templateId) => createQuote({ template_id: templateId });
-  const startBlank = () => createQuote({ sections: [], layout_config: { section_order: [], visible: {} } });
 
   const addSection = (type) => {
     if (!quote) return;
@@ -255,7 +276,7 @@ export default function QuoteBuilder() {
   return (
     <>
       <Topbar title="Quote Builder" subtitle={quote ? `${quote.quote_no} — ${quote.customer}` : "Choose a starting point"}
-        actions={<button onClick={openTemplates} className="btn-ghost" data-testid="qb-load-template"><LayoutTemplate size={14} /> Load Industry Template</button>} />
+        actions={<button onClick={openTemplates} className="btn-ghost" data-testid="qb-new-quotation"><FilePlus size={14} /> New Quotation</button>} />
       <SectionTabs group="quotes" />
 
       {loading && <div className="p-6 text-sm text-[var(--ink-3)]">Loading…</div>}
@@ -535,23 +556,23 @@ export default function QuoteBuilder() {
               {!hasFor && <p className="mt-1 text-[11px] text-[var(--ink-3)]">Pick the customer, then a starting point.</p>}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {templates.map((t) => (
-                <button key={t.id} onClick={() => applyTemplate(t.id)} disabled={!hasFor}
-                  className="text-left p-4 rounded-xl border border-[var(--border)] hover:border-[var(--brand)] hover:bg-[var(--brand-soft)] transition disabled:opacity-50 disabled:pointer-events-none"
-                  data-testid={`qb-template-${t.id}`}>
-                  <LayoutTemplate size={20} className="text-[var(--brand)] mb-2" />
-                  <div className="font-semibold text-sm mb-1">{t.name}</div>
-                  <div className="text-xs text-[var(--ink-3)]">{t.section_count} sections · {t.division}</div>
-                  <div className="mt-2 text-xs font-medium text-[var(--brand)]">Use Template →</div>
-                </button>
-              ))}
-              <button onClick={startBlank} disabled={!hasFor}
-                className="text-left p-4 rounded-xl border border-dashed border-[var(--border)] hover:border-[var(--brand)] transition disabled:opacity-50 disabled:pointer-events-none"
-                data-testid="qb-blank-quote">
-                <Plus size={20} className="text-[var(--ink-3)] mb-2" />
-                <div className="font-semibold text-sm mb-1">Blank Quote</div>
-                <div className="text-xs text-[var(--ink-3)]">Start from an empty canvas</div>
-              </button>
+              {divisions.map((d) => {
+                const card = divisionQuoteCard(d);
+                return (
+                  <button key={d.id || d.slug} onClick={() => startQuotation(d.slug)} disabled={!hasFor || !!starting}
+                    className="text-left p-4 rounded-xl border border-[var(--border)] hover:border-[var(--brand)] hover:bg-[var(--brand-soft)] transition disabled:opacity-50 disabled:pointer-events-none"
+                    data-testid={`qb-division-${d.slug}`}>
+                    <div className="h-8 mb-2 flex items-center">
+                      <DivisionLogo division={d.slug} className="h-7" fallback />
+                    </div>
+                    <div className="font-semibold text-sm mb-1">{card.title}</div>
+                    <div className="text-xs text-[var(--ink-3)]">{card.about}</div>
+                    <div className="mt-2 text-xs font-medium text-[var(--brand)]">
+                      {starting === d.slug ? "Starting…" : "Start Quotation →"}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>

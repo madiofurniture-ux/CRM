@@ -184,6 +184,29 @@ template from an open quotation starts the new one for the same customer. The se
 no customer, project or lead and a blank or "New Customer" name (`_placeholder_customer` in
 `normalize_quote_template`, 400). Editing an older placeholder quotation is still allowed.
 
+## Quote Builder starts a division quotation (2026-12-15)
+
+jags (2026-12-15): "hide interior template from there. Need furniture, MaP and Doors&Windows quotation options only."
+The Quote Builder's "Choose a Starting Point" sheet used to offer three industry templates from
+`quotation_templates.TEMPLATES` (Interior & Modular Joinery, Architectural Doors & Glazing, Surface Coatings &
+Texture Paint) and a Blank Quote, each opening the drag-and-drop canvas with sample rooms and generic columns. It now
+offers one card per division the person may quote in (the company's division roster, narrowed by their Role's
+divisions, as on the Quotations page): **Furniture Quotation**, **MAP Quotation** (Madio Architectural Plasters) and
+**Doors & Windows Quotation** at MADIO. "Who is it for?" is still asked first. A card makes the quotation in that
+division (`POST /quotes` with `division`; its logo, layout, terms, GST and validity come from the division preset)
+and opens it in the Quote Workspace (`/quotes/ws/:id`), the same screen Leads, Store Walk and New Quotation open.
+
+Blank Quote was dropped: a blank canvas had no division, so it printed on Furniture's default, and each division card
+already starts an empty quotation in the right format. The header button "Load Industry Template" is now
+"New Quotation" and opens the same sheet for the open quotation's customer. Quotations made earlier from a template
+(they carry `sections`) still open in the canvas (`quoteEditPath`), and the server still reads `template_id`, so
+they save and print as before; `GET /quotation-templates` is no longer called by any screen.
+
+How Salesforce and Dynamics do it: neither starts a quote from sample content. In Salesforce (CPQ) a quote is made
+from the opportunity and its price book, and a Quote Template only controls the printed document, chosen per business
+line. In Dynamics 365 Sales a quote is made from the opportunity (or a quick create form) and its look comes from Word
+document templates. Both tie the format to the line of business, which is what a division card does here.
+
 ## The quotations list shows the amount with GST (2026-11-24)
 
 The Quotations list's "Quote Value" column, its sort and filter, and the header's Total Value show each quotation's
