@@ -221,6 +221,34 @@ def test_build_alerts_orders_and_groups():
     assert any("Dead stock" in a["title"] for a in money_alerts)
 
 
+def test_dead_stock_reads_items_as_they_are_stored_today():
+    """Items saved through Inventory carry In Stock / Display and created_at (not Available / date_added)."""
+    old = (date.today() - timedelta(days=120)).isoformat()
+    new = date.today().isoformat()
+    inventory = [
+        {"status": "In Stock", "created_at": old + "T05:00:00+00:00", "qty": 2, "mrp": 10000},
+        {"status": "Display", "created_at": old, "qty": 1, "mrp": 5000},
+        {"status": "Sold", "created_at": old, "qty": 0, "mrp": 99999},           # sold: not dead stock
+        {"status": "In Stock", "created_at": old, "qty": 0, "mrp": 99999},       # nothing on the shelf
+        {"status": "Missing", "created_at": old, "qty": 1, "mrp": 99999},        # not free to sell
+        {"status": "In Stock", "created_at": new, "qty": 1, "mrp": 99999},       # came in today
+    ]
+    dead = [a for a in lc.build_alerts([], [], [], inventory) if "Dead stock" in a["title"]]
+    assert dead and dead[0]["title"].startswith("Dead stock: 2 items")
+    assert "₹25,000" in dead[0]["detail"]
+
+
+def test_one_stock_status_list_and_old_words():
+    assert lc.INVENTORY_STATUSES == ["In Stock", "Display", "Sold", "Missing", "Reserved"]
+    assert lc.suggest_stock_status("Available") == "In Stock"
+    assert lc.suggest_stock_status("  on DISPLAY ") == "Display"
+    assert lc.suggest_stock_status("lost") == "Missing"
+    assert lc.suggest_stock_status("Blocked") == ""        # no safe guess: the admin picks
+    assert lc.suggest_stock_status("Damaged") == ""
+    assert lc.suggest_stock_status("") == "In Stock"
+    assert lc.suggest_stock_status("sold") == "Sold"
+
+
 # --------------------------------------------------------------- journey
 def test_build_journey_joins_by_phone_and_totals():
     ph = "9100000000"
