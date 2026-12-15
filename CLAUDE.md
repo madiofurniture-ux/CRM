@@ -515,6 +515,13 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   (+ Return to bring back), at average cost; its net cost (`material_stock.used_cost`) is in project costing (`stock_material`),
   Deal P&L (`material_cost`) and the Project P&L report; the Company P&L counts an invoice loaded without a CRM PO as a purchase (`material_purchases`, before GST; a Tally payment naming it is `material_receipt_id`, not counted again). `po_reader` reads Tally PDFs with stray NUL bytes
   (`_scrub_pdf`), batch lines, CONT units, letterhead names. Rides `inventory` (use also with Projects edit).
+- Studio kits (`docs/STUDIO_KITS.md`): a furniture package for one flat (`studio_kits`, `backend/studio_kits.py`,
+  `/architect-studio/kits[/:id]`): slots (room, qty, optional, default product + up to 8 swap choices) from the Virtual Catalogue
+  and stock, never stock holds (not a product set). Landing-price holders build / publish / version (Published = locked; New version
+  = Draft copy, one draft per family; publishing retires the older one) and alone see cost + margin (gross, OC %, delivery %, net vs
+  the admin's lowest margin `settings.studio_kits`, blank = not set) and the 5-7 lakh band check. Kit discount % or a kit price
+  (turned into a %). Published kit -> DRAFT Furniture quote: one line per slot, `group` = room, line `discount_pct` = kit discount
+  (none: `price_auto`), `kit_id`/`kit_version`/`kit_selection` on the quote, repeat-safe by `client_request_id`. Kit PDF never has cost.
 - Product sets + Sample Library (`docs/PRODUCT_SETS_AND_SAMPLES.md`): a set (`product_sets`, `backend/product_sets.py`, `/product-sets[/:id]`)
   is a kit of stock pieces (sofa 3+1+1 = 3-seater ×1 + 1-seater ×2), never stock itself; sets free = fewest whole sets the free pieces make;
   orders hold / invoices issue / credit notes return the pieces (`_expand_sets`, `_reserve_for_sale`); picker + stock-check + `_products_by_sku`
