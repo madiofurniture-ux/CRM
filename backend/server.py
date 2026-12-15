@@ -1692,7 +1692,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
               normalize=None, redact=None, mask=None, personal: bool = False,
               list_filters: tuple = (), entity: str = None, after_delete=None,
               admin_writes: bool = False, write_module: str = None, delete_guard=None, after_update=None,
-              lean_list=None, delete_actions: tuple = ("delete",), pager=None):
+              lean_list=None, delete_actions: tuple = ("delete",), pager=None, server_fields: tuple = ()):
     """`after_write`, when given, runs after a successful create/update with the
     saved document and the acting user — for side effects that must stay in
     lockstep with this collection's own writes (e.g. leads syncing a
@@ -1913,7 +1913,11 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
         await _check_picklists(collection, payload, existing, user)
         if collection in rel.LINKED:
             await _link(collection, payload, user, existing)
+        # Fields `normalize` writes that the form model doesn't carry (inventory's picture list) would be
+        # dropped by validate_partial_update, which keeps only the model's own fields: put them back.
+        kept = {k: payload[k] for k in server_fields if k in payload}
         payload = validate_partial_update(create_model, existing, payload)
+        payload.update(kept)
         await validate_stage(collection, payload, user, existing)
         stamp_fy(payload, collection)
         stamp_closure(payload, collection, existing)
@@ -4320,6 +4324,20 @@ async def inventory_next_sku(division: str = "", user: dict = Depends(get_curren
     return {"sku": lc.next_sku(prefix, taken, after=int(row.get("seq") or 0)), "prefix": prefix}
 
 
+def _refuse_vendor_removal(doc: dict, existing: dict | None) -> None:
+    """A new item can be saved with no vendor (quick add), but an item whose vendor is set keeps one:
+    it can be changed to another vendor, not cleared. Old items with no vendor_id are left as they were."""
+    if not existing:
+        return
+    if "vendor_id" in doc:
+        removed = bool(existing.get("vendor_id")) and not doc.get("vendor_id")
+    else:
+        removed = ("vendor_code" in doc and bool(str(existing.get("vendor_code") or "").strip())
+                   and not str(doc.get("vendor_code") or "").strip())
+    if removed:
+        raise HTTPException(status_code=400, detail="This item's vendor can be changed but not removed.")
+
+
 async def normalize_inventory(doc: dict, existing: dict | None, user: dict) -> None:
     """Server-side guard for every inventory write (create AND update).
 
@@ -4334,7 +4352,10 @@ async def normalize_inventory(doc: dict, existing: dict | None, user: dict) -> N
     * margin is never taken from the client — it is recomputed from cost and
       MRP here, so it can't drift from the figures it is derived from.
     * quantities, prices and dimensions are range-checked, status is checked
-      against the known list and SKU is unique within the tenant."""
+      against the known list and SKU is unique within the tenant.
+    * a new item may have no vendor yet ("Vendor missing"); a vendor that is
+      set can be changed but not removed."""
+    _refuse_vendor_removal(doc, existing)
     if "price_tiers" in doc:
         doc["price_tiers"] = lc.clean_price_tiers(doc.get("price_tiers"))
     await _normalize_inventory_picture(doc, existing)
@@ -7148,7 +7169,7 @@ def _inventory_lean_row(row: dict) -> dict:
 make_crud(api, "inventory", "inventory", InventoryCreate, InventoryItem, module="inventory",
           normalize=normalize_inventory, redact=redact_inventory, entity="inventory",
           after_write=_inventory_after_write, after_update=_inventory_qty_to_ledger,
-          lean_list=(INVENTORY_LEAN_STAGES, _inventory_lean_row))
+          lean_list=(INVENTORY_LEAN_STAGES, _inventory_lean_row), server_fields=("images",))
 
 
 # ── Stock pictures: up to 8 per item, the first is the main one (pictures.py, docs/STOCK_PICTURES.md) ──

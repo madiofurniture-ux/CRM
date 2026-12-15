@@ -139,3 +139,31 @@ test("editing an item keeps its code and asks no new one", async () => {
   expect($("[data-testid=if-sku-auto]")).toBeNull();
   expect(api.get.mock.calls.some(([url]) => String(url).startsWith("/inventory/next-sku"))).toBe(false);
 });
+
+test("quick add: an item can be saved with no vendor, and items without one are flagged and can be listed", async () => {
+  localStorage.clear();
+  const rows = [row(), row({ id: "i2", sku: "MF-0002", name: "ZZ Chair", vendor: "", vendor_id: "", vendor_code: "" }),
+    row({ id: "i3", sku: "MF-0003", name: "ZZ Stool", vendor: "", vendor_id: "", vendor_code: "-" })];
+  await mount(rows);
+  await act(async () => {});
+  expect($("[data-testid=inv-no-vendor]").textContent).toContain("Vendor missing (2)");
+  await act(async () => { $('[title="List"]').click(); });
+  expect($("[data-testid=no-vendor-i2]")).toBeTruthy();
+  expect($("[data-testid=no-vendor-i3]")).toBeTruthy();
+  expect($("[data-testid=no-vendor-i1]")).toBeNull();
+  await act(async () => { $("[data-testid=inv-no-vendor]").click(); });
+  expect(document.body.textContent).toContain("ZZ Chair");
+  expect(document.body.textContent).not.toContain("ZZ Sofa");
+
+  // A new item with only a name saves: no vendor is asked for.
+  api.post.mockResolvedValue({ data: row({ id: "i4", name: "ZZ Bench", vendor_code: "" }) });
+  await act(async () => { $("[data-testid=topbar-add]").click(); });
+  const name = $("[data-testid=if-name]");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(name, "ZZ Bench");
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { $("[data-testid=item-save]").click(); });
+  expect(api.post).toHaveBeenCalledWith("/inventory", expect.objectContaining({ name: "ZZ Bench", vendor_id: "" }));
+  expect(require("sonner").toast.error).not.toHaveBeenCalled();
+});

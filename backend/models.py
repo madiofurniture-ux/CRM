@@ -727,17 +727,10 @@ class InventoryBase(BaseModel):
 class InventoryCreate(InventoryBase):
     # Left blank, the server gives the next code in the item's division series (docs/STOCK_SKU.md).
     sku: Optional[str] = ""
-    # Required (no default) so a payload that omits the key entirely can't
-    # skip the validator below the way InventoryBase's "" default would let
-    # it — new items only, the ~2000 historical rows are not backfilled.
-    vendor_code: str
-
-    @field_validator("vendor_code")
-    @classmethod
-    def _vendor_code_required(cls, v):
-        if not str(v or "").strip():
-            raise ValueError("Vendor code is required")
-        return v
+    # Optional: a new item can be saved before its vendor is known and shows as "Vendor missing"
+    # on Inventory until one is set (docs/INVENTORY_REVAMP_PLAN.md step 5). A vendor that is set can
+    # be changed but not removed (normalize_inventory in server.py).
+    vendor_code: Optional[str] = ""
 
     @field_validator("location")
     @classmethod
