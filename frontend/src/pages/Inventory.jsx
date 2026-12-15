@@ -95,6 +95,10 @@ const canSeeCost = (rows) => rows.some((r) => "cost" in r);
 const MAX_TAGS = 300;                    // price tags per print (the server's limit too)
 const NO_CATEGORY = "__none__";          // the category filter's "No category" choice
 const vendorLabel = (r) => [r.vendor_code, r.vendor].filter(Boolean).join(" · ");
+// Quick add (docs/INVENTORY_REVAMP_PLAN.md step 5): an item may be saved before its supplier is known; it is
+// listed as "Vendor missing" until one is picked. A Receive goods item with no PO vendor carries "-".
+const vendorMissing = (r) => !r.virtual && !(r.vendor_id || "").trim() && ["", "-"].includes((r.vendor_code || "").trim());
+
 
 // The barcode price tag is a server-rendered PDF and the API is bearer-token
 // authed, so it has to be fetched as a blob — a plain link or window.open
@@ -265,6 +269,7 @@ export default function Inventory() {
   // Items at or below their reorder level (on hand − held by orders), from the server: GET /inventory/low-stock.
   const [low, setLow] = useState({ rows: [], count: 0, out: 0 });
   const [lowOnly, setLowOnly] = useState(false);
+  const [noVendorOnly, setNoVendorOnly] = useState(false);
   const lowById = useMemo(() => Object.fromEntries(low.rows.map((r) => [r.id, r])), [low]);
   const loadLow = () => api.get("/inventory/low-stock", { skipCache: true })
     .then(({ data }) => setLow(Array.isArray(data?.rows) ? data : { rows: [], count: 0, out: 0 })).catch(() => {});
@@ -314,6 +319,7 @@ export default function Inventory() {
     const q = search.toLowerCase();
     return rows.filter((r) =>
       (!lowOnly || lowById[r.id]) &&
+      (!noVendorOnly || vendorMissing(r)) &&
       (!staleDays || !stale || staleById[r.id]) &&
       (fStatus === "All" || r.status === fStatus) &&
       (fDiv === "All" || (r.division || "") === fDiv) &&
@@ -322,7 +328,8 @@ export default function Inventory() {
       (!q || (r.name || "").toLowerCase().includes(q) || (r.sku || "").toLowerCase().includes(q) ||
         (r.model_no || "").toLowerCase().includes(q) || vendorLabel(r).toLowerCase().includes(q))
     );
-  }, [rows, search, fStatus, fCat, fLoc, fDiv, lowOnly, lowById, staleDays, stale, staleById]);
+  }, [rows, search, fStatus, fCat, fLoc, fDiv, lowOnly, lowById, noVendorOnly, staleDays, stale, staleById]);
+  const noVendorCount = useMemo(() => rows.filter(vendorMissing).length, [rows]);
 
   // Selection follows the list: an item filtered out of view is no longer selected.
   useEffect(() => {
@@ -369,8 +376,8 @@ export default function Inventory() {
     } finally { setPrinting(false); }
   };
 
-  const filtersOn = lowOnly || !!staleDays || !!search || fStatus !== "All" || fCat !== "All" || fLoc !== "All" || fDiv !== "All";
-  const clearFilters = () => { setLowOnly(false); setStaleDays(0); setSearch(""); setFStatus("All"); setFCat("All"); setFLoc("All"); setFDiv("All"); };
+  const filtersOn = lowOnly || noVendorOnly || !!staleDays || !!search || fStatus !== "All" || fCat !== "All" || fLoc !== "All" || fDiv !== "All";
+  const clearFilters = () => { setLowOnly(false); setNoVendorOnly(false); setStaleDays(0); setSearch(""); setFStatus("All"); setFCat("All"); setFLoc("All"); setFDiv("All"); };
 
   // One signal for the whole page: whether the API is sending cost at all.
   // An empty inventory has nothing to reveal either way, so it falls through
@@ -384,7 +391,6 @@ export default function Inventory() {
     if (saving) return;
     if (!form.name.trim()) { toast.error("Name is required"); return; }
     if (editingId && !form.sku.trim()) { toast.error("SKU is required"); return; }
-    if (!editingId && !form.vendor_code.trim()) { toast.error("Vendor code is required for new items"); return; }
     if ((form.qty ?? 0) < 0 || (form.mrp ?? 0) < 0 || (showCost && (form.cost ?? 0) < 0)) { toast.error("Qty and prices cannot be negative"); return; }
     if ([form.reorder_level, form.reorder_qty].some((v) => v !== "" && v != null && !(Number(v) >= 0))) { toast.error("Reorder level and quantity can't be negative"); return; }
     if ((form.places || []).some((p) => !p.location || !(Number(p.qty) > 0))) { toast.error("Give every other place a name and a quantity, or remove it"); return; }
@@ -496,6 +502,14 @@ export default function Inventory() {
               className={`px-3 py-2 rounded-lg border text-sm flex items-center gap-1.5 ${lowOnly
                 ? "bg-[var(--danger)] text-white border-transparent" : "bg-[var(--surface)] border-[var(--danger)] text-[var(--danger)]"}`}>
               <AlertTriangle size={14} /> Low stock ({low.count}{low.out ? ` · ${low.out} out` : ""})
+            </button>
+          )}
+          {(noVendorCount > 0 || noVendorOnly) && (
+            <button type="button" onClick={() => setNoVendorOnly((v) => !v)} aria-pressed={noVendorOnly} data-testid="inv-no-vendor"
+              title="Items saved before their supplier was known"
+              className={`px-3 py-2 rounded-lg border text-sm ${noVendorOnly
+                ? "bg-amber-600 text-white border-transparent" : "bg-[var(--surface)] border-amber-600 text-amber-700"}`}>
+              Vendor missing ({noVendorCount})
             </button>
           )}
           <label className={`px-3 py-2 rounded-lg border text-sm flex items-center gap-1.5 ${staleDays
@@ -646,7 +660,9 @@ export default function Inventory() {
                       <td className="px-4 py-3 font-mono text-xs text-[var(--ink-2)]">{i.model_no || "—"}</td>
                       <td className="px-4 py-3 text-[var(--ink-2)]">{i.category}</td>
                       <td className="px-4 py-3 text-[var(--ink-2)]">{i.vendor}</td>
-                      <td className="px-4 py-3 font-mono text-xs text-[var(--ink-2)]">{i.vendor_code || "—"}</td>
+                      <td className="px-4 py-3 font-mono text-xs text-[var(--ink-2)]">{vendorMissing(i)
+                        ? <span className="font-sans text-[11px] font-semibold text-amber-700" data-testid={`no-vendor-${i.id}`}>Vendor missing</span>
+                        : (i.vendor_code || "—")}</td>
                       <td className="px-4 py-3 text-right font-mono">{i.qty}{lowById[i.id] && <div className="text-[10px] font-semibold text-[var(--danger)] font-sans" data-testid={`low-${i.id}`}>Reorder {lowById[i.id].to_order}</div>}</td>
                       {hasTally && <td className={`px-4 py-3 text-right font-mono ${i.tally_qty != null && i.tally_qty !== i.qty ? "text-[var(--danger)]" : "text-[var(--ink-3)]"}`}>{i.tally_qty ?? "—"}</td>}
                       {seesCost && <td className="px-4 py-3 text-right font-mono text-[var(--ink-2)]">{inrFull(i.cost)}</td>}
@@ -712,7 +728,7 @@ export default function Inventory() {
                   className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-white text-sm" testId="if-category" />
               </div>
               <div className="col-span-2">
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Vendor{!editingId ? " *" : ""}</label>
+                <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">Vendor <span className="normal-case font-normal tracking-normal">(leave blank if not known yet)</span></label>
                 <SearchSelect
                   options={vendorOptions}
                   value={form.vendor_id}

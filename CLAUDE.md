@@ -532,6 +532,8 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - One stock status list (`docs/INVENTORY_REVAMP_PLAN.md` "One status list"): `lifecycle.INVENTORY_STATUSES` (In Stock / Display /
   Sold / Missing / Reserved, `SELLABLE_STATUSES`) is the only list; older words fixed by Inventory → Fix statuses
   (`/inventory/statuses/review|apply|undo/{run}`, `stock_status_runs`, admin).
+- Stock codes are unique per company: `INTEGRITY_INDEXES` rule `inventory.sku` (built once no duplicates; Data check lists them),
+  `_raise_duplicate` names the item holding a code (`docs/INVENTORY_REVAMP_PLAN.md` "Unique stock codes").
 - Reorder levels (`docs/STOCK_REORDER.md`): items carry `reorder_level` / `reorder_qty` (None = not watched); low = on hand −
   order reservations ≤ level (`lc.low_stock`, `GET /inventory/low-stock`); Inventory "Low stock" filter + "Reorder N".
 - Vendor invoice on a PO (`docs/PO_INVOICES.md`): `POST /purchase-orders/{id}/invoice` reads it (same reader) into a

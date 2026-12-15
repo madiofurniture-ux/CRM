@@ -183,6 +183,17 @@ def test_a_new_picture_from_the_form_is_cleaned_and_becomes_main(api):
     assert max(size(row["image_url"])) == 1000 and row["images"][0] == row["image_url"]
 
 
+def test_a_new_picture_reaches_the_gallery_on_an_item_that_has_a_vendor(api):
+    # The form model checks the whole item; once it passes (a vendor set), the picture list that
+    # normalize_inventory writes must still be saved (make_crud server_fields).
+    client, db = api
+    asyncio.run(db.inventory.update_one({"id": "i1"}, {"$set": {"vendor_code": "V-1"}}))
+    r = client.put("/api/inventory/i1", json={"image_url": as_url(jpeg(1800, 1200, border=300))}, headers=ADMIN)
+    assert r.status_code == 200
+    row = asyncio.run(db.inventory.find_one({"id": "i1"}))
+    assert row["images"] and row["images"][0] == row["image_url"]
+
+
 # ── reload sharper from the go-live Stock list ────────────────────────────
 def test_reload_sharper_replaces_only_small_main_pictures(api, monkeypatch):
     client, db = api
