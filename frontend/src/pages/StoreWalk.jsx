@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { Search, X, Package, Plus, Minus, Trash2, ShoppingBag, ScanLine, FileText, Share2, Download,
          MessageCircle, Footprints, Check, Store, BookOpen, User, PenLine, Camera } from "lucide-react";
 import api from "@/lib/api";
+import { codeFromScan } from "@/lib/scanTarget";
 import { inrFull, todayIST } from "@/lib/format";
 import { downloadPdf } from "@/lib/pdf";
 import { useAuth } from "@/context/AuthContext";
@@ -22,12 +23,7 @@ const chip = (on) => `shrink-0 text-sm px-3 py-1.5 rounded-full border whitespac
   ? "bg-[var(--color-primary,#2563eb)] text-white border-transparent" : "bg-white border-[var(--color-border,#e5e7eb)]"}`;
 
 /** The product code a scan read: a price tag's QR holds the app's scan address (…/scan/<code>), a barcode the code. */
-export function codeFromScan(raw) {
-  const v = String(raw || "").trim();
-  const m = v.match(/\/scan\/([^/?#]+)/);
-  if (!m) return v;
-  try { return decodeURIComponent(m[1]); } catch { return m[1]; }
-}
+export { codeFromScan };
 
 /** MRP-basis price for a quantity: the best price break the quantity reaches, else the MRP (GST included). */
 const QUOTE_GST_PCT = 18;     // a new quotation's GST rate (division preset `tax_pct`)
