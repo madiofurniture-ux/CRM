@@ -396,8 +396,8 @@ function SplitReceiptsTool() {
 
 // Record page for a duplicate's ids, where the object has one (Salesforce: the duplicate list links to each record).
 const RECORD_PAGES = { leads: "/leads/", quotes: "/quotes/", sales: "/sales/", projects: "/projects/",
-  manufacturer_orders: "/manufacturer-orders/" };
-const OBJECT_NAMES = { leads: "Leads", sales: "Sales orders", invoices: "Invoices", payments: "Payments", quotes: "Quotations",
+  manufacturer_orders: "/manufacturer-orders/", inventory: "/inventory/" };
+const OBJECT_NAMES = { inventory: "Stock items", leads: "Leads", sales: "Sales orders", invoices: "Invoices", payments: "Payments", quotes: "Quotations",
   purchase_orders: "Purchase orders", fulfilment_outbox: "Vendor PO events", credit_notes: "Credit notes", projects: "Projects",
   manufacturer_orders: "Vendor orders", delivery_challans: "Delivery challans", service_tickets: "Service tickets" };
 

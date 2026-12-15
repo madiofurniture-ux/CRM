@@ -1205,6 +1205,13 @@ async def _raise_duplicate(collection: str, doc: dict, user: dict):
                 "message": "A customer with this phone number already exists.",
                 "existing_id": dupe["id"], "existing_name": dupe.get("name", ""),
             })
+    if collection == "inventory" and str(doc.get("sku") or "").strip():
+        dupe = await db.inventory.find_one(tenancy.scope({"sku": doc["sku"], "id": {"$ne": doc.get("id")}}, "inventory", user),
+                                           {"_id": 0, "id": 1, "name": 1})
+        raise HTTPException(status_code=409, detail={
+            "message": f"Stock code {doc['sku']} is already used" + (f" by {dupe.get('name')}." if dupe and dupe.get("name") else "."),
+            "existing_id": (dupe or {}).get("id", ""), "existing_name": (dupe or {}).get("name", ""),
+        })
     raise HTTPException(status_code=409, detail="A record with this value already exists.")
 
 
@@ -1684,7 +1691,8 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
               normalize=None, redact=None, mask=None, personal: bool = False,
               list_filters: tuple = (), entity: str = None, after_delete=None,
               admin_writes: bool = False, write_module: str = None, delete_guard=None, after_update=None,
-              lean_list=None, delete_actions: tuple = ("delete",), pager=None, list_scope=None):
+              lean_list=None, delete_actions: tuple = ("delete",), pager=None, server_fields: tuple = (),
+              list_scope=None):
     """`after_write`, when given, runs after a successful create/update with the
     saved document and the acting user — for side effects that must stay in
     lockstep with this collection's own writes (e.g. leads syncing a
@@ -1910,7 +1918,11 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
         await _check_picklists(collection, payload, existing, user)
         if collection in rel.LINKED:
             await _link(collection, payload, user, existing)
+        # Fields `normalize` writes that the form model doesn't carry (inventory's picture list) would be
+        # dropped by validate_partial_update, which keeps only the model's own fields: put them back.
+        kept = {k: payload[k] for k in server_fields if k in payload}
         payload = validate_partial_update(create_model, existing, payload)
+        payload.update(kept)
         await validate_stage(collection, payload, user, existing)
         stamp_fy(payload, collection)
         stamp_closure(payload, collection, existing)
@@ -4317,6 +4329,20 @@ async def inventory_next_sku(division: str = "", user: dict = Depends(get_curren
     return {"sku": lc.next_sku(prefix, taken, after=int(row.get("seq") or 0)), "prefix": prefix}
 
 
+def _refuse_vendor_removal(doc: dict, existing: dict | None) -> None:
+    """A new item can be saved with no vendor (quick add), but an item whose vendor is set keeps one:
+    it can be changed to another vendor, not cleared. Old items with no vendor_id are left as they were."""
+    if not existing:
+        return
+    if "vendor_id" in doc:
+        removed = bool(existing.get("vendor_id")) and not doc.get("vendor_id")
+    else:
+        removed = ("vendor_code" in doc and bool(str(existing.get("vendor_code") or "").strip())
+                   and not str(doc.get("vendor_code") or "").strip())
+    if removed:
+        raise HTTPException(status_code=400, detail="This item's vendor can be changed but not removed.")
+
+
 async def normalize_inventory(doc: dict, existing: dict | None, user: dict) -> None:
     """Server-side guard for every inventory write (create AND update).
 
@@ -4331,7 +4357,10 @@ async def normalize_inventory(doc: dict, existing: dict | None, user: dict) -> N
     * margin is never taken from the client — it is recomputed from cost and
       MRP here, so it can't drift from the figures it is derived from.
     * quantities, prices and dimensions are range-checked, status is checked
-      against the known list and SKU is unique within the tenant."""
+      against the known list and SKU is unique within the tenant.
+    * a new item may have no vendor yet ("Vendor missing"); a vendor that is
+      set can be changed but not removed."""
+    _refuse_vendor_removal(doc, existing)
     if "price_tiers" in doc:
         doc["price_tiers"] = lc.clean_price_tiers(doc.get("price_tiers"))
     await _normalize_inventory_picture(doc, existing)
@@ -7220,7 +7249,7 @@ def _inventory_lean_row(row: dict) -> dict:
 make_crud(api, "inventory", "inventory", InventoryCreate, InventoryItem, module="inventory",
           normalize=normalize_inventory, redact=redact_inventory, entity="inventory",
           after_write=_inventory_after_write, after_update=_inventory_qty_to_ledger,
-          lean_list=(INVENTORY_LEAN_STAGES, _inventory_lean_row))
+          lean_list=(INVENTORY_LEAN_STAGES, _inventory_lean_row), server_fields=("images",))
 
 
 # ── Stock pictures: up to 8 per item, the first is the main one (pictures.py, docs/STOCK_PICTURES.md) ──
@@ -35039,6 +35068,7 @@ async def go_live_restore_stock(reset_id: str, payload: dict = None, user: dict 
     picture_fields = ("image_url", "thumb", "thumb_key")
     to_insert, pictures, renamed, same = [], [], [], 0
     sku_map = {}                                       # archived code -> code it comes back under (inserted items)
+    claimed: set = set()                               # codes given to items put back in this run (unique stock codes)
     for item in archived["inventory"]:
         old, key = item.get("sku") or "", name_key(item)
         twin = by_sku.get(old) if old and name_key(by_sku.get(old, {})) == key else None
@@ -35050,13 +35080,15 @@ async def go_live_restore_stock(reset_id: str, payload: dict = None, user: dict 
                 pictures.append((twin["id"], {f: item.get(f, "") for f in picture_fields if item.get(f) is not None}))
             continue
         doc = dict(item)
-        if old in by_sku:                              # that code now belongs to a different product
+        if old in by_sku or old in claimed:            # that code now belongs to a different product (or one put back)
             doc["sku"] = _next_free_sku(old, taken)
             taken.add(doc["sku"])
             renamed.append({"name": item.get("name", ""), "from": old, "to": doc["sku"]})
+        if doc.get("sku"):
+            claimed.add(doc["sku"])                    # two archived items with one code: the second gets a new one
         if doc.get("id") in ids_now or not doc.get("id"):
             doc["id"] = new_id()
-        sku_map[old] = doc["sku"]
+        sku_map.setdefault(old, doc["sku"])            # two archived items on one code: movements follow the first
         to_insert.append(tenancy.stamp(doc, "inventory", user))
     moves = []
     for m in archived["stock_movements"]:
@@ -38373,6 +38405,9 @@ INTEGRITY_INDEXES = (
     ("site_visits", "visit_no", "A visit number is used once"),
     # Timeline events: one row per source item on a record's timeline.
     ("timeline_events", "entity_id", "A timeline item is stored once", ("entity", "source_key")),
+    # Stock codes (docs/INVENTORY_REVAMP_PLAN.md step 4): two items never share one code. Built only once no two
+    # items of a company share one; until then Admin → Data check lists them for the admin to decide.
+    ("inventory", "sku", "A stock code is used once"),
 )
 
 
