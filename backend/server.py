@@ -66,6 +66,7 @@ import contact_relations as crel
 import contact_dedupe as dedupe
 import phone_cleanup
 import access_review
+import screens as screens_mod
 import stock_categories
 import price_tags
 import payment_reminders as pr
@@ -23960,6 +23961,8 @@ async def normalize_role(doc: dict, existing: dict | None, user: dict) -> None:
         doc["kind"] = perm.SET_KIND if doc.get("kind") == perm.SET_KIND else perm.ROLE_KIND
     if "special" in doc:
         doc["special"] = [k for k in perm.SPECIAL_ACCESS if k in (doc.get("special") or [])]
+    if "screens" in doc:
+        doc["screens"] = screens_mod.clean_screens(doc.get("screens"), perm.kind_of(doc if "kind" in doc else existing))
     if perm.kind_of(doc if "kind" in doc else existing) == perm.SET_KIND and doc.get("divisions"):
         raise HTTPException(status_code=400, detail="Divisions belong on the Role: a permission set only adds access.")
     if "divisions" in doc:
@@ -24234,6 +24237,8 @@ async def access_backups_restore(backup_id: str, user: dict = Depends(require_ad
                 fields["kind"] = perm.SET_KIND if r.get("kind") == perm.SET_KIND else perm.ROLE_KIND
                 fields["description"] = str(r.get("description") or "")
                 fields["special"] = [k for k in perm.SPECIAL_ACCESS if k in (r.get("special") or [])]
+                # Screen ticks: a backup from before they existed had none, so none is what it puts back.
+                fields["screens"] = screens_mod.clean_screens(r.get("screens"), fields["kind"])
             if await db.roles.find_one(tenancy.scope({"id": r["id"]}, "roles", user), {"_id": 0, "id": 1}):
                 await db.roles.update_one(tenancy.scope({"id": r["id"]}, "roles", user), {"$set": fields})
             else:
@@ -24251,11 +24256,59 @@ async def access_backups_restore(backup_id: str, user: dict = Depends(require_ad
                 fields["permission_set_ids"] = [i for i in (fields["permission_set_ids"] or []) if i in role_ids]
             if not u.get("id") or not fields:
                 continue
+            # Only for someone the backup has access to put back (an administrator has none, and screens don't apply).
+            fields.update({k: bool(u.get(k)) for k in access_review.RESTORE_USER_FLAGS})
             res = await db.users.update_one({"tenant_id": tid, "id": u["id"]}, {"$set": fields})
             people_done += res.matched_count
         _roles_changed(user)
         await _audit("access_backup_restored", user, f"backup of {str(doc.get('created_at', ''))[:16]}: {roles_done} roles, {people_done} people")
     return {"roles": roles_done, "people": people_done, "kept_before": _access_backup_row(before)}
+
+
+# ---------- Screen ticks: move each person's own "Other pages" ticks into a permission set (screens.py) ----------
+@api.get("/admin/access/screens/move")
+async def access_screens_move_preview(user: dict = Depends(require_admin)):
+    """Who still has their own "Other pages" ticks, and the permission set each would get. Writes nothing."""
+    users, roles, _ = await _access_parts(user)
+    plan = screens_mod.move_plan(users, roles)
+    return {"people": plan, "moved": sum(1 for u in users if u.get("screens_in_sets")),
+            "screens": list(screens_mod.PERSON)}
+
+
+@api.post("/admin/access/screens/move")
+async def access_screens_move(user: dict = Depends(require_admin)):
+    """Give each person with a Role a permission set "Screens: <name>" holding exactly the screens their own ticks open
+    today, and let their Role and sets decide those screens from now on. Nobody gains or loses a screen. A backup is
+    kept first ("Put back" undoes it); each person's own ticks are left as they were. Running it again only moves the
+    people not moved yet."""
+    async with _tenant_turn(_ACCESS_LOCKS, user):
+        users, roles, _ = await _access_parts(user)
+        plan = screens_mod.move_plan(users, roles)
+        if not plan:
+            return {"moved": 0, "sets": 0}
+        await _access_backup(user, "Before moving people's own screen ticks into permission sets")
+        tid = tenancy.tenant_of(user) or "__no_tenant__"
+        taken = {str(r.get("name") or "").strip().lower() for r in roles}
+        sets_made = 0
+        for row in plan:
+            add = {"$set": {"screens_in_sets": True}}
+            if row["screens"]:
+                name, n = row["set_name"], 2
+                while name.lower() in taken:
+                    name, n = f"{row['set_name']} ({n})", n + 1
+                taken.add(name.lower())
+                ps = {"id": new_id(), "created_at": now_iso(), "name": name, "kind": perm.SET_KIND, "permissions": [],
+                      "active": True, "divisions": [], "special": [],
+                      "description": f"The screens {row['name']} had ticked on Users & access, moved here.",
+                      "screens": {k: True for k in row["screens"]}}
+                tenancy.stamp(ps, "roles", user)
+                await db.roles.insert_one(dict(ps))
+                add["$addToSet"] = {"permission_set_ids": ps["id"]}
+                sets_made += 1
+            await db.users.update_one({"tenant_id": tid, "id": row["id"]}, add)
+        _roles_changed(user)
+        await _audit("screens_moved_to_sets", user, f"{len(plan)} people, {sets_made} permission sets")
+    return {"moved": len(plan), "sets": sets_made}
 
 
 # ---------- Open up the sales Roles (role_access.py, docs/ROLE_ACCESS.md) ----------

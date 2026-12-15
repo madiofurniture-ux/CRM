@@ -4,6 +4,7 @@ import api, { formatApiError } from "@/lib/api";
 import CurrencyInput from "@/components/CurrencyInput";
 import { passwordProblem } from "@/lib/password";
 import { useAuth, PAGE_MODULES } from "@/context/AuthContext";
+import { isPersonScreen } from "@/lib/screens";
 import { ALL_PAGES } from "@/lib/nav";
 import { GATED_MODULES, SPECIAL_LABELS, rolesOnly, permissionSetsOnly, specialAccess } from "@/lib/access";
 import AccessTabs from "@/components/AccessTabs";
@@ -52,7 +53,7 @@ export default function RoleManager() {
       username: u.username, name: u.name, email: u.email || "", password: "", role: u.role, icon: u.icon, color: u.color,
       pages: u.pages ?? pages.map((p) => p.id), team_id: u.team_id || "", role_id: u.role_id || "",
       reports_to: u.reports_to || "", active: u.active !== false, shared_login: !!u.shared_login, can_view_cost: !!u.can_view_cost, all_divisions: !!u.all_divisions,
-      landing_page: u.landing_page || "", permission_set_ids: u.permission_set_ids || [],
+      landing_page: u.landing_page || "", permission_set_ids: u.permission_set_ids || [], screens_in_sets: !!u.screens_in_sets,
       pay_model: u.pay_model || "monthly", base_pay_rate: u.base_pay_rate || 0,
       overtime_eligible: !!u.overtime_eligible, overtime_rate_multiplier: u.overtime_rate_multiplier || 1,
     });
@@ -369,11 +370,13 @@ export default function RoleManager() {
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)] block mb-1">{form.role_id ? "Other pages" : "Page access"}</label>
                   {form.role_id && (
                     <p className="text-xs text-[var(--ink-3)] mb-2" data-testid="ru-other-pages-help">
-                      Leads, quotations, stock, finance and the other modules follow the Role and permission sets. These ticks only open the pages no Role covers.
+                      {form.screens_in_sets
+                        ? "This person's screens now come from their Role and permission sets (Roles & Permissions → Screens), so there is nothing to tick here for them."
+                        : "Leads, quotations, stock, finance and the other modules follow the Role and permission sets. These ticks only open the pages no Role covers."}
                     </p>
                   )}
                   <div className="grid grid-cols-2 gap-2">
-                    {(form.role_id ? otherPages : pages).map((p) => (
+                    {(form.role_id ? otherPages.filter((p) => !(form.screens_in_sets && isPersonScreen(p.id))) : pages).map((p) => (
                       <label key={p.id} className="flex items-center gap-2 px-3 py-2 rounded-lg border border-[var(--border)] cursor-pointer hover:bg-[var(--surface-2)] text-sm">
                         <input type="checkbox" checked={form.pages.includes(p.id)} onChange={() => togglePage(p.id)} className="accent-[var(--brand)]" />
                         {p.label}

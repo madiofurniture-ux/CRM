@@ -2,6 +2,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { LogOut } from "lucide-react";
 import { BASEPLATE_SUBNAV, BASEPLATE_TABS, tabForPath } from "@/lib/baseplateNav";
 import { useAuth } from "@/context/AuthContext";
+import { ridingItemFor } from "@/lib/screenRoutes";
 
 const PILL_COUNTS = { overview: 3, sales: 5, clients: 3, delivery: 5, inventory: 3, finance: 6, people: 8, control: 7, product: 8 };
 
@@ -14,12 +15,15 @@ const PILL_COUNTS = { overview: 3, sales: 5, clients: 3, delivery: 5, inventory:
 export default function Header() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, canAccess, logout, canSeeCost } = useAuth();
+  const { user, canAccess, logout, canSeeCost, screenHidden } = useAuth();
 
   const isVisible = (item) => {
     if (item.adminOnly && user?.role !== "admin") return false;
     if (item.costOnly && !canSeeCost) return false;
-    return canAccess(item.page);
+    if (!canAccess(item.page)) return false;
+    // A screen that rides another module (Deals, Service) can be hidden by the person's Role.
+    const riding = screenHidden ? ridingItemFor(item.to) : null;
+    return !(riding && screenHidden(riding.id));
   };
 
   const visibleTabs = BASEPLATE_TABS.filter((t) => (BASEPLATE_SUBNAV[t.tab] || []).some(isVisible));

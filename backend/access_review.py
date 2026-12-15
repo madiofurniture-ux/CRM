@@ -13,9 +13,9 @@ OWNED = {"leads": "leads", "quotes": "quotations", "sales": "sales orders", "tas
          "projects": "projects"}
 
 # What a snapshot keeps of a Role and of a person: access only, never a password, PIN or token.
-ROLE_FIELDS = ("id", "name", "permissions", "divisions", "active", "kind", "description", "special")
+ROLE_FIELDS = ("id", "name", "permissions", "divisions", "active", "kind", "description", "special", "screens")
 USER_FIELDS = ("id", "username", "name", "email", "role", "role_id", "team_id", "pages", "active", "shared_login",
-               "can_view_cost", "all_divisions", "reports_to", "landing_page", "permission_set_ids")
+               "can_view_cost", "all_divisions", "reports_to", "landing_page", "permission_set_ids", "screens_in_sets")
 TEAM_FIELDS = ("id", "name", "manager_id", "division")
 
 
@@ -112,10 +112,14 @@ def review(users: list, roles: list, teams: list) -> list:
 def snapshot(users: list, roles: list, teams: list) -> dict:
     """The access set-up worth keeping: Roles, teams, and each person's Role / team / pages. No secrets."""
     return {"roles": [{**{k: r.get(k) for k in ROLE_FIELDS if k in r}, "kind": perm.kind_of(r),
-                       "description": r.get("description") or "", "special": list(r.get("special") or [])} for r in roles],
+                       "description": r.get("description") or "", "special": list(r.get("special") or []),
+                       "screens": dict(r.get("screens") or {})} for r in roles],
             "teams": [{k: t.get(k) for k in TEAM_FIELDS if k in t} for t in teams],
             "users": [{k: u.get(k) for k in USER_FIELDS if k in u} for u in users]}
 
 
 # What putting a snapshot back may set on a person. Never the account type (admin / user), a name or a sign-in.
 RESTORE_USER_FIELDS = ("role_id", "team_id", "pages", "can_view_cost", "permission_set_ids")
+# Put back on everyone, present in the backup or not: a backup from before screen ticks existed means "not moved",
+# so the person's own "Other pages" ticks decide again (backend/screens.py).
+RESTORE_USER_FLAGS = ("screens_in_sets",)
