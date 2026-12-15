@@ -42,7 +42,9 @@ def test_brand_new_lead_nobody_called_says_call_today():
 def test_a_lead_with_a_quotation_is_told_to_chase_it_not_to_send_one():
     lead = {"stage": "Qualified", "value": 200000, "phone": "1", "first_contacted_at": "2026-11-01",
             "log": [{"at": "2026-11-20"}], "follow_up_date": "2026-12-20", "created_at": "2026-11-01"}
-    assert run(lead)["next_step"] == "Send the quotation: the requirement and budget are known"
+    assert run(lead, has_quote=False)["next_step"] == "Send the quotation: the requirement and budget are known"
+    # Not looked up (None) is not "no quotation": never ask for a second one on a guess.
+    assert not run(lead)["next_step"].startswith("Send the quotation")
     assert run(lead, has_quote=True)["next_step"] == "Chase the quotation: no word for over a week"
 
 

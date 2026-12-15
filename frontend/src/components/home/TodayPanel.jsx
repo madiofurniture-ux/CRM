@@ -15,7 +15,7 @@ const quiet = (url, pick) => api.get(url, { skipCache: true }).then((r) => pick(
  * "Today" on Home (docs/TODAY_PANEL.md): what needs this person now, each with one tap to the list behind it, as
  * Salesforce's Home "Today's tasks / Assistant" and Dynamics 365's "Up next" do. Built only from screens the CRM
  * already has, so every number matches the page it opens:
- *  - Follow-ups due      GET /followups/summary   (overdue + today)        -> /follow-ups
+ *  - Follow-ups due      GET /followups/summary   (overdue + today)        -> /follow-ups (Overdue, else Today)
  *  - Going cold          GET /followups/going-cold                         -> /follow-ups?bucket=going_cold
  *  - Waiting for you     GET /approvals/count                              -> /items-to-approve
  *  - Payments overdue    GET /finance/receivables (past the due date)      -> /outstanding
@@ -35,7 +35,9 @@ export default function TodayPanel() {
         const c = d.counts || {};
         const total = num(c.overdue) + num(c.today);
         return { id: "followups", icon: CalendarClock, label: "Follow-ups due", value: String(total),
-                 sub: `${num(c.overdue)} overdue, ${num(c.today)} today`, to: "/follow-ups?bucket=overdue",
+                 sub: `${num(c.overdue)} overdue, ${num(c.today)} today`,
+                 // Opens the Overdue list when there is any, else Today's; both counts sit side by side at the top.
+                 to: `/follow-ups?bucket=${num(c.overdue) > 0 ? "overdue" : "today"}`,
                  urgent: num(c.overdue) > 0 };
       }));
       jobs.push(quiet("/followups/going-cold", (d) => {

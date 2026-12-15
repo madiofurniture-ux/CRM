@@ -59,6 +59,13 @@ test("hides a tile the person can't open, or whose source refuses", async () => 
   expect(api.get.mock.calls.map((c) => c[0])).not.toContain("/inventory/low-stock");
 });
 
+test("follow-ups open Today's list when nothing is overdue", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/followups/summary"
+    ? { counts: { overdue: 0, today: 2 } } : DATA[url] }));
+  await mount();
+  expect(tile("followups").getAttribute("href")).toBe("/follow-ups?bucket=today");
+});
+
 test("draws nothing when the person has none of these screens", async () => {
   mockCanAccess = () => false;
   await mount();

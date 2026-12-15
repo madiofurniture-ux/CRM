@@ -5098,7 +5098,16 @@ async def _leads_page(q: dict, request: Request, user: dict) -> dict:
     else:
         rows = await db.leads.aggregate(lead_paging.pipeline(tenancy.scope(full, "leads", user), sort_key, direction, skip, size)).to_list(size)
     scorer = await _lead_scorer(user)
-    out = {"rows": [{**_lead_out(r, user), "smart_score": scorer(r)} for r in rows], "total": total, "page": page, "size": size,
+    # Which of this page's leads already have a live quotation, so the next step chases it rather than asking for
+    # another one (one read for the page, the same rule as the lead page).
+    page_ids = [r["id"] for r in rows if r.get("id")]
+    quoted: set = set()
+    if page_ids:
+        async for qd in db.quotes.find(tenancy.scope({"lead_id": {"$in": page_ids}, "stage": {"$nin": ["Lost", "lost"]}},
+                                                     "quotes", user), {"_id": 0, "lead_id": 1}):
+            quoted.add(qd.get("lead_id"))
+    out = {"rows": [{**_lead_out(r, user), "smart_score": scorer(r, has_quote=r.get("id") in quoted)} for r in rows],
+           "total": total, "page": page, "size": size,
            "value_total": round(value_total, 2)}
     if params.get("facets") == "stage":
         board, _ = lead_paging.build_filter(params, user, closed, skip_stage=True)

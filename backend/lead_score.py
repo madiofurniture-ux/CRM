@@ -138,7 +138,8 @@ def score(lead: dict, *, closed: Iterable[str] = (), stage_points: Optional[dict
 def next_step(lead: dict, *, stage: str, gap: Optional[int], follow: Optional[date], today: date, band: str,
               has_quote: Optional[bool] = None) -> str:
     """One plain sentence: the most useful thing to do for this lead now. `has_quote` (None = not looked up): the lead
-    already has a quotation, so the advice is about that quotation whatever stage the lead shows."""
+    already has a quotation, so the advice is about that quotation whatever stage the lead shows. "Send the quotation"
+    is advised only when it is known that there is none (False), never when it wasn't looked up."""
     s = stage.lower()
     if has_quote and s in ("new", "contacted", "qualified"):
         s = "quoted"
@@ -148,7 +149,7 @@ def next_step(lead: dict, *, stage: str, gap: Optional[int], follow: Optional[da
         return f"Call now: the follow-up was due {follow.strftime('%d %b')}"
     if s in ("quoted", "negotiation") and gap is not None and gap > 7:
         return "Chase the quotation: no word for over a week"
-    if s in ("new", "contacted", "qualified") and _num(lead.get("value")) > 0 and has_quote is not True:
+    if s in ("new", "contacted", "qualified") and _num(lead.get("value")) > 0 and has_quote is False:
         return "Send the quotation: the requirement and budget are known"
     if s in ("new", "contacted"):
         return "Book a showroom or site visit"

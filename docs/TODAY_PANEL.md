@@ -5,7 +5,7 @@ row of tiles, each opening the list behind it.
 
 | Tile | Source | Opens |
 |---|---|---|
-| Follow-ups due (overdue + today) | `GET /followups/summary` | Follow-ups, Overdue |
+| Follow-ups due (overdue + today) | `GET /followups/summary` | Follow-ups, Overdue (Today when nothing is overdue) |
 | Going cold (count and value at stake) | `GET /followups/going-cold` | Follow-ups, Going cold |
 | Waiting for your approval | `GET /approvals/count` | Items to approve |
 | Payments overdue (invoices past the due date) | `GET /finance/receivables?basis=due` | Outstanding |
