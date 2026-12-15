@@ -11718,6 +11718,22 @@ def _lookup_words(q: str) -> list:
     return [re.escape(w) for w in str(q or "").strip().split()[:6] if w][:6]
 
 
+@api.get("/inventory/by-code")
+async def inventory_by_code(code: str = "", user: dict = Depends(get_current_user)):
+    """The stock item a scanned price tag names (docs/PRICE_TAGS.md "Where a scan opens"): exact code, any case,
+    this company only. 404 when no stock item has it (a vendor-catalogue MV code is not stock)."""
+    await _require_permission("inventory", "view", user)
+    code = str(code or "").strip()[:80]
+    if not code:
+        raise HTTPException(status_code=400, detail="No code")
+    item = await db.inventory.find_one(
+        tenancy.scope({"sku": {"$regex": f"^{re.escape(code)}$", "$options": "i"}}, "inventory", user),
+        {"_id": 0, "id": 1, "sku": 1, "name": 1, "status": 1})
+    if not item:
+        raise HTTPException(status_code=404, detail=f"No stock item has the code {code}")
+    return item
+
+
 @api.get("/inventory/lookup")
 async def inventory_lookup(q: str = "", limit: int = 20, skus: str = "", category: str = "", vendor: str = "",
                            colour: str = "", thumbs: bool = False, offset: int = 0, source: str = "",
