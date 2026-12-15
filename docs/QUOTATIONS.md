@@ -450,8 +450,9 @@ Sales → Store Walk Quote (`/quotes/walk`, also the card at the top of Quotatio
   price per piece before GST, quantity, room and an optional photo (shrunk on the phone to a small JPEG). It becomes
   a typed-rate line (`sku` empty, rate before GST) whose `specs` (size, colour) print under the name and whose photo
   prints beside it. The server keeps only short spec text and a JPEG / PNG / WebP data image up to 350,000
-  characters (`_form_line_specs`, `_form_line_picture`). It is not added to the Virtual Catalogue; importing a
-  vendor's products stays with landing-price holders (Vendor Brochures).
+  characters (`_form_line_specs`, `_form_line_picture`). Since 2026-12-14 it gets the next MV code and joins the
+  Virtual Catalogue (see "Products added by hand get an MV code"); importing a vendor's products with their landing
+  prices stays with landing-price holders (Vendor Brochures).
 - **Find products by place.** Chips for the showroom floors (Ground Floor upwards) and the other places stock stands
   in (Showroom, Warehouse, Godown…: any location two or more items share, grouped however it was typed; status words
   like "Sold" or "Missing" are left out). Earlier only "nth Floor" locations showed, so MADIO's stock (Showroom /
@@ -612,3 +613,29 @@ A quotation keeps who referred it whatever its customer is, a name-only one incl
   other quotations, orders and meetings of the same person or deal, by customer, lead, its walk-in, phone, project, and for a name-only
   quotation the exact same name on records with no customer and no phone; meetings with the quotation's architect are marked. Each list
   only with that module's grant and scope (`_context_records`).
+
+## Products added by hand get an MV code (2026-12-14)
+Jags' ask: "model number for manually added products … should also be auto generated when manually added to a
+quote", and he chose MV numbers. A product typed onto a catalogue-style quotation (Furniture, Kitchens, Wardrobes)
+with no product code, from the Store Walk "By hand" sheet, the Quotations form or the Quote Workspace, gets the next
+MADIO code (`MV-0001` series, `_virtual_codes`, clear of stock codes) on its first save that has a name:
+- the line's `sku` and `model_no` become that code (`hand_code: True`), and the save's answer carries it;
+- a Virtual Catalogue item is made under it (`origin: "quote"`, `source_quote_id`, `source_line_id`, name, MRP = the
+  line's list price or rate, size, colour, photo; cost 0, no vendor), so the product can be found and quoted again;
+- while the item is only that line's, it follows the line (name, price, size, photo); a line deleted before anything
+  else used the code takes the item with it; the Quotations form, which saves its lines afresh, keeps the same item;
+- a save sent with the code blank (a screen holding the line from before its code came) keeps the code.
+
+Not given a code: D&W openings and MAP areas (specifications, not products), service lines (SAC), typology lines and
+lines whose model number was typed. Partner products picked from the Virtual Catalogue now print their MV code as
+their model number (`_products_by_sku`).
+
+Code: `_give_hand_product_code` (from `_quote_line_after_write`, one save per line at a time), `_drop_hand_product_item`
+(after delete), the blank-code guard at the top of `normalize_quote_line`.
+
+How the big CRMs do it: Salesforce needs every quote line to point at a Product (CPQ teams keep a placeholder
+"custom item" product and type over its name, so the item is never reusable); Dynamics 365 "write-in products" have
+no number at all. Giving each hand-added product a real catalogue code is a step past both, and it is the same MV
+series the partner catalogue already uses.
+
+Tests: `backend/tests/test_quote_hand_codes.py`, `backend/tests/test_store_walk.py`.

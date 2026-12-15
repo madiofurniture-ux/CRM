@@ -106,13 +106,15 @@ def test_a_product_added_by_hand_keeps_its_size_finish_and_photo(db):
     ]), user=A))
     lines = {l["description"]: l for l in run(db.quote_lines.find({"quote_id": q["id"]}, {"_id": 0}).to_list(10))}
     chair, table = lines["Accent chair (made to order)"], lines["Side table"]
-    assert chair["rate"] == 20000 and chair["sku"] == "" and chair["image_url"] == PNG
+    assert chair["rate"] == 20000 and chair["image_url"] == PNG
+    assert chair["sku"] == chair["model_no"] == "MV-0001" and table["sku"] == "MV-0002"   # MADIO codes given
     assert chair["specs"] == {"size": "700 × 750 × 820 mm", "colour": "Teal velvet"}
     assert table["image_url"] == "" and not table.get("specs")                        # bad picture / spec dropped
     stored = run(db.quotes.find_one({"id": q["id"]}, {"_id": 0}))
     assert stored["subtotal"] == pytest.approx(45000) and stored["grand_total"] == pytest.approx(53100)
     text = "".join(p.extract_text() for p in PdfReader(io.BytesIO(run(quote_pdf(q["id"], user=A)).body)).pages)
     assert "Accent chair" in text and "Teal velvet" in text and "700 × 750 × 820 mm" in text
+    assert "MV-0001" in text
 
 
 def test_stock_and_made_to_order_page_separately():

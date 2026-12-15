@@ -450,6 +450,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
 - Accounts Desk (`docs/ACCOUNTS_HOME.md`): `GET /accounts/desk` (`accounts_desk.py`), `pages/AccountsHome.jsx`; `/`
   opens it for money-only logins. Menu items also need the Role grant for the module their data uses
   (`PAGE_MODULES` in `AuthContext`); `canCompanyWide` mirrors the server's `company_wide`.
+- Products added by hand to a catalogue-style quotation (Furniture / Kitchens / Wardrobes) get the next MV code as `sku` and
+  `model_no` and a Virtual Catalogue item (`origin: "quote"`, `_give_hand_product_code`, line `hand_code`); D&W / MAP
+  lines never; partner products print their MV code as model number (`docs/QUOTATIONS.md` "Products added by hand get an MV code").
 - Quote lines with an `sku` keep a copy of the product picture (`_fill_line_picture`, ≤600 px); the PDF prints it.
 - Stock pictures (`docs/STOCK_PICTURES.md`): every picture goes through `pictures.prepare` (rotate, flatten, optional
   auto clean-up: trim border / contrast / sharpen; JPEG ≤1000 px, never enlarged). Up to 8 per item in `images`, first

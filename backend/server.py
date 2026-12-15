@@ -21633,6 +21633,12 @@ async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> 
     if not _can_see_cost_prices(user):
         for k in QUOTE_LINE_COST_FIELDS:
             doc.pop(k, None)                # can't set what you can't see
+    if existing and existing.get("hand_code") and existing.get("sku"):
+        # A screen still holding the line from before its MADIO code came (a debounced workspace save) sends it
+        # back blank: the code and model number stay.
+        for k in ("sku", "model_no"):
+            if k in doc and not str(doc.get(k) or "").strip() and existing.get(k):
+                doc[k] = existing[k]
     merged = {**(existing or {}), **doc}
     quote = await db.quotes.find_one(tenancy.scope({"id": merged.get("quote_id")}, "quotes", user),
                                      {"_id": 0, "tax_pct": 1, "division": 1, "by_user": 1, "version": 1}) or {}
@@ -21692,7 +21698,132 @@ async def normalize_quote_line(doc: dict, existing: dict | None, user: dict) -> 
 
 
 async def _quote_line_after_write(doc: dict, user: dict) -> None:
+    await _give_hand_product_code(doc, user)
     await _refresh_quote_totals(doc.get("quote_id", ""), user)
+
+
+# ── Products added by hand get a MADIO code (docs/QUOTATIONS.md "Products added by hand get an MV code") ──
+# A product typed onto a catalogue-style quotation (Furniture, Kitchens, Wardrobes: the Store Walk "By hand" sheet,
+# the Quotations form or a blank Quote Workspace line) has no code of its own. On its first save with a name it becomes
+# a Virtual Catalogue item under the next MV code, which is also the line's model number, so it can be found and
+# quoted again (Salesforce: a quote line always points at a Product; Dynamics 365 "write-in products" have no number).
+# D&W openings and MAP areas are specifications, not products, and get none; nor does a service line (SAC), a typology
+# line or a line whose model number was typed. The item follows the line's name, price, size and photo while it is
+# only that line's; a line deleted before anything else used its code takes the item with it.
+_HAND_CODE_LOCKS: dict = {}
+
+
+def _hand_code_wanted(line: dict, layout: str) -> bool:
+    return (layout == "catalogue" and not str(line.get("sku") or "").strip()
+            and bool(str(line.get("description") or "").strip())
+            and not line.get("typology") and not str(line.get("sac") or "").strip()
+            and not str(line.get("model_no") or "").strip())
+
+
+def _hand_item_fields(line: dict, quote: dict) -> dict:
+    specs = line.get("specs") if isinstance(line.get("specs"), dict) else {}
+    size = str(specs.get("size") or "").strip()
+    features = [f"{str(k).strip().capitalize()}: {str(v).strip()}" for k, v in specs.items()
+                if str(v or "").strip()][:vcat.MAX_FEATURES]
+    pic = str(line.get("image_url") or "")
+    pics = [pic] if vcat.data_url_bytes(pic) else []
+    return {"name": str(line.get("description") or "").strip()[:200], "division": quote.get("division", ""),
+            "mrp": round(lc.money(line.get("mrp")) or lc.money(line.get("rate")), 2), "unit": line.get("unit") or "",
+            "hsn": line.get("hsn") or "", "features": features, "dimensions": size, "images": pics}
+
+
+async def _give_hand_product_code(line: dict, user: dict) -> None:
+    lid, sku = line.get("id"), str(line.get("sku") or "")
+    if not lid or (sku and not line.get("hand_code") and not sku.startswith(vcat.VIRTUAL_PREFIX + "-")) \
+            or (not sku and not str(line.get("description") or "").strip()):
+        return                                  # a stock line, or a line with nothing typed yet
+    lock = _HAND_CODE_LOCKS.setdefault(lid, asyncio.Lock())
+    try:
+        async with lock:
+            given = await _hand_product_code_locked(lid, user)
+        if given:
+            line.update(given)                  # the answer to this save carries the code too
+    finally:
+        if not lock.locked() and _HAND_CODE_LOCKS.get(lid) is lock:
+            _HAND_CODE_LOCKS.pop(lid, None)
+
+
+async def _hand_product_code_locked(lid: str, user: dict) -> dict | None:
+    line = await db.quote_lines.find_one(tenancy.scope({"id": lid}, "quote_lines", user), {"_id": 0})
+    if not line:
+        return None
+    quote = await db.quotes.find_one(tenancy.scope({"id": line.get("quote_id")}, "quotes", user),
+                                     {"_id": 0, "id": 1, "division": 1, "tax_pct": 1}) or {}
+    now = now_iso()
+    if not line.get("hand_code") and str(line.get("sku") or "").startswith(vcat.VIRTUAL_PREFIX + "-"):
+        # The Quotations form saves its lines afresh each time: the new line takes over the item its old one made.
+        item = await db.virtual_items.find_one(tenancy.scope(
+            {"sku": line["sku"], "origin": "quote", "source_quote_id": line.get("quote_id")}, "virtual_items", user),
+            {"_id": 0, "id": 1, "source_line_id": 1})
+        if item and not await db.quote_lines.find_one(
+                tenancy.scope({"id": item.get("source_line_id")}, "quote_lines", user), {"_id": 0, "id": 1}):
+            await db.virtual_items.update_one(tenancy.scope({"id": item["id"]}, "virtual_items", user),
+                                              {"$set": {"source_line_id": lid}})
+            keep = {"hand_code": True}
+            if not str(line.get("model_no") or "").strip():
+                keep["model_no"] = line["sku"]          # the form sends its rows back without the model number
+            await db.quote_lines.update_one(tenancy.scope({"id": lid}, "quote_lines", user), {"$set": keep})
+            line.update(keep)
+    if line.get("hand_code") and line.get("sku"):
+        # Still this line's own item: it follows what the line now says.
+        given = {"sku": line["sku"], "hand_code": True, **({"model_no": line["model_no"]} if line.get("model_no") else {})}
+        fields = _hand_item_fields(line, quote)
+        if not fields["name"]:
+            return given
+        if await db.quote_lines.find_one(tenancy.scope({"sku": line["sku"], "id": {"$ne": lid}}, "quote_lines", user),
+                                         {"_id": 0, "id": 1}):
+            return given                        # quoted again elsewhere: no longer this line's alone to change
+        # A photo taken off the line comes off the item too.
+        fields["thumb"] = (await asyncio.to_thread(vcat.thumb, fields["images"][0])) if fields["images"] else ""
+        await db.virtual_items.update_one(
+            tenancy.scope({"sku": line["sku"], "origin": "quote", "source_line_id": lid}, "virtual_items", user),
+            {"$set": {**fields, "updated_at": now, "updated_by": user.get("name", "")}})
+        return given
+    settings = await _quote_settings(user)
+    preset = await _quote_preset_for(quote, user, settings)
+    if not _hand_code_wanted(line, (preset or {}).get("layout", "")):
+        return None
+    fields = _hand_item_fields(line, quote)
+    doc = {"id": new_id(), **fields, "thumb": (await asyncio.to_thread(vcat.thumb, fields["images"][0]))
+           if fields["images"] else "", "cost": 0, "margin": 0, "category": "", "vendor_id": "", "vendor": "",
+           "vendor_code": "", "virtual": True, "status": "Active", "origin": "quote",
+           "source_quote_id": quote.get("id", ""), "source_line_id": lid, "match_key": f"quote-line|{lid}",
+           "created_at": now, "created_by": user.get("name", ""), "updated_at": now,
+           "updated_by": user.get("name", "")}
+    tenancy.stamp(doc, "virtual_items", user)
+    for _ in range(5):
+        doc["sku"] = doc["model_no"] = (await _virtual_codes(1, user))[0]
+        try:
+            await db.virtual_items.insert_one(dict(doc))
+            break
+        except DuplicateKeyError:              # another save took the code first
+            continue
+    else:
+        logger.warning(f"No MADIO code given to quote line {lid}: codes kept clashing")
+        return None
+    await db.quote_lines.update_one(tenancy.scope({"id": lid}, "quote_lines", user),
+                                    {"$set": {"sku": doc["sku"], "model_no": doc["sku"], "hand_code": True}})
+    await record_activity("quote", line.get("quote_id", ""), "line_code", user,
+                          after={"sku": doc["sku"], "line_id": lid},
+                          note=f"{_line_label(line)}: added by hand, given MADIO code {doc['sku']}")
+    return {"sku": doc["sku"], "model_no": doc["sku"], "hand_code": True}
+
+
+async def _drop_hand_product_item(line: dict, user: dict) -> None:
+    """A deleted line's own MV item goes too, unless another line already uses the code."""
+    sku = str((line or {}).get("sku") or "")
+    if not (line or {}).get("hand_code") or not sku:
+        return
+    if await db.quote_lines.find_one(tenancy.scope({"sku": sku, "id": {"$ne": line.get("id")}}, "quote_lines", user),
+                                     {"_id": 0, "id": 1}):
+        return
+    await db.virtual_items.delete_one(
+        tenancy.scope({"sku": sku, "origin": "quote", "source_line_id": line.get("id")}, "virtual_items", user))
 
 
 QUOTE_LINE_LOGGED = ("rate", "qty", "discount_pct", "mrp", "description", "sku")
@@ -21708,6 +21839,8 @@ async def _quote_line_price_log(before: dict, after: dict, user: dict) -> None:
     never written there."""
     changed = {k: before.get(k) for k in QUOTE_LINE_LOGGED if before.get(k) != after.get(k)
                and not (k not in ("description", "sku") and lc.money(before.get(k)) == lc.money(after.get(k)))}
+    if after.get("hand_code") and not before.get("sku"):
+        changed.pop("sku", None)                # the MADIO code just given is logged on its own
     if not changed:
         return
     words = {"rate": "rate", "qty": "qty", "discount_pct": "discount %", "mrp": "list price", "description": "name",
@@ -21731,6 +21864,7 @@ async def _quote_price_note(quote_id: str, text: str, user: dict) -> None:
 
 async def _quote_line_after_delete(existing: dict, user: dict) -> None:
     await _refresh_quote_totals((existing or {}).get("quote_id", ""), user)
+    await _drop_hand_product_item(existing, user)
     if existing and existing.get("quote_id"):
         text = f"Removed {_line_label(existing)} (qty {existing.get('qty')}, rate {existing.get('rate')})"
         await record_activity("quote", existing["quote_id"], "line_delete", user,
@@ -28911,7 +29045,7 @@ async def _stored_file_bytes(url: str) -> bytes:
 async def _products_by_sku(skus, user: dict, fields: tuple) -> dict:
     """sku -> product for quotation / invoice lines: stock items, then
     virtual items (made to order) for codes stock doesn't have. A virtual
-    item's first picture is its image_url; it has no model number of its own."""
+    item's first picture is its image_url; its model number is its MADIO code (MV-0001)."""
     skus = sorted({str(s) for s in skus if s})
     if not skus:
         return {}
@@ -28926,7 +29060,7 @@ async def _products_by_sku(skus, user: dict, fields: tuple) -> dict:
         async for v in db.virtual_items.find(tenancy.scope({"sku": {"$in": rest}}, "virtual_items", user), vproj):
             if "image_url" in fields:
                 v["image_url"] = (v.pop("images", None) or [""])[0]
-            v.update(model_no="", price_tiers=[], virtual=True)
+            v.update(model_no=v["sku"], price_tiers=[], virtual=True)
             out[v["sku"]] = v
     rest = [s for s in skus if s not in out]
     if rest:                                      # a set (product_sets.py): priced and pictured from its pieces
