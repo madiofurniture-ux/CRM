@@ -1684,7 +1684,7 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
               normalize=None, redact=None, mask=None, personal: bool = False,
               list_filters: tuple = (), entity: str = None, after_delete=None,
               admin_writes: bool = False, write_module: str = None, delete_guard=None, after_update=None,
-              lean_list=None, delete_actions: tuple = ("delete",), pager=None):
+              lean_list=None, delete_actions: tuple = ("delete",), pager=None, server_fields: tuple = ()):
     """`after_write`, when given, runs after a successful create/update with the
     saved document and the acting user — for side effects that must stay in
     lockstep with this collection's own writes (e.g. leads syncing a
@@ -1905,7 +1905,11 @@ def make_crud(router: APIRouter, base: str, collection: str, create_model, out_m
         await _check_picklists(collection, payload, existing, user)
         if collection in rel.LINKED:
             await _link(collection, payload, user, existing)
+        # Fields `normalize` writes that the form model doesn't carry (inventory's picture list) would be
+        # dropped by validate_partial_update, which keeps only the model's own fields: put them back.
+        kept = {k: payload[k] for k in server_fields if k in payload}
         payload = validate_partial_update(create_model, existing, payload)
+        payload.update(kept)
         await validate_stage(collection, payload, user, existing)
         stamp_fy(payload, collection)
         stamp_closure(payload, collection, existing)
@@ -7157,7 +7161,7 @@ def _inventory_lean_row(row: dict) -> dict:
 make_crud(api, "inventory", "inventory", InventoryCreate, InventoryItem, module="inventory",
           normalize=normalize_inventory, redact=redact_inventory, entity="inventory",
           after_write=_inventory_after_write, after_update=_inventory_qty_to_ledger,
-          lean_list=(INVENTORY_LEAN_STAGES, _inventory_lean_row))
+          lean_list=(INVENTORY_LEAN_STAGES, _inventory_lean_row), server_fields=("images",))
 
 
 # ── Stock pictures: up to 8 per item, the first is the main one (pictures.py, docs/STOCK_PICTURES.md) ──
