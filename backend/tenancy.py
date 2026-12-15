@@ -123,7 +123,7 @@ TENANT_COLLECTIONS = {
     # Stock counts (stock_counts.py, docs/STOCK_FLOW.md): Draft -> Counted -> Approved, variances to the ledger.
     "stock_counts",
     # Sold-out batches (stock_sold_out.py): what each "Mark sold out" changed, so it can be undone.
-    "stock_sold_out_runs",
+    "stock_sold_out_runs", "stock_status_runs",
     # Product sets and the Sample Library (product_sets.py, samples.py, docs/PRODUCT_SETS_AND_SAMPLES.md).
     "product_sets", "samples", "sample_checkouts",
     # Architect Studio moodboards (server.py "ARCHITECT STUDIO"); items refer to products by code.

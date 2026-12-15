@@ -47,10 +47,35 @@ DWS_TYPES = ["Window", "Door", "Sliding", "French Door", "Ventilator", "Partitio
 DWS_FRAMES = ["uPVC", "Aluminium", "Wood", "MS", "WPC"]
 DWS_GLASS = ["Single", "Double (DGU)", "Toughened", "Frosted", "Tinted", "None"]
 
-INVENTORY_STATUSES = ["Available", "Sold", "Damaged", "Blocked", "Dealer Catalog"]
+# The one list of stock statuses (docs/INVENTORY_REVAMP_PLAN.md step 3): the Inventory form, its filter, the save check
+# (server.INVENTORY_STATUSES) and every report read this. Sold is also set by the orders that hold every piece
+# (server._sync_sold_by_orders).
+INVENTORY_STATUSES = ["In Stock", "Display", "Sold", "Missing", "Reserved"]
+SELLABLE_STATUSES = ("In Stock", "Display")       # free to sell: what dead-stock and stock value look at
 # Dealer-catalog rows are a supplier's catalogue page, not owned stock — they are
-# searchable and quotable but must never count towards stock value.
+# searchable and quotable but must never count towards stock value (virtual_items, vendor_catalogue.VIRTUAL_STATUS).
 NON_STOCK_STATUSES = {"Sold", "Dealer Catalog"}
+# Words found on older or imported items, and the status each most likely means. A word with no safe meaning
+# (Damaged, Blocked) is not guessed: an admin picks one in Inventory → Fix statuses.
+_STATUS_WORDS = {
+    "in stock": "In Stock", "instock": "In Stock", "in-stock": "In Stock", "available": "In Stock", "stock": "In Stock",
+    "active": "In Stock", "new": "In Stock", "display": "Display", "on display": "Display", "showroom": "Display",
+    "displayed": "Display", "sold": "Sold", "sold out": "Sold", "soldout": "Sold", "missing": "Missing",
+    "lost": "Missing", "not found": "Missing", "reserved": "Reserved", "booked": "Reserved", "hold": "Reserved",
+    "on hold": "Reserved",
+}
+
+
+def suggest_stock_status(word: Any) -> str:
+    """The status on the one list that an older or typed status word means ("available" → In Stock), "" when it isn't
+    clear. A status already on the list is returned as spelled there."""
+    w = re.sub(r"\s+", " ", str(word or "")).strip().lower()
+    if not w:
+        return "In Stock"            # a blank status reads as stock on hand, as the form's default does
+    for s in INVENTORY_STATUSES:
+        if s.lower() == w:
+            return s
+    return _STATUS_WORDS.get(w, "")
 
 # A discount above this share of the subtotal needs an admin to approve the quote.
 APPROVAL_DISC_PCT = 10.0
@@ -1813,11 +1838,12 @@ def build_alerts(leads, sales, quotes, inventory, max_no_date: int = 25) -> list
                        "wa_text": f"Hi {first}, this is {q.get('by_user') or 'MADIO'}. Following up on your "
                                   f"quote {q.get('quote_no')}. Can we discuss next steps?"})
 
+    # Pieces still free to sell (on the one status list) that came in 90+ days ago.
     dead = [i for i in inventory
-            if i.get("status") == "Available"
-            and (days_since(i.get("date_added")) or 0) >= 90]
+            if suggest_stock_status(i.get("status")) in SELLABLE_STATUSES and money(i.get("qty", 1)) > 0
+            and (days_since(i.get("date_added") or str(i.get("created_at") or "")[:10]) or 0) >= 90]
     if dead:
-        idle = sum(money(i.get("mrp")) for i in dead)
+        idle = sum(money(i.get("mrp")) * max(money(i.get("qty", 1)), 1) for i in dead)
         alerts.append({"group": "money", "severity": "warn", "icon": "📦",
                        "title": f"Dead stock: {len(dead)} items unsold 90+ days",
                        "detail": f"₹{idle:,.0f} MRP idle — see Inventory Analytics"})
