@@ -52,3 +52,23 @@ Tests: `backend/tests/test_deals_board.py`, `frontend/src/pages/Deals.test.jsx`.
 What we took: Salesforce's model (opportunity with a synced quote, Kanban by stage, expected revenue) fits a showroom
 that quotes several options per enquiry best. What we left out for now: Salesforce's per-column "Amount" summary
 picker and Dynamics' business process flow bar on the card; the quotation page already shows its own stages.
+
+## Time in stage
+
+Each open deal shows how long it has sat in its current stage ("5d in stage"), against the days the company expects
+a deal to spend there; past that it reads "3d over" in red, the column header counts the late deals, and **Over
+time** shows only those. The days count from when the primary quotation entered its stage (`stage_entered_at`,
+written on every stage change), else its last stage-history entry, else when it was revised or made.
+
+- Expected days: an admin sets them on the board (**Expected days**), one number per open quotation stage, saved in
+  settings `deal_stage_days` (`GET` / `PUT /api/deals/stage-days`, admin only to change). A stage without a number
+  uses the defaults in `backend/stage_timing.py` (New 3, Qualified 5, Quoted 7, Negotiation 10, others 7).
+- `GET /api/opportunities` adds `stage_since`, `days_in_stage`, `expected_days` and `over_by` to each open deal.
+  Nothing is stored on the deal, so changing a number takes effect at once.
+
+| | Salesforce | Dynamics 365 Sales | MADIO |
+|---|---|---|---|
+| Time in stage | "Days in stage" / Stage Duration on the opportunity; Kanban card alerts for stale deals | Business process flow shows time in the active stage; SLAs warn when a stage runs long | Days in stage on every card and list row |
+| Expected time | Path guidance per stage; alert rules set by admin | SLA / timer per stage | Expected days per stage, set by an admin |
+
+Tests: `backend/tests/test_deals_board.py` (Time in stage), `frontend/src/pages/Deals.test.jsx`.

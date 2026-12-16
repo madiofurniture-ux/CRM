@@ -278,6 +278,15 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   with In stock / Arriving by … labels; saved as a catalogue `origin: "stock"`, "Make again" follows today's stock.
   About page (`intro`) and logo watermark on every picture; each made catalogue (stock or Virtual Catalogue) also gets a
   PowerPoint copy (`catalogue_pptx.py`, `pptx_url`, `GET /catalogues/{id}/pptx`).
+- Stock clearance combos (`docs/CLEARANCE_COMBOS.md`, Catalogues → Clearance combos, `/catalogues/clearance`,
+  `pages/ClearanceCombos.jsx`): sets made from free Furniture stock (dining table + N chairs, bed + mattress, sofa + coffee
+  table, bed + mattress + 2 side tables; `backend/clearance_combos.py`), oldest stock first, priced under the admin's bands
+  (default ₹1 / 1.5 / 2 lakh) at a target margin on landing cost, never below the lowest margin (`settings.clearance_combos`).
+  Saved in `clearance_combos` (`CLR-0001`), rebuilt on page open when 30 min old, every 3 h by the dispatch loop, and on
+  settings change; a combo whose pieces sold goes Sold out (never deleted); Hidden and a typed price survive rebuilds. Cost
+  and margin only for landing-price holders, never stored on the combo. One-combo offer sheet PDF, WhatsApp text, draft
+  Furniture quote (one line per piece, discount to the offer price), and an offer catalogue (`origin: "clearance"`)
+  made again whenever a rebuild changes the combos. Nothing is shared or published by itself.
 - Vendor brochures → Virtual Catalogue (`/vendor-brochures`, `/virtual-catalogue`):
   - vendors' own brochures are catalogues with `origin: "vendor"`, always
     restricted and never shared (nav item `costOnly`);
@@ -528,6 +537,9 @@ delivery partners (vendors) fulfil orders on MADIO's behalf.
   Flat combos (`backend/studio_combos.py`, `POST /studio/kits/from-template`): 2BHK / 3BHK templates filled from one supplier's
   collection (vendor_id) into a Draft kit in a 5-6 lakh band (selling price, never cost); gaps named not invented; `card.swaps` = each
   swap's price effect and band; the kit list carries price + band for people who see prices.
+  Architect portal (`backend/studio_portal.py`, docs/STUDIO_PORTAL.md): `studio_partner_links` (stp_ token per architect, expiry,
+  switch off) and `studio_client_links` (stc_, one kit for a client); public `/public/studio/...` and `/public/studio-client/...`
+  replies are WHITELISTS of selling-price fields; a client's enquiry makes one lead with the architect as Reference.
 - Product sets + Sample Library (`docs/PRODUCT_SETS_AND_SAMPLES.md`): a set (`product_sets`, `backend/product_sets.py`, `/product-sets[/:id]`)
   is a kit of stock pieces (sofa 3+1+1 = 3-seater ×1 + 1-seater ×2), never stock itself; sets free = fewest whole sets the free pieces make;
   orders hold / invoices issue / credit notes return the pieces (`_expand_sets`, `_reserve_for_sale`); picker + stock-check + `_products_by_sku`

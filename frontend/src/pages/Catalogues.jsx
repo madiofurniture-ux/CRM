@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import {
   Archive, ArchiveRestore, Download, ExternalLink, Eye, FileImage, FileSpreadsheet, FileText, Globe, Lock,
   MoreHorizontal, Pencil, Share2, ShieldCheck, Trash2, Upload, X, FolderOpen, RefreshCw, PackageOpen, Sparkles,
-  Boxes, PackageCheck, Presentation, Wand2,
+  Boxes, PackageCheck, Presentation, Tags, Wand2,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import Topbar from "@/components/Topbar";
@@ -129,6 +129,11 @@ export default function Catalogues({ vendorMode = false }) {
             <button type="button" className="lx-btn inline-flex items-center gap-1" onClick={() => navigate("/catalogues/stock")}
                     title="A catalogue of furniture ready in stock and on its way from vendors" data-testid="catalogue-from-stock">
               <PackageCheck size={14} /> From stock &amp; incoming</button>
+          )}
+          {!vendorMode && (canAccess?.("inventory") || canAccess?.("quotes")) && (
+            <button type="button" className="lx-btn inline-flex items-center gap-1" onClick={() => navigate("/catalogues/clearance")}
+                    title="Ready sets from older stock, priced under ₹1, 1.5 and 2 lakh, that rebuild themselves as stock sells" data-testid="catalogue-clearance">
+              <Tags size={14} /> Clearance combos</button>
           )}
           {!vendorMode && can("create") && (
             <button type="button" className="lx-btn inline-flex items-center gap-1" onClick={() => navigate("/catalogues/rebrand")}
