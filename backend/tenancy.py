@@ -129,6 +129,8 @@ TENANT_COLLECTIONS = {
     # Architect Studio moodboards (server.py "ARCHITECT STUDIO"); items refer to products by code.
     "moodboards",
     "studio_kits",
+    # Architect portal (studio_portal.py): architects' links and the client links they make.
+    "studio_partner_links", "studio_client_links",
     "commission_rules", "commission_payouts",
     "teams", "roles", "audit_log", "notification_logs",
     # Call log (cold calls etc.) — server.py "Call log" section.

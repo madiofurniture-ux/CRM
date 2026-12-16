@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
-import { Archive, CopyPlus, FileDown, LayoutTemplate, PackageOpen, Plus, Send, Trash2, X } from "lucide-react";
+import { Archive, Copy, CopyPlus, FileDown, LayoutTemplate, Link2, MessageCircle, PackageOpen, Plus, Send, Trash2, X } from "lucide-react";
 import api from "@/lib/api";
 import { downloadPdf } from "@/lib/pdf";
 import Topbar from "@/components/Topbar";
@@ -10,6 +10,7 @@ import ErrorState from "@/components/ErrorState";
 import CustomerProjectPicker from "@/components/CustomerProjectPicker";
 import NameOnlyCustomer from "@/components/NameOnlyCustomer";
 import ProductImage from "@/components/studio/ProductImage";
+import ArchitectPicker from "@/components/ArchitectPicker";
 import { errText, isConflict, money, requestId } from "@/components/studio/studioUtils";
 
 /** /architect-studio/kits (list) and /architect-studio/kits/:id (builder, price card, quotation, PDF).
@@ -124,6 +125,85 @@ function ComboMaker({ onMade }) {
   );
 }
 
+/** Architect portal links (docs/STUDIO_PORTAL.md): a link for one architect or interior designer to the published
+ * kits, with selling prices, picture downloads and client sharing. Shown to people who may see architects; making
+ * or switching off a link needs Architects edit (the server decides). */
+function ArchitectLinks() {
+  const [rows, setRows] = useState(null);
+  const [allowed, setAllowed] = useState(true);
+  const [f, setF] = useState({ architect: null, share_pct: 10, days: 90 });
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => {
+    api.get("/studio/partner-links", { skipCache: true }).then(({ data }) => setRows(data.links || []))
+      .catch((e) => { if (e?.response?.status === 403) setAllowed(false); else toast.error(errText(e)); });
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  if (!allowed) return null;
+  const url = (r) => `${window.location.origin}${r.path}`;
+  const make = async () => {
+    if (busy || !f.architect?.id) return;
+    setBusy(true);
+    try {
+      const { data } = await api.post("/studio/partner-links", { architect_id: f.architect.id, share_pct: f.share_pct, days: f.days });
+      await navigator.clipboard?.writeText(url(data)).catch(() => {});
+      toast.success(`Link for ${data.architect_name} made and copied`);
+      setF({ ...f, architect: null });
+      load();
+    } catch (x) { toast.error(errText(x)); } finally { setBusy(false); }
+  };
+  const stop = async (r) => {
+    if (!window.confirm(`Switch off ${r.architect_name}'s link? Their clients' links stop too.`)) return;
+    try { await api.delete(`/studio/partner-links/${r.id}`); load(); } catch (x) { toast.error(errText(x)); }
+  };
+  return (
+    <details className="max-w-3xl rounded border border-[var(--color-border)] bg-[var(--color-surface)] p-3" data-testid="kit-architect-links">
+      <summary className="cursor-pointer text-sm font-semibold inline-flex items-center gap-1"><Link2 size={14} /> Share kits with an architect</summary>
+      <div className="mt-3 space-y-3">
+        <p className="text-xs text-[var(--color-text-muted)]">
+          The architect or interior designer gets a link to every published kit with its price before GST (never landing
+          prices), can download product pictures for their renders and share a kit with their client. A client who asks for
+          a quotation becomes a lead with this architect as the Reference.
+        </p>
+        <div className="grid sm:grid-cols-[1fr_110px_110px_auto] gap-2 items-end">
+          <label className="text-xs text-[var(--color-text-muted)]">Architect or interior designer
+            <div className="mt-1"><ArchitectPicker id={f.architect?.id || ""} name={f.architect?.name || ""}
+              onChange={(a) => setF({ ...f, architect: a?.id ? a : null })} testId="kit-link-architect" /></div>
+          </label>
+          <label className="text-xs text-[var(--color-text-muted)]">Their share %
+            <input type="number" min={0} max={30} value={f.share_pct} onChange={(e) => setF({ ...f, share_pct: e.target.value })} className={`${field} mt-1 w-full`} />
+          </label>
+          <label className="text-xs text-[var(--color-text-muted)]">Days it lasts
+            <input type="number" min={1} max={365} value={f.days} onChange={(e) => setF({ ...f, days: e.target.value })} className={`${field} mt-1 w-full`} />
+          </label>
+          <button type="button" disabled={busy || !f.architect?.id} onClick={make} className={primary}><Plus size={14} /> Make link</button>
+        </div>
+        {rows && rows.length > 0 && (
+          <ul className="divide-y divide-[var(--color-border)] text-sm">
+            {rows.map((r) => (
+              <li key={r.id} className="py-2 flex flex-wrap items-center gap-2">
+                <span className="font-medium">{r.architect_name}</span>
+                <span className="text-xs text-[var(--color-text-muted)]">
+                  {r.state === "active" ? `until ${String(r.expires_at).slice(0, 10)}` : r.state === "revoked" ? "switched off" : "expired"}
+                  {` · ${r.share_pct}% · opened ${r.views || 0} · pictures ${r.downloads || 0} · clients ${r.client_links || 0} · enquiries ${r.enquiries || 0}`}
+                </span>
+                {r.state === "active" && (
+                  <span className="ml-auto flex gap-1">
+                    <button type="button" className={btn} onClick={() => navigator.clipboard?.writeText(url(r)).then(() => toast.success("Link copied"))}><Copy size={14} /> Copy</button>
+                    <a className={btn} target="_blank" rel="noreferrer"
+                       href={`https://wa.me/?text=${encodeURIComponent(`MADIO furniture kits for your projects, with pictures for your renders: ${url(r)}`)}`}>
+                      <MessageCircle size={14} /> WhatsApp</a>
+                    <button type="button" className={`${btn} text-[var(--color-danger)]`} onClick={() => stop(r)}>Switch off</button>
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </details>
+  );
+}
+
 function KitList() {
   const nav = useNavigate();
   const [data, setData] = useState(null);
@@ -170,6 +250,7 @@ function KitList() {
           </form>
         )}
         {data?.can_manage && <ComboMaker onMade={load} />}
+        <ArchitectLinks />
         {data?.can_set_rules && <KitRules />}
         {err && <ErrorState title="Couldn't load kits" hint={err} onRetry={load} />}
         {!err && !kits && <div className="h-32 rounded bg-black/5 animate-pulse" aria-busy="true" />}

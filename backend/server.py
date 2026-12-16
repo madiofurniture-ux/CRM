@@ -54,6 +54,7 @@ import studio
 import studio_catalogue as sc
 import studio_kits as skits
 import studio_combos as scombos
+import studio_portal as sportal
 import stock_catalogue as stkcat
 import mockups
 import vendor_catalogue as vcat
@@ -37397,6 +37398,27 @@ def _kit_quote_reply(quote: dict, created: bool) -> dict:
                       "reasons": list(review.get("reasons") or [])}}
 
 
+async def _kit_pdf_bytes(kit: dict, chosen: list, user: dict, include_prices: bool) -> tuple:
+    """(PDF bytes, file name) of the MADIO-branded kit sheet. Landing cost, vendor and margin never reach the renderer."""
+    prods = await _studio_products(skits.skus_of(kit.get("slots") or []), user, images=True)
+    card = skits.strip_cost(skits.price_card(kit, chosen, prods, await _kit_settings(user)))
+    pictures, sizes = {}, {}
+    for sku, p in prods.items():
+        images = sportal.pictures_of(p)
+        if images:
+            pictures[sku] = images[0]
+        if p.get("dimensions"):
+            sizes[sku] = p["dimensions"]
+    options = {s["id"]: [prods.get(o, {}).get("name") or o for o in [s["default_sku"], *s.get("options", [])] if o != sku]
+               for s, sku in chosen if s.get("options")}
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    preset = quotation_templates.division_preset(tid, "Furniture", await _quote_settings(user))
+    pdf = await asyncio.to_thread(skits.render_pdf, kit=kit, card=card, pictures=pictures, sizes=sizes, options=options,
+                                  preset=preset, tenant_id=tid, office=await _get_settings(user), include_prices=include_prices)
+    name = re.sub(r"[^A-Za-z0-9_-]+", "-", f"{kit.get('code', 'kit')}-v{kit.get('version', 1)}-{kit.get('name', '')}").strip("-")[:70]
+    return pdf, name
+
+
 @api.get("/studio/kits/{kit_id}/pdf")
 async def studio_kit_pdf(kit_id: str, prices: bool = False, selections: str = "", exclude: str = "",
                          user: dict = Depends(get_current_user)):
@@ -37410,27 +37432,337 @@ async def studio_kit_pdf(kit_id: str, prices: bool = False, selections: str = ""
     except ValueError:
         raise HTTPException(status_code=400, detail="selections must be JSON")
     chosen = _kit_or_400(skits.choose, kit.get("slots") or [], sel, [x for x in exclude.split(",") if x])
-    prods = await _studio_products(skits.skus_of(kit.get("slots") or []), user, images=True)
     include_prices = bool(prices) and _kit_money_ok(user, roles)
-    card = skits.strip_cost(skits.price_card(kit, chosen, prods, await _kit_settings(user)))
-    pictures, sizes = {}, {}
-    for sku, p in prods.items():
-        images = [x for x in p.get("images") or [] if str(x).startswith("data:image/")] or (
-            [p["image_url"]] if str(p.get("image_url") or "").startswith("data:image/") else [])
-        if images:
-            pictures[sku] = images[0]
-        if p.get("dimensions"):
-            sizes[sku] = p["dimensions"]
-    options = {s["id"]: [prods.get(o, {}).get("name") or o for o in [s["default_sku"], *s.get("options", [])] if o != sku]
-               for s, sku in chosen if s.get("options")}
-    tid = tenancy.tenant_of(user) or "__no_tenant__"
-    preset = quotation_templates.division_preset(tid, "Furniture", await _quote_settings(user))
-    pdf = await asyncio.to_thread(skits.render_pdf, kit=kit, card=card, pictures=pictures, sizes=sizes, options=options,
-                                  preset=preset, tenant_id=tid, office=await _get_settings(user), include_prices=include_prices)
+    pdf, name = await _kit_pdf_bytes(kit, chosen, user, include_prices)
     await record_activity("studio_kit", kit["id"], "export", user, note="Kit PDF" + (" with prices" if include_prices else ""))
-    name = re.sub(r"[^A-Za-z0-9_-]+", "-", f"{kit.get('code', 'kit')}-v{kit.get('version', 1)}-{kit.get('name', '')}").strip("-")[:70]
     return Response(content=pdf, media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="{name or "kit"}.pdf"', "Cache-Control": "no-store"})
+
+
+# ══════════════════════════════════════════════════════════════════
+# Architect portal (docs/STUDIO_PORTAL.md). Rules: studio_portal.py.
+# A staff member makes a link for one architect record (`studio_partner_links`, token stp_…); the architect sees the
+# Published kits with selling prices, downloads product pictures and makes client links (`studio_client_links`,
+# token stc_…) for one kit. A client's "Ask for a quotation" makes a lead with that architect as its Reference.
+# The token is the credential: the company comes from the link row and every read after that is scoped to it.
+# ══════════════════════════════════════════════════════════════════
+def _portal_viewer(tenant_id: str) -> dict:
+    """Reads for an outsider's page: no landing prices, no supplier names (a plain viewer, never an admin)."""
+    return {"id": "studio-portal", "name": "Architect link", "username": "studio-portal", "tenant_id": tenant_id,
+            "role": "viewer"}
+
+
+def _portal_writer(tenant_id: str) -> dict:
+    """The lead a client's enquiry makes is written as this, the same shape as the WhatsApp webhook's user."""
+    return {"id": "studio-portal", "name": "Architect portal", "username": "studio-portal", "tenant_id": tenant_id,
+            "role": "admin"}
+
+
+def _portal_link_out(row: dict) -> dict:
+    out = {k: row.get(k) for k in ("id", "token", "architect_id", "architect_name", "share_pct", "note", "expires_at",
+                                   "revoked", "views", "downloads", "client_links", "enquiries", "created_by",
+                                   "created_at", "last_viewed_at")}
+    out["state"] = sportal.link_state(row)
+    out["path"] = f"/sp/{row.get('token')}"
+    return out
+
+
+async def _portal_staff(user: dict, edit: bool = False) -> list:
+    roles = await _require_permission("architects", "edit" if edit else "view", user)
+    return roles
+
+
+@api.post("/studio/partner-links")
+async def studio_partner_link_create(payload: dict, user: dict = Depends(get_current_user)):
+    """A link for one architect or interior designer to MADIO's published kits. `{architect_id, share_pct (0-30,
+    default 10), days (1-365, default 90), note}`."""
+    await _portal_staff(user, edit=True)
+    try:
+        f = sportal.clean_link(payload)
+    except sportal.PortalError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    arch = await db.architects.find_one(tenancy.scope({"id": f["architect_id"]}, "architects", user),
+                                        {"_id": 0, "id": 1, "name": 1, "firm": 1})
+    if not arch:
+        raise HTTPException(status_code=400, detail="That architect isn't in the CRM")
+    row = {"id": new_id(), "token": sportal.new_token(sportal.ARCH_PREFIX), "architect_id": arch["id"],
+           "architect_name": arch.get("name") or "", "architect_firm": arch.get("firm") or "",
+           "share_pct": f["share_pct"], "note": f["note"], "expires_at": sportal.expires_at(f["days"]),
+           "revoked": False, "views": 0, "downloads": 0, "client_links": 0, "enquiries": 0,
+           "created_by": user.get("name", ""), "created_by_id": user.get("id", ""), "created_at": now_iso()}
+    tenancy.stamp(row, "studio_partner_links", user)
+    await db.studio_partner_links.insert_one(dict(row))
+    await record_activity("architect", arch["id"], "share", user, note=f"Architect portal link ({f['days']} days)")
+    return _portal_link_out(row)
+
+
+@api.get("/studio/partner-links")
+async def studio_partner_link_list(architect_id: str = "", user: dict = Depends(get_current_user)):
+    await _portal_staff(user)
+    q = {"architect_id": architect_id} if architect_id else {}
+    rows = await db.studio_partner_links.find(tenancy.scope(q, "studio_partner_links", user), {"_id": 0}) \
+        .sort("created_at", -1).to_list(500)
+    return {"links": [_portal_link_out(r) for r in rows], "can_edit": True}
+
+
+@api.delete("/studio/partner-links/{link_id}")
+async def studio_partner_link_revoke(link_id: str, user: dict = Depends(get_current_user)):
+    """Switch a link off. The architect's client links stop with it."""
+    await _portal_staff(user, edit=True)
+    owned = tenancy.scope({"id": link_id}, "studio_partner_links", user)
+    row = await db.studio_partner_links.find_one(owned, {"_id": 0})
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    await db.studio_partner_links.update_one(owned, {"$set": {"revoked": True, "revoked_at": now_iso(),
+                                                              "revoked_by": user.get("name", "")}})
+    await record_activity("architect", row.get("architect_id", ""), "share", user, note="Architect portal link switched off")
+    return _portal_link_out({**row, "revoked": True})
+
+
+async def _portal_link(token: str) -> tuple:
+    """(link row, viewer) for an architect's link, or 404 / 410."""
+    if not sportal.token_ok(token, sportal.ARCH_PREFIX):
+        raise HTTPException(status_code=404, detail="This link isn't valid")
+    row = await db.studio_partner_links.find_one({"token": token}, {"_id": 0})  # tenant-safe: unguessable token
+    if not row or not row.get("tenant_id"):
+        raise HTTPException(status_code=404, detail="This link isn't valid")
+    state = sportal.link_state(row)
+    if state == "revoked":
+        raise HTTPException(status_code=404, detail="This link has been switched off. Ask MADIO for a new one.")
+    if state == "expired":
+        raise HTTPException(status_code=410, detail="This link has expired. Ask MADIO for a new one.")
+    return row, _portal_viewer(row["tenant_id"])
+
+
+async def _portal_client(token: str) -> tuple:
+    """(client link, architect link, viewer); the client link lives only as long as the architect's link."""
+    if not sportal.token_ok(token, sportal.CLIENT_PREFIX):
+        raise HTTPException(status_code=404, detail="This link isn't valid")
+    c = await db.studio_client_links.find_one({"token": token}, {"_id": 0})  # tenant-safe: unguessable token
+    if not c or not c.get("tenant_id"):
+        raise HTTPException(status_code=404, detail="This link isn't valid")
+    viewer = _portal_viewer(c["tenant_id"])
+    row = await db.studio_partner_links.find_one(tenancy.scope({"id": c.get("partner_link_id")}, "studio_partner_links",
+                                                               viewer), {"_id": 0})
+    if sportal.link_state(row) != "active":
+        raise HTTPException(status_code=410, detail="This link has expired. Ask your architect or MADIO for a new one.")
+    return c, row, viewer
+
+
+async def _portal_kit(kit_id: str, viewer: dict) -> dict:
+    kit = await db.studio_kits.find_one(tenancy.scope({"id": str(kit_id or "")[:64], "status": "Published"},
+                                                      "studio_kits", viewer), {"_id": 0})
+    if not kit:
+        raise HTTPException(status_code=404, detail="This kit is no longer offered")
+    return kit
+
+
+async def _portal_company(viewer: dict) -> dict:
+    tenant = await db.tenants.find_one({"id": viewer["tenant_id"]}, {"_id": 0}) or {}
+    name = await _wa_brand(viewer, "Furniture") or tenant.get("display_name") or tenant.get("name") or ""
+    logo = tenant.get("logo_url") or ("/brand/madio/madio.png" if viewer["tenant_id"] == DEFAULT_TENANT else "")
+    office = await _get_settings(viewer)
+    return {"name": name, "logo_url": logo, "phone": office.get("phone") or "", "email": office.get("email") or ""}
+
+
+async def _portal_kit_view(kit: dict, viewer: dict, selections: Optional[dict] = None,
+                           exclude: Optional[list] = None) -> dict:
+    prods = await _studio_products(skits.skus_of(kit.get("slots") or []), viewer, images=True)
+    try:
+        chosen = skits.choose(kit.get("slots") or [], selections or {}, exclude or [])
+    except skits.KitError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    card = skits.strip_cost(skits.price_card(kit, chosen, prods, await _kit_settings(viewer)))
+    card["swaps"] = scombos.swap_effects(card, kit.get("slots") or [], prods)
+    thumbs = {sku: _studio_thumb(p, viewer["tenant_id"]) for sku, p in prods.items()}
+    return sportal.public_kit(kit, card, prods, thumbs, skits.room_order(kit.get("slots") or []))
+
+
+async def _portal_kits(viewer: dict) -> list:
+    kits = await db.studio_kits.find(tenancy.scope({"status": "Published"}, "studio_kits", viewer), {"_id": 0}) \
+        .sort([("flat_type", 1), ("name", 1)]).to_list(200)
+    skus = [sku for k in kits for sku in skits.skus_of(k.get("slots") or [])]
+    prods = await _studio_products(skus, viewer)
+    settings = await _kit_settings(viewer)
+    out = []
+    for k in kits:
+        try:
+            chosen = skits.choose(k.get("slots") or [], {}, [])
+        except skits.KitError:
+            continue
+        card = skits.price_card(k, chosen, prods, settings)
+        first = next((sku for _, sku in chosen if prods.get(sku)), "")
+        out.append(sportal.kit_summary(k, card, _studio_thumb(prods[first], viewer["tenant_id"]) if first else ""))
+    return out
+
+
+def _portal_selection(selections: str, exclude: str) -> tuple:
+    try:
+        sel = json.loads(selections) if selections else {}
+    except ValueError:
+        raise HTTPException(status_code=400, detail="selections must be JSON")
+    if not isinstance(sel, dict):
+        raise HTTPException(status_code=400, detail="selections must be JSON")
+    return {str(k)[:64]: str(v)[:64] for k, v in list(sel.items())[:60]}, [x[:64] for x in exclude.split(",") if x][:40]
+
+
+@api.get("/public/studio/{token}")
+async def public_studio(token: str):
+    """The architect's page: who it is for, the company, and every Published kit with its price before GST."""
+    row, viewer = await _portal_link(token)
+    await db.studio_partner_links.update_one(tenancy.scope({"id": row["id"]}, "studio_partner_links", viewer),
+                                             {"$inc": {"views": 1}, "$set": {"last_viewed_at": now_iso()}})
+    return {"company": await _portal_company(viewer), "kind": "architect",
+            "architect": {"name": row.get("architect_name") or "", "firm": row.get("architect_firm") or ""},
+            "share_pct": row.get("share_pct"), "expires_at": row.get("expires_at"),
+            "kits": await _portal_kits(viewer)}
+
+
+@api.get("/public/studio/{token}/kits/{kit_id}")
+async def public_studio_kit(token: str, kit_id: str, selections: str = "", exclude: str = ""):
+    _, viewer = await _portal_link(token)
+    kit = await _portal_kit(kit_id, viewer)
+    sel, exc = _portal_selection(selections, exclude)
+    return await _portal_kit_view(kit, viewer, sel, exc)
+
+
+async def _portal_picture(kit: dict, sku: str, n: int, viewer: dict) -> Response:
+    if sku not in set(skits.skus_of(kit.get("slots") or [])):
+        raise HTTPException(status_code=404, detail="No picture")
+    prods = await _studio_products([sku], viewer, images=True)
+    pics = sportal.pictures_of(prods.get(sku) or {})
+    if not 0 <= n < len(pics):
+        raise HTTPException(status_code=404, detail="No picture")
+    try:
+        raw, mime = sportal.picture_bytes(pics[n])
+    except sportal.PortalError:
+        raise HTTPException(status_code=404, detail="No picture")
+    ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}[mime]
+    name = re.sub(r"[^A-Za-z0-9_-]+", "-", f"{sku}-{n + 1}").strip("-")
+    return Response(content=raw, media_type=mime,
+                    headers={"Content-Disposition": f'attachment; filename="{name}.{ext}"', "Cache-Control": "no-store"})
+
+
+@api.get("/public/studio/{token}/kits/{kit_id}/pictures/{sku}/{n}")
+async def public_studio_picture(token: str, kit_id: str, sku: str, n: int):
+    """One product picture of a kit, full size, to download for a render."""
+    row, viewer = await _portal_link(token)
+    kit = await _portal_kit(kit_id, viewer)
+    resp = await _portal_picture(kit, sku, n, viewer)
+    await db.studio_partner_links.update_one(tenancy.scope({"id": row["id"]}, "studio_partner_links", viewer),
+                                             {"$inc": {"downloads": 1}})
+    return resp
+
+
+@api.get("/public/studio/{token}/kits/{kit_id}/pdf")
+async def public_studio_kit_pdf(token: str, kit_id: str, selections: str = "", exclude: str = ""):
+    _, viewer = await _portal_link(token)
+    kit = await _portal_kit(kit_id, viewer)
+    sel, exc = _portal_selection(selections, exclude)
+    chosen = _kit_or_400(skits.choose, kit.get("slots") or [], sel, exc)
+    pdf, name = await _kit_pdf_bytes(kit, chosen, viewer, True)
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{name or "kit"}.pdf"', "Cache-Control": "no-store"})
+
+
+@api.post("/public/studio/{token}/client-links")
+async def public_studio_client_link(token: str, payload: dict):
+    """The architect shares one kit (with their swaps) with a client: `{kit_id, client_name, selections?, exclude?}`."""
+    row, viewer = await _portal_link(token)
+    try:
+        f = sportal.clean_client(payload)
+    except sportal.PortalError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    kit = await _portal_kit(f["kit_id"], viewer)
+    _kit_or_400(skits.choose, kit.get("slots") or [], f["selections"], f["exclude"])
+    res = await db.studio_partner_links.update_one(
+        tenancy.scope({"id": row["id"], "client_links": {"$lt": sportal.CLIENT_LINKS_MAX}}, "studio_partner_links", viewer),
+        {"$inc": {"client_links": 1}})
+    if not res.modified_count:
+        raise HTTPException(status_code=429, detail="This link has made as many client links as it can. Ask MADIO for a new one.")
+    c = {"id": new_id(), "token": sportal.new_token(sportal.CLIENT_PREFIX), "partner_link_id": row["id"],
+         "architect_id": row.get("architect_id"), "architect_name": row.get("architect_name") or "",
+         "kit_id": kit["id"], "kit_code": kit.get("code") or "", "client_name": f["client_name"],
+         "selections": f["selections"], "exclude": f["exclude"], "views": 0, "lead_id": "", "created_at": now_iso()}
+    tenancy.stamp(c, "studio_client_links", viewer)
+    await db.studio_client_links.insert_one(dict(c))
+    return {"token": c["token"], "path": f"/sc/{c['token']}", "client_name": c["client_name"], "kit_id": kit["id"]}
+
+
+@api.get("/public/studio-client/{token}")
+async def public_studio_client(token: str):
+    """The client's page: the kit their architect shared, with its price before GST."""
+    c, row, viewer = await _portal_client(token)
+    kit = await _portal_kit(c["kit_id"], viewer)
+    await db.studio_client_links.update_one(tenancy.scope({"id": c["id"]}, "studio_client_links", viewer),
+                                            {"$inc": {"views": 1}, "$set": {"last_viewed_at": now_iso()}})
+    return {"company": await _portal_company(viewer), "kind": "client", "client_name": c.get("client_name") or "",
+            "architect": {"name": row.get("architect_name") or "", "firm": row.get("architect_firm") or ""},
+            "asked": bool(c.get("lead_id")),
+            "kit": await _portal_kit_view(kit, viewer, c.get("selections") or {}, c.get("exclude") or [])}
+
+
+@api.get("/public/studio-client/{token}/pdf")
+async def public_studio_client_pdf(token: str):
+    c, _, viewer = await _portal_client(token)
+    kit = await _portal_kit(c["kit_id"], viewer)
+    chosen = _kit_or_400(skits.choose, kit.get("slots") or [], c.get("selections") or {}, c.get("exclude") or [])
+    pdf, name = await _kit_pdf_bytes(kit, chosen, viewer, True)
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{name or "kit"}.pdf"', "Cache-Control": "no-store"})
+
+
+@api.post("/public/studio-client/{token}/enquiry")
+async def public_studio_client_enquiry(token: str, payload: dict):
+    """The client asks for a quotation: one lead per client link, Source Architect, the architect as its Reference,
+    handled by the staff member who made the architect's link. Asking again only adds a note to that lead."""
+    c, row, viewer = await _portal_client(token)
+    try:
+        f = sportal.clean_enquiry(payload)
+    except sportal.PortalError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    kit = await _portal_kit(c["kit_id"], viewer)
+    writer = _portal_writer(c["tenant_id"])
+    note = sportal.lead_note(row.get("architect_name") or "the architect", kit, c.get("client_name") or f["name"], f["note"])
+    entry = {"at": now_iso(), "by": "Architect portal", "kind": "note", "text": note}
+    if c.get("lead_id") and await db.leads.find_one(tenancy.scope({"id": c["lead_id"]}, "leads", writer), {"_id": 1}):
+        await db.leads.update_one(tenancy.scope({"id": c["lead_id"]}, "leads", writer), {"$push": {"log": entry}})
+        return {"ok": True, "again": True}
+    claimed = await db.studio_client_links.update_one(
+        tenancy.scope({"id": c["id"], "lead_id": ""}, "studio_client_links", viewer), {"$set": {"lead_id": "pending"}})
+    if not claimed.modified_count:
+        return {"ok": True, "again": True}
+    found = await _open_leads_by_phone(f["phone"], writer)
+    if found:                                       # already an open lead on this number: a note there, no second lead
+        await db.leads.update_one(tenancy.scope({"id": found[0]["id"]}, "leads", writer), {"$push": {"log": entry}})
+        await db.studio_client_links.update_one(tenancy.scope({"id": c["id"]}, "studio_client_links", viewer),
+                                                {"$set": {"lead_id": found[0]["id"], "asked_at": now_iso()}})
+        await db.studio_partner_links.update_one(tenancy.scope({"id": row["id"]}, "studio_partner_links", viewer),
+                                                 {"$inc": {"enquiries": 1}})
+        return {"ok": True, "again": False}
+    lead = {"id": new_id(), "created_at": now_iso(), "date": lc.today_iso(), "name": f["name"], "phone": f["phone"],
+            "phone_country_code": "+91", "source": "Architect", "stage": "New", "follow_up_date": "", "value": 0,
+            "remarks": note, "assigned_to": row.get("created_by") or "", "division": "Furniture",
+            "divisions": ["Furniture"], "reference": row.get("architect_name") or "", "reference_type": "architect",
+            "reference_id": row.get("architect_id") or "", "architect_id": row.get("architect_id") or "",
+            "architect_name": row.get("architect_name") or "", "studio_kit_id": kit["id"],
+            "studio_referral_pct": row.get("share_pct"), "log": [entry]}
+    await _link("leads", lead, writer)
+    stamp_fy(lead, "leads")
+    tenancy.stamp(lead, "leads", writer)
+    await _lead_response_start(lead, writer)
+    await db.leads.insert_one(dict(lead))
+    lead.pop("_id", None)
+    await db.studio_client_links.update_one(tenancy.scope({"id": c["id"]}, "studio_client_links", viewer),
+                                            {"$set": {"lead_id": lead["id"], "asked_at": now_iso()}})
+    await db.studio_partner_links.update_one(tenancy.scope({"id": row["id"]}, "studio_partner_links", viewer),
+                                             {"$inc": {"enquiries": 1}})
+    await record_activity("lead", lead["id"], "create", writer, after={"architect_id": lead["architect_id"]}, note=note)
+    try:
+        await run_stage_automation("leads", None, lead, writer, created=True)
+    except Exception:                               # a flow's failure never loses the client's enquiry
+        logging.getLogger(__name__).exception("lead automation after architect portal enquiry")
+    return {"ok": True, "again": False}
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -39889,6 +40221,9 @@ async def _startup_upkeep_steps():
             db.whatsapp_conversations.create_index([("tenant_id", 1), ("status", 1), ("last_message_at", -1)]),
             # Quotation links (wa_compose.py): the public page finds its link by token alone.
             db.quote_shares.create_index("token", unique=True),
+            db.studio_partner_links.create_index("token", unique=True),
+            db.studio_partner_links.create_index([("tenant_id", 1), ("architect_id", 1)]),
+            db.studio_client_links.create_index("token", unique=True),
             db.quote_shares.create_index([("tenant_id", 1), ("quote_id", 1)]),
             # Campaigns (wa_business.py): delivery reports find a broadcast message by its WhatsApp id; one opt-out
             # per number per company.
