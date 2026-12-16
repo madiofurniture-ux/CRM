@@ -9,7 +9,7 @@
 import { grantsFor } from "@/lib/access";
 
 export const RIDING_SCREENS = [
-  "sales-dashboard", "sales-charts", "sales-tracker", "followups", "whatsapp-campaigns", "deals", "store-walk",
+  "sales-dashboard", "sales-charts", "pulse", "sales-tracker", "followups", "whatsapp-campaigns", "deals", "store-walk",
   "catalogues", "architect-studio", "virtual-catalogue", "vendor-brochures", "delivery-challans", "service",
   "feedback", "goods-receipts", "stock-counts", "map-materials", "product-sets", "samples", "procurement",
   "accounts-home", "tally", "contacts", "work-schedule",
