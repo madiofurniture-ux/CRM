@@ -146,6 +146,7 @@ import approvals as approvalslib
 import flows as flowlib
 import analytics as an
 import analytics_plus as ap
+import business_pulse as pulse
 import voice_lead
 import lead_chat
 import expenses as ex
@@ -18989,6 +18990,13 @@ async def _analytics_plus(tab, s, e, division, today, user, roles, fetch):
         return ap.spend_rows(data["cashbook_entries"], data["petty_cash"], data["book_project"],
                              {p["id"]: p for p in data["projects"] if p.get("id")}, names)
 
+    hide_cash = not perm.has_special(user, "view_cash")
+
+    async def receipts() -> list:
+        # Cash (mode Other / Direct Settlement) only for view_cash holders, as on the pulse (owner, Dec 16 2026).
+        rows = await fetch("payments", mine("received_by"))
+        return [p for p in rows if not pulse.is_cash(p)] if hide_cash else rows
+
     if tab == "overview":
         quotes_p = {"_id": 0, "date": 1, "division": 1, "divisions": 1}
         out = ap.overview(
@@ -18996,11 +19004,12 @@ async def _analytics_plus(tab, s, e, division, today, user, roles, fetch):
             await fetch("leads", mine("assigned_to"), {"_id": 0, "date": 1, "division": 1, "divisions": 1}),
             await fetch("quotes", mine("by_user"), quotes_p),
             await fetch("sales", mine("by_user")),
-            await fetch("payments", mine("received_by")),
+            await receipts(),
             await spend() if can_spend else None, s, e, division=division)
     elif tab == "collections":
-        out = ap.collections_summary(await fetch("payments", mine("received_by")), await fetch("sales", mine("by_user")),
+        out = ap.collections_summary(await receipts(), await fetch("sales", mine("by_user")),
                                      s, e, today=today, division=division)
+        out["cash_hidden"] = hide_cash
     elif tab == "expenses":
         await _require_any_permission(("cashbook", "invoice-gen"), "view", user, company_wide=True)
         out = ap.expenses_summary(await spend(), s, e, division=division)
@@ -19021,6 +19030,46 @@ async def _analytics_plus(tab, s, e, division, today, user, roles, fetch):
             projects = [p for p in projects if p.get("sale_id") in mine_ids]
         out = ap.projects_summary(projects, sales, today=today, division=division)
     return {"tab": tab, "start": s.isoformat(), "end": e.isoformat(), "division": division, "scope": scope, **out}
+
+
+@api.get("/analytics/pulse")
+async def analytics_pulse(division: str = "", user: dict = Depends(get_current_user)):
+    """Sales & collections pulse (business_pulse.py, docs/BUSINESS_PULSE.md): booked vs collected by month and
+    division, receivables ageing, the owing list and the walk-in → paid funnel, within the caller's Role scope on
+    `analytics`. Cash receipts (mode Other / Direct Settlement) only for view_cash holders (owner, Dec 16 2026)."""
+    roles = await _require_permission("analytics", "view", user)
+    if division and division not in lc.DIVISIONS + ["Other"]:
+        raise HTTPException(status_code=400, detail=f"Unknown division '{division}'")
+    owners = await _scope_owners(user, roles, "analytics")
+    mine = lambda field: None if owners is None else {field: {"$in": owners}}      # noqa: E731
+
+    async def fetch(coll: str, query: dict = None, projection: dict = None) -> list:
+        return await db[coll].find(tenancy.scope(query or {}, coll, user),
+                                   projection or {"_id": 0}).to_list(50000)
+
+    sale_p = {"_id": 0, "id": 1, "sale_no": 1, "date": 1, "customer": 1, "division": 1, "value": 1, "paid": 1,
+              "balance": 1, "status": 1, "stage": 1}
+    pay_p = {"_id": 0, "id": 1, "date": 1, "division": 1, "direction": 1, "amount": 1, "mode": 1, "customer": 1,
+             "against_sale_id": 1}
+    quote_p = {"_id": 0, "date": 1, "division": 1, "divisions": 1, "status": 1, "stage": 1, "grand_total": 1,
+               "value": 1, "valid_until": 1, "expiry_date": 1, "stage_entered_at": 1, "revised_at": 1}
+    try:
+        quote_stages, _ = await workflow_for("quote", user)
+    except Exception:        # a company without a quote workflow: the stored status decides
+        quote_stages = None
+    sales, payments, quotes, leads, visitors = await asyncio.gather(
+        fetch("sales", mine("by_user"), sale_p), fetch("payments", mine("received_by"), pay_p),
+        fetch("quotes", mine("by_user"), quote_p),
+        fetch("leads", mine("assigned_to"), {"_id": 0, "date": 1, "division": 1, "divisions": 1}),
+        fetch("visitors", mine("attend_person"), {"_id": 0, "date": 1, "division": 1, "divisions": 1, "visit_kind": 1}))
+    for p in payments:
+        p["sale_id"] = p.get("against_sale_id") or ""
+    for s in sales:
+        s["order_no"] = s.get("sale_no") or ""
+    out = pulse.build(sales, payments, quotes, leads, visitors, today=_ist_today(), division=division,
+                      show_cash=perm.has_special(user, "view_cash"), quote_stages=quote_stages)
+    out["scope"] = "all" if owners is None else ("mine" if len(owners) == 1 else "team")
+    return out
 
 
 @api.get("/analytics/tracker")

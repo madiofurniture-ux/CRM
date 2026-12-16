@@ -1,0 +1,54 @@
+/* Finishing layer for the demo screens (Home, leads, quotations, sales orders, deals board, Sales & collections).
+   Loaded after index.css and skins.css. It only touches spacing, motion and phone layout, and draws every colour
+   from the look's own tokens, so Pebble, Heritage, Sage, Midnight and Classic all keep their palettes.
+   Salesforce Lightning and Dynamics 365 do the same on a phone: one board column per screen width that snaps into
+   place, list rows as cards, and the page's numbers in tabular figures so totals line up. */
+
+/* Numbers line up wherever money is shown on a card, not only in tables. */
+.font-mono, [data-testid^="pulse-"] .tabular-nums { font-variant-numeric: tabular-nums; }
+
+/* Cards that open something lift a little on hover, with a short, calm transition (none if the person asked
+   their device for less motion). */
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  [data-testid^="deals-col-"] [draggable], [data-testid^="kanban-card-"], [data-testid^="pulse-kpi-"],
+  [data-testid^="pulse-division-"] {
+    transition: box-shadow 160ms ease, transform 160ms ease;
+  }
+  [data-testid^="deals-col-"] [draggable]:hover, [data-testid^="kanban-card-"]:hover, a[data-testid^="pulse-kpi-"]:hover {
+    transform: translateY(-1px);
+  }
+}
+
+/* Pages fade in when they open, so a route change reads as one movement and not a flash. */
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes madio-page-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  [data-testid="business-pulse"] { animation: madio-page-in 220ms ease-out both; }
+}
+
+/* Deals and quotation boards on a phone: one column fills most of the screen and snaps into place as you swipe,
+   with the next column peeking at the edge so it is clear there is more. */
+@media (max-width: 639px) {
+  [data-testid="deals-board"] {
+    scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch; scroll-padding-left: 12px;
+    gap: 12px; padding-left: 2px; padding-right: 12px;
+  }
+  [data-testid="deals-board"] > [data-testid^="deals-col-"] {
+    width: 84vw; max-width: 340px; scroll-snap-align: start; min-height: 0;
+  }
+
+  /* KPI numbers stay on one line on a narrow tile; long amounts shrink instead of wrapping. */
+  [data-testid^="pulse-kpi-"] .pulse-kpi-value { font-size: clamp(18px, 5.4vw, 24px); }
+}
+
+/* Tablets in portrait: two board columns at once. */
+@media (min-width: 640px) and (max-width: 1023px) {
+  [data-testid="deals-board"] { scroll-snap-type: x proximity; }
+  [data-testid="deals-board"] > [data-testid^="deals-col-"] { scroll-snap-align: start; }
+}
+
+/* Printing a dashboard for a meeting: no buttons, filters or shadows, and charts keep their colours. */
+@media print {
+  [data-testid="business-pulse"] button, [data-testid="business-pulse"] [role="tablist"] { display: none !important; }
+  [data-testid="business-pulse"] * { box-shadow: none !important; }
+  [data-testid="business-pulse"] { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
