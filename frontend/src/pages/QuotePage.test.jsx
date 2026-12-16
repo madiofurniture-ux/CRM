@@ -26,6 +26,7 @@ jest.mock("@/components/lightning/LightningShell", () => ({ ObjectTile: () => <s
 jest.mock("@/components/guide/GuideProvider", () => ({ HelpButton: () => null }));
 jest.mock("@/components/StagePath", () => ({ __esModule: true, default: ({ value, onChange }) => <button data-testid="path" onClick={() => onChange("Won")}>{value}</button> }));
 jest.mock("@/components/ApprovalBar", () => ({ __esModule: true, default: () => null }));
+jest.mock("@/components/record/ReferralShareCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("@/components/ActivityTimeline", () => ({ __esModule: true, default: ({ record }) => <div data-testid="log">{record.id}</div> }));
 jest.mock("@/components/AttachmentPanel", () => ({ __esModule: true, default: () => <div data-testid="files" /> }));
 jest.mock("@/components/PdfPreviewModal", () => ({ __esModule: true, default: ({ path }) => <div data-testid="pdf">{path}</div> }));
