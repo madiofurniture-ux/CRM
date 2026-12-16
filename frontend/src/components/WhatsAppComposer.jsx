@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link2, MessageCircle, Send } from "lucide-react";
+import { Link2, MessageCircle, Send, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import api, { formatApiError } from "@/lib/api";
 import Dialog from "@/components/ui/Dialog";
@@ -33,6 +33,9 @@ export default function WhatsAppComposer({ recordType, recordId, onClose, onSent
   const [text, setText] = useState("");
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("+91");
+  const [ai, setAi] = useState({ purpose: "auto", language: "en", tone: "friendly" });
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiResult, setAiResult] = useState(null);
 
   useEffect(() => {
     let live = true;
@@ -49,11 +52,29 @@ export default function WhatsAppComposer({ recordType, recordId, onClose, onSent
     return () => { live = false; };
   }, [recordType, recordId]);
 
-  const template = useMemo(() => data?.templates?.find((t) => t.id === templateId), [data, templateId]);
+  const template = useMemo(() => (templateId === AI_DRAFT.id ? AI_DRAFT
+    : data?.templates?.find((t) => t.id === templateId)), [data, templateId]);
   const number = composerNumber(phone, code);
   const href = number ? `https://wa.me/${number}?text=${encodeURIComponent(text)}` : "";
 
+  const writeWithAi = async () => {
+    setAiBusy(true);
+    try {
+      const { data: d } = await api.post("/whatsapp/ai-draft", {
+        record_type: recordType, record_id: recordId, origin: window.location.origin, ...ai,
+      });
+      setText(d.text || "");
+      setTemplateId(AI_DRAFT.id);
+      setAiResult(d);
+    } catch (e) {
+      toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't write a draft");
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
   const pick = (id) => {
+    setAiResult(null);
     setTemplateId(id);
     const t = data?.templates?.find((x) => x.id === id);
     setText(t ? t.filled : "");
@@ -106,6 +127,16 @@ export default function WhatsAppComposer({ recordType, recordId, onClose, onSent
                         data-testid={`wa-tpl-${t.id}`}>{t.name}</button>
               ))}
             </div>
+            <AiDraftBar recordType={recordType} value={ai} onChange={setAi} busy={aiBusy} onWrite={writeWithAi} />
+            {aiResult && (
+              <p className="text-xs mt-1 flex items-start gap-1.5 text-[var(--color-text-muted)]" data-testid="wa-ai-note">
+                <Sparkles size={13} className="mt-0.5 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
+                <span>
+                  {aiResult.method === "ai" ? `Written by AI: ${aiResult.why}` : `${aiResult.ai_note || "A ready-made message for this situation."}`}
+                  {" "}Read it and change anything before you send. It never includes landing prices or cash details.
+                </span>
+              </p>
+            )}
             <textarea value={text} onChange={(e) => setText(e.target.value)} rows={8} aria-label="Message text"
                       className="w-full mt-2 px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-sm"
                       data-testid="wa-compose-text" />
@@ -125,6 +156,42 @@ export default function WhatsAppComposer({ recordType, recordId, onClose, onSent
         </div>
       )}
     </Dialog>
+  );
+}
+
+const AI_DRAFT = { id: "ai-draft", name: "AI draft" };
+
+const AI_PURPOSES = {
+  lead: [["auto", "Best for now"], ["follow-up", "Follow-up"], ["site-visit", "Site visit"], ["thank-you", "Thank you"]],
+  quote: [["auto", "Best for now"], ["quote-nudge", "Quotation nudge"], ["site-visit", "Site visit"],
+    ["thank-you", "Thank you"], ["payment", "Payment reminder"]],
+  customer: [["auto", "Best for now"], ["follow-up", "Check in"], ["thank-you", "Thank you"], ["payment", "Payment reminder"]],
+};
+const AI_LANGUAGES = [["en", "English"], ["hi", "Hindi"], ["te", "Telugu"], ["hinglish", "Hinglish"]];
+const AI_TONES = [["friendly", "Friendly"], ["formal", "Formal"], ["short", "Short"]];
+
+/**
+ * "Write with AI" (docs/AI_FOLLOW_UPS.md): drafts a follow-up from the record (stage, recent notes, the quotation and
+ * whether it was opened) in the chosen language and tone. Only a draft: it lands in the message box to be edited.
+ */
+export function AiDraftBar({ recordType, value, onChange, busy, onWrite }) {
+  const sel = "px-2 py-1 text-xs rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]";
+  const set = (k) => (e) => onChange({ ...value, [k]: e.target.value });
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 mt-2" data-testid="wa-ai-bar">
+      <button type="button" className="lx-btn" onClick={onWrite} disabled={busy} data-testid="wa-ai-write">
+        <Sparkles size={14} /> {busy ? "Writing…" : "Write with AI"}
+      </button>
+      <select value={value.purpose} onChange={set("purpose")} aria-label="What the message is for" className={sel} data-testid="wa-ai-purpose">
+        {(AI_PURPOSES[recordType] || AI_PURPOSES.lead).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+      </select>
+      <select value={value.language} onChange={set("language")} aria-label="Language" className={sel} data-testid="wa-ai-language">
+        {AI_LANGUAGES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+      </select>
+      <select value={value.tone} onChange={set("tone")} aria-label="Tone" className={sel} data-testid="wa-ai-tone">
+        {AI_TONES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+      </select>
+    </div>
   );
 }
 
