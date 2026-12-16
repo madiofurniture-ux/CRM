@@ -270,7 +270,7 @@ export default function Inventory() {
 
   // Items at or below their reorder level (on hand − held by orders), from the server: GET /inventory/low-stock.
   const [low, setLow] = useState({ rows: [], count: 0, out: 0 });
-  const [lowOnly, setLowOnly] = useState(false);
+  const [lowOnly, setLowOnly] = useState(() => params.get("low") === "1");
   const [noVendorOnly, setNoVendorOnly] = useState(false);
   const lowById = useMemo(() => Object.fromEntries(low.rows.map((r) => [r.id, r])), [low]);
   const loadLow = () => api.get("/inventory/low-stock", { skipCache: true })
