@@ -143,6 +143,7 @@ const StudioKits = lazyRetry(() => import("@/pages/StudioKits"));
 const PublicCatalogue = lazyRetry(() => import("@/pages/PublicCatalogue"));
 const PublicFeedback = lazyRetry(() => import("@/pages/PublicFeedback"));
 const PublicQuote = lazyRetry(() => import("@/pages/PublicQuote"));
+const StudioPortal = lazyRetry(() => import("@/pages/StudioPortal"));
 const Feedback = lazyRetry(() => import("@/pages/Feedback"));
 const FollowUps = lazyRetry(() => import("@/pages/FollowUps"));
 
@@ -231,6 +232,8 @@ function App() {
           <Route path="/c/:token" element={<PublicCatalogue />} />
           <Route path="/f/:token" element={<PublicFeedback />} />
           <Route path="/q/:token" element={<PublicQuote />} />
+          <Route path="/sp/:token" element={<StudioPortal kind="architect" />} />
+          <Route path="/sc/:token" element={<StudioPortal kind="client" />} />
           <Route
             path="/"
             element={
