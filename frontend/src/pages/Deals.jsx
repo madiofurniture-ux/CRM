@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
-import { GripVertical, LayoutGrid, List as ListIcon, Star } from "lucide-react";
+import { Clock, GripVertical, LayoutGrid, List as ListIcon, Star } from "lucide-react";
 import Topbar from "@/components/Topbar";
 import SectionTabs from "@/components/SectionTabs";
 import EmptyState from "@/components/EmptyState";
@@ -37,10 +37,24 @@ export function columnTotals(deals, probabilityOf) {
   }), { count: 0, total: 0, weighted: 0 });
 }
 
+/** "5d in stage" / "3d over" for a deal the server timed (stage_timing.py); "" when it wasn't timed. */
+export function stageAge(d) {
+  if (!Number.isFinite(d?.days_in_stage)) return null;
+  const over = (Number(d.over_by) || 0) > 0;
+  return {
+    over,
+    label: over ? `${d.over_by}d over` : `${d.days_in_stage}d in stage`,
+    title: `${d.days_in_stage} day${d.days_in_stage === 1 ? "" : "s"} in ${d.stage} since ${fmtDate(d.stage_since)}; expected ${d.expected_days} day${d.expected_days === 1 ? "" : "s"}`,
+  };
+}
+
 export default function Deals() {
   const qw = useWorkflow("quote", DEFAULT_STAGES);
   const STAGES = qw.labels;
-  const { canDo } = useAuth();
+  const { canDo, user } = useAuth();
+  const isAdmin = user?.role === "admin";
+  const [overOnly, setOverOnly] = useState(false);
+  const [timingOpen, setTimingOpen] = useState(false);
   const canEdit = canDo("quotes", "edit");
   const { divisions } = useTenantConfig();
   const withWhyLost = useWhyLost();
@@ -74,7 +88,8 @@ export default function Deals() {
   const probabilityOf = (d) => (Number.isFinite(d?.probability) ? d.probability : (qw.probabilityOf(d?.stage) ?? 0));
   const stageTone = (s) => toneOf(s, qw.stageOf(s));
   const owners = useMemo(() => [...new Set(deals.map((d) => d.owner).filter(Boolean))].sort(), [deals]);
-  const shown = deals.filter((d) => !owner || d.owner === owner);
+  const shown = deals.filter((d) => (!owner || d.owner === owner) && (!overOnly || (Number(d.over_by) || 0) > 0));
+  const overCount = deals.filter((d) => (!owner || d.owner === owner) && (Number(d.over_by) || 0) > 0).length;
   // A deal whose stage the workflow no longer lists still shows, in a column of its own at the end.
   const columns = [...STAGES, ...[...new Set(shown.map((d) => d.stage).filter((s) => s && !STAGES.includes(s)))]];
   const movable = (d) => canEdit && d.status === "Open" && !!d.primary_quote_id;
@@ -121,6 +136,20 @@ export default function Deals() {
         <option value="">Everyone</option>
         {owners.map((o) => <option key={o} value={o}>{o}</option>)}
       </select>
+      {status === "Open" && (
+        <button type="button" onClick={() => setOverOnly((v) => !v)} aria-pressed={overOnly}
+                title="Deals that have stayed in their stage longer than expected"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-lg border ${overOnly
+                  ? "bg-[var(--color-danger)] border-[var(--color-danger)] text-white"
+                  : "border-[var(--color-border)] bg-[var(--color-surface)]"}`}
+                data-testid="deals-over-only">
+          <Clock size={14} /> Over time{overCount ? ` (${overCount})` : ""}
+        </button>
+      )}
+      {isAdmin && (
+        <button type="button" className="px-3 py-1.5 text-sm rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]"
+                onClick={() => setTimingOpen(true)} data-testid="deals-stage-days">Expected days</button>
+      )}
       <div className="ml-auto hidden md:inline-flex rounded-lg bg-[var(--surface-2)] p-0.5" role="group" aria-label="View">
         <button type="button" onClick={() => setView("board")} aria-pressed={view === "board"} title="Board"
                 className={`p-1.5 rounded-md ${view === "board" ? "bg-white shadow-sm" : ""}`} data-testid="deals-view-board">
@@ -134,7 +163,9 @@ export default function Deals() {
     </div>
   );
 
-  const card = (d) => (
+  const card = (d) => {
+    const age = stageAge(d);
+    return (
     <div key={d.id}
          draggable={movable(d)}
          onDragStart={() => movable(d) && setDragId(d.id)}
@@ -163,8 +194,16 @@ export default function Deals() {
         )}
         {d.status !== "Open" && <span className="shrink-0 font-semibold">{d.status}</span>}
       </div>
+      {age && (
+        <div className={`mt-1.5 inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${age.over
+          ? "bg-red-50 text-red-700" : "bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]"}`}
+             title={age.title} data-testid={`deal-age-${d.id}`}>
+          <Clock size={10} aria-hidden="true" /> {age.label}
+        </div>
+      )}
     </div>
-  );
+    );
+  };
 
   const list = (
     <div className="overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--color-border)]">
@@ -173,7 +212,7 @@ export default function Deals() {
           <tr>
             <th className="px-3 py-2">Deal</th><th className="px-3 py-2">Division</th><th className="px-3 py-2">Stage</th>
             <th className="px-3 py-2 text-right">Value</th><th className="px-3 py-2 text-right">Probability</th>
-            <th className="px-3 py-2">Owner</th><th className="px-3 py-2">Expected close</th><th className="px-3 py-2 text-right">Quotations</th>
+            <th className="px-3 py-2">Owner</th><th className="px-3 py-2">In stage</th><th className="px-3 py-2">Expected close</th><th className="px-3 py-2 text-right">Quotations</th>
           </tr>
         </thead>
         <tbody>
@@ -186,6 +225,9 @@ export default function Deals() {
               <td className="px-3 py-2 text-right font-mono">{inr(d.value)}</td>
               <td className="px-3 py-2 text-right">{probabilityOf(d)}%</td>
               <td className="px-3 py-2">{d.owner}</td>
+              <td className={`px-3 py-2 ${(Number(d.over_by) || 0) > 0 ? "text-red-700 font-semibold" : ""}`} title={stageAge(d)?.title}>
+                {Number.isFinite(d.days_in_stage) ? `${d.days_in_stage}d${d.over_by ? ` (${d.over_by}d over)` : ""}` : ""}
+              </td>
               <td className="px-3 py-2">{d.expected_close ? fmtDate(d.expected_close) : ""}</td>
               <td className="px-3 py-2 text-right">{d.quote_count || 0}</td>
             </tr>
@@ -200,6 +242,7 @@ export default function Deals() {
       {columns.map((s) => {
         const items = shown.filter((d) => d.stage === s);
         const t = columnTotals(items, probabilityOf);
+        const late = items.filter((d) => (Number(d.over_by) || 0) > 0).length;
         return (
           <div key={s} onDragOver={(e) => e.preventDefault()} onDrop={() => onDrop(s)}
                className={`w-[290px] shrink-0 bg-[var(--color-surface-muted)] rounded-2xl p-3 min-h-[400px] ${toneAccentClass(stageTone(s))}`}
@@ -213,9 +256,13 @@ export default function Deals() {
                 </div>
                 <span className="text-[11px] font-mono font-semibold" data-testid={`deals-total-${s}`}>{inr(t.total)}</span>
               </div>
-              <div className="text-[10px] text-[var(--color-text-muted)] text-right" title="Each deal's value times its probability"
-                   data-testid={`deals-weighted-${s}`}>
-                weighted {inr(t.weighted)}
+              <div className="flex items-center justify-between text-[10px] text-[var(--color-text-muted)]">
+                <span className={late ? "text-red-700 font-semibold" : ""} data-testid={`deals-late-${s}`}>
+                  {late ? `${late} over time` : ""}
+                </span>
+                <span title="Each deal's value times its probability" data-testid={`deals-weighted-${s}`}>
+                  weighted {inr(t.weighted)}
+                </span>
               </div>
             </div>
             <div className="space-y-2">
@@ -263,6 +310,7 @@ export default function Deals() {
         )}
       </div>
       {openId && <DealDialog id={openId} canEdit={canEdit} onClose={() => setOpenId(null)} onChanged={load} />}
+      {timingOpen && <StageDaysDialog onClose={() => setTimingOpen(false)} onSaved={() => { setTimingOpen(false); load(); }} />}
     </>
   );
 }
@@ -341,6 +389,59 @@ function DealDialog({ id, canEdit, onClose, onChanged }) {
               })}
             </ul>
           </div>
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
+/** Admin: how many days a deal is expected to stay in each open stage (docs/DEALS_BOARD.md "Time in stage"). */
+function StageDaysDialog({ onClose, onSaved }) {
+  const [rows, setRows] = useState(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    api.get("/deals/stage-days", { skipCache: true })
+      .then(({ data }) => setRows((data.stages || []).map((r) => ({ ...r, days: String(r.days) }))))
+      .catch(() => setRows([]));
+  }, []);
+  const save = async () => {
+    setSaving(true);
+    try {
+      const targets = Object.fromEntries((rows || []).filter((r) => Number(r.days) >= 1).map((r) => [r.stage, Number(r.days)]));
+      await api.put("/deals/stage-days", { targets });
+      toast.success("Expected days saved");
+      onSaved();
+    } catch (e) {
+      toast.error(formatApiError(e?.response?.data?.detail) || "Couldn't save");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const footer = (
+    <>
+      <button type="button" className="lx-btn" onClick={onClose}>Cancel</button>
+      <button type="button" className="lx-btn lx-btn-brand" onClick={save} disabled={saving || !rows} data-testid="stage-days-save">
+        {saving ? "Saving…" : "Save"}
+      </button>
+    </>
+  );
+  return (
+    <Dialog title="Expected days in each stage" onClose={onClose} footer={footer} size="sm">
+      {!rows ? <Skeleton className="h-24 w-full" /> : (
+        <div className="space-y-2" data-testid="stage-days-dialog">
+          <p className="text-xs text-[var(--color-text-muted)]">A deal that stays in a stage longer than this is marked "over time" on the board.</p>
+          {rows.map((r, i) => (
+            <label key={r.stage} className="flex items-center justify-between gap-3 text-sm">
+              <span>{r.stage}</span>
+              <span className="flex items-center gap-1.5">
+                <input type="number" min="1" max="365" value={r.days} aria-label={`Days in ${r.stage}`}
+                       onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, days: e.target.value } : x)))}
+                       className="w-20 px-2 py-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-right"
+                       data-testid={`stage-days-${r.stage}`} />
+                <span className="text-xs text-[var(--color-text-muted)]">days</span>
+              </span>
+            </label>
+          ))}
         </div>
       )}
     </Dialog>

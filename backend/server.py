@@ -55,6 +55,7 @@ import studio_catalogue as sc
 import studio_kits as skits
 import studio_combos as scombos
 import studio_portal as sportal
+import clearance_combos as clr
 import stock_catalogue as stkcat
 import mockups
 import vendor_catalogue as vcat
@@ -147,6 +148,7 @@ import approvals as approvalslib
 import flows as flowlib
 import analytics as an
 import analytics_plus as ap
+import business_pulse as pulse
 import voice_lead
 import lead_chat
 import expenses as ex
@@ -18990,6 +18992,13 @@ async def _analytics_plus(tab, s, e, division, today, user, roles, fetch):
         return ap.spend_rows(data["cashbook_entries"], data["petty_cash"], data["book_project"],
                              {p["id"]: p for p in data["projects"] if p.get("id")}, names)
 
+    hide_cash = not perm.has_special(user, "view_cash")
+
+    async def receipts() -> list:
+        # Cash (mode Other / Direct Settlement) only for view_cash holders, as on the pulse (owner, Dec 16 2026).
+        rows = await fetch("payments", mine("received_by"))
+        return [p for p in rows if not pulse.is_cash(p)] if hide_cash else rows
+
     if tab == "overview":
         quotes_p = {"_id": 0, "date": 1, "division": 1, "divisions": 1}
         out = ap.overview(
@@ -18997,11 +19006,12 @@ async def _analytics_plus(tab, s, e, division, today, user, roles, fetch):
             await fetch("leads", mine("assigned_to"), {"_id": 0, "date": 1, "division": 1, "divisions": 1}),
             await fetch("quotes", mine("by_user"), quotes_p),
             await fetch("sales", mine("by_user")),
-            await fetch("payments", mine("received_by")),
+            await receipts(),
             await spend() if can_spend else None, s, e, division=division)
     elif tab == "collections":
-        out = ap.collections_summary(await fetch("payments", mine("received_by")), await fetch("sales", mine("by_user")),
+        out = ap.collections_summary(await receipts(), await fetch("sales", mine("by_user")),
                                      s, e, today=today, division=division)
+        out["cash_hidden"] = hide_cash
     elif tab == "expenses":
         await _require_any_permission(("cashbook", "invoice-gen"), "view", user, company_wide=True)
         out = ap.expenses_summary(await spend(), s, e, division=division)
@@ -19022,6 +19032,46 @@ async def _analytics_plus(tab, s, e, division, today, user, roles, fetch):
             projects = [p for p in projects if p.get("sale_id") in mine_ids]
         out = ap.projects_summary(projects, sales, today=today, division=division)
     return {"tab": tab, "start": s.isoformat(), "end": e.isoformat(), "division": division, "scope": scope, **out}
+
+
+@api.get("/analytics/pulse")
+async def analytics_pulse(division: str = "", user: dict = Depends(get_current_user)):
+    """Sales & collections pulse (business_pulse.py, docs/BUSINESS_PULSE.md): booked vs collected by month and
+    division, receivables ageing, the owing list and the walk-in → paid funnel, within the caller's Role scope on
+    `analytics`. Cash receipts (mode Other / Direct Settlement) only for view_cash holders (owner, Dec 16 2026)."""
+    roles = await _require_permission("analytics", "view", user)
+    if division and division not in lc.DIVISIONS + ["Other"]:
+        raise HTTPException(status_code=400, detail=f"Unknown division '{division}'")
+    owners = await _scope_owners(user, roles, "analytics")
+    mine = lambda field: None if owners is None else {field: {"$in": owners}}      # noqa: E731
+
+    async def fetch(coll: str, query: dict = None, projection: dict = None) -> list:
+        return await db[coll].find(tenancy.scope(query or {}, coll, user),
+                                   projection or {"_id": 0}).to_list(50000)
+
+    sale_p = {"_id": 0, "id": 1, "sale_no": 1, "date": 1, "customer": 1, "division": 1, "value": 1, "paid": 1,
+              "balance": 1, "status": 1, "stage": 1}
+    pay_p = {"_id": 0, "id": 1, "date": 1, "division": 1, "direction": 1, "amount": 1, "mode": 1, "customer": 1,
+             "against_sale_id": 1}
+    quote_p = {"_id": 0, "date": 1, "division": 1, "divisions": 1, "status": 1, "stage": 1, "grand_total": 1,
+               "value": 1, "valid_until": 1, "expiry_date": 1, "stage_entered_at": 1, "revised_at": 1}
+    try:
+        quote_stages, _ = await workflow_for("quote", user)
+    except Exception:        # a company without a quote workflow: the stored status decides
+        quote_stages = None
+    sales, payments, quotes, leads, visitors = await asyncio.gather(
+        fetch("sales", mine("by_user"), sale_p), fetch("payments", mine("received_by"), pay_p),
+        fetch("quotes", mine("by_user"), quote_p),
+        fetch("leads", mine("assigned_to"), {"_id": 0, "date": 1, "division": 1, "divisions": 1}),
+        fetch("visitors", mine("attend_person"), {"_id": 0, "date": 1, "division": 1, "divisions": 1, "visit_kind": 1}))
+    for p in payments:
+        p["sale_id"] = p.get("against_sale_id") or ""
+    for s in sales:
+        s["order_no"] = s.get("sale_no") or ""
+    out = pulse.build(sales, payments, quotes, leads, visitors, today=_ist_today(), division=division,
+                      show_cash=perm.has_special(user, "view_cash"), quote_stages=quote_stages)
+    out["scope"] = "all" if owners is None else ("mine" if len(owners) == 1 else "team")
+    return out
 
 
 @api.get("/analytics/tracker")
@@ -32409,6 +32459,8 @@ async def whatsapp_conversation_task(conv_id: str, payload: WhatsAppTaskCreate,
 # opens its PDF (unguessable token, stops after wa_compose.SHARE_DAYS, can be switched off); each open is counted
 # and written on the quotation's timeline.
 import wa_compose as wac
+import ai_followup  # noqa: E402
+import stage_timing  # noqa: E402
 
 
 async def _wa_saved_templates(user: dict) -> list:
@@ -32522,6 +32574,26 @@ async def whatsapp_compose_templates_save(payload: dict, user: dict = Depends(re
     return {"templates": rows or wac.DEFAULT_TEMPLATES, "custom": bool(rows)}
 
 
+async def _wa_sale_lines(sale: dict, user: dict) -> list:
+    """The order's own lines, else (an order made without copying them) its quotation's current version, as
+    _dc_order_lines reads them. Only names and quantities are used."""
+    lines = sale.get("line_items") or []
+    if not lines and sale.get("quote_id"):
+        quote = await db.quotes.find_one(tenancy.scope({"id": sale["quote_id"]}, "quotes", user),
+                                         {"_id": 0, "version": 1, "sections": 1})
+        if quote:
+            version = int(quote.get("version") or 1)
+            lines = [ln for ln in await _quote_lines(sale["quote_id"], user)
+                     if int(ln.get("version") or 1) == version] or _wa_builder_items(quote)
+    return lines
+
+
+def _wa_builder_items(quote: dict) -> list:
+    """A Quote Builder quotation's products live in its ITEM_GRID sections, not in quote lines."""
+    return [item for sec in quote.get("sections") or [] if sec.get("type") == "ITEM_GRID"
+            for item in sec.get("items") or []]
+
+
 async def _wa_sale_phone(sale: dict, user: dict) -> dict:
     """{phone, phone_country_code} for a sales order, which keeps no number of its own: its customer's, else the
     quotation's it came from, else its lead's. Read with the company's scope only to find the number; the order
@@ -32565,19 +32637,60 @@ async def whatsapp_compose(payload: WhatsAppCompose, user: dict = Depends(get_cu
         values.update({"quote_no": _quote_display_no(record),
                        "amount": wac.money_text(record.get("grand_total") or record.get("value")),
                        "valid_until": wac.valid_until(record), "link": share["url"],
-                       "items": wac.items_text(lines)})
+                       "items": wac.items_text(lines or _wa_builder_items(record))})
     phone = wac.phone_parts(record)
     if payload.record_type == "sale":
         # Order number, the order's value and what it's for. Never the balance: what was paid may include a cash
         # part that only the owner and promoters may see (view_cash), and the products never carry prices here.
         values.update({"order_no": record.get("sale_no") or "", "quote_no": record.get("quote_ref") or "",
                        "amount": wac.money_text(record.get("value")),
-                       "items": wac.items_text(record.get("line_items")), "delivery": wac.delivery_text(record)})
+                       "items": wac.items_text(await _wa_sale_lines(record, user)), "delivery": wac.delivery_text(record)})
         phone = await _wa_sale_phone(record, user)
     templates = [{**t, "filled": wac.fill(t["text"], values)}
                  for t in wac.templates_for(await _wa_saved_templates(user), payload.record_type)]
     return {**phone, "name": name, "values": values, "templates": templates, "share": share,
             "whatsapp_connected": notif.whatsapp_connected()}
+
+
+class WhatsAppAiDraft(BaseModel):
+    record_type: str = Field(pattern="^(lead|quote|customer)$")
+    record_id: str = Field(min_length=1, max_length=80)
+    purpose: str = Field("auto", max_length=20)
+    tone: str = Field("friendly", max_length=20)
+    language: str = Field("en", max_length=12)
+    origin: str = Field("", max_length=200)
+
+
+@api.post("/whatsapp/ai-draft")
+async def whatsapp_ai_draft(payload: WhatsAppAiDraft, user: dict = Depends(get_current_user)):
+    """An AI-written follow-up for one record (ai_followup.py, docs/AI_FOLLOW_UPS.md): a DRAFT the salesperson edits
+    and sends from their own WhatsApp through the composer; nothing is sent here. The AI sees only what a customer may
+    be told (never landing prices, cash, margins or private notes); without the AI key, or when its draft fails a
+    check, a ready-made message for the record's situation comes back instead (`method` says which)."""
+    record = await _wa_record(payload.record_type, payload.record_id, user)
+    name = record.get("name") or record.get("customer_name") or record.get("customer") or ""
+    division = record.get("division", "")
+    if payload.record_type == "customer":
+        division = await _wa_customer_division(record, user)
+    division = _wa_division(division)
+    group, brands = await _wa_brands(user)
+    values = {"name": name, "first_name": wac.first_name(name), "staff": user.get("name", ""),
+              "company": brands.get(division) or group, "division": wac.division_word(division)}
+    share = None
+    if payload.record_type == "quote":
+        share = await _quote_share_for(record, user, payload.origin)
+        values.update({"quote_no": _quote_display_no(record),
+                       "amount": wac.money_text(record.get("grand_total") or record.get("value")),
+                       "valid_until": wac.valid_until(record), "link": share["url"]})
+    ctx = ai_followup.context(payload.record_type, record, values, _ist_today(), share)
+    out = await ai_followup.draft(ctx, payload.purpose, payload.tone, payload.language)
+    return {**out, "share": share}
+
+
+@api.get("/whatsapp/ai-status")
+async def whatsapp_ai_status(user: dict = Depends(get_current_user)):
+    """Whether AI-written follow-ups are switched on for this server (the key is set; not whether it works)."""
+    return {"ai_on": po_reader.ai_available(), "model": ai_followup.AI_MODEL}
 
 
 class WhatsAppSent(BaseModel):
@@ -34139,8 +34252,50 @@ async def list_opportunities(status: str = "", division: str = "", lead_id: str 
     want_div = lc.deal_division({"division": division})
     rows = [o for o in rows if (not status or o.get("status") == status)
             and (not division or o.get("division_key") == want_div) and (not lead_id or o.get("lead_id") == lead_id)]
+    rows = await _with_stage_timing(rows, user)
     return sorted(rows, key=lambda o: (str(o.get("closed_at") or o.get("expected_close") or ""),
                                        str(o.get("updated_at") or "")), reverse=True)
+
+
+async def _stage_day_targets(user: dict) -> dict:
+    row = await db.settings.find_one(tenancy.scope({"key": stage_timing.SETTINGS_KEY}, "settings", user), {"_id": 0})
+    return stage_timing.clean_targets((row or {}).get("targets"))
+
+
+async def _with_stage_timing(rows: list, user: dict) -> list:
+    """Open deals with days in their stage against the company's expected days (stage_timing.py)."""
+    ids = list({o.get("primary_quote_id") for o in rows if o.get("status") == "Open" and o.get("primary_quote_id")})
+    if not ids:
+        return rows
+    quotes = {}
+    for i in range(0, len(ids), 500):
+        for q in await db.quotes.find(tenancy.scope({"id": {"$in": ids[i:i + 500]}}, "quotes", user),
+                                      stage_timing.QUOTE_FIELDS).to_list(500):
+            quotes[q["id"]] = q
+    return stage_timing.annotate(rows, quotes, await _stage_day_targets(user), _ist_today())
+
+
+@api.get("/deals/stage-days")
+async def deal_stage_days(user: dict = Depends(get_current_user)):
+    """Expected days per quotation stage on the deals board: the company's own numbers and the defaults."""
+    await _require_permission("quotes", "view", user)
+    stages, _enforced = await workflow_for("quote", user)
+    targets = await _stage_day_targets(user)
+    rows = [{"stage": s.get("label"), "days": stage_timing.expected_days(s.get("label"), targets),
+             "custom": any(k.strip().lower() == str(s.get("label") or "").strip().lower() for k in targets)}
+            for s in stages if s.get("label") and not s.get("terminal")]
+    return {"stages": rows, "targets": targets}
+
+
+@api.put("/deals/stage-days")
+async def deal_stage_days_save(payload: dict, user: dict = Depends(require_admin)):
+    """Admin: the expected days per stage ({"targets": {"Quoted": 7, ...}}); an empty map goes back to the defaults."""
+    targets = stage_timing.clean_targets((payload or {}).get("targets"))
+    await db.settings.update_one(tenancy.scope({"key": stage_timing.SETTINGS_KEY}, "settings", user),
+                                 {"$set": tenancy.stamp({"key": stage_timing.SETTINGS_KEY, "targets": targets,
+                                                         "updated_at": now_iso(), "updated_by": user.get("name", "")},
+                                                        "settings", user)}, upsert=True)
+    return await deal_stage_days(user)
 
 
 @api.get("/opportunities/{opp_id}")
@@ -39903,6 +40058,439 @@ async def admin_vendor_merge_copy_back(user: dict = Depends(require_admin)):
 _VENDOR_MERGE_LOCKS: dict = {}
 
 
+# ══════════════════════════════════════════════════════════════════
+# Stock clearance combos (docs/CLEARANCE_COMBOS.md). Rules: clearance_combos.py.
+# Ready-made sets from furniture already in the store (a dining table and its chairs, a bed and a mattress ...),
+# priced into the company's bands (under ₹1 / 1.5 / 2 lakh) on a thinner margin, oldest stock first. The list
+# rebuilds itself: when it is opened and more than CLEARANCE_STALE_SECONDS old, every few hours in the background,
+# and on "Rebuild now". Anyone who sees stock or quotations sees the combos and their prices; landing cost and margin
+# reach landing-price holders only and are never stored on a combo.
+# ══════════════════════════════════════════════════════════════════
+CLEARANCE_STALE_SECONDS = 30 * 60
+CLEARANCE_AUTO_SECONDS = 3 * 3600
+_CLEARANCE_LOCKS: dict = {}
+_last_clearance_sweep = 0.0
+
+
+async def _clearance_settings(user: dict) -> dict:
+    doc = await db.settings.find_one(tenancy.scope({"key": "clearance_combos"}, "settings", user), {"_id": 0}) or {}
+    try:
+        return clr.clean_settings(doc)
+    except clr.ComboError:
+        return clr.clean_settings({})
+
+
+async def _clearance_access(user: dict) -> None:
+    """Stock or quotation viewers: the people who sell the combos."""
+    for module in ("inventory", "quotes"):
+        try:
+            await _require_permission(module, "view", user)
+            return
+        except HTTPException:
+            continue
+    raise HTTPException(status_code=403, detail="You need access to stock or quotations to see clearance combos")
+
+
+async def _clearance_stock(user: dict) -> tuple:
+    """(pieces, costs {sku: landing}, thumbs {sku: thumb}) for this company's Furniture stock."""
+    items, positions = await asyncio.gather(
+        db.inventory.find(tenancy.scope({"division": {"$in": ["Furniture", None, ""]}}, "inventory", user),
+                          {"_id": 0, "id": 1, "sku": 1, "name": 1, "category": 1, "division": 1, "status": 1, "qty": 1,
+                           "mrp": 1, "cost": 1, "unit": 1, "location": 1, "model_no": 1, "date_added": 1,
+                           "created_at": 1, "thumb": 1}).to_list(20000),
+        _stock_positions(user))
+    ages = {}
+    for it in items:
+        if it.get("sku"):
+            ages[it["sku"]] = lc.days_since(it.get("date_added") or str(it.get("created_at") or "")[:10]) or 0
+    settings = await _clearance_settings(user)
+    stock = clr.pieces(items, positions, settings, ages)
+    costs = {it["sku"]: lc.money(it.get("cost")) for it in items if it.get("sku")}
+    thumbs = {it["sku"]: it.get("thumb") or "" for it in items if it.get("sku")}
+    return stock, costs, thumbs, settings, positions
+
+
+async def _rebuild_clearance(user: dict, *, force: bool = False) -> dict:
+    """Bring the saved combos in step with today's stock and prices (clr.reconcile). One rebuild at a time per company;
+    without `force` a list rebuilt in the last CLEARANCE_STALE_SECONDS is left as it is."""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    async with _CLEARANCE_LOCKS.setdefault(tid, asyncio.Lock()):
+        state = await db.settings.find_one(tenancy.scope({"key": "clearance_combos_state"}, "settings", user), {"_id": 0}) or {}
+        if not force and state.get("refreshed_at"):
+            from datetime import datetime, timezone
+            try:
+                age = (datetime.now(timezone.utc) - datetime.fromisoformat(state["refreshed_at"])).total_seconds()
+            except ValueError:
+                age = CLEARANCE_STALE_SECONDS + 1
+            if age < CLEARANCE_STALE_SECONDS:
+                return {"skipped": True, "refreshed_at": state["refreshed_at"], "counts": state.get("counts") or {}}
+        stock, costs, _, settings, positions = await _clearance_stock(user)
+        fresh = [clr.strip_cost(c) for c in clr.build(stock, costs, settings)]
+        saved = await db.clearance_combos.find(tenancy.scope({}, "clearance_combos", user), {"_id": 0}).to_list(5000)
+        free = {s: lc.money(p.get("available")) for s, p in positions.items()}
+        now = now_iso()
+        plan = clr.reconcile(saved, fresh, free, now, settings.get("bands") or ())
+        codes = [s.get("code") for s in saved]
+        for doc in plan["insert"]:
+            code = clr.next_code(codes)
+            codes.append(code)
+            doc.update(id=new_id(), code=code, division="Furniture")
+            tenancy.stamp(doc, "clearance_combos", user)
+            await db.clearance_combos.insert_one(dict(doc))
+        for cid, fields in plan["update"]:
+            await db.clearance_combos.update_one(tenancy.scope({"id": cid}, "clearance_combos", user), {"$set": fields})
+        st = {"key": "clearance_combos_state", "refreshed_at": now, "counts": plan["counts"]}
+        await db.settings.update_one(tenancy.scope({"key": "clearance_combos_state"}, "settings", user),
+                                     {"$set": tenancy.stamp(dict(st), "settings", user)}, upsert=True)
+        n = plan["counts"]
+        changed = bool(n["new"] or n["sold_out"] or n["dropped"] or n.get("changed"))
+        if changed and settings.get("auto"):
+            await _refresh_clearance_catalogue(user)
+        return {"skipped": False, "refreshed_at": now, "counts": plan["counts"]}
+
+
+async def _clearance_margin(combos: list, user: dict) -> None:
+    """Landing-price holders: add today's cost and margin to each combo (worked out now, never stored)."""
+    if not _can_see_cost_prices(user) or not combos:
+        return
+    settings = await _clearance_settings(user)
+    skus = list({p["sku"] for c in combos for p in c.get("parts") or []})
+    costs = {i["sku"]: lc.money(i.get("cost")) async for i in
+             db.inventory.find(tenancy.scope({"sku": {"$in": skus}}, "inventory", user), {"_id": 0, "sku": 1, "cost": 1})}
+    for c in combos:
+        cost = sum(costs.get(p["sku"], 0) * lc.money(p.get("qty")) for p in c.get("parts") or [])
+        c["margin"] = clr.margin_card(lc.money(c.get("price")), cost, settings)
+
+
+def _clearance_out(c: dict, thumbs: dict) -> dict:
+    out = {k: v for k, v in c.items() if k not in ("_id", "tenant_id", "key") and k not in clr.COST_KEYS}
+    out["thumbs"] = [thumbs.get(p["sku"], "") for p in c.get("parts") or []]
+    return out
+
+
+@api.get("/clearance/combos")
+async def list_clearance_combos(status: str = "Active", band: str = "", recipe: str = "", user: dict = Depends(get_current_user)):
+    """The clearance combos, oldest stock first, rebuilt first when the list is more than half an hour old. Prices
+    before GST; cost and margin for landing-price holders only."""
+    await _clearance_access(user)
+    rebuilt = await _rebuild_clearance(user)
+    q: dict = {}
+    if status and status != "All":
+        q["status"] = status
+    if band:
+        try:
+            q["band"] = float(band)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Unknown price band")
+    if recipe:
+        q["recipe"] = recipe
+    rows = await db.clearance_combos.find(tenancy.scope(q, "clearance_combos", user), {"_id": 0}).to_list(2000)
+    rows.sort(key=lambda c: (-int(c.get("age_days") or 0), lc.money(c.get("band")), -lc.money(c.get("saving_pct"))))
+    _, _, thumbs, settings, _ = await _clearance_stock(user)
+    await _clearance_margin(rows, user)
+    out = [_clearance_out(c, thumbs) for c in rows]
+    if _can_see_cost_prices(user):
+        for o, c in zip(out, rows):
+            o["margin"] = c.get("margin")
+    counts: dict = {}
+    for c in await db.clearance_combos.find(tenancy.scope({}, "clearance_combos", user), {"_id": 0, "status": 1}).to_list(5000):
+        counts[c.get("status") or "Active"] = counts.get(c.get("status") or "Active", 0) + 1
+    shown = {k: settings[k] for k in ("bands", "recipes", "auto")}
+    if _can_see_cost_prices(user):
+        shown = settings
+    return {"rows": out, "counts": counts, "refreshed_at": rebuilt.get("refreshed_at"), "settings": shown,
+            "recipes": {k: v["name"] for k, v in clr.RECIPES.items()},
+            "bands": [{"value": b, "label": clr.band_label(b)} for b in settings["bands"]],
+            "can_manage": _can_see_cost_prices(user)}
+
+
+@api.post("/clearance/combos/rebuild")
+async def rebuild_clearance_combos(user: dict = Depends(get_current_user)):
+    """Rebuild now from today's stock, landing prices and MADIO prices."""
+    await _clearance_access(user)
+    _require_cost_holder(user, "rebuild clearance combos")
+    return await _rebuild_clearance(user, force=True)
+
+
+@api.get("/clearance/settings")
+async def get_clearance_settings(user: dict = Depends(get_current_user)):
+    _require_cost_holder(user, "see the clearance margin rules")
+    return await _clearance_settings(user)
+
+
+@api.put("/clearance/settings")
+async def put_clearance_settings(payload: dict, user: dict = Depends(get_current_user)):
+    """Margin rules, bands and recipes (administrators who can see landing prices). The list is rebuilt at once."""
+    _require_cost_holder(user, "change the clearance margin rules")
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only an administrator can change the clearance rules")
+    try:
+        clean = clr.clean_settings(payload or {})
+    except clr.ComboError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    doc = tenancy.stamp({"key": "clearance_combos", **clean, "updated_at": now_iso(), "updated_by": user.get("name", "")},
+                        "settings", user)
+    await db.settings.update_one(tenancy.scope({"key": "clearance_combos"}, "settings", user), {"$set": doc}, upsert=True)
+    await record_activity("settings", "clearance_combos", "edit", user, note="Clearance combo rules")
+    await _rebuild_clearance(user, force=True)
+    return clean
+
+
+async def _clearance_or_404(cid: str, user: dict) -> dict:
+    c = await db.clearance_combos.find_one(tenancy.scope({"id": str(cid or "")}, "clearance_combos", user), {"_id": 0})
+    if not c:
+        raise HTTPException(status_code=404, detail="Combo not found")
+    return c
+
+
+@api.put("/clearance/combos/{cid}")
+async def update_clearance_combo(cid: str, payload: dict, user: dict = Depends(get_current_user)):
+    """Hide or show a combo (a hidden one stays hidden through rebuilds), or set its own offer price (kept through
+    rebuilds; blank goes back to the worked-out price). Landing-price holders only."""
+    await _clearance_access(user)
+    _require_cost_holder(user, "change a clearance combo")
+    c = await _clearance_or_404(cid, user)
+    payload = payload or {}
+    fields: dict = {}
+    if "status" in payload:
+        want = str(payload["status"] or "")
+        if want not in ("Hidden", "Active"):
+            raise HTTPException(status_code=400, detail="A combo can be hidden or shown again")
+        if want == "Active" and c.get("status") != "Hidden":
+            raise HTTPException(status_code=409, detail="Only a hidden combo can be shown again")
+        fields["status"] = want
+    if "price" in payload:
+        raw = payload["price"]
+        if raw in (None, ""):
+            fields.update(price_override=False)
+        else:
+            try:
+                price = round(float(raw), 2)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="The offer price must be a number")
+            listed = lc.money(c.get("list_total"))
+            if price <= 0 or price > listed:
+                raise HTTPException(status_code=400, detail=f"The offer price must be above 0 and at most the list price ₹{listed:,.0f}")
+            bands = (await _clearance_settings(user))["bands"]
+            band = next((b for b in sorted(bands) if price < b), None)
+            if band is None:
+                raise HTTPException(status_code=400, detail="That price is above the top price band")
+            fields.update(price=price, price_override=True, band=band, band_label=clr.band_label(band),
+                          saving_pct=round((1 - price / listed) * 100, 1) if listed else 0,
+                          price_history=(list(c.get("price_history") or []) + [{"at": now_iso(), "from": c.get("price"),
+                                                                                  "to": price, "by": user.get("name", "")}])[-20:])
+    if not fields:
+        raise HTTPException(status_code=400, detail="Nothing to change")
+    fields["updated_at"], fields["updated_by"] = now_iso(), user.get("name", "")
+    await db.clearance_combos.update_one(tenancy.scope({"id": cid}, "clearance_combos", user), {"$set": fields})
+    if fields.get("price_override") is False:
+        await _rebuild_clearance(user, force=True)
+    c = await _clearance_or_404(cid, user)
+    await _clearance_margin([c], user)
+    out = _clearance_out(c, {})
+    out["margin"] = c.get("margin")
+    return out
+
+
+@api.get("/clearance/combos/{cid}/share-text")
+async def clearance_share_text(cid: str, user: dict = Depends(get_current_user)):
+    """A WhatsApp-ready message for the combo (prices before GST; no cost, no stock count)."""
+    await _clearance_access(user)
+    c = await _clearance_or_404(cid, user)
+    office = await _get_settings(user)
+    company = (office or {}).get("company_name") or (office or {}).get("name") or "MADIO"
+    return {"text": clr.share_text(c, company)}
+
+
+async def _clearance_pictures(combos: list, user: dict) -> dict:
+    skus = list({p["sku"] for c in combos for p in c.get("parts") or []})
+    items = await db.inventory.find(tenancy.scope({"sku": {"$in": skus}}, "inventory", user),
+                                    {"_id": 0, "sku": 1, "images": 1, "image_url": 1}).to_list(len(skus) or 1)
+    first = {i["sku"]: ((list(i.get("images") or []) or [i.get("image_url") or ""])[0]) for i in items}
+    return {c["id"]: [u for u in (first.get(p["sku"]) for p in c.get("parts") or []) if u][:3] for c in combos}
+
+
+def _clearance_item(c: dict, images: list) -> dict:
+    return {"code": c.get("code", ""), "name": c.get("title", ""), "subtitle": c.get("name", ""), "category": c.get("band_label", ""),
+            "features": [f"{p['qty']:g} × {p['name']}" for p in c.get("parts") or []][:6],
+            "description": f"List price ₹{lc.money(c.get('list_total')):,.0f} — you save {lc.money(c.get('saving_pct')):g}%.",
+            "price": lc.money(c.get("price")), "unit": "set", "images": images,
+            "badge": {"text": c.get("band_label", ""), "detail": f"Save {lc.money(c.get('saving_pct')):g}%", "tone": "stock"}}
+
+
+CLEARANCE_STEPS = ["Quote the combo code (CLR-…) when you call or visit our Kondapur showroom.",
+                   "Ready stock: delivery soon after you confirm. Combos are offered while the pieces last.",
+                   "Prices are before GST; we confirm availability and price on your quotation."]
+
+
+@api.get("/clearance/combos/{cid}/pdf")
+async def clearance_combo_pdf(cid: str, user: dict = Depends(get_current_user)):
+    """A one-combo offer sheet with the company's letterhead: pieces, pictures, offer price before GST and the saving.
+    Never a cost or a stock count."""
+    await _clearance_access(user)
+    c = await _clearance_or_404(cid, user)
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    preset = quotation_templates.division_preset(tid, "Furniture", await _quote_settings(user))
+    pics = await _clearance_pictures([c], user)
+    pdf = await asyncio.to_thread(lambda: catalogue_pdf.render(
+        title=f"{c.get('band_label', '')} clearance offer", subtitle=c.get("title", ""),
+        items=[_clearance_item(c, pics.get(c["id"]) or [])], preset=preset, tenant_id=tid, office=None,
+        show_prices=True, valid_from=lc.today_iso(), layout="products", steps=CLEARANCE_STEPS, count_line="1 combo"))
+    await record_activity("clearance_combo", c["id"], "export", user, note="Offer sheet")
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{c.get("code", "combo")}-offer.pdf"',
+                             "Cache-Control": "no-store"})
+
+
+async def _make_clearance_catalogue(previous: dict, user: dict, title: str = "") -> dict:
+    rows = await db.clearance_combos.find(tenancy.scope({"status": "Active"}, "clearance_combos", user), {"_id": 0}).to_list(2000)
+    if not rows:
+        raise HTTPException(status_code=400, detail="There are no active clearance combos to print")
+    rows.sort(key=lambda c: (lc.money(c.get("band")), -int(c.get("age_days") or 0)))
+    rows = rows[:catalogue_pdf.MAX_ITEMS]
+    month = catalogue_pdf._month(lc.today_iso())
+    try:
+        meta = catx.clean_meta({"title": title or (previous or {}).get("title") or f"Clearance combos — {month}",
+                                "division": "Furniture", "kind": "", "audience": "external",
+                                "notes": "Rebuilt by itself from today's stock", "valid_from": lc.today_iso()})
+    except catx.CatalogueError as e:
+        raise _cat_bad(e)
+    kinds = (await _picklists(user))["catalogue_types"]["values"]
+    meta["kind"] = "Product catalogue" if not kinds or "Product catalogue" in kinds else ""
+    tid = tenancy.tenant_of(user) or "__no_tenant__"
+    preset = quotation_templates.division_preset(tid, "Furniture", await _quote_settings(user))
+    office = await _get_settings(user)
+    pics = await _clearance_pictures(rows, user)
+    bands = sorted({lc.money(c.get("band")) for c in rows})
+    content = dict(title=meta["title"], subtitle="Ready stock sets at clearance prices",
+                   items=[_clearance_item(c, pics.get(c["id"]) or []) for c in rows], preset=preset, tenant_id=tid,
+                   office=office, show_prices=True, valid_from=meta["valid_from"], note="", layout="products",
+                   steps=CLEARANCE_STEPS, count_line=f"{len(rows)} combos · " + " · ".join(clr.band_label(b) for b in bands),
+                   intro=_catalogue_intro({}, preset, office, "Furniture", stock=True))
+    pdf = await asyncio.to_thread(lambda: catalogue_pdf.render(**content))
+    file_name = f"{mockups.slug(meta['title'])}.pdf"
+    try:
+        file_url = await asyncio.to_thread(storage.save, tid, "catalogues", storage.safe_filename(file_name, new_id()), pdf)
+    except storage.SharePointError as e:
+        logger.warning(f"Clearance catalogue save failed: {e}")
+        raise _storage_save_error(e, "the catalogue")
+    source = {"source": "upload", "file_url": file_url, "file_name": file_name, "content_type": "application/pdf",
+              "size_bytes": len(pdf), "sharepoint_web_url": ""}
+    extra = {"origin": "clearance", "item_count": len(rows), "layout": "products", "combo_ids": [c["id"] for c in rows]}
+    return await _publish_catalogue(meta, source, previous, user, extra)
+
+
+async def _refresh_clearance_catalogue(user: dict) -> None:
+    """After a rebuild that changed something: the Current clearance catalogue (if one was made) gets its next
+    version, so links shared from the Catalogues page show today's combos. Never raises."""
+    try:
+        top = await db.catalogues.find_one(tenancy.scope({"origin": "clearance", "status": "Current"}, "catalogues", user),
+                                           {"_id": 0})
+        if not top:
+            return
+        active = await db.clearance_combos.count_documents(tenancy.scope({"status": "Active"}, "clearance_combos", user))
+        if active:
+            await _make_clearance_catalogue(top, user)
+    except Exception:
+        logger.exception("clearance catalogue refresh failed")
+
+
+@api.post("/clearance/catalogue")
+async def make_clearance_catalogue(payload: Optional[dict] = None, user: dict = Depends(get_current_user)):
+    """All active combos as one MADIO catalogue on the Catalogues page (band by band), to share by link. It is made
+    again by itself whenever a rebuild changes the combos; links follow the newest version."""
+    await _clearance_access(user)
+    await _require_permission("documents", "create", user)
+    await _rebuild_clearance(user)
+    top = await db.catalogues.find_one(tenancy.scope({"origin": "clearance", "status": "Current"}, "catalogues", user),
+                                       {"_id": 0}) or {}
+    return await _make_clearance_catalogue(top, user, str((payload or {}).get("title") or "").strip()[:120])
+
+
+@api.post("/clearance/combos/{cid}/request-quotation")
+async def clearance_request_quotation(cid: str, payload: Optional[dict] = None, user: dict = Depends(get_current_user)):
+    """A DRAFT Furniture quotation for one combo through the usual engine: one line per piece at its MADIO price
+    with the combo's saving as the line discount, so the total is the offer price before GST. The same
+    `client_request_id` returns the same quotation."""
+    roles = await _roles_if_needed(user)
+    await _require_permission("quotes", "create", user)
+    c = await _clearance_or_404(cid, user)
+    if c.get("status") != "Active":
+        raise HTTPException(status_code=409, detail=f"This combo is {c.get('status', '').lower()}: rebuild or pick another")
+    payload = payload or {}
+    rid = str(payload.get("client_request_id") or "").strip()[:80]
+    raw = {k: payload[k] for k in ("customer_id", "project_id", "customer_name") if k in payload and payload[k] not in (None, "")}
+    links = await _board_links(raw, user, roles) if raw else {}
+    if not links.get("customer_name"):
+        raise HTTPException(status_code=400, detail="Choose a customer or type the customer's name: a quotation needs to know who it is for")
+    _, _, _, _, positions = await _clearance_stock(user)
+    free = {s: lc.money(p.get("available")) for s, p in positions.items()}
+    if clr._sets_free(c.get("parts") or [], free) < 1:
+        raise HTTPException(status_code=409, detail="Some pieces of this combo are no longer free to sell")
+    listed = lc.money(c.get("list_total"))
+    pct = round((1 - lc.money(c.get("price")) / listed) * 100, 4) if listed else 0
+    lines = [{"description": p["name"][:600], "sku": p["sku"], "qty": p["qty"], "version": 1, "unit": "pcs",
+              "group": c.get("title", "")[:60], "mrp": lc.money(p.get("unit_price")), "discount_pct": pct} for p in c.get("parts") or []]
+    cust = (await db.customers.find_one(tenancy.scope({"id": links["customer_id"]}, "customers", user), {"_id": 0, "phone": 1})
+            if links.get("customer_id") else None) or {}
+    now = now_iso()
+    note = (f"Drafted from clearance combo {c.get('code')} “{c.get('title', '')}” at ₹{lc.money(c.get('price')):,.0f} before GST "
+            f"({c.get('band_label', '')}, {lc.money(c.get('saving_pct')):g}% off list).")
+    quote = {"id": new_id(), "created_at": now, "date": lc.today_iso(), "customer": links["customer_name"],
+             "phone": cust.get("phone", ""), "reference": f"Clearance {c.get('code')}: {c.get('title', '')}"[:120],
+             "division": "Furniture", "by_user": user.get("name", ""), "stage": "Quoted", "status": "Draft", "value": 0,
+             "version": 1, "customer_id": links.get("customer_id", ""), "project_id": links.get("project_id", ""),
+             "clearance_combo_id": c["id"], "clearance_code": c.get("code", ""),
+             "log": [{"at": now, "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "note", "text": note}]}
+    if rid:
+        quote["clearance_request_id"] = rid
+    async with _QUOTE_NO_LOCKS.setdefault(f"clrquote:{tenancy.tenant_of(user)}:{c['id']}", asyncio.Lock()):
+        if rid:
+            done = await db.quotes.find_one(tenancy.scope({"clearance_combo_id": c["id"], "clearance_request_id": rid}, "quotes", user),
+                                            {"_id": 0})
+            if done:
+                return _kit_quote_reply(done, False)
+        quote = await _kit_build_quote(quote, {"lines": lines}, user)
+    await record_activity("quote", quote["id"], "create", user, note=f"Draft from clearance combo {c.get('code')}")
+    try:
+        await run_stage_automation("quotes", None, quote, user, created=True)
+    except Exception:
+        logger.exception("stage automation failed for a clearance draft quote")
+    return _kit_quote_reply(quote, True)
+
+
+async def run_clearance_rebuilds() -> dict:
+    """Every company that has clearance combos (and hasn't switched the automatic rebuild off), as the flow engine."""
+    done = 0
+    off = {s.get("tenant_id") for s in await db.settings.find({"key": "clearance_combos", "auto": False},
+                                                               {"_id": 0, "tenant_id": 1}).to_list(1000)}
+    tenants = [t for t in await db.clearance_combos.distinct("tenant_id") if t and t not in off]  # tenant-safe: ids only, each company then rebuilt as itself
+    for tid in tenants:
+        sys_user = _flow_engine_user(tid)
+        if not tenancy.tenant_of(sys_user):
+            continue
+        try:
+            await _rebuild_clearance(sys_user, force=True)
+            done += 1
+        except Exception:
+            logger.exception("clearance rebuild failed for a company")
+    return {"companies": done}
+
+
+async def _maybe_run_clearance_rebuilds():
+    global _last_clearance_sweep
+    if time.monotonic() - _last_clearance_sweep < CLEARANCE_AUTO_SECONDS:
+        return
+    first = _last_clearance_sweep == 0.0
+    _last_clearance_sweep = time.monotonic()
+    if first:                                         # not straight after a start-up: the page-open rebuild covers it
+        return
+    try:
+        await run_clearance_rebuilds()
+    except Exception:
+        logger.exception("clearance rebuild sweep failed")
+
+
 app.include_router(api)
 # Fix 10 (docs/DATA_MODEL_FIXES.md): the canonical /api/v1 CRM (crm_leads, crm_opportunities, crm_accounts …) is a second
 # model no screen, report or conversion reads; a script that found it would make records nobody sees. It stays in the
@@ -39990,6 +40578,7 @@ async def _agent_task_dispatch_loop():
         await _maybe_run_payment_reminders()
         await _maybe_run_lead_response_checks()
         await _maybe_run_wa_broadcasts()
+        await _maybe_run_clearance_rebuilds()
         await asyncio.sleep(15)
 
 

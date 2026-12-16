@@ -43,6 +43,8 @@ REVIEWED = {
     # New-lead response check (docs/LEAD_RESPONSE.md): one background job for every company; lists which companies
     # have leads still waiting on a first contact, then reads and writes each company's leads as its own system user.
     ("server.py", "run_lead_response_checks", "leads", "distinct"): "background job: tenant ids only, then per company",
+    ("server.py", "run_clearance_rebuilds", "clearance_combos", "distinct"): "background job: tenant ids only, then each company rebuilt as itself",
+    ("server.py", "run_clearance_rebuilds", "settings", "find"): "scheduler: which companies switched the automatic clearance rebuild off; ids only",
     # The queue has one worker for every company by design; each claimed task carries its tenant_id and the
     # handlers scope by it (see _handle_lead_followup_reminder).
     ("agent_tasks.py", "schedule_task", "agent_tasks", "update_one"): "id of a row just read through a scoped query",

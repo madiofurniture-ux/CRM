@@ -108,3 +108,20 @@ test("when another open quotation keeps the deal open, the move says so instead 
   expect(toast.success).not.toHaveBeenCalled();
   expect(toast.info.mock.calls[0][0]).toMatch(/another open quotation keeps the deal open at Quoted/);
 });
+
+test("each open deal shows its days in stage, late ones are marked and can be shown alone", async () => {
+  const timed = [
+    { ...DEALS[0], days_in_stage: 12, expected_days: 7, over_by: 5, stage_since: "2026-12-04" },
+    { ...DEALS[1], days_in_stage: 2, expected_days: 7, over_by: 0, stage_since: "2026-12-14" },
+    DEALS[2],
+  ];
+  api.get.mockImplementation(() => Promise.resolve({ data: timed }));
+  await mount();
+  expect($("[data-testid=deal-age-o1]").textContent).toContain("5d over");
+  expect($("[data-testid=deal-age-o2]").textContent).toContain("2d in stage");
+  expect($("[data-testid=deal-age-o3]")).toBeNull();
+  expect($("[data-testid=deals-late-Quoted]").textContent).toBe("1 over time");
+  expect($("[data-testid=deals-over-only]").textContent).toContain("(1)");
+  await act(async () => { $("[data-testid=deals-over-only]").click(); });
+  expect($("[data-testid=deals-board]").querySelectorAll("[data-testid^=deal-card-]").length).toBe(1);
+});

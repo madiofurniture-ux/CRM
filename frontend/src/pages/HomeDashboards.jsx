@@ -3,6 +3,8 @@ import DashboardTabs from "@/components/home/DashboardTabs";
 import SalesDashboards from "@/pages/SalesDashboards";
 import SalesDashboard from "@/pages/SalesDashboard";
 import TodayPanel from "@/components/home/TodayPanel";
+import BusinessPulse from "@/pages/BusinessPulse";
+import { useAuth } from "@/context/AuthContext";
 
 /**
  * Home for everyone who works with leads, walk-ins or quotations (docs/SALES_DASHBOARDS.md "Home"): as Lightning
@@ -12,11 +14,14 @@ import TodayPanel from "@/components/home/TodayPanel";
  */
 export default function HomeDashboards() {
   const [view, setView] = usePersistedState("home.dashboard", "charts");
+  // Outside the signed-in app (tests, a bare render) there is no auth context, so nothing extra is offered.
+  const canAccess = useAuth()?.canAccess || (() => false);
   const tabs = (
     <>
       <DashboardTabs homeView={view} onPick={setView} />
       <TodayPanel />
     </>
   );
+  if (view === "pulse" && canAccess("analytics")) return <BusinessPulse tabs={tabs} />;
   return view === "figures" ? <SalesDashboard tabs={tabs} /> : <SalesDashboards tabs={tabs} />;
 }
