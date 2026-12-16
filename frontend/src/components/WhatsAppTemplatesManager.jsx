@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { Plus, RotateCcw, Trash2 } from "lucide-react";
 import api, { formatApiError } from "@/lib/api";
 
-const KINDS = [["lead", "Leads"], ["quote", "Quotations"], ["customer", "Customers"]];
+const KINDS = [["lead", "Leads"], ["quote", "Quotations"], ["customer", "Customers"], ["sale", "Sales orders"]];
 
 /** Master Data → WhatsApp messages: the ready messages the WhatsApp composer offers on leads, quotations and
  * customers (docs/WHATSAPP.md "Composer and quotation links"). Admin only (the page is). */

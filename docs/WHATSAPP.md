@@ -260,6 +260,23 @@ each; the sent bubble links back to the quotation.
   the message on the lead / quotation `log` (kind `whatsapp`: shown as "WhatsApp sent" on the activity timeline and
   counted as follow-up by Going cold), in `notification_logs` (the customer journey, status "Opened in WhatsApp":
   the CRM can't know whether staff then pressed send) and on the activity trail.
+- **Sales orders** (added 2026-12-16): the order page (`pages/SalesOrderPage.jsx`) has the same WhatsApp button
+  (`record_type` sale, opened through `_timeline_record` → `_sale_or_404`, so the Sales grant, scope and divisions
+  apply). An order keeps no number: `server._wa_sale_phone` takes its customer's, else its quotation's, else its
+  lead's. Order messages: Order confirmed, Delivery update (`{delivery}` from the challans' delivery status, else the
+  lines' fulfilment roll-up, `wa_compose.delivery_text`), Payment reminder, Site visit. The order's `{amount}` is
+  its value; the balance and what was paid are never put in a message, because a payment can carry a cash part that
+  only view_cash holders see. What was sent goes on the order's `log` and Activity tab. A company's saved message
+  list with nothing for orders still offers the order defaults (`wa_compose.templates_for`).
+- **What it covers**: `{items}` (`wa_compose.items_text`) names the quotation's current-version lines, or the order's
+  lines, by product name and quantity ("Sofa, 4 × Dining chair and 2 more"). It never reads a rate, price, landing
+  cost or cash part, so a message can't carry one. The default "Send quotation" message now says "It covers …".
+- **WhatsApp Web or the app**: the composer's "Open in" switch (`lib/whatsapp.js` `whatsappHref`,
+  `preferredWhatsAppMode`) opens `web.whatsapp.com/send` straight away on a computer, or `wa.me` (the phone app) on a
+  phone; the choice is remembered per device. Either way it opens the staff member's own WhatsApp with the text in
+  place, and nothing is sent until they press send there.
+- **Drafts from other screens**: `WhatsAppComposer` takes `initialText` / `initialLabel`, so a draft written
+  elsewhere (an AI follow-up) opens first in the composer as its own chip, logged with `template_id` "draft".
 - **Quotation links** (`quote_shares`, token `qt_…`, `/q/<token>`): composing on a quotation makes a link to its
   current version, or reuses the newest one still working for that version (`wa_compose.reusable_share`). It works
   for `SHARE_DAYS` (60) and can be switched off from the quotation's Activity tab ("Links sent to the customer",

@@ -32468,7 +32468,7 @@ async def _wa_customer_division(customer: dict, user: dict) -> str:
 
 async def _wa_record(record_type: str, record_id: str, user: dict) -> dict:
     """The lead / quotation / customer a message is about, opened with the caller's own rights and scope."""
-    if record_type in ("lead", "quote"):
+    if record_type in ("lead", "quote", "sale"):
         _, _, record = await _timeline_record(record_type, record_id, user)
         return record
     if record_type == "customer":
@@ -32520,8 +32520,24 @@ async def whatsapp_compose_templates_save(payload: dict, user: dict = Depends(re
     return {"templates": rows or wac.DEFAULT_TEMPLATES, "custom": bool(rows)}
 
 
+async def _wa_sale_phone(sale: dict, user: dict) -> dict:
+    """{phone, phone_country_code} for a sales order, which keeps no number of its own: its customer's, else the
+    quotation's it came from, else its lead's. Read with the company's scope only to find the number; the order
+    itself was already opened with the caller's rights."""
+    for coll, rid in (("customers", sale.get("customer_id")), ("quotes", sale.get("quote_id")),
+                      ("leads", sale.get("lead_id"))):
+        if not rid:
+            continue
+        row = await db[coll].find_one(tenancy.scope({"id": rid}, coll, user),
+                                      {"_id": 0, "phone": 1, "whatsapp": 1, "phone_country_code": 1})
+        parts = wac.phone_parts(row or {})
+        if parts["phone"]:
+            return parts
+    return {"phone": "", "phone_country_code": "+91"}
+
+
 class WhatsAppCompose(BaseModel):
-    record_type: str = Field(pattern="^(lead|quote|customer)$")
+    record_type: str = Field(pattern="^(lead|quote|customer|sale)$")
     record_id: str = Field(min_length=1, max_length=80)
     origin: str = Field("", max_length=200)
 
@@ -32542,17 +32558,28 @@ async def whatsapp_compose(payload: WhatsAppCompose, user: dict = Depends(get_cu
     share = None
     if payload.record_type == "quote":
         share = await _quote_share_for(record, user, payload.origin)
+        version = int(record.get("version") or 1)
+        lines = [ln for ln in await _quote_lines(record["id"], user) if int(ln.get("version") or 1) == version]
         values.update({"quote_no": _quote_display_no(record),
                        "amount": wac.money_text(record.get("grand_total") or record.get("value")),
-                       "valid_until": wac.valid_until(record), "link": share["url"]})
+                       "valid_until": wac.valid_until(record), "link": share["url"],
+                       "items": wac.items_text(lines)})
+    phone = wac.phone_parts(record)
+    if payload.record_type == "sale":
+        # Order number, the order's value and what it's for. Never the balance: what was paid may include a cash
+        # part that only the owner and promoters may see (view_cash), and the products never carry prices here.
+        values.update({"order_no": record.get("sale_no") or "", "quote_no": record.get("quote_ref") or "",
+                       "amount": wac.money_text(record.get("value")),
+                       "items": wac.items_text(record.get("line_items")), "delivery": wac.delivery_text(record)})
+        phone = await _wa_sale_phone(record, user)
     templates = [{**t, "filled": wac.fill(t["text"], values)}
                  for t in wac.templates_for(await _wa_saved_templates(user), payload.record_type)]
-    return {**wac.phone_parts(record), "name": name, "values": values, "templates": templates, "share": share,
+    return {**phone, "name": name, "values": values, "templates": templates, "share": share,
             "whatsapp_connected": notif.whatsapp_connected()}
 
 
 class WhatsAppSent(BaseModel):
-    record_type: str = Field(pattern="^(lead|quote|customer)$")
+    record_type: str = Field(pattern="^(lead|quote|customer|sale)$")
     record_id: str = Field(min_length=1, max_length=80)
     phone: str = Field(min_length=6, max_length=20)
     phone_country_code: str = Field("+91", max_length=6)
@@ -32571,7 +32598,7 @@ async def whatsapp_composer_sent(payload: WhatsAppSent, user: dict = Depends(get
         raise HTTPException(status_code=400, detail="That isn't a WhatsApp number we can open")
     shown = f"+{number}"
     text = wac.log_text(shown, payload.text, payload.template_name)
-    if payload.record_type in ("lead", "quote"):
+    if payload.record_type in ("lead", "quote", "sale"):
         collection = tenancy.ENTITY_COLLECTION[payload.record_type]
         entry = {"at": now_iso(), "by": user.get("name", ""), "by_id": user.get("id", ""), "kind": "whatsapp",
                  "text": text}
