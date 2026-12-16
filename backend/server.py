@@ -39959,7 +39959,7 @@ async def run_clearance_rebuilds() -> dict:
     done = 0
     off = {s.get("tenant_id") for s in await db.settings.find({"key": "clearance_combos", "auto": False},
                                                                {"_id": 0, "tenant_id": 1}).to_list(1000)}
-    tenants = [t for t in await db.clearance_combos.distinct("tenant_id") if t and t not in off]
+    tenants = [t for t in await db.clearance_combos.distinct("tenant_id") if t and t not in off]  # tenant-safe: ids only, each company then rebuilt as itself
     for tid in tenants:
         sys_user = _flow_engine_user(tid)
         if not tenancy.tenant_of(sys_user):
