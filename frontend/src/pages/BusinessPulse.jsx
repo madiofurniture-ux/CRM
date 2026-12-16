@@ -5,6 +5,7 @@ import {
 } from "recharts";
 import { ArrowDownRight, ArrowUpRight, EyeOff, RefreshCw, Table2, BarChart3 } from "lucide-react";
 import DashboardTabs from "@/components/home/DashboardTabs";
+import DivisionMetrics from "@/components/home/DivisionMetrics";
 import { DivisionLogo } from "@/components/BrandLogo";
 import ErrorState from "@/components/ErrorState";
 import api from "@/lib/api";
@@ -359,6 +360,8 @@ export default function BusinessPulse({ tabs } = {}) {
           <EyeOff size={14} aria-hidden="true" /> Direct settlement (cash) receipts are not shown in these figures.
         </p>
       )}
+
+      <DivisionMetrics />
 
       {error && <ErrorState onRetry={load} />}
       {!d && loading && <Skeleton />}

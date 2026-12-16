@@ -209,3 +209,96 @@ def build(sales: list, payments: list, quotes: list, leads: list, visitors: list
     return {"today": today.isoformat(), "fy_start": fy0.isoformat(), "division": division,
             "cash_hidden": cash_hidden, "kpis": kpis, "trend": series, "divisions": divs, "ageing": ageing,
             "top_owing": top_owing, "funnel": funnel, "by_mode": by_mode, "recent_receipts": recent_receipts}
+
+
+# ── Division metrics: the promoters' quick table (owner's ask, Dec 16 2026 meeting) ──────────────────────────────
+# Walk-ins, leads, quotations and sales, with quotations and sales also as value before GST, by division, for this
+# week, last week, this month, last month and this financial year, plus a month-by-month list for the year.
+# Salesforce does this as a matrix report (division rows × period columns) on a dashboard; Dynamics 365 as a chart
+# with "This week / This month / This fiscal year" view filters. One table here keeps all five periods side by side.
+
+def _week_start(d: date) -> date:
+    return date.fromordinal(d.toordinal() - d.weekday())          # Monday
+
+
+def metric_periods(today: date) -> list[dict]:
+    wk = _week_start(today)
+    last_wk = date.fromordinal(wk.toordinal() - 7)
+    m0 = date(today.year, today.month, 1)
+    lm_end = date.fromordinal(m0.toordinal() - 1)
+    lm0 = date(lm_end.year, lm_end.month, 1)
+    fy0 = _fy_start(today)
+    return [
+        {"key": "week", "label": "This week", "start": wk, "end": today},
+        {"key": "last_week", "label": "Last week", "start": last_wk, "end": date.fromordinal(wk.toordinal() - 1)},
+        {"key": "month", "label": "This month", "start": m0, "end": today},
+        {"key": "last_month", "label": "Last month", "start": lm0, "end": lm_end},
+        {"key": "fy", "label": f"FY {fy0.year}-{str(fy0.year + 1)[2:]} to date", "start": fy0, "end": today},
+    ]
+
+
+def quote_value_before_gst(q: dict) -> float:
+    if q.get("before_tax") not in (None, "") and lc.money(q.get("before_tax")) > 0:
+        return lc.money(q.get("before_tax"))
+    if lc.money(q.get("grand_total")) > 0:
+        return lc.net_of_gst(q, "grand_total", "tax_total")
+    return lc.money(q.get("value"))
+
+
+def sale_value_before_gst(s: dict) -> float:
+    return lc.net_of_gst(s, "value", "tax_total")
+
+
+def _divs_of(doc: dict) -> set:
+    """A walk-in or lead wanting several divisions counts for each; the total counts it once."""
+    out = {lc.norm_division(d) for d in [doc.get("division"), *(doc.get("divisions") or [])] if d}
+    return out or {"Other"}
+
+
+def division_metrics(sales: list, quotes: list, leads: list, visitors: list, *, today: date) -> dict:
+    periods = metric_periods(today)
+    rows_keys = DIVISIONS + ["Other"]
+    blank = lambda: {"walkins": 0, "leads": 0, "quotes": 0, "quote_value": 0.0, "sales": 0, "sale_value": 0.0}  # noqa: E731
+    table = {p["key"]: {d: blank() for d in rows_keys + ["Total"]} for p in periods}
+    fy0 = periods[-1]["start"]
+    months = []
+    m = fy0
+    while m <= today:
+        months.append(m)
+        m = date(m.year + (m.month == 12), m.month % 12 + 1, 1)
+    monthly = {_month_key(m): {d: blank() for d in rows_keys + ["Total"]} for m in months}
+
+    def add(when: date, divs: set, field: str, value: float = 0.0, value_field: str = ""):
+        buckets = [table[p["key"]] for p in periods if p["start"] <= when <= p["end"]]
+        if fy0 <= when <= today:
+            buckets.append(monthly[_month_key(when)])
+        for b in buckets:
+            for d in divs:
+                b[d][field] += 1
+                if value_field:
+                    b[d][value_field] += value
+            b["Total"][field] += 1
+            if value_field:
+                b["Total"][value_field] += value
+
+    for when, v in _dated(visitors):
+        add(when, _divs_of(v), "walkins")
+    for when, lead in _dated(leads):
+        add(when, _divs_of(lead), "leads")
+    for when, q in _dated(quotes):
+        add(when, {_div(q)}, "quotes", quote_value_before_gst(q), "quote_value")
+    for when, s in _dated(ap._live(sales)):
+        add(when, {_div(s)}, "sales", sale_value_before_gst(s), "sale_value")
+
+    def tidy(b):
+        return {d: {k: (round(v) if isinstance(v, float) else v) for k, v in vals.items()} for d, vals in b.items()}
+
+    show = [d for d in rows_keys if d != "Other" or any(table[p["key"]]["Other"] != blank() for p in periods)]
+    return {
+        "periods": [{"key": p["key"], "label": p["label"], "start": p["start"].isoformat(),
+                     "end": p["end"].isoformat()} for p in periods],
+        "divisions": show,
+        "table": {k: tidy(v) for k, v in table.items()},
+        "monthly": [{"month": k, **tidy(v)} for k, v in monthly.items()],
+        "values": "before GST",
+    }

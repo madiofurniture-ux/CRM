@@ -8,6 +8,7 @@ jest.mock("@/lib/api", () => ({ __esModule: true, default: { get: jest.fn() } })
 let mockAuth = null;
 jest.mock("@/context/AuthContext", () => ({ useAuth: () => mockAuth }));
 jest.mock("@/components/home/DashboardTabs", () => ({ __esModule: true, default: () => null }));
+jest.mock("@/components/home/DivisionMetrics", () => ({ __esModule: true, default: () => null }));
 jest.mock("@/components/BrandLogo", () => ({ DivisionLogo: () => <span /> }));
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
